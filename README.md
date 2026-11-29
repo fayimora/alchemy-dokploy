@@ -73,6 +73,10 @@ Attaches a tag to a project: `Dokploy.ProjectTag("AppTeam", { projectId, tagId }
 - SDK calls run with tracing off, so no span the SDK or the HTTP client makes ends with Dokploy's text. Each call runs inside a span named for its operation, for example `Dokploy.project.update`, which ends with the provider's error.
 - The HTTP client refuses redirects: `fetch` keeps the `x-api-key` header on a redirect to another origin.
 
+## Limitations
+
+- `deploy` is the supported way to repair a resource deleted outside the stack: it plans a replacement and replans whatever uses the old id, which Alchemy's drift repair, rebuilding from the stored props, does not do.
+
 ## Development
 
 Tool versions come from `mise.toml`: Node 24, Bun 1.3.13 and pnpm 12.23.0.
