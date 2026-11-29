@@ -248,6 +248,18 @@ export class ProjectOwnershipChanged extends Data.TaggedError("Dokploy.ProjectOw
 }
 
 /**
+ * An adoption by id never completed, and the declaration no longer names
+ * the project, so the candidate was left unclaimed.
+ */
+export class ProjectAdoptionWithdrawn extends Data.TaggedError("Dokploy.ProjectAdoptionWithdrawn")<{
+  readonly projectId: string;
+}> {
+  override get message() {
+    return `Adopting Dokploy project ${this.projectId} never completed, and the declaration no longer names it by projectId, so it was not claimed. To finish the adoption, set projectId to ${this.projectId} again with adopt(true). Otherwise remove the resource from the stack and deploy, which leaves the project alone, then declare it again.`;
+  }
+}
+
+/**
  * The state was recorded under another logical id, as `renamedFrom` moves
  * it. A project's marker names the logical id that owns it, and a project
  * is not moved to another one, so nothing was changed.
@@ -776,6 +788,12 @@ export const ProjectProvider = () =>
         if (props.projectId !== output.projectId) {
           return yield* new ProjectIdChanged({ from: output.projectId, to: props.projectId });
         }
+      }
+      // A candidate found by id is claimed only while the declaration still
+      // names it. The engine does not pass the adoption policy to reconcile,
+      // so naming the id is all that can be checked.
+      if (output?.claimed !== true && output?.adopted === true && props.projectId === undefined) {
+        return yield* new ProjectAdoptionWithdrawn({ projectId: output.projectId });
       }
       const owner = yield* currentOwner(fqn);
       const env = yield* prepareEnv(props.env);

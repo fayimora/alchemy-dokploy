@@ -178,6 +178,20 @@ export class EnvironmentAdoptionWouldDropEnvKeys extends Data.TaggedError(
   }
 }
 
+/**
+ * An adoption by id never completed, and the declaration no longer names
+ * the environment, so the candidate was left unclaimed.
+ */
+export class EnvironmentAdoptionWithdrawn extends Data.TaggedError(
+  "Dokploy.EnvironmentAdoptionWithdrawn",
+)<{
+  readonly environmentId: string;
+}> {
+  override get message() {
+    return `Adopting Dokploy environment ${this.environmentId} never completed, and the declaration no longer names it by environmentId, so it was not claimed. To finish the adoption, set environmentId to ${this.environmentId} again with adopt(true). Otherwise remove the resource from the stack and deploy, which leaves the environment alone, then declare it again.`;
+  }
+}
+
 /** The `environmentId` prop changed after the environment was deployed. */
 export class EnvironmentIdChanged extends Data.TaggedError("Dokploy.EnvironmentIdChanged")<{
   readonly from: string;
@@ -431,6 +445,12 @@ export const EnvironmentProvider = () =>
             environmentId: output.environmentId,
             projectId: news.projectId,
           });
+        }
+        // A candidate found by id is claimed only while the declaration
+        // still names it. The engine does not pass the adoption policy to
+        // reconcile, so naming the id is all that can be checked.
+        if (output.claimed !== true && output.adopted && news.environmentId === undefined) {
+          return yield* new EnvironmentAdoptionWithdrawn({ environmentId: output.environmentId });
         }
       }
       yield* checkEnvironmentName(news.name);

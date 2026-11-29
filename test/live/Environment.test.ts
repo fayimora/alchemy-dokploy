@@ -297,6 +297,41 @@ test.provider("adopts an environment by id only when asked and keeps it on destr
   }),
 );
 
+test.provider("does not claim a refused candidate once the declaration drops its id", (stack) =>
+  Effect.gen(function* () {
+    const project = yield* scratchProject("environment-withdrawn");
+    const projectId = project.projectId;
+    const made = yield* EnvironmentApi.create({
+      projectId,
+      name: `${TEST_PREFIX}env-withdrawn`,
+      description: "made by hand",
+    });
+    const environmentId = made.environmentId;
+    yield* EnvironmentApi.update({ environmentId, env: Redacted.make("KEEP=one\nEXTRA=two") });
+    const refused = Environment("Withdrawn", { projectId, environmentId, env: { KEEP: "one" } });
+    expect(yield* failureTag(stack.deploy(refused.pipe(adopt(true))))).toBe(
+      "Dokploy.EnvironmentAdoptionWouldDropEnvKeys",
+    );
+
+    // The same logical id, now an ordinary new environment: no id, no
+    // adoption, and no env that would drop keys.
+    const ordinary = Environment("Withdrawn", { projectId, description: "mine now" });
+    const withdrawn = yield* failure(stack.deploy(ordinary));
+    expect(withdrawn).toMatchObject({
+      _tag: "Dokploy.EnvironmentAdoptionWithdrawn",
+      environmentId,
+    });
+    const untouched = (yield* findEnvironment(environmentId))!;
+    expect(untouched.description).toBe("made by hand");
+    expect(Redacted.value(untouched.env) === "KEEP=one\nEXTRA=two").toBe(true);
+
+    // Removing the resource leaves the candidate alone.
+    yield* stack.destroy();
+    expect((yield* findEnvironment(environmentId))!.description).toBe("made by hand");
+    yield* ProjectApi.remove(projectId);
+  }),
+);
+
 test.provider("refuses to adopt an environment from another project", (stack) =>
   Effect.gen(function* () {
     const declared = yield* scratchProject("environment-declared");

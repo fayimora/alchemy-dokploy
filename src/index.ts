@@ -40,6 +40,7 @@ export {
 } from "./api/environment.ts";
 export {
   NukeOriginMismatch,
+  ProjectAdoptionWithdrawn,
   ProjectAdoptionWouldDropEnvKeys,
   ProjectDeleteNotPermitted,
   ProjectIdChanged,
@@ -53,6 +54,7 @@ export {
 } from "./Project.ts";
 export {
   DefaultEnvironmentRefused,
+  EnvironmentAdoptionWithdrawn,
   EnvironmentAdoptionWouldDropEnvKeys,
   EnvironmentIdChanged,
   EnvironmentNotInOrganization,

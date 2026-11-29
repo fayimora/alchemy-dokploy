@@ -492,6 +492,36 @@ test.provider("destroys cleanly after an adoption refused once its props resolve
   }),
 );
 
+test.provider("does not claim a refused candidate once the declaration drops its id", (stack) =>
+  Effect.gen(function* () {
+    const { project } = yield* ProjectApi.create({
+      name: `${TEST_PREFIX}project-withdrawn`,
+      description: "made by hand",
+      env: Redacted.make("KEEP=one\nEXTRA=two"),
+    });
+    const projectId = project.projectId;
+    const refused = Project("Withdrawn", { projectId, env: { KEEP: "one" } }).pipe(adopt(true));
+    expect(yield* failureTag(stack.deploy(refused))).toBe(
+      "Dokploy.ProjectAdoptionWouldDropEnvKeys",
+    );
+
+    // The same logical id, now an ordinary new project: no id, no adoption,
+    // and no env that would drop keys.
+    const ordinary = Project("Withdrawn", { description: "mine now" });
+    const withdrawn = yield* failure(stack.deploy(ordinary));
+    expect(withdrawn).toMatchObject({ _tag: "Dokploy.ProjectAdoptionWithdrawn", projectId });
+    const untouched = (yield* findProject(projectId))!;
+    expect(untouched.description).toBe("made by hand");
+    expect(Redacted.value(untouched.env) === "KEEP=one\nEXTRA=two").toBe(true);
+    expect(untouched.projectTags).toHaveLength(0);
+
+    // Removing the resource leaves the candidate alone.
+    yield* stack.destroy();
+    expect((yield* findProject(projectId))!.description).toBe("made by hand");
+    yield* ProjectApi.remove(projectId);
+  }),
+);
+
 test.provider("refuses to delete a project that holds another environment", (stack) =>
   Effect.gen(function* () {
     const created = yield* stack.deploy(
