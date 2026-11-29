@@ -1,10 +1,8 @@
 {
   "name": "alchemy-dokploy",
   "version": "0.0.0",
-  "description": "Dokploy provider for Alchemy",
   "private": true,
-  "type": "module",
-  "packageManager": "pnpm@12.23.0",
+  "description": "Dokploy provider for Alchemy",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fayimora/alchemy-dokploy.git"
@@ -13,13 +11,13 @@
     "lib",
     "src"
   ],
+  "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./*": "./src/*.ts",
     "./package.json": "./package.json"
   },
   "publishConfig": {
-    "access": "public",
     "exports": {
       ".": {
         "types": "./lib/index.d.ts",
@@ -32,21 +30,17 @@
         "default": "./lib/*.js"
       },
       "./package.json": "./package.json"
-    }
-  },
-  "alchemy": {
-    "contributes": [
-      "alchemy-dokploy/Contributions"
-    ]
+    },
+    "access": "public"
   },
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "clean": "rm -rf lib *.tsbuildinfo"
-  },
-  "peerDependencies": {
-    "alchemy": "2.0.0-beta.87",
-    "effect": "^4.1.4"
+    "clean": "rm -rf lib *.tsbuildinfo",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
+    "lint": "oxlint -c oxlint.config.ts",
+    "prepare": "effect-tsgo patch --oxlint --no-typescript --skip-missing"
   },
   "dependencies": {
     "@distilled.cloud/dokploy": "1.0.0-rc.20"
@@ -54,11 +48,25 @@
   "devDependencies": {
     "@alchemy.run/test": "2.0.0-beta.87",
     "@effect/platform-node": "4.1.7",
+    "@effect/tsgo": "0.73.2",
     "@effect/vitest": "4.1.7",
     "@types/node": "24.19.4",
     "alchemy": "2.0.0-beta.87",
     "effect": "4.1.7",
+    "oxfmt": "0.79.0",
+    "oxlint": "1.94.0",
+    "oxlint-tsgolint": "7.0.2007",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
+  },
+  "peerDependencies": {
+    "alchemy": "2.0.0-beta.87",
+    "effect": "^4.1.4"
+  },
+  "packageManager": "pnpm@12.23.0",
+  "alchemy": {
+    "contributes": [
+      "alchemy-dokploy/Contributions"
+    ]
   }
 }

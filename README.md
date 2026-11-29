@@ -11,8 +11,13 @@ Tool versions come from `mise.toml`: Node 24, Bun 1.3.13 and pnpm 12.23.0.
 ```sh
 mise install
 pnpm install
+pnpm format        # rewrite files with oxfmt
+pnpm format:check  # fail if any file is not formatted
+pnpm lint          # oxlint with type-aware and Effect rules
 pnpm build
 ```
+
+`pnpm install` runs the `prepare` script, which calls `effect-tsgo patch --oxlint` from `@effect/tsgo`. It swaps the installed oxlint and tsgolint binaries for builds that include the Effect rules (`effecttsgo/*`), so run `pnpm install` again if `pnpm lint` reports an unknown `effecttsgo` plugin.
 
 ## Credentials
 
