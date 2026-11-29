@@ -108,6 +108,12 @@ describe("single owner", () => {
     ]);
   });
 
+  it("does not count the marker tag the caller proved its own", () => {
+    const older = encodeMarker({ ...marker, logicalId: "Group/Before" });
+    const project = { projectId, projectTags: [link("t2", older), link("t3", older)] };
+    expect(otherProjectOwners(project, owner, "t2")).toEqual(["my-stack/dev/Group/Before"]);
+  });
+
   it("ignores a marker that names another project", () => {
     const copied = encodeMarker({ ...marker, stack: "other", projectId: "yBfP-SEFsq2vnK0f2QrNW" });
     const project = { projectId, projectTags: [link("t2", copied)] };

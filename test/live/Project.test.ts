@@ -1,6 +1,7 @@
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import type { ProviderService } from "alchemy/Provider";
+import { renamedFrom } from "alchemy/Rename";
 import * as State from "alchemy/State";
 import { ConfigProvider, Effect, Redacted } from "effect";
 import * as EnvironmentApi from "../../src/api/environment.ts";
@@ -654,6 +655,29 @@ test.provider("nuke keeps a project whose listed marker was renamed in place", (
     yield* ProjectApi.remove(created.projectId);
     yield* TagApi.remove(created.markerTagId!);
     yield* stack.destroy();
+  }),
+);
+
+test.provider("keeps its project and renames its marker when the logical id is renamed", (stack) =>
+  Effect.gen(function* () {
+    const name = `${TEST_PREFIX}project-relabelled`;
+    const created = yield* stack.deploy(Project("Before", { name }));
+
+    const renamed = yield* stack.deploy(Project("After", { name }).pipe(renamedFrom("Before")));
+    expect(renamed.projectId).toBe(created.projectId);
+    expect(renamed.markerTagId).toBe(created.markerTagId);
+    const after = ownerOf(stack, "After");
+    expect(renamed.markerName).toBe(
+      encodeMarker({ ...after, origin: "created", projectId: created.projectId }),
+    );
+    const live = (yield* findProject(created.projectId))!;
+    expect(live.projectTags).toHaveLength(1);
+    expect(verifiedMarker(live, after)).toMatchObject({ tagId: created.markerTagId });
+    expect(verifiedMarker(live, ownerOf(stack, "Before"))).toBe(undefined);
+
+    yield* stack.destroy();
+    expect(yield* findProject(created.projectId)).toBe(undefined);
+    expect(yield* tagExists(created.markerTagId!)).toBe(false);
   }),
 );
 

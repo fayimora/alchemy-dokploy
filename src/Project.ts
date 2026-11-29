@@ -24,6 +24,7 @@ import {
   otherProjectOwners,
   projectMarkers,
   verifiedMarker,
+  type Marker,
   type Owner,
 } from "./internal/ProjectMarker.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -227,8 +228,8 @@ export class ProjectOwnedElsewhere extends Data.TaggedError("Dokploy.ProjectOwne
   }
 }
 
-const checkSingleOwner = (project: ProjectApi.ProjectDetail, owner: Owner) => {
-  const owners = otherProjectOwners(project, owner);
+const checkSingleOwner = (project: ProjectApi.ProjectDetail, owner: Owner, ownTagId?: string) => {
+  const owners = otherProjectOwners(project, owner, ownTagId);
   return owners.length === 0
     ? Effect.void
     : Effect.fail(new ProjectOwnedElsewhere({ projectId: project.projectId, owners }));
@@ -405,14 +406,38 @@ interface MarkerTag {
 }
 
 /**
+ * The marker state recorded, when the project still carries it with the
+ * recorded origin, under this stack and stage. It is this resource's own
+ * even when it names an older logical id: a `renamedFrom` moved the state
+ * here, and {@link ensureMarker} renames the tag in place. Any other marker
+ * for another logical id is another owner's.
+ */
+const recordedMarker = (live: ProjectApi.ProjectDetail, output: ProjectAttributes, owner: Owner) =>
+  projectMarkers(live).find(
+    (marker) =>
+      marker.tagId === output.markerTagId &&
+      marker.origin === (output.adopted ? "adopted" : "created") &&
+      marker.stack === owner.stack &&
+      marker.stage === owner.stage,
+  );
+
+/**
  * Attach the marker that names `owner` to the project, reusing a marker tag
- * an interrupted run left behind. Returns the marker tag.
+ * an interrupted run left behind, or rename the `recorded` one to name
+ * `owner`. Returns the marker tag.
  */
 const ensureMarker = Effect.fn(function* (
   live: ProjectApi.ProjectDetail,
   owner: Owner,
   origin: "created" | "adopted",
+  recorded?: Marker & { readonly tagId: string },
 ) {
+  if (recorded !== undefined && !isOwner(recorded, owner)) {
+    const name = encodeMarker({ ...owner, origin: recorded.origin, projectId: live.projectId });
+    yield* (yield* Target).assertWritable;
+    const renamed = yield* TagApi.update({ tagId: recorded.tagId, name });
+    return { tagId: renamed.tagId, name: renamed.name } satisfies MarkerTag;
+  }
   const existing = verifiedMarker(live, owner);
   if (existing !== undefined) {
     return { tagId: existing.tagId, name: encodeMarker(existing) } satisfies MarkerTag;
@@ -777,8 +802,10 @@ export const ProjectProvider = () =>
       yield* checkOrganization(live, stamp);
       const environment = yield* defaultEnvironmentOf(live);
       // A project has one owner: another owner's marker is refused, never
-      // joined by a second one.
-      yield* checkSingleOwner(live, owner);
+      // joined by a second one. The marker state recorded is not another
+      // owner's, even under an older logical id.
+      const recorded = output === undefined ? undefined : recordedMarker(live, output, owner);
+      yield* checkSingleOwner(live, owner, recorded?.tagId);
 
       // The first reconcile of an adoption only claims the project, after
       // checking that the managed envs would not drop live keys. A retry,
@@ -800,7 +827,7 @@ export const ProjectProvider = () =>
       }
 
       const adopted = output?.adopted ?? false;
-      const marker = yield* ensureMarker(live, owner, adopted ? "adopted" : "created");
+      const marker = yield* ensureMarker(live, owner, adopted ? "adopted" : "created", recorded);
 
       const name = props.name ?? output?.name ?? live.name;
       const projectChange = {
