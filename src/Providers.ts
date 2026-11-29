@@ -1,0 +1,55 @@
+import { CredentialsStoreLive } from "alchemy/Auth/Credentials";
+import { ProfileStoreLive } from "alchemy/Auth/Profile";
+import * as Provider from "alchemy/Provider";
+import { Layer } from "effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { DokployAuth } from "./AuthProvider.ts";
+import { fromAuthProvider } from "./Credentials.ts";
+import { Target } from "./internal/Target.ts";
+import { Tag, TagProvider } from "./Tag.ts";
+
+export class Providers extends Provider.ProviderCollection<Providers>()("Dokploy") {}
+
+export type ProviderRequirements = Layer.Services<ReturnType<typeof providers>>;
+
+/**
+ * Everything a stack needs to manage Dokploy resources: the resource
+ * providers, the Dokploy auth provider, the resolved credentials, an HTTP
+ * client and the target the credentials reach.
+ *
+ * @example
+ * ```typescript
+ * import * as Alchemy from "alchemy";
+ * import * as Dokploy from "alchemy-dokploy";
+ * import { Effect } from "effect";
+ *
+ * export default Alchemy.Stack(
+ *   "MyStack",
+ *   { providers: Dokploy.providers(), state: Alchemy.localState() },
+ *   Effect.gen(function* () {
+ *     const tag = yield* Dokploy.Tag("Team", { name: "team", color: "#336699" });
+ *     return { tagId: tag.tagId };
+ *   }),
+ * );
+ * ```
+ */
+export const providers = () =>
+  Layer.effect(Providers, Provider.collection([Tag])).pipe(
+    Layer.provide(TagProvider()),
+    Layer.provideMerge(apiClients()),
+  );
+
+/**
+ * The services the API layer under `src/api/` needs, without the resource
+ * providers: the credentials from the Dokploy auth provider, an HTTP client
+ * and the target the credentials reach. `providers()` includes it.
+ */
+export const apiClients = () =>
+  Target.layer.pipe(
+    Layer.provideMerge(fromAuthProvider()),
+    Layer.provideMerge(FetchHttpClient.layer),
+    Layer.provideMerge(DokployAuth),
+    Layer.provideMerge(ProfileStoreLive),
+    Layer.provideMerge(CredentialsStoreLive),
+    Layer.orDie,
+  );

@@ -45,7 +45,8 @@
     "infra:down": "infra/down.sh",
     "infra:tunnel": "infra/tunnel.sh",
     "bootstrap": "node test/bootstrap.ts",
-    "probes": "node probes/run.ts && oxfmt probes/fixtures"
+    "probes": "node probes/run.ts && oxfmt probes/fixtures",
+    "test": "vitest run"
   },
   "dependencies": {
     "@distilled.cloud/dokploy": "1.0.0-rc.20"

@@ -2,7 +2,7 @@
 
 A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), built on the `@distilled.cloud/dokploy` SDK.
 
-**Status: empty skeleton.** There are no resources yet and nothing is published to npm. The package builds, and that is all it does.
+**Status: early.** The only resource is `Dokploy.Tag`. Nothing is published to npm.
 
 ## Development
 
@@ -54,6 +54,20 @@ Run them in a shell where mise is active, or put `mise exec --` in front.
 - `pnpm bootstrap` writes `.alchemy/dokploy-test-target.json`. `test/guard.ts` refuses any URL and key that do not match that record, so the suite cannot run against another instance by accident.
 
 Everything under `.alchemy/` is local and gitignored. It holds the Alchemy state for the server, an SSH key for it, and the made-up owner login. The state is not encrypted, so treat the folder as secret.
+
+## Running the tests
+
+```sh
+mise exec -- pnpm test
+```
+
+`pnpm test` runs Vitest on Node 24. It needs the test instance and its tunnel (see above), `DOKPLOY_URL` and `DOKPLOY_API_KEY` in `mise.local.toml`, and the record `pnpm bootstrap` wrote.
+
+- Before any test file runs, `test/setup.ts` calls `assertTestTarget` from `test/guard.ts` with `DOKPLOY_URL` and `DOKPLOY_API_KEY`. If the guard refuses, nothing runs and the command fails.
+- Each live file checks the credentials the provider resolved once more, then removes every tag and project whose name starts with `alchemy-test-`. It does the same after its last test (`test/helpers.ts`).
+- Test files run one at a time, because they share the one instance.
+- Tests only create made-up data, and every name starts with `alchemy-test-`. After a run the instance has no tags and no projects.
+- `test/InstanceUrl.test.ts`, `test/api.test.ts` and `test/Target.test.ts` need no instance. They answer the SDK from `probes/fixtures/` through a fake HTTP client (`test/fakeDokploy.ts`), but the guard still runs first.
 
 ## Live API probes
 
