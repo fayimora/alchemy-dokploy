@@ -5,7 +5,6 @@ import { Resource } from "alchemy/Resource";
 import { Effect } from "effect";
 import * as TagApi from "./api/tag.ts";
 import { adoptedDeletion } from "./internal/Adoption.ts";
-import { Existence } from "./internal/Existence.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
@@ -94,9 +93,10 @@ const findByName = (name: string) =>
   TagApi.all().pipe(Effect.map((rows) => rows.find((row) => row.name === name)));
 
 /** Whether the tag exists, with a reported absence confirmed by `tag.all`. */
-const tagExists = (tagId: string) =>
+const tagExists = (target: TargetStamp, tagId: string) =>
   confirmedExists(
     "tag",
+    target,
     tagId,
     Effect.map(findById(tagId), (live) => live !== undefined),
     Effect.map(TagApi.all(), (rows) => rows.some((row) => row.tagId === tagId)),
@@ -111,12 +111,8 @@ export const TagProvider = () =>
       yield* (yield* Target).bind(output.target);
       // The tag id is stable, so a tag that is gone is replaced, not
       // recreated by an update: everything that uses the old id replans.
-      // Every diff in this run gets the same answer.
-      const exists = yield* (yield* Existence).observe(
-        { object: "tag", target: output.target, id: output.tagId },
-        tagExists(output.tagId),
-      );
-      if (!exists) return { action: "replace" as const };
+      // Every diff in this deploy plan gets the same answer.
+      if (!(yield* tagExists(output.target, output.tagId))) return { action: "replace" as const };
       return undefined;
     }),
 

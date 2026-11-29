@@ -8,7 +8,6 @@ import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import { adoptedDeletion } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
-import { Existence } from "./internal/Existence.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
@@ -266,9 +265,10 @@ const findProject = (projectId: string) =>
  * project's environment list, which answers an unknown project with an
  * empty list rather than a 404.
  */
-const environmentExists = (environmentId: string, projectId: string) =>
+const environmentExists = (target: TargetStamp, environmentId: string, projectId: string) =>
   confirmedExists(
     "environment",
+    target,
     environmentId,
     Effect.map(findEnvironment(environmentId), (live) => live !== undefined),
     Effect.map(EnvironmentApi.byProjectId(projectId), (environments) =>
@@ -315,12 +315,8 @@ export const EnvironmentProvider = () =>
       // The environment id is stable, so an environment that is gone is
       // replaced, not recreated by an update: everything that uses the old
       // id replans. One adopted by id cannot be replaced. Every diff in this
-      // run gets the same answer.
-      const exists = yield* (yield* Existence).observe(
-        { object: "environment", target: output.target, id: output.environmentId },
-        environmentExists(output.environmentId, output.projectId),
-      );
-      if (!exists) {
+      // deploy plan gets the same answer.
+      if (!(yield* environmentExists(output.target, output.environmentId, output.projectId))) {
         if (output.adopted || environmentId !== undefined) {
           return yield* new ObjectGone({
             object: "environment",

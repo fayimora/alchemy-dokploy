@@ -147,6 +147,27 @@ test.provider("replaces a tag removed outside the stack", (stack) =>
   }),
 );
 
+test.provider("sees a tag removed after an earlier preview in the same test", (stack) =>
+  Effect.gen(function* () {
+    const name = `${TEST_PREFIX}tag-stale`;
+    const program = Tag("Stale", { name, color: "#111111" });
+    const created = yield* stack.deploy(program);
+
+    // The preview sees the tag, then it goes outside the stack. Every scratch
+    // deploy and preview here shares one provider context, so the next
+    // deploy must not reuse what the preview saw.
+    expect((yield* stack.plan(program)).resources.Stale?.action).toBe("noop");
+    yield* TagApi.remove(created.tagId);
+
+    const redeployed = yield* stack.deploy(program);
+    expect(redeployed.tagId).not.toBe(created.tagId);
+    expect((yield* TagApi.one(redeployed.tagId)).name).toBe(name);
+
+    yield* stack.destroy();
+    expect(yield* absent(redeployed.tagId)).toBe(true);
+  }),
+);
+
 test.provider("alchemy-test generated name survives an interrupted create", (stack) =>
   Effect.gen(function* () {
     const created = yield* stack.deploy(Tag("Generated", { color: "#336699" }));

@@ -5,7 +5,6 @@ import { Layer } from "effect";
 import { DokployAuth } from "./AuthProvider.ts";
 import { fromAuthProvider } from "./Credentials.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
-import { Existence } from "./internal/Existence.ts";
 import { Target } from "./internal/Target.ts";
 import { transport } from "./internal/Transport.ts";
 import { Project, ProjectProvider } from "./Project.ts";
@@ -19,8 +18,7 @@ export type ProviderRequirements = Layer.Services<ReturnType<typeof providers>>;
 /**
  * Everything a stack needs to manage Dokploy resources: the resource
  * providers, the Dokploy auth provider, the resolved credentials, an HTTP
- * client, the target the credentials reach and what the providers' `diff`
- * saw exist in this run.
+ * client and the target the credentials reach.
  *
  * @example
  * ```typescript
@@ -43,7 +41,7 @@ export const providers = () =>
     Layer.provide(
       Layer.mergeAll(TagProvider(), ProjectProvider(), ProjectTagProvider(), EnvironmentProvider()),
     ),
-    Layer.provideMerge(Layer.mergeAll(apiClients(), Existence.layer)),
+    Layer.provideMerge(apiClients()),
   );
 
 /**
