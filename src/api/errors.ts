@@ -18,17 +18,33 @@ export class UnexpectedResponse extends Data.TaggedError("Dokploy.UnexpectedResp
 /**
  * A Dokploy call failed in a way this provider has no specific error for.
  * `reason` is the SDK's error tag, for example `BadRequest`, `Unauthorized`
- * or `HttpClientError`. `detail` is the first part of Dokploy's message, and
- * only when it cannot carry SQL, row values or echoed input.
+ * or `HttpClientError`. It never carries Dokploy's message, which can quote
+ * SQL, row values or input. `description` is written by this provider, and
+ * only set where the router recognizes a fixed server message.
  */
 export class RequestFailed extends Data.TaggedError("Dokploy.RequestFailed")<{
   readonly operation: string;
   readonly reason: string;
-  readonly detail?: string;
+  readonly description?: string;
 }> {
   override get message() {
-    const detail = this.detail === undefined ? "" : `: ${this.detail}`;
-    return `Dokploy ${this.operation} failed (${this.reason})${detail}.`;
+    const description = this.description === undefined ? "" : `: ${this.description}`;
+    return `Dokploy ${this.operation} failed (${this.reason})${description}.`;
+  }
+}
+
+/**
+ * Dokploy answered with a 404 whose message means "not found or not
+ * permitted". It is not proof that the object is gone: a caller that wants
+ * to treat it as absence reads the object again first.
+ */
+export class NotFoundOrNotPermitted extends Data.TaggedError("Dokploy.NotFoundOrNotPermitted")<{
+  readonly operation: string;
+  readonly object: "project" | "tag";
+  readonly id: string;
+}> {
+  override get message() {
+    return `Dokploy ${this.operation} reported ${this.object} ${this.id} as missing or not permitted for this API key.`;
   }
 }
 

@@ -6,7 +6,12 @@ export * from "./Project.ts";
 export * from "./ProjectTag.ts";
 export * from "./Providers.ts";
 export * from "./Tag.ts";
-export { RequestFailed, UnexpectedResponse, type ApiError } from "./api/errors.ts";
+export {
+  NotFoundOrNotPermitted,
+  RequestFailed,
+  UnexpectedResponse,
+  type ApiError,
+} from "./api/errors.ts";
 export {
   DefaultEnvironmentProtected,
   EnvironmentNameReserved,
@@ -16,6 +21,7 @@ export {
 export { ProjectNotFound } from "./api/project.ts";
 export { TagAlreadyAssigned, TagNameTaken, TagNotFound } from "./api/tag.ts";
 export { InvalidEnvKey, UnrepresentableEnvValue, type EnvMap } from "./internal/Env.ts";
+export { ObjectGone } from "./internal/Gone.ts";
 export {
   TESTED_DOKPLOY_VERSIONS,
   TargetMismatch,

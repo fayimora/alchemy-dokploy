@@ -21,6 +21,12 @@ export interface ProjectTagAttributes {
   tagId: string;
   /** The Dokploy instance and organization the link lives in. */
   target: TargetStamp;
+  /**
+   * Whether the claim is complete. An existing link found for adoption is
+   * only a candidate until its first deploy succeeds, and destroy never
+   * detaches a candidate.
+   */
+  claimed: boolean;
 }
 
 export type ProjectTag = Resource<
@@ -36,7 +42,8 @@ export type ProjectTag = Resource<
  * the project's other tags, its ownership marker included, stay. A link that
  * already exists when no state records it is reported as someone else's,
  * because it may have been made in the dashboard, so taking it over needs
- * `adopt(true)`. Destroying an adopted link detaches the tag.
+ * `adopt(true)`; a link that appears while a new one is being made fails
+ * the deploy. Destroying an adopted link detaches the tag.
  *
  * @example
  * ```typescript
@@ -58,11 +65,27 @@ export class MarkerTagRefused extends Data.TaggedError("Dokploy.MarkerTagRefused
   }
 }
 
-const isLinked = (projectId: string, tagId: string) =>
+/** A new link was asked for, and the pair was linked before this resource could make it. */
+export class ProjectTagLinkExists extends Data.TaggedError("Dokploy.ProjectTagLinkExists")<{
+  readonly projectId: string;
+  readonly tagId: string;
+}> {
+  override get message() {
+    return `Dokploy tag ${this.tagId} was attached to project ${this.projectId} by someone else while this resource was attaching it. Adopt the link to manage it here.`;
+  }
+}
+
+/** The project's link to `tagId` with the tag's name, or `undefined`. A missing project has none. */
+const findLink = (projectId: string, tagId: string) =>
   ProjectApi.one(projectId).pipe(
-    Effect.map((project) => project.projectTags.some((link) => link.tagId === tagId)),
-    Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.succeed(false)),
+    Effect.map((project) => project.projectTags.find((link) => link.tagId === tagId)),
+    Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.undefined),
   );
+
+const refuseMarker = (link: ProjectApi.ProjectTagLink) =>
+  isMarkerName(link.tag.name)
+    ? Effect.fail(new MarkerTagRefused({ tagId: link.tagId }))
+    : Effect.void;
 
 export const ProjectTagProvider = () =>
   Provider.succeed(ProjectTag, {
@@ -79,16 +102,24 @@ export const ProjectTagProvider = () =>
       return undefined;
     }),
 
-    read: Effect.fn(function* ({ olds, output }) {
+    read: Effect.fn(function* ({ olds, output, previous }) {
       const target = yield* Target;
+      if (previous !== undefined) yield* target.bind(previous.target);
+      const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
-        yield* target.assertSame(output.target);
-        return (yield* isLinked(output.projectId, output.tagId)) ? output : undefined;
+        return (yield* findLink(output.projectId, output.tagId)) === undefined ? undefined : output;
       }
       if (olds === undefined) return undefined;
-      const stamp = yield* target.current;
-      if (!(yield* isLinked(olds.projectId, olds.tagId))) return undefined;
-      return Unowned({ projectId: olds.projectId, tagId: olds.tagId, target: stamp });
+      const link = yield* findLink(olds.projectId, olds.tagId);
+      if (link === undefined) return undefined;
+      // Refused here, before the engine records the link as a candidate.
+      yield* refuseMarker(link);
+      return Unowned({
+        projectId: olds.projectId,
+        tagId: olds.tagId,
+        target: stamp,
+        claimed: false,
+      });
     }),
 
     /**
@@ -101,38 +132,58 @@ export const ProjectTagProvider = () =>
 
     reconcile: Effect.fn(function* ({ news, output }) {
       const target = yield* Target;
-      if (output !== undefined) yield* target.assertSame(output.target);
-      const stamp = yield* target.current;
+      const stamp = yield* target.bind(output?.target);
       const tag = yield* TagApi.one(news.tagId);
       if (isMarkerName(tag.name)) return yield* new MarkerTagRefused({ tagId: news.tagId });
       const project = yield* ProjectApi.one(news.projectId);
-      const attributes = { projectId: news.projectId, tagId: news.tagId, target: stamp };
-      if (project.projectTags.some((link) => link.tagId === news.tagId)) return attributes;
+      const attributes = {
+        projectId: news.projectId,
+        tagId: news.tagId,
+        target: stamp,
+        claimed: true,
+      } satisfies ProjectTagAttributes;
+      const pair = { projectId: news.projectId, tagId: news.tagId };
+      // Without an output this is a new link, so a link that is already
+      // there belongs to someone else: another stack may be making it too.
+      const collision = new ProjectTagLinkExists(pair);
+      if (project.projectTags.some((link) => link.tagId === news.tagId)) {
+        return output === undefined ? yield* collision : attributes;
+      }
       yield* target.assertWritable;
-      yield* TagApi.assignToProject({ projectId: news.projectId, tagId: news.tagId }).pipe(
-        Effect.catchTag("Dokploy.TagAlreadyAssigned", () => Effect.void),
+      yield* TagApi.assignToProject(pair).pipe(
+        // The failed insert does not say why, so an existing output only
+        // counts it as linked when a read finds the link.
+        Effect.catchTag("Dokploy.TagAlreadyAssigned", (error) =>
+          Effect.gen(function* () {
+            if (output === undefined) return yield* collision;
+            if ((yield* findLink(news.projectId, news.tagId)) === undefined) return yield* error;
+          }),
+        ),
       );
       return attributes;
     }),
 
-    delete: Effect.fn(function* ({ output }) {
+    delete: Effect.fn(function* ({ output, session }) {
       const target = yield* Target;
-      yield* target.assertSame(output.target);
-      if (!(yield* isLinked(output.projectId, output.tagId))) return;
+      yield* target.bind(output.target);
+      if (output.claimed === false) {
+        yield* session.note("Left the tag attached: the link's adoption never completed.");
+        return;
+      }
+      const link = yield* findLink(output.projectId, output.tagId);
+      if (link === undefined) return;
+      // Checked again right before detaching: the tag may have been renamed
+      // into the marker namespace since the link was made.
+      yield* refuseMarker(link);
       yield* target.assertDeletable;
       yield* TagApi.removeFromProject({ projectId: output.projectId, tagId: output.tagId }).pipe(
         // Dokploy gives "not found" for "no permission" too, so only a read
         // that also finds no link counts as already removed.
-        Effect.catchTags({
-          "Dokploy.ProjectNotFound": (error) =>
-            Effect.flatMap(isLinked(output.projectId, output.tagId), (linked) =>
-              linked ? Effect.fail(error) : Effect.void,
-            ),
-          "Dokploy.TagNotFound": (error) =>
-            Effect.flatMap(isLinked(output.projectId, output.tagId), (linked) =>
-              linked ? Effect.fail(error) : Effect.void,
-            ),
-        }),
+        Effect.catchTag("Dokploy.NotFoundOrNotPermitted", (error) =>
+          Effect.flatMap(findLink(output.projectId, output.tagId), (still) =>
+            still === undefined ? Effect.void : Effect.fail(error),
+          ),
+        ),
       );
     }),
   });

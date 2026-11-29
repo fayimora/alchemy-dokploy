@@ -160,6 +160,25 @@ test.provider("refuses to change a tag whose state names another target", (stack
 
 // The generated name starts with the stack name, which the harness takes from
 // the test name, so this title keeps it inside the cleanup prefix.
+test.provider("replaces a tag removed outside the stack", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}tag-removed`;
+    const created = yield* stack.deploy(Tag("Removed", { name, color: "#111111" }));
+    yield* TagApi.remove(created.tagId);
+
+    // The tag id is stable, so an update never makes a new tag.
+    const program = Tag("Removed", { name, color: "#222222" });
+    expect((yield* stack.plan(program)).resources.Removed?.action).toBe("replace");
+    const replaced = yield* stack.deploy(program);
+    expect(replaced.tagId).not.toBe(created.tagId);
+    expect((yield* TagApi.one(replaced.tagId)).color).toBe("#222222");
+
+    yield* stack.destroy();
+    expect((yield* TagApi.all()).filter((tag) => tag.name === name)).toEqual([]);
+  }),
+);
+
 test.provider("alchemy-test generated name survives an interrupted create", (stack) =>
   Effect.gen(function* () {
     yield* stack.destroy();
@@ -214,7 +233,7 @@ test.provider("does not create a second tag after an interrupted create", (stack
     expect(resumed.tagId).toBe(created.tagId);
     yield* stack.destroy();
     yield* TagApi.remove(created.tagId).pipe(
-      Effect.catchTag("Dokploy.TagNotFound", () => Effect.void),
+      Effect.catchTag("Dokploy.NotFoundOrNotPermitted", () => Effect.void),
     );
   }),
 );

@@ -1,5 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Effect, Schema, SchemaIssue } from "effect";
+import { Effect, LogLevel, References, Schema, SchemaIssue } from "effect";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import { RequestFailed, UnexpectedResponse, type ApiError } from "./errors.ts";
 
 /**
@@ -13,8 +15,8 @@ export interface SdkFailure {
   readonly message: string;
 }
 
-/** Turns one kind of SDK failure into a provider error, or passes. */
-export type ErrorRule<E> = (failure: SdkFailure) => E | undefined;
+/** Turns one kind of SDK failure of `operation` into a provider error, or passes. */
+export type ErrorRule<E> = (failure: SdkFailure, operation: string) => E | undefined;
 
 type ErrorOf<Rule> = Rule extends ErrorRule<infer E> ? E : never;
 
@@ -30,7 +32,8 @@ const statusRule =
 /**
  * A 404 whose message says the object is missing. The message check keeps a
  * 404 from something else, such as a proxy in front of a wrong URL, from
- * reading as "absent".
+ * reading as "absent"; so does the rule that a 404 without a JSON body never
+ * reaches the rules (see {@link onlyJsonRefusals}).
  */
 export const whenNotFound = statusRule("NotFound");
 
@@ -38,18 +41,16 @@ export const whenNotFound = statusRule("NotFound");
 export const whenBadRequest = statusRule("BadRequest");
 
 /**
- * The part of a Dokploy error message that is safe to keep: the first line,
- * cut before any SQL, and dropped entirely when it could quote input or row
- * values.
+ * A failure with a fixed server message this provider recognizes. It becomes
+ * {@link RequestFailed} with `description`, which the provider writes; the
+ * server's own text is still dropped.
  */
-export const safeDetail = (message: string): string | undefined => {
-  const [firstLine = ""] = message.split("\n");
-  const [head = ""] = firstLine.split("Failed query");
-  const detail = head.replace(/[\s:]+$/, "").trim();
-  if (detail === "" || detail.length > 160) return undefined;
-  if (/["'`{}[\]<>$=]|params/i.test(detail)) return undefined;
-  return detail;
-};
+export const whenKnown =
+  (tag: string, message: RegExp, description: string): ErrorRule<RequestFailed> =>
+  (failure, operation) =>
+    failure._tag === tag && message.test(failure.message)
+      ? new RequestFailed({ operation, reason: tag, description })
+      : undefined;
 
 const classify = <E>(
   operation: string,
@@ -57,14 +58,10 @@ const classify = <E>(
   rules: ReadonlyArray<ErrorRule<E>>,
 ): E | RequestFailed => {
   for (const rule of rules) {
-    const error = rule(failure);
+    const error = rule(failure, operation);
     if (error !== undefined) return error;
   }
-  return new RequestFailed({
-    operation,
-    reason: failure._tag,
-    detail: safeDetail(failure.message),
-  });
+  return new RequestFailed({ operation, reason: failure._tag });
 };
 
 const formatPath = (path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>): string =>
@@ -92,18 +89,62 @@ export const decodeResponse =
       ),
     );
 
+const isJson = (contentType: string | undefined) =>
+  contentType !== undefined && /^application\/json\b/i.test(contentType);
+
+/**
+ * Dokploy answers every refusal with a JSON tRPC error. The SDK turns a
+ * plain-text body into the same `message` field, so a 400 or 404 page from
+ * a proxy could otherwise match a rule and read as, say, "absent". Such a
+ * response fails as an `HttpClientError` instead, which no rule matches.
+ */
+const onlyJsonRefusals = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
+  HttpClient.transformResponse(client, (sent) =>
+    Effect.flatMap(sent, (response) =>
+      (response.status === 400 || response.status === 404) &&
+      !isJson(response.headers["content-type"])
+        ? Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.StatusCodeError({
+                request: response.request,
+                response,
+                description: "the refusal has no JSON body, so it did not come from Dokploy",
+              }),
+            }),
+          )
+        : Effect.succeed(response),
+    ),
+  );
+
+/**
+ * Run one SDK call. The SDK's debug log lines carry the call's input and
+ * output, env values included, so the call runs with the minimum log level
+ * raised to at least `Info`, whatever the caller enabled.
+ */
+const sdkCall = <A, E, R>(self: Effect.Effect<A, E, R>) =>
+  Effect.flatMap(References.MinimumLogLevel, (level) =>
+    self.pipe(
+      Effect.updateService(HttpClient.HttpClient, onlyJsonRefusals),
+      Effect.provideService(
+        References.MinimumLogLevel,
+        LogLevel.isGreaterThanOrEqualTo(level, "Info") ? level : "Info",
+      ),
+    ),
+  );
+
 const finish =
   <A, E>(operation: string, schema: Schema.Decoder<A>, rules: ReadonlyArray<ErrorRule<E>>) =>
   <F extends SdkFailure, R>(
     self: Effect.Effect<unknown, F, R>,
-  ): Effect.Effect<A, E | ApiError, R> =>
-    self.pipe(
+  ): Effect.Effect<A, E | ApiError, R | HttpClient.HttpClient> =>
+    sdkCall(self).pipe(
       Effect.mapError((failure) => classify(operation, failure, rules)),
       Effect.flatMap(decodeResponse(operation, schema)),
     );
 
 /**
- * Finish a read: map its errors and decode its response. Reads keep the
+ * Finish a read: map its errors and decode its response. Use it for every
+ * operation that is safe to repeat, whatever its HTTP method: reads keep the
  * SDK's default retry for transient failures.
  */
 export const query = <A, Rules extends ReadonlyArray<ErrorRule<any>>>(

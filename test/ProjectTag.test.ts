@@ -1,10 +1,11 @@
 import * as Test from "@alchemy.run/test/Vitest";
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
+import type { ProviderService } from "alchemy/Provider";
 import { Effect } from "effect";
 import * as ProjectApi from "../src/api/project.ts";
 import * as TagApi from "../src/api/tag.ts";
-import { apiClients, Project, ProjectTag, providers, Tag } from "../src/index.ts";
+import { apiClients, Project, ProjectTag, Providers, providers, Tag } from "../src/index.ts";
 import { failureTag, removeLeftovers, TEST_PREFIX } from "./helpers.ts";
 
 const { test, beforeAll, afterAll } = Test.make({ providers: providers() });
@@ -97,5 +98,83 @@ test.provider("refuses to attach a project's ownership marker", (stack) =>
 
     yield* stack.destroy();
     yield* ProjectApi.remove(other.projectId);
+  }),
+);
+
+test.provider("never detaches a marker it refused to adopt", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-marked`;
+    const owner = yield* stack.deploy(Project("Owner", { name }));
+    const marker = owner.markerTagId!;
+
+    const program = Effect.gen(function* () {
+      yield* Project("Owner", { name });
+      yield* ProjectTag("Marker", { projectId: owner.projectId, tagId: marker }).pipe(adopt(true));
+    });
+    expect(yield* failureTag(stack.deploy(program))).toBe("Dokploy.MarkerTagRefused");
+    yield* stack.deploy(Project("Owner", { name }));
+    expect(yield* tagIdsOf(owner.projectId)).toEqual([marker]);
+
+    yield* stack.destroy();
+  }),
+);
+
+test.provider("fails a new link that someone else made first", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const { project } = yield* ProjectApi.create({ name: `${TEST_PREFIX}project-raced` });
+    const tag = yield* TagApi.create({ name: `${TEST_PREFIX}tag-raced` });
+    yield* TagApi.assignToProject({ projectId: project.projectId, tagId: tag.tagId });
+
+    // What a reconcile of a fresh link sees when another stack attached the
+    // pair after this one's plan found it missing.
+    const collection = yield* Providers;
+    const provider = collection.get<ProjectTag>(
+      "Dokploy.ProjectTag",
+    ) as ProviderService<ProjectTag>;
+    const pair = { projectId: project.projectId, tagId: tag.tagId };
+    const raced = provider.reconcile({
+      id: "Raced",
+      fqn: "Raced",
+      instanceId: "",
+      news: pair,
+      olds: undefined,
+      output: undefined,
+      session: { note: () => Effect.void } as never,
+      bindings: [],
+    });
+    expect(yield* failureTag(raced)).toBe("Dokploy.ProjectTagLinkExists");
+    expect(yield* tagIdsOf(project.projectId)).toEqual([tag.tagId]);
+
+    yield* ProjectApi.remove(project.projectId);
+    yield* TagApi.remove(tag.tagId);
+  }),
+);
+
+test.provider("replaces a tag removed outside the stack and links the new one", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const program = (color: string) =>
+      Effect.gen(function* () {
+        const project = yield* Project("App", { name: `${TEST_PREFIX}project-retagged` });
+        const tag = yield* Tag("Team", { name: `${TEST_PREFIX}tag-retagged`, color });
+        yield* ProjectTag("Link", { projectId: project.projectId, tagId: tag.tagId });
+        return { project, tag };
+      });
+    const first = yield* stack.deploy(program("#111111"));
+    yield* TagApi.remove(first.tag.tagId);
+
+    // The tag id is stable, so the new tag is a replacement, and the link
+    // that uses the old id replans with it.
+    const plan = yield* stack.plan(program("#222222"));
+    expect(plan.resources.Team?.action).toBe("replace");
+    const second = yield* stack.deploy(program("#222222"));
+    expect(second.tag.tagId).not.toBe(first.tag.tagId);
+    expect(yield* tagIdsOf(first.project.projectId)).toEqual(
+      [first.project.markerTagId!, second.tag.tagId].toSorted(),
+    );
+
+    yield* stack.destroy();
   }),
 );

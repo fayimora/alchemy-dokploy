@@ -7,7 +7,7 @@ import { ConfigProvider, Effect, Redacted } from "effect";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import * as ProjectApi from "../src/api/project.ts";
 import * as TagApi from "../src/api/tag.ts";
-import { apiClients, Project, Providers, providers } from "../src/index.ts";
+import { apiClients, Project, Providers, providers, Tag } from "../src/index.ts";
 import { envKeys, serializeEnv, type EnvMap } from "../src/internal/Env.ts";
 import { encodeMarker, verifiedMarker, type Marker } from "../src/internal/Ownership.ts";
 import { failure, failureTag, removeLeftovers, TEST_PREFIX } from "./helpers.ts";
@@ -53,6 +53,30 @@ const forgetAttributes = (stack: Stack, fqn: string) =>
       value: { ...row, status: "creating", attr: undefined } as typeof row,
     });
   });
+
+/** Rewrite the attributes in a state row, as a run that stopped part way leaves them. */
+const rewriteAttributes = (
+  stack: Stack,
+  fqn: string,
+  change: (attr: Record<string, unknown>) => Record<string, unknown>,
+) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const row = yield* state.get(stateKey(stack, fqn));
+    if (row === undefined || !("attr" in row) || row.attr === undefined) {
+      return yield* Effect.die("no state row");
+    }
+    yield* state.set({
+      ...stateKey(stack, fqn),
+      value: { ...row, attr: change(row.attr as Record<string, unknown>) } as typeof row,
+    });
+  });
+
+/** The Project provider, as the engine holds it. */
+const projectProvider = Effect.map(
+  Providers,
+  (collection) => collection.get<Project>("Dokploy.Project") as ProviderService<Project>,
+);
 
 /** The Project provider's `list`, run with `DOKPLOY_NUKE_ORIGIN` set to `origin` or unset. */
 const listProjects = (origin: string | undefined) =>
@@ -140,7 +164,7 @@ test.provider("creates, plans a no-op, updates in place and deletes", (stack) =>
   }),
 );
 
-test.provider("finds its project again after the state is lost", (stack) =>
+test.provider("takes its project back by id after the state is lost", (stack) =>
   Effect.gen(function* () {
     yield* stack.destroy();
     const name = `${TEST_PREFIX}project-lost-state`;
@@ -149,14 +173,24 @@ test.provider("finds its project again after the state is lost", (stack) =>
     const state = yield* yield* State.State;
     yield* state.delete(stateKey(stack, "Lost"));
 
-    const recovered = yield* stack.deploy(Project("Lost", { name }));
+    // Without state, a marker alone claims nothing: it reads the same on any
+    // instance the credentials reach. A new project is created instead.
+    const fresh = yield* stack.deploy(Project("Lost", { name }));
+    expect(fresh.projectId).not.toBe(created.projectId);
+    yield* stack.destroy();
+    expect(yield* findProject(fresh.projectId)).toBe(undefined);
+    expect((yield* findProject(created.projectId))!.projectTags).toHaveLength(1);
+
+    // Naming the project by id takes it back as this resource's own: its
+    // marker names this stack, stage and logical id, so no adoption is needed.
+    const recovered = yield* stack.deploy(Project("Lost", { name, projectId: created.projectId }));
     expect(recovered.projectId).toBe(created.projectId);
     expect(recovered.markerTagId).toBe(created.markerTagId);
     expect(recovered.adopted).toBe(false);
-    expect((yield* ProjectApi.all()).filter((project) => project.name === name)).toHaveLength(1);
 
     yield* stack.destroy();
     expect(yield* findProject(created.projectId)).toBe(undefined);
+    expect(yield* tagExists(created.markerTagId!)).toBe(false);
   }),
 );
 
@@ -230,7 +264,7 @@ test.provider("does not list or claim a duplicate of its project", (stack) =>
 
     const state = yield* yield* State.State;
     yield* state.delete(stateKey(stack, "Source"));
-    const recovered = yield* stack.deploy(Project("Source", { name }));
+    const recovered = yield* stack.deploy(Project("Source", { name, projectId: source.projectId }));
     expect(recovered.projectId).toBe(source.projectId);
 
     yield* stack.destroy();
@@ -349,11 +383,11 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
     const { project, environment } = yield* ProjectApi.create({
       name,
       description: "made by hand",
-      env: "KEEP=one\nEXTRA=two",
+      env: Redacted.make("KEEP=one\nEXTRA=two"),
     });
     yield* EnvironmentApi.update({
       environmentId: environment.environmentId,
-      env: "DEFAULT_ONLY=x",
+      env: Redacted.make("DEFAULT_ONLY=x"),
     });
     const projectId = project.projectId;
 
@@ -384,6 +418,17 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
     });
     expect((yield* findProject(projectId))!.projectTags).toHaveLength(0);
 
+    // A refused adoption leaves nothing a destroy could act on, even with
+    // deleteAdopted set.
+    const deleting = Project("Adopted", { projectId, env: { KEEP: "one" }, deleteAdopted: true });
+    expect(yield* failureTag(stack.deploy(deleting.pipe(adopt(true))))).toBe(
+      "Dokploy.AdoptionWouldDropEnvKeys",
+    );
+    yield* stack.destroy();
+    const untouched = (yield* findProject(projectId))!;
+    expect(untouched.description).toBe("made by hand");
+    expect(Redacted.value(untouched.env) === "KEEP=one\nEXTRA=two").toBe(true);
+
     const props = {
       projectId,
       description: "managed now",
@@ -399,6 +444,16 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
     const marker = verifiedMarker(claimed, ownerOf(stack, "Adopted"));
     expect(marker).toMatchObject({ origin: "adopted", tagId: adopted.markerTagId });
 
+    // A retry of the first adoption, after a run that attached the marker
+    // and lost its answer, still only claims the project.
+    yield* rewriteAttributes(stack, "Adopted", (attr) => ({ ...attr, claimed: false }));
+    const retried = yield* stack.deploy(Project("Adopted", props).pipe(adopt(true)));
+    expect(retried).toMatchObject({ markerTagId: adopted.markerTagId, claimed: true });
+    const afterRetry = (yield* findProject(projectId))!;
+    expect(afterRetry.description).toBe("made by hand");
+    expect(Redacted.value(afterRetry.env) === "KEEP=one\nEXTRA=two").toBe(true);
+    expect(afterRetry.projectTags).toHaveLength(1);
+
     // The next deploy applies the props.
     expect((yield* stack.plan(Project("Adopted", props))).resources.Adopted?.action).toBe("update");
     yield* stack.deploy(Project("Adopted", props));
@@ -411,7 +466,22 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
     expect(kept.projectTags).toHaveLength(0);
     expect(yield* tagExists(adopted.markerTagId!)).toBe(false);
 
-    yield* stack.deploy(Project("Adopted", { ...props, deleteAdopted: true }).pipe(adopt(true)));
+    // A candidate whose claim never completed is never deleted, even with
+    // deleteAdopted set: here the state of a run that stopped before its
+    // first reconcile.
+    const deleteProps = { ...props, deleteAdopted: true };
+    yield* stack.deploy(Project("Adopted", deleteProps).pipe(adopt(true)));
+    const markerTagId = (yield* findProject(projectId))!.projectTags[0]!.tagId;
+    yield* TagApi.remove(markerTagId);
+    yield* rewriteAttributes(stack, "Adopted", (attr) => ({
+      ...attr,
+      claimed: false,
+      markerTagId: undefined,
+    }));
+    yield* stack.destroy();
+    expect((yield* findProject(projectId))!.description).toBe("managed now");
+
+    yield* stack.deploy(Project("Adopted", deleteProps).pipe(adopt(true)));
     yield* stack.destroy();
     expect(yield* findProject(projectId)).toBe(undefined);
   }),
@@ -436,6 +506,99 @@ test.provider("refuses to delete a project that holds another environment", (sta
     yield* stack.destroy();
     expect(yield* findProject(created.projectId)).toBe(undefined);
     expect(yield* tagExists(created.markerTagId!)).toBe(false);
+  }),
+);
+
+test.provider("deletes a project only while its markers name this resource alone", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-transferred`;
+    const created = yield* stack.deploy(Project("Moved", { name }));
+    const foreign = yield* attachMarker(created.projectId, {
+      origin: "adopted",
+      stack: `${TEST_PREFIX}other-stack`,
+      stage: "other-stage",
+      logicalId: "Taker",
+    });
+
+    // Another owner's marker is refused, not joined by a second one.
+    expect(yield* failureTag(stack.deploy(Project("Moved", { name, description: "x" })))).toBe(
+      "Dokploy.ProjectOwnedElsewhere",
+    );
+    expect((yield* findProject(created.projectId))!.projectTags).toHaveLength(2);
+    expect(yield* failureTag(stack.destroy())).toBe("Dokploy.ProjectOwnershipChanged");
+    expect((yield* findProject(created.projectId))!.projectId).toBe(created.projectId);
+
+    // Nuke deletes what `list` returned, so the listed marker must still be
+    // there when it does.
+    yield* TagApi.remove(foreign);
+    const listed = (yield* listProjects(created.target.origin)).find(
+      (project) => project.projectId === created.projectId,
+    )!;
+    yield* TagApi.remove(created.markerTagId!);
+    const provider = yield* projectProvider;
+    const nuke = provider.delete({
+      id: "Moved",
+      fqn: "Moved",
+      instanceId: "",
+      olds: listed as never,
+      output: listed,
+      session: { note: () => Effect.void } as never,
+      bindings: [],
+      force: true,
+    });
+    expect(yield* failureTag(nuke)).toBe("Dokploy.ProjectOwnershipChanged");
+    expect((yield* findProject(created.projectId))!.projectId).toBe(created.projectId);
+
+    yield* ProjectApi.remove(created.projectId);
+    yield* stack.destroy();
+  }),
+);
+
+test.provider("checks the project id before applying resolved props", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-pinned`;
+    const created = yield* stack.deploy(Project("Pinned", { name, description: "first" }));
+    const { project: other } = yield* ProjectApi.create({ name: `${TEST_PREFIX}project-pin-b` });
+
+    // The description is not known until the tag exists, so the plan cannot
+    // compare every prop; the id change is still refused before any write.
+    const changed = Effect.gen(function* () {
+      const tag = yield* Tag("Upstream", { name: `${TEST_PREFIX}tag-upstream` });
+      return yield* Project("Pinned", {
+        name,
+        projectId: other.projectId,
+        description: tag.name,
+      });
+    });
+    expect(yield* failureTag(stack.deploy(changed))).toBe("Dokploy.ProjectIdChanged");
+    expect((yield* findProject(created.projectId))!.description).toBe("first");
+    expect((yield* findProject(other.projectId))!.description).not.toBe(
+      `${TEST_PREFIX}tag-upstream`,
+    );
+
+    yield* stack.destroy();
+    yield* ProjectApi.remove(other.projectId);
+  }),
+);
+
+test.provider("replaces a project removed outside the stack", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-removed`;
+    const created = yield* stack.deploy(Project("Removed", { name, description: "first" }));
+    yield* ProjectApi.remove(created.projectId);
+
+    // The project id is stable, so an update never makes a new project.
+    const program = Project("Removed", { name, description: "second" });
+    expect((yield* stack.plan(program)).resources.Removed?.action).toBe("replace");
+    const replaced = yield* stack.deploy(program);
+    expect(replaced.projectId).not.toBe(created.projectId);
+    expect((yield* findProject(replaced.projectId))!.description).toBe("second");
+
+    yield* stack.destroy();
+    expect(yield* findProject(replaced.projectId)).toBe(undefined);
   }),
 );
 

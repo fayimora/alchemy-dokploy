@@ -8,7 +8,7 @@ A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), bu
 
 ### `Dokploy.Tag`
 
-A tag, unique by name in the organization. Deploying over an existing tag needs `adopt(true)`. An adopted tag is kept on destroy unless `deleteAdopted` is set.
+A tag, unique by name in the organization. Deploying over an existing tag needs `adopt(true)`. An adopted tag is kept on destroy unless `deleteAdopted` is set. A tag removed outside the stack is replaced with a new one on the next deploy, so whatever uses its id is replanned.
 
 ### `Dokploy.Project`
 
@@ -23,11 +23,12 @@ const project = yield* Dokploy.Project("App", {
 });
 ```
 
-- `env` and `defaultEnvironment.env` each own the whole env string when given, so keys left out are removed. When omitted, the live env is left alone. Keys must be variable names (`[A-Za-z_][A-Za-z0-9_]*`). Values are written so that Dokploy's parser reads them back unchanged, `${{project.NAME}}` references included; a value that no quoting can carry is refused with `UnrepresentableEnvValue`.
-- The attributes are `projectId`, `name`, `description`, `defaultEnvironmentId`, `defaultEnvironmentDescription`, `envRevision`, `defaultEnvironmentEnvRevision`, `markerTagId`, `target` and `adopted`. Env values never appear in them. `envRevision` is the SHA-256 of the env string, present only when the env is managed, so a workload can tell that it changed. A digest of a secret with little entropy can be guessed, so treat state as secret. The props themselves, env values included, are kept in state as the engine stores them.
-- Dokploy project names are not unique, so ownership is recorded in a tag the provider attaches to the project. Its name is `alchemy-owner/v1/<created|adopted>/<stack>/<stage>/<logical id>/<project id>`, each part percent-encoded. A marker counts only on the project whose id it names, so a copy made with `project.duplicate`, or the same tag attached to another project, does not read as owned. After lost state the project is found by its marker; after a crash between the create and the marker, by its generated name. A name you chose is never taken as proof.
-- Adopt an existing project by id: `Dokploy.Project("Legacy", { projectId: "..." }).pipe(adopt(true))`. Adoption fails with `ProjectOwnedElsewhere` when the project already carries a marker for another stack, stage or logical id, so a project never has two owners. The first deploy only attaches the marker, and fails with `AdoptionWouldDropEnvKeys` (naming the keys, not the values) if a managed env lacks keys the live env has. Later deploys apply the props. An adopted project is kept on destroy, without its marker, unless `deleteAdopted` is set.
-- Destroy fails closed: it deletes only a project that has nothing but its default environment, with no services in it, and only with an `owner` or `admin` key. Otherwise it fails with `ProjectNotEmpty` or `ProjectDeleteNotPermitted`.
+- `env` and `defaultEnvironment.env` each own the whole env string when given, so keys left out are removed. When omitted, the live env is left alone. Keys must be variable names (`[A-Za-z_][A-Za-z0-9_]*`). Values are written so that Dokploy's parser reads them back unchanged, `${{project.NAME}}` references included; the whole string is parsed again with Dokploy's parser before it is written. A value that does not read back unchanged, alone or next to the other keys, is refused with `UnrepresentableEnvValue`, which names the key and never the value. An empty map clears the env.
+- The attributes are `projectId`, `name`, `description`, `defaultEnvironmentId`, `defaultEnvironmentDescription`, `envRevision`, `defaultEnvironmentEnvRevision`, `markerTagId`, `target`, `adopted` and `claimed`. Env values never appear in them. `envRevision` is the SHA-256 of the env string, present only when the env is managed, so a workload can tell that it changed. A digest of a secret with little entropy can be guessed, so treat state as secret. The props themselves, env values included, are kept in state as the engine stores them.
+- Dokploy project names are not unique, so ownership is recorded in a tag the provider attaches to the project. Its name is `alchemy-owner/v1/<created|adopted>/<stack>/<stage>/<logical id>/<project id>`, each part percent-encoded. A marker counts only on the project whose id it names, so a copy made with `project.duplicate`, or the same tag attached to another project, does not read as owned. Without state, a project is found again only by the name generated for the resource, which ends in its instance id, as after a crash between the create and the state write. A marker alone is not enough, because it reads the same on whichever instance the credentials reach, and a name you chose is never taken as proof. After lost state, set `projectId` to the project's id: a project whose marker names this stack, stage and logical id is then taken back as the resource's own, without `adopt(true)`.
+- Adopt an existing project by id: `Dokploy.Project("Legacy", { projectId: "..." }).pipe(adopt(true))`. Adoption fails with `ProjectOwnedElsewhere` when the project already carries a marker for another stack, stage or logical id, so a project never has two owners; a deploy that finds such a marker on a project it manages fails the same way rather than add a second one. Adoption also fails, before anything is recorded, with `AdoptionWouldDropEnvKeys` (naming the keys, not the values) if a managed env lacks keys the live env has. The first deploy only attaches the marker, even when it is retried. Later deploys apply the props. An adopted project is kept on destroy, without its marker, unless `deleteAdopted` is set. Until its first deploy succeeds, an adopted project is only a candidate (`claimed: false`), and destroy leaves it alone.
+- Destroy fails closed: it deletes only a project that has nothing but its default environment, with no services in it, and only with an `owner` or `admin` key. Otherwise it fails with `ProjectNotEmpty` or `ProjectDeleteNotPermitted`. Right before the delete it reads the markers again: they must still name this resource and no other owner, or, under nuke, still include the `created` marker that `list` found. Otherwise it fails with `ProjectOwnershipChanged` and the project stays.
+- A project removed outside the stack is replaced with a new one on the next deploy, so whatever uses its id is replanned. One declared by `projectId` cannot be replaced, so the deploy fails with `ObjectGone`.
 - `Dokploy.Project.lookup({ projectId })` reads a project without managing it.
 - For `alchemy unsafe nuke`, `list` returns every project an Alchemy stack created on the target, from any stack and stage, because nuke scans with a placeholder stage. It runs only when `DOKPLOY_NUKE_ORIGIN` is set to the origin of `DOKPLOY_URL`. Adopted projects are never listed.
 
@@ -45,16 +46,26 @@ const staging = yield* Dokploy.Environment("Staging", {
 ```
 
 - Changing `projectId` replaces the environment. Changing `name`, `description` or `env` updates it in place. `env` follows the same rules as on `Project`: given, it owns the whole string; omitted, the live env is left alone.
-- The attributes are `environmentId`, `projectId`, `name`, `description`, `envRevision` (present only when `env` is managed), `target` and `adopted`.
+- The attributes are `environmentId`, `projectId`, `name`, `description`, `envRevision` (present only when `env` is managed), `target`, `adopted` and `claimed`.
 - Environments have no place for an ownership marker, so ownership is the id in state. After a crash between the create and the state write, the environment is found again by its generated name. Dokploy allows several environments with one name in a project, so a name you chose is never claimed: a new environment is created next to it. Adopt the existing one by id instead.
-- Adopt an existing environment by id: `Dokploy.Environment("Preview", { projectId, environmentId: "..." }).pipe(adopt(true))`. It must belong to `projectId` (`EnvironmentNotInProject` otherwise) and to the target's organization. The first deploy changes nothing, and fails with `EnvironmentAdoptionWouldDropEnvKeys` (naming the keys, not the values) if `env` lacks keys the live env has. Later deploys apply the props. An adopted environment is kept on destroy unless `deleteAdopted` is set.
+- Adopt an existing environment by id: `Dokploy.Environment("Preview", { projectId, environmentId: "..." }).pipe(adopt(true))`. It must belong to `projectId` (`EnvironmentNotInProject` otherwise) and to the target's organization. Adoption fails, before anything is recorded, with `EnvironmentAdoptionWouldDropEnvKeys` (naming the keys, not the values) if `env` lacks keys the live env has. The first deploy changes nothing, even when it is retried. Later deploys apply the props. An adopted environment is kept on destroy unless `deleteAdopted` is set, and one whose first deploy never succeeded is left alone.
 - Destroy fails closed: it re-reads the environment and refuses with `EnvironmentNotEmpty` while it holds any service. An environment or project that is already gone counts as deleted.
+- An environment removed outside the stack is replaced with a new one on the next deploy. One declared by `environmentId` cannot be replaced, so the deploy fails with `ObjectGone`.
 - `Dokploy.Environment.lookup({ environmentId })` reads an environment without managing it.
 - Nuke never lists environments, because nothing marks who owns one. Nuke deletes environments before projects.
 
 ### `Dokploy.ProjectTag`
 
-Attaches a tag to a project: `Dokploy.ProjectTag("AppTeam", { projectId, tagId })`. Changing either id replaces the link. Removing it detaches only that tag. A link that already exists when no state records it needs `adopt(true)`. It refuses to attach a project ownership marker. Nuke never lists links.
+Attaches a tag to a project: `Dokploy.ProjectTag("AppTeam", { projectId, tagId })`. Changing either id replaces the link. Removing it detaches only that tag. A link that already exists when no state records it needs `adopt(true)`; one that appears while a new link is being made fails with `ProjectTagLinkExists`. It refuses to attach or detach a project ownership marker, and never detaches a link whose adoption did not complete. Nuke never lists links.
+
+### Errors
+
+- A failed request that the provider does not recognize is `RequestFailed`, with the operation and the SDK's error tag (`BadRequest`, `NotFound`, ...). It carries none of Dokploy's text, which can quote input or SQL; a refusal the provider knows gets a `description` in its own words.
+- Dokploy answers some writes, such as `tag.update` and `tag.remove`, with the same 404 for "not found" and "not permitted". That is `NotFoundOrNotPermitted`, never read as absent.
+- A 400 or 404 without a JSON body did not come from Dokploy, so it never reads as absent either.
+- Writes are sent once and never retried, since Dokploy has no idempotency key.
+- SDK calls run with the log level raised to at least `Info`, so the SDK's debug lines, which carry payloads such as env strings, never reach the log.
+- The HTTP client refuses redirects: `fetch` keeps the `x-api-key` header on a redirect to another origin.
 
 ## Development
 

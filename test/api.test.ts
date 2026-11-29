@@ -1,7 +1,8 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Layer, Logger, Redacted, References } from "effect";
 import * as EnvironmentApi from "../src/api/environment.ts";
-import { safeDetail } from "../src/api/operation.ts";
+import { RequestFailed } from "../src/api/errors.ts";
 import * as ProjectApi from "../src/api/project.ts";
 import * as SettingsApi from "../src/api/settings.ts";
 import * as TagApi from "../src/api/tag.ts";
@@ -152,7 +153,7 @@ describe("error mapping", () => {
         { status: 404, body: "<html>Not Found</html>" },
         ProjectApi.one("p"),
       );
-      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "NotFound" });
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "HttpClientError" });
     }),
   );
 
@@ -218,23 +219,181 @@ describe("error mapping", () => {
   );
 });
 
-describe("safeDetail", () => {
-  it("keeps a plain sentence", () => {
-    expect(safeDetail("You cannot delete the default environment")).toBe(
-      "You cannot delete the default environment",
-    );
-  });
+describe("error text", () => {
+  const canary = "alchemy-test-canary-7f3a";
 
-  it("cuts the SQL and the row values off", () => {
-    const message = fixtureReply("tag.create.duplicate").body as { message: string };
-    expect(safeDetail(message.message)).toBe("Error creating tag");
-  });
+  it.effect("keeps none of Dokploy's text in RequestFailed", () =>
+    Effect.gen(function* () {
+      const error = yield* fail(
+        "project.update",
+        {
+          status: 400,
+          body: { message: `Error updating project: ${canary}`, code: "BAD_REQUEST" },
+        },
+        ProjectApi.update({ projectId: "p", name: "n" }),
+      );
+      expect(error).toEqual(
+        new RequestFailed({ operation: "project.update", reason: "BadRequest" }),
+      );
+      expect(`${error.message} ${JSON.stringify(error)} ${String(error)}`).not.toContain(canary);
+    }),
+  );
 
-  it("drops a message that could quote input", () => {
-    expect(safeDetail("You cannot create a environment with the name 'production'")).toBe(
-      undefined,
-    );
-    expect(safeDetail('[{"code":"invalid_type","path":["name"]}]')).toBe(undefined);
-    expect(safeDetail("")).toBe(undefined);
-  });
+  it.effect("describes a known refusal in the provider's own words", () =>
+    Effect.gen(function* () {
+      const error = yield* fail(
+        "environment.update",
+        fixtureReply("environment.update.not-found"),
+        EnvironmentApi.update({ environmentId: "e", description: "d" }),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect(error.message).toContain("environment.update");
+      expect((error as RequestFailed).description).toBeDefined();
+    }),
+  );
+
+  it.effect.each([
+    [
+      "tag.update",
+      (): Effect.Effect<unknown, unknown, any> => TagApi.update({ tagId: "t", name: "n" }),
+    ],
+    ["tag.remove", (): Effect.Effect<unknown, unknown, any> => TagApi.remove("t")],
+  ] as const)("reads a 404 from %s as not found or not permitted", ([procedure, call]) =>
+    Effect.gen(function* () {
+      const error = yield* fail(
+        procedure,
+        {
+          status: 404,
+          body: {
+            message: "Tag not found or you don't have permission to modify it",
+            code: "NOT_FOUND",
+          },
+        },
+        call(),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotFoundOrNotPermitted",
+        operation: procedure,
+        object: "tag",
+        id: "t",
+      });
+    }),
+  );
+
+  it.effect.each([
+    [
+      "project.one",
+      "Project not found",
+      (): Effect.Effect<unknown, unknown, any> => ProjectApi.one("p"),
+    ],
+    ["tag.one", "Tag not found", (): Effect.Effect<unknown, unknown, any> => TagApi.one("t")],
+  ] as const)("does not read a plain-text 404 from %s as absent", ([procedure, text, call]) =>
+    Effect.gen(function* () {
+      // The same words Dokploy uses, but as a plain-text page from a proxy.
+      const error = yield* fail(procedure, { status: 404, body: text }, call());
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+    }),
+  );
+
+  it.effect("sends a write that fails with a retryable status only once", () =>
+    Effect.gen(function* () {
+      const fake = fakeDokploy({
+        "tag.create": { status: 503, body: { message: "busy", code: "SERVICE_UNAVAILABLE" } },
+      });
+      const error = yield* Effect.flip(
+        TagApi.create({ name: "n" }).pipe(Effect.provide(fake.layer)),
+      );
+      expect(error._tag).toBe("Dokploy.RequestFailed");
+      expect(fake.calls["tag.create"]).toBe(1);
+    }),
+  );
+});
+
+/** The debug layer of the `@distilled.cloud/core` copy the SDK uses, which logs each call. */
+const telemetryDebug = Effect.promise(async () => {
+  const coreDir = new URL("../../core/", import.meta.resolve("@distilled.cloud/dokploy"));
+  const module = (await import(new URL("lib/telemetry-debug.js", coreDir).href)) as {
+    readonly TelemetryDebug: { readonly layer: Layer.Layer<never> };
+  };
+  return module.TelemetryDebug.layer;
+});
+
+const projectReply = (change: (body: any) => void = () => {}): Reply => {
+  const body: any = {
+    projectId: "p",
+    name: "n",
+    description: null,
+    organizationId: "o",
+    env: "",
+    projectTags: [],
+    environments: [
+      {
+        environmentId: "e",
+        name: "production",
+        isDefault: true,
+        applications: [],
+        compose: [],
+        libsql: [],
+        mariadb: [],
+        mongo: [],
+        mysql: [],
+        postgres: [],
+        redis: [],
+      },
+    ],
+  };
+  change(body);
+  return { status: 200, body };
+};
+
+describe("logging", () => {
+  it.effect("never logs a payload, even with the SDK's debug logging on", () =>
+    Effect.gen(function* () {
+      const canary = "alchemy-test-env-canary-91c2";
+      const logged: Array<string> = [];
+      const collector = Logger.make((options) => {
+        logged.push(`${Logger.formatLogFmt.log(options)}\n${Logger.formatJson.log(options)}`);
+      });
+      const debug = Layer.mergeAll(
+        fakeDokploy({
+          "project.one": projectReply((body) => {
+            body.env = `SECRET=${canary}`;
+          }),
+        }).layer,
+        Logger.layer([collector]),
+        Layer.succeed(References.MinimumLogLevel, "Debug"),
+        yield* telemetryDebug,
+      );
+
+      // The same call straight through the SDK logs the env, so the capture works.
+      yield* Dokploy.project.getProject({ projectId: "p" }).pipe(Effect.provide(debug));
+      expect(logged.some((line) => line.includes(canary))).toBe(true);
+
+      logged.length = 0;
+      const project = yield* ProjectApi.one("p").pipe(Effect.provide(debug));
+      expect(Redacted.value(project.env)).toBe(`SECRET=${canary}`);
+      expect(logged.some((line) => line.includes(canary))).toBe(false);
+    }),
+  );
+});
+
+describe("workload lists", () => {
+  it.effect("decode to counts and drop every field of a workload", () =>
+    Effect.gen(function* () {
+      const canary = "alchemy-test-workload-canary-4d8e";
+      const project = yield* against(
+        "project.one",
+        projectReply((body) => {
+          body.environments[0].applications = [
+            { applicationId: "a1", name: "app", env: `TOKEN=${canary}` },
+            { applicationId: "a2", name: "worker" },
+          ];
+          body.environments[0].redis = [{ redisId: "r1", databasePassword: canary }];
+        }),
+        ProjectApi.one("p"),
+      );
+      expect(project.environments[0]).toMatchObject({ applications: 2, redis: 1, compose: 0 });
+      expect(JSON.stringify(project)).not.toContain(canary);
+    }),
+  );
 });

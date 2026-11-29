@@ -3,8 +3,8 @@ import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Effect } from "effect";
-import { RequestFailed } from "./api/errors.ts";
 import * as TagApi from "./api/tag.ts";
+import { ObjectGone } from "./internal/Gone.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -33,6 +33,12 @@ export interface TagAttributes {
   target: TargetStamp;
   /** Whether this stack adopted an existing tag rather than creating it. */
   adopted: boolean;
+  /**
+   * Whether the claim is complete. An existing tag found for adoption is
+   * only a candidate until its first deploy succeeds, and destroy never
+   * deletes a candidate.
+   */
+  claimed: boolean;
 }
 
 /** Find a tag this stack does not manage, by id or by its unique name. */
@@ -48,6 +54,9 @@ export type Tag = Resource<"Dokploy.Tag", TagProps, TagAttributes, never, Provid
  * ownership, so deploying over an existing tag fails unless the declaration
  * is wrapped in `adopt(true)`. An adopted tag is kept on destroy unless
  * `deleteAdopted` is set.
+ *
+ * A tag removed outside the stack is replaced with a new one on the next
+ * deploy, so whatever uses its id is replanned.
  *
  * @example
  * ```typescript
@@ -66,14 +75,14 @@ export const Tag = Resource<Tag>("Dokploy.Tag");
 
 const toAttributes = (
   row: TagApi.TagRow,
-  target: TargetStamp,
-  adopted: boolean,
+  observed: { readonly target: TargetStamp; readonly adopted: boolean; readonly claimed: boolean },
 ): TagAttributes => ({
   tagId: row.tagId,
   name: row.name,
   color: row.color,
-  target,
-  adopted,
+  target: observed.target,
+  adopted: observed.adopted,
+  claimed: observed.claimed,
 });
 
 const findById = (tagId: string) =>
@@ -86,14 +95,23 @@ export const TagProvider = () =>
   Provider.succeed(Tag, {
     stables: ["tagId", "target"],
 
-    read: Effect.fn(function* ({ id, instanceId, olds, output }) {
+    diff: Effect.fn(function* ({ output }) {
+      if (output === undefined) return undefined;
+      yield* (yield* Target).bind(output.target);
+      // The tag id is stable, so a tag that is gone is replaced, not
+      // recreated by an update: everything that uses the old id replans.
+      if ((yield* findById(output.tagId)) === undefined) return { action: "replace" as const };
+      return undefined;
+    }),
+
+    read: Effect.fn(function* ({ id, instanceId, olds, output, previous }) {
       const target = yield* Target;
+      if (previous !== undefined) yield* target.bind(previous.target);
+      const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
-        yield* target.assertSame(output.target);
         const live = yield* findById(output.tagId);
-        return live === undefined ? undefined : toAttributes(live, output.target, output.adopted);
+        return live === undefined ? undefined : toAttributes(live, output);
       }
-      const stamp = yield* target.current;
       const explicitName = olds?.name;
       const name = explicitName ?? (yield* createPhysicalName({ id, instanceId }));
       const live = yield* findByName(name);
@@ -102,14 +120,16 @@ export const TagProvider = () =>
       // the tag an interrupted create of this resource made. A name the user
       // chose can belong to anyone.
       return explicitName === undefined
-        ? toAttributes(live, stamp, false)
-        : Unowned(toAttributes(live, stamp, true));
+        ? toAttributes(live, { target: stamp, adopted: false, claimed: true })
+        : Unowned(toAttributes(live, { target: stamp, adopted: true, claimed: false }));
     }),
 
     lookup: Effect.fn(function* (key) {
-      const stamp = yield* (yield* Target).current;
+      const stamp = yield* (yield* Target).bind();
       const live = "tagId" in key ? yield* findById(key.tagId) : yield* findByName(key.name);
-      return live === undefined ? undefined : toAttributes(live, stamp, false);
+      return live === undefined
+        ? undefined
+        : toAttributes(live, { target: stamp, adopted: false, claimed: false });
     }),
 
     /**
@@ -120,30 +140,36 @@ export const TagProvider = () =>
 
     reconcile: Effect.fn(function* ({ id, instanceId, news, output }) {
       const target = yield* Target;
-      if (output !== undefined) yield* target.assertSame(output.target);
-      const stamp = yield* target.current;
+      const stamp = yield* target.bind(output?.target);
       const props: TagProps = news ?? {};
       const name = props.name ?? output?.name ?? (yield* createPhysicalName({ id, instanceId }));
-      const live = output === undefined ? undefined : yield* findById(output.tagId);
 
-      if (live === undefined) {
+      if (output === undefined) {
         yield* target.assertWritable;
         const created = yield* TagApi.create({ name, color: props.color });
-        return toAttributes(created, stamp, false);
+        return toAttributes(created, { target: stamp, adopted: false, claimed: true });
       }
 
-      const adopted = output?.adopted ?? false;
+      const live = yield* findById(output.tagId);
+      if (live === undefined) {
+        return yield* new ObjectGone({ object: "tag", id: output.tagId, replaceable: true });
+      }
+      const observed = { target: stamp, adopted: output.adopted, claimed: true };
       const rename = live.name !== name;
       const recolor = props.color !== undefined && live.color !== props.color;
-      if (!rename && !recolor) return toAttributes(live, stamp, adopted);
+      if (!rename && !recolor) return toAttributes(live, observed);
       yield* target.assertWritable;
       const updated = yield* TagApi.update({ tagId: live.tagId, name, color: props.color });
-      return toAttributes(updated, stamp, adopted);
+      return toAttributes(updated, observed);
     }),
 
     delete: Effect.fn(function* ({ olds, output, session }) {
       const target = yield* Target;
-      yield* target.assertSame(output.target);
+      yield* target.bind(output.target);
+      if (output.claimed === false) {
+        yield* session.note(`Left tag ${output.name} alone: its adoption never completed.`);
+        return;
+      }
       if (output.adopted && olds?.deleteAdopted !== true) {
         yield* session.note(`Kept adopted tag ${output.name}. Set deleteAdopted to delete it.`);
         return;
@@ -152,17 +178,9 @@ export const TagProvider = () =>
       yield* TagApi.remove(output.tagId).pipe(
         // `tag.remove` gives the same 404 for "missing" and "not allowed", so
         // only a read that also finds nothing counts as already deleted.
-        Effect.catchTag("Dokploy.TagNotFound", () =>
+        Effect.catchTag("Dokploy.NotFoundOrNotPermitted", (error) =>
           Effect.flatMap(findById(output.tagId), (live) =>
-            live === undefined
-              ? Effect.void
-              : Effect.fail(
-                  new RequestFailed({
-                    operation: "tag.remove",
-                    reason: "NotFound",
-                    detail: "the tag still exists",
-                  }),
-                ),
+            live === undefined ? Effect.void : Effect.fail(error),
           ),
         ),
       );

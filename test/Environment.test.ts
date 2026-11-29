@@ -7,7 +7,7 @@ import { Effect, Redacted, Schema } from "effect";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import { mutation } from "../src/api/operation.ts";
 import * as ProjectApi from "../src/api/project.ts";
-import { apiClients, Environment, Project, providers } from "../src/index.ts";
+import { apiClients, Environment, Project, providers, Tag } from "../src/index.ts";
 import { envKeys, serializeEnv, type EnvMap } from "../src/internal/Env.ts";
 import { failure, failureTag, removeLeftovers, TEST_PREFIX } from "./helpers.ts";
 
@@ -237,7 +237,7 @@ test.provider("adopts an environment by id only when asked and keeps it on destr
       description: "made by hand",
     });
     const environmentId = made.environmentId;
-    yield* EnvironmentApi.update({ environmentId, env: "KEEP=one\nEXTRA=two" });
+    yield* EnvironmentApi.update({ environmentId, env: Redacted.make("KEEP=one\nEXTRA=two") });
 
     expect(
       yield* failureTag(stack.deploy(Environment("Adopted", { projectId, environmentId }))),
@@ -256,6 +256,22 @@ test.provider("adopts an environment by id only when asked and keeps it on destr
       keys: ["EXTRA"],
     });
     expect(String((dropping as Error).message)).not.toContain("two");
+
+    // A refused adoption leaves nothing a destroy could act on, even with
+    // deleteAdopted set.
+    const deleting = Environment("Adopted", {
+      projectId,
+      environmentId,
+      env: { KEEP: "one" },
+      deleteAdopted: true,
+    });
+    expect(yield* failureTag(stack.deploy(deleting.pipe(adopt(true))))).toBe(
+      "Dokploy.EnvironmentAdoptionWouldDropEnvKeys",
+    );
+    yield* stack.destroy();
+    const untouched = (yield* findEnvironment(environmentId))!;
+    expect(untouched.description).toBe("made by hand");
+    expect(Redacted.value(untouched.env) === "KEEP=one\nEXTRA=two").toBe(true);
 
     const props = {
       projectId,
@@ -383,12 +399,74 @@ test.provider("refuses to change an environment whose state names another target
         stack.deploy(Environment("Bound", { projectId, name, description: "second" })),
       ),
     ).toBe("Dokploy.TargetMismatch");
+    // A new project means a replacement, which must not create anything
+    // before the old environment's target is checked.
+    const other = yield* scratchProject("environment-target-other");
+    expect(
+      yield* failureTag(stack.deploy(Environment("Bound", { projectId: other.projectId, name }))),
+    ).toBe("Dokploy.TargetMismatch");
+    expect(yield* namedEnvironments(other.projectId, name)).toEqual([]);
     expect(yield* failureTag(stack.destroy())).toBe("Dokploy.TargetMismatch");
     expect((yield* findEnvironment(created.environmentId))!.description).toBe("first");
 
     yield* state.set({ ...key, value: row });
     yield* stack.destroy();
     expect(yield* findEnvironment(created.environmentId)).toBe(undefined);
+    yield* ProjectApi.remove(projectId);
+    yield* ProjectApi.remove(other.projectId);
+  }),
+);
+
+test.provider("checks the environment id before applying resolved props", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const project = yield* scratchProject("environment-pinned");
+    const projectId = project.projectId;
+    const first = yield* EnvironmentApi.create({ projectId, name: `${TEST_PREFIX}env-pin-a` });
+    const second = yield* EnvironmentApi.create({ projectId, name: `${TEST_PREFIX}env-pin-b` });
+    yield* stack.deploy(
+      Environment("Pinned", { projectId, environmentId: first.environmentId }).pipe(adopt(true)),
+    );
+
+    // The description is not known until the tag exists, so the plan cannot
+    // compare every prop; the id change is still refused before any write.
+    const changed = Effect.gen(function* () {
+      const tag = yield* Tag("Upstream", { name: `${TEST_PREFIX}tag-env-upstream` });
+      return yield* Environment("Pinned", {
+        projectId,
+        environmentId: second.environmentId,
+        description: tag.name,
+      });
+    });
+    expect(yield* failureTag(stack.deploy(changed))).toBe("Dokploy.EnvironmentIdChanged");
+    expect((yield* findEnvironment(first.environmentId))!.description).toBe(first.description);
+    expect((yield* findEnvironment(second.environmentId))!.description).toBe(second.description);
+
+    yield* stack.destroy();
+    yield* ProjectApi.remove(projectId);
+  }),
+);
+
+test.provider("replaces an environment removed outside the stack", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const project = yield* scratchProject("environment-removed");
+    const projectId = project.projectId;
+    const name = `${TEST_PREFIX}env-removed`;
+    const created = yield* stack.deploy(
+      Environment("Removed", { projectId, name, description: "first" }),
+    );
+    yield* EnvironmentApi.remove(created.environmentId);
+
+    // The environment id is stable, so an update never makes a new one.
+    const program = Environment("Removed", { projectId, name, description: "second" });
+    expect((yield* stack.plan(program)).resources.Removed?.action).toBe("replace");
+    const replaced = yield* stack.deploy(program);
+    expect(replaced.environmentId).not.toBe(created.environmentId);
+    expect((yield* findEnvironment(replaced.environmentId))!.description).toBe("second");
+
+    yield* stack.destroy();
+    expect(yield* findEnvironment(replaced.environmentId)).toBe(undefined);
     yield* ProjectApi.remove(projectId);
   }),
 );

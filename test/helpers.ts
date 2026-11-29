@@ -27,7 +27,7 @@ export const guardResolvedCredentials = Effect.gen(function* () {
 const isTestName = (name: string) => name.startsWith(TEST_PREFIX);
 
 const removeTag = (tagId: string) =>
-  TagApi.remove(tagId).pipe(Effect.catchTag("Dokploy.TagNotFound", () => Effect.void));
+  TagApi.remove(tagId).pipe(Effect.catchTag("Dokploy.NotFoundOrNotPermitted", () => Effect.void));
 
 /**
  * Remove every tag and project whose name starts with {@link TEST_PREFIX},

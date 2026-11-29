@@ -125,11 +125,14 @@ export class Target extends Context.Service<
     /** The current target. */
     readonly current: Effect.Effect<TargetStamp, TargetError>;
     /**
-     * Fail with {@link TargetMismatch} unless `stored` is the current
-     * target. Run it before any change to an existing resource and before
-     * reading a not-found as a deletion.
+     * The current target, after failing with {@link TargetMismatch} unless
+     * `stored`, when given, is that target. Every hook runs it first with
+     * the stamp it was handed, before any read of the resource: a not-found
+     * on another target must never read as a deletion.
      */
-    readonly assertSame: (stored: TargetStamp) => Effect.Effect<void, TargetMismatch | TargetError>;
+    readonly bind: (
+      stored?: TargetStamp,
+    ) => Effect.Effect<TargetStamp, TargetMismatch | TargetError>;
     /** Fail unless the instance runs a tested release. Run it before a create or update. */
     readonly assertWritable: Effect.Effect<void, UntestedDokployVersion | TargetError>;
     /** Like `assertWritable`, but reads the version again. Run it before a delete. */
@@ -146,10 +149,12 @@ export class Target extends Context.Service<
       const version = yield* cacheSuccess(readVersion);
       return {
         current,
-        assertSame: (stored) =>
+        bind: (stored) =>
           Effect.flatMap(current, (stamp) => {
-            const part = compareTargets(stamp, stored);
-            return part === undefined ? Effect.void : Effect.fail(new TargetMismatch({ part }));
+            const part = stored === undefined ? undefined : compareTargets(stamp, stored);
+            return part === undefined
+              ? Effect.succeed(stamp)
+              : Effect.fail(new TargetMismatch({ part }));
           }),
         assertWritable: Effect.flatMap(version, checkVersion),
         assertDeletable: Effect.flatMap(readVersion, checkVersion),

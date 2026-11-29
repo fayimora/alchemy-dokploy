@@ -86,10 +86,9 @@ describe("Target", () => {
         Effect.gen(function* () {
           const target = yield* Target;
           expect(yield* target.current).toEqual(stamp);
-          yield* target.assertSame(stamp);
-          const mismatch = yield* Effect.flip(
-            target.assertSame({ ...stamp, organizationId: "org-2" }),
-          );
+          expect(yield* target.bind()).toEqual(stamp);
+          expect(yield* target.bind(stamp)).toEqual(stamp);
+          const mismatch = yield* Effect.flip(target.bind({ ...stamp, organizationId: "org-2" }));
           expect(mismatch).toMatchObject({
             _tag: "Dokploy.TargetMismatch",
             part: "organizationId",

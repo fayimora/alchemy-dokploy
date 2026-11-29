@@ -20,20 +20,30 @@ describe("tag links", () => {
     ["tag.assignToProject", () => TagApi.assignToProject({ projectId: "p", tagId: "t" })],
     ["tag.removeFromProject", () => TagApi.removeFromProject({ projectId: "p", tagId: "t" })],
   ];
-  it.effect.each(calls)("reads the 404s of %s as a missing project or tag", ([procedure, call]) =>
+  it.effect.each(calls)("reads the 404s of %s as not found or not permitted", ([procedure, call]) =>
     Effect.gen(function* () {
       const project = yield* fail(
         procedure,
         notFound("Project not found or you don't have permission to modify it"),
         call(),
       );
-      expect(project).toMatchObject({ _tag: "Dokploy.ProjectNotFound", projectId: "p" });
+      expect(project).toMatchObject({
+        _tag: "Dokploy.NotFoundOrNotPermitted",
+        operation: procedure,
+        object: "project",
+        id: "p",
+      });
       const tag = yield* fail(
         procedure,
         notFound("Tag not found or you don't have permission to use it"),
         call(),
       );
-      expect(tag).toMatchObject({ _tag: "Dokploy.TagNotFound", tagId: "t" });
+      expect(tag).toMatchObject({
+        _tag: "Dokploy.NotFoundOrNotPermitted",
+        operation: procedure,
+        object: "tag",
+        id: "t",
+      });
     }),
   );
 });

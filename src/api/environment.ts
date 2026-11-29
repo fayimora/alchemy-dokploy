@@ -1,6 +1,6 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Data, Schema } from "effect";
-import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
+import { Data, Redacted, Schema, SchemaGetter } from "effect";
+import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 
 /** No environment with this id exists in the caller's organization. */
 export class EnvironmentNotFound extends Data.TaggedError("Dokploy.EnvironmentNotFound")<{
@@ -79,32 +79,43 @@ export const WORKLOAD_LISTS = [
   "redis",
 ] as const;
 
-// Each workload is only counted, so its fields are dropped.
-const Workloads = Schema.Array(Schema.Struct({}));
+export type WorkloadList = (typeof WORKLOAD_LISTS)[number];
+
+// A service list decodes to its length, so no field of a service is kept.
+const WorkloadCount = Schema.Array(Schema.Record(Schema.String, Schema.Unknown)).pipe(
+  Schema.decodeTo(Schema.Number, {
+    decode: SchemaGetter.transform((rows) => rows.length),
+    encode: SchemaGetter.transform((count) => Array.from({ length: count }, () => ({}))),
+  }),
+);
 
 /**
- * An environment with its organization and its service lists, as
+ * How many services an environment holds of each kind, decoded from its
+ * service lists. Fixtures: `environment.one.json`, `project.one.json`.
+ */
+export const WorkloadCounts = Schema.Struct(
+  Object.fromEntries(WORKLOAD_LISTS.map((list) => [list, WorkloadCount])) as Record<
+    WorkloadList,
+    typeof WorkloadCount
+  >,
+);
+export type WorkloadCounts = typeof WorkloadCounts.Type;
+
+/** How many services an environment holds, over every service list. */
+export const countWorkloads = (counts: WorkloadCounts): number =>
+  WORKLOAD_LISTS.reduce((sum, list) => sum + counts[list], 0);
+
+/**
+ * An environment with its organization and its service counts, as
  * `environment.one` returns it. Fixture: `environment.one.json` records the
  * fields by type.
  */
 export const EnvironmentTree = Schema.Struct({
   ...EnvironmentDetail.fields,
   project: Schema.Struct({ organizationId: Schema.String }),
-  applications: Workloads,
-  compose: Workloads,
-  libsql: Workloads,
-  mariadb: Workloads,
-  mongo: Workloads,
-  mysql: Workloads,
-  postgres: Workloads,
-  redis: Workloads,
+  ...WorkloadCounts.fields,
 });
 export type EnvironmentTree = typeof EnvironmentTree.Type;
-
-/** How many services an environment holds, over every service list. */
-export const countWorkloads = (
-  environment: Readonly<Record<(typeof WORKLOAD_LISTS)[number], ReadonlyArray<unknown>>>,
-): number => WORKLOAD_LISTS.reduce((sum, list) => sum + environment[list].length, 0);
 
 /**
  * An environment as nested in a project or listed by project; these carry no
@@ -162,30 +173,41 @@ export const byProjectId = (projectId: string) =>
     .pipe(query("environment.byProjectId", Schema.Array(EnvironmentSummary)));
 
 /**
- * Update an environment. Dokploy wraps a missing id in a 400
- * (`environment.update.not-found.json`), the same status as other refusals,
- * so this cannot report absence: read with {@link one} first.
+ * Update an environment. `env` is unwrapped only for the request. Dokploy
+ * wraps a missing id in a 400 (`environment.update.not-found.json`), the
+ * same status as other refusals, so this cannot report absence: read with
+ * {@link one} first.
  */
-export const update = (input: {
+export const update = ({
+  env,
+  ...input
+}: {
   readonly environmentId: string;
   readonly name?: string;
   readonly description?: string;
-  readonly env?: string;
+  readonly env?: Redacted.Redacted<string>;
 }) =>
-  Dokploy.environment.updateEnvironment(input).pipe(
-    mutation(
-      "environment.update",
-      EnvironmentRow,
-      whenBadRequest(
-        /^Error updating the environment: You cannot rename the default environment$/,
-        () =>
-          new DefaultEnvironmentProtected({
-            environmentId: input.environmentId,
-            change: "rename",
-          }),
+  Dokploy.environment
+    .updateEnvironment({ ...input, ...(env === undefined ? {} : { env: Redacted.value(env) }) })
+    .pipe(
+      mutation(
+        "environment.update",
+        EnvironmentRow,
+        whenKnown(
+          "BadRequest",
+          /^Error updating the environment: Environment not found$/,
+          "Dokploy found no such environment",
+        ),
+        whenBadRequest(
+          /^Error updating the environment: You cannot rename the default environment$/,
+          () =>
+            new DefaultEnvironmentProtected({
+              environmentId: input.environmentId,
+              change: "rename",
+            }),
+        ),
       ),
-    ),
-  );
+    );
 
 /**
  * Remove an environment. The default environment goes only with its

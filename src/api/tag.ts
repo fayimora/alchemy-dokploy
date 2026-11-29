@@ -1,7 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Schema } from "effect";
+import { NotFoundOrNotPermitted } from "./errors.ts";
 import { Success, mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
-import { ProjectNotFound } from "./project.ts";
 
 /** No tag with this id exists in the caller's organization. */
 export class TagNotFound extends Data.TaggedError("Dokploy.TagNotFound")<{
@@ -21,13 +21,18 @@ export class TagNameTaken extends Data.TaggedError("Dokploy.TagNameTaken")<{
   }
 }
 
-/** The tag is already assigned to the project. */
+/**
+ * Dokploy refused to insert the project-to-tag link. Assigning a pair that
+ * is already linked does this, but the response does not say which
+ * constraint failed, so it is not proof that the link exists: read the
+ * project again before treating the tag as assigned.
+ */
 export class TagAlreadyAssigned extends Data.TaggedError("Dokploy.TagAlreadyAssigned")<{
   readonly projectId: string;
   readonly tagId: string;
 }> {
   override get message() {
-    return `Dokploy tag ${this.tagId} is already assigned to project ${this.projectId}.`;
+    return `Dokploy refused to assign tag ${this.tagId} to project ${this.projectId}; the pair may already be linked.`;
   }
 }
 
@@ -47,11 +52,18 @@ export const ProjectTagRow = Schema.Struct({
 });
 export type ProjectTagRow = typeof ProjectTagRow.Type;
 
-// `tag.one`, `tag.update` and `tag.remove` answer a missing id with a 404
-// whose message starts "Tag not found" (the last two add "or you don't have
-// permission to ..."). Checked live against v0.31.4; there is no fixture.
+// `tag.one` answers a missing id with a 404 and the message "Tag not found".
+// `tag.update` and `tag.remove` add "or you don't have permission to ...",
+// so their 404 is not proof of absence. Checked live against v0.31.4; there
+// is no fixture.
 const missing = (tagId: string) =>
-  whenNotFound(/^Tag not found\b/, () => new TagNotFound({ tagId }));
+  whenNotFound(/^Tag not found$/, () => new TagNotFound({ tagId }));
+
+const missingOrForbidden = (operation: string, tagId: string) =>
+  whenNotFound(
+    /^Tag not found or you don't have permission\b/,
+    () => new NotFoundOrNotPermitted({ operation, object: "tag", id: tagId }),
+  );
 
 /**
  * Create a tag. A clashing name is a 400 whose message is the failed SQL
@@ -80,33 +92,38 @@ export const update = (input: {
   readonly tagId: string;
   readonly name?: string;
   readonly color?: string;
-}) => Dokploy.tag.updateTag(input).pipe(mutation("tag.update", TagRow, missing(input.tagId)));
+}) =>
+  Dokploy.tag
+    .updateTag(input)
+    .pipe(mutation("tag.update", TagRow, missingOrForbidden("tag.update", input.tagId)));
 
 /** Remove a tag (`tag.remove.json`). */
 export const remove = (tagId: string) =>
-  Dokploy.tag.deleteTag({ tagId }).pipe(mutation("tag.remove", Success, missing(tagId)));
+  Dokploy.tag
+    .deleteTag({ tagId })
+    .pipe(mutation("tag.remove", Success, missingOrForbidden("tag.remove", tagId)));
 
 // `tag.assignToProject` and `tag.removeFromProject` answer a project or tag
 // outside the caller's organization with a 404 whose message starts "Project
 // not found or" or "Tag not found or" (`apps/dokploy/server/api/routers/tag.ts`
 // in Dokploy v0.31.4). "Not found" also covers "no permission", so a caller
 // that wants to treat it as absence reads the object again first.
-const linkTargetMissing = (input: { readonly projectId: string; readonly tagId: string }) =>
+const linkTargetMissing = (
+  operation: string,
+  input: { readonly projectId: string; readonly tagId: string },
+) =>
   [
     whenNotFound(
       /^Project not found or you don't have permission\b/,
-      () => new ProjectNotFound({ projectId: input.projectId }),
+      () => new NotFoundOrNotPermitted({ operation, object: "project", id: input.projectId }),
     ),
-    whenNotFound(
-      /^Tag not found or you don't have permission\b/,
-      () => new TagNotFound({ tagId: input.tagId }),
-    ),
+    missingOrForbidden(operation, input.tagId),
   ] as const;
 
 /**
  * Assign a tag to a project. Assigning the same pair twice is a 400 with the
- * failed SQL insert (`tag.assignToProject.duplicate.json`); it becomes
- * {@link TagAlreadyAssigned}.
+ * failed SQL insert (`tag.assignToProject.duplicate.json`); every failed
+ * insert becomes {@link TagAlreadyAssigned}.
  */
 export const assignToProject = (input: { readonly projectId: string; readonly tagId: string }) =>
   Dokploy.tag.assignTagToProject(input).pipe(
@@ -117,7 +134,7 @@ export const assignToProject = (input: { readonly projectId: string; readonly ta
         /^Error assigning tag to project: Failed query: insert into "project_tag"/,
         () => new TagAlreadyAssigned(input),
       ),
-      ...linkTargetMissing(input),
+      ...linkTargetMissing("tag.assignToProject", input),
     ),
   );
 
@@ -128,4 +145,10 @@ export const assignToProject = (input: { readonly projectId: string; readonly ta
 export const removeFromProject = (input: { readonly projectId: string; readonly tagId: string }) =>
   Dokploy.tag
     .removeTagFromProject(input)
-    .pipe(mutation("tag.removeFromProject", Success, ...linkTargetMissing(input)));
+    .pipe(
+      mutation(
+        "tag.removeFromProject",
+        Success,
+        ...linkTargetMissing("tag.removeFromProject", input),
+      ),
+    );

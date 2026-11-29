@@ -3,10 +3,11 @@ import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Data, Effect, Redacted } from "effect";
+import { Data, Effect } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
-import { envKeys, envRevision, serializeEnv, type EnvMap } from "./internal/Env.ts";
+import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
+import { ObjectGone } from "./internal/Gone.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -52,6 +53,12 @@ export interface EnvironmentAttributes {
   target: TargetStamp;
   /** Whether this stack adopted an existing environment rather than creating it. */
   adopted: boolean;
+  /**
+   * Whether the claim is complete. An environment found for adoption is only
+   * a candidate until its first deploy succeeds, and destroy never deletes a
+   * candidate.
+   */
+  claimed: boolean;
 }
 
 /** Find an environment this stack does not manage, by id. */
@@ -79,7 +86,9 @@ export type Environment = Resource<
  * next to it. Adopt an existing environment by id instead.
  *
  * Destroy refuses an environment that still holds services. An adopted
- * environment is kept unless `deleteAdopted` is set.
+ * environment is kept unless `deleteAdopted` is set. An environment removed
+ * outside the stack is replaced with a new one on the next deploy, unless
+ * the declaration names it by id.
  *
  * @example
  * ```typescript
@@ -218,18 +227,21 @@ export const checkEnvironmentManageable = (
   return Effect.void;
 };
 
-/** The live env keys that `env` lacks, sorted. Values are never read out. */
-export const droppedEnvKeys = (
-  live: Redacted.Redacted<string>,
-  env: EnvMap,
-): ReadonlyArray<string> => envKeys(live).filter((key) => !Object.hasOwn(env, key));
+export { droppedEnvKeys } from "./internal/Env.ts";
+
+/** Fail when adopting with `env` would drop live env keys. */
+const checkAdoptedEnv = (live: EnvironmentApi.EnvironmentDetail, env: EnvMap | undefined) => {
+  const keys = env === undefined ? [] : droppedEnvKeys(live.env, env);
+  return keys.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new EnvironmentAdoptionWouldDropEnvKeys({ environmentId: live.environmentId, keys }),
+      );
+};
 
 /** Why the environment may not be deleted, or `undefined` when it may: it must hold no services. */
 export const environmentDeleteBlocker = (
-  live: Pick<
-    EnvironmentApi.EnvironmentTree,
-    "environmentId" | (typeof EnvironmentApi.WORKLOAD_LISTS)[number]
-  >,
+  live: Pick<EnvironmentApi.EnvironmentTree, "environmentId" | EnvironmentApi.WorkloadList>,
 ): EnvironmentApi.EnvironmentNotEmpty | undefined => {
   const workloads = EnvironmentApi.countWorkloads(live);
   return workloads === 0
@@ -247,17 +259,12 @@ const findProject = (projectId: string) =>
     Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.undefined),
   );
 
-const serializeOptional = (env: EnvMap | undefined) =>
-  env === undefined ? Effect.undefined : serializeEnv(env);
-
-const revisionOf = (env: Redacted.Redacted<string> | undefined) =>
-  env === undefined ? undefined : envRevision(env);
-
 const toAttributes = (
   live: EnvironmentApi.EnvironmentDetail,
   observed: {
     readonly target: TargetStamp;
     readonly adopted: boolean;
+    readonly claimed: boolean;
     readonly managesEnv: boolean;
   },
 ): EnvironmentAttributes => ({
@@ -268,6 +275,7 @@ const toAttributes = (
   envRevision: observed.managesEnv ? envRevision(live.env) : undefined,
   target: observed.target,
   adopted: observed.adopted,
+  claimed: observed.claimed,
 });
 
 export const EnvironmentProvider = () =>
@@ -276,23 +284,36 @@ export const EnvironmentProvider = () =>
 
     diff: Effect.fn(function* ({ news, output }) {
       if (output === undefined) return undefined;
-      if (!isResolved(news)) {
-        // A project id that is not known yet comes from a project being replaced.
-        const projectId = (news as { readonly projectId?: unknown }).projectId;
-        return isResolved(projectId) ? undefined : { action: "replace" as const };
+      yield* (yield* Target).bind(output.target);
+      // A project id that is not known yet comes from a project being replaced.
+      const projectId = (news as { readonly projectId?: unknown }).projectId;
+      if (!isResolved(projectId) || projectId !== output.projectId) {
+        return { action: "replace" as const };
       }
-      if (news.projectId !== output.projectId) return { action: "replace" as const };
-      if (news.environmentId !== undefined && news.environmentId !== output.environmentId) {
-        return yield* new EnvironmentIdChanged({
-          from: output.environmentId,
-          to: news.environmentId,
-        });
+      const environmentId = (news as { readonly environmentId?: unknown }).environmentId;
+      // A string is a resolved id; an unresolved one is checked in reconcile.
+      if (typeof environmentId === "string" && environmentId !== output.environmentId) {
+        return yield* new EnvironmentIdChanged({ from: output.environmentId, to: environmentId });
       }
+      // The environment id is stable, so an environment that is gone is
+      // replaced, not recreated by an update: everything that uses the old
+      // id replans. One adopted by id cannot be replaced.
+      if ((yield* findEnvironment(output.environmentId)) === undefined) {
+        if (output.adopted || environmentId !== undefined) {
+          return yield* new ObjectGone({
+            object: "environment",
+            id: output.environmentId,
+            replaceable: false,
+          });
+        }
+        return { action: "replace" as const };
+      }
+      if (!isResolved(news)) return undefined;
       yield* checkEnvironmentName(news.name);
       // Compare with what the last reconcile observed: an adoption records
       // the live environment, and a `Redacted` value looks the same as any
       // other to a plain props comparison.
-      const env = revisionOf(yield* serializeOptional(news.env));
+      const env = (yield* prepareEnv(news.env))?.revision;
       const changed =
         (news.name !== undefined && news.name !== output.name) ||
         (news.description !== undefined && news.description !== output.description) ||
@@ -300,26 +321,27 @@ export const EnvironmentProvider = () =>
       return changed ? { action: "update" as const } : undefined;
     }),
 
-    read: Effect.fn(function* ({ id, instanceId, olds, output }) {
+    read: Effect.fn(function* ({ id, instanceId, olds, output, previous }) {
       const target = yield* Target;
+      // A replacement reads its new identity with the generation it replaces.
+      if (previous !== undefined) yield* target.bind(previous.target);
+      const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
-        yield* target.assertSame(output.target);
         const live = yield* findEnvironment(output.environmentId);
         if (live === undefined) return undefined;
-        return toAttributes(live, {
-          target: output.target,
-          adopted: output.adopted,
-          managesEnv: output.envRevision !== undefined,
-        });
+        return toAttributes(live, { ...output, managesEnv: output.envRevision !== undefined });
       }
       if (olds === undefined) return undefined;
-      const stamp = yield* target.current;
       const managesEnv = olds.env !== undefined;
 
       if (olds.environmentId !== undefined) {
         const live = yield* EnvironmentApi.tree(olds.environmentId);
         yield* checkEnvironmentManageable(live, olds.projectId, stamp);
-        return Unowned(toAttributes(live, { target: stamp, adopted: true, managesEnv }));
+        // Refused here, before the engine records the environment as a candidate.
+        yield* checkAdoptedEnv(live, olds.env);
+        return Unowned(
+          toAttributes(live, { target: stamp, adopted: true, claimed: false, managesEnv }),
+        );
       }
 
       yield* checkEnvironmentName(olds.name);
@@ -343,17 +365,22 @@ export const EnvironmentProvider = () =>
       if (interrupted === undefined) return undefined;
       const live = yield* EnvironmentApi.tree(interrupted.environmentId);
       yield* checkEnvironmentManageable(live, olds.projectId, stamp);
-      return toAttributes(live, { target: stamp, adopted: false, managesEnv });
+      return toAttributes(live, { target: stamp, adopted: false, claimed: true, managesEnv });
     }),
 
     lookup: Effect.fn(function* ({ environmentId }) {
-      const stamp = yield* (yield* Target).current;
+      const stamp = yield* (yield* Target).bind();
       const live = yield* findEnvironment(environmentId);
       if (live === undefined) return undefined;
       if (live.project.organizationId !== stamp.organizationId) {
         return yield* new EnvironmentNotInOrganization({ environmentId });
       }
-      return toAttributes(live, { target: stamp, adopted: false, managesEnv: false });
+      return toAttributes(live, {
+        target: stamp,
+        adopted: false,
+        claimed: false,
+        managesEnv: false,
+      });
     }),
 
     /**
@@ -366,22 +393,36 @@ export const EnvironmentProvider = () =>
     // Environments go before the projects that hold them.
     nuke: { dependsOn: ["Dokploy.Project"] },
 
-    reconcile: Effect.fn(function* ({ id, instanceId, news, olds, output }) {
+    reconcile: Effect.fn(function* ({ id, instanceId, news, output }) {
       const target = yield* Target;
-      if (output !== undefined) yield* target.assertSame(output.target);
-      const stamp = yield* target.current;
-      yield* checkEnvironmentName(news.name);
-      const env = yield* serializeOptional(news.env);
-      const adopted = output?.adopted ?? false;
-
-      let live = output === undefined ? undefined : yield* findEnvironment(output.environmentId);
-      if (live === undefined) {
-        if (adopted || news.environmentId !== undefined) {
-          return yield* new EnvironmentApi.EnvironmentNotFound({
-            environmentId: output?.environmentId ?? news.environmentId!,
+      const stamp = yield* target.bind(output?.target);
+      // The ids cannot change in place. Checked against the resolved props
+      // before anything is written.
+      if (output !== undefined) {
+        if (news.environmentId !== undefined && news.environmentId !== output.environmentId) {
+          return yield* new EnvironmentIdChanged({
+            from: output.environmentId,
+            to: news.environmentId,
           });
         }
-        const name = news.name ?? output?.name ?? (yield* createPhysicalName({ id, instanceId }));
+        if (news.projectId !== output.projectId) {
+          return yield* new EnvironmentNotInProject({
+            environmentId: output.environmentId,
+            projectId: news.projectId,
+          });
+        }
+      }
+      yield* checkEnvironmentName(news.name);
+      const env = yield* prepareEnv(news.env);
+
+      let live: EnvironmentApi.EnvironmentTree;
+      if (output === undefined) {
+        if (news.environmentId !== undefined) {
+          return yield* new EnvironmentApi.EnvironmentNotFound({
+            environmentId: news.environmentId,
+          });
+        }
+        const name = news.name ?? (yield* createPhysicalName({ id, instanceId }));
         yield* target.assertWritable;
         const created = yield* EnvironmentApi.create({
           projectId: news.projectId,
@@ -389,24 +430,31 @@ export const EnvironmentProvider = () =>
           description: news.description,
         });
         live = yield* EnvironmentApi.tree(created.environmentId);
+      } else {
+        const found = yield* findEnvironment(output.environmentId);
+        if (found === undefined) {
+          return yield* new ObjectGone({
+            object: "environment",
+            id: output.environmentId,
+            replaceable: !output.adopted && news.environmentId === undefined,
+          });
+        }
+        live = found;
       }
       yield* checkEnvironmentManageable(live, news.projectId, stamp);
 
-      // The first reconcile after adoption changes nothing, after checking
-      // that the managed env would not drop live keys. Later deploys apply
-      // the props, because `diff` compares them with what this reconcile
-      // records.
-      if (adopted && olds === undefined) {
-        if (news.env !== undefined) {
-          const keys = droppedEnvKeys(live.env, news.env);
-          if (keys.length > 0) {
-            return yield* new EnvironmentAdoptionWouldDropEnvKeys({
-              environmentId: live.environmentId,
-              keys,
-            });
-          }
-        }
-        return toAttributes(live, { target: stamp, adopted, managesEnv: env !== undefined });
+      // The first reconcile of an adoption changes nothing, after checking
+      // that the managed env would not drop live keys; a retry does the
+      // same. Later deploys apply the props, because `diff` compares them
+      // with what this reconcile records.
+      if (output?.claimed === false) {
+        yield* checkAdoptedEnv(live, news.env);
+        return toAttributes(live, {
+          target: stamp,
+          adopted: output.adopted,
+          claimed: true,
+          managesEnv: env !== undefined,
+        });
       }
 
       const name = news.name ?? output?.name ?? live.name;
@@ -415,9 +463,7 @@ export const EnvironmentProvider = () =>
         ...(news.description === undefined || news.description === live.description
           ? {}
           : { description: news.description }),
-        ...(env === undefined || envRevision(env) === envRevision(live.env)
-          ? {}
-          : { env: Redacted.value(env) }),
+        ...envChange(env, live.env),
       };
       if (Object.keys(change).length > 0) {
         yield* target.assertWritable;
@@ -429,15 +475,20 @@ export const EnvironmentProvider = () =>
         projectId: live.projectId,
         name: change.name ?? live.name,
         description: change.description ?? live.description,
-        envRevision: revisionOf(env),
+        envRevision: env?.revision,
         target: stamp,
-        adopted,
+        adopted: output?.adopted ?? false,
+        claimed: true,
       } satisfies EnvironmentAttributes;
     }),
 
     delete: Effect.fn(function* ({ olds, output, session }) {
       const target = yield* Target;
-      yield* target.assertSame(output.target);
+      yield* target.bind(output.target);
+      if (output.claimed === false) {
+        yield* session.note(`Left environment ${output.name} alone: its adoption never completed.`);
+        return;
+      }
       if (output.adopted && olds?.deleteAdopted !== true) {
         yield* session.note(
           `Kept adopted environment ${output.name}. Set deleteAdopted to delete it.`,
