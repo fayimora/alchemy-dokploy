@@ -79,12 +79,23 @@ export const projectMarkers = (
  * reads as owned.
  */
 export const verifiedMarker = (project: TaggedProject, owner: Owner) =>
-  projectMarkers(project).find(
-    (marker) =>
-      marker.stack === owner.stack &&
-      marker.stage === owner.stage &&
-      marker.logicalId === owner.logicalId,
-  );
+  projectMarkers(project).find((marker) => isOwner(marker, owner));
+
+/** Whether two owners name the same stack, stage and logical id. */
+export const isOwner = (marker: Owner, owner: Owner): boolean =>
+  marker.stack === owner.stack &&
+  marker.stage === owner.stage &&
+  marker.logicalId === owner.logicalId;
+
+/**
+ * The owners other than `owner` that the project's verifying markers name,
+ * each as `<stack>/<stage>/<logical id>`. A marker that does not name the
+ * project's own id proves nothing and is not counted.
+ */
+export const otherProjectOwners = (project: TaggedProject, owner: Owner): ReadonlyArray<string> =>
+  projectMarkers(project)
+    .filter((marker) => !isOwner(marker, owner))
+    .map((marker) => `${marker.stack}/${marker.stage}/${marker.logicalId}`);
 
 /** Whether any tag on the project uses the marker prefix. */
 export const hasAnyMarker = (project: TaggedProject): boolean =>

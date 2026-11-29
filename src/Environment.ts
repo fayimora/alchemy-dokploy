@@ -6,6 +6,7 @@ import { Resource } from "alchemy/Resource";
 import { Data, Effect } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
+import { adoptedDeletion } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { ObjectGone } from "./internal/Gone.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -485,11 +486,12 @@ export const EnvironmentProvider = () =>
     delete: Effect.fn(function* ({ olds, output, session }) {
       const target = yield* Target;
       yield* target.bind(output.target);
-      if (output.claimed === false) {
+      const deletion = adoptedDeletion(output, olds);
+      if (deletion === "unclaimed") {
         yield* session.note(`Left environment ${output.name} alone: its adoption never completed.`);
         return;
       }
-      if (output.adopted && olds?.deleteAdopted !== true) {
+      if (deletion === "keep") {
         yield* session.note(
           `Kept adopted environment ${output.name}. Set deleteAdopted to delete it.`,
         );

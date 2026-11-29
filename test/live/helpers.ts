@@ -5,7 +5,7 @@ import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Redacted } from "effect";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as TagApi from "../../src/api/tag.ts";
-import { decodeMarker } from "../../src/internal/Ownership.ts";
+import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { apiClients, providers } from "../../src/Providers.ts";
 import { assertTestTarget, TestTargetRefused } from "../guard.ts";
 

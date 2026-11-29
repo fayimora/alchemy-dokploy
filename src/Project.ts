@@ -10,6 +10,7 @@ import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
 import * as UserApi from "./api/user.ts";
+import { adoptedDeletion } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { ObjectGone } from "./internal/Gone.ts";
 import { parseInstanceUrl } from "./internal/InstanceUrl.ts";
@@ -18,11 +19,12 @@ import {
   encodeMarker,
   hasAnyMarker,
   isMarkerName,
+  isOwner,
+  otherProjectOwners,
   projectMarkers,
   verifiedMarker,
   type Owner,
-  type TaggedProject,
-} from "./internal/Ownership.ts";
+} from "./internal/ProjectMarker.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -215,21 +217,6 @@ export class ProjectOwnedElsewhere extends Data.TaggedError("Dokploy.ProjectOwne
     return `Dokploy project ${this.projectId} is already managed by ${this.owners.join(", ")}. Remove it from that stack before adopting it here.`;
   }
 }
-
-/**
- * The owners other than `owner` that the project's verifying markers name,
- * each as `<stack>/<stage>/<logical id>`. A marker that does not name the
- * project's own id proves nothing and is not counted.
- */
-export const otherProjectOwners = (project: TaggedProject, owner: Owner): ReadonlyArray<string> =>
-  projectMarkers(project)
-    .filter((marker) => !isOwner(marker, owner))
-    .map((marker) => `${marker.stack}/${marker.stage}/${marker.logicalId}`);
-
-const isOwner = (marker: Owner, owner: Owner) =>
-  marker.stack === owner.stack &&
-  marker.stage === owner.stage &&
-  marker.logicalId === owner.logicalId;
 
 const checkSingleOwner = (project: ProjectApi.ProjectDetail, owner: Owner) => {
   const owners = otherProjectOwners(project, owner);
@@ -800,11 +787,12 @@ export const ProjectProvider = () =>
     delete: Effect.fn(function* ({ id, fqn, instanceId, olds, output, session, force }) {
       const target = yield* Target;
       yield* target.bind(output.target);
-      if (output.claimed === false) {
+      const deletion = adoptedDeletion(output, olds);
+      if (deletion === "unclaimed") {
         yield* session.note(`Left project ${output.name} alone: its adoption never completed.`);
         return;
       }
-      if (output.adopted && olds?.deleteAdopted !== true) {
+      if (deletion === "keep") {
         const owner = yield* currentOwner(fqn);
         yield* target.assertDeletable;
         yield* removeMarker(output.markerTagId, output.projectId, owner);

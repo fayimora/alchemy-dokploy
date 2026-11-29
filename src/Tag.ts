@@ -4,6 +4,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Effect } from "effect";
 import * as TagApi from "./api/tag.ts";
+import { adoptedDeletion } from "./internal/Adoption.ts";
 import { ObjectGone } from "./internal/Gone.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
@@ -166,11 +167,12 @@ export const TagProvider = () =>
     delete: Effect.fn(function* ({ olds, output, session }) {
       const target = yield* Target;
       yield* target.bind(output.target);
-      if (output.claimed === false) {
+      const deletion = adoptedDeletion(output, olds);
+      if (deletion === "unclaimed") {
         yield* session.note(`Left tag ${output.name} alone: its adoption never completed.`);
         return;
       }
-      if (output.adopted && olds?.deleteAdopted !== true) {
+      if (deletion === "keep") {
         yield* session.note(`Kept adopted tag ${output.name}. Set deleteAdopted to delete it.`);
         return;
       }

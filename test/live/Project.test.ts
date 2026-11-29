@@ -8,7 +8,7 @@ import * as ProjectApi from "../../src/api/project.ts";
 import * as TagApi from "../../src/api/tag.ts";
 import { Project, Providers, Tag } from "../../src/index.ts";
 import { envKeys, serializeEnv, type EnvMap } from "../../src/internal/Env.ts";
-import { encodeMarker, verifiedMarker, type Marker } from "../../src/internal/Ownership.ts";
+import { encodeMarker, verifiedMarker, type Marker } from "../../src/internal/ProjectMarker.ts";
 import {
   failure,
   failureTag,

@@ -5,7 +5,8 @@ import { Resource } from "alchemy/Resource";
 import { Data, Effect } from "effect";
 import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
-import { isMarkerName } from "./internal/Ownership.ts";
+import { adoptedDeletion } from "./internal/Adoption.ts";
+import { isMarkerName } from "./internal/ProjectMarker.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -166,7 +167,9 @@ export const ProjectTagProvider = () =>
     delete: Effect.fn(function* ({ output, session }) {
       const target = yield* Target;
       yield* target.bind(output.target);
-      if (output.claimed === false) {
+      // A link has no `adopted` flag or `deleteAdopted` prop: an adopted link
+      // is detached like one this resource made.
+      if (adoptedDeletion(output, undefined) === "unclaimed") {
         yield* session.note("Left the tag attached: the link's adoption never completed.");
         return;
       }
