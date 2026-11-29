@@ -1,2 +1,5 @@
-// The Dokploy provider for Alchemy. There are no resources yet.
-export {};
+// The Dokploy provider for Alchemy.
+export * from "./AuthProvider.ts";
+export * from "./Credentials.ts";
+export { RequestFailed, UnexpectedResponse, type ApiError } from "./api/errors.ts";
+export { TagAlreadyAssigned, TagNameTaken, TagNotFound } from "./api/tag.ts";
