@@ -1,0 +1,15 @@
+{
+  "operation": "application.cleanQueues",
+  "method": "POST",
+  "path": "/api/application.cleanQueues",
+  "request": {
+    "applicationId": "cdV9HQqcO6GgE5_Pud4Kk"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$"],
+  "sample": null,
+  "fields": {}
+}

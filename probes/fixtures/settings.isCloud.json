@@ -1,0 +1,15 @@
+{
+  "operation": "settings.isCloud",
+  "method": "GET",
+  "path": "/api/settings.isCloud",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 5,
+  "kept": ["$"],
+  "sample": false,
+  "fields": {
+    "$": "boolean"
+  }
+}

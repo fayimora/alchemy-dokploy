@@ -1,0 +1,19 @@
+{
+  "operation": "application.update",
+  "variant": "omit-labels",
+  "method": "POST",
+  "path": "/api/application.update",
+  "request": {
+    "applicationId": "cdV9HQqcO6GgE5_Pud4Kk",
+    "description": "probe updated"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

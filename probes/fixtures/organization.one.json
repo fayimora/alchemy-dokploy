@@ -1,0 +1,27 @@
+{
+  "operation": "organization.one",
+  "method": "GET",
+  "path": "/api/organization.one",
+  "request": {
+    "organizationId": "Q0rhyolKxNbedLPQkai8I"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 216,
+  "kept": ["$.id"],
+  "sample": {
+    "id": "Q0rhyolKxNbedLPQkai8I"
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.name": "string",
+    "$.slug": "null",
+    "$.logo": "null",
+    "$.createdAt": "string",
+    "$.metadata": "null",
+    "$.defaultRole": "null",
+    "$.ownerId": "string"
+  }
+}

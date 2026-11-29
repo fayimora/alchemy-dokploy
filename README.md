@@ -55,6 +55,10 @@ Run them in a shell where mise is active, or put `mise exec --` in front.
 
 Everything under `.alchemy/` is local and gitignored. It holds the Alchemy state for the server, an SSH key for it, and the made-up owner login. The state is not encrypted, so treat the folder as secret.
 
+## Live API probes
+
+`mise exec -- pnpm probes` runs `probes/run.ts` against the test instance. It checks what the research notes say about Dokploy's API, writes one response fixture per call to `probes/fixtures/` and a summary to `probes/RESULTS.md`, and removes everything it created. Fixtures keep only allowlisted response values; every other field is recorded by name and type.
+
 ## Pinned versions
 
 | Package | Version |

@@ -1,0 +1,21 @@
+{
+  "operation": "application.update",
+  "method": "POST",
+  "path": "/api/application.update",
+  "request": {
+    "applicationId": "cdV9HQqcO6GgE5_Pud4Kk",
+    "labelsSwarm": {
+      "probe.label.one": "hello",
+      "com.example.probe": "two"
+    }
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

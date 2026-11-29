@@ -1,6 +1,6 @@
 {
   "extends": "./tsconfig.json",
-  "include": ["src/**/*.ts", "infra/**/*.ts", "test/**/*.ts", "*.config.ts"],
+  "include": ["src/**/*.ts", "infra/**/*.ts", "test/**/*.ts", "probes/**/*.ts", "*.config.ts"],
   "compilerOptions": {
     "composite": false,
     "noEmit": true,

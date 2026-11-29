@@ -1,0 +1,21 @@
+{
+  "operation": "tag.removeFromProject",
+  "method": "POST",
+  "path": "/api/tag.removeFromProject",
+  "request": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I",
+    "tagId": "xp1i9IpDtgkqjc-2W8Ew-"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 16,
+  "kept": ["$"],
+  "sample": {
+    "success": true
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean"
+  }
+}

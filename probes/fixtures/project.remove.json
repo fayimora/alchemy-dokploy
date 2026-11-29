@@ -1,0 +1,26 @@
+{
+  "operation": "project.remove",
+  "method": "POST",
+  "path": "/api/project.remove",
+  "request": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 236,
+  "kept": ["$.projectId", "$.name"],
+  "sample": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I",
+    "name": "probe-project"
+  },
+  "fields": {
+    "$": "object",
+    "$.projectId": "string",
+    "$.name": "string",
+    "$.description": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.env": "string"
+  }
+}

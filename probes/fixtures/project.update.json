@@ -1,0 +1,30 @@
+{
+  "operation": "project.update",
+  "method": "POST",
+  "path": "/api/project.update",
+  "request": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I",
+    "description": "probe updated",
+    "env": "PROBE_VAR=hello\nPROBE_SECRET=canary-<redacted>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 232,
+  "kept": ["$.projectId", "$.name", "$.description", "$.env"],
+  "sample": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I",
+    "name": "probe-project",
+    "description": "probe updated",
+    "env": "PROBE_VAR=hello\nPROBE_SECRET=canary-<redacted>"
+  },
+  "fields": {
+    "$": "object",
+    "$.projectId": "string",
+    "$.name": "string",
+    "$.description": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.env": "string"
+  }
+}

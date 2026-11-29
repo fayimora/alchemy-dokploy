@@ -1,0 +1,19 @@
+{
+  "operation": "project.all",
+  "variant": "invalid-key",
+  "method": "GET",
+  "path": "/api/project.all",
+  "request": {},
+  "status": 401,
+  "contentType": "application/json; charset=utf-8",
+  "emptyBody": false,
+  "bodyBytes": 26,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Unauthorized"
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string"
+  }
+}

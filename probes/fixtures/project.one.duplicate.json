@@ -1,0 +1,72 @@
+{
+  "operation": "project.one",
+  "variant": "duplicate",
+  "method": "GET",
+  "path": "/api/project.one",
+  "request": {
+    "projectId": "yBfP-SEFsq2vnK0f2QrNW"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 747,
+  "kept": [
+    "$.projectId",
+    "$.name",
+    "$.description",
+    "$.env",
+    "$.environments[].name",
+    "$.environments[].isDefault",
+    "$.projectTags[].tagId",
+    "$.projectTags[].tag.name"
+  ],
+  "sample": {
+    "projectId": "yBfP-SEFsq2vnK0f2QrNW",
+    "name": "probe-project-copy",
+    "description": "probe copy",
+    "env": "",
+    "environments": [
+      {
+        "name": "production",
+        "isDefault": true
+      }
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.projectId": "string",
+    "$.name": "string",
+    "$.description": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.env": "string",
+    "$.environments": "array",
+    "$.environments[]": "object",
+    "$.environments[].environmentId": "string",
+    "$.environments[].name": "string",
+    "$.environments[].description": "string",
+    "$.environments[].createdAt": "string",
+    "$.environments[].env": "string",
+    "$.environments[].projectId": "string",
+    "$.environments[].isDefault": "boolean",
+    "$.environments[].applications": "array",
+    "$.environments[].applications[]": "object",
+    "$.environments[].applications[].name": "string",
+    "$.environments[].applications[].description": "string",
+    "$.environments[].applications[].appName": "string",
+    "$.environments[].applications[].createdAt": "string",
+    "$.environments[].applications[].serverId": "null",
+    "$.environments[].applications[].applicationStatus": "string",
+    "$.environments[].applications[].applicationId": "string",
+    "$.environments[].applications[].icon": "null",
+    "$.environments[].applications[].server": "null",
+    "$.environments[].compose": "array (empty)",
+    "$.environments[].libsql": "array (empty)",
+    "$.environments[].mariadb": "array (empty)",
+    "$.environments[].mongo": "array (empty)",
+    "$.environments[].mysql": "array (empty)",
+    "$.environments[].postgres": "array (empty)",
+    "$.environments[].redis": "array (empty)",
+    "$.projectTags": "array (empty)"
+  }
+}

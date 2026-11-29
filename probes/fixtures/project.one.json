@@ -1,0 +1,61 @@
+{
+  "operation": "project.one",
+  "method": "GET",
+  "path": "/api/project.one",
+  "request": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 525,
+  "kept": [
+    "$.projectId",
+    "$.name",
+    "$.description",
+    "$.env",
+    "$.environments[].name",
+    "$.environments[].isDefault",
+    "$.projectTags[].tagId",
+    "$.projectTags[].tag.name"
+  ],
+  "sample": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I",
+    "name": "probe-project",
+    "description": "probe",
+    "env": "PROBE_VAR=hello",
+    "environments": [
+      {
+        "name": "production",
+        "isDefault": true
+      }
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.projectId": "string",
+    "$.name": "string",
+    "$.description": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.env": "string",
+    "$.environments": "array",
+    "$.environments[]": "object",
+    "$.environments[].environmentId": "string",
+    "$.environments[].name": "string",
+    "$.environments[].description": "string",
+    "$.environments[].createdAt": "string",
+    "$.environments[].env": "string",
+    "$.environments[].projectId": "string",
+    "$.environments[].isDefault": "boolean",
+    "$.environments[].applications": "array (empty)",
+    "$.environments[].compose": "array (empty)",
+    "$.environments[].libsql": "array (empty)",
+    "$.environments[].mariadb": "array (empty)",
+    "$.environments[].mongo": "array (empty)",
+    "$.environments[].mysql": "array (empty)",
+    "$.environments[].postgres": "array (empty)",
+    "$.environments[].redis": "array (empty)",
+    "$.projectTags": "array (empty)"
+  }
+}

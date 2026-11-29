@@ -1,0 +1,42 @@
+{
+  "operation": "tag.create",
+  "variant": "duplicate",
+  "method": "POST",
+  "path": "/api/tag.create",
+  "request": {
+    "name": "probe-tag",
+    "color": "#336699"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 439,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.tagId",
+    "$.name"
+  ],
+  "sample": {
+    "message": "Error creating tag: Failed query: insert into \"tag\" (\"tagId\", \"name\", \"color\", \"createdAt\", \"organizationId\") values ($1, $2, $3, $4, $5) returning \"tagId\", \"name\", \"color\", \"createdAt\", \"organizationId\"\nparams: TU3OgLQCjLpnMuqmW4NvY,probe-tag,#336699,2026-11-29T17:59:02.252Z,Q0rhyolKxNbedLPQkai8I",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "tag.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

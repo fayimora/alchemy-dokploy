@@ -1,0 +1,27 @@
+{
+  "operation": "tag.create",
+  "method": "POST",
+  "path": "/api/tag.create",
+  "request": {
+    "name": "probe-tag",
+    "color": "#336699"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 150,
+  "kept": ["$.tagId", "$.name", "$.color"],
+  "sample": {
+    "tagId": "xp1i9IpDtgkqjc-2W8Ew-",
+    "name": "probe-tag",
+    "color": "#336699"
+  },
+  "fields": {
+    "$": "object",
+    "$.tagId": "string",
+    "$.name": "string",
+    "$.color": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string"
+  }
+}

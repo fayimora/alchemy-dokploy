@@ -1,0 +1,33 @@
+{
+  "operation": "environment.create",
+  "method": "POST",
+  "path": "/api/environment.create",
+  "request": {
+    "name": "probe-env",
+    "projectId": "zVbna5Arr6YPCOxfh4D4I",
+    "description": "probe"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 184,
+  "kept": ["$.environmentId", "$.name", "$.description", "$.env", "$.isDefault", "$.projectId"],
+  "sample": {
+    "environmentId": "eGEgR5UGcLvaJcVsWCHsv",
+    "name": "probe-env",
+    "description": "probe",
+    "env": "",
+    "isDefault": false,
+    "projectId": "zVbna5Arr6YPCOxfh4D4I"
+  },
+  "fields": {
+    "$": "object",
+    "$.environmentId": "string",
+    "$.name": "string",
+    "$.description": "string",
+    "$.createdAt": "string",
+    "$.env": "string",
+    "$.projectId": "string",
+    "$.isDefault": "boolean"
+  }
+}

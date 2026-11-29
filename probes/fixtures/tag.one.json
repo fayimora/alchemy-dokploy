@@ -1,0 +1,26 @@
+{
+  "operation": "tag.one",
+  "method": "GET",
+  "path": "/api/tag.one",
+  "request": {
+    "tagId": "xp1i9IpDtgkqjc-2W8Ew-"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 150,
+  "kept": ["$.tagId", "$.name", "$.color"],
+  "sample": {
+    "tagId": "xp1i9IpDtgkqjc-2W8Ew-",
+    "name": "probe-tag",
+    "color": "#336699"
+  },
+  "fields": {
+    "$": "object",
+    "$.tagId": "string",
+    "$.name": "string",
+    "$.color": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string"
+  }
+}

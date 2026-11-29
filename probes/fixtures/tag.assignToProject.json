@@ -1,0 +1,25 @@
+{
+  "operation": "tag.assignToProject",
+  "method": "POST",
+  "path": "/api/tag.assignToProject",
+  "request": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I",
+    "tagId": "xp1i9IpDtgkqjc-2W8Ew-"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 98,
+  "kept": ["$.id", "$.projectId", "$.tagId"],
+  "sample": {
+    "id": "zFWaSylujoIQHSVbvk4xe",
+    "projectId": "zVbna5Arr6YPCOxfh4D4I",
+    "tagId": "xp1i9IpDtgkqjc-2W8Ew-"
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.projectId": "string",
+    "$.tagId": "string"
+  }
+}

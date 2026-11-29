@@ -1,0 +1,56 @@
+{
+  "operation": "project.create",
+  "method": "POST",
+  "path": "/api/project.create",
+  "request": {
+    "name": "probe-project",
+    "description": "probe",
+    "env": "PROBE_VAR=hello"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 414,
+  "kept": [
+    "$.project.projectId",
+    "$.project.name",
+    "$.project.description",
+    "$.project.env",
+    "$.environment.environmentId",
+    "$.environment.name",
+    "$.environment.isDefault",
+    "$.environment.projectId"
+  ],
+  "sample": {
+    "project": {
+      "projectId": "zVbna5Arr6YPCOxfh4D4I",
+      "name": "probe-project",
+      "description": "probe",
+      "env": "PROBE_VAR=hello"
+    },
+    "environment": {
+      "environmentId": "eCHDx2ufpvDhciW3OXvEO",
+      "name": "production",
+      "isDefault": true,
+      "projectId": "zVbna5Arr6YPCOxfh4D4I"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.project": "object",
+    "$.project.projectId": "string",
+    "$.project.name": "string",
+    "$.project.description": "string",
+    "$.project.createdAt": "string",
+    "$.project.organizationId": "string",
+    "$.project.env": "string",
+    "$.environment": "object",
+    "$.environment.environmentId": "string",
+    "$.environment.name": "string",
+    "$.environment.description": "string",
+    "$.environment.createdAt": "string",
+    "$.environment.env": "string",
+    "$.environment.projectId": "string",
+    "$.environment.isDefault": "boolean"
+  }
+}

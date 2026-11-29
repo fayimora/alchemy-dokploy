@@ -1,0 +1,39 @@
+{
+  "operation": "project.duplicate",
+  "method": "POST",
+  "path": "/api/project.duplicate",
+  "request": {
+    "sourceEnvironmentId": "eCHDx2ufpvDhciW3OXvEO",
+    "name": "probe-project-copy",
+    "description": "probe copy",
+    "includeServices": true,
+    "selectedServices": [
+      {
+        "id": "cdV9HQqcO6GgE5_Pud4Kk",
+        "type": "application"
+      }
+    ],
+    "duplicateInSameProject": false
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 201,
+  "kept": ["$.environmentId", "$.name", "$.isDefault", "$.projectId"],
+  "sample": {
+    "environmentId": "wSBxOJFTYvdgeyJ0yReOF",
+    "name": "production",
+    "isDefault": true,
+    "projectId": "yBfP-SEFsq2vnK0f2QrNW"
+  },
+  "fields": {
+    "$": "object",
+    "$.environmentId": "string",
+    "$.name": "string",
+    "$.description": "string",
+    "$.createdAt": "string",
+    "$.env": "string",
+    "$.projectId": "string",
+    "$.isDefault": "boolean"
+  }
+}

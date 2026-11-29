@@ -1,0 +1,15 @@
+{
+  "operation": "settings.getDokployVersion",
+  "method": "GET",
+  "path": "/api/settings.getDokployVersion",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 9,
+  "kept": ["$"],
+  "sample": "v0.31.4",
+  "fields": {
+    "$": "string"
+  }
+}

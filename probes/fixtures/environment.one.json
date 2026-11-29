@@ -1,0 +1,45 @@
+{
+  "operation": "environment.one",
+  "method": "GET",
+  "path": "/api/environment.one",
+  "request": {
+    "environmentId": "eGEgR5UGcLvaJcVsWCHsv"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 491,
+  "kept": ["$.environmentId", "$.name", "$.description", "$.env", "$.isDefault", "$.projectId"],
+  "sample": {
+    "environmentId": "eGEgR5UGcLvaJcVsWCHsv",
+    "name": "probe-env",
+    "description": "probe",
+    "env": "",
+    "isDefault": false,
+    "projectId": "zVbna5Arr6YPCOxfh4D4I"
+  },
+  "fields": {
+    "$": "object",
+    "$.name": "string",
+    "$.description": "string",
+    "$.environmentId": "string",
+    "$.isDefault": "boolean",
+    "$.projectId": "string",
+    "$.env": "string",
+    "$.applications": "array (empty)",
+    "$.mariadb": "array (empty)",
+    "$.mongo": "array (empty)",
+    "$.mysql": "array (empty)",
+    "$.postgres": "array (empty)",
+    "$.redis": "array (empty)",
+    "$.compose": "array (empty)",
+    "$.libsql": "array (empty)",
+    "$.project": "object",
+    "$.project.projectId": "string",
+    "$.project.name": "string",
+    "$.project.description": "string",
+    "$.project.createdAt": "string",
+    "$.project.organizationId": "string",
+    "$.project.env": "string"
+  }
+}

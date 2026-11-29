@@ -1,0 +1,80 @@
+{
+  "operation": "project.one",
+  "variant": "with-tag",
+  "method": "GET",
+  "path": "/api/project.one",
+  "request": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 834,
+  "kept": [
+    "$.projectId",
+    "$.name",
+    "$.description",
+    "$.env",
+    "$.environments[].name",
+    "$.environments[].isDefault",
+    "$.projectTags[].tagId",
+    "$.projectTags[].tag.name"
+  ],
+  "sample": {
+    "projectId": "zVbna5Arr6YPCOxfh4D4I",
+    "name": "probe-project",
+    "description": "probe updated",
+    "env": "PROBE_VAR=hello\nPROBE_SECRET=canary-<redacted>",
+    "environments": [
+      {
+        "name": "production",
+        "isDefault": true
+      }
+    ],
+    "projectTags": [
+      {
+        "tagId": "xp1i9IpDtgkqjc-2W8Ew-",
+        "tag": {
+          "name": "probe-tag-renamed"
+        }
+      }
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.projectId": "string",
+    "$.name": "string",
+    "$.description": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.env": "string",
+    "$.environments": "array",
+    "$.environments[]": "object",
+    "$.environments[].environmentId": "string",
+    "$.environments[].name": "string",
+    "$.environments[].description": "string",
+    "$.environments[].createdAt": "string",
+    "$.environments[].env": "string",
+    "$.environments[].projectId": "string",
+    "$.environments[].isDefault": "boolean",
+    "$.environments[].applications": "array (empty)",
+    "$.environments[].compose": "array (empty)",
+    "$.environments[].libsql": "array (empty)",
+    "$.environments[].mariadb": "array (empty)",
+    "$.environments[].mongo": "array (empty)",
+    "$.environments[].mysql": "array (empty)",
+    "$.environments[].postgres": "array (empty)",
+    "$.environments[].redis": "array (empty)",
+    "$.projectTags": "array",
+    "$.projectTags[]": "object",
+    "$.projectTags[].id": "string",
+    "$.projectTags[].projectId": "string",
+    "$.projectTags[].tagId": "string",
+    "$.projectTags[].tag": "object",
+    "$.projectTags[].tag.tagId": "string",
+    "$.projectTags[].tag.name": "string",
+    "$.projectTags[].tag.color": "string",
+    "$.projectTags[].tag.createdAt": "string",
+    "$.projectTags[].tag.organizationId": "string"
+  }
+}

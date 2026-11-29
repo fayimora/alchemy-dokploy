@@ -1,0 +1,15 @@
+{
+  "operation": "settings.getReleaseTag",
+  "method": "GET",
+  "path": "/api/settings.getReleaseTag",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 8,
+  "kept": ["$"],
+  "sample": "latest",
+  "fields": {
+    "$": "string"
+  }
+}
