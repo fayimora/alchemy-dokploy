@@ -4,3 +4,9 @@
 node = "24"
 bun = "1.3.13"
 pnpm = "12.23.0"
+
+[env]
+# Alchemy's Hetzner provider only reads HCLOUD_TOKEN. Set HETZNER_API_TOKEN in
+# mise.local.toml and this line passes it on. `tools = true` makes mise fill it
+# in after mise.local.toml has been read.
+HCLOUD_TOKEN = { value = "{{ env.HETZNER_API_TOKEN | default(value='') }}", tools = true }

@@ -26,9 +26,12 @@ Credentials for the test instance go in `mise.local.toml`, which is gitignored. 
 ```toml
 # mise.local.toml
 [env]
+HETZNER_API_TOKEN = "..."
 DOKPLOY_URL = "http://127.0.0.1:3000"
 DOKPLOY_API_KEY = "..."
 ```
+
+`HETZNER_API_TOKEN` is a Hetzner Cloud API token for the project that holds the test server. Alchemy's Hetzner provider reads `HCLOUD_TOKEN`, so `mise.toml` passes the value on under that name.
 
 The test suite deletes what it creates. It must only ever run against a disposable Dokploy instance.
 
