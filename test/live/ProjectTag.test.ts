@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as TagApi from "../../src/api/tag.ts";
 import { Project, ProjectTag, Providers, Tag } from "../../src/index.ts";
-import { failureTag, liveTest, TEST_PREFIX } from "./helpers.ts";
+import { failure, failureTag, liveTest, TEST_PREFIX } from "./helpers.ts";
 
 const { test } = liveTest();
 
@@ -77,6 +77,50 @@ test.provider("replaces a link with an adopted pair without losing either link",
     expect((yield* stack.plan(program("Second"))).resources.Link?.action).toBe("noop");
 
     yield* stack.destroy();
+  }),
+);
+
+test.provider("refuses to roll back onto a link an unfinished replacement will detach", (stack) =>
+  Effect.gen(function* () {
+    const projectName = `${TEST_PREFIX}project-rolled-back`;
+    const first = yield* TagApi.create({ name: `${TEST_PREFIX}tag-rollback-first` });
+    const second = yield* TagApi.create({ name: `${TEST_PREFIX}tag-rollback-second` });
+    const program = (tagId: string | undefined) =>
+      Effect.gen(function* () {
+        const project = yield* Project("App", { name: projectName });
+        if (tagId !== undefined) {
+          yield* ProjectTag("Link", { projectId: project.projectId, tagId }).pipe(adopt(true));
+        }
+        return project;
+      });
+    const project = yield* stack.deploy(program(first.tagId));
+    const marker = project.markerTagId!;
+    const attached = [marker, first.tagId].toSorted();
+
+    // The replacement's tag is gone, so it fails and leaves the first link
+    // attached, with the replacement still pending in state.
+    yield* TagApi.remove(second.tagId);
+    expect(yield* failureTag(stack.deploy(program(second.tagId)))).toBe("Dokploy.TagNotFound");
+    expect(yield* tagIdsOf(project.projectId)).toEqual(attached);
+
+    // Rolling back to the first link would adopt it, and the cleanup of the
+    // pending replacement would then detach it.
+    const refused = yield* failure(stack.deploy(program(first.tagId)));
+    expect(refused).toMatchObject({
+      _tag: "Dokploy.ProjectTagCleanupPending",
+      links: [`${project.projectId}/${first.tagId}`],
+    });
+    expect(yield* tagIdsOf(project.projectId)).toEqual(attached);
+
+    // The way out the error names: remove the link, deploy, declare it again.
+    yield* stack.deploy(program(undefined));
+    expect(yield* tagIdsOf(project.projectId)).toEqual([marker]);
+    yield* stack.deploy(program(first.tagId));
+    expect(yield* tagIdsOf(project.projectId)).toEqual(attached);
+    expect((yield* stack.plan(program(first.tagId))).resources.Link?.action).toBe("noop");
+
+    yield* stack.destroy();
+    yield* TagApi.remove(first.tagId);
   }),
 );
 

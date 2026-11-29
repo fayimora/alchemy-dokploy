@@ -64,6 +64,7 @@ export {
 export {
   MarkerTagRefused,
   ProjectTagAssignFailed,
+  ProjectTagCleanupPending,
   ProjectTagLinkExists,
   ProjectTagReplacementUnchanged,
 } from "./ProjectTag.ts";

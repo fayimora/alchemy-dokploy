@@ -2,11 +2,13 @@ import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
+import { isActionState, type ResourceState } from "alchemy/State";
 import { Data, Effect } from "effect";
 import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
 import { adoptedDeletion } from "./internal/Adoption.ts";
 import { isMarkerName } from "./internal/ProjectMarker.ts";
+import { stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -104,6 +106,45 @@ export class ProjectTagReplacementUnchanged extends Data.TaggedError(
   }
 }
 
+/**
+ * A replacement of this link has not finished, and the cleanup after it
+ * detaches the links listed. The new pair is one of them, or is not known
+ * yet, so it could be detached right after it is attached. Nothing was
+ * changed.
+ */
+export class ProjectTagCleanupPending extends Data.TaggedError("Dokploy.ProjectTagCleanupPending")<{
+  /** The links the cleanup detaches, each as `<project id>/<tag id>`. */
+  readonly links: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `An earlier replacement of this link has not finished, and its cleanup detaches ${this.links.join(", ")}. The new pair is one of those, or is not known yet, so it was refused and nothing was changed. Deploy the pair the replacement was making until it succeeds, or remove the link from the stack and deploy, then declare it again.`;
+  }
+}
+
+/**
+ * Every claimed link the state row at `fqn` records: its own, and that of
+ * each generation it still replaces. Cleanup after a replacement detaches
+ * each of them. A generation without a claimed link is only looked up by
+ * its props, and a link found that way is left attached.
+ */
+const linksToDetach = Effect.fn(function* (fqn: string) {
+  const links: Array<ProjectTagAttributes> = [];
+  const row = yield* stateRow(fqn);
+  let generation: ResourceState | undefined = isActionState(row) ? undefined : row;
+  while (generation !== undefined) {
+    const attr = generation.attr as ProjectTagAttributes | undefined;
+    if (attr?.claimed === true) links.push(attr);
+    generation =
+      generation.status === "replacing" || generation.status === "replaced"
+        ? generation.old
+        : undefined;
+  }
+  return links;
+});
+
+const samePair = (a: ProjectTagProps, b: ProjectTagProps) =>
+  a.projectId === b.projectId && a.tagId === b.tagId;
+
 /** The project's link to `tagId` with the tag's name, or `undefined`. A missing project has none. */
 const findLink = (projectId: string, tagId: string) =>
   ProjectApi.one(projectId).pipe(
@@ -120,18 +161,28 @@ export const ProjectTagProvider = () =>
   Provider.succeed(ProjectTag, {
     stables: ["projectId", "tagId", "target"],
 
-    diff: Effect.fn(function* ({ news, olds }) {
+    diff: Effect.fn(function* ({ fqn, news, olds, output }) {
       // A link has no identity of its own, so a new pair is a new link. It
       // is made before the old one goes. That way a pair that is already
       // linked, adopted in its place, is admitted with its attributes, and
-      // a failure leaves the old link attached. A pair still unresolved here
-      // is checked once it resolves: `read` refuses one that equals the old
-      // pair, before anything changes.
-      if (!isResolved(news)) return { action: "replace" as const };
-      if (news.projectId !== olds.projectId || news.tagId !== olds.tagId) {
-        return { action: "replace" as const };
+      // a failure leaves the old link attached.
+      if (isResolved(news) && samePair(news, olds)) return undefined;
+      // Cleanup then detaches every claimed link the state records: the
+      // current one, and any an unfinished replacement still holds. A new
+      // pair that is one of them would be detached right after it is made
+      // or adopted. A pair still unresolved here is checked against the
+      // current link by `read` once it resolves; one that could be an
+      // older link is refused now.
+      const pending = yield* linksToDetach(fqn);
+      const refused = isResolved(news)
+        ? pending.some((link) => samePair(link, news))
+        : pending.some((link) => output === undefined || !samePair(link, output));
+      if (refused) {
+        return yield* new ProjectTagCleanupPending({
+          links: pending.map((link) => `${link.projectId}/${link.tagId}`),
+        });
       }
-      return undefined;
+      return { action: "replace" as const };
     }),
 
     read: Effect.fn(function* ({ olds, output, previous }) {
