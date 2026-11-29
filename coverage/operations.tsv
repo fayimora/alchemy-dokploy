@@ -1,0 +1,662 @@
+procedure	method	distilled_name	category	in_sdk_rc20	note	status
+project.create	POST	createProject	resource-lifecycle	yes	Create project and default environment. `apps/dokploy/server/api/routers/project.ts:77`	missing
+project.one	GET	getProject	resource-lifecycle	yes	Read project tree. `apps/dokploy/server/api/routers/project.ts:116`	missing
+project.all	GET	listProjects	resource-lifecycle	yes	Enumerate org project trees. `apps/dokploy/server/api/routers/project.ts:228`	missing
+project.allForPermissions	GET	listProjectsForPermissions	internal	yes	Role editor picker. `apps/dokploy/server/api/routers/project.ts:416`	missing
+project.homeStats	GET	getProjectHomeStats	internal	yes	Dashboard counts. `apps/dokploy/server/api/routers/project.ts:528`	missing
+project.onboardingStatus	GET	getProjectOnboardingStatus	internal	yes	UI onboarding progress. `apps/dokploy/server/api/routers/project.ts:670`	missing
+project.saveOnboardingStep	POST	saveProjectOnboardingStep	internal	no	UI wizard step. `apps/dokploy/server/api/routers/project.ts:696`	missing
+project.completeOnboarding	POST	completeProjectOnboarding	internal	yes	Finish UI wizard. `apps/dokploy/server/api/routers/project.ts:703`	missing
+project.search	GET	searchProject	resource-lifecycle	yes	Paginated summaries. `apps/dokploy/server/api/routers/project.ts:711`	missing
+project.remove	POST	deleteProject	resource-lifecycle	yes	Delete project tree in SQL. `apps/dokploy/server/api/routers/project.ts:788`	missing
+project.update	POST	updateProject	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/project.ts:815`	missing
+project.duplicate	POST	duplicateProject	action	yes	Clone project tree. `apps/dokploy/server/api/routers/project.ts:863`	missing
+environment.create	POST	createEnvironment	resource-lifecycle	yes	Create non-default environment. `apps/dokploy/server/api/routers/environment.ts:37`	missing
+environment.one	GET	getEnvironment	resource-lifecycle	yes	Read environment tree. `apps/dokploy/server/api/routers/environment.ts:79`	missing
+environment.byProjectId	GET	listEnvironmentsByProjectId	resource-lifecycle	yes	Enumerate project environments. `apps/dokploy/server/api/routers/environment.ts:117`	missing
+environment.remove	POST	deleteEnvironment	resource-lifecycle	yes	Delete empty non-default environment. `apps/dokploy/server/api/routers/environment.ts:164`	missing
+environment.update	POST	updateEnvironment	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/environment.ts:210`	missing
+environment.duplicate	POST	duplicateEnvironment	action	yes	Copy metadata and env, not services. `apps/dokploy/server/api/routers/environment.ts:277`	missing
+environment.search	GET	searchEnvironment	resource-lifecycle	yes	Paginated summaries. `apps/dokploy/server/api/routers/environment.ts:324`	missing
+application.create	POST	createApplication	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/application.ts:97`	missing
+application.deployNginxQuickstart	POST	deployApplicationNginxQuickstart	internal	yes	Opinionated onboarding flow; creates and queues sample. `apps/dokploy/server/api/routers/application.ts:157`	missing
+application.one	GET	getApplication	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/application.ts:273`	missing
+application.reload	POST	reloadApplication	action	yes	Reapply Swarm runtime config. `apps/dokploy/server/api/routers/application.ts:330`	missing
+application.delete	POST	deleteApplication	resource-lifecycle	yes	Delete row and attempt runtime cleanup. `apps/dokploy/server/api/routers/application.ts:359`	missing
+application.stop	POST	stopApplication	action	yes	Stop service. `apps/dokploy/server/api/routers/application.ts:424`	missing
+application.start	POST	startApplication	action	yes	Start service. `apps/dokploy/server/api/routers/application.ts:446`	missing
+application.redeploy	POST	redeployApplication	action	yes	Build from existing checkout. `apps/dokploy/server/api/routers/application.ts:468`	missing
+application.saveEnvironment	POST	saveApplicationEnvironment	resource-lifecycle	yes	Replace env/build blobs and env-file flag. `apps/dokploy/server/api/routers/application.ts:512`	missing
+application.saveBuildType	POST	saveApplicationBuildType	resource-lifecycle	yes	Set build config. `apps/dokploy/server/api/routers/application.ts:533`	missing
+application.saveGithubProvider	POST	saveApplicationGithubProvider	resource-lifecycle	yes	Configure GitHub source. `apps/dokploy/server/api/routers/application.ts:558`	missing
+application.saveGitlabProvider	POST	saveApplicationGitlabProvider	resource-lifecycle	yes	Configure GitLab source. `apps/dokploy/server/api/routers/application.ts:585`	missing
+application.saveBitbucketProvider	POST	saveApplicationBitbucketProvider	resource-lifecycle	yes	Configure Bitbucket source. `apps/dokploy/server/api/routers/application.ts:613`	missing
+application.saveGiteaProvider	POST	saveApplicationGiteaProvider	resource-lifecycle	yes	Configure Gitea source. `apps/dokploy/server/api/routers/application.ts:640`	missing
+application.saveDockerProvider	POST	saveApplicationDockerProvider	resource-lifecycle	yes	Configure Docker source. `apps/dokploy/server/api/routers/application.ts:666`	missing
+application.saveGitProvider	POST	saveApplicationGitProvider	resource-lifecycle	yes	Configure plain Git source. `apps/dokploy/server/api/routers/application.ts:688`	missing
+application.disconnectGitProvider	POST	disconnectApplicationGitProvider	resource-lifecycle	yes	Reset source configuration. `apps/dokploy/server/api/routers/application.ts:713`	missing
+application.markRunning	POST	markApplicationRunning	internal	yes	Marks status only, not a deploy. `apps/dokploy/server/api/routers/application.ts:765`	missing
+application.update	POST	updateApplication	resource-lifecycle	yes	Patch desired-state fields. `apps/dokploy/server/api/routers/application.ts:780`	missing
+application.refreshToken	POST	refreshApplicationToken	action	yes	Rotate webhook token. `apps/dokploy/server/api/routers/application.ts:862`	missing
+application.deploy	POST	deployApplication	action	yes	Fetch/build and roll out. `apps/dokploy/server/api/routers/application.ts:880`	missing
+application.cleanQueues	POST	cleanApplicationQueues	action	yes	Drop waiting work. `apps/dokploy/server/api/routers/application.ts:924`	missing
+application.clearDeployments	POST	clearApplicationDeployments	internal	yes	Historical log housekeeping. `apps/dokploy/server/api/routers/application.ts:932`	missing
+application.killBuild	POST	killApplicationBuild	action	yes	Signal active build process. `apps/dokploy/server/api/routers/application.ts:948`	missing
+application.readTraefikConfig	GET	readApplicationTraefikConfig	resource-lifecycle	yes	Read app config file. `apps/dokploy/server/api/routers/application.ts:963`	missing
+application.dropDeployment	POST	dropApplicationDeployment	action	yes	Upload source and deploy, also sets sourceType. `apps/dokploy/server/api/routers/application.ts:982`	missing
+application.updateTraefikConfig	POST	updateApplicationTraefikConfig	resource-lifecycle	yes	Write app config file. `apps/dokploy/server/api/routers/application.ts:1041`	missing
+application.readAppMonitoring	GET	readApplicationAppMonitoring	internal	yes	Dashboard metrics. `apps/dokploy/server/api/routers/application.ts:1065`	missing
+application.move	POST	moveApplication	resource-lifecycle	yes	Reparent to environment. `apps/dokploy/server/api/routers/application.ts:1079`	missing
+application.cancelDeployment	POST	cancelApplicationDeployment	action	yes	Cloud-only cancellation. `apps/dokploy/server/api/routers/application.ts:1116`	missing
+application.search	GET	searchApplication	resource-lifecycle	yes	Paginated service summaries. `apps/dokploy/server/api/routers/application.ts:1166`	missing
+application.readLogs	GET	readApplicationLogs	binding	yes	Read live container logs. `apps/dokploy/server/api/routers/application.ts:1298`	missing
+compose.create	POST	createCompose	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/compose.ts:95`	missing
+compose.one	GET	getCompose	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/compose.ts:149`	missing
+compose.update	POST	updateCompose	resource-lifecycle	yes	Patch desired-state fields. `apps/dokploy/server/api/routers/compose.ts:205`	missing
+compose.saveEnvironment	POST	saveComposeEnvironment	resource-lifecycle	yes	Save env blob and env-file flag. `apps/dokploy/server/api/routers/compose.ts:221`	missing
+compose.delete	POST	deleteCompose	resource-lifecycle	yes	Delete stack/project and optionally Compose volumes. `apps/dokploy/server/api/routers/compose.ts:247`	missing
+compose.cleanQueues	POST	cleanComposeQueues	action	yes	Drop waiting work. `apps/dokploy/server/api/routers/compose.ts:292`	missing
+compose.clearDeployments	POST	clearComposeDeployments	internal	yes	Historical log housekeeping. `apps/dokploy/server/api/routers/compose.ts:301`	missing
+compose.killBuild	POST	killComposeBuild	action	yes	Signal active build. `apps/dokploy/server/api/routers/compose.ts:317`	missing
+compose.loadServices	GET	loadComposeServices	internal	yes	Editor service picker; may fetch source. `apps/dokploy/server/api/routers/compose.ts:327`	missing
+compose.loadMountsByService	GET	loadComposeMountsByService	internal	yes	Editor mount suggestions for Compose service. `apps/dokploy/server/api/routers/compose.ts:335`	missing
+compose.fetchSourceType	POST	fetchComposeSourceType	internal	yes	Editor source fetch/validation, not CRUD. `apps/dokploy/server/api/routers/compose.ts:353`	missing
+compose.randomizeCompose	POST	randomizeCompose	internal	yes	Preview YAML name rewriting. `apps/dokploy/server/api/routers/compose.ts:378`	missing
+compose.isolatedDeployment	POST	isolatedComposeDeployment	internal	yes	Preview isolation rewriting. `apps/dokploy/server/api/routers/compose.ts:394`	missing
+compose.getConvertedCompose	GET	getConvertedCompose	internal	yes	Inspect transformed YAML. `apps/dokploy/server/api/routers/compose.ts:413`	missing
+compose.deploy	POST	deployCompose	action	yes	Fetch source and deploy. `apps/dokploy/server/api/routers/compose.ts:427`	missing
+compose.redeploy	POST	redeployCompose	action	yes	Use cached source or rewrite raw YAML and deploy. `apps/dokploy/server/api/routers/compose.ts:478`	missing
+compose.stop	POST	stopCompose	action	yes	Stop Docker workload. `apps/dokploy/server/api/routers/compose.ts:527`	missing
+compose.start	POST	startCompose	action	yes	Start Docker workload. `apps/dokploy/server/api/routers/compose.ts:543`	missing
+compose.getDefaultCommand	GET	getComposeDefaultCommand	internal	yes	UI command suggestion. `apps/dokploy/server/api/routers/compose.ts:559`	missing
+compose.refreshToken	POST	refreshComposeToken	action	yes	Rotate webhook token. `apps/dokploy/server/api/routers/compose.ts:574`	missing
+compose.deployTemplate	POST	deployComposeTemplate	action	yes	Create configured Compose, no deploy on this revision. `apps/dokploy/server/api/routers/compose.ts:592`	missing
+compose.templates	GET	getComposeTemplates	internal	yes	Template catalog picker. `apps/dokploy/server/api/routers/compose.ts:712`	missing
+compose.getTags	GET	getComposeTags	internal	yes	Template catalog categories, not project tags. `apps/dokploy/server/api/routers/compose.ts:733`	missing
+compose.disconnectGitProvider	POST	disconnectComposeGitProvider	resource-lifecycle	yes	Reset source configuration. `apps/dokploy/server/api/routers/compose.ts:748`	missing
+compose.move	POST	moveCompose	resource-lifecycle	yes	Reparent to environment. `apps/dokploy/server/api/routers/compose.ts:799`	missing
+compose.processTemplate	POST	processComposeTemplate	internal	yes	Template editor processor. `apps/dokploy/server/api/routers/compose.ts:837`	missing
+compose.previewTemplate	POST	previewComposeTemplate	internal	yes	Template editor preview. `apps/dokploy/server/api/routers/compose.ts:901`	missing
+compose.import	POST	importCompose	action	yes	Bulk template configuration into existing Compose. `apps/dokploy/server/api/routers/compose.ts:971`	missing
+compose.cancelDeployment	POST	cancelComposeDeployment	action	yes	Cloud-only cancellation. `apps/dokploy/server/api/routers/compose.ts:1116`	missing
+compose.search	GET	searchCompose	resource-lifecycle	yes	Paginated service summaries. `apps/dokploy/server/api/routers/compose.ts:1169`	missing
+compose.readLogs	GET	readComposeLogs	binding	yes	Read live container logs. `apps/dokploy/server/api/routers/compose.ts:1277`	missing
+domain.create	POST	createDomain	resource-lifecycle	yes	Create route. `apps/dokploy/server/api/routers/domain.ts:41`	missing
+domain.byApplicationId	GET	listDomainsByApplicationId	resource-lifecycle	yes	List application routes. `apps/dokploy/server/api/routers/domain.ts:96`	missing
+domain.byComposeId	GET	listDomainsByComposeId	resource-lifecycle	yes	List Compose routes. `apps/dokploy/server/api/routers/domain.ts:104`	missing
+domain.generateDomain	POST	generateDomain	action	yes	Compute host for later create; no write. `apps/dokploy/server/api/routers/domain.ts:112`	missing
+domain.restriction	GET	getDomainRestriction	internal	no	Inspect caller's domain role policy. `apps/dokploy/server/api/routers/domain.ts:127`	missing
+domain.canGenerateTraefikMeDomains	GET	canGenerateTraefikMeDomains	internal	yes	UI availability check returns IP or empty text. `apps/dokploy/server/api/routers/domain.ts:128`	missing
+domain.update	POST	updateDomain	resource-lifecycle	yes	Set routing fields and enabled. `apps/dokploy/server/api/routers/domain.ts:142`	missing
+domain.toggleEnable	POST	toggleDomainEnable	resource-lifecycle	yes	Flip enabled; not retry-safe. `apps/dokploy/server/api/routers/domain.ts:204`	missing
+domain.one	GET	getDomain	resource-lifecycle	yes	Read route. `apps/dokploy/server/api/routers/domain.ts:260`	missing
+domain.delete	POST	deleteDomain	resource-lifecycle	yes	Delete route. `apps/dokploy/server/api/routers/domain.ts:277`	missing
+domain.validateDomain	POST	validateDomain	action	yes	Resolve DNS/check targets, no write. `apps/dokploy/server/api/routers/domain.ts:311`	missing
+port.create	POST	createPort	resource-lifecycle	yes	Create published port. `apps/dokploy/server/api/routers/port.ts:18`	missing
+port.one	GET	getPort	resource-lifecycle	yes	Read port. `apps/dokploy/server/api/routers/port.ts:41`	missing
+port.delete	POST	deletePort	resource-lifecycle	yes	Delete desired port. `apps/dokploy/server/api/routers/port.ts:60`	missing
+port.update	POST	updatePort	resource-lifecycle	yes	Set port tuple. `apps/dokploy/server/api/routers/port.ts:87`	missing
+mounts.create	POST	createMount	resource-lifecycle	yes	Create mount or managed file. `apps/dokploy/server/api/routers/mount.ts:31`	missing
+mounts.remove	POST	deleteMount	resource-lifecycle	yes	Delete mount and managed file if applicable. `apps/dokploy/server/api/routers/mount.ts:53`	missing
+mounts.one	GET	getMount	resource-lifecycle	yes	Read mount metadata/config. `apps/dokploy/server/api/routers/mount.ts:79`	missing
+mounts.readFileContent	GET	readMountFileContent	resource-lifecycle	yes	Observe live managed-file contents. `apps/dokploy/server/api/routers/mount.ts:99`	missing
+mounts.update	POST	updateMount	resource-lifecycle	yes	Edit mount configuration. `apps/dokploy/server/api/routers/mount.ts:119`	missing
+mounts.allNamedByApplicationId	GET	listMountsNamedByApplicationId	resource-lifecycle	yes	List named mounts by application. `apps/dokploy/server/api/routers/mount.ts:169`	missing
+mounts.listByServiceId	GET	listMountsByServiceId	resource-lifecycle	yes	List by service type and ID. `apps/dokploy/server/api/routers/mount.ts:182`	missing
+redirects.create	POST	createRedirect	resource-lifecycle	yes	Create redirect; returns true. `apps/dokploy/server/api/routers/redirects.ts:17`	missing
+redirects.one	GET	getRedirect	resource-lifecycle	yes	Read redirect. `apps/dokploy/server/api/routers/redirects.ts:33`	missing
+redirects.delete	POST	deleteRedirect	resource-lifecycle	yes	Delete redirect/middleware. `apps/dokploy/server/api/routers/redirects.ts:43`	missing
+redirects.update	POST	updateRedirect	resource-lifecycle	yes	Update redirect/middleware. `apps/dokploy/server/api/routers/redirects.ts:59`	missing
+security.create	POST	createSecurity	resource-lifecycle	yes	Create basic auth entry; returns true. `apps/dokploy/server/api/routers/security.ts:17`	missing
+security.one	GET	getSecurity	resource-lifecycle	yes	Read basic auth row. `apps/dokploy/server/api/routers/security.ts:33`	missing
+security.delete	POST	deleteSecurity	resource-lifecycle	yes	Delete entry/middleware. `apps/dokploy/server/api/routers/security.ts:43`	missing
+security.update	POST	updateSecurity	resource-lifecycle	yes	Replace credentials/middleware. `apps/dokploy/server/api/routers/security.ts:59`	missing
+deployment.all	GET	listDeployments	action	yes	Observe application rollout history. `apps/dokploy/server/api/routers/deployment.ts:46`	missing
+deployment.allByCompose	GET	listDeploymentsByCompose	action	yes	Observe Compose rollout history. `apps/dokploy/server/api/routers/deployment.ts:55`	missing
+deployment.allByServer	GET	listDeploymentsByServer	internal	yes	Server maintenance history, not service deploy waiter. `apps/dokploy/server/api/routers/deployment.ts:63`	missing
+deployment.allCentralized	GET	listDeploymentsCentralized	internal	yes	Dashboard cross-service aggregate, no stable per-resource selector. `apps/dokploy/server/api/routers/deployment.ts:75`	missing
+deployment.queueList	GET	getDeploymentQueueList	action	yes	Inspect transient deployment work. `apps/dokploy/server/api/routers/deployment.ts:89`	missing
+deployment.allByType	GET	listDeploymentsByType	action	yes	Observe selected service/job history. `apps/dokploy/server/api/routers/deployment.ts:148`	missing
+deployment.killProcess	POST	killDeploymentProcess	action	yes	Signal running PID. `apps/dokploy/server/api/routers/deployment.ts:226`	missing
+deployment.removeDeployment	POST	removeDeployment	internal	yes	Delete history, not workload state. `apps/dokploy/server/api/routers/deployment.ts:262`	missing
+deployment.readLogs	GET	readDeploymentLogs	action	yes	Fetch deployment build/task log tail. `apps/dokploy/server/api/routers/deployment.ts:284`	missing
+previewDeployment.all	GET	listPreviewDeployments	internal	yes	PR-generated preview inventory, not declared resources. `apps/dokploy/server/api/routers/preview-deployment.ts:18`	missing
+previewDeployment.one	GET	getPreviewDeployment	internal	yes	Read PR-generated preview. `apps/dokploy/server/api/routers/preview-deployment.ts:27`	missing
+previewDeployment.delete	POST	deletePreviewDeployment	action	yes	Tear down preview and history. `apps/dokploy/server/api/routers/preview-deployment.ts:41`	missing
+previewDeployment.redeploy	POST	redeployPreviewDeployment	action	yes	Rebuild preview. `apps/dokploy/server/api/routers/preview-deployment.ts:61`	missing
+rollback.delete	POST	deleteRollback	internal	yes	Discard rollback history/image, no desired state. `apps/dokploy/server/api/routers/rollbacks.ts:13`	missing
+rollback.rollback	POST	runRollback	action	yes	Restore saved runtime spec. `apps/dokploy/server/api/routers/rollbacks.ts:42`	missing
+schedule.create	POST	createSchedule	resource-lifecycle	yes	Create and register schedule. `apps/dokploy/server/api/routers/schedule.ts:32`	missing
+schedule.update	POST	updateSchedule	resource-lifecycle	yes	Update and re-register schedule. `apps/dokploy/server/api/routers/schedule.ts:88`	missing
+schedule.delete	POST	deleteSchedule	resource-lifecycle	yes	Delete and unregister schedule. `apps/dokploy/server/api/routers/schedule.ts:164`	missing
+schedule.list	GET	listSchedules	resource-lifecycle	yes	Enumerate by target type. `apps/dokploy/server/api/routers/schedule.ts:203`	missing
+schedule.one	GET	getSchedule	resource-lifecycle	yes	Read schedule. `apps/dokploy/server/api/routers/schedule.ts:286`	missing
+schedule.runManually	POST	runScheduleManually	binding	yes	Run scheduled command now. `apps/dokploy/server/api/routers/schedule.ts:318`	missing
+patch.create	POST	createPatch	resource-lifecycle	yes	Create file patch. `apps/dokploy/server/api/routers/patch.ts:53`	missing
+patch.one	GET	getPatch	resource-lifecycle	yes	Read patch row. `apps/dokploy/server/api/routers/patch.ts:77`	missing
+patch.byEntityId	GET	listPatchesByEntityId	resource-lifecycle	yes	Enumerate patches for service. `apps/dokploy/server/api/routers/patch.ts:86`	missing
+patch.update	POST	updatePatch	resource-lifecycle	yes	Change file patch. `apps/dokploy/server/api/routers/patch.ts:97`	missing
+patch.delete	POST	deletePatch	resource-lifecycle	yes	Forget patch, doesn't undo deployment. `apps/dokploy/server/api/routers/patch.ts:117`	missing
+patch.toggleEnabled	POST	togglePatchEnabled	resource-lifecycle	yes	Set explicit enabled. `apps/dokploy/server/api/routers/patch.ts:136`	missing
+patch.ensureRepo	POST	ensurePatchRepo	internal	yes	Populate repo browser checkout. `apps/dokploy/server/api/routers/patch.ts:158`	missing
+patch.readRepoDirectories	GET	readPatchRepoDirectories	internal	yes	Repo editor browsing. `apps/dokploy/server/api/routers/patch.ts:182`	missing
+patch.readRepoFile	GET	readPatchRepoFile	internal	yes	Repo editor preview. `apps/dokploy/server/api/routers/patch.ts:201`	missing
+patch.saveFileAsPatch	POST	saveFileAsPatch	resource-lifecycle	yes	Upsert patch by service and path. `apps/dokploy/server/api/routers/patch.ts:240`	missing
+patch.markFileForDeletion	POST	markPatchFileForDeletion	resource-lifecycle	yes	Create/update delete-type patch. `apps/dokploy/server/api/routers/patch.ts:290`	missing
+patch.cleanPatchRepos	POST	cleanPatchRepos	internal	yes	Admin editor-cache cleanup. `apps/dokploy/server/api/routers/patch.ts:317`	missing
+tag.create	POST	createTag	resource-lifecycle	yes	Create org tag. `apps/dokploy/server/api/routers/tag.ts:18`	missing
+tag.all	GET	listTags	resource-lifecycle	yes	List org tags. `apps/dokploy/server/api/routers/tag.ts:50`	missing
+tag.one	GET	getTag	resource-lifecycle	yes	Get org tag. `apps/dokploy/server/api/routers/tag.ts:67`	missing
+tag.update	POST	updateTag	resource-lifecycle	yes	Update name/color. `apps/dokploy/server/api/routers/tag.ts:96`	missing
+tag.remove	POST	deleteTag	resource-lifecycle	yes	Delete tag and associations. `apps/dokploy/server/api/routers/tag.ts:146`	missing
+tag.assignToProject	POST	assignTagToProject	resource-lifecycle	yes	Create ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:181`	missing
+tag.removeFromProject	POST	removeTagFromProject	resource-lifecycle	yes	Delete ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:269`	missing
+tag.bulkAssign	POST	bulkTagAssign	resource-lifecycle	yes	Replace complete ProjectTag set. `apps/dokploy/server/api/routers/tag.ts:349`	missing
+projectExportImport.export	POST	exportProjectExportImport	action	no	Produce encrypted config bundle. `apps/dokploy/server/api/routers/project-export-import.ts:38`	missing
+projectExportImport.importPreview	POST	importProjectExportImportPreview	action	no	Inspect what a bundle would import. `apps/dokploy/server/api/routers/project-export-import.ts:64`	missing
+projectExportImport.import	POST	importProjectExportImport	action	no	Create project tree from bundle. `apps/dokploy/server/api/routers/project-export-import.ts:75`	missing
+sandbox.templates	GET	getSandboxTemplates	internal	no	Static image preset discovery, not mutable inventory. `apps/dokploy/server/api/routers/sandbox.ts:33`	missing
+sandbox.create	POST	createSandbox	resource-lifecycle	no	Start sandbox and save row. `apps/dokploy/server/api/routers/sandbox.ts:40`	missing
+sandbox.one	GET	getSandbox	resource-lifecycle	no	Get sanitized sandbox. `apps/dokploy/server/api/routers/sandbox.ts:77`	missing
+sandbox.list	GET	listSandboxes	resource-lifecycle	no	List org sandboxes, optional server selector. `apps/dokploy/server/api/routers/sandbox.ts:84`	missing
+sandbox.exec	POST	execSandbox	binding	no	Run code inside sandbox. `apps/dokploy/server/api/routers/sandbox.ts:105`	missing
+sandbox.writeFile	POST	writeSandboxFile	binding	no	Write sandbox file. `apps/dokploy/server/api/routers/sandbox.ts:124`	missing
+sandbox.readFile	GET	readSandboxFile	binding	no	Read sandbox file. `apps/dokploy/server/api/routers/sandbox.ts:135`	missing
+sandbox.listFiles	GET	listSandboxFiles	binding	no	List sandbox directory. `apps/dokploy/server/api/routers/sandbox.ts:148`	missing
+sandbox.setTimeout	POST	setSandboxTimeout	resource-lifecycle	no	Change idle timeout. `apps/dokploy/server/api/routers/sandbox.ts:155`	missing
+sandbox.kill	POST	killSandbox	binding	no	Terminate container, keep row. `apps/dokploy/server/api/routers/sandbox.ts:170`	missing
+sandbox.remove	POST	deleteSandbox	resource-lifecycle	no	Delete sandbox. `apps/dokploy/server/api/routers/sandbox.ts:184`	missing
+docker.getContainers	GET	getDockerContainers	binding	yes	List runtime containers. `apps/dokploy/server/api/routers/docker.ts:42`	missing
+docker.getServerHealth	GET	getDockerServerHealth	internal	yes	Host status/metrics. `apps/dokploy/server/api/routers/docker.ts:60`	missing
+docker.restartContainer	POST	restartDockerContainer	binding	yes	Restart runtime container. `apps/dokploy/server/api/routers/docker.ts:83`	missing
+docker.startContainer	POST	startDockerContainer	binding	yes	Start runtime container. `apps/dokploy/server/api/routers/docker.ts:110`	missing
+docker.stopContainer	POST	stopDockerContainer	binding	yes	Stop runtime container. `apps/dokploy/server/api/routers/docker.ts:137`	missing
+docker.killContainer	POST	killDockerContainer	binding	yes	Signal runtime container. `apps/dokploy/server/api/routers/docker.ts:164`	missing
+docker.removeContainer	POST	removeDockerContainer	binding	yes	Remove runtime container. `apps/dokploy/server/api/routers/docker.ts:191`	missing
+docker.getConfig	GET	getDockerConfig	binding	yes	Inspect runtime config. `apps/dokploy/server/api/routers/docker.ts:218`	missing
+docker.getContainersByAppNameMatch	GET	getDockerContainersByAppNameMatch	binding	yes	Name-filtered runtime discovery. `apps/dokploy/server/api/routers/docker.ts:239`	missing
+docker.getContainersByAppLabel	GET	getDockerContainersByAppLabel	binding	yes	Label-filtered runtime discovery. `apps/dokploy/server/api/routers/docker.ts:262`	missing
+docker.getStackContainersByAppName	GET	getDockerStackContainersByAppName	binding	yes	Discover stack containers. `apps/dokploy/server/api/routers/docker.ts:285`	missing
+docker.getServiceContainersByAppName	GET	getDockerServiceContainersByAppName	binding	yes	Discover Swarm service containers. `apps/dokploy/server/api/routers/docker.ts:303`	missing
+docker.uploadFileToContainer	POST	uploadDockerFileToContainer	binding	yes	Upload runtime file. `apps/dokploy/server/api/routers/docker.ts:321`	missing
+docker.listContainerFiles	GET	listDockerContainerFiles	binding	yes	List runtime directory. `apps/dokploy/server/api/routers/docker.ts:355`	missing
+docker.readContainerFile	GET	readDockerContainerFile	binding	yes	Read runtime file. `apps/dokploy/server/api/routers/docker.ts:381`	missing
+docker.writeContainerFile	POST	writeDockerContainerFile	binding	yes	Write runtime file. `apps/dokploy/server/api/routers/docker.ts:407`	missing
+docker.deleteContainerFile	POST	deleteDockerContainerFile	binding	yes	Delete runtime file. `apps/dokploy/server/api/routers/docker.ts:441`	missing
+docker.getEvents	GET	getDockerEvents	internal	yes	Docker diagnostics stream snapshot. `apps/dokploy/server/api/routers/docker.ts:472`	missing
+postgres.create	POST	createPostgres	resource-lifecycle	yes	Insert row and mount; separate deploy.	missing
+postgres.one	GET	getPostgres	resource-lifecycle	yes	Read hydrated row by ID.	missing
+postgres.start	POST	startPostgres	action	yes	Scale to 1; returns previous row.	missing
+postgres.stop	POST	stopPostgres	action	yes	Scale to 0; returns previous row.	missing
+postgres.saveExternalPort	POST	savePostgresExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	missing
+postgres.deploy	POST	deployPostgres	action	yes	Await image pull and Swarm convergence.	missing
+postgres.changeStatus	POST	changePostgresStatus	internal	yes	Writes UI status only; does not control service.	missing
+postgres.remove	POST	deletePostgres	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	missing
+postgres.saveEnvironment	POST	savePostgresEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
+postgres.reload	POST	reloadPostgres	action	yes	Scale down and up; not a config deploy.	missing
+postgres.update	POST	updatePostgres	resource-lifecycle	yes	Partial row patch; deploy separately.	missing
+postgres.changePassword	POST	changePostgresPassword	resource-lifecycle	yes	Mutate running credential and stored password.	missing
+postgres.move	POST	movePostgres	resource-lifecycle	yes	Set target Environment FK only.	missing
+postgres.rebuild	POST	rebuildPostgres	action	yes	Explicit destructive volume reset and deploy.	missing
+postgres.search	GET	searchPostgres	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
+postgres.readLogs	GET	readPostgresLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
+mysql.create	POST	createMysql	resource-lifecycle	yes	Insert row and mount; separate deploy.	missing
+mysql.one	GET	getMysql	resource-lifecycle	yes	Read hydrated row by ID.	missing
+mysql.start	POST	startMysql	action	yes	Scale to 1; returns previous row.	missing
+mysql.stop	POST	stopMysql	action	yes	Scale to 0; returns previous row.	missing
+mysql.saveExternalPort	POST	saveMysqlExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	missing
+mysql.deploy	POST	deployMysql	action	yes	Await image pull and Swarm convergence.	missing
+mysql.changeStatus	POST	changeMysqlStatus	internal	yes	Writes UI status only; does not control service.	missing
+mysql.reload	POST	reloadMysql	action	yes	Scale down and up; not a config deploy.	missing
+mysql.remove	POST	deleteMysql	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	missing
+mysql.saveEnvironment	POST	saveMysqlEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
+mysql.update	POST	updateMysql	resource-lifecycle	yes	Partial row patch; deploy separately.	missing
+mysql.changePassword	POST	changeMysqlPassword	resource-lifecycle	yes	Mutate running credential and stored password.	missing
+mysql.move	POST	moveMysql	resource-lifecycle	yes	Set target Environment FK only.	missing
+mysql.rebuild	POST	rebuildMysql	action	yes	Explicit destructive volume reset and deploy.	missing
+mysql.search	GET	searchMysql	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
+mysql.readLogs	GET	readMysqlLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
+mariadb.create	POST	createMariadb	resource-lifecycle	yes	Insert row and mount; separate deploy.	missing
+mariadb.one	GET	getMariadb	resource-lifecycle	yes	Read hydrated row by ID.	missing
+mariadb.start	POST	startMariadb	action	yes	Scale to 1; returns previous row.	missing
+mariadb.stop	POST	stopMariadb	action	yes	Scale to 0; returns previous row.	missing
+mariadb.saveExternalPort	POST	saveMariadbExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	missing
+mariadb.deploy	POST	deployMariadb	action	yes	Await image pull and Swarm convergence.	missing
+mariadb.changeStatus	POST	changeMariadbStatus	internal	yes	Writes UI status only; does not control service.	missing
+mariadb.remove	POST	deleteMariadb	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	missing
+mariadb.saveEnvironment	POST	saveMariadbEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
+mariadb.reload	POST	reloadMariadb	action	yes	Scale down and up; not a config deploy.	missing
+mariadb.update	POST	updateMariadb	resource-lifecycle	yes	Partial row patch; deploy separately.	missing
+mariadb.changePassword	POST	changeMariadbPassword	resource-lifecycle	yes	Mutate running credential and stored password.	missing
+mariadb.move	POST	moveMariadb	resource-lifecycle	yes	Set target Environment FK only.	missing
+mariadb.rebuild	POST	rebuildMariadb	action	yes	Explicit destructive volume reset and deploy.	missing
+mariadb.search	GET	searchMariadb	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
+mariadb.readLogs	GET	readMariadbLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
+mongo.create	POST	createMongo	resource-lifecycle	yes	Insert row and mount; separate deploy.	missing
+mongo.one	GET	getMongo	resource-lifecycle	yes	Read hydrated row by ID.	missing
+mongo.start	POST	startMongo	action	yes	Scale to 1; returns previous row.	missing
+mongo.stop	POST	stopMongo	action	yes	Scale to 0; returns previous row.	missing
+mongo.saveExternalPort	POST	saveMongoExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	missing
+mongo.deploy	POST	deployMongo	action	yes	Await image pull and Swarm convergence.	missing
+mongo.changeStatus	POST	changeMongoStatus	internal	yes	Writes UI status only; does not control service.	missing
+mongo.reload	POST	reloadMongo	action	yes	Scale down and up; not a config deploy.	missing
+mongo.remove	POST	deleteMongo	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	missing
+mongo.saveEnvironment	POST	saveMongoEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
+mongo.update	POST	updateMongo	resource-lifecycle	yes	Partial row patch; deploy separately.	missing
+mongo.changePassword	POST	changeMongoPassword	resource-lifecycle	yes	Mutate running credential and stored password.	missing
+mongo.move	POST	moveMongo	resource-lifecycle	yes	Set target Environment FK only.	missing
+mongo.rebuild	POST	rebuildMongo	action	yes	Explicit destructive volume reset and deploy.	missing
+mongo.search	GET	searchMongo	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
+mongo.readLogs	GET	readMongoLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
+redis.create	POST	createRedis	resource-lifecycle	yes	Insert row and mount; separate deploy.	missing
+redis.one	GET	getRedis	resource-lifecycle	yes	Read hydrated row by ID.	missing
+redis.start	POST	startRedis	action	yes	Scale to 1; returns previous row.	missing
+redis.reload	POST	reloadRedis	action	yes	Scale down and up; not a config deploy.	missing
+redis.stop	POST	stopRedis	action	yes	Scale to 0; returns previous row.	missing
+redis.saveExternalPort	POST	saveRedisExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	missing
+redis.deploy	POST	deployRedis	action	yes	Await image pull and Swarm convergence.	missing
+redis.changeStatus	POST	changeRedisStatus	internal	yes	Writes UI status only; does not control service.	missing
+redis.remove	POST	deleteRedis	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	missing
+redis.saveEnvironment	POST	saveRedisEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
+redis.update	POST	updateRedis	resource-lifecycle	yes	Partial row patch; deploy separately.	missing
+redis.changePassword	POST	changeRedisPassword	resource-lifecycle	yes	Mutate running credential and stored password.	missing
+redis.move	POST	moveRedis	resource-lifecycle	yes	Set target Environment FK only.	missing
+redis.rebuild	POST	rebuildRedis	action	yes	Explicit destructive volume reset and deploy.	missing
+redis.search	GET	searchRedis	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
+redis.readLogs	GET	readRedisLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
+libsql.create	POST	createLibsql	resource-lifecycle	yes	Insert row and mount; returns true, rediscover ID; separate deploy.	missing
+libsql.one	GET	getLibsql	resource-lifecycle	yes	Read hydrated row by ID.	missing
+libsql.start	POST	startLibsql	action	yes	Scale to 1; returns previous row.	missing
+libsql.stop	POST	stopLibsql	action	yes	Scale to 0; returns previous row.	missing
+libsql.saveExternalPorts	POST	saveLibsqlExternalPorts	resource-lifecycle	yes	Manage HTTP, gRPC and admin publications; redeploy.	missing
+libsql.deploy	POST	deployLibsql	action	yes	Await image pull and Swarm convergence.	missing
+libsql.changeStatus	POST	changeLibsqlStatus	internal	yes	Writes UI status only; does not control service.	missing
+libsql.remove	POST	deleteLibsql	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	missing
+libsql.saveEnvironment	POST	saveLibsqlEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
+libsql.reload	POST	reloadLibsql	action	yes	Scale down and up; not a config deploy.	missing
+libsql.update	POST	updateLibsql	resource-lifecycle	yes	Partial row patch; deploy separately.	missing
+libsql.move	POST	moveLibsql	resource-lifecycle	yes	Set target Environment FK only.	missing
+libsql.rebuild	POST	rebuildLibsql	action	yes	Explicit destructive volume reset and deploy.	missing
+libsql.readLogs	GET	readLibsqlLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
+backup.create	POST	createBackup	resource-lifecycle	yes	Register schedule; returns void, rediscover ID.	missing
+backup.one	GET	getBackup	resource-lifecycle	yes	Read schedule by ID.	missing
+backup.update	POST	updateBackup	resource-lifecycle	yes	Write fields and reschedule or cancel.	missing
+backup.remove	POST	deleteBackup	resource-lifecycle	yes	Delete schedule and cancel job, retains files.	missing
+backup.manualBackupPostgres	POST	manualBackupPostgres	action	yes	Run a logical backup now; check deployment outcome.	missing
+backup.manualBackupMySql	POST	manualBackupMySql	action	yes	Run a logical backup now; check deployment outcome.	missing
+backup.manualBackupMariadb	POST	manualBackupMariadb	action	yes	Run a logical backup now; check deployment outcome.	missing
+backup.manualBackupCompose	POST	manualBackupCompose	action	yes	Run a logical backup now; check deployment outcome.	missing
+backup.manualBackupMongo	POST	manualBackupMongo	action	yes	Run a logical backup now; check deployment outcome.	missing
+backup.manualBackupLibsql	POST	manualBackupLibsql	action	yes	Run a logical backup now; check deployment outcome.	missing
+backup.manualBackupWebServer	POST	manualBackupWebServer	action	yes	Run a logical backup now; check deployment outcome.	missing
+backup.listBackupFiles	GET	listBackupFiles	binding	yes	Browse S3 folder in a destination.	missing
+backup.listBackupFilesByBackupId	GET	listBackupFilesByBackupId	binding	yes	List data artifacts for a schedule.	missing
+backup.getDownloadUrl	POST	getBackupDownloadUrl	binding	yes	Get expiring download link, not a config mutation.	missing
+destination.create	POST	createDestination	resource-lifecycle	yes	Save S3 configuration, not bucket provisioning.	missing
+destination.testConnection	POST	testDestinationConnection	action	yes	Optional rclone reachability/credentials check.	missing
+destination.one	GET	getDestination	resource-lifecycle	yes	Read config with secrets.	missing
+destination.all	GET	listDestinations	resource-lifecycle	yes	Enumerate active-org destinations.	missing
+destination.remove	POST	deleteDestination	resource-lifecycle	yes	Delete config and cascade rows, retains files.	missing
+destination.update	POST	updateDestination	resource-lifecycle	yes	Replace stored S3 configuration fields.	missing
+volumeBackups.list	GET	listVolumeBackups	resource-lifecycle	yes	Enumerate schedules for one service.	missing
+volumeBackups.create	POST	createVolumeBackup	resource-lifecycle	yes	Create one volume schedule with optional job.	missing
+volumeBackups.one	GET	getVolumeBackup	resource-lifecycle	yes	Read hydrated schedule.	missing
+volumeBackups.delete	POST	deleteVolumeBackup	resource-lifecycle	yes	Delete row; disable first to cancel the job.	missing
+volumeBackups.update	POST	updateVolumeBackup	resource-lifecycle	yes	Write schedule/config without moving owner.	missing
+volumeBackups.runManually	POST	runVolumeBackupManually	action	yes	Tar and upload now; check deployment outcome.	missing
+dockerVolume.getVolumes	GET	getDockerVolumes	resource-lifecycle	yes	Inventory for lookup/adoption only; empty can be error.	missing
+dockerVolume.getVolumesSize	GET	getDockerVolumesSize	internal	yes	Volume size telemetry only.	missing
+dockerVolume.listVolumeFiles	GET	listDockerVolumeFiles	binding	yes	Inspect directory entries inside a volume.	missing
+dockerVolume.readVolumeFile	GET	readDockerVolumeFile	binding	yes	Read a data file, base64 output.	missing
+dockerVolume.writeVolumeFile	POST	writeDockerVolumeFile	binding	yes	Write file content, not volume config.	missing
+dockerVolume.deleteVolumeFile	POST	deleteDockerVolumeFile	binding	yes	Delete file/path contents, not the volume object.	missing
+dockerVolume.getVolumeConfig	GET	getDockerVolumeConfig	resource-lifecycle	yes	Read external volume by name and host.	missing
+dockerVolume.removeVolume	POST	removeDockerVolume	resource-lifecycle	yes	Optional explicit destroy of an adopted volume; default retain.	missing
+network.all	GET	listNetworks	resource-lifecycle	yes	Enumerate rows per org/host.	missing
+network.one	GET	getNetwork	resource-lifecycle	yes	Read Dokploy row.	missing
+network.create	POST	createNetwork	resource-lifecycle	yes	Create row and backing Docker network.	missing
+network.networksToSync	GET	getNetworksToSync	resource-lifecycle	yes	Discover adoption and backing ID/missing drift.	missing
+network.import	POST	importNetwork	resource-lifecycle	yes	Register extant Docker networks.	missing
+network.inspect	GET	inspectNetwork	resource-lifecycle	yes	Read backing Docker network for drift.	missing
+network.recreate	POST	recreateNetwork	action	yes	Repair missing Docker network from stored config.	missing
+network.resync	POST	resyncNetwork	resource-lifecycle	yes	Adopt observed Docker config into row.	missing
+network.remove	POST	deleteNetwork	resource-lifecycle	yes	Remove Docker network then row.	missing
+dockerImage.getImages	GET	getDockerImages	internal	yes	Host cache inventory, no managed image resource.	missing
+dockerImage.getImageConfig	GET	getDockerImageConfig	internal	yes	Inspect cached image metadata for diagnosis.	missing
+dockerImage.removeImage	POST	removeDockerImage	internal	yes	Host cache eviction, not service/image-ref deletion.	missing
+dockerDiskUsage.getDiskUsage	GET	getDockerDiskUsage	internal	yes	Host disk-usage telemetry.	missing
+dockerDiskUsage.getBuildCache	GET	getDockerDiskUsageBuildCache	internal	yes	Host build cache inventory.	missing
+dockerDiskUsage.pruneBuildCache	POST	pruneDockerDiskUsageBuildCache	internal	yes	Host-wide admin cleanup, not resource convergence.	missing
+server.create	POST	createServer	resource-lifecycle	yes	Insert remote host and attempt cleanup scheduling (`apps/dokploy/server/api/routers/server.ts:103`).	missing
+server.generateConnectCommand	POST	generateServerConnectCommand	internal	no	Interactive bootstrap token; creates SSH key (`apps/dokploy/server/api/routers/server.ts:137`).	missing
+server.connectStatus	GET	getServerConnectStatus	internal	no	Onboarding status by SSH key (`apps/dokploy/server/api/routers/server.ts:183`).	missing
+server.connectFailure	GET	getServerConnectFailure	internal	no	Onboarding error for caller (`apps/dokploy/server/api/routers/server.ts:197`).	missing
+server.setupLog	GET	setupServerLog	action	no	Read setup status and log (`apps/dokploy/server/api/routers/server.ts:202`).	missing
+server.one	GET	getServer	resource-lifecycle	yes	Read redacted host (`apps/dokploy/server/api/routers/server.ts:222`).	missing
+server.getDefaultCommand	GET	getServerDefaultCommand	internal	yes	Setup script preview (`apps/dokploy/server/api/routers/server.ts:243`).	missing
+server.getServices	GET	getServerServices	internal	yes	Inventory services; deletion preflight (`apps/dokploy/server/api/routers/server.ts:250`).	missing
+server.all	GET	listServers	resource-lifecycle	yes	List visible hosts (`apps/dokploy/server/api/routers/server.ts:285`).	missing
+server.allForPermissions	GET	listServersForPermissions	internal	yes	Licensed permission picker (`apps/dokploy/server/api/routers/server.ts:307`).	missing
+server.count	GET	countServers	internal	yes	Host count for UI (`apps/dokploy/server/api/routers/server.ts:330`).	missing
+server.withSSHKey	GET	getServerWithSSHKey	internal	yes	Connection-target selector (`apps/dokploy/server/api/routers/server.ts:342`).	missing
+server.buildServers	GET	buildServers	internal	yes	Build host selector (`apps/dokploy/server/api/routers/server.ts:365`).	missing
+server.setup	POST	setupServer	action	yes	Install host requirements; verify setup log (`apps/dokploy/server/api/routers/server.ts:388`).	missing
+server.validate	GET	validateServer	action	yes	Probe installed requirements (`apps/dokploy/server/api/routers/server.ts:444`).	missing
+server.security	GET	getServerSecurity	internal	yes	Inspect host hardening (`apps/dokploy/server/api/routers/server.ts:496`).	missing
+server.setupMonitoring	POST	setupServerMonitoring	binding	yes	Write collector config and install (`apps/dokploy/server/api/routers/server.ts:546`).	missing
+server.remove	POST	deleteServer	resource-lifecycle	yes	Delete registration; refuse active services (`apps/dokploy/server/api/routers/server.ts:594`).	missing
+server.update	POST	updateServer	resource-lifecycle	yes	Update host and cleanup schedule (`apps/dokploy/server/api/routers/server.ts:642`).	missing
+server.updateBuildsConcurrency	POST	updateServerBuildsConcurrency	resource-lifecycle	yes	Set host build concurrency (`apps/dokploy/server/api/routers/server.ts:685`).	missing
+server.publicIp	GET	getServerPublicIp	internal	yes	Discover local IP (`apps/dokploy/server/api/routers/server.ts:699`).	missing
+server.getServerTime	GET	getServerTime	internal	yes	Clock/timezone probe (`apps/dokploy/server/api/routers/server.ts:706`).	missing
+server.getServerMetrics	GET	getServerMetrics	internal	yes	Metrics, not configuration (`apps/dokploy/server/api/routers/server.ts:715`).	missing
+serverSecurity.fail2banStatus	GET	getServerSecurityFail2banStatus	resource-lifecycle	yes	Read fail2ban policy/status (`apps/dokploy/server/api/routers/server-security.ts:62`).	missing
+serverSecurity.configureFail2ban	POST	configureServerSecurityFail2ban	resource-lifecycle	yes	Write jail policy (`apps/dokploy/server/api/routers/server-security.ts:68`).	missing
+serverSecurity.setFail2banEnabled	POST	setServerSecurityFail2banEnabled	resource-lifecycle	yes	Set explicit enabled state (`apps/dokploy/server/api/routers/server-security.ts:94`).	missing
+serverSecurity.banIp	POST	banServerSecurityIp	action	yes	One-off host ban (`apps/dokploy/server/api/routers/server-security.ts:110`).	missing
+serverSecurity.unbanIp	POST	unbanServerSecurityIp	action	yes	One-off host unban (`apps/dokploy/server/api/routers/server-security.ts:124`).	missing
+serverSecurity.exposedPorts	GET	getServerSecurityExposedPorts	internal	yes	Host port inspection (`apps/dokploy/server/api/routers/server-security.ts:145`).	missing
+serverSecurity.sshSecurity	GET	getServerSecuritySshSecurity	resource-lifecycle	yes	Read SSH policy and host security observations (`apps/dokploy/server/api/routers/server-security.ts:151`).	missing
+serverSecurity.updateSshSettings	POST	updateServerSecuritySshSettings	resource-lifecycle	yes	Write SSH daemon policy (`apps/dokploy/server/api/routers/server-security.ts:157`).	missing
+serverSecurity.removeAuthorizedKey	POST	removeServerSecurityAuthorizedKey	action	yes	Remove a host key; no matching create (`apps/dokploy/server/api/routers/server-security.ts:178`).	missing
+serverSecurity.pendingUpdates	GET	getServerSecurityPendingUpdates	internal	yes	OS update inventory (`apps/dokploy/server/api/routers/server-security.ts:201`).	missing
+serverSecurity.disconnectSession	POST	disconnectServerSecuritySession	action	yes	Terminate live user session (`apps/dokploy/server/api/routers/server-security.ts:207`).	missing
+serverSecurity.activity	GET	getServerSecurityActivity	internal	yes	Host activity inspection (`apps/dokploy/server/api/routers/server-security.ts:234`).	missing
+sshKey.create	POST	createSshKey	resource-lifecycle	yes	Insert key; returns no ID (`apps/dokploy/server/api/routers/ssh-key.ts:28`).	missing
+sshKey.remove	POST	deleteSshKey	resource-lifecycle	yes	Remove org key (`apps/dokploy/server/api/routers/ssh-key.ts:49`).	missing
+sshKey.one	GET	getSshKey	resource-lifecycle	yes	Read key, role-dependent redaction (`apps/dokploy/server/api/routers/ssh-key.ts:72`).	missing
+sshKey.all	GET	listSshKeys	resource-lifecycle	yes	List metadata, no private keys (`apps/dokploy/server/api/routers/ssh-key.ts:92`).	missing
+sshKey.allForApps	GET	listSshKeysForApps	internal	yes	Deployment SSH key picker (`apps/dokploy/server/api/routers/ssh-key.ts:99`).	missing
+sshKey.generate	POST	generateSshKey	action	yes	Generate ephemeral key pair (`apps/dokploy/server/api/routers/ssh-key.ts:109`).	missing
+sshKey.update	POST	updateSshKey	resource-lifecycle	yes	Update key metadata (`apps/dokploy/server/api/routers/ssh-key.ts:114`).	missing
+registry.create	POST	createRegistry	resource-lifecycle	yes	Insert registry and conditionally log in (`apps/dokploy/server/api/routers/registry.ts:25`).	missing
+registry.remove	POST	deleteRegistry	resource-lifecycle	yes	Remove registry (`apps/dokploy/server/api/routers/registry.ts:37`).	missing
+registry.update	POST	updateRegistry	resource-lifecycle	yes	Update credentials/settings (`apps/dokploy/server/api/routers/registry.ts:55`).	missing
+registry.all	GET	listRegistries	resource-lifecycle	yes	Org list; sensitive (`apps/dokploy/server/api/routers/registry.ts:85`).	missing
+registry.one	GET	getRegistry	resource-lifecycle	yes	Read registry without password (`apps/dokploy/server/api/routers/registry.ts:91`).	missing
+registry.testRegistry	POST	testRegistry	action	yes	Try Docker login with input credentials (`apps/dokploy/server/api/routers/registry.ts:103`).	missing
+registry.testRegistryById	POST	testRegistryById	action	yes	Try Docker login with saved credentials (`apps/dokploy/server/api/routers/registry.ts:134`).	missing
+certificates.create	POST	createCertificate	resource-lifecycle	yes	Create TLS material and host files (`apps/dokploy/server/api/routers/certificate.ts:22`).	missing
+certificates.one	GET	getCertificate	resource-lifecycle	yes	Read certificate, includes key (`apps/dokploy/server/api/routers/certificate.ts:45`).	missing
+certificates.remove	POST	deleteCertificate	resource-lifecycle	yes	Remove certificate and host files (`apps/dokploy/server/api/routers/certificate.ts:57`).	missing
+certificates.all	GET	listCertificates	resource-lifecycle	yes	List org certificates (`apps/dokploy/server/api/routers/certificate.ts:76`).	missing
+certificates.update	POST	updateCertificate	resource-lifecycle	yes	Update PEMs/name; target fixed (`apps/dokploy/server/api/routers/certificate.ts:84`).	missing
+cluster.getNodes	GET	getClusterNodes	internal	yes	Docker inventory (`apps/dokploy/server/api/routers/cluster.ts:17`).	missing
+cluster.removeWorker	POST	removeClusterWorker	action	yes	Drain and force-remove node (`apps/dokploy/server/api/routers/cluster.ts:39`).	missing
+cluster.addWorker	GET	addClusterWorker	internal	yes	Read secret worker join command, does not join (`apps/dokploy/server/api/routers/cluster.ts:84`).	missing
+cluster.addManager	GET	addClusterManager	internal	yes	Read secret manager join command, does not join (`apps/dokploy/server/api/routers/cluster.ts:119`).	missing
+swarm.getNodes	GET	getSwarmNodes	internal	yes	Swarm inventory (`apps/dokploy/server/api/routers/swarm.ts:16`).	missing
+swarm.getNodeInfo	GET	getSwarmNodeInfo	internal	yes	Node inspection (`apps/dokploy/server/api/routers/swarm.ts:35`).	missing
+swarm.getNodeApps	GET	getSwarmNodeApps	internal	yes	Node workload inspection (`apps/dokploy/server/api/routers/swarm.ts:50`).	missing
+swarm.getContainerStats	GET	getSwarmContainerStats	internal	yes	Runtime metrics (`apps/dokploy/server/api/routers/swarm.ts:101`).	missing
+gitProvider.getAll	GET	listGitProviders	resource-lifecycle	yes	Aggregate visible connections (`apps/dokploy/server/api/routers/git-provider.ts:25`).	missing
+gitProvider.toggleShare	POST	toggleGitProviderShare	binding	yes	Set organization sharing (`apps/dokploy/server/api/routers/git-provider.ts:87`).	missing
+gitProvider.allForPermissions	GET	listGitProvidersForPermissions	internal	yes	Licensed permission picker (`apps/dokploy/server/api/routers/git-provider.ts:114`).	missing
+gitProvider.remove	POST	deleteGitProvider	resource-lifecycle	yes	Delete shared parent and cascade typed child (`apps/dokploy/server/api/routers/git-provider.ts:137`).	missing
+dnsProvider.create	POST	createDnsProvider	resource-lifecycle	yes	Create provider; masked result (`apps/dokploy/server/api/routers/dns-provider.ts:33`).	missing
+dnsProvider.update	POST	updateDnsProvider	resource-lifecycle	yes	Update provider; masked result (`apps/dokploy/server/api/routers/dns-provider.ts:49`).	missing
+dnsProvider.remove	POST	deleteDnsProvider	resource-lifecycle	yes	Delete provider (`apps/dokploy/server/api/routers/dns-provider.ts:70`).	missing
+dnsProvider.all	GET	listDnsProviders	resource-lifecycle	yes	List providers with masked secrets (`apps/dokploy/server/api/routers/dns-provider.ts:87`).	missing
+dnsProvider.one	GET	getDnsProvider	resource-lifecycle	yes	Read masked provider (`apps/dokploy/server/api/routers/dns-provider.ts:97`).	missing
+dnsProvider.testConnection	POST	testDnsProviderConnection	action	yes	Probe backend configuration (`apps/dokploy/server/api/routers/dns-provider.ts:107`).	missing
+dnsProvider.listZones	GET	listDnsProviderZones	internal	yes	Discover external zones (`apps/dokploy/server/api/routers/dns-provider.ts:132`).	missing
+dnsProvider.listRecords	GET	listDnsProviderRecords	resource-lifecycle	yes	Read/list zone records (`apps/dokploy/server/api/routers/dns-provider.ts:142`).	missing
+dnsProvider.createRecord	POST	createDnsProviderRecord	resource-lifecycle	yes	Create external record (`apps/dokploy/server/api/routers/dns-provider.ts:152`).	missing
+dnsProvider.updateRecord	POST	updateDnsProviderRecord	resource-lifecycle	yes	Update external record (`apps/dokploy/server/api/routers/dns-provider.ts:176`).	missing
+dnsProvider.deleteRecord	POST	deleteDnsProviderRecord	resource-lifecycle	yes	Delete external record (`apps/dokploy/server/api/routers/dns-provider.ts:204`).	missing
+settings.getWebServerSettings	GET	getWebServerSettings	resource-lifecycle	yes	Read local singleton; filtered fields (`apps/dokploy/server/api/routers/settings.ts:127`).	missing
+settings.reloadServer	POST	reloadSettingsServer	action	yes	Reload Dokploy (`apps/dokploy/server/api/routers/settings.ts:148`).	missing
+settings.cleanAllDeploymentQueue	POST	cleanSettingsAllDeploymentQueue	action	yes	Drop queued deployments (`apps/dokploy/server/api/routers/settings.ts:160`).	missing
+settings.reloadTraefik	POST	reloadSettingsTraefik	action	yes	Background proxy reload (`apps/dokploy/server/api/routers/settings.ts:172`).	missing
+settings.toggleDashboard	POST	toggleSettingsDashboard	resource-lifecycle	yes	Apply desired dashboard port exposure (`apps/dokploy/server/api/routers/settings.ts:189`).	missing
+settings.cleanUnusedImages	POST	cleanSettingsUnusedImages	action	yes	Prune images (`apps/dokploy/server/api/routers/settings.ts:238`).	missing
+settings.cleanUnusedVolumes	POST	cleanSettingsUnusedVolumes	action	yes	Prune volumes (`apps/dokploy/server/api/routers/settings.ts:250`).	missing
+settings.cleanStoppedContainers	POST	cleanSettingsStoppedContainers	action	yes	Prune containers (`apps/dokploy/server/api/routers/settings.ts:262`).	missing
+settings.cleanDockerBuilder	POST	cleanSettingsDockerBuilder	action	yes	Prune build cache (`apps/dokploy/server/api/routers/settings.ts:274`).	missing
+settings.cleanDockerPrune	POST	cleanSettingsDockerPrune	action	yes	Run Docker prune (`apps/dokploy/server/api/routers/settings.ts:285`).	missing
+settings.cleanAll	POST	cleanSettingsAll	action	yes	Run grouped cleanup (`apps/dokploy/server/api/routers/settings.ts:298`).	missing
+settings.cleanMonitoring	POST	cleanSettingsMonitoring	action	yes	Remove monitoring data/state (`apps/dokploy/server/api/routers/settings.ts:311`).	missing
+settings.getDockerDiskUsage	GET	getSettingsDockerDiskUsage	internal	yes	Docker capacity inspection (`apps/dokploy/server/api/routers/settings.ts:324`).	missing
+settings.saveSSHPrivateKey	POST	saveSettingsSSHPrivateKey	resource-lifecycle	yes	Set write-only local SSH key (`apps/dokploy/server/api/routers/settings.ts:330`).	missing
+settings.assignDomainServer	POST	assignSettingsDomainServer	resource-lifecycle	yes	Apply panel host/TLS config (`apps/dokploy/server/api/routers/settings.ts:346`).	missing
+settings.cleanSSHPrivateKey	POST	cleanSettingsSSHPrivateKey	resource-lifecycle	yes	Clear local SSH key (`apps/dokploy/server/api/routers/settings.ts:389`).	missing
+settings.updateDockerCleanup	POST	updateSettingsDockerCleanup	resource-lifecycle	yes	Set scheduled Docker cleanup (`apps/dokploy/server/api/routers/settings.ts:403`).	missing
+settings.updateRemoteServersOnly	POST	updateSettingsRemoteServersOnly	resource-lifecycle	yes	Licensed instance policy (`apps/dokploy/server/api/routers/settings.ts:488`).	missing
+settings.updateBuildsConcurrency	POST	updateSettingsBuildsConcurrency	resource-lifecycle	yes	Set local concurrency (`apps/dokploy/server/api/routers/settings.ts:510`).	missing
+settings.updateEnforceSSO	POST	updateSettingsEnforceSSO	resource-lifecycle	yes	Licensed instance login policy (`apps/dokploy/server/api/routers/settings.ts:532`).	missing
+settings.readTraefikConfig	GET	readSettingsTraefikConfig	resource-lifecycle	yes	Read main proxy file (`apps/dokploy/server/api/routers/settings.ts:554`).	missing
+settings.updateTraefikConfig	POST	updateSettingsTraefikConfig	resource-lifecycle	yes	Write main proxy file (`apps/dokploy/server/api/routers/settings.ts:562`).	missing
+settings.readWebServerTraefikConfig	GET	readSettingsWebServerTraefikConfig	resource-lifecycle	yes	Read web proxy file (`apps/dokploy/server/api/routers/settings.ts:577`).	missing
+settings.updateWebServerTraefikConfig	POST	updateSettingsWebServerTraefikConfig	resource-lifecycle	yes	Write web proxy file (`apps/dokploy/server/api/routers/settings.ts:584`).	missing
+settings.readMiddlewareTraefikConfig	GET	readSettingsMiddlewareTraefikConfig	resource-lifecycle	yes	Read middleware file (`apps/dokploy/server/api/routers/settings.ts:599`).	missing
+settings.updateMiddlewareTraefikConfig	POST	updateSettingsMiddlewareTraefikConfig	resource-lifecycle	yes	Write middleware file (`apps/dokploy/server/api/routers/settings.ts:607`).	missing
+settings.getUpdateData	POST	getSettingsUpdateData	internal	yes	Release discovery; mutation in transport (`apps/dokploy/server/api/routers/settings.ts:621`).	missing
+settings.updateServer	POST	updateSettingsServer	action	yes	Upgrade Dokploy to latest asynchronously (`apps/dokploy/server/api/routers/settings.ts:628`).	missing
+settings.getDokployVersion	GET	getSettingsDokployVersion	internal	yes	Installed version observation (`apps/dokploy/server/api/routers/settings.ts:662`).	missing
+settings.getReleaseTag	GET	getSettingsReleaseTag	internal	yes	Release metadata (`apps/dokploy/server/api/routers/settings.ts:665`).	missing
+settings.readDirectories	GET	readSettingsDirectories	internal	yes	Host file browser (`apps/dokploy/server/api/routers/settings.ts:668`).	missing
+settings.updateTraefikFile	POST	updateSettingsTraefikFile	resource-lifecycle	yes	Write named proxy file; overlap with dedicated setters (`apps/dokploy/server/api/routers/settings.ts:688`).	missing
+settings.readTraefikFile	GET	readSettingsTraefikFile	resource-lifecycle	yes	Read named proxy file (`apps/dokploy/server/api/routers/settings.ts:713`).	missing
+settings.getIp	GET	getSettingsIp	resource-lifecycle	yes	Panel IP/readback (`apps/dokploy/server/api/routers/settings.ts:730`).	missing
+settings.updateServerIp	POST	updateSettingsServerIp	resource-lifecycle	yes	Set panel IP (`apps/dokploy/server/api/routers/settings.ts:737`).	missing
+settings.getOpenApiDocument	GET	getSettingsOpenApiDocument	internal	yes	API metadata (`apps/dokploy/server/api/routers/settings.ts:758`).	missing
+settings.readTraefikEnv	GET	readSettingsTraefikEnv	resource-lifecycle	yes	Read proxy environment; secrets possible (`apps/dokploy/server/api/routers/settings.ts:843`).	missing
+settings.writeTraefikEnv	POST	writeSettingsTraefikEnv	resource-lifecycle	yes	Apply proxy environment (`apps/dokploy/server/api/routers/settings.ts:854`).	missing
+settings.getPanelPortStatus	GET	getSettingsPanelPortStatus	resource-lifecycle	yes	Read panel exposure (`apps/dokploy/server/api/routers/settings.ts:876`).	missing
+settings.togglePanelPort	POST	toggleSettingsPanelPort	resource-lifecycle	yes	Set panel exposure with lockout checks (`apps/dokploy/server/api/routers/settings.ts:891`).	missing
+settings.haveTraefikDashboardPortEnabled	GET	haveTraefikDashboardPortEnabled	resource-lifecycle	yes	Read dashboard exposure (`apps/dokploy/server/api/routers/settings.ts:921`).	missing
+settings.haveActivateRequests	GET	haveActivateRequests	resource-lifecycle	yes	Read requests configuration (`apps/dokploy/server/api/routers/settings.ts:988`).	missing
+settings.toggleRequests	POST	toggleSettingsRequests	resource-lifecycle	yes	Apply requests configuration (`apps/dokploy/server/api/routers/settings.ts:1003`).	missing
+settings.isCloud	GET	isCloud	internal	yes	Edition discovery (`apps/dokploy/server/api/routers/settings.ts:1043`).	missing
+settings.getPostHogConfig	GET	getSettingsPostHogConfig	internal	yes	UI analytics configuration (`apps/dokploy/server/api/routers/settings.ts:1046`).	missing
+settings.isUserSubscribed	GET	isUserSubscribed	out-of-scope	yes	Subscription status (`apps/dokploy/server/api/routers/settings.ts:1050`).	missing
+settings.health	GET	getSettingsHealth	internal	yes	Basic health probe (`apps/dokploy/server/api/routers/settings.ts:1062`).	missing
+settings.checkInfrastructureHealth	GET	checkSettingsInfrastructureHealth	internal	yes	Infrastructure diagnostics (`apps/dokploy/server/api/routers/settings.ts:1071`).	missing
+settings.setupGPU	POST	setupSettingsGPU	action	yes	Install GPU support; no reverse lifecycle (`apps/dokploy/server/api/routers/settings.ts:1086`).	missing
+settings.checkGPUStatus	GET	checkSettingsGPUStatus	action	yes	Inspect GPU support before/after install (`apps/dokploy/server/api/routers/settings.ts:1111`).	missing
+settings.updateTraefikPorts	POST	updateSettingsTraefikPorts	resource-lifecycle	yes	Apply published proxy ports (`apps/dokploy/server/api/routers/settings.ts:1146`).	missing
+settings.getTraefikPorts	GET	getSettingsTraefikPorts	resource-lifecycle	yes	Read published proxy ports (`apps/dokploy/server/api/routers/settings.ts:1215`).	missing
+settings.getTraefikOverview	GET	getSettingsTraefikOverview	internal	yes	Proxy version, status and upgrade observation (`apps/dokploy/server/api/routers/settings.ts:1222`).	missing
+settings.updateTraefik	POST	updateSettingsTraefik	action	yes	Pull and asynchronously recreate proxy (`apps/dokploy/server/api/routers/settings.ts:1234`).	missing
+settings.updateLogCleanup	POST	updateSettingsLogCleanup	resource-lifecycle	yes	Apply cron or disable (`apps/dokploy/server/api/routers/settings.ts:1328`).	missing
+settings.getLogCleanupStatus	GET	getSettingsLogCleanupStatus	resource-lifecycle	yes	Read schedule status (`apps/dokploy/server/api/routers/settings.ts:1352`).	missing
+settings.getDokployCloudIps	GET	getSettingsDokployCloudIps	out-of-scope	yes	Cloud network ranges (`apps/dokploy/server/api/routers/settings.ts:1356`).	missing
+user.all	GET	listUsers	resource-lifecycle	yes	List org memberships and users (`apps/dokploy/server/api/routers/user.ts:124`).	missing
+user.one	GET	getUser	resource-lifecycle	yes	Read member via user ID (`apps/dokploy/server/api/routers/user.ts:133`).	missing
+user.session	GET	getUserSession	internal	yes	Caller identity and active org (`apps/dokploy/server/api/routers/user.ts:178`).	missing
+user.get	GET	getCurrentUser	resource-lifecycle	yes	Self profile/member and own key metadata (`apps/dokploy/server/api/routers/user.ts:191`).	missing
+user.getPermissions	GET	getUserPermissions	internal	yes	Effective authorization discovery (`apps/dokploy/server/api/routers/user.ts:231`).	missing
+user.listPasskeys	GET	listUserPasskeys	internal	yes	WebAuthn management UI (`apps/dokploy/server/api/routers/user.ts:234`).	missing
+user.haveRootAccess	GET	haveRootAccess	internal	yes	Privilege capability check (`apps/dokploy/server/api/routers/user.ts:237`).	missing
+user.getBackups	GET	getUserBackups	internal	yes	Backup data/status for admin UI (`apps/dokploy/server/api/routers/user.ts:240`).	missing
+user.getServerMetrics	GET	getUserServerMetrics	internal	yes	Runtime metrics (`apps/dokploy/server/api/routers/user.ts:271`).	missing
+user.update	POST	updateUser	resource-lifecycle	yes	Caller profile only; password rotation is opt-in (`apps/dokploy/server/api/routers/user.ts:286`).	missing
+user.listSessions	GET	listUserSessions	internal	yes	Browser session UI (`apps/dokploy/server/api/routers/user.ts:345`).	missing
+user.revokeSession	POST	revokeUserSession	internal	yes	Manual session revocation, not steady state (`apps/dokploy/server/api/routers/user.ts:377`).	missing
+user.getUserByToken	GET	getUserByToken	internal	yes	Invitation/auth token lookup (`apps/dokploy/server/api/routers/user.ts:432`).	missing
+user.getMetricsToken	GET	getUserMetricsToken	internal	yes	Issue or return monitoring access material (`apps/dokploy/server/api/routers/user.ts:437`).	missing
+user.remove	POST	deleteUser	resource-lifecycle	yes	Global user deletion, not member detach (`apps/dokploy/server/api/routers/user.ts:448`).	missing
+user.hasPassword	GET	hasPassword	internal	yes	Credential capability for account UI (`apps/dokploy/server/api/routers/user.ts:517`).	missing
+user.requestAccountDeletionCode	POST	requestUserAccountDeletionCode	internal	yes	Interactive confirmation flow (`apps/dokploy/server/api/routers/user.ts:521`).	missing
+user.deleteAccount	POST	deleteUserAccount	internal	yes	Interactive account deletion with code (`apps/dokploy/server/api/routers/user.ts:555`).	missing
+user.deleteAccountByEmail	POST	deleteUserAccountByEmail	internal	yes	Destructive account/admin flow, not org detach (`apps/dokploy/server/api/routers/user.ts:574`).	missing
+user.assignPermissions	POST	assignUserPermissions	binding	yes	Grant scoped member access by user ID (`apps/dokploy/server/api/routers/user.ts:608`).	missing
+user.getInvitations	GET	getUserInvitations	internal	yes	Caller/invitation view; org list preferred for CRUD (`apps/dokploy/server/api/routers/user.ts:659`).	missing
+user.getContainerMetrics	GET	getUserContainerMetrics	internal	yes	Runtime metrics (`apps/dokploy/server/api/routers/user.ts:672`).	missing
+user.generateToken	POST	generateUserToken	internal	yes	Literal token placeholder (`apps/dokploy/server/api/routers/user.ts:732`).	missing
+user.deleteApiKey	POST	deleteUserApiKey	resource-lifecycle	yes	Revoke own key (`apps/dokploy/server/api/routers/user.ts:736`).	missing
+user.createApiKey	POST	createUserApiKey	resource-lifecycle	yes	Create own key; creation secret (`apps/dokploy/server/api/routers/user.ts:775`).	missing
+user.checkUserOrganizations	GET	checkUserOrganizations	internal	yes	Membership count check (`apps/dokploy/server/api/routers/user.ts:812`).	missing
+user.createUserWithCredentials	POST	createUserWithCredentials	resource-lifecycle	yes	Create account and membership, self-hosted only (`apps/dokploy/server/api/routers/user.ts:853`).	missing
+user.sendInvitation	POST	sendUserInvitation	action	yes	Send existing invite through email channel (`apps/dokploy/server/api/routers/user.ts:885`).	missing
+user.getBookmarkedTemplates	GET	getUserBookmarkedTemplates	internal	yes	Personal UI preferences (`apps/dokploy/server/api/routers/user.ts:960`).	missing
+user.toggleTemplateBookmark	POST	toggleUserTemplateBookmark	internal	yes	Personal UI preferences (`apps/dokploy/server/api/routers/user.ts:969`).	missing
+organization.create	POST	createOrganization	resource-lifecycle	yes	Create org and owner membership (`apps/dokploy/server/api/routers/organization.ts:26`).	missing
+organization.all	GET	listOrganizations	resource-lifecycle	yes	List caller organizations (`apps/dokploy/server/api/routers/organization.ts:82`).	missing
+organization.one	GET	getOrganization	resource-lifecycle	yes	Read org, membership precheck (`apps/dokploy/server/api/routers/organization.ts:104`).	missing
+organization.update	POST	updateOrganization	resource-lifecycle	yes	Update name/logo/default role (`apps/dokploy/server/api/routers/organization.ts:130`).	missing
+organization.delete	POST	deleteOrganization	resource-lifecycle	yes	Delete org; last owned org protected (`apps/dokploy/server/api/routers/organization.ts:231`).	missing
+organization.inviteMember	POST	inviteOrganizationMember	resource-lifecycle	yes	Create expiring pending invitation (`apps/dokploy/server/api/routers/organization.ts:299`).	missing
+organization.allInvitations	GET	listOrganizationInvitations	resource-lifecycle	yes	Read/list org invitations (`apps/dokploy/server/api/routers/organization.ts:428`).	missing
+organization.removeInvitation	POST	removeOrganizationInvitation	resource-lifecycle	yes	Revoke invitation (`apps/dokploy/server/api/routers/organization.ts:434`).	missing
+organization.updateMemberRole	POST	updateOrganizationMemberRole	binding	yes	Assign role via membership ID (`apps/dokploy/server/api/routers/organization.ts:469`).	missing
+organization.setDefault	POST	setOrganizationDefault	internal	yes	Personal default org preference (`apps/dokploy/server/api/routers/organization.ts:567`).	missing
+organization.active	GET	getOrganizationActive	internal	yes	Resolve context org (`apps/dokploy/server/api/routers/organization.ts:614`).	missing
+customRole.all	GET	listCustomRoles	resource-lifecycle	yes	Read/list roles (`apps/dokploy/server/api/routers/proprietary/custom-role.ts:32`).	deferred
+customRole.create	POST	createCustomRole	resource-lifecycle	yes	Create org role (`apps/dokploy/server/api/routers/proprietary/custom-role.ts:98`).	deferred
+customRole.update	POST	updateCustomRole	resource-lifecycle	yes	Change statements, scopes or name (`apps/dokploy/server/api/routers/proprietary/custom-role.ts:162`).	deferred
+customRole.remove	POST	deleteCustomRole	resource-lifecycle	yes	Remove role after reassigning members (`apps/dokploy/server/api/routers/proprietary/custom-role.ts:269`).	deferred
+customRole.membersByRole	GET	getCustomRoleMembersByRole	internal	yes	Usage/permissions discovery (`apps/dokploy/server/api/routers/proprietary/custom-role.ts:335`).	deferred
+customRole.getStatements	GET	getCustomRoleStatements	internal	yes	Permission vocabulary discovery (`apps/dokploy/server/api/routers/proprietary/custom-role.ts:357`).	deferred
+sso.showSignInWithSSO	GET	showSignInWithSSO	internal	yes	Login UI visibility (`apps/dokploy/server/api/routers/proprietary/sso.ts:23`).	deferred
+sso.enforceSSO	GET	enforceSSO	internal	yes	Read public login policy, not policy write (`apps/dokploy/server/api/routers/proprietary/sso.ts:48`).	deferred
+sso.listProviders	GET	listSsoProviders	resource-lifecycle	yes	List org SSO providers (`apps/dokploy/server/api/routers/proprietary/sso.ts:55`).	deferred
+sso.getTrustedOrigins	GET	getSsoTrustedOrigins	resource-lifecycle	yes	Read owner-scoped origins (`apps/dokploy/server/api/routers/proprietary/sso.ts:71`).	deferred
+sso.one	GET	getSso	resource-lifecycle	yes	Read provider, configs sensitive (`apps/dokploy/server/api/routers/proprietary/sso.ts:82`).	deferred
+sso.update	POST	updateSso	resource-lifecycle	yes	Update IdP configuration; Better Auth path (`apps/dokploy/server/api/routers/proprietary/sso.ts:109`).	deferred
+sso.deleteProvider	POST	deleteSsoProvider	resource-lifecycle	yes	Remove org provider (`apps/dokploy/server/api/routers/proprietary/sso.ts:217`).	deferred
+sso.register	POST	registerSso	resource-lifecycle	yes	Register IdP via Better Auth (`apps/dokploy/server/api/routers/proprietary/sso.ts:261`).	deferred
+sso.addTrustedOrigin	POST	addSsoTrustedOrigin	resource-lifecycle	yes	Add normalized origin (`apps/dokploy/server/api/routers/proprietary/sso.ts:297`).	deferred
+sso.removeTrustedOrigin	POST	removeSsoTrustedOrigin	resource-lifecycle	yes	Remove normalized origin (`apps/dokploy/server/api/routers/proprietary/sso.ts:326`).	deferred
+sso.updateTrustedOrigin	POST	updateSsoTrustedOrigin	resource-lifecycle	yes	Replace normalized origin (`apps/dokploy/server/api/routers/proprietary/sso.ts:354`).	deferred
+scim.listProviders	GET	listScimProviders	resource-lifecycle	yes	Read/list bindings without token (`apps/dokploy/server/api/routers/proprietary/scim.ts:20`).	deferred
+scim.generateToken	POST	generateScimToken	resource-lifecycle	yes	Create SCIM provider and return token (`apps/dokploy/server/api/routers/proprietary/scim.ts:32`).	deferred
+scim.deleteProvider	POST	deleteScimProvider	resource-lifecycle	yes	Delete org provider (`apps/dokploy/server/api/routers/proprietary/scim.ts:54`).	deferred
+forwardAuth.getAuthDomain	GET	getForwardAuthDomain	resource-lifecycle	yes	Read auth host per target (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:37`).	deferred
+forwardAuth.setAuthDomain	POST	setForwardAuthDomain	resource-lifecycle	yes	Upsert auth host and TLS config (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:63`).	deferred
+forwardAuth.removeAuthDomain	POST	removeForwardAuthDomain	resource-lifecycle	yes	Remove auth host configuration (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:92`).	deferred
+forwardAuth.listProviders	GET	listForwardAuthProviders	internal	yes	SSO dependency picker (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:114`).	deferred
+forwardAuth.serverStatus	GET	getForwardAuthServerStatus	binding	yes	Read proxy deployment/binding (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:118`).	deferred
+forwardAuth.deployOnServer	POST	deployForwardAuthOnServer	binding	yes	Deploy proxy for selected SSO provider (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:122`).	deferred
+forwardAuth.removeOnServer	POST	removeForwardAuthOnServer	binding	yes	Remove proxy from target (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:148`).	deferred
+forwardAuth.status	GET	getForwardAuthStatus	binding	yes	Read domain auth toggle (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:170`).	deferred
+forwardAuth.enable	POST	enableForwardAuth	binding	yes	Protect domain (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:174`).	deferred
+forwardAuth.disable	POST	disableForwardAuth	binding	yes	Unprotect domain (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:194`).	deferred
+forwardAuth.setPreviewEnabled	POST	setForwardAuthPreviewEnabled	binding	no	Persist application preview policy (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:214`).	deferred
+forwardAuth.setAllowlist	POST	setForwardAuthAllowlist	binding	no	Persist application access list (`apps/dokploy/server/api/routers/proprietary/forward-auth.ts:240`).	deferred
+licenseKey.activate	POST	activateLicenseKey	out-of-scope	yes	License activation with entitlement (`apps/dokploy/server/api/routers/proprietary/license-key.ts:18`).	deferred
+licenseKey.validate	POST	validateLicenseKey	out-of-scope	yes	External license verification (`apps/dokploy/server/api/routers/proprietary/license-key.ts:68`).	deferred
+licenseKey.deactivate	POST	deactivateLicenseKey	out-of-scope	yes	License entitlement removal (`apps/dokploy/server/api/routers/proprietary/license-key.ts:120`).	deferred
+licenseKey.getEnterpriseSettings	GET	getLicenseKeyEnterpriseSettings	resource-lifecycle	yes	Read enablement flag and raw license key (`apps/dokploy/server/api/routers/proprietary/license-key.ts:170`).	deferred
+licenseKey.haveValidLicenseKey	GET	haveValidLicenseKey	internal	yes	Capability check (`apps/dokploy/server/api/routers/proprietary/license-key.ts:195`).	deferred
+licenseKey.updateEnterpriseSettings	POST	updateLicenseKeyEnterpriseSettings	resource-lifecycle	yes	Set enablement flag; explicit opt-in (`apps/dokploy/server/api/routers/proprietary/license-key.ts:198`).	deferred
+whitelabeling.get	GET	getWhitelabeling	resource-lifecycle	yes	Read local branding (`apps/dokploy/server/api/routers/proprietary/whitelabeling.ts:23`).	deferred
+whitelabeling.update	POST	updateWhitelabeling	resource-lifecycle	yes	Write local branding (`apps/dokploy/server/api/routers/proprietary/whitelabeling.ts:34`).	deferred
+whitelabeling.reset	POST	resetWhitelabeling	resource-lifecycle	yes	Restore default branding (`apps/dokploy/server/api/routers/proprietary/whitelabeling.ts:61`).	deferred
+whitelabeling.getPublic	GET	getWhitelabelingPublic	internal	yes	Public branding for UI (`apps/dokploy/server/api/routers/proprietary/whitelabeling.ts:107`).	deferred
+auditLog.all	GET	listAuditLogs	internal	yes	Query licensed audit history (`apps/dokploy/server/api/routers/proprietary/audit-log.ts:63`).	deferred
+auditLog.export	GET	exportAuditLog	internal	yes	Export history; no managed rows (`apps/dokploy/server/api/routers/proprietary/audit-log.ts:77`).	deferred
+ai.one	GET	getAi	resource-lifecycle	yes	Read masked config (`apps/dokploy/server/api/routers/ai.ts:69`).	missing
+ai.getModels	GET	getAiModels	internal	yes	Model discovery (`apps/dokploy/server/api/routers/ai.ts:79`).	missing
+ai.create	POST	createAi	resource-lifecycle	yes	Create provider; no returned ID (`apps/dokploy/server/api/routers/ai.ts:218`).	missing
+ai.update	POST	updateAi	resource-lifecycle	yes	Update provider config (`apps/dokploy/server/api/routers/ai.ts:233`).	missing
+ai.getAll	GET	listAis	resource-lifecycle	yes	List provider configs without keys (`apps/dokploy/server/api/routers/ai.ts:255`).	missing
+ai.delete	POST	deleteAi	resource-lifecycle	yes	Delete org provider (`apps/dokploy/server/api/routers/ai.ts:264`).	missing
+ai.getCustomProviders	GET	getAiCustomProviders	resource-lifecycle	yes	Read org provider allowlist (`apps/dokploy/server/api/routers/ai.ts:281`).	missing
+ai.saveCustomProviders	POST	saveAiCustomProviders	resource-lifecycle	yes	Replace entire allowed URL list (`apps/dokploy/server/api/routers/ai.ts:289`).	missing
+ai.getEnabledProviders	GET	getAiEnabledProviders	internal	yes	Model/provider picker (`apps/dokploy/server/api/routers/ai.ts:298`).	missing
+ai.analyzeLogs	POST	analyzeAiLogs	internal	yes	On-demand inference (`apps/dokploy/server/api/routers/ai.ts:307`).	missing
+ai.testConnection	POST	testAiConnection	action	yes	Send model probe (`apps/dokploy/server/api/routers/ai.ts:361`).	missing
+ai.suggest	POST	suggestAi	internal	yes	Prompt-based deployment suggestion (`apps/dokploy/server/api/routers/ai.ts:397`).	missing
+ai.deploy	POST	deployAi	internal	yes	UI AI deployment workflow; use normal deploy resources (`apps/dokploy/server/api/routers/ai.ts:418`).	missing
+admin.setupMonitoring	POST	setupAdminMonitoring	binding	yes	Write local monitoring configuration and install (`apps/dokploy/server/api/routers/admin.ts:12`).	missing
+stripe.getCurrentPlan	GET	getStripeCurrentPlan	out-of-scope	yes	Cloud plan read (`apps/dokploy/server/api/routers/stripe.ts:43`).	missing
+stripe.getBillingStatus	GET	getStripeBillingStatus	out-of-scope	yes	Billing status (`apps/dokploy/server/api/routers/stripe.ts:47`).	missing
+stripe.startFreeTrial	POST	startStripeFreeTrial	out-of-scope	yes	Start trial (`apps/dokploy/server/api/routers/stripe.ts:51`).	missing
+stripe.getProducts	GET	getStripeProducts	out-of-scope	yes	Product and price catalog (`apps/dokploy/server/api/routers/stripe.ts:81`).	missing
+stripe.createCheckoutSession	POST	createStripeCheckoutSession	out-of-scope	yes	Cloud checkout redirect (`apps/dokploy/server/api/routers/stripe.ts:180`).	missing
+stripe.createCustomerPortalSession	POST	createStripeCustomerPortalSession	out-of-scope	yes	Billing portal redirect (`apps/dokploy/server/api/routers/stripe.ts:265`).	missing
+stripe.upgradeSubscription	POST	upgradeStripeSubscription	out-of-scope	yes	Subscription change (`apps/dokploy/server/api/routers/stripe.ts:295`).	missing
+stripe.canCreateMoreServers	GET	canCreateMoreServers	out-of-scope	yes	Subscription quota check (`apps/dokploy/server/api/routers/stripe.ts:379`).	missing
+stripe.updateInvoiceNotifications	POST	updateStripeInvoiceNotifications	out-of-scope	yes	Billing email preference (`apps/dokploy/server/api/routers/stripe.ts:383`).	missing
+stripe.getInvoices	GET	getStripeInvoices	out-of-scope	yes	Invoice history (`apps/dokploy/server/api/routers/stripe.ts:399`).	missing
+telemetryProvider.create	POST	createTelemetryProvider	resource-lifecycle	yes	Create provider; sanitized result (`apps/dokploy/server/api/routers/telemetry-provider.ts:26`).	missing
+telemetryProvider.update	POST	updateTelemetryProvider	resource-lifecycle	yes	Update provider and reconcile installed targets (`apps/dokploy/server/api/routers/telemetry-provider.ts:41`).	missing
+telemetryProvider.remove	POST	deleteTelemetryProvider	resource-lifecycle	yes	Remove provider and reconcile targets (`apps/dokploy/server/api/routers/telemetry-provider.ts:66`).	missing
+telemetryProvider.all	GET	listTelemetryProviders	resource-lifecycle	yes	List org providers (`apps/dokploy/server/api/routers/telemetry-provider.ts:85`).	missing
+telemetryProvider.one	GET	getTelemetryProvider	resource-lifecycle	yes	Read provider projection (`apps/dokploy/server/api/routers/telemetry-provider.ts:90`).	missing
+telemetryProvider.testConnection	POST	testTelemetryProviderConnection	action	yes	Probe telemetry endpoint (`apps/dokploy/server/api/routers/telemetry-provider.ts:98`).	missing
+telemetryProvider.testConnectionById	POST	testTelemetryProviderConnectionById	action	yes	Probe with saved credentials (`apps/dokploy/server/api/routers/telemetry-provider.ts:114`).	missing
+telemetryProvider.serverStatus	GET	getTelemetryProviderServerStatus	binding	yes	Read Vector server bindings (`apps/dokploy/server/api/routers/telemetry-provider.ts:133`).	missing
+telemetryProvider.deployOnServer	POST	deployTelemetryProviderOnServer	binding	yes	Replace provider set and install/apply agent (`apps/dokploy/server/api/routers/telemetry-provider.ts:136`).	missing
+telemetryProvider.removeOnServer	POST	removeTelemetryProviderOnServer	binding	yes	Clear entire provider set and agent (`apps/dokploy/server/api/routers/telemetry-provider.ts:158`).	missing
+telemetryProvider.availableTypes	GET	getTelemetryProviderAvailableTypes	internal	yes	Adapter catalog (`apps/dokploy/server/api/routers/telemetry-provider.ts:179`).	missing
+vaultProvider.create	POST	createVaultProvider	resource-lifecycle	yes	Create provider; masked result (`apps/dokploy/server/api/routers/vault-provider.ts:27`).	missing
+vaultProvider.update	POST	updateVaultProvider	resource-lifecycle	yes	Update provider; masked result (`apps/dokploy/server/api/routers/vault-provider.ts:43`).	missing
+vaultProvider.remove	POST	deleteVaultProvider	resource-lifecycle	yes	Delete provider (`apps/dokploy/server/api/routers/vault-provider.ts:65`).	missing
+vaultProvider.all	GET	listVaultProviders	resource-lifecycle	yes	List masked providers (`apps/dokploy/server/api/routers/vault-provider.ts:82`).	missing
+vaultProvider.one	GET	getVaultProvider	resource-lifecycle	yes	Read masked provider (`apps/dokploy/server/api/routers/vault-provider.ts:92`).	missing
+vaultProvider.testConnection	POST	testVaultProviderConnection	action	yes	Check backend credentials (`apps/dokploy/server/api/routers/vault-provider.ts:102`).	missing
+vaultProvider.listSecretNames	GET	listVaultProviderSecretNames	internal	yes	Secret-name discovery, not values (`apps/dokploy/server/api/routers/vault-provider.ts:127`).	missing
+overview.services	GET	getOverviewServices	internal	yes	Org-wide service overview (`apps/dokploy/server/api/routers/overview.ts:14`).	missing
+overview.backups	GET	getOverviewBackups	internal	yes	Org-wide backup overview (`apps/dokploy/server/api/routers/overview.ts:24`).	missing
+overview.domains	GET	getOverviewDomains	internal	yes	Org-wide routing overview (`apps/dokploy/server/api/routers/overview.ts:46`).	missing
+github.one	GET	getGithub	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/github.ts:27`).	missing
+github.getGithubRepositories	GET	getGithubRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/github.ts:44`).	missing
+github.getGithubBranches	GET	getGithubBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/github.ts:51`).	missing
+github.githubProviders	GET	getGithubProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/github.ts:60`).	missing
+github.testConnection	POST	testGithubConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/github.ts:91`).	missing
+github.update	POST	updateGithub	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/github.ts:106`).	missing
+gitlab.create	POST	createGitlab	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitlab.ts:31`).	missing
+gitlab.one	GET	getGitlab	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitlab.ts:56`).	missing
+gitlab.gitlabProviders	GET	getGitlabProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/gitlab.ts:73`).	missing
+gitlab.getGitlabRepositories	GET	getGitlabRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/gitlab.ts:103`).	missing
+gitlab.getGitlabBranches	GET	getGitlabBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/gitlab.ts:111`).	missing
+gitlab.testConnection	POST	testGitlabConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/gitlab.ts:120`).	missing
+gitlab.update	POST	updateGitlab	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitlab.ts:136`).	missing
+gitea.create	POST	createGitea	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitea.ts:31`).	missing
+gitea.one	GET	getGitea	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitea.ts:58`).	missing
+gitea.giteaProviders	GET	getGiteaProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/gitea.ts:76`).	missing
+gitea.getGiteaRepositories	GET	getGiteaRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/gitea.ts:106`).	missing
+gitea.getGiteaBranches	GET	getGiteaBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/gitea.ts:133`).	missing
+gitea.testConnection	POST	testGiteaConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/gitea.ts:164`).	missing
+gitea.update	POST	updateGitea	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitea.ts:187`).	missing
+gitea.getGiteaUrl	GET	getGiteaUrl	internal	yes	Connection URL discovery (`apps/dokploy/server/api/routers/gitea.ts:211`).	missing
+bitbucket.create	POST	createBitbucket	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/bitbucket.ts:29`).	missing
+bitbucket.one	GET	getBitbucket	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/bitbucket.ts:54`).	missing
+bitbucket.bitbucketProviders	GET	getBitbucketProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/bitbucket.ts:72`).	missing
+bitbucket.getBitbucketRepositories	GET	getBitbucketRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/bitbucket.ts:94`).	missing
+bitbucket.getBitbucketBranches	GET	getBitbucketBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/bitbucket.ts:101`).	missing
+bitbucket.testConnection	POST	testBitbucketConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/bitbucket.ts:110`).	missing
+bitbucket.update	POST	updateBitbucket	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/bitbucket.ts:126`).	missing
+notification.createSlack	POST	createNotificationSlack	resource-lifecycle	yes	Create Slack channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:96`).	missing
+notification.updateSlack	POST	updateNotificationSlack	resource-lifecycle	yes	Update Slack channel and event flags (`apps/dokploy/server/api/routers/notification.ts:115`).	missing
+notification.testSlackConnection	POST	testNotificationSlackConnection	action	yes	Send test message to Slack (`apps/dokploy/server/api/routers/notification.ts:147`).	missing
+notification.createTelegram	POST	createNotificationTelegram	resource-lifecycle	yes	Create Telegram channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:164`).	missing
+notification.updateTelegram	POST	updateNotificationTelegram	resource-lifecycle	yes	Update Telegram channel and event flags (`apps/dokploy/server/api/routers/notification.ts:186`).	missing
+notification.testTelegramConnection	POST	testNotificationTelegramConnection	action	yes	Send test message to Telegram (`apps/dokploy/server/api/routers/notification.ts:222`).	missing
+notification.createDiscord	POST	createNotificationDiscord	resource-lifecycle	yes	Create Discord channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:236`).	missing
+notification.updateDiscord	POST	updateNotificationDiscord	resource-lifecycle	yes	Update Discord channel and event flags (`apps/dokploy/server/api/routers/notification.ts:258`).	missing
+notification.testDiscordConnection	POST	testNotificationDiscordConnection	action	yes	Send test message to Discord (`apps/dokploy/server/api/routers/notification.ts:295`).	missing
+notification.createEmail	POST	createNotificationEmail	resource-lifecycle	yes	Create Email channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:317`).	missing
+notification.updateEmail	POST	updateNotificationEmail	resource-lifecycle	yes	Update Email channel and event flags (`apps/dokploy/server/api/routers/notification.ts:335`).	missing
+notification.testEmailConnection	POST	testNotificationEmailConnection	action	yes	Send test message to Email (`apps/dokploy/server/api/routers/notification.ts:371`).	missing
+notification.createResend	POST	createNotificationResend	resource-lifecycle	yes	Create Resend channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:389`).	missing
+notification.updateResend	POST	updateNotificationResend	resource-lifecycle	yes	Update Resend channel and event flags (`apps/dokploy/server/api/routers/notification.ts:407`).	missing
+notification.testResendConnection	POST	testNotificationResendConnection	action	yes	Send test message to Resend (`apps/dokploy/server/api/routers/notification.ts:443`).	missing
+notification.remove	POST	deleteNotification	resource-lifecycle	yes	Delete notification parent (`apps/dokploy/server/api/routers/notification.ts:461`).	missing
+notification.one	GET	getNotification	resource-lifecycle	yes	Read channel and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:489`).	missing
+notification.all	GET	listNotifications	resource-lifecycle	yes	List org channels and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:501`).	missing
+notification.receiveNotification	POST	receiveNotification	internal	yes	Monitoring callback ingress (`apps/dokploy/server/api/routers/notification.ts:521`).	missing
+notification.createGotify	POST	createNotificationGotify	resource-lifecycle	yes	Create Gotify channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:582`).	missing
+notification.updateGotify	POST	updateNotificationGotify	resource-lifecycle	yes	Update Gotify channel and event flags (`apps/dokploy/server/api/routers/notification.ts:600`).	missing
+notification.testGotifyConnection	POST	testNotificationGotifyConnection	action	yes	Send test message to Gotify (`apps/dokploy/server/api/routers/notification.ts:632`).	missing
+notification.createNtfy	POST	createNotificationNtfy	resource-lifecycle	yes	Create Ntfy channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:650`).	missing
+notification.updateNtfy	POST	updateNotificationNtfy	resource-lifecycle	yes	Update Ntfy channel and event flags (`apps/dokploy/server/api/routers/notification.ts:668`).	missing
+notification.testNtfyConnection	POST	testNotificationNtfyConnection	action	yes	Send test message to Ntfy (`apps/dokploy/server/api/routers/notification.ts:700`).	missing
+notification.createMattermost	POST	createNotificationMattermost	resource-lifecycle	yes	Create Mattermost channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:723`).	missing
+notification.updateMattermost	POST	updateNotificationMattermost	resource-lifecycle	yes	Update Mattermost channel and event flags (`apps/dokploy/server/api/routers/notification.ts:744`).	missing
+notification.testMattermostConnection	POST	testNotificationMattermostConnection	action	yes	Send test message to Mattermost (`apps/dokploy/server/api/routers/notification.ts:776`).	missing
+notification.createCustom	POST	createNotificationCustom	resource-lifecycle	yes	Create Custom channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:794`).	missing
+notification.updateCustom	POST	updateNotificationCustom	resource-lifecycle	yes	Update Custom channel and event flags (`apps/dokploy/server/api/routers/notification.ts:812`).	missing
+notification.testCustomConnection	POST	testNotificationCustomConnection	action	yes	Send test message to Custom (`apps/dokploy/server/api/routers/notification.ts:844`).	missing
+notification.createLark	POST	createNotificationLark	resource-lifecycle	yes	Create Lark channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:862`).	missing
+notification.updateLark	POST	updateNotificationLark	resource-lifecycle	yes	Update Lark channel and event flags (`apps/dokploy/server/api/routers/notification.ts:880`).	missing
+notification.testLarkConnection	POST	testNotificationLarkConnection	action	yes	Send test message to Lark (`apps/dokploy/server/api/routers/notification.ts:912`).	missing
+notification.createTeams	POST	createNotificationTeams	resource-lifecycle	yes	Create Teams channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:931`).	missing
+notification.updateTeams	POST	updateNotificationTeams	resource-lifecycle	yes	Update Teams channel and event flags (`apps/dokploy/server/api/routers/notification.ts:949`).	missing
+notification.testTeamsConnection	POST	testNotificationTeamsConnection	action	yes	Send test message to Teams (`apps/dokploy/server/api/routers/notification.ts:981`).	missing
+notification.createPushover	POST	createNotificationPushover	resource-lifecycle	yes	Create Pushover channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:998`).	missing
+notification.updatePushover	POST	updateNotificationPushover	resource-lifecycle	yes	Update Pushover channel and event flags (`apps/dokploy/server/api/routers/notification.ts:1019`).	missing
+notification.testPushoverConnection	POST	testNotificationPushoverConnection	action	yes	Send test message to Pushover (`apps/dokploy/server/api/routers/notification.ts:1051`).	missing
+notification.getEmailProviders	GET	getNotificationEmailProviders	internal	yes	SMTP/Resend picker for invitation delivery (`apps/dokploy/server/api/routers/notification.ts:1069`).	missing
