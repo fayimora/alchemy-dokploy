@@ -54,6 +54,32 @@ test.provider("attaches, keeps, replaces and removes a tag link", (stack) =>
   }),
 );
 
+test.provider("replaces a link with an adopted pair without losing either link", (stack) =>
+  Effect.gen(function* () {
+    const projectName = `${TEST_PREFIX}project-relinked`;
+    const program = (which: "First" | "Second") =>
+      Effect.gen(function* () {
+        const project = yield* Project("App", { name: projectName });
+        const first = yield* Tag("First", { name: `${TEST_PREFIX}tag-relink-first` });
+        const second = yield* Tag("Second", { name: `${TEST_PREFIX}tag-relink-second` });
+        const tagId = which === "First" ? first.tagId : second.tagId;
+        yield* ProjectTag("Link", { projectId: project.projectId, tagId }).pipe(adopt(true));
+        return { project, first, second };
+      });
+    const { project, second } = yield* stack.deploy(program("First"));
+    // Someone attached the second tag by hand; the link moves onto it.
+    yield* TagApi.assignToProject({ projectId: project.projectId, tagId: second.tagId });
+    const marker = project.markerTagId!;
+
+    expect((yield* stack.plan(program("Second"))).resources.Link?.action).toBe("replace");
+    yield* stack.deploy(program("Second"));
+    expect(yield* tagIdsOf(project.projectId)).toEqual([marker, second.tagId].toSorted());
+    expect((yield* stack.plan(program("Second"))).resources.Link?.action).toBe("noop");
+
+    yield* stack.destroy();
+  }),
+);
+
 test.provider("refuses an existing link it did not make unless adopted", (stack) =>
   Effect.gen(function* () {
     const { project } = yield* ProjectApi.create({ name: `${TEST_PREFIX}project-linked` });

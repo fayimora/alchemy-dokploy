@@ -257,3 +257,26 @@ describe("ProjectTag reconcile", () => {
     }),
   );
 });
+
+describe("ProjectTag replacement", () => {
+  it.effect("refuses a replacement that resolves to the pair it replaces", () =>
+    Effect.gen(function* () {
+      const fake = instance({});
+      const pair = { projectId: "p1", tagId: "t1" };
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf<ProjectTag>("Dokploy.ProjectTag"), (provider) =>
+          provider.read!({
+            id: "Link",
+            fqn: "Link",
+            instanceId: "instance",
+            olds: pair,
+            output: undefined,
+            previous: { ...pair, target: stamp, claimed: true },
+          }),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ProjectTagReplacementUnchanged", ...pair });
+      expect(fake.calls["project.one"]).toBe(undefined);
+    }),
+  );
+});

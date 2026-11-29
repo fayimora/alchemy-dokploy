@@ -89,6 +89,21 @@ export class ProjectTagAssignFailed extends Data.TaggedError("Dokploy.ProjectTag
   }
 }
 
+/**
+ * A replacement link resolved to the very pair it replaces. Making it and
+ * then removing the old link would leave no link, so nothing was changed.
+ */
+export class ProjectTagReplacementUnchanged extends Data.TaggedError(
+  "Dokploy.ProjectTagReplacementUnchanged",
+)<{
+  readonly projectId: string;
+  readonly tagId: string;
+}> {
+  override get message() {
+    return `The replacement for the link between project ${this.projectId} and tag ${this.tagId} resolved to the same pair, so nothing was changed. Remove the link from the stack, deploy, then declare it again.`;
+  }
+}
+
 /** The project's link to `tagId` with the tag's name, or `undefined`. A missing project has none. */
 const findLink = (projectId: string, tagId: string) =>
   ProjectApi.one(projectId).pipe(
@@ -106,12 +121,15 @@ export const ProjectTagProvider = () =>
     stables: ["projectId", "tagId", "target"],
 
     diff: Effect.fn(function* ({ news, olds }) {
-      // A link has no identity of its own, so a new pair is a new link. The
-      // old one goes first: if both pairs turn out the same, deleting the old
-      // link after creating the new one would remove the link just made.
-      if (!isResolved(news)) return { action: "replace" as const, deleteFirst: true };
+      // A link has no identity of its own, so a new pair is a new link. It
+      // is made before the old one goes. That way a pair that is already
+      // linked, adopted in its place, is admitted with its attributes, and
+      // a failure leaves the old link attached. A pair still unresolved here
+      // is checked once it resolves: `read` refuses one that equals the old
+      // pair, before anything changes.
+      if (!isResolved(news)) return { action: "replace" as const };
       if (news.projectId !== olds.projectId || news.tagId !== olds.tagId) {
-        return { action: "replace" as const, deleteFirst: true };
+        return { action: "replace" as const };
       }
       return undefined;
     }),
@@ -124,6 +142,13 @@ export const ProjectTagProvider = () =>
         return (yield* findLink(output.projectId, output.tagId)) === undefined ? undefined : output;
       }
       if (olds === undefined) return undefined;
+      // Removing the old link after this one is made would leave none.
+      if (previous?.projectId === olds.projectId && previous.tagId === olds.tagId) {
+        return yield* new ProjectTagReplacementUnchanged({
+          projectId: olds.projectId,
+          tagId: olds.tagId,
+        });
+      }
       const link = yield* findLink(olds.projectId, olds.tagId);
       if (link === undefined) return undefined;
       // Refused here, before the engine records the link as a candidate.
