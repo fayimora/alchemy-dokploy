@@ -660,7 +660,7 @@ export const ProjectProvider = () =>
         // missing one fails the deploy plan before anything is applied. An
         // attempt the state records, as a destroy recovers it, is just gone.
         if (live === undefined) {
-          if ((yield* stateRow(fqn)) !== undefined) return undefined;
+          if ((yield* stateRow(fqn, "Dokploy.Project")) !== undefined) return undefined;
           return yield* new ProjectApi.ProjectNotFound({ projectId: props.projectId });
         }
         const environment = yield* defaultEnvironmentOf(live);

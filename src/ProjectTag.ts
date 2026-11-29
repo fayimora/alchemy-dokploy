@@ -2,7 +2,7 @@ import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { isActionState, type ResourceState } from "alchemy/State";
+import type { ResourceState } from "alchemy/State";
 import { Data, Effect } from "effect";
 import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
@@ -130,8 +130,7 @@ export class ProjectTagCleanupPending extends Data.TaggedError("Dokploy.ProjectT
  */
 const linksToDetach = Effect.fn(function* (fqn: string) {
   const links: Array<ProjectTagAttributes> = [];
-  const row = yield* stateRow(fqn);
-  let generation: ResourceState | undefined = isActionState(row) ? undefined : row;
+  let generation: ResourceState | undefined = yield* stateRow(fqn, "Dokploy.ProjectTag");
   while (generation !== undefined) {
     const attr = generation.attr as ProjectTagAttributes | undefined;
     if (attr?.claimed === true) links.push(attr);

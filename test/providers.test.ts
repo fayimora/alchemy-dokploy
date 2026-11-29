@@ -5,6 +5,7 @@ import type { ProviderService } from "alchemy/Provider";
 import type { ResourceLike } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
 import type { EnvironmentAttributes } from "../src/Environment.ts";
@@ -44,13 +45,20 @@ const providersLayer = () =>
 const inPlan = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provideService(effect, Artifacts, makeScopedArtifacts(createArtifactStore(), "Res"));
 
+/** State rows of the test stack and stage, by fqn. */
+type Rows = Record<string, unknown>;
+
 const provide =
-  (fake: ReturnType<typeof instance>) =>
+  (fake: ReturnType<typeof instance>, rows: Rows = {}) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
       inPlan,
       Effect.provide(providersLayer().pipe(Layer.provideMerge(fake.layer))),
       Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+      Effect.provideService(
+        State.State,
+        State.InMemoryService({ "test-stack": { test: rows } } as never),
+      ),
       // The hooks read only the stack's name.
       Effect.provideService(Stack, { name: "test-stack" } as never),
       Effect.provideService(Stage, "test"),
@@ -193,6 +201,84 @@ describe("diff on a stored object reported gone", () => {
         provider.diff!(diffArgs(tagOutput, {})),
       ).pipe(provide(fake));
       expect(diff).toMatchObject({ action: "replace" });
+    }),
+  );
+});
+
+/** A state row of `resourceType` that records an attempt with no attributes yet. */
+const attemptRow = (resourceType: string) => ({
+  status: "creating",
+  fqn: "Res",
+  logicalId: "Res",
+  instanceId: "instance",
+  namespace: undefined,
+  resourceType,
+  props: {},
+  attr: undefined,
+  providerVersion: 0,
+  bindings: [],
+  downstream: [],
+});
+
+/** The state row of an action at the same fqn. */
+const actionRow = {
+  kind: "action",
+  actionType: "Sync",
+  namespace: undefined,
+  fqn: "Res",
+  logicalId: "Res",
+  status: "ran",
+  downstream: [],
+  inputHash: "hash",
+  input: {},
+  output: undefined,
+};
+
+describe("read of an explicit id that names nothing", () => {
+  const cases = [
+    [
+      "Dokploy.Project",
+      { projectId: "missing" },
+      { "project.one": notFound("Project not found") },
+      "Dokploy.ProjectNotFound",
+    ],
+    [
+      "Dokploy.Environment",
+      { projectId: "p1", environmentId: "missing" },
+      { "environment.one": notFound("Environment not found") },
+      "Dokploy.EnvironmentNotFound",
+    ],
+  ] as const;
+  const read = (type: string, olds: object) =>
+    Effect.flatMap(providerOf(type), (provider) =>
+      provider.read!({
+        id: "Res",
+        fqn: "Res",
+        instanceId: "instance",
+        olds: olds as never,
+        output: undefined,
+      }),
+    );
+
+  it.effect.each(cases)(
+    "%s fails when the only row at the fqn is an action's or another type's",
+    ([type, olds, routes, error]) =>
+      Effect.gen(function* () {
+        for (const row of [actionRow, attemptRow("Dokploy.Tag")]) {
+          const failed = yield* Effect.flip(
+            read(type, olds).pipe(provide(instance(routes), { Res: row })),
+          );
+          expect(failed).toMatchObject({ _tag: error });
+        }
+      }),
+  );
+
+  it.effect.each(cases)("%s finds nothing for an attempt state records", ([type, olds, routes]) =>
+    Effect.gen(function* () {
+      const found = yield* read(type, olds).pipe(
+        provide(instance(routes), { Res: attemptRow(type) }),
+      );
+      expect(found).toBe(undefined);
     }),
   );
 });
