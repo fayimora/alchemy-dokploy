@@ -189,6 +189,9 @@ importers:
         specifier: 1.0.0-rc.20
         version: 1.0.0-rc.20(effect@4.1.7)
     devDependencies:
+      '@alchemy.run/hetzner':
+        specifier: 2.0.0-beta.87
+        version: 2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(alchemy@2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(effect@4.1.7)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))(ws@8.23.1))(effect@4.1.7)
       '@alchemy.run/test':
         specifier: 2.0.0-beta.87
         version: 2.0.0-beta.87(@effect/vitest@4.1.7(effect@4.1.7)(vitest@5.1.2(@types/node@24.19.4)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))))(alchemy@2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(effect@4.1.7)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))(ws@8.23.1))(effect@4.1.7)(vitest@5.1.2(@types/node@24.19.4)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1)))
@@ -227,6 +230,26 @@ importers:
         version: 5.1.2(@types/node@24.19.4)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))
 
 packages:
+
+  '@alchemy.run/docker@2.0.0-beta.87':
+    resolution: {integrity: sha512-xs+5UV4FqvmeXf9aS2I66R11FJzGUKQtR6pIMdNIf5AYXO9gIBHSE6LSCjlUgcaJqiY98m4HyJQZi/2uREjOag==}
+    peerDependencies:
+      '@effect/platform-bun': ^4.1.4
+      alchemy: 2.0.0-beta.87
+      effect: ^4.1.4
+    peerDependenciesMeta:
+      '@effect/platform-bun':
+        optional: true
+
+  '@alchemy.run/hetzner@2.0.0-beta.87':
+    resolution: {integrity: sha512-nsS+1Dowo+YguRc0y8HmIhE6x8X14v7Ddkm7Rt2i9wIp5VoyvjbCI7TB5zH56NgHOwP2i41C27jn3Fx60MLXhQ==}
+    peerDependencies:
+      '@effect/platform-node': ^4.1.4
+      alchemy: 2.0.0-beta.87
+      effect: ^4.1.4
+    peerDependenciesMeta:
+      '@effect/platform-node':
+        optional: true
 
   '@alchemy.run/node-utils@2.0.0-beta.87':
     resolution: {integrity: sha512-GhQSAY89Sz0P046tuHnLqoCUj79PMu1WUAOnIRLCwO4E4yPZ76IkEDrdl3hjCb7YHuqYA1Da6ZfV59TIQgGkSg==}
@@ -270,6 +293,11 @@ packages:
 
   '@distilled.cloud/dokploy@1.0.0-rc.20':
     resolution: {integrity: sha512-YSmg+IlAqZmuzlqEZibTYkW35cZ5ul8sSMrhBqNTqyEV1q0PsW2QL5L1r51HYTXUxPw2aNfRZ0GD9uGntDdofg==}
+    peerDependencies:
+      effect: ^4.1.2
+
+  '@distilled.cloud/hetzner@1.0.0-rc.20':
+    resolution: {integrity: sha512-rbVXGKnwvCJ3xPohNYvMNJ4ZFC7Jwxm7OkDanBsitOZezpLBr9UlnRs1324IqwzoHIgc1ipvS6tz8ZY8D5STRg==}
     peerDependencies:
       effect: ^4.1.2
 
@@ -1382,6 +1410,27 @@ packages:
 
 snapshots:
 
+  '@alchemy.run/docker@2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(alchemy@2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(effect@4.1.7)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))(ws@8.23.1))(effect@4.1.7)':
+    dependencies:
+      alchemy: 2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(effect@4.1.7)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))(ws@8.23.1)
+      effect: 4.1.7
+      rolldown: 1.2.16
+    optionalDependencies:
+      '@effect/platform-bun': 4.1.7(effect@4.1.7)
+
+  '@alchemy.run/hetzner@2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(alchemy@2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(effect@4.1.7)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))(ws@8.23.1))(effect@4.1.7)':
+    dependencies:
+      '@alchemy.run/docker': 2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(alchemy@2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(effect@4.1.7)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))(ws@8.23.1))(effect@4.1.7)
+      '@distilled.cloud/core': 1.0.0-rc.20(effect@4.1.7)
+      '@distilled.cloud/hetzner': 1.0.0-rc.20(effect@4.1.7)
+      alchemy: 2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(effect@4.1.7)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))(ws@8.23.1)
+      effect: 4.1.7
+      rolldown: 1.2.16
+    optionalDependencies:
+      '@effect/platform-node': 4.1.7(effect@4.1.7)(redis@6.4.0)
+    transitivePeerDependencies:
+      - '@effect/platform-bun'
+
   '@alchemy.run/node-utils@2.0.0-beta.87':
     dependencies:
       chokidar: 5.0.0
@@ -1406,6 +1455,11 @@ snapshots:
       effect: 4.1.7
 
   '@distilled.cloud/dokploy@1.0.0-rc.20(effect@4.1.7)':
+    dependencies:
+      '@distilled.cloud/core': 1.0.0-rc.20(effect@4.1.7)
+      effect: 4.1.7
+
+  '@distilled.cloud/hetzner@1.0.0-rc.20(effect@4.1.7)':
     dependencies:
       '@distilled.cloud/core': 1.0.0-rc.20(effect@4.1.7)
       effect: 4.1.7

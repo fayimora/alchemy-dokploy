@@ -35,6 +35,26 @@ DOKPLOY_API_KEY = "..."
 
 The test suite deletes what it creates. It must only ever run against a disposable Dokploy instance.
 
+## Test instance
+
+The suite runs against one disposable Dokploy instance on a Hetzner server. The scripts need `op` (the 1Password CLI), `jq`, `ssh` and `curl`.
+
+```sh
+pnpm infra:up            # create the server and its firewall, install Dokploy
+pnpm infra:tunnel start  # reach the panel at http://127.0.0.1:13000
+pnpm bootstrap           # create the owner and an API key, fill in mise.local.toml
+pnpm infra:down          # delete the server, which stops the billing
+```
+
+Run them in a shell where mise is active, or put `mise exec --` in front.
+
+- The firewall is attached when the server is created. It allows ports 22, 80 and 443 from the address of the machine that ran `infra:up`, and nothing else. Run `infra:up` again if your address changes.
+- Dokploy's panel listens on port 3000 over plain HTTP, and the first signup becomes the owner. That port is never opened. The panel is only reachable through the SSH tunnel.
+- `infra/up.sh` installs Dokploy with the official installer, pinned to one Dokploy version and to the checksum of the installer script that was read. If the script changes upstream, the install stops until `INSTALLER_SHA256` in `infra/lib.sh` is updated.
+- `pnpm bootstrap` writes `.alchemy/dokploy-test-target.json`. `test/guard.ts` refuses any URL and key that do not match that record, so the suite cannot run against another instance by accident.
+
+Everything under `.alchemy/` is local and gitignored. It holds the Alchemy state for the server, an SSH key for it, and the made-up owner login. The state is not encrypted, so treat the folder as secret.
+
 ## Pinned versions
 
 | Package | Version |

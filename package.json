@@ -35,17 +35,22 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.check.json",
     "clean": "rm -rf lib *.tsbuildinfo",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
     "lint": "oxlint -c oxlint.config.ts",
-    "prepare": "effect-tsgo patch --oxlint --no-typescript --skip-missing"
+    "prepare": "effect-tsgo patch --oxlint --no-typescript --skip-missing",
+    "infra:up": "infra/up.sh",
+    "infra:down": "infra/down.sh",
+    "infra:tunnel": "infra/tunnel.sh",
+    "bootstrap": "node test/bootstrap.ts"
   },
   "dependencies": {
     "@distilled.cloud/dokploy": "1.0.0-rc.20"
   },
   "devDependencies": {
+    "@alchemy.run/hetzner": "2.0.0-beta.87",
     "@alchemy.run/test": "2.0.0-beta.87",
     "@effect/platform-node": "4.1.7",
     "@effect/tsgo": "0.73.2",
