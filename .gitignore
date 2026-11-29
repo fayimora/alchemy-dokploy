@@ -1,0 +1,12 @@
+node_modules/
+lib/
+*.tsbuildinfo
+*.tgz
+
+# Alchemy state and the test-target record. State can hold secrets in plain text.
+.alchemy/
+
+# Credentials
+.env
+.env.*
+mise.local.toml
