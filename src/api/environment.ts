@@ -32,7 +32,8 @@ export class DefaultEnvironmentProtected extends Data.TaggedError(
   }
 }
 
-// The environment's `env` is never decoded: Dokploy returns it in plain text.
+// Dokploy returns an environment's `env` in plain text. It is decoded
+// straight into `Redacted` and only where the provider reads it.
 
 /**
  * An environment row. Fixtures: `environment.create.json`,
@@ -46,6 +47,13 @@ export const EnvironmentRow = Schema.Struct({
   isDefault: Schema.Boolean,
 });
 export type EnvironmentRow = typeof EnvironmentRow.Type;
+
+/** An environment row with its env. Fixtures: `environment.one.json`, `environment.one.after-update.json`. */
+export const EnvironmentDetail = Schema.Struct({
+  ...EnvironmentRow.fields,
+  env: Schema.RedactedFromValue(Schema.String),
+});
+export type EnvironmentDetail = typeof EnvironmentDetail.Type;
 
 /**
  * An environment as nested in a project or listed by project; these carry no
@@ -84,7 +92,7 @@ export const create = (input: {
 export const one = (environmentId: string) =>
   Dokploy.environment
     .getEnvironment({ environmentId })
-    .pipe(query("environment.one", EnvironmentRow, missing(environmentId)));
+    .pipe(query("environment.one", EnvironmentDetail, missing(environmentId)));
 
 /** The environments of a project. An unknown project id gives an empty list. */
 export const byProjectId = (projectId: string) =>

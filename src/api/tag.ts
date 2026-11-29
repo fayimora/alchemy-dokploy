@@ -1,6 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Schema } from "effect";
 import { Success, mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
+import { ProjectNotFound } from "./project.ts";
 
 /** No tag with this id exists in the caller's organization. */
 export class TagNotFound extends Data.TaggedError("Dokploy.TagNotFound")<{
@@ -85,6 +86,23 @@ export const update = (input: {
 export const remove = (tagId: string) =>
   Dokploy.tag.deleteTag({ tagId }).pipe(mutation("tag.remove", Success, missing(tagId)));
 
+// `tag.assignToProject` and `tag.removeFromProject` answer a project or tag
+// outside the caller's organization with a 404 whose message starts "Project
+// not found or" or "Tag not found or" (`apps/dokploy/server/api/routers/tag.ts`
+// in Dokploy v0.31.4). "Not found" also covers "no permission", so a caller
+// that wants to treat it as absence reads the object again first.
+const linkTargetMissing = (input: { readonly projectId: string; readonly tagId: string }) =>
+  [
+    whenNotFound(
+      /^Project not found or you don't have permission\b/,
+      () => new ProjectNotFound({ projectId: input.projectId }),
+    ),
+    whenNotFound(
+      /^Tag not found or you don't have permission\b/,
+      () => new TagNotFound({ tagId: input.tagId }),
+    ),
+  ] as const;
+
 /**
  * Assign a tag to a project. Assigning the same pair twice is a 400 with the
  * failed SQL insert (`tag.assignToProject.duplicate.json`); it becomes
@@ -99,9 +117,15 @@ export const assignToProject = (input: { readonly projectId: string; readonly ta
         /^Error assigning tag to project: Failed query: insert into "project_tag"/,
         () => new TagAlreadyAssigned(input),
       ),
+      ...linkTargetMissing(input),
     ),
   );
 
-/** Remove a tag from a project (`tag.removeFromProject.json`). */
+/**
+ * Remove a tag from a project (`tag.removeFromProject.json`). A pair that is
+ * not linked is a success.
+ */
 export const removeFromProject = (input: { readonly projectId: string; readonly tagId: string }) =>
-  Dokploy.tag.removeTagFromProject(input).pipe(mutation("tag.removeFromProject", Success));
+  Dokploy.tag
+    .removeTagFromProject(input)
+    .pipe(mutation("tag.removeFromProject", Success, ...linkTargetMissing(input)));

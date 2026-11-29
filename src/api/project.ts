@@ -12,7 +12,8 @@ export class ProjectNotFound extends Data.TaggedError("Dokploy.ProjectNotFound")
   }
 }
 
-// The project's `env` is never decoded: Dokploy returns it in plain text.
+// Dokploy returns a project's `env` in plain text. It is decoded straight
+// into `Redacted` and only where the provider reads it.
 
 /** A project row. Fixtures: `project.update.json`, `project.remove.json`. */
 export const ProjectRow = Schema.Struct({
@@ -22,16 +23,42 @@ export const ProjectRow = Schema.Struct({
 });
 export type ProjectRow = typeof ProjectRow.Type;
 
-/** A project's tag link. Fixture: `project.one.with-tag.json`. */
-export const ProjectTagLink = Schema.Struct({ tagId: Schema.String });
+/** A project's tag link with the tag's name. Fixture: `project.one.with-tag.json`. */
+export const ProjectTagLink = Schema.Struct({
+  tagId: Schema.String,
+  tag: Schema.Struct({ name: Schema.String }),
+});
+export type ProjectTagLink = typeof ProjectTagLink.Type;
+
+// Each workload is only counted, so its fields are dropped.
+const Workloads = Schema.Array(Schema.Struct({}));
 
 /**
- * A project with its environments and tag links. Fixtures:
- * `project.one.json`, `project.one.with-tag.json`, `project.all.json`.
+ * An environment as nested in a project, with its workload lists. Fixtures:
+ * `project.one.json`, `project.one.duplicate.json`, `project.all.json`.
+ */
+export const ProjectEnvironment = Schema.Struct({
+  ...EnvironmentSummary.fields,
+  applications: Workloads,
+  compose: Workloads,
+  libsql: Workloads,
+  mariadb: Workloads,
+  mongo: Workloads,
+  mysql: Workloads,
+  postgres: Workloads,
+  redis: Workloads,
+});
+export type ProjectEnvironment = typeof ProjectEnvironment.Type;
+
+/**
+ * A project with its organization, env, environments and tag links.
+ * Fixtures: `project.one.json`, `project.one.with-tag.json`, `project.all.json`.
  */
 export const ProjectDetail = Schema.Struct({
   ...ProjectRow.fields,
-  environments: Schema.Array(EnvironmentSummary),
+  organizationId: Schema.String,
+  env: Schema.RedactedFromValue(Schema.String),
+  environments: Schema.Array(ProjectEnvironment),
   projectTags: Schema.Array(ProjectTagLink),
 });
 export type ProjectDetail = typeof ProjectDetail.Type;
@@ -81,3 +108,17 @@ export const remove = (projectId: string) =>
   Dokploy.project
     .deleteProject({ projectId })
     .pipe(mutation("project.remove", ProjectRow, missing(projectId)));
+
+/**
+ * Copy a project from one of its environments into a new project. Dokploy
+ * copies neither the tags nor the project `env`, and answers with the new
+ * project's default environment (`project.duplicate.json`).
+ */
+export const duplicate = (input: {
+  readonly sourceEnvironmentId: string;
+  readonly name: string;
+  readonly description?: string;
+}) =>
+  Dokploy.project
+    .duplicateProject({ ...input, includeServices: false, duplicateInSameProject: false })
+    .pipe(mutation("project.duplicate", EnvironmentRow));
