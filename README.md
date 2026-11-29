@@ -73,6 +73,10 @@ mise exec -- pnpm test
 
 `mise exec -- pnpm probes` runs `probes/run.ts` against the test instance. It checks what the research notes say about Dokploy's API, writes one response fixture per call to `probes/fixtures/` and a summary to `probes/RESULTS.md`, and removes everything it created. Fixtures keep only allowlisted response values; every other field is recorded by name and type.
 
+## Operation coverage
+
+`coverage/operations.tsv` lists every Dokploy API operation and how far this provider covers it. `mise exec -- pnpm coverage` prints the counts per router and per category; `node coverage/report.ts --check` validates the file. See `coverage/README.md`.
+
 ## Pinned versions
 
 | Package | Version |

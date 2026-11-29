@@ -1,21 +1,21 @@
 procedure	method	distilled_name	category	in_sdk_rc20	note	status
-project.create	POST	createProject	resource-lifecycle	yes	Create project and default environment. `apps/dokploy/server/api/routers/project.ts:77`	missing
-project.one	GET	getProject	resource-lifecycle	yes	Read project tree. `apps/dokploy/server/api/routers/project.ts:116`	missing
-project.all	GET	listProjects	resource-lifecycle	yes	Enumerate org project trees. `apps/dokploy/server/api/routers/project.ts:228`	missing
+project.create	POST	createProject	resource-lifecycle	yes	Create project and default environment. `apps/dokploy/server/api/routers/project.ts:77`	implemented
+project.one	GET	getProject	resource-lifecycle	yes	Read project tree. `apps/dokploy/server/api/routers/project.ts:116`	implemented
+project.all	GET	listProjects	resource-lifecycle	yes	Enumerate org project trees. `apps/dokploy/server/api/routers/project.ts:228`	implemented
 project.allForPermissions	GET	listProjectsForPermissions	internal	yes	Role editor picker. `apps/dokploy/server/api/routers/project.ts:416`	missing
 project.homeStats	GET	getProjectHomeStats	internal	yes	Dashboard counts. `apps/dokploy/server/api/routers/project.ts:528`	missing
 project.onboardingStatus	GET	getProjectOnboardingStatus	internal	yes	UI onboarding progress. `apps/dokploy/server/api/routers/project.ts:670`	missing
 project.saveOnboardingStep	POST	saveProjectOnboardingStep	internal	no	UI wizard step. `apps/dokploy/server/api/routers/project.ts:696`	missing
 project.completeOnboarding	POST	completeProjectOnboarding	internal	yes	Finish UI wizard. `apps/dokploy/server/api/routers/project.ts:703`	missing
 project.search	GET	searchProject	resource-lifecycle	yes	Paginated summaries. `apps/dokploy/server/api/routers/project.ts:711`	missing
-project.remove	POST	deleteProject	resource-lifecycle	yes	Delete project tree in SQL. `apps/dokploy/server/api/routers/project.ts:788`	missing
-project.update	POST	updateProject	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/project.ts:815`	missing
+project.remove	POST	deleteProject	resource-lifecycle	yes	Delete project tree in SQL. `apps/dokploy/server/api/routers/project.ts:788`	implemented
+project.update	POST	updateProject	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/project.ts:815`	implemented
 project.duplicate	POST	duplicateProject	action	yes	Clone project tree. `apps/dokploy/server/api/routers/project.ts:863`	missing
-environment.create	POST	createEnvironment	resource-lifecycle	yes	Create non-default environment. `apps/dokploy/server/api/routers/environment.ts:37`	missing
-environment.one	GET	getEnvironment	resource-lifecycle	yes	Read environment tree. `apps/dokploy/server/api/routers/environment.ts:79`	missing
-environment.byProjectId	GET	listEnvironmentsByProjectId	resource-lifecycle	yes	Enumerate project environments. `apps/dokploy/server/api/routers/environment.ts:117`	missing
-environment.remove	POST	deleteEnvironment	resource-lifecycle	yes	Delete empty non-default environment. `apps/dokploy/server/api/routers/environment.ts:164`	missing
-environment.update	POST	updateEnvironment	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/environment.ts:210`	missing
+environment.create	POST	createEnvironment	resource-lifecycle	yes	Create non-default environment. `apps/dokploy/server/api/routers/environment.ts:37`	implemented
+environment.one	GET	getEnvironment	resource-lifecycle	yes	Read environment tree. `apps/dokploy/server/api/routers/environment.ts:79`	implemented
+environment.byProjectId	GET	listEnvironmentsByProjectId	resource-lifecycle	yes	Enumerate project environments. `apps/dokploy/server/api/routers/environment.ts:117`	implemented
+environment.remove	POST	deleteEnvironment	resource-lifecycle	yes	Delete empty non-default environment. `apps/dokploy/server/api/routers/environment.ts:164`	implemented
+environment.update	POST	updateEnvironment	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/environment.ts:210`	implemented
 environment.duplicate	POST	duplicateEnvironment	action	yes	Copy metadata and env, not services. `apps/dokploy/server/api/routers/environment.ts:277`	missing
 environment.search	GET	searchEnvironment	resource-lifecycle	yes	Paginated summaries. `apps/dokploy/server/api/routers/environment.ts:324`	missing
 application.create	POST	createApplication	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/application.ts:97`	missing
@@ -144,13 +144,13 @@ patch.readRepoFile	GET	readPatchRepoFile	internal	yes	Repo editor preview. `apps
 patch.saveFileAsPatch	POST	saveFileAsPatch	resource-lifecycle	yes	Upsert patch by service and path. `apps/dokploy/server/api/routers/patch.ts:240`	missing
 patch.markFileForDeletion	POST	markPatchFileForDeletion	resource-lifecycle	yes	Create/update delete-type patch. `apps/dokploy/server/api/routers/patch.ts:290`	missing
 patch.cleanPatchRepos	POST	cleanPatchRepos	internal	yes	Admin editor-cache cleanup. `apps/dokploy/server/api/routers/patch.ts:317`	missing
-tag.create	POST	createTag	resource-lifecycle	yes	Create org tag. `apps/dokploy/server/api/routers/tag.ts:18`	missing
-tag.all	GET	listTags	resource-lifecycle	yes	List org tags. `apps/dokploy/server/api/routers/tag.ts:50`	missing
-tag.one	GET	getTag	resource-lifecycle	yes	Get org tag. `apps/dokploy/server/api/routers/tag.ts:67`	missing
-tag.update	POST	updateTag	resource-lifecycle	yes	Update name/color. `apps/dokploy/server/api/routers/tag.ts:96`	missing
-tag.remove	POST	deleteTag	resource-lifecycle	yes	Delete tag and associations. `apps/dokploy/server/api/routers/tag.ts:146`	missing
-tag.assignToProject	POST	assignTagToProject	resource-lifecycle	yes	Create ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:181`	missing
-tag.removeFromProject	POST	removeTagFromProject	resource-lifecycle	yes	Delete ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:269`	missing
+tag.create	POST	createTag	resource-lifecycle	yes	Create org tag. `apps/dokploy/server/api/routers/tag.ts:18`	tested
+tag.all	GET	listTags	resource-lifecycle	yes	List org tags. `apps/dokploy/server/api/routers/tag.ts:50`	tested
+tag.one	GET	getTag	resource-lifecycle	yes	Get org tag. `apps/dokploy/server/api/routers/tag.ts:67`	tested
+tag.update	POST	updateTag	resource-lifecycle	yes	Update name/color. `apps/dokploy/server/api/routers/tag.ts:96`	tested
+tag.remove	POST	deleteTag	resource-lifecycle	yes	Delete tag and associations. `apps/dokploy/server/api/routers/tag.ts:146`	tested
+tag.assignToProject	POST	assignTagToProject	resource-lifecycle	yes	Create ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:181`	implemented
+tag.removeFromProject	POST	removeTagFromProject	resource-lifecycle	yes	Delete ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:269`	implemented
 tag.bulkAssign	POST	bulkTagAssign	resource-lifecycle	yes	Replace complete ProjectTag set. `apps/dokploy/server/api/routers/tag.ts:349`	missing
 projectExportImport.export	POST	exportProjectExportImport	action	no	Produce encrypted config bundle. `apps/dokploy/server/api/routers/project-export-import.ts:38`	missing
 projectExportImport.importPreview	POST	importProjectExportImportPreview	action	no	Inspect what a bundle would import. `apps/dokploy/server/api/routers/project-export-import.ts:64`	missing
@@ -404,7 +404,7 @@ dnsProvider.listRecords	GET	listDnsProviderRecords	resource-lifecycle	yes	Read/l
 dnsProvider.createRecord	POST	createDnsProviderRecord	resource-lifecycle	yes	Create external record (`apps/dokploy/server/api/routers/dns-provider.ts:152`).	missing
 dnsProvider.updateRecord	POST	updateDnsProviderRecord	resource-lifecycle	yes	Update external record (`apps/dokploy/server/api/routers/dns-provider.ts:176`).	missing
 dnsProvider.deleteRecord	POST	deleteDnsProviderRecord	resource-lifecycle	yes	Delete external record (`apps/dokploy/server/api/routers/dns-provider.ts:204`).	missing
-settings.getWebServerSettings	GET	getWebServerSettings	resource-lifecycle	yes	Read local singleton; filtered fields (`apps/dokploy/server/api/routers/settings.ts:127`).	missing
+settings.getWebServerSettings	GET	getWebServerSettings	resource-lifecycle	yes	Read local singleton; filtered fields (`apps/dokploy/server/api/routers/settings.ts:127`).	tested
 settings.reloadServer	POST	reloadSettingsServer	action	yes	Reload Dokploy (`apps/dokploy/server/api/routers/settings.ts:148`).	missing
 settings.cleanAllDeploymentQueue	POST	cleanSettingsAllDeploymentQueue	action	yes	Drop queued deployments (`apps/dokploy/server/api/routers/settings.ts:160`).	missing
 settings.reloadTraefik	POST	reloadSettingsTraefik	action	yes	Background proxy reload (`apps/dokploy/server/api/routers/settings.ts:172`).	missing
@@ -432,7 +432,7 @@ settings.readMiddlewareTraefikConfig	GET	readSettingsMiddlewareTraefikConfig	res
 settings.updateMiddlewareTraefikConfig	POST	updateSettingsMiddlewareTraefikConfig	resource-lifecycle	yes	Write middleware file (`apps/dokploy/server/api/routers/settings.ts:607`).	missing
 settings.getUpdateData	POST	getSettingsUpdateData	internal	yes	Release discovery; mutation in transport (`apps/dokploy/server/api/routers/settings.ts:621`).	missing
 settings.updateServer	POST	updateSettingsServer	action	yes	Upgrade Dokploy to latest asynchronously (`apps/dokploy/server/api/routers/settings.ts:628`).	missing
-settings.getDokployVersion	GET	getSettingsDokployVersion	internal	yes	Installed version observation (`apps/dokploy/server/api/routers/settings.ts:662`).	missing
+settings.getDokployVersion	GET	getSettingsDokployVersion	internal	yes	Installed version observation (`apps/dokploy/server/api/routers/settings.ts:662`).	tested
 settings.getReleaseTag	GET	getSettingsReleaseTag	internal	yes	Release metadata (`apps/dokploy/server/api/routers/settings.ts:665`).	missing
 settings.readDirectories	GET	readSettingsDirectories	internal	yes	Host file browser (`apps/dokploy/server/api/routers/settings.ts:668`).	missing
 settings.updateTraefikFile	POST	updateSettingsTraefikFile	resource-lifecycle	yes	Write named proxy file; overlap with dedicated setters (`apps/dokploy/server/api/routers/settings.ts:688`).	missing
@@ -447,7 +447,7 @@ settings.togglePanelPort	POST	toggleSettingsPanelPort	resource-lifecycle	yes	Set
 settings.haveTraefikDashboardPortEnabled	GET	haveTraefikDashboardPortEnabled	resource-lifecycle	yes	Read dashboard exposure (`apps/dokploy/server/api/routers/settings.ts:921`).	missing
 settings.haveActivateRequests	GET	haveActivateRequests	resource-lifecycle	yes	Read requests configuration (`apps/dokploy/server/api/routers/settings.ts:988`).	missing
 settings.toggleRequests	POST	toggleSettingsRequests	resource-lifecycle	yes	Apply requests configuration (`apps/dokploy/server/api/routers/settings.ts:1003`).	missing
-settings.isCloud	GET	isCloud	internal	yes	Edition discovery (`apps/dokploy/server/api/routers/settings.ts:1043`).	missing
+settings.isCloud	GET	isCloud	internal	yes	Edition discovery (`apps/dokploy/server/api/routers/settings.ts:1043`).	tested
 settings.getPostHogConfig	GET	getSettingsPostHogConfig	internal	yes	UI analytics configuration (`apps/dokploy/server/api/routers/settings.ts:1046`).	missing
 settings.isUserSubscribed	GET	isUserSubscribed	out-of-scope	yes	Subscription status (`apps/dokploy/server/api/routers/settings.ts:1050`).	missing
 settings.health	GET	getSettingsHealth	internal	yes	Basic health probe (`apps/dokploy/server/api/routers/settings.ts:1062`).	missing
@@ -464,7 +464,7 @@ settings.getDokployCloudIps	GET	getSettingsDokployCloudIps	out-of-scope	yes	Clou
 user.all	GET	listUsers	resource-lifecycle	yes	List org memberships and users (`apps/dokploy/server/api/routers/user.ts:124`).	missing
 user.one	GET	getUser	resource-lifecycle	yes	Read member via user ID (`apps/dokploy/server/api/routers/user.ts:133`).	missing
 user.session	GET	getUserSession	internal	yes	Caller identity and active org (`apps/dokploy/server/api/routers/user.ts:178`).	missing
-user.get	GET	getCurrentUser	resource-lifecycle	yes	Self profile/member and own key metadata (`apps/dokploy/server/api/routers/user.ts:191`).	missing
+user.get	GET	getCurrentUser	resource-lifecycle	yes	Self profile/member and own key metadata (`apps/dokploy/server/api/routers/user.ts:191`).	tested
 user.getPermissions	GET	getUserPermissions	internal	yes	Effective authorization discovery (`apps/dokploy/server/api/routers/user.ts:231`).	missing
 user.listPasskeys	GET	listUserPasskeys	internal	yes	WebAuthn management UI (`apps/dokploy/server/api/routers/user.ts:234`).	missing
 user.haveRootAccess	GET	haveRootAccess	internal	yes	Privilege capability check (`apps/dokploy/server/api/routers/user.ts:237`).	missing

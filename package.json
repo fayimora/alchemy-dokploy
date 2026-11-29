@@ -46,7 +46,8 @@
     "infra:tunnel": "infra/tunnel.sh",
     "bootstrap": "node test/bootstrap.ts",
     "probes": "node probes/run.ts && oxfmt probes/fixtures",
-    "test": "vitest run"
+    "test": "vitest run",
+    "coverage": "node coverage/report.ts"
   },
   "dependencies": {
     "@distilled.cloud/dokploy": "1.0.0-rc.20"
