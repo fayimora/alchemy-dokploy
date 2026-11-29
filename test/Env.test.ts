@@ -1,7 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
 import { parse } from "dotenv";
 import { Effect, Redacted } from "effect";
-import { envKeys, envRevision, serializeEnv, type EnvMap } from "../src/internal/Env.ts";
+import {
+  envChange,
+  envKeys,
+  envRevision,
+  prepareEnv,
+  serializeEnv,
+  type EnvMap,
+} from "../src/internal/Env.ts";
 
 // `dotenv` is pinned to 16.4.5, the version Dokploy v0.31.4 parses env with.
 const roundTrip = (env: EnvMap) =>
@@ -74,6 +81,44 @@ describe("serializeEnv", () => {
     }),
   );
 
+  it.effect("refuses values whose lines run together, naming a key", () =>
+    Effect.gen(function* () {
+      // Each value quotes cleanly on its own. Joined, the closing quote of
+      // `A` reads as escaped, its quote runs into the next line, and Dokploy
+      // would find a key `C` that the map does not have.
+      const error = yield* Effect.flip(serializeEnv({ A: "end\\", B: "\nC=one\n" }));
+      expect(error).toMatchObject({ _tag: "Dokploy.UnrepresentableEnvValue", key: "A" });
+      expect(`${error.message} ${JSON.stringify(error)}`).not.toContain("one");
+      const fine = { A: "end\\", B: "two", C: 'say "hi" \\', D: "x" };
+      expect(yield* roundTrip(fine)).toEqual(fine);
+    }),
+  );
+
+  it.effect("reads back generated maps of several keys, or names one of them", () =>
+    Effect.gen(function* () {
+      const alphabet = ["a", " ", "#", "'", '"', "`", "=", "\n", "\\", "$", "\r", "x", "B"];
+      let seed = 11;
+      const next = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed;
+      };
+      const value = () =>
+        Array.from({ length: next() % 8 }, () => alphabet[next() % alphabet.length]).join("");
+      for (let round = 0; round < 2000; round++) {
+        const env = Object.fromEntries(
+          Array.from({ length: 2 + (next() % 4) }, (_, index) => [`K${index}`, value()]),
+        );
+        const result = yield* Effect.result(roundTrip(env));
+        if (result._tag === "Success") {
+          expect(result.success).toEqual(env);
+        } else {
+          expect(result.failure._tag).toBe("Dokploy.UnrepresentableEnvValue");
+          expect(Object.keys(env)).toContain(result.failure.key);
+        }
+      }
+    }),
+  );
+
   it.effect("sorts keys", () =>
     Effect.gen(function* () {
       const serialized = yield* serializeEnv({ B: "2", A: "1", C: "3" });
@@ -130,4 +175,35 @@ describe("envRevision", () => {
     expect(one).not.toBe(two);
     expect(envRevision(Redacted.make("A='secret-one'"))).toBe(one);
   });
+});
+
+describe("prepareEnv", () => {
+  it.effect("keeps an omitted env apart from an empty one", () =>
+    Effect.gen(function* () {
+      expect(yield* prepareEnv(undefined)).toBe(undefined);
+      const empty = yield* prepareEnv({});
+      expect(empty && Redacted.value(empty.text)).toBe("");
+      expect(empty?.revision).toBe(envRevision(Redacted.make("")));
+    }),
+  );
+
+  it.effect("builds the redacted text and its revision together", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepareEnv({ SECRET: Redacted.make("hunter2") });
+      expect(Redacted.isRedacted(prepared?.text)).toBe(true);
+      expect(JSON.stringify(prepared)).not.toContain("hunter2");
+      expect(prepared?.revision).toBe(envRevision(prepared!.text));
+    }),
+  );
+
+  it.effect("asks for a write only when the env differs from the live one", () =>
+    Effect.gen(function* () {
+      const prepared = yield* prepareEnv({ A: "1" });
+      expect(envChange(prepared, prepared!.text)).toEqual({});
+      expect(envChange(undefined, Redacted.make("A=2"))).toEqual({});
+      expect(envChange(prepared, Redacted.make("A=2"))).toEqual({ env: prepared!.text });
+      const cleared = yield* prepareEnv({});
+      expect(envChange(cleared, Redacted.make("A=2"))).toEqual({ env: cleared!.text });
+    }),
+  );
 });

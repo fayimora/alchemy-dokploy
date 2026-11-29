@@ -188,6 +188,9 @@ importers:
       '@distilled.cloud/dokploy':
         specifier: 1.0.0-rc.20
         version: 1.0.0-rc.20(effect@4.1.7)
+      dotenv:
+        specifier: 16.4.5
+        version: 16.4.5
     devDependencies:
       '@alchemy.run/hetzner':
         specifier: 2.0.0-beta.87
@@ -210,9 +213,6 @@ importers:
       alchemy:
         specifier: 2.0.0-beta.87
         version: 2.0.0-beta.87(@effect/platform-bun@4.1.7(effect@4.1.7))(@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.4.0))(effect@4.1.7)(vite@8.4.0(@types/node@24.19.4)(yaml@2.9.1))(ws@8.23.1)
-      dotenv:
-        specifier: 16.4.5
-        version: 16.4.5
       effect:
         specifier: 4.1.7
         version: 4.1.7

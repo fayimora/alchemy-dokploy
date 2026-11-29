@@ -50,7 +50,8 @@
     "coverage": "node coverage/report.ts"
   },
   "dependencies": {
-    "@distilled.cloud/dokploy": "1.0.0-rc.20"
+    "@distilled.cloud/dokploy": "1.0.0-rc.20",
+    "dotenv": "16.4.5"
   },
   "devDependencies": {
     "@alchemy.run/hetzner": "2.0.0-beta.87",
@@ -60,7 +61,6 @@
     "@effect/vitest": "4.1.7",
     "@types/node": "24.19.4",
     "alchemy": "2.0.0-beta.87",
-    "dotenv": "16.4.5",
     "effect": "4.1.7",
     "oxfmt": "0.79.0",
     "oxlint": "1.94.0",
