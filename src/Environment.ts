@@ -9,12 +9,15 @@ import * as ProjectApi from "./api/project.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
-import { stateRow } from "./internal/StateRow.ts";
+import { duringReplacement, stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
 export interface EnvironmentProps {
-  /** The project the environment belongs to. Changing it replaces the environment. */
+  /**
+   * The project the environment belongs to. Changing it replaces the
+   * environment, unless it was adopted or is declared by `environmentId`.
+   */
   projectId: string;
   /**
    * Environment name. Dokploy does not require names to be unique in a
@@ -87,9 +90,11 @@ export type Environment = Resource<
  * next to it. Adopt an existing environment by id instead.
  *
  * Destroy refuses an environment that still holds services. An adopted
- * environment is never deleted. An environment removed outside the stack is
- * replaced with a new one on the next deploy, unless the declaration names
- * it by id.
+ * environment is never deleted. An environment removed outside the stack,
+ * or whose `projectId` changes, is replaced with a new one on the next
+ * deploy. One that was adopted or that the declaration names by id is never
+ * replaced: the deploy fails with {@link EnvironmentReplacementRefused}
+ * instead. A replacement never takes over an existing environment.
  *
  * @example
  * ```typescript
@@ -189,6 +194,24 @@ export class EnvironmentAdoptionWithdrawn extends Data.TaggedError(
 }> {
   override get message() {
     return `Adopting Dokploy environment ${this.environmentId} never completed, and the declaration no longer names it by environmentId, so it was not claimed. To finish the adoption, set environmentId to ${this.environmentId} again with adopt(true). Otherwise remove the resource from the stack and deploy, which leaves the environment alone, then declare it again.`;
+  }
+}
+
+/**
+ * The environment was adopted or is declared by `environmentId`, so it
+ * never takes part in a replacement, and the deploy would replace it:
+ * `projectId` changed or is not known yet (`project`), or the environment
+ * no longer exists (`gone`). Nothing was changed.
+ */
+export class EnvironmentReplacementRefused extends Data.TaggedError(
+  "Dokploy.EnvironmentReplacementRefused",
+)<{
+  readonly environmentId: string;
+  readonly reason: "project" | "gone";
+}> {
+  override get message() {
+    const why = this.reason === "project" ? "would move to another project" : "no longer exists";
+    return `Dokploy environment ${this.environmentId} ${why}. It was adopted or is declared by environmentId, so it is never replaced, and nothing was changed. Make the change by hand in Dokploy, then declare the environment by environmentId under a new logical id, or set the props back.`;
   }
 }
 
@@ -316,28 +339,33 @@ export const EnvironmentProvider = () =>
     diff: Effect.fn(function* ({ news, output }) {
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
+      const environmentId = (news as { readonly environmentId?: unknown }).environmentId;
+      // An environment adopted or named by id is not this stack's to replace.
+      const pinned = output.adopted || environmentId !== undefined;
+      const refuse = (reason: EnvironmentReplacementRefused["reason"]) =>
+        new EnvironmentReplacementRefused({ environmentId: output.environmentId, reason });
       // A project id that is not known yet comes from a project being replaced.
       const projectId = (news as { readonly projectId?: unknown }).projectId;
       if (!isResolved(projectId) || projectId !== output.projectId) {
+        // A candidate found by id in another project was never this stack's.
+        if (output.claimed !== true && typeof projectId === "string") {
+          return yield* new EnvironmentNotInProject({
+            environmentId: output.environmentId,
+            projectId,
+          });
+        }
+        if (pinned) return yield* refuse("project");
         return { action: "replace" as const };
       }
-      const environmentId = (news as { readonly environmentId?: unknown }).environmentId;
       // A string is a resolved id; an unresolved one is checked in reconcile.
       if (typeof environmentId === "string" && environmentId !== output.environmentId) {
         return yield* new EnvironmentIdChanged({ from: output.environmentId, to: environmentId });
       }
       // The environment id is stable, so an environment that is gone is
       // replaced, not recreated by an update: everything that uses the old
-      // id replans. One adopted by id cannot be replaced. Every diff in this
-      // deploy plan gets the same answer.
+      // id replans. Every diff in this deploy plan gets the same answer.
       if (!(yield* environmentExists(output.target, output.environmentId, output.projectId))) {
-        if (output.adopted || environmentId !== undefined) {
-          return yield* new ObjectGone({
-            object: "environment",
-            id: output.environmentId,
-            replaceable: false,
-          });
-        }
+        if (pinned) return yield* refuse("gone");
         return { action: "replace" as const };
       }
       if (!isResolved(news)) return undefined;
@@ -367,6 +395,9 @@ export const EnvironmentProvider = () =>
       const managesEnv = olds.env !== undefined;
 
       if (olds.environmentId !== undefined) {
+        // A replacement never takes over an existing environment; its
+        // reconcile then fails on the id instead.
+        if (yield* duringReplacement(fqn, "Dokploy.Environment", previous)) return undefined;
         const live = yield* findEnvironment(olds.environmentId);
         // A fresh declaration cannot create an environment it names by id,
         // so a missing one fails the deploy plan before anything is applied.

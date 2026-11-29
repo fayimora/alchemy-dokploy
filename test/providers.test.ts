@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { Unowned } from "alchemy/AdoptPolicy";
 import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
 import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
@@ -7,6 +8,7 @@ import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
 import { ConfigProvider, Effect, Layer } from "effect";
+import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
 import type { EnvironmentAttributes } from "../src/Environment.ts";
 import { Target, type TargetStamp } from "../src/internal/Target.ts";
@@ -390,25 +392,150 @@ describe("ProjectTag reconcile", () => {
   );
 });
 
-describe("ProjectTag replacement", () => {
-  it.effect("refuses a replacement that resolves to the pair it replaces", () =>
+/** The service lists of an environment with no services. */
+const noWorkloads = Object.fromEntries(WORKLOAD_LISTS.map((list) => [list, []]));
+
+/** A live project `p1` with its default environment and tag `t1` attached. */
+const liveProject = {
+  ...listedProject("p1"),
+  environments: [{ environmentId: "e0", name: "production", isDefault: true, ...noWorkloads }],
+  projectTags: [{ tagId: "t1", tag: { name: "team" } }],
+};
+
+/** Routes under which every resource's object, or link, exists. */
+const everythingExists: Record<string, Reply> = {
+  "tag.all": { status: 200, body: [{ tagId: "t1", name: "team", color: null }] },
+  "project.one": { status: 200, body: liveProject },
+  "environment.one": {
+    status: 200,
+    body: {
+      environmentId: "e1",
+      name: "staging",
+      description: null,
+      projectId: "p1",
+      isDefault: false,
+      env: "",
+      project: { organizationId: "org-1" },
+      ...noWorkloads,
+    },
+  },
+};
+
+describe("replacement of an adopted or id-named resource", () => {
+  const gone = {
+    "tag.one": notFound("Tag not found"),
+    "tag.all": { status: 200, body: [] },
+    "project.one": notFound("Project not found"),
+    "project.all": { status: 200, body: [] },
+    "environment.one": notFound("Environment not found"),
+    "environment.byProjectId": { status: 200, body: [] },
+  };
+  const adopted = { adopted: true };
+
+  it.effect.each([
+    ["an adopted tag that is gone", "Dokploy.Tag", { ...tagOutput, ...adopted }, {}, gone],
+    [
+      "an adopted project that is gone",
+      "Dokploy.Project",
+      { ...projectOutput, ...adopted },
+      {},
+      gone,
+    ],
+    [
+      "a project named by id that is gone",
+      "Dokploy.Project",
+      projectOutput,
+      { projectId: "p1" },
+      gone,
+    ],
+    [
+      "an adopted environment that is gone",
+      "Dokploy.Environment",
+      { ...environmentOutput, ...adopted },
+      { projectId: "p1" },
+      gone,
+    ],
+    [
+      "an adopted environment moved to another project",
+      "Dokploy.Environment",
+      { ...environmentOutput, ...adopted },
+      { projectId: "p2" },
+      {},
+    ],
+    [
+      "an environment named by id moved to another project",
+      "Dokploy.Environment",
+      environmentOutput,
+      { projectId: "p2", environmentId: "e1" },
+      {},
+    ],
+    [
+      "an adopted link given another pair",
+      "Dokploy.ProjectTag",
+      { projectId: "p1", tagId: "t1", target: stamp, ...adopted, claimed: true },
+      { projectId: "p1", tagId: "t2" },
+      {},
+    ],
+  ] as const)("refuses %s", ([, type, output, news, routes]) =>
     Effect.gen(function* () {
-      const fake = instance({});
-      const pair = { projectId: "p1", tagId: "t1" };
+      const fake = instance(routes);
       const error = yield* Effect.flip(
-        Effect.flatMap(providerOf<ProjectTag>("Dokploy.ProjectTag"), (provider) =>
-          provider.read!({
-            id: "Link",
-            fqn: "Link",
-            instanceId: "instance",
-            olds: pair,
-            output: undefined,
-            previous: { ...pair, target: stamp, adopted: false, claimed: true },
-          }),
+        Effect.flatMap(providerOf(type), (provider) =>
+          provider.diff!({ ...diffArgs(output, output), news: news as never }),
         ).pipe(provide(fake)),
       );
-      expect(error).toMatchObject({ _tag: "Dokploy.ProjectTagReplacementUnchanged", ...pair });
-      expect(fake.calls["project.one"]).toBe(undefined);
+      expect(error).toMatchObject({ _tag: `${type}ReplacementRefused` });
+      expect(fake.calls["tag.create"]).toBe(undefined);
     }),
+  );
+});
+
+describe("read during a replacement", () => {
+  const cases = [
+    ["Dokploy.Tag", { name: "team" }],
+    ["Dokploy.Project", { projectId: "p1" }],
+    ["Dokploy.Environment", { projectId: "p1", environmentId: "e1" }],
+    ["Dokploy.ProjectTag", { projectId: "p1", tagId: "t1" }],
+  ] as const;
+  const read = (type: string, olds: object, previous?: object) =>
+    Effect.flatMap(providerOf(type), (provider) =>
+      provider.read!({
+        id: "Res",
+        fqn: "Res",
+        instanceId: "instance",
+        olds: olds as never,
+        output: undefined,
+        previous: previous as never,
+      }),
+    );
+  const replacing = (type: string) => ({ ...attemptRow(type), status: "replacing", old: {} });
+
+  it.effect.each(cases)("%s offers an existing object for adoption otherwise", ([type, olds]) =>
+    Effect.gen(function* () {
+      const found = yield* read(type, olds).pipe(provide(instance(everythingExists)));
+      expect(Unowned.is(found)).toBe(true);
+    }),
+  );
+
+  it.effect.each(cases)(
+    "%s offers nothing when the engine passes the replaced generation",
+    ([type, olds]) =>
+      Effect.gen(function* () {
+        const found = yield* read(type, olds, { target: stamp }).pipe(
+          provide(instance(everythingExists)),
+        );
+        expect(found).toBe(undefined);
+      }),
+  );
+
+  it.effect.each(cases)(
+    "%s offers nothing while the state row records a replacement",
+    ([type, olds]) =>
+      Effect.gen(function* () {
+        const found = yield* read(type, olds).pipe(
+          provide(instance(everythingExists), { Res: replacing(type) }),
+        );
+        expect(found).toBe(undefined);
+      }),
   );
 });

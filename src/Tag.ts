@@ -2,10 +2,11 @@ import { Unowned } from "alchemy/AdoptPolicy";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
 import * as TagApi from "./api/tag.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { duringReplacement } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -50,7 +51,9 @@ export type Tag = Resource<"Dokploy.Tag", TagProps, TagAttributes, never, Provid
  * before this stack took it over.
  *
  * A tag removed outside the stack is replaced with a new one on the next
- * deploy, so whatever uses its id is replanned.
+ * deploy, so whatever uses its id is replanned. An adopted tag is never
+ * replaced: the deploy fails with {@link TagReplacementRefused} instead. A
+ * replacement never takes over an existing tag by its name.
  *
  * @example
  * ```typescript
@@ -66,6 +69,18 @@ export type Tag = Resource<"Dokploy.Tag", TagProps, TagAttributes, never, Provid
  * ```
  */
 export const Tag = Resource<Tag>("Dokploy.Tag");
+
+/**
+ * The tag was adopted, so it never takes part in a replacement, and it no
+ * longer exists. Nothing was changed.
+ */
+export class TagReplacementRefused extends Data.TaggedError("Dokploy.TagReplacementRefused")<{
+  readonly tagId: string;
+}> {
+  override get message() {
+    return `Dokploy tag ${this.tagId}, which this resource adopted, no longer exists, and an adopted tag is never replaced, so nothing was changed. Make the change by hand in Dokploy: create the tag there and adopt it under a new logical id, or remove the declaration.`;
+  }
+}
 
 const toAttributes = (
   row: TagApi.TagRow,
@@ -103,13 +118,17 @@ export const TagProvider = () =>
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       // The tag id is stable, so a tag that is gone is replaced, not
-      // recreated by an update: everything that uses the old id replans.
-      // Every diff in this deploy plan gets the same answer.
-      if (!(yield* tagExists(output.target, output.tagId))) return { action: "replace" as const };
+      // recreated by an update: everything that uses the old id replans. An
+      // adopted one is not this stack's to replace. Every diff in this
+      // deploy plan gets the same answer.
+      if (!(yield* tagExists(output.target, output.tagId))) {
+        if (output.adopted) return yield* new TagReplacementRefused({ tagId: output.tagId });
+        return { action: "replace" as const };
+      }
       return undefined;
     }),
 
-    read: Effect.fn(function* ({ id, instanceId, olds, output, previous }) {
+    read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
@@ -118,6 +137,11 @@ export const TagProvider = () =>
         return live === undefined ? undefined : toAttributes(live, output);
       }
       const explicitName = olds?.name;
+      // A replacement never takes over a tag that already has the name; its
+      // create then fails on the name instead.
+      if (explicitName !== undefined && (yield* duringReplacement(fqn, "Dokploy.Tag", previous))) {
+        return undefined;
+      }
       const name = explicitName ?? (yield* createPhysicalName({ id, instanceId }));
       const live = yield* findByName(name);
       if (live === undefined) return undefined;
@@ -157,7 +181,11 @@ export const TagProvider = () =>
 
       const live = yield* findById(output.tagId);
       if (live === undefined) {
-        return yield* new ObjectGone({ object: "tag", id: output.tagId, replaceable: true });
+        return yield* new ObjectGone({
+          object: "tag",
+          id: output.tagId,
+          replaceable: !output.adopted,
+        });
       }
       const observed = { target: stamp, adopted: output.adopted, claimed: true };
       const rename = live.name !== name;

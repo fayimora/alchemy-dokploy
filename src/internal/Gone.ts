@@ -11,14 +11,17 @@ import type { TargetStamp } from "./Target.ts";
 export class ObjectGone extends Data.TaggedError("Dokploy.ObjectGone")<{
   readonly object: "tag" | "project" | "environment";
   readonly id: string;
-  /** Whether a new object may take its place; not when the declaration names this one by id. */
+  /**
+   * Whether a new object may take its place; not when it was adopted or the
+   * declaration names it by id.
+   */
   readonly replaceable: boolean;
 }> {
   override get message() {
     const gone = `Dokploy ${this.object} ${this.id}, which the state records, no longer exists`;
     return this.replaceable
       ? `${gone}. Deploy again: the plan then replaces it with a new ${this.object}.`
-      : `${gone}, and the declaration names it by id, so nothing can take its place. Remove the declaration, or declare another ${this.object} by id under a new logical id.`;
+      : `${gone}. It was adopted or the declaration names it by id, so it is never replaced. Remove the declaration, or declare another ${this.object} by id under a new logical id.`;
   }
 }
 

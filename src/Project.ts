@@ -25,7 +25,7 @@ import {
   verifiedMarker,
   type Owner,
 } from "./internal/ProjectMarker.ts";
-import { stateRow } from "./internal/StateRow.ts";
+import { duringReplacement, stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -138,7 +138,10 @@ export type Project = Resource<
  * admin key, and only while its one marker is still the one this resource
  * recorded. An adopted project is never deleted: destroy removes only its
  * ownership marker. A project removed outside the stack is replaced with a
- * new one on the next deploy, unless the declaration names it by id. The logical id cannot be renamed
+ * new one on the next deploy. One that was adopted or that the declaration
+ * names by id is never replaced: the deploy fails with
+ * {@link ProjectReplacementRefused} instead. A replacement never takes over
+ * an existing project. The logical id cannot be renamed
  * with `renamedFrom`: the deploy fails with {@link ProjectRenameUnsupported}
  * before anything changes.
  *
@@ -270,6 +273,20 @@ export class ProjectRenameUnsupported extends Data.TaggedError("Dokploy.ProjectR
 }> {
   override get message() {
     return `Dokploy project ${this.projectId} belongs to ${this.from}; it cannot be renamed to ${this.to}, so nothing was changed. Remove renamedFrom and keep the old logical id.`;
+  }
+}
+
+/**
+ * The project was adopted or is declared by `projectId`, so it never takes
+ * part in a replacement, and it no longer exists. Nothing was changed.
+ */
+export class ProjectReplacementRefused extends Data.TaggedError(
+  "Dokploy.ProjectReplacementRefused",
+)<{
+  readonly projectId: string;
+}> {
+  override get message() {
+    return `Dokploy project ${this.projectId} no longer exists. It was adopted or is declared by projectId, so it is never replaced, and nothing was changed. Make the change by hand in Dokploy, then declare the project by projectId under a new logical id, or remove the declaration.`;
   }
 }
 
@@ -605,15 +622,11 @@ export const ProjectProvider = () =>
       }
       // The project id is stable, so a project that is gone is replaced, not
       // recreated by an update: everything that uses the old id replans. One
-      // the declaration names by id cannot be replaced. Every diff in this
-      // deploy plan gets the same answer.
+      // adopted or named by id is not this stack's to replace. Every diff in
+      // this deploy plan gets the same answer.
       if (!(yield* projectExists(output.target, output.projectId))) {
         if (output.adopted || projectId !== undefined) {
-          return yield* new ObjectGone({
-            object: "project",
-            id: output.projectId,
-            replaceable: false,
-          });
+          return yield* new ProjectReplacementRefused({ projectId: output.projectId });
         }
         return { action: "replace" as const };
       }
@@ -655,6 +668,9 @@ export const ProjectProvider = () =>
       const owner = yield* currentOwner(fqn);
 
       if (props.projectId !== undefined) {
+        // A replacement never takes over an existing project; its reconcile
+        // then fails on the id instead.
+        if (yield* duringReplacement(fqn, "Dokploy.Project", previous)) return undefined;
         const live = yield* findProject(props.projectId);
         // A fresh declaration cannot create a project it names by id, so a
         // missing one fails the deploy plan before anything is applied. An

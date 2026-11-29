@@ -1,7 +1,13 @@
 // The Dokploy provider for Alchemy. Only what is exported here is public.
 
 // Resources.
-export { Tag, type TagAttributes, type TagLookup, type TagProps } from "./Tag.ts";
+export {
+  Tag,
+  TagReplacementRefused,
+  type TagAttributes,
+  type TagLookup,
+  type TagProps,
+} from "./Tag.ts";
 export {
   Project,
   type DefaultEnvironmentProps,
@@ -51,6 +57,7 @@ export {
   ProjectOwnershipAmbiguous,
   ProjectOwnershipChanged,
   ProjectRenameUnsupported,
+  ProjectReplacementRefused,
 } from "./Project.ts";
 export {
   DefaultEnvironmentRefused,
@@ -60,13 +67,14 @@ export {
   EnvironmentNotInOrganization,
   EnvironmentNotInProject,
   EnvironmentOwnershipAmbiguous,
+  EnvironmentReplacementRefused,
 } from "./Environment.ts";
 export {
   MarkerTagRefused,
   ProjectTagAssignFailed,
   ProjectTagCleanupPending,
   ProjectTagLinkExists,
-  ProjectTagReplacementUnchanged,
+  ProjectTagReplacementRefused,
 } from "./ProjectTag.ts";
 export { InvalidEnvKey, UnrepresentableEnvValue } from "./internal/Env.ts";
 export { InvalidCredentials } from "./internal/InstanceUrl.ts";

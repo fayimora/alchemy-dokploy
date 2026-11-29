@@ -20,3 +20,22 @@ export const stateRow = Effect.fn(function* (fqn: string, resourceType: string) 
     ? undefined
     : (row satisfies ResourceState);
 });
+
+/**
+ * Whether `read` runs while a replacement of the resource at `fqn` is
+ * pending, so that what it finds would become the replacement. The engine
+ * passes `previous` when it admits a replacement whose replaced generation
+ * has attributes. When that generation has none, as after a replacement
+ * that failed before its reconcile returned, only the state row says so:
+ * it is `replacing` until the new generation exists and `replaced` until
+ * the old ones are cleaned up.
+ */
+export const duringReplacement = Effect.fn(function* (
+  fqn: string,
+  resourceType: string,
+  previous: unknown,
+) {
+  if (previous !== undefined) return true;
+  const row = yield* stateRow(fqn, resourceType);
+  return row?.status === "replacing" || row?.status === "replaced";
+});

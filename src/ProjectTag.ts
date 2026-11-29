@@ -8,7 +8,7 @@ import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { isMarkerName } from "./internal/ProjectMarker.ts";
-import { stateRow } from "./internal/StateRow.ts";
+import { duringReplacement, stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -49,6 +49,10 @@ export type ProjectTag = Resource<
  * `adopt(true)`; a link that appears while a new one is being made fails
  * the deploy. Destroying an adopted link leaves the tag attached.
  *
+ * A new pair replaces the link, except for an adopted link, which is never
+ * replaced: the deploy fails with {@link ProjectTagReplacementRefused}
+ * instead. A replacement never takes over a link that already exists.
+ *
  * @example
  * ```typescript
  * import * as Dokploy from "alchemy-dokploy";
@@ -69,13 +73,17 @@ export class MarkerTagRefused extends Data.TaggedError("Dokploy.MarkerTagRefused
   }
 }
 
-/** A new link was asked for, and the pair was linked before this resource could make it. */
+/**
+ * A new link was asked for, and the pair is already linked: someone
+ * attached it while this resource was making it, or this is a replacement,
+ * which never takes over an existing link.
+ */
 export class ProjectTagLinkExists extends Data.TaggedError("Dokploy.ProjectTagLinkExists")<{
   readonly projectId: string;
   readonly tagId: string;
 }> {
   override get message() {
-    return `Dokploy tag ${this.tagId} was attached to project ${this.projectId} by someone else while this resource was attaching it. Adopt the link to manage it here.`;
+    return `Dokploy tag ${this.tagId} is already attached to project ${this.projectId}, and this resource did not attach it, so nothing was changed. To manage that link here, remove this link from the stack and deploy, then declare it again with adopt(true).`;
   }
 }
 
@@ -93,17 +101,17 @@ export class ProjectTagAssignFailed extends Data.TaggedError("Dokploy.ProjectTag
 }
 
 /**
- * A replacement link resolved to the very pair it replaces. Making it and
- * then removing the old link would leave no link, so nothing was changed.
+ * The link was adopted, so it never takes part in a replacement, and the
+ * declaration names another pair. Nothing was changed.
  */
-export class ProjectTagReplacementUnchanged extends Data.TaggedError(
-  "Dokploy.ProjectTagReplacementUnchanged",
+export class ProjectTagReplacementRefused extends Data.TaggedError(
+  "Dokploy.ProjectTagReplacementRefused",
 )<{
   readonly projectId: string;
   readonly tagId: string;
 }> {
   override get message() {
-    return `The replacement for the link between project ${this.projectId} and tag ${this.tagId} resolved to the same pair, so nothing was changed. Remove the link from the stack, deploy, then declare it again.`;
+    return `The link between project ${this.projectId} and tag ${this.tagId} was adopted, so it is never replaced by another pair, and nothing was changed. Make the change by hand in Dokploy, then declare the new pair under a new logical id, or set the pair back.`;
   }
 }
 
@@ -163,16 +171,22 @@ export const ProjectTagProvider = () =>
 
     diff: Effect.fn(function* ({ fqn, news, olds, output }) {
       // A link has no identity of its own, so a new pair is a new link. It
-      // is made before the old one goes. That way a pair that is already
-      // linked, adopted in its place, is admitted with its attributes, and
-      // a failure leaves the old link attached.
+      // is made before the old one goes, so a failure leaves the old link
+      // attached.
       if (isResolved(news) && samePair(news, olds)) return undefined;
+      // An adopted link is not this stack's to replace.
+      if (output?.adopted === true) {
+        return yield* new ProjectTagReplacementRefused({
+          projectId: output.projectId,
+          tagId: output.tagId,
+        });
+      }
       // Cleanup then detaches every claimed link the state records: the
       // current one, and any an unfinished replacement still holds. A new
-      // pair that is one of them would be detached right after it is made
-      // or adopted. A pair still unresolved here is checked against the
-      // current link by `read` once it resolves; one that could be an
-      // older link is refused now.
+      // pair that is one of them would be detached right after it is made,
+      // even when the old link was detached by hand meanwhile, so reconcile
+      // finds nothing in the way. A pair still unresolved here may only be
+      // the current link, which reconcile then finds attached.
       const pending = yield* linksToDetach(fqn);
       const refused = isResolved(news)
         ? pending.some((link) => samePair(link, news))
@@ -185,7 +199,7 @@ export const ProjectTagProvider = () =>
       return { action: "replace" as const };
     }),
 
-    read: Effect.fn(function* ({ olds, output, previous }) {
+    read: Effect.fn(function* ({ fqn, olds, output, previous }) {
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
@@ -193,13 +207,9 @@ export const ProjectTagProvider = () =>
         return (yield* findLink(output.projectId, output.tagId)) === undefined ? undefined : output;
       }
       if (olds === undefined) return undefined;
-      // Removing the old link after this one is made would leave none.
-      if (previous?.projectId === olds.projectId && previous.tagId === olds.tagId) {
-        return yield* new ProjectTagReplacementUnchanged({
-          projectId: olds.projectId,
-          tagId: olds.tagId,
-        });
-      }
+      // A replacement never takes over a link that is already there, which
+      // could be the very link it replaces; its reconcile then fails on it.
+      if (yield* duringReplacement(fqn, "Dokploy.ProjectTag", previous)) return undefined;
       const link = yield* findLink(olds.projectId, olds.tagId);
       if (link === undefined) return undefined;
       // Only a candidate. Reconcile refuses a marker before it writes

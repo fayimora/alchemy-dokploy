@@ -306,6 +306,49 @@ test.provider("destroy leaves an adopted project and environment, with their env
   }),
 );
 
+test.provider("never replaces an adopted environment, and a rollback keeps it", (stack) =>
+  Effect.gen(function* () {
+    const from = yield* scratchProject("environment-pinned-from");
+    const to = yield* scratchProject("environment-pinned-to");
+    const made = yield* EnvironmentApi.create({
+      projectId: from.projectId,
+      name: `${TEST_PREFIX}env-pinned`,
+    });
+    const environmentId = made.environmentId;
+    yield* EnvironmentApi.update({ environmentId, env: Redacted.make("KEEP=one") });
+    const env = { KEEP: "one" };
+    const declared = (projectId: string) =>
+      Environment("Pinned", { projectId, environmentId, env });
+    yield* stack.deploy(declared(from.projectId).pipe(adopt(true)));
+
+    // A new project would replace the environment, which is not this
+    // stack's to replace: the plan fails, and nothing changes.
+    expect(yield* failure(stack.plan(declared(to.projectId)))).toMatchObject({
+      _tag: "Dokploy.EnvironmentReplacementRefused",
+      environmentId,
+      reason: "project",
+    });
+    expect(yield* failureTag(stack.deploy(declared(to.projectId)))).toBe(
+      "Dokploy.EnvironmentReplacementRefused",
+    );
+    expect((yield* ProjectApi.one(to.projectId)).environments).toHaveLength(1);
+    const kept = (yield* findEnvironment(environmentId))!;
+    expect(kept.projectId).toBe(from.projectId);
+    expect(Redacted.value(kept.env) === "KEEP=one").toBe(true);
+
+    // Rolling back is an ordinary deploy, which applies the props as the
+    // second deploy of an adoption does, and destroy leaves the environment.
+    expect((yield* stack.plan(declared(from.projectId))).resources.Pinned?.action).toBe("update");
+    yield* stack.deploy(declared(from.projectId));
+    yield* stack.destroy();
+    const after = (yield* findEnvironment(environmentId))!;
+    expect(after.projectId).toBe(from.projectId);
+    expect(yield* sameEnv(after.env, env)).toBe(true);
+    yield* ProjectApi.remove(from.projectId);
+    yield* ProjectApi.remove(to.projectId);
+  }),
+);
+
 test.provider("does not claim a refused candidate once the declaration drops its id", (stack) =>
   Effect.gen(function* () {
     const project = yield* scratchProject("environment-withdrawn");
