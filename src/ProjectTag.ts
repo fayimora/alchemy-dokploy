@@ -151,8 +151,10 @@ export const ProjectTagProvider = () =>
       }
       const link = yield* findLink(olds.projectId, olds.tagId);
       if (link === undefined) return undefined;
-      // Refused here, before the engine records the link as a candidate.
-      yield* refuseMarker(link);
+      // Only a candidate. Reconcile refuses a marker before it writes
+      // anything, and destroy never detaches a candidate. Refusing here
+      // instead would make a destroy that reads the candidate again fail
+      // every time.
       return Unowned({
         projectId: olds.projectId,
         tagId: olds.tagId,

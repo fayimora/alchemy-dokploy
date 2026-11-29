@@ -357,10 +357,13 @@ export const EnvironmentProvider = () =>
       const managesEnv = olds.env !== undefined;
 
       if (olds.environmentId !== undefined) {
-        const live = yield* EnvironmentApi.tree(olds.environmentId);
-        yield* checkEnvironmentManageable(live, olds.projectId, stamp);
-        // Refused here, before the engine records the environment as a candidate.
-        yield* checkAdoptedEnv(live, olds.env);
+        const live = yield* findEnvironment(olds.environmentId);
+        if (live === undefined) return undefined;
+        // Only a candidate. Reconcile refuses a default environment, another
+        // project or organization, or dropped env keys before it writes
+        // anything, and destroy never acts on a candidate. Refusing here
+        // instead would make a destroy that reads the candidate again fail
+        // every time.
         return Unowned(
           toAttributes(live, { target: stamp, adopted: true, claimed: false, managesEnv }),
         );

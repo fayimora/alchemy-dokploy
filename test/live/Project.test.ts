@@ -458,6 +458,39 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
   }),
 );
 
+test.provider("destroys cleanly after an adoption refused once its props resolved", (stack) =>
+  Effect.gen(function* () {
+    const { project } = yield* ProjectApi.create({
+      name: `${TEST_PREFIX}project-deferred`,
+      description: "made by hand",
+      env: Redacted.make("KEEP=one\nEXTRA=two"),
+    });
+    const projectId = project.projectId;
+
+    // The description is not known until the tag exists, so the plan cannot
+    // read the project; the adoption is checked during the deploy instead.
+    const program = Effect.gen(function* () {
+      const tag = yield* Tag("Upstream", { name: `${TEST_PREFIX}tag-deferred` });
+      return yield* Project("Deferred", {
+        projectId,
+        description: tag.name,
+        env: { KEEP: "one" },
+        deleteAdopted: true,
+      }).pipe(adopt(true));
+    });
+    expect(yield* failureTag(stack.deploy(program))).toBe(
+      "Dokploy.ProjectAdoptionWouldDropEnvKeys",
+    );
+
+    expect(yield* failureTag(stack.destroy())).toBe("success");
+    const untouched = (yield* findProject(projectId))!;
+    expect(untouched.description).toBe("made by hand");
+    expect(Redacted.value(untouched.env) === "KEEP=one\nEXTRA=two").toBe(true);
+    expect(untouched.projectTags).toHaveLength(0);
+    yield* ProjectApi.remove(projectId);
+  }),
+);
+
 test.provider("refuses to delete a project that holds another environment", (stack) =>
   Effect.gen(function* () {
     const created = yield* stack.deploy(

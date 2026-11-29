@@ -587,14 +587,18 @@ export const ProjectProvider = () =>
       const owner = yield* currentOwner(fqn);
 
       if (props.projectId !== undefined) {
-        const live = yield* ProjectApi.one(props.projectId);
-        yield* checkOrganization(live, stamp);
-        yield* checkSingleOwner(live, owner);
+        const live = yield* findProject(props.projectId);
+        if (live === undefined) return undefined;
         const environment = yield* defaultEnvironmentOf(live);
         // The declaration names the project, so a marker for this stack,
         // stage and logical id proves it is this resource's, as after lost
-        // state.
-        const marker = verifiedMarker(live, owner);
+        // state, when it is in the target's organization and carries no
+        // other owner's marker.
+        const marker =
+          live.organizationId === stamp.organizationId &&
+          otherProjectOwners(live, owner).length === 0
+            ? verifiedMarker(live, owner)
+            : undefined;
         if (marker !== undefined) {
           return toAttributes(live, environment, {
             target: stamp,
@@ -604,8 +608,11 @@ export const ProjectProvider = () =>
             props,
           });
         }
-        // Refused here, before the engine records the project as a candidate.
-        yield* checkAdoptedEnv(live, environment, props);
+        // Anything else is only a candidate. Reconcile refuses another
+        // organization, another owner's marker or dropped env keys before it
+        // writes anything, and destroy never acts on a candidate. Refusing
+        // here instead would make a destroy that reads the candidate again
+        // fail every time.
         return Unowned(
           toAttributes(live, environment, {
             target: stamp,
