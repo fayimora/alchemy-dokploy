@@ -12,6 +12,7 @@ import * as TagApi from "./api/tag.ts";
 import * as UserApi from "./api/user.ts";
 import { adoptedDeletion } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
+import { Existence } from "./internal/Existence.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { parseInstanceUrl } from "./internal/InstanceUrl.ts";
 import {
@@ -533,8 +534,13 @@ export const ProjectProvider = () =>
       }
       // The project id is stable, so a project that is gone is replaced, not
       // recreated by an update: everything that uses the old id replans. One
-      // the declaration names by id cannot be replaced.
-      if (!(yield* projectExists(output.projectId))) {
+      // the declaration names by id cannot be replaced. Every diff in this
+      // run gets the same answer.
+      const exists = yield* (yield* Existence).observe(
+        { object: "project", target: output.target, id: output.projectId },
+        projectExists(output.projectId),
+      );
+      if (!exists) {
         if (output.adopted || projectId !== undefined) {
           return yield* new ObjectGone({
             object: "project",

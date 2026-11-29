@@ -7,6 +7,7 @@ import { Stage } from "alchemy/Stage";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
 import type { EnvironmentAttributes } from "../src/Environment.ts";
+import { Existence } from "../src/internal/Existence.ts";
 import { Target, type TargetStamp } from "../src/internal/Target.ts";
 import { Project, ProjectProvider, type ProjectAttributes } from "../src/Project.ts";
 import { ProjectTag, ProjectTagProvider } from "../src/ProjectTag.ts";
@@ -36,7 +37,7 @@ const providersLayer = () =>
     Layer.provide(
       Layer.mergeAll(TagProvider(), ProjectProvider(), ProjectTagProvider(), EnvironmentProvider()),
     ),
-    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(Layer.mergeAll(Target.layer, Existence.layer)),
   );
 
 const provide =
@@ -187,6 +188,38 @@ describe("diff on a stored object reported gone", () => {
         provider.diff!(diffArgs(tagOutput, {})),
       ).pipe(provide(fake));
       expect(diff).toMatchObject({ action: "replace" });
+    }),
+  );
+});
+
+describe("existence within one run", () => {
+  it.effect("gives every diff in a run the first answer, and reads again in a later run", () =>
+    Effect.gen(function* () {
+      let present = true;
+      const fake = instance({
+        "tag.one": () => (present ? { status: 200, body: tagOutput } : notFound("Tag not found")),
+        "tag.all": () => ({ status: 200, body: present ? [tagOutput] : [] }),
+      });
+      const diff = Effect.flatMap(providerOf<Tag>("Dokploy.Tag"), (provider) =>
+        provider.diff!(diffArgs(tagOutput, {})),
+      );
+
+      // One plan asks twice: once to expose the tag's attributes to the link
+      // that uses them, once to pick the tag's own action. The tag goes in
+      // between; both answers must still agree.
+      const [exposed, own] = yield* Effect.gen(function* () {
+        const first = yield* diff;
+        present = false;
+        return [first, yield* diff] as const;
+      }).pipe(provide(fake));
+      expect(exposed).toBe(undefined);
+      expect(own).toBe(undefined);
+      expect(fake.calls["tag.one"]).toBe(1);
+
+      // A later run builds a new provider layer and sees the tag gone.
+      const later = yield* diff.pipe(provide(fake));
+      expect(later).toMatchObject({ action: "replace" });
+      expect(fake.calls["tag.one"]).toBe(2);
     }),
   );
 });
