@@ -19,6 +19,7 @@ import {
   projectMarkers,
   verifiedMarker,
   type Owner,
+  type TaggedProject,
 } from "./internal/Ownership.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
@@ -177,6 +178,42 @@ export class AdoptionWouldDropEnvKeys extends Data.TaggedError("Dokploy.Adoption
   }
 }
 
+/**
+ * Adoption refused: the project already carries a marker for another stack,
+ * stage or logical id, and a project has one owner.
+ */
+export class ProjectOwnedElsewhere extends Data.TaggedError("Dokploy.ProjectOwnedElsewhere")<{
+  readonly projectId: string;
+  /** The other owners, each as `<stack>/<stage>/<logical id>`. */
+  readonly owners: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Dokploy project ${this.projectId} is already managed by ${this.owners.join(", ")}. Remove it from that stack before adopting it here.`;
+  }
+}
+
+/**
+ * The owners other than `owner` that the project's verifying markers name,
+ * each as `<stack>/<stage>/<logical id>`. A marker that does not name the
+ * project's own id proves nothing and is not counted.
+ */
+export const otherProjectOwners = (project: TaggedProject, owner: Owner): ReadonlyArray<string> =>
+  projectMarkers(project)
+    .filter(
+      (marker) =>
+        marker.stack !== owner.stack ||
+        marker.stage !== owner.stage ||
+        marker.logicalId !== owner.logicalId,
+    )
+    .map((marker) => `${marker.stack}/${marker.stage}/${marker.logicalId}`);
+
+const checkSingleOwner = (project: ProjectApi.ProjectDetail, owner: Owner) => {
+  const owners = otherProjectOwners(project, owner);
+  return owners.length === 0
+    ? Effect.void
+    : Effect.fail(new ProjectOwnedElsewhere({ projectId: project.projectId, owners }));
+};
+
 /** The `projectId` prop changed after the project was deployed. */
 export class ProjectIdChanged extends Data.TaggedError("Dokploy.ProjectIdChanged")<{
   readonly from: string;
@@ -223,17 +260,6 @@ export class NukeOriginMismatch extends Data.TaggedError("Dokploy.NukeOriginMism
   }
 }
 
-const WORKLOAD_LISTS = [
-  "applications",
-  "compose",
-  "libsql",
-  "mariadb",
-  "mongo",
-  "mysql",
-  "postgres",
-  "redis",
-] as const;
-
 /**
  * Why a project may not be deleted, or `undefined` when it may: it must hold
  * only its default environment, with no services in it, and the key's role
@@ -244,8 +270,7 @@ export const deleteBlocker = (
   role: string,
 ): ProjectNotEmpty | ProjectDeleteNotPermitted | undefined => {
   const workloads = project.environments.reduce(
-    (total, environment) =>
-      total + WORKLOAD_LISTS.reduce((sum, list) => sum + environment[list].length, 0),
+    (total, environment) => total + EnvironmentApi.countWorkloads(environment),
     0,
   );
   const onlyDefault =
@@ -441,6 +466,7 @@ export const ProjectProvider = () =>
       if (props.projectId !== undefined) {
         const live = yield* ProjectApi.one(props.projectId);
         yield* checkOrganization(live, stamp);
+        yield* checkSingleOwner(live, owner);
         const marker = verifiedMarker(live, owner);
         const attributes = yield* observe(live, {
           target: stamp,
@@ -503,10 +529,13 @@ export const ProjectProvider = () =>
     }),
 
     /**
-     * The projects this stack and stage created, found by their ownership
-     * markers. Adopted projects are left out. Refuses unless
-     * `DOKPLOY_NUKE_ORIGIN` is the origin of the target, so an account-wide
-     * delete only runs against the instance it names.
+     * Every project an Alchemy stack created on the target, from any stack
+     * and stage: those with a `created` marker that names the project's own
+     * id. `alchemy unsafe nuke` scans with a placeholder stage, so the list
+     * cannot be narrowed to the current one. Projects with an `adopted`
+     * marker are left out. Refuses unless `DOKPLOY_NUKE_ORIGIN` is the
+     * origin of the target, so an account-wide delete only runs against the
+     * instance it names.
      */
     list: Effect.fn(function* () {
       const target = yield* Target;
@@ -520,16 +549,11 @@ export const ProjectProvider = () =>
       if (!parsed.ok || parsed.origin !== stamp.origin) {
         return yield* new NukeOriginMismatch({ reason: "different" });
       }
-      const stack = yield* Stack;
-      const stage = yield* Stage;
       const projects = yield* ProjectApi.all();
       const owned = projects.flatMap((project) => {
-        const marker = projectMarkers(project).find(
-          (candidate) =>
-            candidate.origin === "created" &&
-            candidate.stack === stack.name &&
-            candidate.stage === stage,
-        );
+        const markers = projectMarkers(project);
+        if (markers.some((marker) => marker.origin === "adopted")) return [];
+        const marker = markers.find((candidate) => candidate.origin === "created");
         return marker === undefined ? [] : [{ project, marker }];
       });
       return yield* Effect.forEach(owned, ({ project, marker }) =>
@@ -571,6 +595,7 @@ export const ProjectProvider = () =>
       // deploys apply the props, because `diff` compares them with what this
       // reconcile records.
       if (adopted && olds === undefined && verifiedMarker(live, owner) === undefined) {
+        yield* checkSingleOwner(live, owner);
         yield* checkAdoptedEnv(live, environment, props);
         const markerTagId = yield* ensureMarker(live, owner, "adopted");
         return toAttributes(live, environment, { target: stamp, adopted, markerTagId, props });

@@ -9,7 +9,7 @@ import * as ProjectApi from "../src/api/project.ts";
 import * as TagApi from "../src/api/tag.ts";
 import { apiClients, Project, Providers, providers } from "../src/index.ts";
 import { envKeys, serializeEnv, type EnvMap } from "../src/internal/Env.ts";
-import { verifiedMarker } from "../src/internal/Ownership.ts";
+import { encodeMarker, verifiedMarker, type Marker } from "../src/internal/Ownership.ts";
 import { failure, failureTag, removeLeftovers, TEST_PREFIX } from "./helpers.ts";
 
 const { test, beforeAll, afterAll } = Test.make({ providers: providers() });
@@ -240,12 +240,39 @@ test.provider("does not list or claim a duplicate of its project", (stack) =>
   }),
 );
 
+/** Attach a made-up marker to a project, as another stack's create or adoption would. */
+const attachMarker = (projectId: string, marker: Omit<Marker, "projectId">) =>
+  Effect.gen(function* () {
+    const tag = yield* TagApi.create({ name: encodeMarker({ ...marker, projectId }) });
+    yield* TagApi.assignToProject({ projectId, tagId: tag.tagId });
+    return tag.tagId;
+  });
+
 test.provider("lists only with DOKPLOY_NUKE_ORIGIN set to the target", (stack) =>
   Effect.gen(function* () {
     yield* stack.destroy();
     const created = yield* stack.deploy(
       Project("Listed", { name: `${TEST_PREFIX}project-listed` }),
     );
+    // `alchemy unsafe nuke` lists with a placeholder stage, so a project
+    // another stack or stage created is listed too.
+    const elsewhere = (yield* ProjectApi.create({ name: `${TEST_PREFIX}project-elsewhere` }))
+      .project;
+    const elsewhereMarker = yield* attachMarker(elsewhere.projectId, {
+      origin: "created",
+      stack: `${TEST_PREFIX}other-stack`,
+      stage: "other-stage",
+      logicalId: "Elsewhere",
+    });
+    // An adopted project existed before any stack, so it is never listed.
+    const adopted = (yield* ProjectApi.create({ name: `${TEST_PREFIX}project-adopted-elsewhere` }))
+      .project;
+    yield* attachMarker(adopted.projectId, {
+      origin: "adopted",
+      stack: `${TEST_PREFIX}other-stack`,
+      stage: "other-stage",
+      logicalId: "Adopted",
+    });
 
     const unset = yield* failure(listProjects(undefined));
     expect(unset).toMatchObject({ _tag: "Dokploy.NukeOriginMismatch", reason: "unset" });
@@ -253,15 +280,65 @@ test.provider("lists only with DOKPLOY_NUKE_ORIGIN set to the target", (stack) =
     expect(other).toMatchObject({ _tag: "Dokploy.NukeOriginMismatch", reason: "different" });
 
     const listed = yield* listProjects(created.target.origin);
-    expect(listed).toHaveLength(1);
-    expect(listed[0]).toMatchObject({
-      projectId: created.projectId,
+    expect(listed.map((project) => project.projectId).toSorted()).toEqual(
+      [created.projectId, elsewhere.projectId].toSorted(),
+    );
+    expect(listed.find((project) => project.projectId === created.projectId)).toMatchObject({
       defaultEnvironmentId: created.defaultEnvironmentId,
       markerTagId: created.markerTagId,
       adopted: false,
     });
+    expect(listed.find((project) => project.projectId === elsewhere.projectId)).toMatchObject({
+      markerTagId: elsewhereMarker,
+      adopted: false,
+    });
 
     yield* stack.destroy();
+    yield* ProjectApi.remove(elsewhere.projectId);
+    yield* ProjectApi.remove(adopted.projectId);
+  }),
+);
+
+test.provider("refuses to adopt a project another resource already owns", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const owned = yield* stack.deploy(Project("Owner", { name: `${TEST_PREFIX}project-owned` }));
+
+    const second = yield* failure(
+      stack.deploy(
+        Effect.gen(function* () {
+          yield* Project("Owner", { name: `${TEST_PREFIX}project-owned` });
+          return yield* Project("Second", { projectId: owned.projectId }).pipe(adopt(true));
+        }),
+      ),
+    );
+    expect(second).toMatchObject({
+      _tag: "Dokploy.ProjectOwnedElsewhere",
+      projectId: owned.projectId,
+      owners: [`${stack.name}/${stack.stage}/Owner`],
+    });
+    expect((yield* findProject(owned.projectId))!.projectTags).toHaveLength(1);
+
+    // A marker from another stack and stage counts the same.
+    const foreign = (yield* ProjectApi.create({ name: `${TEST_PREFIX}project-foreign` })).project;
+    yield* attachMarker(foreign.projectId, {
+      origin: "created",
+      stack: `${TEST_PREFIX}other-stack`,
+      stage: "other-stage",
+      logicalId: "Foreign",
+    });
+    const taken = yield* failure(
+      stack.deploy(Project("Taken", { projectId: foreign.projectId }).pipe(adopt(true))),
+    );
+    expect(taken).toMatchObject({
+      _tag: "Dokploy.ProjectOwnedElsewhere",
+      owners: [`${TEST_PREFIX}other-stack/other-stage/Foreign`],
+    });
+    expect((yield* findProject(foreign.projectId))!.projectTags).toHaveLength(1);
+
+    yield* stack.destroy();
+    expect(yield* findProject(owned.projectId)).toBe(undefined);
+    yield* ProjectApi.remove(foreign.projectId);
   }),
 );
 

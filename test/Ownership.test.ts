@@ -9,7 +9,7 @@ import {
   verifiedMarker,
   type Marker,
 } from "../src/internal/Ownership.ts";
-import { deleteBlocker } from "../src/Project.ts";
+import { deleteBlocker, otherProjectOwners } from "../src/Project.ts";
 import { fixtureReply } from "./fakeDokploy.ts";
 
 const marker: Marker = {
@@ -84,6 +84,37 @@ describe("marker verification", () => {
     const project = { projectId, projectTags: [link("t1", "team")] };
     expect(verifiedMarker(project, owner)).toBe(undefined);
     expect(hasAnyMarker(project)).toBe(false);
+  });
+});
+
+describe("single owner", () => {
+  const projectId = marker.projectId;
+
+  it("finds no other owner when only this owner's marker is attached", () => {
+    const project = {
+      projectId,
+      projectTags: [link("t1", "team"), link("t2", encodeMarker(marker))],
+    };
+    expect(otherProjectOwners(project, owner)).toEqual([]);
+  });
+
+  it.each([
+    ["stack", { stack: "other" }],
+    ["stage", { stage: "prod" }],
+    ["logical id", { logicalId: "Group/Other" }],
+    ["origin and stack", { origin: "adopted" as const, stack: "other" }],
+  ])("names the owner of a marker for another %s", (_, change) => {
+    const other = { ...marker, ...change };
+    const project = { projectId, projectTags: [link("t2", encodeMarker(other))] };
+    expect(otherProjectOwners(project, owner)).toEqual([
+      `${other.stack}/${other.stage}/${other.logicalId}`,
+    ]);
+  });
+
+  it("ignores a marker that names another project", () => {
+    const copied = encodeMarker({ ...marker, stack: "other", projectId: "yBfP-SEFsq2vnK0f2QrNW" });
+    const project = { projectId, projectTags: [link("t2", copied)] };
+    expect(otherProjectOwners(project, owner)).toEqual([]);
   });
 });
 
