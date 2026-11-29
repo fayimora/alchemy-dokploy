@@ -3,6 +3,7 @@
 // Resources.
 export {
   Tag,
+  TagRenameUnsupported,
   TagReplacementRefused,
   type TagAttributes,
   type TagLookup,
@@ -67,6 +68,7 @@ export {
   EnvironmentNotInOrganization,
   EnvironmentNotInProject,
   EnvironmentOwnershipAmbiguous,
+  EnvironmentRenameUnsupported,
   EnvironmentReplacementRefused,
 } from "./Environment.ts";
 export {
@@ -74,6 +76,7 @@ export {
   ProjectTagAssignFailed,
   ProjectTagCleanupPending,
   ProjectTagLinkExists,
+  ProjectTagRenameUnsupported,
   ProjectTagReplacementRefused,
 } from "./ProjectTag.ts";
 export { InvalidEnvKey, UnrepresentableEnvValue } from "./internal/Env.ts";

@@ -50,8 +50,11 @@ const inPlan = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 /** State rows of the test stack and stage, by fqn. */
 type Rows = Record<string, unknown>;
 
+/** The declarations in the test stack, by fqn. */
+type Declarations = Record<string, Partial<ResourceLike>>;
+
 const provide =
-  (fake: ReturnType<typeof instance>, rows: Rows = {}) =>
+  (fake: ReturnType<typeof instance>, rows: Rows = {}, resources: Declarations = {}) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
       inPlan,
@@ -61,8 +64,8 @@ const provide =
         State.State,
         State.InMemoryService({ "test-stack": { test: rows } } as never),
       ),
-      // The hooks read only the stack's name.
-      Effect.provideService(Stack, { name: "test-stack" } as never),
+      // The hooks read only the stack's name and declarations.
+      Effect.provideService(Stack, { name: "test-stack", resources } as never),
       Effect.provideService(Stage, "test"),
     );
 
@@ -537,5 +540,65 @@ describe("read during a replacement", () => {
         );
         expect(found).toBe(undefined);
       }),
+  );
+});
+
+describe("renamedFrom", () => {
+  const renamed = { Res: { FormerFqns: ["Old"] } };
+  const outputs = {
+    "Dokploy.Tag": [tagOutput, { name: "team" }],
+    "Dokploy.Project": [projectOutput, {}],
+    "Dokploy.Environment": [environmentOutput, { projectId: "p1" }],
+    "Dokploy.ProjectTag": [
+      { projectId: "p1", tagId: "t1", target: stamp, adopted: false, claimed: true },
+      { projectId: "p1", tagId: "t1" },
+    ],
+  } as const;
+  const hooks = (type: keyof typeof outputs) => {
+    const [output, props] = outputs[type];
+    return [
+      ["diff", (provider: ProviderService<any>) => provider.diff!(diffArgs(output, props))],
+      [
+        "read",
+        (provider: ProviderService<any>) =>
+          provider.read!({ ...diffArgs(undefined, props), output: undefined }),
+      ],
+      [
+        "reconcile",
+        (provider: ProviderService<any>) =>
+          provider.reconcile({
+            ...diffArgs(output, props),
+            bindings: [],
+            session: undefined as never,
+          }),
+      ],
+    ] as const;
+  };
+  const cases = Object.keys(outputs).flatMap((type) =>
+    hooks(type as keyof typeof outputs).map(([hook, call]) => [type, hook, call] as const),
+  );
+
+  it.effect.each(cases)("%s %s refuses a declaration that claims a former fqn", ([type, , call]) =>
+    Effect.gen(function* () {
+      const fake = instance(everythingExists);
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf(type), call).pipe(provide(fake, {}, renamed)),
+      );
+      expect(error).toMatchObject({
+        _tag: `${type}RenameUnsupported`,
+        fqn: "Res",
+        formerFqns: ["Old"],
+      });
+      expect(Object.keys(fake.calls)).toEqual([]);
+    }),
+  );
+
+  it.effect("ignores a declaration that claims only its own fqn", () =>
+    Effect.gen(function* () {
+      const found = yield* Effect.flatMap(providerOf("Dokploy.Tag"), (provider) =>
+        provider.read!({ ...diffArgs(undefined, { name: "team" }), output: undefined }),
+      ).pipe(provide(instance(everythingExists), {}, { Res: { FormerFqns: ["Res"] } }));
+      expect(Unowned.is(found)).toBe(true);
+    }),
   );
 });

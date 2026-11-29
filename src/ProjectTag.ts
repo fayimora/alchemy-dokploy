@@ -8,6 +8,7 @@ import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { isMarkerName } from "./internal/ProjectMarker.ts";
+import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { duringReplacement, stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
@@ -51,7 +52,9 @@ export type ProjectTag = Resource<
  *
  * A new pair replaces the link, except for an adopted link, which is never
  * replaced: the deploy fails with {@link ProjectTagReplacementRefused}
- * instead. A replacement never takes over a link that already exists.
+ * instead. A replacement never takes over a link that already exists. The
+ * logical id cannot be renamed with `renamedFrom`: the plan fails with
+ * {@link ProjectTagRenameUnsupported} and nothing changes.
  *
  * @example
  * ```typescript
@@ -97,6 +100,23 @@ export class ProjectTagAssignFailed extends Data.TaggedError("Dokploy.ProjectTag
 }> {
   override get message() {
     return `Dokploy refused to attach tag ${this.tagId} to project ${this.projectId}, and the project does not have it. Check that both still exist, then deploy again.`;
+  }
+}
+
+/**
+ * The declaration claims former logical ids with `renamedFrom`, and a
+ * Dokploy project tag link cannot move to another logical id. Refused before the
+ * engine moves any state, so nothing was changed.
+ */
+export class ProjectTagRenameUnsupported extends Data.TaggedError(
+  "Dokploy.ProjectTagRenameUnsupported",
+)<{
+  readonly fqn: string;
+  /** The former fqns `renamedFrom` claims. */
+  readonly formerFqns: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return renameUnsupportedMessage("project tag link", this.fqn, this.formerFqns);
   }
 }
 
@@ -170,6 +190,10 @@ export const ProjectTagProvider = () =>
     stables: ["projectId", "tagId", "target"],
 
     diff: Effect.fn(function* ({ fqn, news, olds, output }) {
+      yield* refuseRename(
+        fqn,
+        (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
+      );
       // A link has no identity of its own, so a new pair is a new link. It
       // is made before the old one goes, so a failure leaves the old link
       // attached.
@@ -200,6 +224,10 @@ export const ProjectTagProvider = () =>
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
+      yield* refuseRename(
+        fqn,
+        (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
+      );
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
@@ -233,7 +261,11 @@ export const ProjectTagProvider = () =>
 
     nuke: { dependsOn: ["Dokploy.Project", "Dokploy.Tag"] },
 
-    reconcile: Effect.fn(function* ({ news, output }) {
+    reconcile: Effect.fn(function* ({ fqn, news, output }) {
+      yield* refuseRename(
+        fqn,
+        (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
+      );
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const tag = yield* TagApi.one(news.tagId);

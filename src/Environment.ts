@@ -9,6 +9,7 @@ import * as ProjectApi from "./api/project.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { duringReplacement, stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
@@ -94,7 +95,9 @@ export type Environment = Resource<
  * or whose `projectId` changes, is replaced with a new one on the next
  * deploy. One that was adopted or that the declaration names by id is never
  * replaced: the deploy fails with {@link EnvironmentReplacementRefused}
- * instead. A replacement never takes over an existing environment.
+ * instead. A replacement never takes over an existing environment. The
+ * logical id cannot be renamed with `renamedFrom`: the plan fails with
+ * {@link EnvironmentRenameUnsupported} and nothing changes.
  *
  * @example
  * ```typescript
@@ -194,6 +197,23 @@ export class EnvironmentAdoptionWithdrawn extends Data.TaggedError(
 }> {
   override get message() {
     return `Adopting Dokploy environment ${this.environmentId} never completed, and the declaration no longer names it by environmentId, so it was not claimed. To finish the adoption, set environmentId to ${this.environmentId} again with adopt(true). Otherwise remove the resource from the stack and deploy, which leaves the environment alone, then declare it again.`;
+  }
+}
+
+/**
+ * The declaration claims former logical ids with `renamedFrom`, and a
+ * Dokploy environment cannot move to another logical id. Refused before the
+ * engine moves any state, so nothing was changed.
+ */
+export class EnvironmentRenameUnsupported extends Data.TaggedError(
+  "Dokploy.EnvironmentRenameUnsupported",
+)<{
+  readonly fqn: string;
+  /** The former fqns `renamedFrom` claims. */
+  readonly formerFqns: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return renameUnsupportedMessage("environment", this.fqn, this.formerFqns);
   }
 }
 
@@ -336,7 +356,11 @@ export const EnvironmentProvider = () =>
   Provider.succeed(Environment, {
     stables: ["environmentId", "projectId", "target"],
 
-    diff: Effect.fn(function* ({ news, output }) {
+    diff: Effect.fn(function* ({ fqn, news, output }) {
+      yield* refuseRename(
+        fqn,
+        (formerFqns) => new EnvironmentRenameUnsupported({ fqn, formerFqns }),
+      );
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       const environmentId = (news as { readonly environmentId?: unknown }).environmentId;
@@ -382,6 +406,10 @@ export const EnvironmentProvider = () =>
     }),
 
     read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
+      yield* refuseRename(
+        fqn,
+        (formerFqns) => new EnvironmentRenameUnsupported({ fqn, formerFqns }),
+      );
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -468,7 +496,11 @@ export const EnvironmentProvider = () =>
     // Environments go before the projects that hold them.
     nuke: { dependsOn: ["Dokploy.Project"] },
 
-    reconcile: Effect.fn(function* ({ id, instanceId, news, output }) {
+    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {
+      yield* refuseRename(
+        fqn,
+        (formerFqns) => new EnvironmentRenameUnsupported({ fqn, formerFqns }),
+      );
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       // The ids cannot change in place. Checked against the resolved props

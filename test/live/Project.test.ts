@@ -1,7 +1,6 @@
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import type { ProviderService } from "alchemy/Provider";
-import { renamedFrom } from "alchemy/Rename";
 import * as State from "alchemy/State";
 import { ConfigProvider, Effect, Redacted } from "effect";
 import * as EnvironmentApi from "../../src/api/environment.ts";
@@ -689,39 +688,6 @@ test.provider("nuke keeps a project whose listed marker was renamed in place", (
     yield* ProjectApi.remove(created.projectId);
     yield* TagApi.remove(created.markerTagId!);
     yield* stack.destroy();
-  }),
-);
-
-test.provider("refuses to rename its logical id and changes nothing", (stack) =>
-  Effect.gen(function* () {
-    const name = `${TEST_PREFIX}project-relabelled`;
-    const created = yield* stack.deploy(Project("Before", { name, description: "first" }));
-    const before = (yield* findProject(created.projectId))!;
-
-    const renamed = Project("After", { name, description: "second" }).pipe(renamedFrom("Before"));
-    const refused = yield* failure(stack.deploy(renamed));
-    expect(refused).toMatchObject({
-      _tag: "Dokploy.ProjectRenameUnsupported",
-      projectId: created.projectId,
-      from: `${stack.name}/${stack.stage}/Before`,
-      to: `${stack.name}/${stack.stage}/After`,
-    });
-    const after = (yield* findProject(created.projectId))!;
-    expect(after.description).toBe("first");
-    expect(after.projectTags).toEqual(before.projectTags);
-    expect((yield* TagApi.one(created.markerTagId!)).name).toBe(created.markerName);
-
-    // The state stayed under the old logical id.
-    const state = yield* yield* State.State;
-    expect(yield* state.get(stateKey(stack, "After"))).toBe(undefined);
-    expect(
-      (yield* stack.plan(Project("Before", { name, description: "first" }))).resources.Before
-        ?.action,
-    ).toBe("noop");
-
-    yield* stack.destroy();
-    expect(yield* findProject(created.projectId)).toBe(undefined);
-    expect(yield* tagExists(created.markerTagId!)).toBe(false);
   }),
 );
 

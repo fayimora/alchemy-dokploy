@@ -25,6 +25,7 @@ import {
   verifiedMarker,
   type Owner,
 } from "./internal/ProjectMarker.ts";
+import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { duringReplacement, stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
@@ -141,9 +142,9 @@ export type Project = Resource<
  * new one on the next deploy. One that was adopted or that the declaration
  * names by id is never replaced: the deploy fails with
  * {@link ProjectReplacementRefused} instead. A replacement never takes over
- * an existing project. The logical id cannot be renamed
- * with `renamedFrom`: the deploy fails with {@link ProjectRenameUnsupported}
- * before anything changes.
+ * an existing project. The logical id cannot be renamed with
+ * `renamedFrom`: the plan fails with {@link ProjectRenameUnsupported} and
+ * nothing changes.
  *
  * @example
  * ```typescript
@@ -260,19 +261,17 @@ export class ProjectAdoptionWithdrawn extends Data.TaggedError("Dokploy.ProjectA
 }
 
 /**
- * The state was recorded under another logical id, as `renamedFrom` moves
- * it. A project's marker names the logical id that owns it, and a project
- * is not moved to another one, so nothing was changed.
+ * The declaration claims former logical ids with `renamedFrom`, and a
+ * Dokploy project cannot move to another logical id. Refused before the
+ * engine moves any state, so nothing was changed.
  */
 export class ProjectRenameUnsupported extends Data.TaggedError("Dokploy.ProjectRenameUnsupported")<{
-  readonly projectId: string;
-  /** The owner the state records, as `<stack>/<stage>/<logical id>`. */
-  readonly from: string;
-  /** The owner the declaration asks for, in the same form. */
-  readonly to: string;
+  readonly fqn: string;
+  /** The former fqns `renamedFrom` claims. */
+  readonly formerFqns: ReadonlyArray<string>;
 }> {
   override get message() {
-    return `Dokploy project ${this.projectId} belongs to ${this.from}; it cannot be renamed to ${this.to}, so nothing was changed. Remove renamedFrom and keep the old logical id.`;
+    return renameUnsupportedMessage("project", this.fqn, this.formerFqns);
   }
 }
 
@@ -598,27 +597,13 @@ export const ProjectProvider = () =>
     stables: ["projectId", "defaultEnvironmentId", "target"],
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new ProjectRenameUnsupported({ fqn, formerFqns }));
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       const projectId = (news as { readonly projectId?: unknown } | undefined)?.projectId;
       // A string is a resolved id; an unresolved one is checked in reconcile.
       if (typeof projectId === "string" && projectId !== output.projectId) {
         return yield* new ProjectIdChanged({ from: output.projectId, to: projectId });
-      }
-      // State recorded under another logical id is a `renamedFrom`. The
-      // engine moves that state only once the deploy plan is applied, so
-      // refusing here leaves the state, the project and its marker as they
-      // were.
-      const recorded =
-        output.markerName === undefined ? undefined : decodeMarker(output.markerName);
-      const owner = yield* currentOwner(fqn);
-      if (recorded !== undefined && !isOwner(recorded, owner)) {
-        const name = (who: Owner) => `${who.stack}/${who.stage}/${who.logicalId}`;
-        return yield* new ProjectRenameUnsupported({
-          projectId: output.projectId,
-          from: name(recorded),
-          to: name(owner),
-        });
       }
       // The project id is stable, so a project that is gone is replaced, not
       // recreated by an update: everything that uses the old id replans. One
@@ -648,6 +633,7 @@ export const ProjectProvider = () =>
     }),
 
     read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
+      yield* refuseRename(fqn, (formerFqns) => new ProjectRenameUnsupported({ fqn, formerFqns }));
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -798,6 +784,7 @@ export const ProjectProvider = () =>
     }),
 
     reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new ProjectRenameUnsupported({ fqn, formerFqns }));
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const props: ProjectProps = news ?? {};

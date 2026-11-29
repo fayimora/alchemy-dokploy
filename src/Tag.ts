@@ -6,6 +6,7 @@ import { Data, Effect } from "effect";
 import * as TagApi from "./api/tag.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { duringReplacement } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
@@ -53,7 +54,9 @@ export type Tag = Resource<"Dokploy.Tag", TagProps, TagAttributes, never, Provid
  * A tag removed outside the stack is replaced with a new one on the next
  * deploy, so whatever uses its id is replanned. An adopted tag is never
  * replaced: the deploy fails with {@link TagReplacementRefused} instead. A
- * replacement never takes over an existing tag by its name.
+ * replacement never takes over an existing tag by its name. The logical id
+ * cannot be renamed with `renamedFrom`: the plan fails with
+ * {@link TagRenameUnsupported} and nothing changes.
  *
  * @example
  * ```typescript
@@ -69,6 +72,21 @@ export type Tag = Resource<"Dokploy.Tag", TagProps, TagAttributes, never, Provid
  * ```
  */
 export const Tag = Resource<Tag>("Dokploy.Tag");
+
+/**
+ * The declaration claims former logical ids with `renamedFrom`, and a
+ * Dokploy tag cannot move to another logical id. Refused before the
+ * engine moves any state, so nothing was changed.
+ */
+export class TagRenameUnsupported extends Data.TaggedError("Dokploy.TagRenameUnsupported")<{
+  readonly fqn: string;
+  /** The former fqns `renamedFrom` claims. */
+  readonly formerFqns: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return renameUnsupportedMessage("tag", this.fqn, this.formerFqns);
+  }
+}
 
 /**
  * The tag was adopted, so it never takes part in a replacement, and it no
@@ -114,7 +132,8 @@ export const TagProvider = () =>
   Provider.succeed(Tag, {
     stables: ["tagId", "target"],
 
-    diff: Effect.fn(function* ({ output }) {
+    diff: Effect.fn(function* ({ fqn, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new TagRenameUnsupported({ fqn, formerFqns }));
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       // The tag id is stable, so a tag that is gone is replaced, not
@@ -129,6 +148,7 @@ export const TagProvider = () =>
     }),
 
     read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
+      yield* refuseRename(fqn, (formerFqns) => new TagRenameUnsupported({ fqn, formerFqns }));
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
@@ -167,7 +187,8 @@ export const TagProvider = () =>
      */
     list: () => Effect.succeed([]),
 
-    reconcile: Effect.fn(function* ({ id, instanceId, news, output }) {
+    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new TagRenameUnsupported({ fqn, formerFqns }));
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const props: TagProps = news ?? {};
