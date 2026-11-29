@@ -1,6 +1,6 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Layer, Logger, Redacted, References } from "effect";
+import { Cause, Effect, Exit, Layer, Logger, Redacted, References, Tracer } from "effect";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import { RequestFailed } from "../src/api/errors.ts";
 import * as ProjectApi from "../src/api/project.ts";
@@ -389,6 +389,70 @@ describe("logging", () => {
       const project = yield* ProjectApi.one("p").pipe(Effect.provide(debug));
       expect(Redacted.value(project.env)).toBe(`SECRET=${canary}`);
       expect(logged.some((line) => line.includes(canary))).toBe(false);
+    }),
+  );
+});
+
+/** A tracer that keeps every span it records, as an exporter would receive them. */
+const recordingTracer = () => {
+  const spans: Array<Tracer.NativeSpan> = [];
+  const tracer = Tracer.make({
+    span: (options) => {
+      const span = new Tracer.NativeSpan(options);
+      spans.push(span);
+      return span;
+    },
+  });
+  return { tracer, spans };
+};
+
+/** Everything an exporter would send for a span: name, attributes, events and how it ended. */
+const exported = (span: Tracer.NativeSpan): string => {
+  const ended =
+    span.status._tag === "Ended" && Exit.isFailure(span.status.exit)
+      ? Cause.pretty(span.status.exit.cause)
+      : "";
+  const attributes = JSON.stringify([...span.attributes], (_, value: unknown) =>
+    typeof value === "bigint" ? String(value) : value,
+  );
+  const events = JSON.stringify(span.events, (_, value: unknown) =>
+    typeof value === "bigint" ? String(value) : value,
+  );
+  return `${span.name} ${attributes} ${events} ${ended}`;
+};
+
+describe("tracing", () => {
+  it.effect("exports no span that holds Dokploy's failure text", () =>
+    Effect.gen(function* () {
+      const canary = "alchemy-test-trace-canary-5b1e";
+      const reply = {
+        status: 400,
+        body: { message: `Error updating project: ${canary}`, code: "BAD_REQUEST" },
+      };
+
+      // The same call straight through the SDK ends a span with the text, so the capture works.
+      const raw = recordingTracer();
+      yield* Effect.exit(
+        Dokploy.project
+          .updateProject({ projectId: "p", name: "n" })
+          .pipe(
+            Effect.withTracer(raw.tracer),
+            Effect.provide(fakeDokploy({ "project.update": reply }).layer),
+          ),
+      );
+      expect(raw.spans.some((span) => exported(span).includes(canary))).toBe(true);
+
+      const traced = recordingTracer();
+      const error = yield* failAgainst(
+        "project.update",
+        reply,
+        ProjectApi.update({ projectId: "p", name: "n" }).pipe(Effect.withTracer(traced.tracer)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect(traced.spans.some((span) => exported(span).includes(canary))).toBe(false);
+      // The provider's own span records the failure, in its own words.
+      const own = traced.spans.find((span) => span.name === "Dokploy.project.update");
+      expect(own === undefined ? "" : exported(own)).toContain("Dokploy.RequestFailed");
     }),
   );
 });

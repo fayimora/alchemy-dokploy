@@ -70,6 +70,7 @@ Attaches a tag to a project: `Dokploy.ProjectTag("AppTeam", { projectId, tagId }
 - Before a deploy plans a replacement for a tag, project or environment that a read reports gone, a listing that cannot answer 404 (`tag.all`, `project.all`, the project's environment list) must agree. When it still shows the object, the plan fails with `AbsenceNotConfirmed`. Each answer is kept for the rest of the run, so every part of one plan sees the same one; the next run reads again.
 - Writes are sent once and never retried, since Dokploy has no idempotency key.
 - SDK calls run with the log level raised to at least `Info`, so the SDK's debug lines, which carry payloads such as env strings, never reach the log.
+- SDK calls run with tracing off, so no span the SDK or the HTTP client makes ends with Dokploy's text. Each call runs inside a span named for its operation, for example `Dokploy.project.update`, which ends with the provider's error.
 - The HTTP client refuses redirects: `fetch` keeps the `x-api-key` header on a redirect to another origin.
 
 ## Development

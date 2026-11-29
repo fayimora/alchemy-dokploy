@@ -151,12 +151,16 @@ const onlyDokployRefusals = (client: HttpClient.HttpClient): HttpClient.HttpClie
 /**
  * Run one SDK call. The SDK's debug log lines carry the call's input and
  * output, env values included, so the call runs with the minimum log level
- * raised to at least `Info`, whatever the caller enabled.
+ * raised to at least `Info`, whatever the caller enabled. Its spans would
+ * end with the SDK's own failure, whose message is Dokploy's text, so
+ * tracing is off inside the call: no span the SDK or the HTTP client makes
+ * is exported.
  */
 const sdkCall = <A, E, R>(self: Effect.Effect<A, E, R>) =>
   Effect.flatMap(References.MinimumLogLevel, (level) =>
     self.pipe(
       Effect.updateService(HttpClient.HttpClient, onlyDokployRefusals),
+      Effect.withTracerEnabled(false),
       Effect.provideService(
         References.MinimumLogLevel,
         LogLevel.isGreaterThanOrEqualTo(level, "Info") ? level : "Info",
@@ -164,6 +168,10 @@ const sdkCall = <A, E, R>(self: Effect.Effect<A, E, R>) =>
     ),
   );
 
+/**
+ * Run the call and map its errors and response, inside one span named for
+ * the operation, which ends with the provider's error, never the SDK's.
+ */
 const finish =
   <A, E>(operation: string, schema: Schema.Decoder<A>, rules: ReadonlyArray<ErrorRule<E>>) =>
   <F extends SdkFailure, R>(
@@ -172,6 +180,7 @@ const finish =
     sdkCall(self).pipe(
       Effect.mapError((failure) => classify(operation, failure, rules)),
       Effect.flatMap(decodeResponse(operation, schema)),
+      Effect.withSpan(`Dokploy.${operation}`),
     );
 
 /**
