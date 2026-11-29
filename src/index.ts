@@ -3,6 +3,7 @@
 // Resources.
 export {
   Tag,
+  TagAdoptionWithdrawn,
   TagRenameUnsupported,
   TagReplacementRefused,
   type TagAttributes,

@@ -49,7 +49,10 @@ export type Tag = Resource<"Dokploy.Tag", TagProps, TagAttributes, never, Provid
  * A tag with no prior state is found by name. That match is not proof of
  * ownership, so deploying over an existing tag fails unless the declaration
  * is wrapped in `adopt(true)`. An adopted tag is never deleted: it existed
- * before this stack took it over.
+ * before this stack took it over. Until its first deploy succeeds, an
+ * adopted tag is only claimed while the declaration still names it;
+ * otherwise the deploy fails with {@link TagAdoptionWithdrawn} and leaves
+ * the tag alone.
  *
  * A tag removed outside the stack is replaced with a new one on the next
  * deploy, so whatever uses its id is replanned. An adopted tag is never
@@ -85,6 +88,20 @@ export class TagRenameUnsupported extends Data.TaggedError("Dokploy.TagRenameUns
 }> {
   override get message() {
     return renameUnsupportedMessage("tag", this.fqn, this.formerFqns);
+  }
+}
+
+/**
+ * An adoption by name never completed, and the declaration no longer names
+ * the tag, so the candidate was left unclaimed and unchanged.
+ */
+export class TagAdoptionWithdrawn extends Data.TaggedError("Dokploy.TagAdoptionWithdrawn")<{
+  readonly tagId: string;
+  /** The name the candidate was found by. */
+  readonly tagName: string;
+}> {
+  override get message() {
+    return `Adopting Dokploy tag ${this.tagName} (${this.tagId}) never completed, and the declaration no longer names it, so it was not claimed or changed. To finish the adoption, set name to ${this.tagName} again with adopt(true). Otherwise remove the resource from the stack and deploy, which leaves the tag alone, then declare it again.`;
   }
 }
 
@@ -200,6 +217,11 @@ export const TagProvider = () =>
         return toAttributes(created, { target: stamp, adopted: false, claimed: true });
       }
 
+      // A candidate found by name is claimed, and changed, only while the
+      // declaration still names it.
+      if (output.claimed !== true && props.name !== output.name) {
+        return yield* new TagAdoptionWithdrawn({ tagId: output.tagId, tagName: output.name });
+      }
       const live = yield* findById(output.tagId);
       if (live === undefined) {
         return yield* new ObjectGone({

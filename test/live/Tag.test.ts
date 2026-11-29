@@ -4,7 +4,14 @@ import * as State from "alchemy/State";
 import { Effect } from "effect";
 import * as TagApi from "../../src/api/tag.ts";
 import { Tag } from "../../src/index.ts";
-import { failureTag, forgetAttributes, liveTest, stateKey, TEST_PREFIX } from "./helpers.ts";
+import {
+  failure,
+  failureTag,
+  forgetAttributes,
+  liveTest,
+  stateKey,
+  TEST_PREFIX,
+} from "./helpers.ts";
 
 const { test } = liveTest();
 
@@ -192,5 +199,42 @@ test.provider("does not create a second tag after an interrupted create", (stack
     yield* TagApi.remove(created.tagId).pipe(
       Effect.catchTag("Dokploy.NotFoundOrNotPermitted", () => Effect.void),
     );
+  }),
+);
+
+test.provider("leaves an adopted tag alone once the declaration names another", (stack) =>
+  Effect.gen(function* () {
+    const shared = `${TEST_PREFIX}tag-shared`;
+    const other = `${TEST_PREFIX}tag-private`;
+    const foreign = yield* TagApi.create({ name: shared, color: "#111111" });
+    yield* stack.deploy(Tag("Team", { name: shared }).pipe(adopt(true)));
+
+    // Put the row back to the checkpoint the engine writes right before the
+    // adoption's reconcile, as a deploy interrupted there leaves it.
+    const state = yield* yield* State.State;
+    const key = stateKey(stack, "Team");
+    const row = yield* state.get(key);
+    if (row === undefined || !("attr" in row) || row.attr === undefined) {
+      return yield* Effect.die("no state row");
+    }
+    const candidate = { ...row.attr, claimed: false };
+    yield* state.set({
+      ...key,
+      value: { ...row, status: "updating", attr: candidate, adopting: true, old: row } as never,
+    });
+
+    const withdrawn = yield* failure(stack.deploy(Tag("Team", { name: other, color: "#222222" })));
+    expect(withdrawn).toMatchObject({
+      _tag: "Dokploy.TagAdoptionWithdrawn",
+      tagId: foreign.tagId,
+      tagName: shared,
+    });
+    expect(yield* TagApi.one(foreign.tagId)).toMatchObject({ name: shared, color: "#111111" });
+    expect((yield* TagApi.all()).filter((tag) => tag.name === other)).toEqual([]);
+
+    // Removing the resource leaves the candidate alone.
+    yield* stack.destroy();
+    expect((yield* TagApi.one(foreign.tagId)).name).toBe(shared);
+    yield* TagApi.remove(foreign.tagId);
   }),
 );

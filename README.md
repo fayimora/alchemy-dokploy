@@ -14,7 +14,7 @@ No resource can move to another logical id: a declaration with `renamedFrom` fai
 
 ### `Dokploy.Tag`
 
-A tag, unique by name in the organization. Deploying over an existing tag needs `adopt(true)`. Destroy never deletes an adopted tag. A tag removed outside the stack is replaced with a new one on the next deploy, so whatever uses its id is replanned. An adopted tag is never replaced: the plan fails with `TagReplacementRefused`, and the change is yours to make by hand in Dokploy. A replacement never takes over an existing tag by its name.
+A tag, unique by name in the organization. Deploying over an existing tag needs `adopt(true)`. Until its first deploy succeeds, an adopted tag is only a candidate (`claimed: false`), claimed and changed only while the declaration still names it: a deploy after the name changes fails with `TagAdoptionWithdrawn` and leaves the tag alone. Destroy never deletes an adopted tag. A tag removed outside the stack is replaced with a new one on the next deploy, so whatever uses its id is replanned. An adopted tag is never replaced: the plan fails with `TagReplacementRefused`, and the change is yours to make by hand in Dokploy. A replacement never takes over an existing tag by its name.
 
 ### `Dokploy.Project`
 
