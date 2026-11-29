@@ -1,31 +1,65 @@
-// The Dokploy provider for Alchemy.
-export * from "./AuthProvider.ts";
-export * from "./Credentials.ts";
-export * from "./Environment.ts";
-export * from "./Project.ts";
-export * from "./ProjectTag.ts";
-export * from "./Providers.ts";
-export * from "./Tag.ts";
+// The Dokploy provider for Alchemy. Only what is exported here is public.
+
+// Resources.
+export { Tag, type TagAttributes, type TagLookup, type TagProps } from "./Tag.ts";
+export {
+  Project,
+  type DefaultEnvironmentProps,
+  type ProjectAttributes,
+  type ProjectLookup,
+  type ProjectProps,
+} from "./Project.ts";
+export {
+  Environment,
+  type EnvironmentAttributes,
+  type EnvironmentLookup,
+  type EnvironmentProps,
+} from "./Environment.ts";
+export { ProjectTag, type ProjectTagAttributes, type ProjectTagProps } from "./ProjectTag.ts";
+export type { EnvMap } from "./internal/Env.ts";
+export type { TargetStamp } from "./internal/Target.ts";
+
+// Providers and auth.
+export { providers, Providers } from "./Providers.ts";
+export { DokployAuth } from "./AuthProvider.ts";
+
+// Errors a caller can catch or match by tag.
 export {
   NotFoundOrNotPermitted,
   RequestFailed,
   UnexpectedResponse,
   type ApiError,
 } from "./api/errors.ts";
+export { TagAlreadyAssigned, TagNameTaken, TagNotFound } from "./api/tag.ts";
+export { ProjectNotFound } from "./api/project.ts";
 export {
   DefaultEnvironmentProtected,
   EnvironmentNameReserved,
   EnvironmentNotEmpty,
   EnvironmentNotFound,
 } from "./api/environment.ts";
-export { ProjectNotFound } from "./api/project.ts";
-export { TagAlreadyAssigned, TagNameTaken, TagNotFound } from "./api/tag.ts";
-export { InvalidEnvKey, UnrepresentableEnvValue, type EnvMap } from "./internal/Env.ts";
-export { ObjectGone } from "./internal/Gone.ts";
 export {
-  TESTED_DOKPLOY_VERSIONS,
-  TargetMismatch,
-  UntestedDokployVersion,
-  type TargetPart,
-  type TargetStamp,
-} from "./internal/Target.ts";
+  NukeOriginMismatch,
+  ProjectAdoptionWouldDropEnvKeys,
+  ProjectDeleteNotPermitted,
+  ProjectIdChanged,
+  ProjectIncomplete,
+  ProjectNotEmpty,
+  ProjectNotInOrganization,
+  ProjectOwnedElsewhere,
+  ProjectOwnershipAmbiguous,
+  ProjectOwnershipChanged,
+} from "./Project.ts";
+export {
+  DefaultEnvironmentRefused,
+  EnvironmentAdoptionWouldDropEnvKeys,
+  EnvironmentIdChanged,
+  EnvironmentNotInOrganization,
+  EnvironmentNotInProject,
+  EnvironmentOwnershipAmbiguous,
+} from "./Environment.ts";
+export { MarkerTagRefused, ProjectTagLinkExists } from "./ProjectTag.ts";
+export { InvalidEnvKey, UnrepresentableEnvValue } from "./internal/Env.ts";
+export { InvalidCredentials } from "./internal/InstanceUrl.ts";
+export { ObjectGone } from "./internal/Gone.ts";
+export { TargetMismatch, UntestedDokployVersion } from "./internal/Target.ts";

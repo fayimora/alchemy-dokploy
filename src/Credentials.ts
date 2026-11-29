@@ -5,20 +5,6 @@ import { Effect, Layer } from "effect";
 import { DOKPLOY_AUTH } from "./AuthProvider.ts";
 import { validateCredentials } from "./internal/InstanceUrl.ts";
 
-export {
-  Credentials,
-  CredentialsFromEnv,
-  credentials,
-  type Config as CredentialsConfig,
-} from "@distilled.cloud/dokploy/Credentials";
-export {
-  InvalidCredentials,
-  parseInstanceUrl,
-  validateCredentials,
-  type CredentialVariable,
-  type InstanceUrl,
-} from "./internal/InstanceUrl.ts";
-
 /**
  * The SDK's `Credentials`, resolved through the Dokploy auth provider: the
  * environment when `DOKPLOY_URL` and `DOKPLOY_API_KEY` are both set,

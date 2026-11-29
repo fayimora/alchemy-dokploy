@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
-import { parseInstanceUrl, validateCredentials } from "../src/Credentials.ts";
+import { parseInstanceUrl, validateCredentials } from "../src/internal/InstanceUrl.ts";
 
 describe("parseInstanceUrl", () => {
   it("reduces a URL to its origin", () => {

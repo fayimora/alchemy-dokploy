@@ -14,7 +14,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./*": "./src/*.ts",
+    "./Contributions": "./src/Contributions.ts",
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -24,10 +24,10 @@
         "bun": "./src/index.ts",
         "default": "./lib/index.js"
       },
-      "./*": {
-        "types": "./lib/*.d.ts",
-        "bun": "./src/*.ts",
-        "default": "./lib/*.js"
+      "./Contributions": {
+        "types": "./lib/Contributions.d.ts",
+        "bun": "./src/Contributions.ts",
+        "default": "./lib/Contributions.js"
       },
       "./package.json": "./package.json"
     },

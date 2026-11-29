@@ -193,7 +193,9 @@ export class ProjectNotInOrganization extends Data.TaggedError("Dokploy.ProjectN
  * Adopting the project with the given env would drop keys the live env has.
  * It names the keys, never the values.
  */
-export class AdoptionWouldDropEnvKeys extends Data.TaggedError("Dokploy.AdoptionWouldDropEnvKeys")<{
+export class ProjectAdoptionWouldDropEnvKeys extends Data.TaggedError(
+  "Dokploy.ProjectAdoptionWouldDropEnvKeys",
+)<{
   readonly projectId: string;
   readonly scope: "project" | "defaultEnvironment";
   readonly keys: ReadonlyArray<string>;
@@ -449,7 +451,7 @@ const checkAdoptedEnv = Effect.fn(function* (
   if (props.env !== undefined) {
     const keys = droppedEnvKeys(live.env, props.env);
     if (keys.length > 0) {
-      return yield* new AdoptionWouldDropEnvKeys({
+      return yield* new ProjectAdoptionWouldDropEnvKeys({
         projectId: live.projectId,
         scope: "project",
         keys,
@@ -460,7 +462,7 @@ const checkAdoptedEnv = Effect.fn(function* (
   if (defaultEnv !== undefined) {
     const keys = droppedEnvKeys(environment.env, defaultEnv);
     if (keys.length > 0) {
-      return yield* new AdoptionWouldDropEnvKeys({
+      return yield* new ProjectAdoptionWouldDropEnvKeys({
         projectId: live.projectId,
         scope: "defaultEnvironment",
         keys,

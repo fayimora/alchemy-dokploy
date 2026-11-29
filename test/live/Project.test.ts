@@ -378,7 +378,7 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
       stack.deploy(Project("Adopted", { projectId, env: { KEEP: "one" } }).pipe(adopt(true))),
     );
     expect(dropping).toMatchObject({
-      _tag: "Dokploy.AdoptionWouldDropEnvKeys",
+      _tag: "Dokploy.ProjectAdoptionWouldDropEnvKeys",
       scope: "project",
       keys: ["EXTRA"],
     });
@@ -392,7 +392,7 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
       ),
     );
     expect(droppingDefault).toMatchObject({
-      _tag: "Dokploy.AdoptionWouldDropEnvKeys",
+      _tag: "Dokploy.ProjectAdoptionWouldDropEnvKeys",
       scope: "defaultEnvironment",
       keys: ["DEFAULT_ONLY"],
     });
@@ -402,7 +402,7 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
     // deleteAdopted set.
     const deleting = Project("Adopted", { projectId, env: { KEEP: "one" }, deleteAdopted: true });
     expect(yield* failureTag(stack.deploy(deleting.pipe(adopt(true))))).toBe(
-      "Dokploy.AdoptionWouldDropEnvKeys",
+      "Dokploy.ProjectAdoptionWouldDropEnvKeys",
     );
     yield* stack.destroy();
     const untouched = (yield* findProject(projectId))!;
