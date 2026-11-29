@@ -76,6 +76,19 @@ export class ProjectTagLinkExists extends Data.TaggedError("Dokploy.ProjectTagLi
   }
 }
 
+/**
+ * Dokploy refused to attach the tag, and a read right after finds no link,
+ * so nothing is attached. The tag or the project may have gone meanwhile.
+ */
+export class ProjectTagAssignFailed extends Data.TaggedError("Dokploy.ProjectTagAssignFailed")<{
+  readonly projectId: string;
+  readonly tagId: string;
+}> {
+  override get message() {
+    return `Dokploy refused to attach tag ${this.tagId} to project ${this.projectId}, and the project does not have it. Check that both still exist, then deploy again.`;
+  }
+}
+
 /** The project's link to `tagId` with the tag's name, or `undefined`. A missing project has none. */
 const findLink = (projectId: string, tagId: string) =>
   ProjectApi.one(projectId).pipe(
@@ -152,12 +165,15 @@ export const ProjectTagProvider = () =>
       }
       yield* target.assertWritable;
       yield* TagApi.assignToProject(pair).pipe(
-        // The failed insert does not say why, so an existing output only
-        // counts it as linked when a read finds the link.
-        Effect.catchTag("Dokploy.TagAlreadyAssigned", (error) =>
+        // The failed insert does not say why, so only a read that finds the
+        // link shows it is there: someone else's for a new link, this one's
+        // for an existing output. Without it, the insert just failed.
+        Effect.catchTag("Dokploy.TagAlreadyAssigned", () =>
           Effect.gen(function* () {
+            if ((yield* findLink(news.projectId, news.tagId)) === undefined) {
+              return yield* new ProjectTagAssignFailed(pair);
+            }
             if (output === undefined) return yield* collision;
-            if ((yield* findLink(news.projectId, news.tagId)) === undefined) return yield* error;
           }),
         ),
       );

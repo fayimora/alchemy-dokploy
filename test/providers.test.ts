@@ -223,3 +223,37 @@ describe("existence within one run", () => {
     }),
   );
 });
+
+describe("ProjectTag reconcile", () => {
+  it.effect("reports a failed insert as a collision only when a read finds the link", () =>
+    Effect.gen(function* () {
+      // The pair was missing before the insert and is still missing after
+      // it, as when the tag is removed in between.
+      const fake = instance({
+        "tag.one": { status: 200, body: { tagId: "t1", name: "team", color: null } },
+        "project.one": { status: 200, body: listedProject("p1") },
+        "tag.assignToProject": fixtureReply("tag.assignToProject.duplicate"),
+      });
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf<ProjectTag>("Dokploy.ProjectTag"), (provider) =>
+          provider.reconcile({
+            id: "Link",
+            fqn: "Link",
+            instanceId: "instance",
+            news: { projectId: "p1", tagId: "t1" },
+            olds: undefined,
+            output: undefined,
+            session: { note: () => Effect.void } as never,
+            bindings: [],
+          }),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ProjectTagAssignFailed",
+        projectId: "p1",
+        tagId: "t1",
+      });
+      expect(fake.calls["project.one"]).toBe(2);
+    }),
+  );
+});

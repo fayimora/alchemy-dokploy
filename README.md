@@ -60,7 +60,7 @@ const staging = yield* Dokploy.Environment("Staging", {
 
 ### `Dokploy.ProjectTag`
 
-Attaches a tag to a project: `Dokploy.ProjectTag("AppTeam", { projectId, tagId })`. Changing either id replaces the link. Removing it detaches only that tag. A link that already exists when no state records it needs `adopt(true)`; one that appears while a new link is being made fails with `ProjectTagLinkExists`. It refuses to attach or detach a project ownership marker, and never detaches a link whose adoption did not complete. Nuke never lists links.
+Attaches a tag to a project: `Dokploy.ProjectTag("AppTeam", { projectId, tagId })`. Changing either id replaces the link. Removing it detaches only that tag. A link that already exists when no state records it needs `adopt(true)`; one that appears while a new link is being made fails with `ProjectTagLinkExists`. When Dokploy refuses the attach and a read finds no link, the deploy fails with `ProjectTagAssignFailed` instead. It refuses to attach or detach a project ownership marker, and never detaches a link whose adoption did not complete. Nuke never lists links.
 
 ### Errors
 

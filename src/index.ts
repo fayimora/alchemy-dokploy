@@ -58,7 +58,7 @@ export {
   EnvironmentNotInProject,
   EnvironmentOwnershipAmbiguous,
 } from "./Environment.ts";
-export { MarkerTagRefused, ProjectTagLinkExists } from "./ProjectTag.ts";
+export { MarkerTagRefused, ProjectTagAssignFailed, ProjectTagLinkExists } from "./ProjectTag.ts";
 export { InvalidEnvKey, UnrepresentableEnvValue } from "./internal/Env.ts";
 export { InvalidCredentials } from "./internal/InstanceUrl.ts";
 export { AbsenceNotConfirmed, ObjectGone } from "./internal/Gone.ts";
