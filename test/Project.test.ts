@@ -1,0 +1,411 @@
+import * as Test from "@alchemy.run/test/Vitest";
+import { expect } from "@effect/vitest";
+import { adopt } from "alchemy/AdoptPolicy";
+import type { ProviderService } from "alchemy/Provider";
+import * as State from "alchemy/State";
+import { ConfigProvider, Effect, Redacted } from "effect";
+import * as EnvironmentApi from "../src/api/environment.ts";
+import * as ProjectApi from "../src/api/project.ts";
+import * as TagApi from "../src/api/tag.ts";
+import { apiClients, Project, Providers, providers } from "../src/index.ts";
+import { envKeys, serializeEnv, type EnvMap } from "../src/internal/Env.ts";
+import { verifiedMarker } from "../src/internal/Ownership.ts";
+import { failure, failureTag, removeLeftovers, TEST_PREFIX } from "./helpers.ts";
+
+const { test, beforeAll, afterAll } = Test.make({ providers: providers() });
+
+beforeAll(removeLeftovers.pipe(Effect.provide(apiClients())));
+afterAll(removeLeftovers.pipe(Effect.provide(apiClients())));
+
+type Stack = { readonly name: string; readonly stage: string };
+
+const findProject = (projectId: string) =>
+  ProjectApi.one(projectId).pipe(
+    Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.undefined),
+  );
+
+const tagExists = (tagId: string) =>
+  TagApi.one(tagId).pipe(
+    Effect.as(true),
+    Effect.catchTag("Dokploy.TagNotFound", () => Effect.succeed(false)),
+  );
+
+/** Whether the live env string is exactly what the provider writes for `env`, compared in memory. */
+const sameEnv = (live: Redacted.Redacted<string>, env: EnvMap) =>
+  Effect.map(serializeEnv(env), (expected) => Redacted.value(live) === Redacted.value(expected));
+
+const ownerOf = (stack: Stack, logicalId: string) => ({
+  stack: stack.name,
+  stage: stack.stage,
+  logicalId,
+});
+
+const stateKey = (stack: Stack, fqn: string) => ({ stack: stack.name, stage: stack.stage, fqn });
+
+/** Rewrite a state row as a crash between the create call and the state write leaves it. */
+const forgetAttributes = (stack: Stack, fqn: string) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const row = yield* state.get(stateKey(stack, fqn));
+    if (row === undefined || !("attr" in row)) return yield* Effect.die("no state row");
+    yield* state.set({
+      ...stateKey(stack, fqn),
+      value: { ...row, status: "creating", attr: undefined } as typeof row,
+    });
+  });
+
+/** The Project provider's `list`, run with `DOKPLOY_NUKE_ORIGIN` set to `origin` or unset. */
+const listProjects = (origin: string | undefined) =>
+  Effect.gen(function* () {
+    const collection = yield* Providers;
+    const provider = collection.get<Project>("Dokploy.Project") as ProviderService<Project>;
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && key !== "DOKPLOY_NUKE_ORIGIN") env[key] = value;
+    }
+    if (origin !== undefined) env.DOKPLOY_NUKE_ORIGIN = origin;
+    return yield* provider
+      .list()
+      .pipe(Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })));
+  });
+
+test.provider("creates, plans a no-op, updates in place and deletes", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-lifecycle`;
+    const env = { PLAIN: "it's # here", SECRET: Redacted.make("first-secret") };
+    const defaultEnv = { LOG_LEVEL: "info", REF: "${{project.PLAIN}}" };
+    const program = (props: {
+      description: string;
+      env: EnvMap;
+      defaultEnvironment: { description: string; env: EnvMap };
+    }) => Project("App", { name, ...props });
+    const first = {
+      description: "first",
+      env,
+      defaultEnvironment: { description: "default first", env: defaultEnv },
+    };
+
+    const created = yield* stack.deploy(program(first));
+    expect(created.name).toBe(name);
+    expect(created.adopted).toBe(false);
+    expect(created.envRevision).toEqual(expect.any(String));
+    expect(JSON.stringify(created)).not.toContain("first-secret");
+
+    const live = (yield* findProject(created.projectId))!;
+    expect(live.description).toBe("first");
+    expect(yield* sameEnv(live.env, env)).toBe(true);
+    const defaults = live.environments.filter((environment) => environment.isDefault);
+    expect(defaults.map((environment) => environment.environmentId)).toEqual([
+      created.defaultEnvironmentId,
+    ]);
+    const environment = yield* EnvironmentApi.one(created.defaultEnvironmentId);
+    expect(environment.description).toBe("default first");
+    expect(yield* sameEnv(environment.env, defaultEnv)).toBe(true);
+    const marker = verifiedMarker(live, ownerOf(stack, "App"));
+    expect(marker?.tagId).toBe(created.markerTagId);
+    expect(marker?.origin).toBe("created");
+    expect(live.projectTags).toHaveLength(1);
+
+    const plan = yield* stack.plan(program(first));
+    expect(plan.resources.App?.action).toBe("noop");
+
+    // A changed secret looks the same as the old one to a plain props
+    // comparison; the env revision still picks it up.
+    const secondEnv = { ...env, SECRET: Redacted.make("second-secret") };
+    const secondDefault = { LOG_LEVEL: "debug" };
+    const second = {
+      description: "second",
+      env: secondEnv,
+      defaultEnvironment: { description: "default second", env: secondDefault },
+    };
+    expect((yield* stack.plan(program(second))).resources.App?.action).toBe("update");
+    const updated = yield* stack.deploy(program(second));
+    expect(updated.projectId).toBe(created.projectId);
+    expect(updated.defaultEnvironmentId).toBe(created.defaultEnvironmentId);
+    expect(updated.envRevision).not.toBe(created.envRevision);
+    expect(updated.markerTagId).toBe(created.markerTagId);
+    const after = (yield* findProject(created.projectId))!;
+    expect(after.description).toBe("second");
+    expect(yield* sameEnv(after.env, secondEnv)).toBe(true);
+    const environmentAfter = yield* EnvironmentApi.one(created.defaultEnvironmentId);
+    expect(environmentAfter.description).toBe("default second");
+    expect(envKeys(environmentAfter.env)).toEqual(["LOG_LEVEL"]);
+
+    expect((yield* stack.plan(program(second))).resources.App?.action).toBe("noop");
+
+    yield* stack.destroy();
+    expect(yield* findProject(created.projectId)).toBe(undefined);
+    expect(yield* tagExists(created.markerTagId!)).toBe(false);
+  }),
+);
+
+test.provider("finds its project again after the state is lost", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-lost-state`;
+    const created = yield* stack.deploy(Project("Lost", { name }));
+
+    const state = yield* yield* State.State;
+    yield* state.delete(stateKey(stack, "Lost"));
+
+    const recovered = yield* stack.deploy(Project("Lost", { name }));
+    expect(recovered.projectId).toBe(created.projectId);
+    expect(recovered.markerTagId).toBe(created.markerTagId);
+    expect(recovered.adopted).toBe(false);
+    expect((yield* ProjectApi.all()).filter((project) => project.name === name)).toHaveLength(1);
+
+    yield* stack.destroy();
+    expect(yield* findProject(created.projectId)).toBe(undefined);
+  }),
+);
+
+// The generated name starts with the stack name, which the harness takes from
+// the test name, so this title keeps it inside the cleanup prefix.
+test.provider("alchemy-test generated project survives a crash before its marker", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const created = yield* stack.deploy(Project("Crashed", {}));
+    expect(created.name.startsWith(TEST_PREFIX)).toBe(true);
+
+    // The closest the harness gets to a crash between `project.create` and
+    // the marker: take the marker away, and put the state row back to what a
+    // crash before the state write leaves, still creating with no attributes.
+    yield* TagApi.remove(created.markerTagId!);
+    expect((yield* findProject(created.projectId))!.projectTags).toHaveLength(0);
+    yield* forgetAttributes(stack, "Crashed");
+
+    const recovered = yield* stack.deploy(Project("Crashed", {}));
+    expect(recovered.projectId).toBe(created.projectId);
+    expect(recovered.adopted).toBe(false);
+    expect(recovered.markerTagId).not.toBe(created.markerTagId);
+    const live = (yield* findProject(created.projectId))!;
+    expect(verifiedMarker(live, ownerOf(stack, "Crashed"))?.tagId).toBe(recovered.markerTagId);
+    const named = (yield* ProjectApi.all()).filter((project) => project.name === created.name);
+    expect(named).toHaveLength(1);
+
+    yield* stack.destroy();
+    expect(yield* findProject(created.projectId)).toBe(undefined);
+  }),
+);
+
+test.provider("never claims an unmarked project by a name the user chose", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-chosen-name`;
+    const created = yield* stack.deploy(Project("Chosen", { name }));
+    yield* TagApi.remove(created.markerTagId!);
+    yield* forgetAttributes(stack, "Chosen");
+
+    // Project names are not unique and prove nothing, so the unmarked project
+    // is left alone and a new one is created.
+    const fresh = yield* stack.deploy(Project("Chosen", { name }));
+    expect(fresh.projectId).not.toBe(created.projectId);
+    expect((yield* ProjectApi.all()).filter((project) => project.name === name)).toHaveLength(2);
+    expect((yield* findProject(created.projectId))!.projectTags).toHaveLength(0);
+
+    yield* stack.destroy();
+    expect(yield* findProject(fresh.projectId)).toBe(undefined);
+    yield* ProjectApi.remove(created.projectId);
+  }),
+);
+
+test.provider("does not list or claim a duplicate of its project", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-duplicated`;
+    const source = yield* stack.deploy(Project("Source", { name }));
+    const copy = yield* ProjectApi.duplicate({
+      sourceEnvironmentId: source.defaultEnvironmentId,
+      name: `${TEST_PREFIX}project-duplicated-copy`,
+    });
+    expect(copy.projectId).not.toBe(source.projectId);
+    expect((yield* findProject(copy.projectId))!.projectTags).toHaveLength(0);
+    // Dokploy does not copy tags. Attach the source's marker to the copy as a
+    // copy that did would carry it: the marker names the source's id.
+    yield* TagApi.assignToProject({ projectId: copy.projectId, tagId: source.markerTagId! });
+
+    const listed = yield* listProjects(source.target.origin);
+    expect(listed.map((project) => project.projectId)).toEqual([source.projectId]);
+
+    const state = yield* yield* State.State;
+    yield* state.delete(stateKey(stack, "Source"));
+    const recovered = yield* stack.deploy(Project("Source", { name }));
+    expect(recovered.projectId).toBe(source.projectId);
+
+    yield* stack.destroy();
+    expect(yield* findProject(source.projectId)).toBe(undefined);
+    expect((yield* findProject(copy.projectId))!.projectId).toBe(copy.projectId);
+    yield* ProjectApi.remove(copy.projectId);
+  }),
+);
+
+test.provider("lists only with DOKPLOY_NUKE_ORIGIN set to the target", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const created = yield* stack.deploy(
+      Project("Listed", { name: `${TEST_PREFIX}project-listed` }),
+    );
+
+    const unset = yield* failure(listProjects(undefined));
+    expect(unset).toMatchObject({ _tag: "Dokploy.NukeOriginMismatch", reason: "unset" });
+    const other = yield* failure(listProjects("https://dokploy.example.com"));
+    expect(other).toMatchObject({ _tag: "Dokploy.NukeOriginMismatch", reason: "different" });
+
+    const listed = yield* listProjects(created.target.origin);
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({
+      projectId: created.projectId,
+      defaultEnvironmentId: created.defaultEnvironmentId,
+      markerTagId: created.markerTagId,
+      adopted: false,
+    });
+
+    yield* stack.destroy();
+  }),
+);
+
+test.provider("adopts a project by id only when asked and keeps it on destroy", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-adopted`;
+    const { project, environment } = yield* ProjectApi.create({
+      name,
+      description: "made by hand",
+      env: "KEEP=one\nEXTRA=two",
+    });
+    yield* EnvironmentApi.update({
+      environmentId: environment.environmentId,
+      env: "DEFAULT_ONLY=x",
+    });
+    const projectId = project.projectId;
+
+    const bare = Project("Adopted", { projectId });
+    expect(yield* failureTag(stack.deploy(bare))).toBe("OwnedBySomeoneElse");
+
+    const dropping = yield* failure(
+      stack.deploy(Project("Adopted", { projectId, env: { KEEP: "one" } }).pipe(adopt(true))),
+    );
+    expect(dropping).toMatchObject({
+      _tag: "Dokploy.AdoptionWouldDropEnvKeys",
+      scope: "project",
+      keys: ["EXTRA"],
+    });
+    expect(String((dropping as Error).message)).not.toContain("two");
+    const droppingDefault = yield* failure(
+      stack.deploy(
+        Project("Adopted", {
+          projectId,
+          defaultEnvironment: { env: { OTHER: "y" } },
+        }).pipe(adopt(true)),
+      ),
+    );
+    expect(droppingDefault).toMatchObject({
+      _tag: "Dokploy.AdoptionWouldDropEnvKeys",
+      scope: "defaultEnvironment",
+      keys: ["DEFAULT_ONLY"],
+    });
+    expect((yield* findProject(projectId))!.projectTags).toHaveLength(0);
+
+    const props = {
+      projectId,
+      description: "managed now",
+      env: { KEEP: "uno", EXTRA: "dos" },
+    };
+    const adopted = yield* stack.deploy(Project("Adopted", props).pipe(adopt(true)));
+    expect(adopted.projectId).toBe(projectId);
+    expect(adopted.adopted).toBe(true);
+    const claimed = (yield* findProject(projectId))!;
+    expect(claimed.description).toBe("made by hand");
+    expect(Redacted.value(claimed.env) === "KEEP=one\nEXTRA=two").toBe(true);
+    expect(claimed.projectTags).toHaveLength(1);
+    const marker = verifiedMarker(claimed, ownerOf(stack, "Adopted"));
+    expect(marker).toMatchObject({ origin: "adopted", tagId: adopted.markerTagId });
+
+    // The next deploy applies the props.
+    expect((yield* stack.plan(Project("Adopted", props))).resources.Adopted?.action).toBe("update");
+    yield* stack.deploy(Project("Adopted", props));
+    const converged = (yield* findProject(projectId))!;
+    expect(converged.description).toBe("managed now");
+    expect(yield* sameEnv(converged.env, props.env)).toBe(true);
+
+    yield* stack.destroy();
+    const kept = (yield* findProject(projectId))!;
+    expect(kept.projectTags).toHaveLength(0);
+    expect(yield* tagExists(adopted.markerTagId!)).toBe(false);
+
+    yield* stack.deploy(Project("Adopted", { ...props, deleteAdopted: true }).pipe(adopt(true)));
+    yield* stack.destroy();
+    expect(yield* findProject(projectId)).toBe(undefined);
+  }),
+);
+
+test.provider("refuses to delete a project that holds another environment", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const created = yield* stack.deploy(
+      Project("Guarded", { name: `${TEST_PREFIX}project-guarded` }),
+    );
+    const extra = yield* EnvironmentApi.create({
+      projectId: created.projectId,
+      name: `${TEST_PREFIX}extra`,
+    });
+
+    const refused = yield* failure(stack.destroy());
+    expect(refused).toMatchObject({ _tag: "Dokploy.ProjectNotEmpty", environments: 2 });
+    expect((yield* findProject(created.projectId))!.projectId).toBe(created.projectId);
+
+    yield* EnvironmentApi.remove(extra.environmentId);
+    yield* stack.destroy();
+    expect(yield* findProject(created.projectId)).toBe(undefined);
+    expect(yield* tagExists(created.markerTagId!)).toBe(false);
+  }),
+);
+
+test.provider("refuses to change a project whose state names another target", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const name = `${TEST_PREFIX}project-target`;
+    const created = yield* stack.deploy(Project("Bound", { name, description: "first" }));
+
+    const state = yield* yield* State.State;
+    const key = stateKey(stack, "Bound");
+    const row = yield* state.get(key);
+    if (row === undefined || !("attr" in row) || row.attr === undefined) {
+      return yield* Effect.die("no state row");
+    }
+    const forged = { ...row.attr, target: { ...created.target, organizationId: "another-org" } };
+    yield* state.set({ ...key, value: { ...row, attr: forged } });
+
+    expect(yield* failureTag(stack.deploy(Project("Bound", { name, description: "second" })))).toBe(
+      "Dokploy.TargetMismatch",
+    );
+    expect(yield* failureTag(stack.destroy())).toBe("Dokploy.TargetMismatch");
+    expect((yield* findProject(created.projectId))!.description).toBe("first");
+
+    yield* state.set({ ...key, value: row });
+    yield* stack.destroy();
+    expect(yield* findProject(created.projectId)).toBe(undefined);
+  }),
+);
+
+test.provider("looks a project up by id without managing it", (stack) =>
+  Effect.gen(function* () {
+    yield* stack.destroy();
+    const { project, environment } = yield* ProjectApi.create({
+      name: `${TEST_PREFIX}project-lookup`,
+    });
+
+    const found = yield* stack.deploy(
+      Effect.succeed({
+        name: Project.lookup({ projectId: project.projectId }).name,
+        defaultEnvironmentId: Project.lookup({ projectId: project.projectId }).defaultEnvironmentId,
+      }),
+    );
+    expect(found).toEqual({ name: project.name, defaultEnvironmentId: environment.environmentId });
+
+    yield* stack.destroy();
+    expect((yield* findProject(project.projectId))!.projectTags).toHaveLength(0);
+    yield* ProjectApi.remove(project.projectId);
+  }),
+);

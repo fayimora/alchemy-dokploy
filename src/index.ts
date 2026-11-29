@@ -1,10 +1,19 @@
 // The Dokploy provider for Alchemy.
 export * from "./AuthProvider.ts";
 export * from "./Credentials.ts";
+export * from "./Project.ts";
+export * from "./ProjectTag.ts";
 export * from "./Providers.ts";
 export * from "./Tag.ts";
 export { RequestFailed, UnexpectedResponse, type ApiError } from "./api/errors.ts";
+export {
+  DefaultEnvironmentProtected,
+  EnvironmentNameReserved,
+  EnvironmentNotFound,
+} from "./api/environment.ts";
+export { ProjectNotFound } from "./api/project.ts";
 export { TagAlreadyAssigned, TagNameTaken, TagNotFound } from "./api/tag.ts";
+export { InvalidEnvKey, UnrepresentableEnvValue, type EnvMap } from "./internal/Env.ts";
 export {
   TESTED_DOKPLOY_VERSIONS,
   TargetMismatch,

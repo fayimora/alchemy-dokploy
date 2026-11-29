@@ -1,21 +1,21 @@
 procedure	method	distilled_name	category	in_sdk_rc20	note	status
-project.create	POST	createProject	resource-lifecycle	yes	Create project and default environment. `apps/dokploy/server/api/routers/project.ts:77`	implemented
-project.one	GET	getProject	resource-lifecycle	yes	Read project tree. `apps/dokploy/server/api/routers/project.ts:116`	implemented
-project.all	GET	listProjects	resource-lifecycle	yes	Enumerate org project trees. `apps/dokploy/server/api/routers/project.ts:228`	implemented
+project.create	POST	createProject	resource-lifecycle	yes	Create project and default environment. `apps/dokploy/server/api/routers/project.ts:77`	tested
+project.one	GET	getProject	resource-lifecycle	yes	Read project tree. `apps/dokploy/server/api/routers/project.ts:116`	tested
+project.all	GET	listProjects	resource-lifecycle	yes	Enumerate org project trees. `apps/dokploy/server/api/routers/project.ts:228`	tested
 project.allForPermissions	GET	listProjectsForPermissions	internal	yes	Role editor picker. `apps/dokploy/server/api/routers/project.ts:416`	missing
 project.homeStats	GET	getProjectHomeStats	internal	yes	Dashboard counts. `apps/dokploy/server/api/routers/project.ts:528`	missing
 project.onboardingStatus	GET	getProjectOnboardingStatus	internal	yes	UI onboarding progress. `apps/dokploy/server/api/routers/project.ts:670`	missing
 project.saveOnboardingStep	POST	saveProjectOnboardingStep	internal	no	UI wizard step. `apps/dokploy/server/api/routers/project.ts:696`	missing
 project.completeOnboarding	POST	completeProjectOnboarding	internal	yes	Finish UI wizard. `apps/dokploy/server/api/routers/project.ts:703`	missing
 project.search	GET	searchProject	resource-lifecycle	yes	Paginated summaries. `apps/dokploy/server/api/routers/project.ts:711`	missing
-project.remove	POST	deleteProject	resource-lifecycle	yes	Delete project tree in SQL. `apps/dokploy/server/api/routers/project.ts:788`	implemented
-project.update	POST	updateProject	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/project.ts:815`	implemented
-project.duplicate	POST	duplicateProject	action	yes	Clone project tree. `apps/dokploy/server/api/routers/project.ts:863`	missing
-environment.create	POST	createEnvironment	resource-lifecycle	yes	Create non-default environment. `apps/dokploy/server/api/routers/environment.ts:37`	implemented
-environment.one	GET	getEnvironment	resource-lifecycle	yes	Read environment tree. `apps/dokploy/server/api/routers/environment.ts:79`	implemented
+project.remove	POST	deleteProject	resource-lifecycle	yes	Delete project tree in SQL. `apps/dokploy/server/api/routers/project.ts:788`	tested
+project.update	POST	updateProject	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/project.ts:815`	tested
+project.duplicate	POST	duplicateProject	action	yes	Clone project tree. `apps/dokploy/server/api/routers/project.ts:863`	tested
+environment.create	POST	createEnvironment	resource-lifecycle	yes	Create non-default environment. `apps/dokploy/server/api/routers/environment.ts:37`	tested
+environment.one	GET	getEnvironment	resource-lifecycle	yes	Read environment tree. `apps/dokploy/server/api/routers/environment.ts:79`	tested
 environment.byProjectId	GET	listEnvironmentsByProjectId	resource-lifecycle	yes	Enumerate project environments. `apps/dokploy/server/api/routers/environment.ts:117`	implemented
-environment.remove	POST	deleteEnvironment	resource-lifecycle	yes	Delete empty non-default environment. `apps/dokploy/server/api/routers/environment.ts:164`	implemented
-environment.update	POST	updateEnvironment	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/environment.ts:210`	implemented
+environment.remove	POST	deleteEnvironment	resource-lifecycle	yes	Delete empty non-default environment. `apps/dokploy/server/api/routers/environment.ts:164`	tested
+environment.update	POST	updateEnvironment	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/environment.ts:210`	tested
 environment.duplicate	POST	duplicateEnvironment	action	yes	Copy metadata and env, not services. `apps/dokploy/server/api/routers/environment.ts:277`	missing
 environment.search	GET	searchEnvironment	resource-lifecycle	yes	Paginated summaries. `apps/dokploy/server/api/routers/environment.ts:324`	missing
 application.create	POST	createApplication	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/application.ts:97`	missing
@@ -149,8 +149,8 @@ tag.all	GET	listTags	resource-lifecycle	yes	List org tags. `apps/dokploy/server/
 tag.one	GET	getTag	resource-lifecycle	yes	Get org tag. `apps/dokploy/server/api/routers/tag.ts:67`	tested
 tag.update	POST	updateTag	resource-lifecycle	yes	Update name/color. `apps/dokploy/server/api/routers/tag.ts:96`	tested
 tag.remove	POST	deleteTag	resource-lifecycle	yes	Delete tag and associations. `apps/dokploy/server/api/routers/tag.ts:146`	tested
-tag.assignToProject	POST	assignTagToProject	resource-lifecycle	yes	Create ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:181`	implemented
-tag.removeFromProject	POST	removeTagFromProject	resource-lifecycle	yes	Delete ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:269`	implemented
+tag.assignToProject	POST	assignTagToProject	resource-lifecycle	yes	Create ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:181`	tested
+tag.removeFromProject	POST	removeTagFromProject	resource-lifecycle	yes	Delete ProjectTag pair. `apps/dokploy/server/api/routers/tag.ts:269`	tested
 tag.bulkAssign	POST	bulkTagAssign	resource-lifecycle	yes	Replace complete ProjectTag set. `apps/dokploy/server/api/routers/tag.ts:349`	missing
 projectExportImport.export	POST	exportProjectExportImport	action	no	Produce encrypted config bundle. `apps/dokploy/server/api/routers/project-export-import.ts:38`	missing
 projectExportImport.importPreview	POST	importProjectExportImportPreview	action	no	Inspect what a bundle would import. `apps/dokploy/server/api/routers/project-export-import.ts:64`	missing

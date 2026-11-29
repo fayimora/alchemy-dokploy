@@ -2,7 +2,38 @@
 
 A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), built on the `@distilled.cloud/dokploy` SDK.
 
-**Status: early.** The only resource is `Dokploy.Tag`. Nothing is published to npm.
+**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project` and `Dokploy.ProjectTag`. Nothing is published to npm.
+
+## Resources
+
+### `Dokploy.Tag`
+
+A tag, unique by name in the organization. Deploying over an existing tag needs `adopt(true)`. An adopted tag is kept on destroy unless `deleteAdopted` is set.
+
+### `Dokploy.Project`
+
+A project and the default `production` environment Dokploy creates with it.
+
+```ts
+const project = yield* Dokploy.Project("App", {
+  name: "app", // defaults to a generated name
+  description: "The app",
+  env: { DATABASE_URL: yield* Config.Redacted("DATABASE_URL") },
+  defaultEnvironment: { description: "Production", env: { LOG_LEVEL: "info" } },
+});
+```
+
+- `env` and `defaultEnvironment.env` each own the whole env string when given, so keys left out are removed. When omitted, the live env is left alone. Keys must be variable names (`[A-Za-z_][A-Za-z0-9_]*`). Values are written so that Dokploy's parser reads them back unchanged, `${{project.NAME}}` references included; a value that no quoting can carry is refused with `UnrepresentableEnvValue`.
+- The attributes are `projectId`, `name`, `description`, `defaultEnvironmentId`, `defaultEnvironmentDescription`, `envRevision`, `defaultEnvironmentEnvRevision`, `markerTagId`, `target` and `adopted`. Env values never appear in them. `envRevision` is the SHA-256 of the env string, present only when the env is managed, so a workload can tell that it changed. A digest of a secret with little entropy can be guessed, so treat state as secret. The props themselves, env values included, are kept in state as the engine stores them.
+- Dokploy project names are not unique, so ownership is recorded in a tag the provider attaches to the project. Its name is `alchemy-owner/v1/<created|adopted>/<stack>/<stage>/<logical id>/<project id>`, each part percent-encoded. A marker counts only on the project whose id it names, so a copy made with `project.duplicate`, or the same tag attached to another project, does not read as owned. After lost state the project is found by its marker; after a crash between the create and the marker, by its generated name. A name you chose is never taken as proof.
+- Adopt an existing project by id: `Dokploy.Project("Legacy", { projectId: "..." }).pipe(adopt(true))`. The first deploy only attaches the marker, and fails with `AdoptionWouldDropEnvKeys` (naming the keys, not the values) if a managed env lacks keys the live env has. Later deploys apply the props. An adopted project is kept on destroy, without its marker, unless `deleteAdopted` is set.
+- Destroy fails closed: it deletes only a project that has nothing but its default environment, with no services in it, and only with an `owner` or `admin` key. Otherwise it fails with `ProjectNotEmpty` or `ProjectDeleteNotPermitted`.
+- `Dokploy.Project.lookup({ projectId })` reads a project without managing it.
+- For `alchemy unsafe nuke`, `list` returns the projects this stack and stage created, and only when `DOKPLOY_NUKE_ORIGIN` is set to the origin of `DOKPLOY_URL`. Adopted projects are never listed.
+
+### `Dokploy.ProjectTag`
+
+Attaches a tag to a project: `Dokploy.ProjectTag("AppTeam", { projectId, tagId })`. Changing either id replaces the link. Removing it detaches only that tag. A link that already exists when no state records it needs `adopt(true)`. It refuses to attach a project ownership marker. Nuke never lists links.
 
 ## Development
 
@@ -64,10 +95,10 @@ mise exec -- pnpm test
 `pnpm test` runs Vitest on Node 24. It needs the test instance and its tunnel (see above), `DOKPLOY_URL` and `DOKPLOY_API_KEY` in `mise.local.toml`, and the record `pnpm bootstrap` wrote.
 
 - Before any test file runs, `test/setup.ts` calls `assertTestTarget` from `test/guard.ts` with `DOKPLOY_URL` and `DOKPLOY_API_KEY`. If the guard refuses, nothing runs and the command fails.
-- Each live file checks the credentials the provider resolved once more, then removes every tag and project whose name starts with `alchemy-test-`. It does the same after its last test (`test/helpers.ts`).
+- Each live file checks the credentials the provider resolved once more, then removes every tag and project whose name starts with `alchemy-test-`, and every ownership marker whose project is gone. It does the same after its last test (`test/helpers.ts`).
 - Test files run one at a time, because they share the one instance.
 - Tests only create made-up data, and every name starts with `alchemy-test-`. After a run the instance has no tags and no projects.
-- `test/InstanceUrl.test.ts`, `test/api.test.ts` and `test/Target.test.ts` need no instance. They answer the SDK from `probes/fixtures/` through a fake HTTP client (`test/fakeDokploy.ts`), but the guard still runs first.
+- `test/InstanceUrl.test.ts`, `test/api.test.ts`, `test/Target.test.ts`, `test/Env.test.ts` and `test/Ownership.test.ts` need no instance, but the guard still runs first. Those that call the SDK get answers from `probes/fixtures/` through a fake HTTP client (`test/fakeDokploy.ts`). `test/Env.test.ts` checks the env format against `dotenv` 16.4.5, the parser Dokploy uses.
 
 ## Live API probes
 

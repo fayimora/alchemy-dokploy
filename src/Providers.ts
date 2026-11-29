@@ -6,6 +6,8 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { DokployAuth } from "./AuthProvider.ts";
 import { fromAuthProvider } from "./Credentials.ts";
 import { Target } from "./internal/Target.ts";
+import { Project, ProjectProvider } from "./Project.ts";
+import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
 import { Tag, TagProvider } from "./Tag.ts";
 
 export class Providers extends Provider.ProviderCollection<Providers>()("Dokploy") {}
@@ -34,8 +36,8 @@ export type ProviderRequirements = Layer.Services<ReturnType<typeof providers>>;
  * ```
  */
 export const providers = () =>
-  Layer.effect(Providers, Provider.collection([Tag])).pipe(
-    Layer.provide(TagProvider()),
+  Layer.effect(Providers, Provider.collection([Tag, Project, ProjectTag])).pipe(
+    Layer.provide(Layer.mergeAll(TagProvider(), ProjectProvider(), ProjectTagProvider())),
     Layer.provideMerge(apiClients()),
   );
 
