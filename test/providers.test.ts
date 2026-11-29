@@ -192,6 +192,41 @@ describe("diff on a stored object reported gone", () => {
   );
 });
 
+describe("Project delete", () => {
+  it.effect("fails, and removes nothing, on a 404 whose data names another status", () =>
+    Effect.gen(function* () {
+      // Dokploy's codes and wording for a missing project, but its data says 403.
+      const fake = instance({
+        "project.one": {
+          status: 404,
+          body: {
+            message: "Project not found",
+            code: "NOT_FOUND",
+            data: { code: "NOT_FOUND", httpStatus: 403, path: "project.one" },
+          },
+        },
+      });
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf<Project>("Dokploy.Project"), (provider) =>
+          provider.delete({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: {},
+            output: projectOutput,
+            session: { note: () => Effect.void } as never,
+            bindings: [],
+          }),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "HttpClientError" });
+      expect(fake.calls["project.remove"]).toBe(undefined);
+      expect(fake.calls["tag.one"]).toBe(undefined);
+      expect(fake.calls["tag.remove"]).toBe(undefined);
+    }),
+  );
+});
+
 describe("existence within one run", () => {
   it.effect("gives every diff in a run the first answer, and reads again in a later run", () =>
     Effect.gen(function* () {

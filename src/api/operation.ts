@@ -100,11 +100,13 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * Whether `text` is Dokploy's tRPC refusal for `status`: a JSON object
- * with a string `message` and the status's `code`, and, when it carries
- * `data`, the same code there too.
+ * Whether `text` is Dokploy's tRPC refusal of `operation` with `status`: a
+ * JSON object with a string `message` and the status's `code`. When it
+ * carries `data`, that must say the same: the same code, and, where given,
+ * the same HTTP status and the same procedure path. A body that
+ * contradicts itself is not a refusal.
  */
-export const isDokployRefusal = (status: number, text: string): boolean => {
+export const isDokployRefusal = (status: number, operation: string, text: string): boolean => {
   const code = REFUSAL_CODES[status];
   if (code === undefined) return true;
   let body: unknown;
@@ -114,7 +116,14 @@ export const isDokployRefusal = (status: number, text: string): boolean => {
     return false;
   }
   if (!isObject(body) || typeof body.message !== "string" || body.code !== code) return false;
-  return body.data === undefined || (isObject(body.data) && body.data.code === code);
+  if (body.data === undefined) return true;
+  const data = body.data;
+  return (
+    isObject(data) &&
+    data.code === code &&
+    (data.httpStatus === undefined || data.httpStatus === status) &&
+    (data.path === undefined || data.path === operation)
+  );
 };
 
 const notFromDokploy = (response: HttpClientResponse.HttpClientResponse) =>
@@ -135,18 +144,20 @@ const notFromDokploy = (response: HttpClientResponse.HttpClientResponse) =>
  * other fails as an `HttpClientError`, which no rule matches. The body is
  * read once here and kept, so the SDK reads the same text.
  */
-const onlyDokployRefusals = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
-  HttpClient.transformResponse(client, (sent) =>
-    Effect.flatMap(sent, (response) => {
-      if (REFUSAL_CODES[response.status] === undefined) return Effect.succeed(response);
-      if (!isJson(response.headers["content-type"])) return Effect.fail(notFromDokploy(response));
-      return Effect.flatMap(response.text, (text) =>
-        isDokployRefusal(response.status, text)
-          ? Effect.succeed(response)
-          : Effect.fail(notFromDokploy(response)),
-      );
-    }),
-  );
+const onlyDokployRefusals =
+  (operation: string) =>
+  (client: HttpClient.HttpClient): HttpClient.HttpClient =>
+    HttpClient.transformResponse(client, (sent) =>
+      Effect.flatMap(sent, (response) => {
+        if (REFUSAL_CODES[response.status] === undefined) return Effect.succeed(response);
+        if (!isJson(response.headers["content-type"])) return Effect.fail(notFromDokploy(response));
+        return Effect.flatMap(response.text, (text) =>
+          isDokployRefusal(response.status, operation, text)
+            ? Effect.succeed(response)
+            : Effect.fail(notFromDokploy(response)),
+        );
+      }),
+    );
 
 /**
  * Run one SDK call. The SDK's debug log lines carry the call's input and
@@ -156,10 +167,10 @@ const onlyDokployRefusals = (client: HttpClient.HttpClient): HttpClient.HttpClie
  * tracing is off inside the call: no span the SDK or the HTTP client makes
  * is exported.
  */
-const sdkCall = <A, E, R>(self: Effect.Effect<A, E, R>) =>
+const sdkCall = <A, E, R>(operation: string, self: Effect.Effect<A, E, R>) =>
   Effect.flatMap(References.MinimumLogLevel, (level) =>
     self.pipe(
-      Effect.updateService(HttpClient.HttpClient, onlyDokployRefusals),
+      Effect.updateService(HttpClient.HttpClient, onlyDokployRefusals(operation)),
       Effect.withTracerEnabled(false),
       Effect.provideService(
         References.MinimumLogLevel,
@@ -177,7 +188,7 @@ const finish =
   <F extends SdkFailure, R>(
     self: Effect.Effect<unknown, F, R>,
   ): Effect.Effect<A, E | ApiError, R | HttpClient.HttpClient> =>
-    sdkCall(self).pipe(
+    sdkCall(operation, self).pipe(
       Effect.mapError((failure) => classify(operation, failure, rules)),
       Effect.flatMap(decodeResponse(operation, schema)),
       Effect.withSpan(`Dokploy.${operation}`),

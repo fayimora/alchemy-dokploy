@@ -304,6 +304,28 @@ describe("error text", () => {
         body: { message: "Project not found", code: "NOT_FOUND", data: { code: "FORBIDDEN" } },
       },
     ],
+    [
+      "another HTTP status in its data",
+      {
+        status: 404,
+        body: {
+          message: "Project not found",
+          code: "NOT_FOUND",
+          data: { code: "NOT_FOUND", httpStatus: 403, path: "project.one" },
+        },
+      },
+    ],
+    [
+      "another procedure in its data",
+      {
+        status: 404,
+        body: {
+          message: "Project not found",
+          code: "NOT_FOUND",
+          data: { code: "NOT_FOUND", httpStatus: 404, path: "project.all" },
+        },
+      },
+    ],
   ] as const)("does not read a JSON-labelled 404 with %s as absent", ([, reply]) =>
     Effect.gen(function* () {
       const error = yield* failAgainst("project.one", reply, ProjectApi.one("p"));
