@@ -2,7 +2,7 @@
 
 A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), built on the `@distilled.cloud/dokploy` SDK.
 
-**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project` and `Dokploy.ProjectTag`. Nothing is published to npm.
+**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project`, `Dokploy.Environment` and `Dokploy.ProjectTag`. Nothing is published to npm.
 
 ## Resources
 
@@ -30,6 +30,27 @@ const project = yield* Dokploy.Project("App", {
 - Destroy fails closed: it deletes only a project that has nothing but its default environment, with no services in it, and only with an `owner` or `admin` key. Otherwise it fails with `ProjectNotEmpty` or `ProjectDeleteNotPermitted`.
 - `Dokploy.Project.lookup({ projectId })` reads a project without managing it.
 - For `alchemy unsafe nuke`, `list` returns every project an Alchemy stack created on the target, from any stack and stage, because nuke scans with a placeholder stage. It runs only when `DOKPLOY_NUKE_ORIGIN` is set to the origin of `DOKPLOY_URL`. Adopted projects are never listed.
+
+### `Dokploy.Environment`
+
+An additional environment in a project. The default `production` environment belongs to `Dokploy.Project` and its `defaultEnvironment` prop; this resource refuses the name `production` and any default environment with `DefaultEnvironmentRefused`.
+
+```ts
+const staging = yield* Dokploy.Environment("Staging", {
+  projectId: project.projectId,
+  name: "staging", // defaults to a generated name
+  description: "Staging",
+  env: { LOG_LEVEL: "debug", DATABASE_URL: "${{project.DATABASE_URL}}" },
+});
+```
+
+- Changing `projectId` replaces the environment. Changing `name`, `description` or `env` updates it in place. `env` follows the same rules as on `Project`: given, it owns the whole string; omitted, the live env is left alone.
+- The attributes are `environmentId`, `projectId`, `name`, `description`, `envRevision` (present only when `env` is managed), `target` and `adopted`.
+- Environments have no place for an ownership marker, so ownership is the id in state. After a crash between the create and the state write, the environment is found again by its generated name. Dokploy allows several environments with one name in a project, so a name you chose is never claimed: a new environment is created next to it. Adopt the existing one by id instead.
+- Adopt an existing environment by id: `Dokploy.Environment("Preview", { projectId, environmentId: "..." }).pipe(adopt(true))`. It must belong to `projectId` (`EnvironmentNotInProject` otherwise) and to the target's organization. The first deploy changes nothing, and fails with `EnvironmentAdoptionWouldDropEnvKeys` (naming the keys, not the values) if `env` lacks keys the live env has. Later deploys apply the props. An adopted environment is kept on destroy unless `deleteAdopted` is set.
+- Destroy fails closed: it re-reads the environment and refuses with `EnvironmentNotEmpty` while it holds any service. An environment or project that is already gone counts as deleted.
+- `Dokploy.Environment.lookup({ environmentId })` reads an environment without managing it.
+- Nuke never lists environments, because nothing marks who owns one. Nuke deletes environments before projects.
 
 ### `Dokploy.ProjectTag`
 
@@ -98,7 +119,7 @@ mise exec -- pnpm test
 - Each live file checks the credentials the provider resolved once more, then removes every tag and project whose name starts with `alchemy-test-`, and every ownership marker whose project is gone. It does the same after its last test (`test/helpers.ts`).
 - Test files run one at a time, because they share the one instance.
 - Tests only create made-up data, and every name starts with `alchemy-test-`. After a run the instance has no tags and no projects.
-- `test/InstanceUrl.test.ts`, `test/api.test.ts`, `test/Target.test.ts`, `test/Env.test.ts` and `test/Ownership.test.ts` need no instance, but the guard still runs first. Those that call the SDK get answers from `probes/fixtures/` through a fake HTTP client (`test/fakeDokploy.ts`). `test/Env.test.ts` checks the env format against `dotenv` 16.4.5, the parser Dokploy uses.
+- `test/InstanceUrl.test.ts`, `test/api.test.ts`, `test/Target.test.ts`, `test/Env.test.ts`, `test/EnvironmentChecks.test.ts` and `test/Ownership.test.ts` need no instance, but the guard still runs first. Those that call the SDK get answers from `probes/fixtures/` through a fake HTTP client (`test/fakeDokploy.ts`). `test/Env.test.ts` checks the env format against `dotenv` 16.4.5, the parser Dokploy uses.
 
 ## Live API probes
 

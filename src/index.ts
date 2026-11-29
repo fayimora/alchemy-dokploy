@@ -1,6 +1,7 @@
 // The Dokploy provider for Alchemy.
 export * from "./AuthProvider.ts";
 export * from "./Credentials.ts";
+export * from "./Environment.ts";
 export * from "./Project.ts";
 export * from "./ProjectTag.ts";
 export * from "./Providers.ts";
@@ -9,6 +10,7 @@ export { RequestFailed, UnexpectedResponse, type ApiError } from "./api/errors.t
 export {
   DefaultEnvironmentProtected,
   EnvironmentNameReserved,
+  EnvironmentNotEmpty,
   EnvironmentNotFound,
 } from "./api/environment.ts";
 export { ProjectNotFound } from "./api/project.ts";
