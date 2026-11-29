@@ -6,6 +6,7 @@ export {
   TagAdoptionWithdrawn,
   TagRenameUnsupported,
   TagReplacementRefused,
+  TagTypeChanged,
   type TagAttributes,
   type TagLookup,
   type TagProps,
@@ -60,6 +61,7 @@ export {
   ProjectOwnershipChanged,
   ProjectRenameUnsupported,
   ProjectReplacementRefused,
+  ProjectTypeChanged,
 } from "./Project.ts";
 export {
   DefaultEnvironmentRefused,
@@ -71,6 +73,7 @@ export {
   EnvironmentOwnershipAmbiguous,
   EnvironmentRenameUnsupported,
   EnvironmentReplacementRefused,
+  EnvironmentTypeChanged,
 } from "./Environment.ts";
 export {
   MarkerTagRefused,
@@ -79,6 +82,7 @@ export {
   ProjectTagLinkExists,
   ProjectTagRenameUnsupported,
   ProjectTagReplacementRefused,
+  ProjectTagTypeChanged,
 } from "./ProjectTag.ts";
 export { InvalidEnvKey, UnrepresentableEnvValue } from "./internal/Env.ts";
 export { InvalidCredentials } from "./internal/InstanceUrl.ts";

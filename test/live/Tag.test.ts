@@ -127,6 +127,44 @@ test.provider("refuses a lookup that finds a tag the stack manages", (stack) =>
   }),
 );
 
+test.provider("refuses a tag declared at the logical id of a link", (stack) =>
+  Effect.gen(function* () {
+    const shared = yield* TagApi.create({
+      name: `${TEST_PREFIX}tag-kind-shared`,
+      color: "#111111",
+    });
+    const other = `${TEST_PREFIX}tag-kind-private`;
+    const projectName = `${TEST_PREFIX}project-kind`;
+    const project = yield* stack.deploy(
+      Effect.gen(function* () {
+        const project = yield* Project("App", { name: projectName });
+        yield* ProjectTag("Team", { projectId: project.projectId, tagId: shared.tagId });
+        return project;
+      }),
+    );
+
+    // The link's state row would read as ownership of the shared tag.
+    const changed = Effect.gen(function* () {
+      yield* Project("App", { name: projectName });
+      yield* Tag("Team", { name: other });
+    });
+    expect(yield* failure(stack.deploy(changed))).toMatchObject({
+      _tag: "Dokploy.TagTypeChanged",
+      fqn: "Team",
+      recordedType: "Dokploy.ProjectTag",
+    });
+    expect(yield* TagApi.one(shared.tagId)).toMatchObject({ name: shared.name, color: "#111111" });
+    expect((yield* TagApi.all()).filter((tag) => tag.name === other)).toEqual([]);
+
+    // Destroy removes the project and the link it made, not the shared tag.
+    yield* stack.destroy();
+    const projects = yield* ProjectApi.all();
+    expect(projects.filter((listed) => listed.projectId === project.projectId)).toEqual([]);
+    expect((yield* TagApi.one(shared.tagId)).name).toBe(shared.name);
+    yield* TagApi.remove(shared.tagId);
+  }),
+);
+
 test.provider("refuses to change a tag whose state names another target", (stack) =>
   Effect.gen(function* () {
     const name = `${TEST_PREFIX}tag-target`;

@@ -7,7 +7,7 @@ import * as TagApi from "./api/tag.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { duringReplacement } from "./internal/StateRow.ts";
+import { duringReplacement, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -75,6 +75,16 @@ export type Tag = Resource<"Dokploy.Tag", TagProps, TagAttributes, never, Provid
  * ```
  */
 export const Tag = Resource<Tag>("Dokploy.Tag");
+
+/** The state at this logical id records another resource type. Nothing was changed. */
+export class TagTypeChanged extends Data.TaggedError("Dokploy.TagTypeChanged")<{
+  readonly fqn: string;
+  readonly recordedType: string;
+}> {
+  override get message() {
+    return typeChangedMessage("tag", this.fqn, this.recordedType);
+  }
+}
 
 /**
  * The declaration claims former logical ids with `renamedFrom`, and a
@@ -153,6 +163,7 @@ export const TagProvider = () =>
 
     diff: Effect.fn(function* ({ fqn, output }) {
       yield* refuseRename(fqn, (formerFqns) => new TagRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, "Dokploy.Tag", TagTypeChanged);
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       // The tag id is stable, so a tag that is gone is replaced, not
@@ -168,6 +179,7 @@ export const TagProvider = () =>
 
     read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
       yield* refuseRename(fqn, (formerFqns) => new TagRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, "Dokploy.Tag", TagTypeChanged);
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
@@ -208,6 +220,7 @@ export const TagProvider = () =>
 
     reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new TagRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, "Dokploy.Tag", TagTypeChanged);
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const props: TagProps = news ?? {};
@@ -241,7 +254,8 @@ export const TagProvider = () =>
       return toAttributes(updated, observed);
     }),
 
-    delete: Effect.fn(function* ({ output, session }) {
+    delete: Effect.fn(function* ({ fqn, output, session }) {
+      yield* refuseTypeChange(fqn, "Dokploy.Tag", TagTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
       const kept = keptOnDestroy(output);

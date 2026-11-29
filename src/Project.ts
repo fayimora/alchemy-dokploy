@@ -26,7 +26,12 @@ import {
   type Owner,
 } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { duringReplacement, stateRow } from "./internal/StateRow.ts";
+import {
+  duringReplacement,
+  refuseTypeChange,
+  stateRow,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -257,6 +262,16 @@ export class ProjectAdoptionWithdrawn extends Data.TaggedError("Dokploy.ProjectA
 }> {
   override get message() {
     return `Adopting Dokploy project ${this.projectId} never completed, and the declaration no longer names it by projectId, so it was not claimed. To finish the adoption, set projectId to ${this.projectId} again with adopt(true). Otherwise remove the resource from the stack and deploy, which leaves the project alone, then declare it again.`;
+  }
+}
+
+/** The state at this logical id records another resource type. Nothing was changed. */
+export class ProjectTypeChanged extends Data.TaggedError("Dokploy.ProjectTypeChanged")<{
+  readonly fqn: string;
+  readonly recordedType: string;
+}> {
+  override get message() {
+    return typeChangedMessage("project", this.fqn, this.recordedType);
   }
 }
 
@@ -600,6 +615,7 @@ export const ProjectProvider = () =>
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new ProjectRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, "Dokploy.Project", ProjectTypeChanged);
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       const projectId = (news as { readonly projectId?: unknown } | undefined)?.projectId;
@@ -636,6 +652,7 @@ export const ProjectProvider = () =>
 
     read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
       yield* refuseRename(fqn, (formerFqns) => new ProjectRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, "Dokploy.Project", ProjectTypeChanged);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -787,6 +804,7 @@ export const ProjectProvider = () =>
 
     reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new ProjectRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, "Dokploy.Project", ProjectTypeChanged);
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const props: ProjectProps = news ?? {};
@@ -904,6 +922,7 @@ export const ProjectProvider = () =>
     }),
 
     delete: Effect.fn(function* ({ id, fqn, instanceId, output, session, force }) {
+      yield* refuseTypeChange(fqn, "Dokploy.Project", ProjectTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
       const kept = keptOnDestroy(output);

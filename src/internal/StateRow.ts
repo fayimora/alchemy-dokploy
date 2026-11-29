@@ -12,14 +12,40 @@ import { Effect } from "effect";
  * type's, records no attempt of this resource, so it does not count.
  */
 export const stateRow = Effect.fn(function* (fqn: string, resourceType: string) {
+  const row = yield* resourceRow(fqn);
+  return row?.resourceType === resourceType ? row : undefined;
+});
+
+/** The row of any resource at `fqn`, or `undefined`; an action's does not count. */
+const resourceRow = Effect.fn(function* (fqn: string) {
   const state = yield* yield* State;
   const stack = yield* Stack;
   const stage = yield* Stage;
   const row = yield* state.get({ stack: stack.name, stage, fqn });
-  return row === undefined || isActionState(row) || row.resourceType !== resourceType
-    ? undefined
-    : (row satisfies ResourceState);
+  return row === undefined || isActionState(row) ? undefined : (row satisfies ResourceState);
 });
+
+/**
+ * Fail with a `Refusal` when the state row at `fqn` is another resource
+ * type's. The engine hands that row to whichever provider the declaration
+ * at `fqn` names now, so its output and props would read as this
+ * resource's. Called first from `diff`, `read`, `reconcile` and `delete`,
+ * before any request.
+ */
+export const refuseTypeChange = <E>(
+  fqn: string,
+  resourceType: string,
+  Refusal: new (fields: { readonly fqn: string; readonly recordedType: string }) => E,
+) =>
+  Effect.flatMap(resourceRow(fqn), (row) =>
+    row === undefined || row.resourceType === resourceType
+      ? Effect.void
+      : Effect.fail(new Refusal({ fqn, recordedType: row.resourceType })),
+  );
+
+/** The message of each resource's `TypeChanged` error. */
+export const typeChangedMessage = (object: string, fqn: string, recordedType: string) =>
+  `The state at ${fqn} records a ${recordedType}, not a Dokploy ${object}, so nothing was changed. A logical id cannot change resource type: declare the ${object} under a new logical id.`;
 
 /**
  * Whether `read` runs while a replacement of the resource at `fqn` is

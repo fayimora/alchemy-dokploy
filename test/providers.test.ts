@@ -267,15 +267,13 @@ describe("read of an explicit id that names nothing", () => {
     );
 
   it.effect.each(cases)(
-    "%s fails when the only row at the fqn is an action's or another type's",
+    "%s fails when the only row at the fqn is an action's",
     ([type, olds, routes, error]) =>
       Effect.gen(function* () {
-        for (const row of [actionRow, attemptRow("Dokploy.Tag")]) {
-          const failed = yield* Effect.flip(
-            read(type, olds).pipe(provide(instance(routes), { Res: row })),
-          );
-          expect(failed).toMatchObject({ _tag: error });
-        }
+        const failed = yield* Effect.flip(
+          read(type, olds).pipe(provide(instance(routes), { Res: actionRow })),
+        );
+        expect(failed).toMatchObject({ _tag: error });
       }),
   );
 
@@ -601,6 +599,47 @@ describe("renamedFrom", () => {
         provider.read!({ ...diffArgs(undefined, { name: "team" }), output: undefined }),
       ).pipe(provide(instance(everythingExists), {}, { Res: { FormerFqns: ["Res"] } }));
       expect(Unowned.is(found)).toBe(true);
+    }),
+  );
+});
+
+describe("a state row of another resource type", () => {
+  const outputs = {
+    "Dokploy.Tag": [tagOutput, { name: "team" }],
+    "Dokploy.Project": [projectOutput, { projectId: "p1" }],
+    "Dokploy.Environment": [environmentOutput, { projectId: "p1", environmentId: "e1" }],
+    "Dokploy.ProjectTag": [
+      { projectId: "p1", tagId: "t1", target: stamp, adopted: false, claimed: true },
+      { projectId: "p1", tagId: "t1" },
+    ],
+  } as const;
+  const hooks = {
+    diff: (provider: ProviderService<any>, output: object, props: object) =>
+      provider.diff!(diffArgs(output, props)),
+    read: (provider: ProviderService<any>, output: object, props: object) =>
+      provider.read!({ ...diffArgs(output, props), output: output as never }),
+    reconcile: (provider: ProviderService<any>, output: object, props: object) =>
+      provider.reconcile({ ...diffArgs(output, props), bindings: [], session: undefined as never }),
+    delete: (provider: ProviderService<any>, output: object, props: object) =>
+      provider.delete({ ...diffArgs(output, props), bindings: [], session: undefined as never }),
+  } as const;
+  const types = Object.keys(outputs) as Array<keyof typeof outputs>;
+  const cases = types.flatMap((type) =>
+    Object.keys(hooks).map((hook) => [type, hook as keyof typeof hooks] as const),
+  );
+
+  it.effect.each(cases)("%s %s refuses it before any request", ([type, hook]) =>
+    Effect.gen(function* () {
+      const [output, props] = outputs[type];
+      const recordedType = types.find((other) => other !== type)!;
+      const fake = instance(everythingExists);
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf(type), (provider) => hooks[hook](provider, output, props)).pipe(
+          provide(fake, { Res: attemptRow(recordedType) }),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: `${type}TypeChanged`, fqn: "Res", recordedType });
+      expect(Object.keys(fake.calls)).toEqual([]);
     }),
   );
 });

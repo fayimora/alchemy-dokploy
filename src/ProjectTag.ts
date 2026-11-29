@@ -9,7 +9,12 @@ import * as TagApi from "./api/tag.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { isMarkerName } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { duringReplacement, stateRow } from "./internal/StateRow.ts";
+import {
+  duringReplacement,
+  refuseTypeChange,
+  stateRow,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -100,6 +105,16 @@ export class ProjectTagAssignFailed extends Data.TaggedError("Dokploy.ProjectTag
 }> {
   override get message() {
     return `Dokploy refused to attach tag ${this.tagId} to project ${this.projectId}, and the project does not have it. Check that both still exist, then deploy again.`;
+  }
+}
+
+/** The state at this logical id records another resource type. Nothing was changed. */
+export class ProjectTagTypeChanged extends Data.TaggedError("Dokploy.ProjectTagTypeChanged")<{
+  readonly fqn: string;
+  readonly recordedType: string;
+}> {
+  override get message() {
+    return typeChangedMessage("project tag link", this.fqn, this.recordedType);
   }
 }
 
@@ -196,6 +211,7 @@ export const ProjectTagProvider = () =>
         fqn,
         (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
       );
+      yield* refuseTypeChange(fqn, "Dokploy.ProjectTag", ProjectTagTypeChanged);
       // A link has no identity of its own, so a new pair is a new link. It
       // is made before the old one goes, so a failure leaves the old link
       // attached.
@@ -230,6 +246,7 @@ export const ProjectTagProvider = () =>
         fqn,
         (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
       );
+      yield* refuseTypeChange(fqn, "Dokploy.ProjectTag", ProjectTagTypeChanged);
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
@@ -268,6 +285,7 @@ export const ProjectTagProvider = () =>
         fqn,
         (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
       );
+      yield* refuseTypeChange(fqn, "Dokploy.ProjectTag", ProjectTagTypeChanged);
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const tag = yield* TagApi.one(news.tagId);
@@ -304,7 +322,8 @@ export const ProjectTagProvider = () =>
       return attributes;
     }),
 
-    delete: Effect.fn(function* ({ output, session }) {
+    delete: Effect.fn(function* ({ fqn, output, session }) {
+      yield* refuseTypeChange(fqn, "Dokploy.ProjectTag", ProjectTagTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
       const kept = keptOnDestroy(output);

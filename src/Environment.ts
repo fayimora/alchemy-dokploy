@@ -10,7 +10,12 @@ import { keptOnDestroy } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { duringReplacement, stateRow } from "./internal/StateRow.ts";
+import {
+  duringReplacement,
+  refuseTypeChange,
+  stateRow,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -200,6 +205,16 @@ export class EnvironmentAdoptionWithdrawn extends Data.TaggedError(
   }
 }
 
+/** The state at this logical id records another resource type. Nothing was changed. */
+export class EnvironmentTypeChanged extends Data.TaggedError("Dokploy.EnvironmentTypeChanged")<{
+  readonly fqn: string;
+  readonly recordedType: string;
+}> {
+  override get message() {
+    return typeChangedMessage("environment", this.fqn, this.recordedType);
+  }
+}
+
 /**
  * The declaration claims former logical ids with `renamedFrom`, and a
  * Dokploy environment cannot move to another logical id. Refused before the
@@ -363,6 +378,7 @@ export const EnvironmentProvider = () =>
         fqn,
         (formerFqns) => new EnvironmentRenameUnsupported({ fqn, formerFqns }),
       );
+      yield* refuseTypeChange(fqn, "Dokploy.Environment", EnvironmentTypeChanged);
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       const environmentId = (news as { readonly environmentId?: unknown }).environmentId;
@@ -412,6 +428,7 @@ export const EnvironmentProvider = () =>
         fqn,
         (formerFqns) => new EnvironmentRenameUnsupported({ fqn, formerFqns }),
       );
+      yield* refuseTypeChange(fqn, "Dokploy.Environment", EnvironmentTypeChanged);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -503,6 +520,7 @@ export const EnvironmentProvider = () =>
         fqn,
         (formerFqns) => new EnvironmentRenameUnsupported({ fqn, formerFqns }),
       );
+      yield* refuseTypeChange(fqn, "Dokploy.Environment", EnvironmentTypeChanged);
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       // The ids cannot change in place. Checked against the resolved props
@@ -598,7 +616,8 @@ export const EnvironmentProvider = () =>
       } satisfies EnvironmentAttributes;
     }),
 
-    delete: Effect.fn(function* ({ output, session }) {
+    delete: Effect.fn(function* ({ fqn, output, session }) {
+      yield* refuseTypeChange(fqn, "Dokploy.Environment", EnvironmentTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
       const kept = keptOnDestroy(output);
