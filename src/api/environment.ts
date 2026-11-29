@@ -32,6 +32,18 @@ export class DefaultEnvironmentProtected extends Data.TaggedError(
   }
 }
 
+/** Dokploy refuses to remove an environment that still holds services. */
+export class EnvironmentNotEmpty extends Data.TaggedError("Dokploy.EnvironmentNotEmpty")<{
+  readonly environmentId: string;
+  /** How many services the environment holds, or `undefined` when Dokploy refused without saying. */
+  readonly workloads: number | undefined;
+}> {
+  override get message() {
+    const count = this.workloads === undefined ? "" : ` ${this.workloads}`;
+    return `Dokploy environment ${this.environmentId} still holds${count} service(s). Remove them before the environment.`;
+  }
+}
+
 // Dokploy returns an environment's `env` in plain text. It is decoded
 // straight into `Redacted` and only where the provider reads it.
 
@@ -54,6 +66,45 @@ export const EnvironmentDetail = Schema.Struct({
   env: Schema.RedactedFromValue(Schema.String),
 });
 export type EnvironmentDetail = typeof EnvironmentDetail.Type;
+
+/** The service lists of an environment, one per kind. */
+export const WORKLOAD_LISTS = [
+  "applications",
+  "compose",
+  "libsql",
+  "mariadb",
+  "mongo",
+  "mysql",
+  "postgres",
+  "redis",
+] as const;
+
+// Each workload is only counted, so its fields are dropped.
+const Workloads = Schema.Array(Schema.Struct({}));
+
+/**
+ * An environment with its organization and its service lists, as
+ * `environment.one` returns it. Fixture: `environment.one.json` records the
+ * fields by type.
+ */
+export const EnvironmentTree = Schema.Struct({
+  ...EnvironmentDetail.fields,
+  project: Schema.Struct({ organizationId: Schema.String }),
+  applications: Workloads,
+  compose: Workloads,
+  libsql: Workloads,
+  mariadb: Workloads,
+  mongo: Workloads,
+  mysql: Workloads,
+  postgres: Workloads,
+  redis: Workloads,
+});
+export type EnvironmentTree = typeof EnvironmentTree.Type;
+
+/** How many services an environment holds, over every service list. */
+export const countWorkloads = (
+  environment: Readonly<Record<(typeof WORKLOAD_LISTS)[number], ReadonlyArray<unknown>>>,
+): number => WORKLOAD_LISTS.reduce((sum, list) => sum + environment[list].length, 0);
 
 /**
  * An environment as nested in a project or listed by project; these carry no
@@ -94,6 +145,16 @@ export const one = (environmentId: string) =>
     .getEnvironment({ environmentId })
     .pipe(query("environment.one", EnvironmentDetail, missing(environmentId)));
 
+/**
+ * Read an environment with its organization and service lists. For a key
+ * that is not an owner or admin, Dokploy leaves out the services the key
+ * cannot see.
+ */
+export const tree = (environmentId: string) =>
+  Dokploy.environment
+    .getEnvironment({ environmentId })
+    .pipe(query("environment.one", EnvironmentTree, missing(environmentId)));
+
 /** The environments of a project. An unknown project id gives an empty list. */
 export const byProjectId = (projectId: string) =>
   Dokploy.environment
@@ -126,13 +187,21 @@ export const update = (input: {
     ),
   );
 
-/** Remove an environment. The default environment goes only with its project. */
+/**
+ * Remove an environment. The default environment goes only with its
+ * project, and Dokploy refuses an environment that still holds services.
+ */
 export const remove = (environmentId: string) =>
   Dokploy.environment.deleteEnvironment({ environmentId }).pipe(
     mutation(
       "environment.remove",
       EnvironmentRow,
       missing(environmentId),
+      // `packages/server/src/services/environment.ts`, `deleteEnvironment`.
+      whenBadRequest(
+        /^Cannot delete environment: it has active services/,
+        () => new EnvironmentNotEmpty({ environmentId, workloads: undefined }),
+      ),
       whenBadRequest(
         /^You cannot delete the default environment$/,
         () => new DefaultEnvironmentProtected({ environmentId, change: "remove" }),
