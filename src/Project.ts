@@ -91,6 +91,12 @@ export interface ProjectAttributes {
   defaultEnvironmentEnvRevision?: string;
   /** The tag that marks the project as owned by this resource. */
   markerTagId?: string;
+  /**
+   * That tag's name, which says who owns the project, how, and which
+   * project it is. Nuke deletes a project only while its marker still has
+   * the name `list` found.
+   */
+  markerName?: string;
   /** The Dokploy instance and organization the project lives in. */
   target: TargetStamp;
   /** Whether this stack adopted an existing project rather than creating it. */
@@ -133,8 +139,8 @@ export type Project = Resource<
  *
  * Destroy deletes the project only when it holds nothing but its default
  * environment and that environment has no services, only with an owner or
- * admin key, and only while its markers still name this resource and no
- * other. An adopted project is kept unless `deleteAdopted` is set. A project
+ * admin key, and only while its one marker is still the one this resource
+ * recorded. An adopted project is kept unless `deleteAdopted` is set. A project
  * removed outside the stack is replaced with a new one on the next deploy,
  * unless the declaration names it by id.
  *
@@ -351,6 +357,7 @@ interface Observed {
   readonly adopted: boolean;
   readonly claimed: boolean;
   readonly markerTagId: string | undefined;
+  readonly markerName: string | undefined;
   /** The props, to tell which envs are managed. */
   readonly props: ProjectProps;
 }
@@ -369,6 +376,7 @@ const toAttributes = (
   defaultEnvironmentEnvRevision:
     observed.props.defaultEnvironment?.env === undefined ? undefined : envRevision(environment.env),
   markerTagId: observed.markerTagId,
+  markerName: observed.markerName,
   target: observed.target,
   adopted: observed.adopted,
   claimed: observed.claimed,
@@ -390,9 +398,15 @@ const carriesOnlyOwnMarkers = (project: ProjectApi.ProjectDetail, owner: Owner) 
   return project.projectTags.every((link) => !isMarkerName(link.tag.name) || own.has(link.tagId));
 };
 
+/** A marker tag: its id and its name. */
+interface MarkerTag {
+  readonly tagId: string;
+  readonly name: string;
+}
+
 /**
  * Attach the marker that names `owner` to the project, reusing a marker tag
- * an interrupted run left behind. Returns the marker tag's id.
+ * an interrupted run left behind. Returns the marker tag.
  */
 const ensureMarker = Effect.fn(function* (
   live: ProjectApi.ProjectDetail,
@@ -400,7 +414,9 @@ const ensureMarker = Effect.fn(function* (
   origin: "created" | "adopted",
 ) {
   const existing = verifiedMarker(live, owner);
-  if (existing !== undefined) return existing.tagId;
+  if (existing !== undefined) {
+    return { tagId: existing.tagId, name: encodeMarker(existing) } satisfies MarkerTag;
+  }
   const name = encodeMarker({ ...owner, origin, projectId: live.projectId });
   const target = yield* Target;
   yield* target.assertWritable;
@@ -427,7 +443,7 @@ const ensureMarker = Effect.fn(function* (
       ),
     ),
   );
-  return tag.tagId;
+  return { tagId: tag.tagId, name } satisfies MarkerTag;
 });
 
 /**
@@ -485,12 +501,15 @@ const checkAdoptedEnv = Effect.fn(function* (
 
 /**
  * Fail with {@link ProjectOwnershipChanged} unless the live markers still
- * say the project is this resource's, and return the owner they name. A
- * state-backed delete needs the marker that names this stack, stage and
- * logical id, or no marker at all on a project with this resource's
- * generated name (an interrupted create). Nuke passes the attributes `list`
- * returned, so it needs that `created` marker, still verifying. Either way
- * no other owner's marker may be attached.
+ * prove the project is this resource's, and return the owner they name.
+ * The proof is the whole marker: the project carries exactly one
+ * marker-named tag, it has the tag id that was recorded, and its name, which
+ * says who owns the project, how and which project, is the expected one. A
+ * state-backed delete expects this stack, stage and logical id with the
+ * origin state records. Nuke passes the attributes `list` returned, so it
+ * expects the `created` marker name `list` found. The one exception is a
+ * project with no marker at all and this resource's generated name, which a
+ * create interrupted before its marker leaves.
  */
 const checkStillOwned = Effect.fn(function* (
   live: ProjectApi.ProjectDetail,
@@ -499,25 +518,33 @@ const checkStillOwned = Effect.fn(function* (
   force: boolean,
 ) {
   const changed = new ProjectOwnershipChanged({ projectId: live.projectId });
-  const markers = projectMarkers(live);
+  const markers = live.projectTags.filter((link) => isMarkerName(link.tag.name));
+  const proves = (name: string) =>
+    markers.length === 1 &&
+    markers[0]!.tagId === output.markerTagId &&
+    markers[0]!.tag.name === name;
   if (force) {
-    const listed = markers.find(
-      (marker) => marker.tagId === output.markerTagId && marker.origin === "created",
-    );
-    if (listed === undefined) return yield* changed;
-    if (markers.some((marker) => !isOwner(marker, listed) || marker.origin !== "created")) {
-      return yield* changed;
-    }
-    return listed satisfies Owner;
+    const listed = output.markerName === undefined ? undefined : decodeMarker(output.markerName);
+    const valid =
+      listed !== undefined &&
+      listed.origin === "created" &&
+      listed.projectId === live.projectId &&
+      proves(output.markerName!);
+    return valid ? (listed satisfies Owner) : yield* changed;
   }
   const owner = yield* currentOwner(input.fqn);
-  if (otherProjectOwners(live, owner).length > 0) return yield* changed;
-  if (verifiedMarker(live, owner) !== undefined) return owner;
-  const unmarked =
-    output.markerTagId === undefined &&
-    !hasAnyMarker(live) &&
-    live.name === (yield* createPhysicalName({ id: input.id, instanceId: input.instanceId }));
-  return unmarked ? owner : yield* changed;
+  if (output.markerTagId === undefined) {
+    const unmarked =
+      !hasAnyMarker(live) &&
+      live.name === (yield* createPhysicalName({ id: input.id, instanceId: input.instanceId }));
+    return unmarked ? owner : yield* changed;
+  }
+  const expected = encodeMarker({
+    ...owner,
+    origin: output.adopted ? "adopted" : "created",
+    projectId: output.projectId,
+  });
+  return proves(expected) ? owner : yield* changed;
 });
 
 export const ProjectProvider = () =>
@@ -581,6 +608,7 @@ export const ProjectProvider = () =>
           adopted: output.adopted,
           claimed: output.claimed,
           markerTagId: output.markerTagId,
+          markerName: output.markerName,
           props,
         });
       }
@@ -605,6 +633,7 @@ export const ProjectProvider = () =>
             adopted: marker.origin === "adopted",
             claimed: true,
             markerTagId: marker.tagId,
+            markerName: encodeMarker(marker),
             props,
           });
         }
@@ -619,6 +648,7 @@ export const ProjectProvider = () =>
             adopted: true,
             claimed: false,
             markerTagId: undefined,
+            markerName: undefined,
             props,
           }),
         );
@@ -646,6 +676,7 @@ export const ProjectProvider = () =>
         adopted: marker?.origin === "adopted",
         claimed: true,
         markerTagId: marker?.tagId,
+        markerName: marker === undefined ? undefined : encodeMarker(marker),
         props,
       });
     }),
@@ -660,6 +691,7 @@ export const ProjectProvider = () =>
         adopted: false,
         claimed: false,
         markerTagId: undefined,
+        markerName: undefined,
         props: {},
       });
     }),
@@ -697,6 +729,7 @@ export const ProjectProvider = () =>
           adopted: false,
           claimed: true,
           markerTagId: marker.tagId,
+          markerName: encodeMarker(marker),
           props: {},
         }),
       );
@@ -755,18 +788,19 @@ export const ProjectProvider = () =>
       // reconcile records.
       if (output !== undefined && output.claimed !== true) {
         yield* checkAdoptedEnv(live, environment, props);
-        const markerTagId = yield* ensureMarker(live, owner, "adopted");
+        const marker = yield* ensureMarker(live, owner, "adopted");
         return toAttributes(live, environment, {
           target: stamp,
           adopted: output.adopted,
           claimed: true,
-          markerTagId,
+          markerTagId: marker.tagId,
+          markerName: marker.name,
           props,
         });
       }
 
       const adopted = output?.adopted ?? false;
-      const markerTagId = yield* ensureMarker(live, owner, adopted ? "adopted" : "created");
+      const marker = yield* ensureMarker(live, owner, adopted ? "adopted" : "created");
 
       const name = props.name ?? output?.name ?? live.name;
       const projectChange = {
@@ -804,7 +838,8 @@ export const ProjectProvider = () =>
         defaultEnvironmentDescription: environmentChange.description ?? environment.description,
         envRevision: env?.revision,
         defaultEnvironmentEnvRevision: defaultEnv?.revision,
-        markerTagId,
+        markerTagId: marker.tagId,
+        markerName: marker.name,
         target: stamp,
         adopted,
         claimed: true,

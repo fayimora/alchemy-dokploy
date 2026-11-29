@@ -6,7 +6,7 @@ import { ConfigProvider, Effect, Redacted } from "effect";
 import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as TagApi from "../../src/api/tag.ts";
-import { Project, Providers, Tag } from "../../src/index.ts";
+import { Project, Providers, Tag, type ProjectAttributes } from "../../src/index.ts";
 import { envKeys, serializeEnv, type EnvMap } from "../../src/internal/Env.ts";
 import { encodeMarker, verifiedMarker, type Marker } from "../../src/internal/ProjectMarker.ts";
 import {
@@ -553,6 +553,106 @@ test.provider("deletes a project only while its markers name this resource alone
     expect((yield* findProject(created.projectId))!.projectId).toBe(created.projectId);
 
     yield* ProjectApi.remove(created.projectId);
+    yield* stack.destroy();
+  }),
+);
+
+/** Nuke's delete of a project `list` returned: no state, and `force` set. */
+const nukeDelete = (listed: ProjectAttributes) =>
+  Effect.flatMap(projectProvider, (provider) =>
+    provider.delete({
+      id: "Listed",
+      fqn: "Listed",
+      instanceId: "",
+      olds: listed as never,
+      output: listed,
+      session: { note: () => Effect.void } as never,
+      bindings: [],
+      force: true,
+    }),
+  );
+
+test.provider("keeps a project whose marker now says it was adopted", (stack) =>
+  Effect.gen(function* () {
+    const created = yield* stack.deploy(
+      Project("Origin", { name: `${TEST_PREFIX}project-origin` }),
+    );
+    const owner = { ...ownerOf(stack, "Origin"), projectId: created.projectId };
+    const markerTagId = created.markerTagId!;
+
+    // The same tag, the same owner, but the marker no longer says created.
+    yield* TagApi.update({
+      tagId: markerTagId,
+      name: encodeMarker({ ...owner, origin: "adopted" }),
+    });
+    expect(yield* failureTag(stack.destroy())).toBe("Dokploy.ProjectOwnershipChanged");
+    expect((yield* findProject(created.projectId))!.projectId).toBe(created.projectId);
+
+    yield* TagApi.update({
+      tagId: markerTagId,
+      name: encodeMarker({ ...owner, origin: "created" }),
+    });
+    yield* stack.destroy();
+    expect(yield* findProject(created.projectId)).toBe(undefined);
+  }),
+);
+
+test.provider("keeps a project whose marker is another tag for the same owner", (stack) =>
+  Effect.gen(function* () {
+    const created = yield* stack.deploy(
+      Project("Swapped", { name: `${TEST_PREFIX}project-swapped` }),
+    );
+
+    // A tag with the same name, so for the same owner, in place of the one
+    // state recorded.
+    yield* TagApi.remove(created.markerTagId!);
+    const swapped = yield* attachMarker(created.projectId, {
+      ...ownerOf(stack, "Swapped"),
+      origin: "created",
+    });
+    expect(swapped).not.toBe(created.markerTagId);
+    expect(yield* failureTag(stack.destroy())).toBe("Dokploy.ProjectOwnershipChanged");
+    expect((yield* findProject(created.projectId))!.projectId).toBe(created.projectId);
+
+    yield* ProjectApi.remove(created.projectId);
+    yield* TagApi.remove(swapped);
+    yield* stack.destroy();
+  }),
+);
+
+test.provider("nuke keeps a project whose listed marker was renamed in place", (stack) =>
+  Effect.gen(function* () {
+    const created = yield* stack.deploy(
+      Project("Renamed", { name: `${TEST_PREFIX}project-renamed` }),
+    );
+    const listed = (yield* listProjects(created.target.origin)).find(
+      (project) => project.projectId === created.projectId,
+    )!;
+    expect(listed).toMatchObject({
+      markerTagId: created.markerTagId,
+      markerName: encodeMarker({
+        ...ownerOf(stack, "Renamed"),
+        origin: "created",
+        projectId: created.projectId,
+      }),
+    });
+
+    // The tag id stays; its name now gives the project to another owner.
+    yield* TagApi.update({
+      tagId: created.markerTagId!,
+      name: encodeMarker({
+        origin: "created",
+        stack: `${TEST_PREFIX}other-stack`,
+        stage: "other-stage",
+        logicalId: "Taker",
+        projectId: created.projectId,
+      }),
+    });
+    expect(yield* failureTag(nukeDelete(listed))).toBe("Dokploy.ProjectOwnershipChanged");
+    expect((yield* findProject(created.projectId))!.projectId).toBe(created.projectId);
+
+    yield* ProjectApi.remove(created.projectId);
+    yield* TagApi.remove(created.markerTagId!);
     yield* stack.destroy();
   }),
 );
