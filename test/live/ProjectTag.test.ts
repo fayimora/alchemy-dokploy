@@ -1,17 +1,13 @@
-import * as Test from "@alchemy.run/test/Vitest";
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import type { ProviderService } from "alchemy/Provider";
 import { Effect } from "effect";
-import * as ProjectApi from "../src/api/project.ts";
-import * as TagApi from "../src/api/tag.ts";
-import { apiClients, Project, ProjectTag, Providers, providers, Tag } from "../src/index.ts";
-import { failureTag, removeLeftovers, TEST_PREFIX } from "./helpers.ts";
+import * as ProjectApi from "../../src/api/project.ts";
+import * as TagApi from "../../src/api/tag.ts";
+import { Project, ProjectTag, Providers, Tag } from "../../src/index.ts";
+import { failureTag, liveTest, TEST_PREFIX } from "./helpers.ts";
 
-const { test, beforeAll, afterAll } = Test.make({ providers: providers() });
-
-beforeAll(removeLeftovers.pipe(Effect.provide(apiClients())));
-afterAll(removeLeftovers.pipe(Effect.provide(apiClients())));
+const { test } = liveTest();
 
 const tagIdsOf = (projectId: string) =>
   Effect.map(ProjectApi.one(projectId), (project) =>
@@ -20,7 +16,6 @@ const tagIdsOf = (projectId: string) =>
 
 test.provider("attaches, keeps, replaces and removes a tag link", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const projectName = `${TEST_PREFIX}project-tagged`;
     // A tag someone attached by hand, which the links must never touch.
     const other = yield* TagApi.create({ name: `${TEST_PREFIX}tag-other` });
@@ -61,7 +56,6 @@ test.provider("attaches, keeps, replaces and removes a tag link", (stack) =>
 
 test.provider("refuses an existing link it did not make unless adopted", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const { project } = yield* ProjectApi.create({ name: `${TEST_PREFIX}project-linked` });
     const tag = yield* TagApi.create({ name: `${TEST_PREFIX}tag-linked` });
     yield* TagApi.assignToProject({ projectId: project.projectId, tagId: tag.tagId });
@@ -84,7 +78,6 @@ test.provider("refuses an existing link it did not make unless adopted", (stack)
 
 test.provider("refuses to attach a project's ownership marker", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const owner = yield* stack.deploy(Project("Owner", { name: `${TEST_PREFIX}project-owner` }));
     const { project: other } = yield* ProjectApi.create({ name: `${TEST_PREFIX}project-other` });
 
@@ -103,7 +96,6 @@ test.provider("refuses to attach a project's ownership marker", (stack) =>
 
 test.provider("never detaches a marker it refused to adopt", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-marked`;
     const owner = yield* stack.deploy(Project("Owner", { name }));
     const marker = owner.markerTagId!;
@@ -122,7 +114,6 @@ test.provider("never detaches a marker it refused to adopt", (stack) =>
 
 test.provider("fails a new link that someone else made first", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const { project } = yield* ProjectApi.create({ name: `${TEST_PREFIX}project-raced` });
     const tag = yield* TagApi.create({ name: `${TEST_PREFIX}tag-raced` });
     yield* TagApi.assignToProject({ projectId: project.projectId, tagId: tag.tagId });
@@ -154,7 +145,6 @@ test.provider("fails a new link that someone else made first", (stack) =>
 
 test.provider("replaces a tag removed outside the stack and links the new one", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const program = (color: string) =>
       Effect.gen(function* () {
         const project = yield* Project("App", { name: `${TEST_PREFIX}project-retagged` });

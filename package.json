@@ -47,6 +47,8 @@
     "bootstrap": "node test/bootstrap.ts",
     "probes": "node probes/run.ts && oxfmt probes/fixtures",
     "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:live": "vitest run --project live",
     "coverage": "node coverage/report.ts"
   },
   "dependencies": {

@@ -121,16 +121,22 @@ Everything under `.alchemy/` is local and gitignored. It holds the Alchemy state
 ## Running the tests
 
 ```sh
-mise exec -- pnpm test
+mise exec -- pnpm test       # both suites
+mise exec -- pnpm test:unit  # no instance needed
+mise exec -- pnpm test:live  # against the test instance
 ```
 
-`pnpm test` runs Vitest on Node 24. It needs the test instance and its tunnel (see above), `DOKPLOY_URL` and `DOKPLOY_API_KEY` in `mise.local.toml`, and the record `pnpm bootstrap` wrote.
+The tests run on Node 24 with Vitest, in two projects.
 
-- Before any test file runs, `test/setup.ts` calls `assertTestTarget` from `test/guard.ts` with `DOKPLOY_URL` and `DOKPLOY_API_KEY`. If the guard refuses, nothing runs and the command fails.
-- Each live file checks the credentials the provider resolved once more, then removes every tag and project whose name starts with `alchemy-test-`, and every ownership marker whose project is gone. It does the same after its last test (`test/helpers.ts`).
-- Test files run one at a time, because they share the one instance.
+- `unit` is every file under `test/` outside `test/live/`. These files send no request to a Dokploy instance and need no credentials, so the files run in parallel. CI runs them. Those that call the SDK get answers from `probes/fixtures/` through a fake HTTP client (`test/fakeDokploy.ts`). `test/Env.test.ts` checks the env format against `dotenv` 16.4.5, the parser Dokploy uses.
+- `live` is `test/live/`. It needs the test instance and its tunnel (see above), `DOKPLOY_URL` and `DOKPLOY_API_KEY` in `mise.local.toml`, and the record `pnpm bootstrap` wrote. It runs after the unit project, and its files run one at a time, because they share the one instance.
+
+In the live project:
+
+- Before any live file runs, `test/live/setup.ts` calls `assertTestTarget` from `test/guard.ts` with `DOKPLOY_URL` and `DOKPLOY_API_KEY`. If the guard refuses, no live test runs and the command fails.
+- Each live file gets its test API from `liveTest()` in `test/live/helpers.ts`. It checks the credentials the provider resolved once more, then removes every tag and project whose name starts with `alchemy-test-`, and every ownership marker whose project is gone. It does the same after the file's last test.
+- Each test gets a scratch stack with fresh in-memory state, and the harness destroys that stack when the test ends.
 - Tests only create made-up data, and every name starts with `alchemy-test-`. After a run the instance has no tags and no projects.
-- `test/InstanceUrl.test.ts`, `test/api.test.ts`, `test/Target.test.ts`, `test/Env.test.ts`, `test/EnvironmentChecks.test.ts` and `test/Ownership.test.ts` need no instance, but the guard still runs first. Those that call the SDK get answers from `probes/fixtures/` through a fake HTTP client (`test/fakeDokploy.ts`). `test/Env.test.ts` checks the env format against `dotenv` 16.4.5, the parser Dokploy uses.
 
 ## Live API probes
 

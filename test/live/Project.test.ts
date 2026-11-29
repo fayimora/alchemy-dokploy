@@ -1,23 +1,25 @@
-import * as Test from "@alchemy.run/test/Vitest";
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import type { ProviderService } from "alchemy/Provider";
 import * as State from "alchemy/State";
 import { ConfigProvider, Effect, Redacted } from "effect";
-import * as EnvironmentApi from "../src/api/environment.ts";
-import * as ProjectApi from "../src/api/project.ts";
-import * as TagApi from "../src/api/tag.ts";
-import { apiClients, Project, Providers, providers, Tag } from "../src/index.ts";
-import { envKeys, serializeEnv, type EnvMap } from "../src/internal/Env.ts";
-import { encodeMarker, verifiedMarker, type Marker } from "../src/internal/Ownership.ts";
-import { failure, failureTag, removeLeftovers, TEST_PREFIX } from "./helpers.ts";
+import * as EnvironmentApi from "../../src/api/environment.ts";
+import * as ProjectApi from "../../src/api/project.ts";
+import * as TagApi from "../../src/api/tag.ts";
+import { Project, Providers, Tag } from "../../src/index.ts";
+import { envKeys, serializeEnv, type EnvMap } from "../../src/internal/Env.ts";
+import { encodeMarker, verifiedMarker, type Marker } from "../../src/internal/Ownership.ts";
+import {
+  failure,
+  failureTag,
+  forgetAttributes,
+  liveTest,
+  stateKey,
+  TEST_PREFIX,
+  type StackName,
+} from "./helpers.ts";
 
-const { test, beforeAll, afterAll } = Test.make({ providers: providers() });
-
-beforeAll(removeLeftovers.pipe(Effect.provide(apiClients())));
-afterAll(removeLeftovers.pipe(Effect.provide(apiClients())));
-
-type Stack = { readonly name: string; readonly stage: string };
+const { test } = liveTest();
 
 const findProject = (projectId: string) =>
   ProjectApi.one(projectId).pipe(
@@ -34,29 +36,15 @@ const tagExists = (tagId: string) =>
 const sameEnv = (live: Redacted.Redacted<string>, env: EnvMap) =>
   Effect.map(serializeEnv(env), (expected) => Redacted.value(live) === Redacted.value(expected));
 
-const ownerOf = (stack: Stack, logicalId: string) => ({
+const ownerOf = (stack: StackName, logicalId: string) => ({
   stack: stack.name,
   stage: stack.stage,
   logicalId,
 });
 
-const stateKey = (stack: Stack, fqn: string) => ({ stack: stack.name, stage: stack.stage, fqn });
-
-/** Rewrite a state row as a crash between the create call and the state write leaves it. */
-const forgetAttributes = (stack: Stack, fqn: string) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    const row = yield* state.get(stateKey(stack, fqn));
-    if (row === undefined || !("attr" in row)) return yield* Effect.die("no state row");
-    yield* state.set({
-      ...stateKey(stack, fqn),
-      value: { ...row, status: "creating", attr: undefined } as typeof row,
-    });
-  });
-
 /** Rewrite the attributes in a state row, as a run that stopped part way leaves them. */
 const rewriteAttributes = (
-  stack: Stack,
+  stack: StackName,
   fqn: string,
   change: (attr: Record<string, unknown>) => Record<string, unknown>,
 ) =>
@@ -95,7 +83,6 @@ const listProjects = (origin: string | undefined) =>
 
 test.provider("creates, plans a no-op, updates in place and deletes", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-lifecycle`;
     const env = { PLAIN: "it's # here", SECRET: Redacted.make("first-secret") };
     const defaultEnv = { LOG_LEVEL: "info", REF: "${{project.PLAIN}}" };
@@ -166,7 +153,6 @@ test.provider("creates, plans a no-op, updates in place and deletes", (stack) =>
 
 test.provider("takes its project back by id after the state is lost", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-lost-state`;
     const created = yield* stack.deploy(Project("Lost", { name }));
 
@@ -198,7 +184,6 @@ test.provider("takes its project back by id after the state is lost", (stack) =>
 // the test name, so this title keeps it inside the cleanup prefix.
 test.provider("alchemy-test generated project survives a crash before its marker", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const created = yield* stack.deploy(Project("Crashed", {}));
     expect(created.name.startsWith(TEST_PREFIX)).toBe(true);
 
@@ -225,7 +210,6 @@ test.provider("alchemy-test generated project survives a crash before its marker
 
 test.provider("never claims an unmarked project by a name the user chose", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-chosen-name`;
     const created = yield* stack.deploy(Project("Chosen", { name }));
     yield* TagApi.remove(created.markerTagId!);
@@ -246,7 +230,6 @@ test.provider("never claims an unmarked project by a name the user chose", (stac
 
 test.provider("does not list or claim a duplicate of its project", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-duplicated`;
     const source = yield* stack.deploy(Project("Source", { name }));
     const copy = yield* ProjectApi.duplicate({
@@ -284,7 +267,6 @@ const attachMarker = (projectId: string, marker: Omit<Marker, "projectId">) =>
 
 test.provider("lists only with DOKPLOY_NUKE_ORIGIN set to the target", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const created = yield* stack.deploy(
       Project("Listed", { name: `${TEST_PREFIX}project-listed` }),
     );
@@ -335,7 +317,6 @@ test.provider("lists only with DOKPLOY_NUKE_ORIGIN set to the target", (stack) =
 
 test.provider("refuses to adopt a project another resource already owns", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const owned = yield* stack.deploy(Project("Owner", { name: `${TEST_PREFIX}project-owned` }));
 
     const second = yield* failure(
@@ -378,7 +359,6 @@ test.provider("refuses to adopt a project another resource already owns", (stack
 
 test.provider("adopts a project by id only when asked and keeps it on destroy", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-adopted`;
     const { project, environment } = yield* ProjectApi.create({
       name,
@@ -489,7 +469,6 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
 
 test.provider("refuses to delete a project that holds another environment", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const created = yield* stack.deploy(
       Project("Guarded", { name: `${TEST_PREFIX}project-guarded` }),
     );
@@ -511,7 +490,6 @@ test.provider("refuses to delete a project that holds another environment", (sta
 
 test.provider("deletes a project only while its markers name this resource alone", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-transferred`;
     const created = yield* stack.deploy(Project("Moved", { name }));
     const foreign = yield* attachMarker(created.projectId, {
@@ -557,7 +535,6 @@ test.provider("deletes a project only while its markers name this resource alone
 
 test.provider("checks the project id before applying resolved props", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-pinned`;
     const created = yield* stack.deploy(Project("Pinned", { name, description: "first" }));
     const { project: other } = yield* ProjectApi.create({ name: `${TEST_PREFIX}project-pin-b` });
@@ -585,7 +562,6 @@ test.provider("checks the project id before applying resolved props", (stack) =>
 
 test.provider("replaces a project removed outside the stack", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-removed`;
     const created = yield* stack.deploy(Project("Removed", { name, description: "first" }));
     yield* ProjectApi.remove(created.projectId);
@@ -604,7 +580,6 @@ test.provider("replaces a project removed outside the stack", (stack) =>
 
 test.provider("refuses to change a project whose state names another target", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}project-target`;
     const created = yield* stack.deploy(Project("Bound", { name, description: "first" }));
 
@@ -631,7 +606,6 @@ test.provider("refuses to change a project whose state names another target", (s
 
 test.provider("looks a project up by id without managing it", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const { project, environment } = yield* ProjectApi.create({
       name: `${TEST_PREFIX}project-lookup`,
     });

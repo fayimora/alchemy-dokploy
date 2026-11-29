@@ -1,10 +1,13 @@
+import * as Test from "@alchemy.run/test/Vitest";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { DestroyError } from "alchemy/Apply";
+import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Redacted } from "effect";
-import * as ProjectApi from "../src/api/project.ts";
-import * as TagApi from "../src/api/tag.ts";
-import { decodeMarker } from "../src/internal/Ownership.ts";
-import { assertTestTarget, TestTargetRefused } from "./guard.ts";
+import * as ProjectApi from "../../src/api/project.ts";
+import * as TagApi from "../../src/api/tag.ts";
+import { decodeMarker } from "../../src/internal/Ownership.ts";
+import { apiClients, providers } from "../../src/Providers.ts";
+import { assertTestTarget, TestTargetRefused } from "../guard.ts";
 
 /** Every name a test creates starts with this, and cleanup removes only these. */
 export const TEST_PREFIX = "alchemy-test-";
@@ -32,8 +35,8 @@ const removeTag = (tagId: string) =>
 /**
  * Remove every tag and project whose name starts with {@link TEST_PREFIX},
  * after checking the target, and the ownership markers of those projects. A
- * marker whose project no longer exists marks nothing, so it goes too. Run
- * it before and after a file's tests.
+ * marker whose project no longer exists marks nothing, so it goes too.
+ * {@link liveTest} runs it before and after each live file's tests.
  */
 export const removeLeftovers = Effect.gen(function* () {
   yield* guardResolvedCredentials;
@@ -75,3 +78,42 @@ export const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 /** The `_tag` of what an effect failed with (see {@link failure}), or `success`. */
 export const failureTag = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.map(failure(effect), (error) => (error === undefined ? "success" : tagOf(error)));
+
+/**
+ * The test API for a live file, with the Dokploy providers. Leftovers are
+ * removed, after the target check, before the file's first test and after
+ * its last; `leftoversBefore` gives what the first removal found. Each
+ * `test.provider` gets a scratch stack with fresh in-memory state, which the
+ * harness destroys when the test ends.
+ */
+export const liveTest = () => {
+  const { test, beforeAll, afterAll } = Test.make({ providers: providers() });
+  const cleanup = removeLeftovers.pipe(Effect.provide(apiClients()));
+  const leftoversBefore = beforeAll(cleanup);
+  afterAll(cleanup);
+  return { test, leftoversBefore };
+};
+
+/** The parts of a scratch stack that name its state rows. */
+export interface StackName {
+  readonly name: string;
+  readonly stage: string;
+}
+
+export const stateKey = (stack: StackName, fqn: string) => ({
+  stack: stack.name,
+  stage: stack.stage,
+  fqn,
+});
+
+/** Rewrite a state row as a crash between the create call and the state write leaves it. */
+export const forgetAttributes = (stack: StackName, fqn: string) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const row = yield* state.get(stateKey(stack, fqn));
+    if (row === undefined || !("attr" in row)) return yield* Effect.die("no state row");
+    yield* state.set({
+      ...stateKey(stack, fqn),
+      value: { ...row, status: "creating", attr: undefined } as typeof row,
+    });
+  });

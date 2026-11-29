@@ -2,12 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import * as TagApi from "../src/api/tag.ts";
-import { fakeDokploy, fixtureReply, type Reply } from "./fakeDokploy.ts";
-
-const fail = <A, E>(procedure: string, reply: Reply, effect: Effect.Effect<A, E, any>) =>
-  Effect.flip(
-    effect.pipe(Effect.provide(fakeDokploy({ [procedure]: reply }).layer)) as Effect.Effect<A, E>,
-  );
+import { failAgainst, fakeDokploy, fixtureReply, type ApiCall, type Reply } from "./fakeDokploy.ts";
 
 // Messages from `apps/dokploy/server/api/routers/tag.ts` in Dokploy v0.31.4.
 const notFound = (message: string): Reply => ({
@@ -16,13 +11,13 @@ const notFound = (message: string): Reply => ({
 });
 
 describe("tag links", () => {
-  const calls: ReadonlyArray<readonly [string, () => Effect.Effect<unknown, unknown, any>]> = [
+  const calls: ReadonlyArray<readonly [string, () => ApiCall]> = [
     ["tag.assignToProject", () => TagApi.assignToProject({ projectId: "p", tagId: "t" })],
     ["tag.removeFromProject", () => TagApi.removeFromProject({ projectId: "p", tagId: "t" })],
   ];
   it.effect.each(calls)("reads the 404s of %s as not found or not permitted", ([procedure, call]) =>
     Effect.gen(function* () {
-      const project = yield* fail(
+      const project = yield* failAgainst(
         procedure,
         notFound("Project not found or you don't have permission to modify it"),
         call(),
@@ -33,7 +28,7 @@ describe("tag links", () => {
         object: "project",
         id: "p",
       });
-      const tag = yield* fail(
+      const tag = yield* failAgainst(
         procedure,
         notFound("Tag not found or you don't have permission to use it"),
         call(),

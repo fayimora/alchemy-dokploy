@@ -1,38 +1,12 @@
-import * as Test from "@alchemy.run/test/Vitest";
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
-import { DestroyError } from "alchemy/Apply";
 import * as State from "alchemy/State";
-import { Cause, Effect, Exit } from "effect";
-import * as TagApi from "../src/api/tag.ts";
-import { apiClients, providers, Tag } from "../src/index.ts";
-import { removeLeftovers, TEST_PREFIX } from "./helpers.ts";
+import { Effect } from "effect";
+import * as TagApi from "../../src/api/tag.ts";
+import { Tag } from "../../src/index.ts";
+import { failureTag, forgetAttributes, liveTest, stateKey, TEST_PREFIX } from "./helpers.ts";
 
-const { test, beforeAll, afterAll } = Test.make({ providers: providers() });
-
-beforeAll(removeLeftovers.pipe(Effect.provide(apiClients())));
-afterAll(removeLeftovers.pipe(Effect.provide(apiClients())));
-
-const tagOf = (error: unknown): string =>
-  typeof error === "object" && error !== null && "_tag" in error
-    ? String(error._tag)
-    : String(error);
-
-/**
- * The `_tag` of whatever an effect failed or died with. A destroy wraps each
- * failed delete in `DestroyError`, so that unwraps to the delete's own error.
- */
-const failureTag = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.exit(effect).pipe(
-    Effect.map((exit) => {
-      if (Exit.isSuccess(exit)) return "success";
-      const error: unknown = Cause.squash(exit.cause);
-      if (error instanceof DestroyError && error.failures.length === 1) {
-        return tagOf(Cause.squash(error.failures[0]!.cause));
-      }
-      return tagOf(error);
-    }),
-  );
+const { test } = liveTest();
 
 const absent = (tagId: string) =>
   TagApi.one(tagId).pipe(
@@ -42,7 +16,6 @@ const absent = (tagId: string) =>
 
 test.provider("creates, plans a no-op, updates in place and deletes", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}tag-lifecycle`;
     const renamed = `${TEST_PREFIX}tag-lifecycle-renamed`;
 
@@ -72,7 +45,6 @@ test.provider("creates, plans a no-op, updates in place and deletes", (stack) =>
 
 test.provider("refuses a tag it does not own and adopts it only when asked", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}tag-foreign`;
     const foreign = yield* TagApi.create({ name, color: "#111111" });
 
@@ -93,7 +65,6 @@ test.provider("refuses a tag it does not own and adopts it only when asked", (st
 
 test.provider("deletes an adopted tag when deleteAdopted is set", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}tag-adopted-deleted`;
     const foreign = yield* TagApi.create({ name });
 
@@ -110,7 +81,6 @@ test.provider("deletes an adopted tag when deleteAdopted is set", (stack) =>
 
 test.provider("looks a tag up by id and by name without managing it", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}tag-lookup`;
     const foreign = yield* TagApi.create({ name, color: "#445566" });
 
@@ -131,14 +101,13 @@ test.provider("looks a tag up by id and by name without managing it", (stack) =>
 
 test.provider("refuses to change a tag whose state names another target", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}tag-target`;
     const created = yield* stack.deploy(Tag("Bound", { name, color: "#336699" }));
 
     // Rewrite the stored stamp as if the tag had been deployed to another
     // organization, then ask for a change.
     const state = yield* yield* State.State;
-    const key = { stack: stack.name, stage: stack.stage, fqn: "Bound" };
+    const key = stateKey(stack, "Bound");
     const row = yield* state.get(key);
     if (row === undefined || !("attr" in row) || row.attr === undefined) {
       return yield* Effect.die("no state row");
@@ -162,7 +131,6 @@ test.provider("refuses to change a tag whose state names another target", (stack
 // the test name, so this title keeps it inside the cleanup prefix.
 test.provider("replaces a tag removed outside the stack", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}tag-removed`;
     const created = yield* stack.deploy(Tag("Removed", { name, color: "#111111" }));
     yield* TagApi.remove(created.tagId);
@@ -181,20 +149,12 @@ test.provider("replaces a tag removed outside the stack", (stack) =>
 
 test.provider("alchemy-test generated name survives an interrupted create", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const created = yield* stack.deploy(Tag("Generated", { color: "#336699" }));
     expect(created.name.startsWith(TEST_PREFIX)).toBe(true);
 
     // Put the row back to what a crash between the create call and the state
     // write leaves: still creating, with no attributes.
-    const state = yield* yield* State.State;
-    const key = { stack: stack.name, stage: stack.stage, fqn: "Generated" };
-    const row = yield* state.get(key);
-    if (row === undefined || !("attr" in row)) return yield* Effect.die("no state row");
-    yield* state.set({
-      ...key,
-      value: { ...row, status: "creating", attr: undefined } as typeof row,
-    });
+    yield* forgetAttributes(stack, "Generated");
 
     const recovered = yield* stack.deploy(Tag("Generated", { color: "#336699" }));
     expect(recovered.tagId).toBe(created.tagId);
@@ -209,18 +169,10 @@ test.provider("alchemy-test generated name survives an interrupted create", (sta
 
 test.provider("does not create a second tag after an interrupted create", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const name = `${TEST_PREFIX}tag-interrupted`;
     const created = yield* stack.deploy(Tag("Interrupted", { name }));
 
-    const state = yield* yield* State.State;
-    const key = { stack: stack.name, stage: stack.stage, fqn: "Interrupted" };
-    const row = yield* state.get(key);
-    if (row === undefined || !("attr" in row)) return yield* Effect.die("no state row");
-    yield* state.set({
-      ...key,
-      value: { ...row, status: "creating", attr: undefined } as typeof row,
-    });
+    yield* forgetAttributes(stack, "Interrupted");
 
     // A name the user chose is no proof of ownership, so the engine refuses
     // instead of claiming it, and nothing new is created.

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import type { DokployOpContext } from "@distilled.cloud/dokploy";
 import { credentials } from "@distilled.cloud/dokploy/Credentials";
 import { Effect, Layer, Redacted } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
@@ -50,3 +51,14 @@ export const fakeDokploy = (routes: Record<string, Reply | (() => Reply)>) => {
   );
   return { layer, calls };
 };
+
+/** A call into the API layer: it needs the SDK's credentials and HTTP client, nothing more. */
+export type ApiCall<A = unknown, E = unknown> = Effect.Effect<A, E, DokployOpContext>;
+
+/** Run `call` against a fake Dokploy that answers `procedure` with `reply`. */
+export const against = <A, E>(procedure: string, reply: Reply, call: ApiCall<A, E>) =>
+  Effect.provide(call, fakeDokploy({ [procedure]: reply }).layer);
+
+/** What `call` fails with against a fake Dokploy that answers `procedure` with `reply`. */
+export const failAgainst = <A, E>(procedure: string, reply: Reply, call: ApiCall<A, E>) =>
+  Effect.flip(against(procedure, reply, call));

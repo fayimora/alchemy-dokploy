@@ -6,14 +6,14 @@ import { RequestFailed } from "../src/api/errors.ts";
 import * as ProjectApi from "../src/api/project.ts";
 import * as SettingsApi from "../src/api/settings.ts";
 import * as TagApi from "../src/api/tag.ts";
-import { fakeDokploy, fixtureReply, type Reply } from "./fakeDokploy.ts";
-
-/** Run `effect` against a fake Dokploy that answers `procedure` with `reply`. */
-const against = <A, E>(procedure: string, reply: Reply, effect: Effect.Effect<A, E, any>) =>
-  effect.pipe(Effect.provide(fakeDokploy({ [procedure]: reply }).layer)) as Effect.Effect<A, E>;
-
-const fail = <A, E>(procedure: string, reply: Reply, effect: Effect.Effect<A, E, any>) =>
-  Effect.flip(against(procedure, reply, effect));
+import {
+  against,
+  failAgainst,
+  fakeDokploy,
+  fixtureReply,
+  type ApiCall,
+  type Reply,
+} from "./fakeDokploy.ts";
 
 describe("decoding", () => {
   it.effect("keeps only the fields the provider reads", () =>
@@ -36,7 +36,7 @@ describe("decoding", () => {
 
   it.effect("names the operation and the failing field, never the value", () =>
     Effect.gen(function* () {
-      const error = yield* fail(
+      const error = yield* failAgainst(
         "tag.one",
         { status: 200, body: { tagId: 4242, name: "very-secret-value", color: null } },
         TagApi.one("some-id"),
@@ -53,7 +53,7 @@ describe("decoding", () => {
 
   it.effect("names a path inside an array", () =>
     Effect.gen(function* () {
-      const error = yield* fail(
+      const error = yield* failAgainst(
         "tag.all",
         {
           status: 200,
@@ -87,7 +87,7 @@ describe("error mapping", () => {
   it.effect("turns a tag name clash into TagNameTaken without the SQL", () =>
     Effect.gen(function* () {
       const reply = fixtureReply("tag.create.duplicate");
-      const error = yield* fail("tag.create", reply, TagApi.create({ name: "probe-tag" }));
+      const error = yield* failAgainst("tag.create", reply, TagApi.create({ name: "probe-tag" }));
       expect(error._tag).toBe("Dokploy.TagNameTaken");
       const shown = `${error.message} ${JSON.stringify(error)}`;
       expect(shown).not.toContain("insert");
@@ -98,7 +98,7 @@ describe("error mapping", () => {
 
   it.effect("turns a duplicate tag assignment into TagAlreadyAssigned", () =>
     Effect.gen(function* () {
-      const error = yield* fail(
+      const error = yield* failAgainst(
         "tag.assignToProject",
         fixtureReply("tag.assignToProject.duplicate"),
         TagApi.assignToProject({ projectId: "p", tagId: "t" }),
@@ -112,7 +112,7 @@ describe("error mapping", () => {
     ["project.remove", "project.remove.not-found", () => ProjectApi.remove("probe-missing-id")],
   ] as const)("reads a 404 from %s as ProjectNotFound", ([procedure, fixture, call]) =>
     Effect.gen(function* () {
-      const error = yield* fail(procedure, fixtureReply(fixture), call());
+      const error = yield* failAgainst(procedure, fixtureReply(fixture), call());
       expect(error).toMatchObject({
         _tag: "Dokploy.ProjectNotFound",
         projectId: "probe-missing-id",
@@ -122,7 +122,7 @@ describe("error mapping", () => {
 
   it.effect("reads a 404 from environment.one as EnvironmentNotFound", () =>
     Effect.gen(function* () {
-      const error = yield* fail(
+      const error = yield* failAgainst(
         "environment.one",
         fixtureReply("environment.one.not-found"),
         EnvironmentApi.one("probe-missing-id"),
@@ -141,14 +141,14 @@ describe("error mapping", () => {
           data: { code: "NOT_FOUND", httpStatus: 404, path: "tag.one" },
         },
       };
-      const error = yield* fail("tag.one", reply, TagApi.one("missing"));
+      const error = yield* failAgainst("tag.one", reply, TagApi.one("missing"));
       expect(error).toMatchObject({ _tag: "Dokploy.TagNotFound", tagId: "missing" });
     }),
   );
 
   it.effect("does not read a 404 from something other than Dokploy as absent", () =>
     Effect.gen(function* () {
-      const error = yield* fail(
+      const error = yield* failAgainst(
         "project.one",
         { status: 404, body: "<html>Not Found</html>" },
         ProjectApi.one("p"),
@@ -159,7 +159,7 @@ describe("error mapping", () => {
 
   it.effect("does not read a missing environment on update as absent", () =>
     Effect.gen(function* () {
-      const error = yield* fail(
+      const error = yield* failAgainst(
         "environment.update",
         fixtureReply("environment.update.not-found"),
         EnvironmentApi.update({ environmentId: "probe-missing-id", description: "probe" }),
@@ -174,13 +174,13 @@ describe("error mapping", () => {
 
   it.effect("never reads 401 or 403 as absent", () =>
     Effect.gen(function* () {
-      const unauthorized = yield* fail(
+      const unauthorized = yield* failAgainst(
         "project.all",
         fixtureReply("project.all.invalid-key"),
         ProjectApi.all(),
       );
       expect(unauthorized).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "Unauthorized" });
-      const forbidden = yield* fail(
+      const forbidden = yield* failAgainst(
         "tag.one",
         { status: 403, body: { message: "Tag not found", code: "FORBIDDEN" } },
         TagApi.one("t"),
@@ -191,7 +191,7 @@ describe("error mapping", () => {
 
   it.effect("maps the default environment guards", () =>
     Effect.gen(function* () {
-      const removal = yield* fail(
+      const removal = yield* failAgainst(
         "environment.remove",
         fixtureReply("environment.remove.default"),
         EnvironmentApi.remove("e"),
@@ -200,7 +200,7 @@ describe("error mapping", () => {
         _tag: "Dokploy.DefaultEnvironmentProtected",
         change: "remove",
       });
-      const rename = yield* fail(
+      const rename = yield* failAgainst(
         "environment.update",
         fixtureReply("environment.update.rename-default"),
         EnvironmentApi.update({ environmentId: "e", name: "staging" }),
@@ -209,7 +209,7 @@ describe("error mapping", () => {
         _tag: "Dokploy.DefaultEnvironmentProtected",
         change: "rename",
       });
-      const reserved = yield* fail(
+      const reserved = yield* failAgainst(
         "environment.create",
         fixtureReply("environment.create.production"),
         EnvironmentApi.create({ projectId: "p", name: "production" }),
@@ -224,7 +224,7 @@ describe("error text", () => {
 
   it.effect("keeps none of Dokploy's text in RequestFailed", () =>
     Effect.gen(function* () {
-      const error = yield* fail(
+      const error = yield* failAgainst(
         "project.update",
         {
           status: 400,
@@ -241,7 +241,7 @@ describe("error text", () => {
 
   it.effect("describes a known refusal in the provider's own words", () =>
     Effect.gen(function* () {
-      const error = yield* fail(
+      const error = yield* failAgainst(
         "environment.update",
         fixtureReply("environment.update.not-found"),
         EnvironmentApi.update({ environmentId: "e", description: "d" }),
@@ -253,14 +253,11 @@ describe("error text", () => {
   );
 
   it.effect.each([
-    [
-      "tag.update",
-      (): Effect.Effect<unknown, unknown, any> => TagApi.update({ tagId: "t", name: "n" }),
-    ],
-    ["tag.remove", (): Effect.Effect<unknown, unknown, any> => TagApi.remove("t")],
+    ["tag.update", (): ApiCall => TagApi.update({ tagId: "t", name: "n" })],
+    ["tag.remove", (): ApiCall => TagApi.remove("t")],
   ] as const)("reads a 404 from %s as not found or not permitted", ([procedure, call]) =>
     Effect.gen(function* () {
-      const error = yield* fail(
+      const error = yield* failAgainst(
         procedure,
         {
           status: 404,
@@ -281,16 +278,12 @@ describe("error text", () => {
   );
 
   it.effect.each([
-    [
-      "project.one",
-      "Project not found",
-      (): Effect.Effect<unknown, unknown, any> => ProjectApi.one("p"),
-    ],
-    ["tag.one", "Tag not found", (): Effect.Effect<unknown, unknown, any> => TagApi.one("t")],
+    ["project.one", "Project not found", (): ApiCall => ProjectApi.one("p")],
+    ["tag.one", "Tag not found", (): ApiCall => TagApi.one("t")],
   ] as const)("does not read a plain-text 404 from %s as absent", ([procedure, text, call]) =>
     Effect.gen(function* () {
       // The same words Dokploy uses, but as a plain-text page from a proxy.
-      const error = yield* fail(procedure, { status: 404, body: text }, call());
+      const error = yield* failAgainst(procedure, { status: 404, body: text }, call());
       expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed" });
     }),
   );

@@ -1,22 +1,23 @@
-import * as Test from "@alchemy.run/test/Vitest";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as State from "alchemy/State";
 import { Effect, Redacted, Schema } from "effect";
-import * as EnvironmentApi from "../src/api/environment.ts";
-import { mutation } from "../src/api/operation.ts";
-import * as ProjectApi from "../src/api/project.ts";
-import { apiClients, Environment, Project, providers, Tag } from "../src/index.ts";
-import { envKeys, serializeEnv, type EnvMap } from "../src/internal/Env.ts";
-import { failure, failureTag, removeLeftovers, TEST_PREFIX } from "./helpers.ts";
+import * as EnvironmentApi from "../../src/api/environment.ts";
+import { mutation } from "../../src/api/operation.ts";
+import * as ProjectApi from "../../src/api/project.ts";
+import { Environment, Project, Tag } from "../../src/index.ts";
+import { envKeys, serializeEnv, type EnvMap } from "../../src/internal/Env.ts";
+import {
+  failure,
+  failureTag,
+  forgetAttributes,
+  liveTest,
+  stateKey,
+  TEST_PREFIX,
+} from "./helpers.ts";
 
-const { test, beforeAll, afterAll } = Test.make({ providers: providers() });
-
-beforeAll(removeLeftovers.pipe(Effect.provide(apiClients())));
-afterAll(removeLeftovers.pipe(Effect.provide(apiClients())));
-
-type Stack = { readonly name: string; readonly stage: string };
+const { test } = liveTest();
 
 const findEnvironment = (environmentId: string) =>
   EnvironmentApi.one(environmentId).pipe(
@@ -42,23 +43,8 @@ const scratchProject = (suffix: string) =>
 const sameEnv = (live: Redacted.Redacted<string>, env: EnvMap) =>
   Effect.map(serializeEnv(env), (expected) => Redacted.value(live) === Redacted.value(expected));
 
-const stateKey = (stack: Stack, fqn: string) => ({ stack: stack.name, stage: stack.stage, fqn });
-
-/** Rewrite a state row as a crash between the create call and the state write leaves it. */
-const forgetAttributes = (stack: Stack, fqn: string) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    const row = yield* state.get(stateKey(stack, fqn));
-    if (row === undefined || !("attr" in row)) return yield* Effect.die("no state row");
-    yield* state.set({
-      ...stateKey(stack, fqn),
-      value: { ...row, status: "creating", attr: undefined } as typeof row,
-    });
-  });
-
 test.provider("creates, plans a no-op, updates in place and deletes", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const project = yield* scratchProject("environment-lifecycle");
     const projectId = project.projectId;
     const env = { PLAIN: "it's # here", SECRET: Redacted.make("first-secret") };
@@ -120,7 +106,6 @@ test.provider("creates, plans a no-op, updates in place and deletes", (stack) =>
 
 test.provider("replaces the environment when its project changes", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const from = yield* scratchProject("environment-from");
     const to = yield* scratchProject("environment-to");
     const name = `${TEST_PREFIX}env-moved`;
@@ -143,7 +128,6 @@ test.provider("replaces the environment when its project changes", (stack) =>
 
 test.provider("refuses the name production and the default environment", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const { project, environment } = yield* ProjectApi.create({
       name: `${TEST_PREFIX}environment-production`,
     });
@@ -178,7 +162,6 @@ test.provider("refuses the name production and the default environment", (stack)
 // the test name, so this title keeps it inside the cleanup prefix.
 test.provider("alchemy-test generated environment survives a crash before its state", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const project = yield* scratchProject("environment-crashed");
     const projectId = project.projectId;
     const props = { projectId, env: { LEVEL: "one" } };
@@ -206,7 +189,6 @@ test.provider("alchemy-test generated environment survives a crash before its st
 
 test.provider("creates a second environment rather than claim one by a chosen name", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const project = yield* scratchProject("environment-chosen-name");
     const projectId = project.projectId;
     const name = `${TEST_PREFIX}env-chosen`;
@@ -228,7 +210,6 @@ test.provider("creates a second environment rather than claim one by a chosen na
 
 test.provider("adopts an environment by id only when asked and keeps it on destroy", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const project = yield* scratchProject("environment-adopted");
     const projectId = project.projectId;
     const made = yield* EnvironmentApi.create({
@@ -311,7 +292,6 @@ test.provider("adopts an environment by id only when asked and keeps it on destr
 
 test.provider("refuses to adopt an environment from another project", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const declared = yield* scratchProject("environment-declared");
     const other = yield* scratchProject("environment-other");
     const foreign = yield* EnvironmentApi.create({
@@ -342,7 +322,6 @@ test.provider("refuses to adopt an environment from another project", (stack) =>
 
 test.provider("refuses to delete an environment that holds a service", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const project = yield* scratchProject("environment-busy");
     const created = yield* stack.deploy(
       Environment("Busy", { projectId: project.projectId, name: `${TEST_PREFIX}env-busy` }),
@@ -377,7 +356,6 @@ test.provider("refuses to delete an environment that holds a service", (stack) =
 
 test.provider("refuses to change an environment whose state names another target", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const project = yield* scratchProject("environment-target");
     const projectId = project.projectId;
     const name = `${TEST_PREFIX}env-target`;
@@ -419,7 +397,6 @@ test.provider("refuses to change an environment whose state names another target
 
 test.provider("checks the environment id before applying resolved props", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const project = yield* scratchProject("environment-pinned");
     const projectId = project.projectId;
     const first = yield* EnvironmentApi.create({ projectId, name: `${TEST_PREFIX}env-pin-a` });
@@ -449,7 +426,6 @@ test.provider("checks the environment id before applying resolved props", (stack
 
 test.provider("replaces an environment removed outside the stack", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const project = yield* scratchProject("environment-removed");
     const projectId = project.projectId;
     const name = `${TEST_PREFIX}env-removed`;
@@ -473,7 +449,6 @@ test.provider("replaces an environment removed outside the stack", (stack) =>
 
 test.provider("looks an environment up by id without managing it", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const project = yield* scratchProject("environment-lookup");
     const made = yield* EnvironmentApi.create({
       projectId: project.projectId,
@@ -497,7 +472,6 @@ test.provider("looks an environment up by id without managing it", (stack) =>
 
 test.provider("destroys a project after its environments", (stack) =>
   Effect.gen(function* () {
-    yield* stack.destroy();
     const program = Effect.gen(function* () {
       const project = yield* Project("App", { name: `${TEST_PREFIX}environment-stack` });
       const staging = yield* Environment("Staging", {
