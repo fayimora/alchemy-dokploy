@@ -55,10 +55,17 @@ export const readTargetRecord = (path: string = TARGET_RECORD_PATH): TargetRecor
 };
 
 const getJson = async (url: string, apiKey: string): Promise<unknown> => {
-  const response = await fetch(url, {
-    headers: { "x-api-key": apiKey, accept: "application/json" },
-    signal: AbortSignal.timeout(15_000),
-  });
+  let response: Response;
+  try {
+    // `fetch` keeps `x-api-key` on a redirect to another origin, so none is followed.
+    response = await fetch(url, {
+      headers: { "x-api-key": apiKey, accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    return refuse(`${new URL(url).pathname} could not be read, or answered with a redirect.`);
+  }
   if (!response.ok) {
     return refuse(`${new URL(url).pathname} answered ${response.status}.`);
   }

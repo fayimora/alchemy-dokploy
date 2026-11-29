@@ -2,11 +2,11 @@ import { CredentialsStoreLive } from "alchemy/Auth/Credentials";
 import { ProfileStoreLive } from "alchemy/Auth/Profile";
 import * as Provider from "alchemy/Provider";
 import { Layer } from "effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { DokployAuth } from "./AuthProvider.ts";
 import { fromAuthProvider } from "./Credentials.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
 import { Target } from "./internal/Target.ts";
+import { transport } from "./internal/Transport.ts";
 import { Project, ProjectProvider } from "./Project.ts";
 import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
 import { Tag, TagProvider } from "./Tag.ts";
@@ -47,12 +47,13 @@ export const providers = () =>
 /**
  * The services the API layer under `src/api/` needs, without the resource
  * providers: the credentials from the Dokploy auth provider, an HTTP client
- * and the target the credentials reach. `providers()` includes it.
+ * that refuses redirects, and the target the credentials reach.
+ * `providers()` includes it.
  */
 export const apiClients = () =>
   Target.layer.pipe(
     Layer.provideMerge(fromAuthProvider()),
-    Layer.provideMerge(FetchHttpClient.layer),
+    Layer.provideMerge(transport),
     Layer.provideMerge(DokployAuth),
     Layer.provideMerge(ProfileStoreLive),
     Layer.provideMerge(CredentialsStoreLive),
