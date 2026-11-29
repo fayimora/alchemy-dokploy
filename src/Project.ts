@@ -594,7 +594,9 @@ const checkStillOwned = Effect.fn(function* (
 
 export const ProjectProvider = () =>
   Provider.succeed(Project, {
-    stables: ["projectId", "defaultEnvironmentId", "target"],
+    // Physical ids only: the engine finds a lookup of a managed resource by
+    // comparing each one with ===, which an object read back from state fails.
+    stables: ["projectId", "defaultEnvironmentId"],
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new ProjectRenameUnsupported({ fqn, formerFqns }));

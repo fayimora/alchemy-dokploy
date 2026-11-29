@@ -187,7 +187,9 @@ const refuseMarker = (link: ProjectApi.ProjectTagLink) =>
 
 export const ProjectTagProvider = () =>
   Provider.succeed(ProjectTag, {
-    stables: ["projectId", "tagId", "target"],
+    // Physical ids only: the engine finds a lookup of a managed resource by
+    // comparing each one with ===, which an object read back from state fails.
+    stables: ["projectId", "tagId"],
 
     diff: Effect.fn(function* ({ fqn, news, olds, output }) {
       yield* refuseRename(

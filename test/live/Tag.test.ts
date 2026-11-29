@@ -2,13 +2,15 @@ import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as State from "alchemy/State";
 import { Effect } from "effect";
+import * as ProjectApi from "../../src/api/project.ts";
 import * as TagApi from "../../src/api/tag.ts";
-import { Tag } from "../../src/index.ts";
+import { Project, ProjectTag, Tag } from "../../src/index.ts";
 import {
   failure,
   failureTag,
   forgetAttributes,
   liveTest,
+  serializeState,
   stateKey,
   TEST_PREFIX,
 } from "./helpers.ts";
@@ -87,6 +89,41 @@ test.provider("looks a tag up by id and by name without managing it", (stack) =>
     yield* stack.destroy();
     expect((yield* TagApi.one(foreign.tagId)).name).toBe(name);
     yield* TagApi.remove(foreign.tagId);
+  }),
+);
+
+test.provider("refuses a lookup that finds a tag the stack manages", (stack) =>
+  Effect.gen(function* () {
+    const name = `${TEST_PREFIX}tag-looked-up`;
+    const projectName = `${TEST_PREFIX}project-looked-up`;
+    const created = yield* stack.deploy(
+      Effect.gen(function* () {
+        const project = yield* Project("App", { name: projectName });
+        const tag = yield* Tag("Team", { name });
+        return { project, tag };
+      }),
+    );
+    yield* serializeState(stack);
+
+    // The declaration of the tag is gone, and a lookup of it feeds a new
+    // link, so the deploy would attach the tag and then delete it.
+    const looked = Effect.gen(function* () {
+      const project = yield* Project("App", { name: projectName });
+      yield* ProjectTag("Link", {
+        projectId: project.projectId,
+        tagId: Tag.lookup({ name }).tagId,
+      });
+    });
+    expect(yield* failure(stack.deploy(looked))).toMatchObject({
+      _tag: "LookupOfManagedResourceError",
+      fqn: "Team",
+    });
+    expect((yield* TagApi.one(created.tag.tagId)).name).toBe(name);
+    const project = yield* ProjectApi.one(created.project.projectId);
+    expect(project.projectTags.map((link) => link.tagId)).toEqual([created.project.markerTagId]);
+
+    yield* stack.destroy();
+    expect(yield* absent(created.tag.tagId)).toBe(true);
   }),
 );
 

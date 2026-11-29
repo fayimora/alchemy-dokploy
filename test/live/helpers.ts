@@ -118,6 +118,24 @@ export const forgetAttributes = (stack: StackName, fqn: string) =>
     });
   });
 
+/**
+ * Write every state row of the stack back as it reads from a store that
+ * serializes them, such as local state: equal values, but no object shared
+ * with the provider that wrote them.
+ */
+export const serializeState = (stack: StackName) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const fqns = yield* state.list({ stack: stack.name, stage: stack.stage });
+    yield* Effect.forEach(fqns, (fqn) =>
+      Effect.flatMap(state.get(stateKey(stack, fqn)), (row) =>
+        row === undefined
+          ? Effect.void
+          : state.set({ ...stateKey(stack, fqn), value: JSON.parse(JSON.stringify(row)) }),
+      ),
+    );
+  });
+
 /** Rewrite the attributes in a state row, as a run that stopped part way leaves them. */
 export const rewriteAttributes = (
   stack: StackName,

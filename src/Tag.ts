@@ -147,7 +147,9 @@ const tagExists = (target: TargetStamp, tagId: string) =>
 
 export const TagProvider = () =>
   Provider.succeed(Tag, {
-    stables: ["tagId", "target"],
+    // Physical ids only: the engine finds a lookup of a managed resource by
+    // comparing each one with ===, which an object read back from state fails.
+    stables: ["tagId"],
 
     diff: Effect.fn(function* ({ fqn, output }) {
       yield* refuseRename(fqn, (formerFqns) => new TagRenameUnsupported({ fqn, formerFqns }));

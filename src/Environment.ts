@@ -354,7 +354,9 @@ const toAttributes = (
 
 export const EnvironmentProvider = () =>
   Provider.succeed(Environment, {
-    stables: ["environmentId", "projectId", "target"],
+    // Physical ids only: the engine finds a lookup of a managed resource by
+    // comparing each one with ===, which an object read back from state fails.
+    stables: ["environmentId", "projectId"],
 
     diff: Effect.fn(function* ({ fqn, news, output }) {
       yield* refuseRename(
