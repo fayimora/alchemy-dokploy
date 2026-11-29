@@ -522,6 +522,34 @@ test.provider("does not claim a refused candidate once the declaration drops its
   }),
 );
 
+test.provider("fails before applying anything when the project id does not exist", (stack) =>
+  Effect.gen(function* () {
+    const missing = `${TEST_PREFIX}no-such-project`;
+    const tagName = `${TEST_PREFIX}tag-beside-missing`;
+    const program = Effect.gen(function* () {
+      yield* Tag("Beside", { name: tagName });
+      return yield* Project("Missing", { projectId: missing });
+    });
+    expect(yield* failure(stack.plan(program))).toMatchObject({
+      _tag: "Dokploy.ProjectNotFound",
+      projectId: missing,
+    });
+    expect(yield* failureTag(stack.deploy(program))).toBe("Dokploy.ProjectNotFound");
+    expect((yield* TagApi.all()).filter((tag) => tag.name === tagName)).toEqual([]);
+
+    // With a prop known only once the tag exists, the id is checked during
+    // the deploy instead, and the attempt it leaves in state is destroyed
+    // as one that found nothing.
+    const deferred = Effect.gen(function* () {
+      const tag = yield* Tag("Beside", { name: tagName });
+      return yield* Project("Missing", { projectId: missing, description: tag.name });
+    });
+    expect(yield* failureTag(stack.deploy(deferred))).toBe("Dokploy.ProjectNotFound");
+    expect(yield* failureTag(stack.destroy())).toBe("success");
+    expect((yield* TagApi.all()).filter((tag) => tag.name === tagName)).toEqual([]);
+  }),
+);
+
 test.provider("refuses to delete a project that holds another environment", (stack) =>
   Effect.gen(function* () {
     const created = yield* stack.deploy(

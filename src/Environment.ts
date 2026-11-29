@@ -9,6 +9,7 @@ import * as ProjectApi from "./api/project.ts";
 import { adoptedDeletion } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -32,7 +33,8 @@ export interface EnvironmentProps {
   /**
    * The id of an existing environment to adopt. Needs `adopt(true)` on the
    * declaration. The first deploy changes nothing; later deploys apply the
-   * other props. Cannot change once deployed.
+   * other props. Cannot change once deployed. An id that names no
+   * environment fails before anything in the stack is applied.
    */
   environmentId?: string;
   /** Delete the environment on destroy even though it was adopted. An adopted environment is kept by default. */
@@ -353,7 +355,7 @@ export const EnvironmentProvider = () =>
       return changed ? { action: "update" as const } : undefined;
     }),
 
-    read: Effect.fn(function* ({ id, instanceId, olds, output, previous }) {
+    read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);
@@ -368,7 +370,16 @@ export const EnvironmentProvider = () =>
 
       if (olds.environmentId !== undefined) {
         const live = yield* findEnvironment(olds.environmentId);
-        if (live === undefined) return undefined;
+        // A fresh declaration cannot create an environment it names by id,
+        // so a missing one fails the deploy plan before anything is applied.
+        // An attempt the state records, as a destroy recovers it, is just
+        // gone.
+        if (live === undefined) {
+          if ((yield* stateRow(fqn)) !== undefined) return undefined;
+          return yield* new EnvironmentApi.EnvironmentNotFound({
+            environmentId: olds.environmentId,
+          });
+        }
         // Only a candidate. Reconcile refuses a default environment, another
         // project or organization, or dropped env keys before it writes
         // anything, and destroy never acts on a candidate. Refusing here

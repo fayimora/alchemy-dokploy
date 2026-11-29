@@ -6,6 +6,7 @@ import { Effect, Redacted, Schema } from "effect";
 import * as EnvironmentApi from "../../src/api/environment.ts";
 import { mutation } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
+import * as TagApi from "../../src/api/tag.ts";
 import { Environment, Project, Tag } from "../../src/index.ts";
 import { envKeys, serializeEnv, type EnvMap } from "../../src/internal/Env.ts";
 import {
@@ -328,6 +329,41 @@ test.provider("does not claim a refused candidate once the declaration drops its
     // Removing the resource leaves the candidate alone.
     yield* stack.destroy();
     expect((yield* findEnvironment(environmentId))!.description).toBe("made by hand");
+    yield* ProjectApi.remove(projectId);
+  }),
+);
+
+test.provider("fails before applying anything when the environment id does not exist", (stack) =>
+  Effect.gen(function* () {
+    const project = yield* scratchProject("environment-missing");
+    const projectId = project.projectId;
+    const missing = `${TEST_PREFIX}no-such-environment`;
+    const tagName = `${TEST_PREFIX}tag-beside-missing-env`;
+    const program = Effect.gen(function* () {
+      yield* Tag("Beside", { name: tagName });
+      return yield* Environment("Missing", { projectId, environmentId: missing });
+    });
+    expect(yield* failure(stack.plan(program))).toMatchObject({
+      _tag: "Dokploy.EnvironmentNotFound",
+      environmentId: missing,
+    });
+    expect(yield* failureTag(stack.deploy(program))).toBe("Dokploy.EnvironmentNotFound");
+    expect((yield* TagApi.all()).filter((tag) => tag.name === tagName)).toEqual([]);
+
+    // With a prop known only once the tag exists, the id is checked during
+    // the deploy instead, and the attempt it leaves in state is destroyed
+    // as one that found nothing.
+    const deferred = Effect.gen(function* () {
+      const tag = yield* Tag("Beside", { name: tagName });
+      return yield* Environment("Missing", {
+        projectId,
+        environmentId: missing,
+        description: tag.name,
+      });
+    });
+    expect(yield* failureTag(stack.deploy(deferred))).toBe("Dokploy.EnvironmentNotFound");
+    expect(yield* failureTag(stack.destroy())).toBe("success");
+    expect((yield* ProjectApi.one(projectId)).environments).toHaveLength(1);
     yield* ProjectApi.remove(projectId);
   }),
 );

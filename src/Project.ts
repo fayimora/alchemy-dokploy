@@ -25,6 +25,7 @@ import {
   verifiedMarker,
   type Owner,
 } from "./internal/ProjectMarker.ts";
+import { stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -59,7 +60,8 @@ export interface ProjectProps {
   /**
    * The id of an existing project to adopt. Needs `adopt(true)` on the
    * declaration. The first deploy only attaches the ownership marker; later
-   * deploys apply the other props. Cannot change once deployed.
+   * deploys apply the other props. Cannot change once deployed. An id that
+   * names no project fails before anything in the stack is applied.
    *
    * It also recovers this resource's own project after its state is lost:
    * a project whose ownership marker names this stack, stage and logical id
@@ -659,7 +661,13 @@ export const ProjectProvider = () =>
 
       if (props.projectId !== undefined) {
         const live = yield* findProject(props.projectId);
-        if (live === undefined) return undefined;
+        // A fresh declaration cannot create a project it names by id, so a
+        // missing one fails the deploy plan before anything is applied. An
+        // attempt the state records, as a destroy recovers it, is just gone.
+        if (live === undefined) {
+          if ((yield* stateRow(fqn)) !== undefined) return undefined;
+          return yield* new ProjectApi.ProjectNotFound({ projectId: props.projectId });
+        }
         const environment = yield* defaultEnvironmentOf(live);
         // The declaration names the project, so a marker for this stack,
         // stage and logical id proves it is this resource's, as after lost
