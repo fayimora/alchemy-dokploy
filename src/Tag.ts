@@ -4,7 +4,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Effect } from "effect";
 import * as TagApi from "./api/tag.ts";
-import { adoptedDeletion } from "./internal/Adoption.ts";
+import { keptOnDestroy } from "./internal/Adoption.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
@@ -17,13 +17,6 @@ export interface TagProps {
   name?: string;
   /** Display color, for example `#336699`. Left as it is in Dokploy when omitted. */
   color?: string;
-  /**
-   * Delete the tag on destroy even though it was adopted. An adopted tag is
-   * kept by default, because it existed before this stack took it over.
-   * `RemovalPolicy.destroy()` cannot express this: the delete hook does not
-   * see the removal policy, and `"destroy"` is also the default.
-   */
-  deleteAdopted?: boolean;
 }
 
 export interface TagAttributes {
@@ -53,8 +46,8 @@ export type Tag = Resource<"Dokploy.Tag", TagProps, TagAttributes, never, Provid
  *
  * A tag with no prior state is found by name. That match is not proof of
  * ownership, so deploying over an existing tag fails unless the declaration
- * is wrapped in `adopt(true)`. An adopted tag is kept on destroy unless
- * `deleteAdopted` is set.
+ * is wrapped in `adopt(true)`. An adopted tag is never deleted: it existed
+ * before this stack took it over.
  *
  * A tag removed outside the stack is replaced with a new one on the next
  * deploy, so whatever uses its id is replanned.
@@ -175,16 +168,16 @@ export const TagProvider = () =>
       return toAttributes(updated, observed);
     }),
 
-    delete: Effect.fn(function* ({ olds, output, session }) {
+    delete: Effect.fn(function* ({ output, session }) {
       const target = yield* Target;
       yield* target.bind(output.target);
-      const deletion = adoptedDeletion(output, olds);
-      if (deletion === "unclaimed") {
+      const kept = keptOnDestroy(output);
+      if (kept === "unclaimed") {
         yield* session.note(`Left tag ${output.name} alone: its adoption never completed.`);
         return;
       }
-      if (deletion === "keep") {
-        yield* session.note(`Kept adopted tag ${output.name}. Set deleteAdopted to delete it.`);
+      if (kept === "adopted") {
+        yield* session.note(`Kept adopted tag ${output.name}.`);
         return;
       }
       yield* target.assertDeletable;

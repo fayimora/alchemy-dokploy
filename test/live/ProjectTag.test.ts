@@ -134,12 +134,18 @@ test.provider("refuses an existing link it did not make unless adopted", (stack)
     expect(yield* failureTag(stack.deploy(program))).toBe("OwnedBySomeoneElse");
 
     const adopted = yield* stack.deploy(program.pipe(adopt(true)));
-    expect(adopted).toMatchObject({ projectId: project.projectId, tagId: tag.tagId });
+    expect(adopted).toMatchObject({
+      projectId: project.projectId,
+      tagId: tag.tagId,
+      adopted: true,
+    });
+    // Destroying an adopted link leaves the tag attached.
     yield* stack.destroy();
-    expect(yield* tagIdsOf(project.projectId)).toEqual([]);
+    expect(yield* tagIdsOf(project.projectId)).toEqual([tag.tagId]);
 
     // Removing a link that is already gone, or whose project is gone, succeeds.
-    yield* stack.deploy(program);
+    yield* TagApi.removeFromProject({ projectId: project.projectId, tagId: tag.tagId });
+    expect((yield* stack.deploy(program)).adopted).toBe(false);
     yield* ProjectApi.remove(project.projectId);
     yield* stack.destroy();
     yield* TagApi.remove(tag.tagId);

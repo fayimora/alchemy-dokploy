@@ -10,7 +10,7 @@ import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
 import * as UserApi from "./api/user.ts";
-import { adoptedDeletion } from "./internal/Adoption.ts";
+import { keptOnDestroy } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { parseInstanceUrl } from "./internal/InstanceUrl.ts";
@@ -68,11 +68,6 @@ export interface ProjectProps {
    * is taken back without `adopt(true)`.
    */
   projectId?: string;
-  /**
-   * Delete the project on destroy even though it was adopted. An adopted
-   * project is kept by default, and only its ownership marker is removed.
-   */
-  deleteAdopted?: boolean;
 }
 
 export interface ProjectAttributes {
@@ -141,9 +136,9 @@ export type Project = Resource<
  * Destroy deletes the project only when it holds nothing but its default
  * environment and that environment has no services, only with an owner or
  * admin key, and only while its one marker is still the one this resource
- * recorded. An adopted project is kept unless `deleteAdopted` is set. A project
- * removed outside the stack is replaced with a new one on the next deploy,
- * unless the declaration names it by id. The logical id cannot be renamed
+ * recorded. An adopted project is never deleted: destroy removes only its
+ * ownership marker. A project removed outside the stack is replaced with a
+ * new one on the next deploy, unless the declaration names it by id. The logical id cannot be renamed
  * with `renamedFrom`: the deploy fails with {@link ProjectRenameUnsupported}
  * before anything changes.
  *
@@ -903,19 +898,19 @@ export const ProjectProvider = () =>
       } satisfies ProjectAttributes;
     }),
 
-    delete: Effect.fn(function* ({ id, fqn, instanceId, olds, output, session, force }) {
+    delete: Effect.fn(function* ({ id, fqn, instanceId, output, session, force }) {
       const target = yield* Target;
       yield* target.bind(output.target);
-      const deletion = adoptedDeletion(output, olds);
-      if (deletion === "unclaimed") {
+      const kept = keptOnDestroy(output);
+      if (kept === "unclaimed") {
         yield* session.note(`Left project ${output.name} alone: its adoption never completed.`);
         return;
       }
-      if (deletion === "keep") {
+      if (kept === "adopted") {
         const owner = yield* currentOwner(fqn);
         yield* target.assertDeletable;
         yield* removeMarker(output.markerTagId, output.projectId, owner);
-        yield* session.note(`Kept adopted project ${output.name}. Set deleteAdopted to delete it.`);
+        yield* session.note(`Kept adopted project ${output.name} and removed its marker.`);
         return;
       }
       const live = yield* findProject(output.projectId);

@@ -63,22 +63,6 @@ test.provider("refuses a tag it does not own and adopts it only when asked", (st
   }),
 );
 
-test.provider("deletes an adopted tag when deleteAdopted is set", (stack) =>
-  Effect.gen(function* () {
-    const name = `${TEST_PREFIX}tag-adopted-deleted`;
-    const foreign = yield* TagApi.create({ name });
-
-    const adopted = yield* stack.deploy(
-      Tag("Foreign", { name, deleteAdopted: true }).pipe(adopt(true)),
-    );
-    expect(adopted.tagId).toBe(foreign.tagId);
-    expect(adopted.adopted).toBe(true);
-
-    yield* stack.destroy();
-    expect(yield* absent(foreign.tagId)).toBe(true);
-  }),
-);
-
 test.provider("looks a tag up by id and by name without managing it", (stack) =>
   Effect.gen(function* () {
     const name = `${TEST_PREFIX}tag-lookup`;

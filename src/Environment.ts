@@ -6,7 +6,7 @@ import { Resource } from "alchemy/Resource";
 import { Data, Effect } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
-import { adoptedDeletion } from "./internal/Adoption.ts";
+import { keptOnDestroy } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { stateRow } from "./internal/StateRow.ts";
@@ -37,8 +37,6 @@ export interface EnvironmentProps {
    * environment fails before anything in the stack is applied.
    */
   environmentId?: string;
-  /** Delete the environment on destroy even though it was adopted. An adopted environment is kept by default. */
-  deleteAdopted?: boolean;
 }
 
 export interface EnvironmentAttributes {
@@ -89,9 +87,9 @@ export type Environment = Resource<
  * next to it. Adopt an existing environment by id instead.
  *
  * Destroy refuses an environment that still holds services. An adopted
- * environment is kept unless `deleteAdopted` is set. An environment removed
- * outside the stack is replaced with a new one on the next deploy, unless
- * the declaration names it by id.
+ * environment is never deleted. An environment removed outside the stack is
+ * replaced with a new one on the next deploy, unless the declaration names
+ * it by id.
  *
  * @example
  * ```typescript
@@ -535,18 +533,16 @@ export const EnvironmentProvider = () =>
       } satisfies EnvironmentAttributes;
     }),
 
-    delete: Effect.fn(function* ({ olds, output, session }) {
+    delete: Effect.fn(function* ({ output, session }) {
       const target = yield* Target;
       yield* target.bind(output.target);
-      const deletion = adoptedDeletion(output, olds);
-      if (deletion === "unclaimed") {
+      const kept = keptOnDestroy(output);
+      if (kept === "unclaimed") {
         yield* session.note(`Left environment ${output.name} alone: its adoption never completed.`);
         return;
       }
-      if (deletion === "keep") {
-        yield* session.note(
-          `Kept adopted environment ${output.name}. Set deleteAdopted to delete it.`,
-        );
+      if (kept === "adopted") {
+        yield* session.note(`Kept adopted environment ${output.name}.`);
         return;
       }
       // An environment goes with its project, so a missing project reads as

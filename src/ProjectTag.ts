@@ -6,7 +6,7 @@ import { isActionState, type ResourceState } from "alchemy/State";
 import { Data, Effect } from "effect";
 import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
-import { adoptedDeletion } from "./internal/Adoption.ts";
+import { keptOnDestroy } from "./internal/Adoption.ts";
 import { isMarkerName } from "./internal/ProjectMarker.ts";
 import { stateRow } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -24,10 +24,11 @@ export interface ProjectTagAttributes {
   tagId: string;
   /** The Dokploy instance and organization the link lives in. */
   target: TargetStamp;
+  /** Whether this stack adopted an existing link rather than making it. */
+  adopted: boolean;
   /**
    * Whether the claim is complete. An existing link found for adoption is
-   * only a candidate until its first deploy succeeds, and destroy never
-   * detaches a candidate.
+   * only a candidate until its first deploy succeeds.
    */
   claimed: boolean;
 }
@@ -46,7 +47,7 @@ export type ProjectTag = Resource<
  * already exists when no state records it is reported as someone else's,
  * because it may have been made in the dashboard, so taking it over needs
  * `adopt(true)`; a link that appears while a new one is being made fails
- * the deploy. Destroying an adopted link detaches the tag.
+ * the deploy. Destroying an adopted link leaves the tag attached.
  *
  * @example
  * ```typescript
@@ -210,6 +211,7 @@ export const ProjectTagProvider = () =>
         projectId: olds.projectId,
         tagId: olds.tagId,
         target: stamp,
+        adopted: true,
         claimed: false,
       });
     }),
@@ -232,6 +234,7 @@ export const ProjectTagProvider = () =>
         projectId: news.projectId,
         tagId: news.tagId,
         target: stamp,
+        adopted: output === undefined ? false : output.adopted !== false,
         claimed: true,
       } satisfies ProjectTagAttributes;
       const pair = { projectId: news.projectId, tagId: news.tagId };
@@ -261,10 +264,13 @@ export const ProjectTagProvider = () =>
     delete: Effect.fn(function* ({ output, session }) {
       const target = yield* Target;
       yield* target.bind(output.target);
-      // A link has no `adopted` flag or `deleteAdopted` prop: an adopted link
-      // is detached like one this resource made.
-      if (adoptedDeletion(output, undefined) === "unclaimed") {
+      const kept = keptOnDestroy(output);
+      if (kept === "unclaimed") {
         yield* session.note("Left the tag attached: the link's adoption never completed.");
+        return;
+      }
+      if (kept === "adopted") {
+        yield* session.note("Left the tag attached: the link was adopted.");
         return;
       }
       const link = yield* findLink(output.projectId, output.tagId);

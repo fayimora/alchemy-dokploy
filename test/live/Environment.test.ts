@@ -14,7 +14,6 @@ import {
   failureTag,
   forgetAttributes,
   liveTest,
-  rewriteAttributes,
   stateKey,
   TEST_PREFIX,
 } from "./helpers.ts";
@@ -240,17 +239,7 @@ test.provider("adopts an environment by id only when asked and keeps it on destr
     });
     expect(String((dropping as Error).message)).not.toContain("two");
 
-    // A refused adoption leaves nothing a destroy could act on, even with
-    // deleteAdopted set.
-    const deleting = Environment("Adopted", {
-      projectId,
-      environmentId,
-      env: { KEEP: "one" },
-      deleteAdopted: true,
-    });
-    expect(yield* failureTag(stack.deploy(deleting.pipe(adopt(true))))).toBe(
-      "Dokploy.EnvironmentAdoptionWouldDropEnvKeys",
-    );
+    // A refused adoption leaves nothing a destroy could act on.
     yield* stack.destroy();
     const untouched = (yield* findEnvironment(environmentId))!;
     expect(untouched.description).toBe("made by hand");
@@ -282,18 +271,37 @@ test.provider("adopts an environment by id only when asked and keeps it on destr
 
     yield* stack.destroy();
     expect((yield* findEnvironment(environmentId))!.environmentId).toBe(environmentId);
+    yield* ProjectApi.remove(projectId);
+  }),
+);
 
-    // Attributes with no `claimed` flag never authorize a delete, even with
-    // deleteAdopted set.
-    const deleteProps = { ...props, deleteAdopted: true };
-    yield* stack.deploy(Environment("Adopted", deleteProps).pipe(adopt(true)));
-    yield* rewriteAttributes(stack, "Adopted", ({ claimed: _, ...attr }) => attr);
-    yield* stack.destroy();
-    expect((yield* findEnvironment(environmentId))!.environmentId).toBe(environmentId);
+test.provider("destroy leaves an adopted project and environment, with their env", (stack) =>
+  Effect.gen(function* () {
+    const { project } = yield* ProjectApi.create({
+      name: `${TEST_PREFIX}project-kept`,
+      env: Redacted.make("SHARED=one"),
+    });
+    const projectId = project.projectId;
+    const made = yield* EnvironmentApi.create({ projectId, name: `${TEST_PREFIX}env-kept` });
+    const environmentId = made.environmentId;
+    yield* EnvironmentApi.update({ environmentId, env: Redacted.make("LOCAL=one") });
 
-    yield* stack.deploy(Environment("Adopted", deleteProps).pipe(adopt(true)));
+    const projectEnv = { SHARED: "two" };
+    const environmentEnv = { LOCAL: "two" };
+    const program = Effect.gen(function* () {
+      yield* Project("Kept", { projectId, env: projectEnv });
+      yield* Environment("KeptEnv", { projectId, environmentId, env: environmentEnv });
+    });
+    // The first deploy claims both; the second applies the env.
+    yield* stack.deploy(program.pipe(adopt(true)));
+    yield* stack.deploy(program);
+
     yield* stack.destroy();
-    expect(yield* findEnvironment(environmentId)).toBe(undefined);
+    const keptProject = (yield* findProject(projectId))!;
+    expect(keptProject.projectTags).toEqual([]);
+    expect(yield* sameEnv(keptProject.env, projectEnv)).toBe(true);
+    const keptEnvironment = (yield* findEnvironment(environmentId))!;
+    expect(yield* sameEnv(keptEnvironment.env, environmentEnv)).toBe(true);
     yield* ProjectApi.remove(projectId);
   }),
 );

@@ -1,32 +1,23 @@
 import { describe, expect, it } from "@effect/vitest";
-import { adoptedDeletion } from "../src/internal/Adoption.ts";
+import { keptOnDestroy } from "../src/internal/Adoption.ts";
 
-describe("adoptedDeletion", () => {
-  it("leaves a candidate alone, whatever deleteAdopted says", () => {
-    expect(adoptedDeletion({ claimed: false, adopted: true }, { deleteAdopted: true })).toBe(
-      "unclaimed",
-    );
-    expect(adoptedDeletion({ claimed: false }, undefined)).toBe("unclaimed");
+describe("keptOnDestroy", () => {
+  it("leaves a candidate alone", () => {
+    expect(keptOnDestroy({ claimed: false, adopted: true })).toBe("unclaimed");
+    expect(keptOnDestroy({ claimed: false, adopted: false })).toBe("unclaimed");
   });
 
   it("treats attributes with no claimed flag as a candidate", () => {
-    expect(adoptedDeletion({ adopted: true }, { deleteAdopted: true })).toBe("unclaimed");
-    expect(adoptedDeletion({ adopted: false }, undefined)).toBe("unclaimed");
+    expect(keptOnDestroy({ adopted: true })).toBe("unclaimed");
+    expect(keptOnDestroy({ adopted: false })).toBe("unclaimed");
   });
 
-  it("keeps an adopted object unless deleteAdopted is set", () => {
-    expect(adoptedDeletion({ claimed: true, adopted: true }, undefined)).toBe("keep");
-    expect(adoptedDeletion({ claimed: true, adopted: true }, {})).toBe("keep");
-    expect(adoptedDeletion({ claimed: true, adopted: true }, { deleteAdopted: false })).toBe(
-      "keep",
-    );
-    expect(adoptedDeletion({ claimed: true, adopted: true }, { deleteAdopted: true })).toBe(
-      "delete",
-    );
+  it("keeps an adopted object, and a claimed one with no adopted flag", () => {
+    expect(keptOnDestroy({ claimed: true, adopted: true })).toBe("adopted");
+    expect(keptOnDestroy({ claimed: true })).toBe("adopted");
   });
 
-  it("deletes a created object, and a claimed one with no adopted flag", () => {
-    expect(adoptedDeletion({ claimed: true, adopted: false }, undefined)).toBe("delete");
-    expect(adoptedDeletion({ claimed: true }, undefined)).toBe("delete");
+  it("lets destroy delete a claimed object the stack created", () => {
+    expect(keptOnDestroy({ claimed: true, adopted: false })).toBe(undefined);
   });
 });

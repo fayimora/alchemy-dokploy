@@ -317,7 +317,7 @@ describe("ProjectTag replacement", () => {
             instanceId: "instance",
             olds: pair,
             output: undefined,
-            previous: { ...pair, target: stamp, claimed: true },
+            previous: { ...pair, target: stamp, adopted: false, claimed: true },
           }),
         ).pipe(provide(fake)),
       );

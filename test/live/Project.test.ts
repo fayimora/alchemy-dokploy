@@ -382,12 +382,7 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
     });
     expect((yield* findProject(projectId))!.projectTags).toHaveLength(0);
 
-    // A refused adoption leaves nothing a destroy could act on, even with
-    // deleteAdopted set.
-    const deleting = Project("Adopted", { projectId, env: { KEEP: "one" }, deleteAdopted: true });
-    expect(yield* failureTag(stack.deploy(deleting.pipe(adopt(true))))).toBe(
-      "Dokploy.ProjectAdoptionWouldDropEnvKeys",
-    );
+    // A refused adoption leaves nothing a destroy could act on.
     yield* stack.destroy();
     const untouched = (yield* findProject(projectId))!;
     expect(untouched.description).toBe("made by hand");
@@ -437,25 +432,7 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
     const kept = (yield* findProject(projectId))!;
     expect(kept.projectTags).toHaveLength(0);
     expect(yield* tagExists(adopted.markerTagId!)).toBe(false);
-
-    // A candidate whose claim never completed is never deleted, even with
-    // deleteAdopted set: here the state of a run that stopped before its
-    // first reconcile.
-    const deleteProps = { ...props, deleteAdopted: true };
-    yield* stack.deploy(Project("Adopted", deleteProps).pipe(adopt(true)));
-    const markerTagId = (yield* findProject(projectId))!.projectTags[0]!.tagId;
-    yield* TagApi.remove(markerTagId);
-    yield* rewriteAttributes(stack, "Adopted", (attr) => ({
-      ...attr,
-      claimed: false,
-      markerTagId: undefined,
-    }));
-    yield* stack.destroy();
-    expect((yield* findProject(projectId))!.description).toBe("managed now");
-
-    yield* stack.deploy(Project("Adopted", deleteProps).pipe(adopt(true)));
-    yield* stack.destroy();
-    expect(yield* findProject(projectId)).toBe(undefined);
+    yield* ProjectApi.remove(projectId);
   }),
 );
 
@@ -476,7 +453,6 @@ test.provider("destroys cleanly after an adoption refused once its props resolve
         projectId,
         description: tag.name,
         env: { KEEP: "one" },
-        deleteAdopted: true,
       }).pipe(adopt(true));
     });
     expect(yield* failureTag(stack.deploy(program))).toBe(

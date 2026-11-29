@@ -1,23 +1,20 @@
 /**
- * What a destroy may do with the object a resource holds:
+ * Why destroy leaves the object a resource holds in Dokploy, or `undefined`
+ * when the stack created it and may delete it:
  *
  * - `unclaimed`: the attributes do not say `claimed: true`, so the object
- *   is at most a candidate whose adoption never completed, and is left
- *   alone. A missing flag counts the same as `false`.
- * - `keep`: the stack adopted the object and `deleteAdopted` is not set, so
- *   the object stays.
- * - `delete`: the stack created the object, or adopted it with
- *   `deleteAdopted` set.
+ *   is at most a candidate whose adoption never completed. A missing flag
+ *   counts the same as `false`.
+ * - `adopted`: the stack adopted the object, which existed before it, so
+ *   destroy never deletes it. A missing `adopted` flag counts as adopted.
  *
- * Each resource decides what keeping means and how to delete.
+ * Each resource decides what else, if anything, destroy does then.
  */
-export type AdoptedDeletion = "unclaimed" | "keep" | "delete";
-
-export const adoptedDeletion = (
-  output: { readonly claimed?: boolean; readonly adopted?: boolean },
-  props: { readonly deleteAdopted?: boolean } | undefined,
-): AdoptedDeletion => {
+export const keptOnDestroy = (output: {
+  readonly claimed?: boolean;
+  readonly adopted?: boolean;
+}): "unclaimed" | "adopted" | undefined => {
   if (output.claimed !== true) return "unclaimed";
-  if (output.adopted === true && props?.deleteAdopted !== true) return "keep";
-  return "delete";
+  if (output.adopted !== false) return "adopted";
+  return undefined;
 };
