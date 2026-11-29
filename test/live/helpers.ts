@@ -117,3 +117,21 @@ export const forgetAttributes = (stack: StackName, fqn: string) =>
       value: { ...row, status: "creating", attr: undefined } as typeof row,
     });
   });
+
+/** Rewrite the attributes in a state row, as a run that stopped part way leaves them. */
+export const rewriteAttributes = (
+  stack: StackName,
+  fqn: string,
+  change: (attr: Record<string, unknown>) => Record<string, unknown>,
+) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const row = yield* state.get(stateKey(stack, fqn));
+    if (row === undefined || !("attr" in row) || row.attr === undefined) {
+      return yield* Effect.die("no state row");
+    }
+    yield* state.set({
+      ...stateKey(stack, fqn),
+      value: { ...row, attr: change(row.attr as Record<string, unknown>) } as typeof row,
+    });
+  });

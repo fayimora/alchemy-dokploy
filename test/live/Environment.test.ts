@@ -13,6 +13,7 @@ import {
   failureTag,
   forgetAttributes,
   liveTest,
+  rewriteAttributes,
   stateKey,
   TEST_PREFIX,
 } from "./helpers.ts";
@@ -281,9 +282,15 @@ test.provider("adopts an environment by id only when asked and keeps it on destr
     yield* stack.destroy();
     expect((yield* findEnvironment(environmentId))!.environmentId).toBe(environmentId);
 
-    yield* stack.deploy(
-      Environment("Adopted", { ...props, deleteAdopted: true }).pipe(adopt(true)),
-    );
+    // Attributes with no `claimed` flag never authorize a delete, even with
+    // deleteAdopted set.
+    const deleteProps = { ...props, deleteAdopted: true };
+    yield* stack.deploy(Environment("Adopted", deleteProps).pipe(adopt(true)));
+    yield* rewriteAttributes(stack, "Adopted", ({ claimed: _, ...attr }) => attr);
+    yield* stack.destroy();
+    expect((yield* findEnvironment(environmentId))!.environmentId).toBe(environmentId);
+
+    yield* stack.deploy(Environment("Adopted", deleteProps).pipe(adopt(true)));
     yield* stack.destroy();
     expect(yield* findEnvironment(environmentId)).toBe(undefined);
     yield* ProjectApi.remove(projectId);

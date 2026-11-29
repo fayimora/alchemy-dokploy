@@ -726,9 +726,10 @@ export const ProjectProvider = () =>
       // The first reconcile of an adoption only claims the project, after
       // checking that the managed envs would not drop live keys. A retry,
       // after a run that attached the marker and lost the answer, does the
-      // same. Later deploys apply the props, because `diff` compares them
-      // with what this reconcile records.
-      if (output?.claimed === false) {
+      // same, and so does any state without `claimed: true`. Later deploys
+      // apply the props, because `diff` compares them with what this
+      // reconcile records.
+      if (output !== undefined && output.claimed !== true) {
         yield* checkAdoptedEnv(live, environment, props);
         const markerTagId = yield* ensureMarker(live, owner, "adopted");
         return toAttributes(live, environment, {

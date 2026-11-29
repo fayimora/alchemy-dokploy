@@ -14,6 +14,7 @@ import {
   failureTag,
   forgetAttributes,
   liveTest,
+  rewriteAttributes,
   stateKey,
   TEST_PREFIX,
   type StackName,
@@ -41,24 +42,6 @@ const ownerOf = (stack: StackName, logicalId: string) => ({
   stage: stack.stage,
   logicalId,
 });
-
-/** Rewrite the attributes in a state row, as a run that stopped part way leaves them. */
-const rewriteAttributes = (
-  stack: StackName,
-  fqn: string,
-  change: (attr: Record<string, unknown>) => Record<string, unknown>,
-) =>
-  Effect.gen(function* () {
-    const state = yield* yield* State.State;
-    const row = yield* state.get(stateKey(stack, fqn));
-    if (row === undefined || !("attr" in row) || row.attr === undefined) {
-      return yield* Effect.die("no state row");
-    }
-    yield* state.set({
-      ...stateKey(stack, fqn),
-      value: { ...row, attr: change(row.attr as Record<string, unknown>) } as typeof row,
-    });
-  });
 
 /** The Project provider, as the engine holds it. */
 const projectProvider = Effect.map(
@@ -433,6 +416,14 @@ test.provider("adopts a project by id only when asked and keeps it on destroy", 
     expect(afterRetry.description).toBe("made by hand");
     expect(Redacted.value(afterRetry.env) === "KEEP=one\nEXTRA=two").toBe(true);
     expect(afterRetry.projectTags).toHaveLength(1);
+
+    // Attributes with no `claimed` flag at all count as a candidate too.
+    yield* rewriteAttributes(stack, "Adopted", ({ claimed: _, ...attr }) => attr);
+    const unflagged = yield* stack.deploy(Project("Adopted", props).pipe(adopt(true)));
+    expect(unflagged).toMatchObject({ markerTagId: adopted.markerTagId, claimed: true });
+    const afterUnflagged = (yield* findProject(projectId))!;
+    expect(afterUnflagged.description).toBe("made by hand");
+    expect(Redacted.value(afterUnflagged.env) === "KEEP=one\nEXTRA=two").toBe(true);
 
     // The next deploy applies the props.
     expect((yield* stack.plan(Project("Adopted", props))).resources.Adopted?.action).toBe("update");

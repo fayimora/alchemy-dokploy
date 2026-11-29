@@ -446,9 +446,10 @@ export const EnvironmentProvider = () =>
 
       // The first reconcile of an adoption changes nothing, after checking
       // that the managed env would not drop live keys; a retry does the
-      // same. Later deploys apply the props, because `diff` compares them
-      // with what this reconcile records.
-      if (output?.claimed === false) {
+      // same, and so does any state without `claimed: true`. Later deploys
+      // apply the props, because `diff` compares them with what this
+      // reconcile records.
+      if (output !== undefined && output.claimed !== true) {
         yield* checkAdoptedEnv(live, news.env);
         return toAttributes(live, {
           target: stamp,

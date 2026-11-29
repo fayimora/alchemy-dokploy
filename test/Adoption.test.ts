@@ -9,6 +9,11 @@ describe("adoptedDeletion", () => {
     expect(adoptedDeletion({ claimed: false }, undefined)).toBe("unclaimed");
   });
 
+  it("treats attributes with no claimed flag as a candidate", () => {
+    expect(adoptedDeletion({ adopted: true }, { deleteAdopted: true })).toBe("unclaimed");
+    expect(adoptedDeletion({ adopted: false }, undefined)).toBe("unclaimed");
+  });
+
   it("keeps an adopted object unless deleteAdopted is set", () => {
     expect(adoptedDeletion({ claimed: true, adopted: true }, undefined)).toBe("keep");
     expect(adoptedDeletion({ claimed: true, adopted: true }, {})).toBe("keep");
