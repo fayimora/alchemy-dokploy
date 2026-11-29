@@ -101,10 +101,10 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Whether `text` is Dokploy's tRPC refusal of `operation` with `status`: a
- * JSON object with a string `message` and the status's `code`. When it
- * carries `data`, that must say the same: the same code, and, where given,
- * the same HTTP status and the same procedure path. A body that
- * contradicts itself is not a refusal.
+ * JSON object with a string `message` and the status's `code`, and `data`
+ * that says the same: the same code, the same HTTP status and the same
+ * procedure path. Dokploy sends all three with every refusal. A body that
+ * leaves any out, or contradicts itself, is not a refusal.
  */
 export const isDokployRefusal = (status: number, operation: string, text: string): boolean => {
   const code = REFUSAL_CODES[status];
@@ -116,13 +116,9 @@ export const isDokployRefusal = (status: number, operation: string, text: string
     return false;
   }
   if (!isObject(body) || typeof body.message !== "string" || body.code !== code) return false;
-  if (body.data === undefined) return true;
   const data = body.data;
   return (
-    isObject(data) &&
-    data.code === code &&
-    (data.httpStatus === undefined || data.httpStatus === status) &&
-    (data.path === undefined || data.path === operation)
+    isObject(data) && data.code === code && data.httpStatus === status && data.path === operation
   );
 };
 
@@ -140,8 +136,9 @@ const notFromDokploy = (response: HttpClientResponse.HttpClientResponse) =>
  * body that is not JSON into the same `message` field, so a 400 or 404 page
  * from a proxy, or a body that only claims to be JSON, could otherwise
  * match a rule and read as, say, "absent". A 400 or 404 counts only when
- * its body parses as Dokploy's refusal with the code for its status; any
- * other fails as an `HttpClientError`, which no rule matches. The body is
+ * its body parses as Dokploy's refusal of this operation with the code and
+ * status for its status (see {@link isDokployRefusal}); any other fails as
+ * an `HttpClientError`, which no rule matches. The body is
  * read once here and kept, so the SDK reads the same text.
  */
 const onlyDokployRefusals =

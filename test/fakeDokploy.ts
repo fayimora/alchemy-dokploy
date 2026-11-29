@@ -15,6 +15,15 @@ export interface Reply {
   readonly contentType?: string;
 }
 
+/**
+ * Dokploy's tRPC refusal of `procedure` with `status`, as it sends every
+ * one: the code, the HTTP status and the procedure path in `data` too.
+ */
+export const refusal = (procedure: string, status: 400 | 404, message: string): Reply => {
+  const code = status === 400 ? "BAD_REQUEST" : "NOT_FOUND";
+  return { status, body: { message, code, data: { code, httpStatus: status, path: procedure } } };
+};
+
 /** The status and recorded body of a probe fixture, for example `tag.create.duplicate`. */
 export const fixtureReply = (name: string): Reply => {
   const fixture = JSON.parse(

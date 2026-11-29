@@ -2,13 +2,10 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import * as TagApi from "../src/api/tag.ts";
-import { failAgainst, fakeDokploy, fixtureReply, type ApiCall, type Reply } from "./fakeDokploy.ts";
+import { failAgainst, fakeDokploy, fixtureReply, refusal, type ApiCall } from "./fakeDokploy.ts";
 
 // Messages from `apps/dokploy/server/api/routers/tag.ts` in Dokploy v0.31.4.
-const notFound = (message: string): Reply => ({
-  status: 404,
-  body: { message, code: "NOT_FOUND" },
-});
+const notFound = (procedure: string, message: string) => refusal(procedure, 404, message);
 
 describe("tag links", () => {
   const calls: ReadonlyArray<readonly [string, () => ApiCall]> = [
@@ -19,7 +16,7 @@ describe("tag links", () => {
     Effect.gen(function* () {
       const project = yield* failAgainst(
         procedure,
-        notFound("Project not found or you don't have permission to modify it"),
+        notFound(procedure, "Project not found or you don't have permission to modify it"),
         call(),
       );
       expect(project).toMatchObject({
@@ -30,7 +27,7 @@ describe("tag links", () => {
       });
       const tag = yield* failAgainst(
         procedure,
-        notFound("Tag not found or you don't have permission to use it"),
+        notFound(procedure, "Tag not found or you don't have permission to use it"),
         call(),
       );
       expect(tag).toMatchObject({

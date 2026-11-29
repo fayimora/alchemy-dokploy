@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Cause, Effect, Exit, Layer, Logger, Redacted, References, Tracer } from "effect";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import { RequestFailed } from "../src/api/errors.ts";
+import { isDokployRefusal } from "../src/api/operation.ts";
 import * as ProjectApi from "../src/api/project.ts";
 import * as SettingsApi from "../src/api/settings.ts";
 import * as TagApi from "../src/api/tag.ts";
@@ -11,6 +12,7 @@ import {
   failAgainst,
   fakeDokploy,
   fixtureReply,
+  refusal,
   type ApiCall,
   type Reply,
 } from "./fakeDokploy.ts";
@@ -226,10 +228,7 @@ describe("error text", () => {
     Effect.gen(function* () {
       const error = yield* failAgainst(
         "project.update",
-        {
-          status: 400,
-          body: { message: `Error updating project: ${canary}`, code: "BAD_REQUEST" },
-        },
+        refusal("project.update", 400, `Error updating project: ${canary}`),
         ProjectApi.update({ projectId: "p", name: "n" }),
       );
       expect(error).toEqual(
@@ -259,13 +258,7 @@ describe("error text", () => {
     Effect.gen(function* () {
       const error = yield* failAgainst(
         procedure,
-        {
-          status: 404,
-          body: {
-            message: "Tag not found or you don't have permission to modify it",
-            code: "NOT_FOUND",
-          },
-        },
+        refusal(procedure, 404, "Tag not found or you don't have permission to modify it"),
         call(),
       );
       expect(error).toMatchObject({
@@ -304,6 +297,29 @@ describe("error text", () => {
         body: { message: "Project not found", code: "NOT_FOUND", data: { code: "FORBIDDEN" } },
       },
     ],
+    ["no data", { status: 404, body: { message: "Project not found", code: "NOT_FOUND" } }],
+    [
+      "no HTTP status in its data",
+      {
+        status: 404,
+        body: {
+          message: "Project not found",
+          code: "NOT_FOUND",
+          data: { code: "NOT_FOUND", path: "project.one" },
+        },
+      },
+    ],
+    [
+      "no procedure in its data",
+      {
+        status: 404,
+        body: {
+          message: "Project not found",
+          code: "NOT_FOUND",
+          data: { code: "NOT_FOUND", httpStatus: 404 },
+        },
+      },
+    ],
     [
       "another HTTP status in its data",
       {
@@ -330,6 +346,54 @@ describe("error text", () => {
     Effect.gen(function* () {
       const error = yield* failAgainst("project.one", reply, ProjectApi.one("p"));
       expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "HttpClientError" });
+    }),
+  );
+
+  it.effect.each([
+    ["no data", { message: "Environment not found", code: "BAD_REQUEST" }],
+    [
+      "no HTTP status in its data",
+      {
+        message: "Environment not found",
+        code: "BAD_REQUEST",
+        data: { code: "BAD_REQUEST", path: "environment.update" },
+      },
+    ],
+    [
+      "no procedure in its data",
+      {
+        message: "Environment not found",
+        code: "BAD_REQUEST",
+        data: { code: "BAD_REQUEST", httpStatus: 400 },
+      },
+    ],
+  ] as const)("does not read a JSON-labelled 400 with %s as Dokploy's refusal", ([, body]) =>
+    Effect.gen(function* () {
+      const error = yield* failAgainst(
+        "environment.update",
+        { status: 400, body },
+        EnvironmentApi.update({ environmentId: "e", description: "d" }),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "HttpClientError" });
+    }),
+  );
+
+  it.effect.each([
+    "application.one.not-found",
+    "environment.create.production",
+    "environment.one.not-found",
+    "environment.remove.default",
+    "environment.update.not-found",
+    "environment.update.rename-default",
+    "project.one.not-found",
+    "project.remove.not-found",
+    "tag.assignToProject.duplicate",
+    "tag.create.duplicate",
+  ])("reads the recorded refusal %s as Dokploy's", (name) =>
+    Effect.sync(() => {
+      const reply = fixtureReply(name);
+      const operation = name.split(".").slice(0, 2).join(".");
+      expect(isDokployRefusal(reply.status, operation, JSON.stringify(reply.body))).toBe(true);
     }),
   );
 
@@ -447,10 +511,7 @@ describe("tracing", () => {
   it.effect("exports no span that holds Dokploy's failure text", () =>
     Effect.gen(function* () {
       const canary = "alchemy-test-trace-canary-5b1e";
-      const reply = {
-        status: 400,
-        body: { message: `Error updating project: ${canary}`, code: "BAD_REQUEST" },
-      };
+      const reply = refusal("project.update", 400, `Error updating project: ${canary}`);
 
       // The same call straight through the SDK ends a span with the text, so the capture works.
       const raw = recordingTracer();

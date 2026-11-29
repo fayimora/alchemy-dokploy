@@ -7,7 +7,7 @@ import {
   droppedEnvKeys,
   environmentDeleteBlocker,
 } from "../src/Environment.ts";
-import { fakeDokploy, fixtureReply } from "./fakeDokploy.ts";
+import { fakeDokploy, fixtureReply, refusal } from "./fakeDokploy.ts";
 
 const organizationId = "Q0rhyolKxNbedLPQkai8I";
 
@@ -124,13 +124,11 @@ describe("environment delete checks", () => {
   it.effect("reads Dokploy's refusal to remove an environment with services", () =>
     Effect.gen(function* () {
       // The message of `deleteEnvironment` in `packages/server/src/services/environment.ts`.
-      const reply = {
-        status: 400,
-        body: {
-          message: "Cannot delete environment: it has active services. Delete all services first.",
-          code: "BAD_REQUEST",
-        },
-      };
+      const reply = refusal(
+        "environment.remove",
+        400,
+        "Cannot delete environment: it has active services. Delete all services first.",
+      );
       const error = yield* Effect.flip(
         EnvironmentApi.remove("e1").pipe(
           Effect.provide(fakeDokploy({ "environment.remove": reply }).layer),

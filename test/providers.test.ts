@@ -11,12 +11,13 @@ import { ConfigProvider, Effect, Layer } from "effect";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
 import type { EnvironmentAttributes } from "../src/Environment.ts";
+import { encodeMarker } from "../src/internal/ProjectMarker.ts";
 import { Target, type TargetStamp } from "../src/internal/Target.ts";
 import { Project, ProjectProvider, type ProjectAttributes } from "../src/Project.ts";
 import { ProjectTag, ProjectTagProvider } from "../src/ProjectTag.ts";
 import { Providers } from "../src/Providers.ts";
 import { Tag, TagProvider, type TagAttributes } from "../src/Tag.ts";
-import { fakeDokploy, fixtureReply, type Reply } from "./fakeDokploy.ts";
+import { fakeDokploy, fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 
 const stamp: TargetStamp = {
   origin: "https://dokploy.test",
@@ -125,10 +126,7 @@ const listedProject = (projectId: string) => ({
   environments: [],
 });
 
-const notFound = (message: string): Reply => ({
-  status: 404,
-  body: { message, code: "NOT_FOUND", data: { code: "NOT_FOUND", httpStatus: 404 } },
-});
+const notFound = (procedure: string, message: string) => refusal(procedure, 404, message);
 
 describe("diff on a stored object reported gone", () => {
   it.effect.each([
@@ -157,14 +155,17 @@ describe("diff on a stored object reported gone", () => {
     [
       "Dokploy.Tag",
       tagOutput,
-      { "tag.one": notFound("Tag not found"), "tag.all": { status: 200, body: [tagOutput] } },
+      {
+        "tag.one": notFound("tag.one", "Tag not found"),
+        "tag.all": { status: 200, body: [tagOutput] },
+      },
       "tag",
     ],
     [
       "Dokploy.Project",
       projectOutput,
       {
-        "project.one": notFound("Project not found"),
+        "project.one": notFound("project.one", "Project not found"),
         "project.all": { status: 200, body: [listedProject("p1")] },
       },
       "project",
@@ -173,7 +174,7 @@ describe("diff on a stored object reported gone", () => {
       "Dokploy.Environment",
       environmentOutput,
       {
-        "environment.one": notFound("Environment not found"),
+        "environment.one": notFound("environment.one", "Environment not found"),
         "environment.byProjectId": {
           status: 200,
           body: [{ environmentId: "e1", name: "staging", isDefault: false }],
@@ -199,7 +200,7 @@ describe("diff on a stored object reported gone", () => {
   it.effect("replaces a tag that the listing confirms is gone", () =>
     Effect.gen(function* () {
       const fake = instance({
-        "tag.one": notFound("Tag not found"),
+        "tag.one": notFound("tag.one", "Tag not found"),
         "tag.all": { status: 200, body: [] },
       });
       const diff = yield* Effect.flatMap(providerOf<Tag>("Dokploy.Tag"), (provider) =>
@@ -244,13 +245,13 @@ describe("read of an explicit id that names nothing", () => {
     [
       "Dokploy.Project",
       { projectId: "missing" },
-      { "project.one": notFound("Project not found") },
+      { "project.one": notFound("project.one", "Project not found") },
       "Dokploy.ProjectNotFound",
     ],
     [
       "Dokploy.Environment",
       { projectId: "p1", environmentId: "missing" },
-      { "environment.one": notFound("Environment not found") },
+      { "environment.one": notFound("environment.one", "Environment not found") },
       "Dokploy.EnvironmentNotFound",
     ],
   ] as const;
@@ -328,7 +329,8 @@ describe("existence within one deploy plan", () => {
     Effect.gen(function* () {
       let present = true;
       const fake = instance({
-        "tag.one": () => (present ? { status: 200, body: tagOutput } : notFound("Tag not found")),
+        "tag.one": () =>
+          present ? { status: 200, body: tagOutput } : notFound("tag.one", "Tag not found"),
         "tag.all": () => ({ status: 200, body: present ? [tagOutput] : [] }),
       });
       const diff = Effect.flatMap(providerOf<Tag>("Dokploy.Tag"), (provider) =>
@@ -426,11 +428,11 @@ const everythingExists: Record<string, Reply> = {
 
 describe("replacement of an adopted or id-named resource", () => {
   const gone = {
-    "tag.one": notFound("Tag not found"),
+    "tag.one": notFound("tag.one", "Tag not found"),
     "tag.all": { status: 200, body: [] },
-    "project.one": notFound("Project not found"),
+    "project.one": notFound("project.one", "Project not found"),
     "project.all": { status: 200, body: [] },
-    "environment.one": notFound("Environment not found"),
+    "environment.one": notFound("environment.one", "Environment not found"),
     "environment.byProjectId": { status: 200, body: [] },
   };
   const adopted = { adopted: true };
@@ -599,6 +601,62 @@ describe("renamedFrom", () => {
         provider.read!({ ...diffArgs(undefined, { name: "team" }), output: undefined }),
       ).pipe(provide(instance(everythingExists), {}, { Res: { FormerFqns: ["Res"] } }));
       expect(Unowned.is(found)).toBe(true);
+    }),
+  );
+});
+
+describe("destroy on an incomplete 404", () => {
+  it.effect.each([
+    ["no data", { message: "Project not found", code: "NOT_FOUND" }],
+    [
+      "no HTTP status",
+      {
+        message: "Project not found",
+        code: "NOT_FOUND",
+        data: { code: "NOT_FOUND", path: "project.one" },
+      },
+    ],
+    [
+      "no procedure",
+      {
+        message: "Project not found",
+        code: "NOT_FOUND",
+        data: { code: "NOT_FOUND", httpStatus: 404 },
+      },
+    ],
+  ] as const)("fails and keeps the project and its marker on %s", ([, body]) =>
+    Effect.gen(function* () {
+      // Were the 404 read as absent, destroy would remove the marker, which
+      // these routes allow.
+      const marker = encodeMarker({
+        origin: "created",
+        stack: "test-stack",
+        stage: "test",
+        logicalId: "Res",
+        projectId: "p1",
+      });
+      const fake = instance({
+        "project.one": { status: 404, body },
+        "tag.one": { status: 200, body: { tagId: "m1", name: marker, color: null } },
+        "tag.remove": { status: 200, body: { success: true } },
+      });
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf("Dokploy.Project"), (provider) =>
+          provider.delete({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: {} as never,
+            output: projectOutput as never,
+            session: { note: () => Effect.void } as never,
+            bindings: [],
+          }),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "HttpClientError" });
+      expect(fake.calls["project.remove"]).toBe(undefined);
+      expect(fake.calls["tag.remove"]).toBe(undefined);
+      expect(fake.calls["tag.removeFromProject"]).toBe(undefined);
     }),
   );
 });
