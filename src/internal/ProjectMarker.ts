@@ -90,16 +90,11 @@ export const isOwner = (marker: Owner, owner: Owner): boolean =>
 /**
  * The owners other than `owner` that the project's verifying markers name,
  * each as `<stack>/<stage>/<logical id>`. A marker that does not name the
- * project's own id proves nothing and is not counted, nor is the marker tag
- * `ownTagId`, which the caller has already proved its own.
+ * project's own id proves nothing and is not counted.
  */
-export const otherProjectOwners = (
-  project: TaggedProject,
-  owner: Owner,
-  ownTagId?: string,
-): ReadonlyArray<string> =>
+export const otherProjectOwners = (project: TaggedProject, owner: Owner): ReadonlyArray<string> =>
   projectMarkers(project)
-    .filter((marker) => marker.tagId !== ownTagId && !isOwner(marker, owner))
+    .filter((marker) => !isOwner(marker, owner))
     .map((marker) => `${marker.stack}/${marker.stage}/${marker.logicalId}`);
 
 /** Whether any tag on the project uses the marker prefix. */

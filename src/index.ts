@@ -49,6 +49,7 @@ export {
   ProjectOwnedElsewhere,
   ProjectOwnershipAmbiguous,
   ProjectOwnershipChanged,
+  ProjectRenameUnsupported,
 } from "./Project.ts";
 export {
   DefaultEnvironmentRefused,

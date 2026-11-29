@@ -658,26 +658,68 @@ test.provider("nuke keeps a project whose listed marker was renamed in place", (
   }),
 );
 
-test.provider("keeps its project and renames its marker when the logical id is renamed", (stack) =>
+test.provider("refuses to rename its logical id and changes nothing", (stack) =>
   Effect.gen(function* () {
     const name = `${TEST_PREFIX}project-relabelled`;
-    const created = yield* stack.deploy(Project("Before", { name }));
+    const created = yield* stack.deploy(Project("Before", { name, description: "first" }));
+    const before = (yield* findProject(created.projectId))!;
 
-    const renamed = yield* stack.deploy(Project("After", { name }).pipe(renamedFrom("Before")));
-    expect(renamed.projectId).toBe(created.projectId);
-    expect(renamed.markerTagId).toBe(created.markerTagId);
-    const after = ownerOf(stack, "After");
-    expect(renamed.markerName).toBe(
-      encodeMarker({ ...after, origin: "created", projectId: created.projectId }),
-    );
-    const live = (yield* findProject(created.projectId))!;
-    expect(live.projectTags).toHaveLength(1);
-    expect(verifiedMarker(live, after)).toMatchObject({ tagId: created.markerTagId });
-    expect(verifiedMarker(live, ownerOf(stack, "Before"))).toBe(undefined);
+    const renamed = Project("After", { name, description: "second" }).pipe(renamedFrom("Before"));
+    const refused = yield* failure(stack.deploy(renamed));
+    expect(refused).toMatchObject({
+      _tag: "Dokploy.ProjectRenameUnsupported",
+      projectId: created.projectId,
+      from: `${stack.name}/${stack.stage}/Before`,
+      to: `${stack.name}/${stack.stage}/After`,
+    });
+    const after = (yield* findProject(created.projectId))!;
+    expect(after.description).toBe("first");
+    expect(after.projectTags).toEqual(before.projectTags);
+    expect((yield* TagApi.one(created.markerTagId!)).name).toBe(created.markerName);
+
+    // The state stayed under the old logical id.
+    const state = yield* yield* State.State;
+    expect(yield* state.get(stateKey(stack, "After"))).toBe(undefined);
+    expect(
+      (yield* stack.plan(Project("Before", { name, description: "first" }))).resources.Before
+        ?.action,
+    ).toBe("noop");
 
     yield* stack.destroy();
     expect(yield* findProject(created.projectId)).toBe(undefined);
     expect(yield* tagExists(created.markerTagId!)).toBe(false);
+  }),
+);
+
+test.provider("refuses an update once its marker names another logical id", (stack) =>
+  Effect.gen(function* () {
+    const name = `${TEST_PREFIX}project-reassigned`;
+    const created = yield* stack.deploy(Project("Mine", { name, description: "first" }));
+    const markerTagId = created.markerTagId!;
+
+    // The same tag, origin, stack and stage; only the logical id changed, by hand.
+    const theirs = encodeMarker({
+      ...ownerOf(stack, "Theirs"),
+      origin: "created",
+      projectId: created.projectId,
+    });
+    yield* TagApi.update({ tagId: markerTagId, name: theirs });
+
+    const refused = yield* failure(stack.deploy(Project("Mine", { name, description: "second" })));
+    expect(refused).toMatchObject({
+      _tag: "Dokploy.ProjectOwnedElsewhere",
+      owners: [`${stack.name}/${stack.stage}/Theirs`],
+    });
+    const live = (yield* findProject(created.projectId))!;
+    expect(live.description).toBe("first");
+    expect(live.projectTags.map((link) => link.tagId)).toEqual([markerTagId]);
+    expect((yield* TagApi.one(markerTagId)).name).toBe(theirs);
+    expect(yield* failureTag(stack.destroy())).toBe("Dokploy.ProjectOwnershipChanged");
+    expect((yield* findProject(created.projectId))!.projectId).toBe(created.projectId);
+
+    yield* TagApi.update({ tagId: markerTagId, name: created.markerName! });
+    yield* stack.destroy();
+    expect(yield* findProject(created.projectId)).toBe(undefined);
   }),
 );
 

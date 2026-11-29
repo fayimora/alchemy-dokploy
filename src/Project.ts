@@ -23,7 +23,6 @@ import {
   otherProjectOwners,
   projectMarkers,
   verifiedMarker,
-  type Marker,
   type Owner,
 } from "./internal/ProjectMarker.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -93,8 +92,8 @@ export interface ProjectAttributes {
   markerTagId?: string;
   /**
    * That tag's name, which says who owns the project, how, and which
-   * project it is. Nuke deletes a project only while its marker still has
-   * the name `list` found.
+   * project it is. Destroy deletes a project only while its marker still
+   * has this name, and nuke only while it has the name `list` found.
    */
   markerName?: string;
   /** The Dokploy instance and organization the project lives in. */
@@ -142,7 +141,9 @@ export type Project = Resource<
  * admin key, and only while its one marker is still the one this resource
  * recorded. An adopted project is kept unless `deleteAdopted` is set. A project
  * removed outside the stack is replaced with a new one on the next deploy,
- * unless the declaration names it by id.
+ * unless the declaration names it by id. The logical id cannot be renamed
+ * with `renamedFrom`: the deploy fails with {@link ProjectRenameUnsupported}
+ * before anything changes.
  *
  * @example
  * ```typescript
@@ -227,8 +228,8 @@ export class ProjectOwnedElsewhere extends Data.TaggedError("Dokploy.ProjectOwne
   }
 }
 
-const checkSingleOwner = (project: ProjectApi.ProjectDetail, owner: Owner, ownTagId?: string) => {
-  const owners = otherProjectOwners(project, owner, ownTagId);
+const checkSingleOwner = (project: ProjectApi.ProjectDetail, owner: Owner) => {
+  const owners = otherProjectOwners(project, owner);
   return owners.length === 0
     ? Effect.void
     : Effect.fail(new ProjectOwnedElsewhere({ projectId: project.projectId, owners }));
@@ -243,6 +244,23 @@ export class ProjectOwnershipChanged extends Data.TaggedError("Dokploy.ProjectOw
 }> {
   override get message() {
     return `Dokploy project ${this.projectId} no longer carries only this resource's ownership marker, so it was not deleted. Check its tags in the dashboard.`;
+  }
+}
+
+/**
+ * The state was recorded under another logical id, as `renamedFrom` moves
+ * it. A project's marker names the logical id that owns it, and a project
+ * is not moved to another one, so nothing was changed.
+ */
+export class ProjectRenameUnsupported extends Data.TaggedError("Dokploy.ProjectRenameUnsupported")<{
+  readonly projectId: string;
+  /** The owner the state records, as `<stack>/<stage>/<logical id>`. */
+  readonly from: string;
+  /** The owner the declaration asks for, in the same form. */
+  readonly to: string;
+}> {
+  override get message() {
+    return `Dokploy project ${this.projectId} belongs to ${this.from}; it cannot be renamed to ${this.to}, so nothing was changed. Remove renamedFrom and keep the old logical id.`;
   }
 }
 
@@ -406,38 +424,14 @@ interface MarkerTag {
 }
 
 /**
- * The marker state recorded, when the project still carries it with the
- * recorded origin, under this stack and stage. It is this resource's own
- * even when it names an older logical id: a `renamedFrom` moved the state
- * here, and {@link ensureMarker} renames the tag in place. Any other marker
- * for another logical id is another owner's.
- */
-const recordedMarker = (live: ProjectApi.ProjectDetail, output: ProjectAttributes, owner: Owner) =>
-  projectMarkers(live).find(
-    (marker) =>
-      marker.tagId === output.markerTagId &&
-      marker.origin === (output.adopted ? "adopted" : "created") &&
-      marker.stack === owner.stack &&
-      marker.stage === owner.stage,
-  );
-
-/**
  * Attach the marker that names `owner` to the project, reusing a marker tag
- * an interrupted run left behind, or rename the `recorded` one to name
- * `owner`. Returns the marker tag.
+ * an interrupted run left behind. Returns the marker tag.
  */
 const ensureMarker = Effect.fn(function* (
   live: ProjectApi.ProjectDetail,
   owner: Owner,
   origin: "created" | "adopted",
-  recorded?: Marker & { readonly tagId: string },
 ) {
-  if (recorded !== undefined && !isOwner(recorded, owner)) {
-    const name = encodeMarker({ ...owner, origin: recorded.origin, projectId: live.projectId });
-    yield* (yield* Target).assertWritable;
-    const renamed = yield* TagApi.update({ tagId: recorded.tagId, name });
-    return { tagId: renamed.tagId, name: renamed.name } satisfies MarkerTag;
-  }
   const existing = verifiedMarker(live, owner);
   if (existing !== undefined) {
     return { tagId: existing.tagId, name: encodeMarker(existing) } satisfies MarkerTag;
@@ -531,7 +525,7 @@ const checkAdoptedEnv = Effect.fn(function* (
  * marker-named tag, it has the tag id that was recorded, and its name, which
  * says who owns the project, how and which project, is the expected one. A
  * state-backed delete expects this stack, stage and logical id with the
- * origin state records. Nuke passes the attributes `list` returned, so it
+ * origin state records, and the name state records when it has one. Nuke passes the attributes `list` returned, so it
  * expects the `created` marker name `list` found. The one exception is a
  * project with no marker at all and this resource's generated name, which a
  * create interrupted before its marker leaves.
@@ -569,20 +563,36 @@ const checkStillOwned = Effect.fn(function* (
     origin: output.adopted ? "adopted" : "created",
     projectId: output.projectId,
   });
-  return proves(expected) ? owner : yield* changed;
+  const recorded = output.markerName ?? expected;
+  return recorded === expected && proves(expected) ? owner : yield* changed;
 });
 
 export const ProjectProvider = () =>
   Provider.succeed(Project, {
     stables: ["projectId", "defaultEnvironmentId", "target"],
 
-    diff: Effect.fn(function* ({ news, output }) {
+    diff: Effect.fn(function* ({ fqn, news, output }) {
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       const projectId = (news as { readonly projectId?: unknown } | undefined)?.projectId;
       // A string is a resolved id; an unresolved one is checked in reconcile.
       if (typeof projectId === "string" && projectId !== output.projectId) {
         return yield* new ProjectIdChanged({ from: output.projectId, to: projectId });
+      }
+      // State recorded under another logical id is a `renamedFrom`. The
+      // engine moves that state only once the deploy plan is applied, so
+      // refusing here leaves the state, the project and its marker as they
+      // were.
+      const recorded =
+        output.markerName === undefined ? undefined : decodeMarker(output.markerName);
+      const owner = yield* currentOwner(fqn);
+      if (recorded !== undefined && !isOwner(recorded, owner)) {
+        const name = (who: Owner) => `${who.stack}/${who.stage}/${who.logicalId}`;
+        return yield* new ProjectRenameUnsupported({
+          projectId: output.projectId,
+          from: name(recorded),
+          to: name(owner),
+        });
       }
       // The project id is stable, so a project that is gone is replaced, not
       // recreated by an update: everything that uses the old id replans. One
@@ -798,10 +808,8 @@ export const ProjectProvider = () =>
       yield* checkOrganization(live, stamp);
       const environment = yield* defaultEnvironmentOf(live);
       // A project has one owner: another owner's marker is refused, never
-      // joined by a second one. The marker state recorded is not another
-      // owner's, even under an older logical id.
-      const recorded = output === undefined ? undefined : recordedMarker(live, output, owner);
-      yield* checkSingleOwner(live, owner, recorded?.tagId);
+      // joined by a second one, even when it is the tag state recorded.
+      yield* checkSingleOwner(live, owner);
 
       // The first reconcile of an adoption only claims the project, after
       // checking that the managed envs would not drop live keys. A retry,
@@ -823,7 +831,7 @@ export const ProjectProvider = () =>
       }
 
       const adopted = output?.adopted ?? false;
-      const marker = yield* ensureMarker(live, owner, adopted ? "adopted" : "created", recorded);
+      const marker = yield* ensureMarker(live, owner, adopted ? "adopted" : "created");
 
       const name = props.name ?? output?.name ?? live.name;
       const projectChange = {
