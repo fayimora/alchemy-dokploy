@@ -8,7 +8,7 @@ import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import { adoptedDeletion } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
-import { ObjectGone } from "./internal/Gone.ts";
+import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -260,6 +260,21 @@ const findProject = (projectId: string) =>
     Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.undefined),
   );
 
+/**
+ * Whether the environment exists, with a reported absence confirmed by the
+ * project's environment list, which answers an unknown project with an
+ * empty list rather than a 404.
+ */
+const environmentExists = (environmentId: string, projectId: string) =>
+  confirmedExists(
+    "environment",
+    environmentId,
+    Effect.map(findEnvironment(environmentId), (live) => live !== undefined),
+    Effect.map(EnvironmentApi.byProjectId(projectId), (environments) =>
+      environments.some((environment) => environment.environmentId === environmentId),
+    ),
+  );
+
 const toAttributes = (
   live: EnvironmentApi.EnvironmentDetail,
   observed: {
@@ -299,7 +314,7 @@ export const EnvironmentProvider = () =>
       // The environment id is stable, so an environment that is gone is
       // replaced, not recreated by an update: everything that uses the old
       // id replans. One adopted by id cannot be replaced.
-      if ((yield* findEnvironment(output.environmentId)) === undefined) {
+      if (!(yield* environmentExists(output.environmentId, output.projectId))) {
         if (output.adopted || environmentId !== undefined) {
           return yield* new ObjectGone({
             object: "environment",

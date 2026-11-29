@@ -66,7 +66,8 @@ Attaches a tag to a project: `Dokploy.ProjectTag("AppTeam", { projectId, tagId }
 
 - A failed request that the provider does not recognize is `RequestFailed`, with the operation and the SDK's error tag (`BadRequest`, `NotFound`, ...). It carries none of Dokploy's text, which can quote input or SQL; a refusal the provider knows gets a `description` in its own words.
 - Dokploy answers some writes, such as `tag.update` and `tag.remove`, with the same 404 for "not found" and "not permitted". That is `NotFoundOrNotPermitted`, never read as absent.
-- A 400 or 404 without a JSON body did not come from Dokploy, so it never reads as absent either.
+- A 400 or 404 whose body is not Dokploy's JSON refusal, with the code for its status, did not come from Dokploy, so it never reads as absent either. The media type alone is not enough.
+- Before a deploy plans a replacement for a tag, project or environment that a read reports gone, a listing that cannot answer 404 (`tag.all`, `project.all`, the project's environment list) must agree. When it still shows the object, the plan fails with `AbsenceNotConfirmed`.
 - Writes are sent once and never retried, since Dokploy has no idempotency key.
 - SDK calls run with the log level raised to at least `Info`, so the SDK's debug lines, which carry payloads such as env strings, never reach the log.
 - The HTTP client refuses redirects: `fetch` keeps the `x-api-key` header on a redirect to another origin.

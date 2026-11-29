@@ -2,6 +2,7 @@ import * as Dokploy from "@distilled.cloud/dokploy";
 import { Effect, LogLevel, References, Schema, SchemaIssue } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
+import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { RequestFailed, UnexpectedResponse, type ApiError } from "./errors.ts";
 
 /**
@@ -32,8 +33,8 @@ const statusRule =
 /**
  * A 404 whose message says the object is missing. The message check keeps a
  * 404 from something else, such as a proxy in front of a wrong URL, from
- * reading as "absent"; so does the rule that a 404 without a JSON body never
- * reaches the rules (see {@link onlyJsonRefusals}).
+ * reading as "absent"; so does the rule that a 404 whose body is not
+ * Dokploy's refusal never reaches the rules (see {@link onlyDokployRefusals}).
  */
 export const whenNotFound = statusRule("NotFound");
 
@@ -92,28 +93,59 @@ export const decodeResponse =
 const isJson = (contentType: string | undefined) =>
   contentType !== undefined && /^application\/json\b/i.test(contentType);
 
+/** The tRPC code Dokploy puts in a refusal with this status. */
+const REFUSAL_CODES: Partial<Record<number, string>> = { 400: "BAD_REQUEST", 404: "NOT_FOUND" };
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Whether `text` is Dokploy's tRPC refusal for `status`: a JSON object
+ * with a string `message` and the status's `code`, and, when it carries
+ * `data`, the same code there too.
+ */
+export const isDokployRefusal = (status: number, text: string): boolean => {
+  const code = REFUSAL_CODES[status];
+  if (code === undefined) return true;
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isObject(body) || typeof body.message !== "string" || body.code !== code) return false;
+  return body.data === undefined || (isObject(body.data) && body.data.code === code);
+};
+
+const notFromDokploy = (response: HttpClientResponse.HttpClientResponse) =>
+  new HttpClientError.HttpClientError({
+    reason: new HttpClientError.StatusCodeError({
+      request: response.request,
+      response,
+      description: "the refusal is not Dokploy's JSON error, so it did not come from Dokploy",
+    }),
+  });
+
 /**
  * Dokploy answers every refusal with a JSON tRPC error. The SDK turns a
- * plain-text body into the same `message` field, so a 400 or 404 page from
- * a proxy could otherwise match a rule and read as, say, "absent". Such a
- * response fails as an `HttpClientError` instead, which no rule matches.
+ * body that is not JSON into the same `message` field, so a 400 or 404 page
+ * from a proxy, or a body that only claims to be JSON, could otherwise
+ * match a rule and read as, say, "absent". A 400 or 404 counts only when
+ * its body parses as Dokploy's refusal with the code for its status; any
+ * other fails as an `HttpClientError`, which no rule matches. The body is
+ * read once here and kept, so the SDK reads the same text.
  */
-const onlyJsonRefusals = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
+const onlyDokployRefusals = (client: HttpClient.HttpClient): HttpClient.HttpClient =>
   HttpClient.transformResponse(client, (sent) =>
-    Effect.flatMap(sent, (response) =>
-      (response.status === 400 || response.status === 404) &&
-      !isJson(response.headers["content-type"])
-        ? Effect.fail(
-            new HttpClientError.HttpClientError({
-              reason: new HttpClientError.StatusCodeError({
-                request: response.request,
-                response,
-                description: "the refusal has no JSON body, so it did not come from Dokploy",
-              }),
-            }),
-          )
-        : Effect.succeed(response),
-    ),
+    Effect.flatMap(sent, (response) => {
+      if (REFUSAL_CODES[response.status] === undefined) return Effect.succeed(response);
+      if (!isJson(response.headers["content-type"])) return Effect.fail(notFromDokploy(response));
+      return Effect.flatMap(response.text, (text) =>
+        isDokployRefusal(response.status, text)
+          ? Effect.succeed(response)
+          : Effect.fail(notFromDokploy(response)),
+      );
+    }),
   );
 
 /**
@@ -124,7 +156,7 @@ const onlyJsonRefusals = (client: HttpClient.HttpClient): HttpClient.HttpClient 
 const sdkCall = <A, E, R>(self: Effect.Effect<A, E, R>) =>
   Effect.flatMap(References.MinimumLogLevel, (level) =>
     self.pipe(
-      Effect.updateService(HttpClient.HttpClient, onlyJsonRefusals),
+      Effect.updateService(HttpClient.HttpClient, onlyDokployRefusals),
       Effect.provideService(
         References.MinimumLogLevel,
         LogLevel.isGreaterThanOrEqualTo(level, "Info") ? level : "Info",

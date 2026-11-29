@@ -288,6 +288,29 @@ describe("error text", () => {
     }),
   );
 
+  it.effect.each([
+    [
+      "a body that is not JSON",
+      { status: 404, body: "Project not found", contentType: "application/json" },
+    ],
+    [
+      "another code",
+      { status: 404, body: { message: "Project not found", code: "INTERNAL_SERVER_ERROR" } },
+    ],
+    [
+      "another code in its data",
+      {
+        status: 404,
+        body: { message: "Project not found", code: "NOT_FOUND", data: { code: "FORBIDDEN" } },
+      },
+    ],
+  ] as const)("does not read a JSON-labelled 404 with %s as absent", ([, reply]) =>
+    Effect.gen(function* () {
+      const error = yield* failAgainst("project.one", reply, ProjectApi.one("p"));
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "HttpClientError" });
+    }),
+  );
+
   it.effect("sends a write that fails with a retryable status only once", () =>
     Effect.gen(function* () {
       const fake = fakeDokploy({

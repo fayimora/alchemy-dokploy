@@ -5,10 +5,14 @@ import { Effect, Layer, Redacted } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
-/** A canned answer: an HTTP status and a body, sent as JSON unless it is a string. */
+/**
+ * A canned answer: an HTTP status and a body, sent as JSON unless it is a
+ * string. `contentType` overrides the media type the body would get.
+ */
 export interface Reply {
   readonly status: number;
   readonly body: unknown;
+  readonly contentType?: string;
 }
 
 /** The status and recorded body of a probe fixture, for example `tag.create.duplicate`. */
@@ -38,7 +42,8 @@ export const fakeDokploy = (routes: Record<string, Reply | (() => Reply)>) => {
             ? route()
             : route;
       const text = typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
-      const contentType = typeof reply.body === "string" ? "text/html" : "application/json";
+      const contentType =
+        reply.contentType ?? (typeof reply.body === "string" ? "text/html" : "application/json");
       return HttpClientResponse.fromWeb(
         request,
         new Response(text, { status: reply.status, headers: { "content-type": contentType } }),

@@ -61,5 +61,5 @@ export {
 export { MarkerTagRefused, ProjectTagLinkExists } from "./ProjectTag.ts";
 export { InvalidEnvKey, UnrepresentableEnvValue } from "./internal/Env.ts";
 export { InvalidCredentials } from "./internal/InstanceUrl.ts";
-export { ObjectGone } from "./internal/Gone.ts";
+export { AbsenceNotConfirmed, ObjectGone } from "./internal/Gone.ts";
 export { TargetMismatch, UntestedDokployVersion } from "./internal/Target.ts";

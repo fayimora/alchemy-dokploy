@@ -1,0 +1,192 @@
+import { describe, expect, it } from "@effect/vitest";
+import * as Provider from "alchemy/Provider";
+import type { ProviderService } from "alchemy/Provider";
+import type { ResourceLike } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import { ConfigProvider, Effect, Layer } from "effect";
+import { Environment, EnvironmentProvider } from "../src/Environment.ts";
+import type { EnvironmentAttributes } from "../src/Environment.ts";
+import { Target, type TargetStamp } from "../src/internal/Target.ts";
+import { Project, ProjectProvider, type ProjectAttributes } from "../src/Project.ts";
+import { ProjectTag, ProjectTagProvider } from "../src/ProjectTag.ts";
+import { Providers } from "../src/Providers.ts";
+import { Tag, TagProvider, type TagAttributes } from "../src/Tag.ts";
+import { fakeDokploy, fixtureReply, type Reply } from "./fakeDokploy.ts";
+
+const stamp: TargetStamp = {
+  origin: "https://dokploy.test",
+  organizationId: "org-1",
+  instanceId: "instance-1",
+};
+
+/** A fake Dokploy that resolves to {@link stamp}, plus `routes`. */
+const instance = (routes: Record<string, Reply | (() => Reply)>) =>
+  fakeDokploy({
+    "user.get": { status: 200, body: { organizationId: "org-1", role: "owner" } },
+    "settings.isCloud": fixtureReply("settings.isCloud"),
+    "settings.getWebServerSettings": { status: 200, body: { id: "instance-1" } },
+    "settings.getDokployVersion": { status: 200, body: "v0.31.4" },
+    ...routes,
+  });
+
+/** The Dokploy providers, wired as `providers()` wires them, against a fake instance. */
+const providersLayer = () =>
+  Layer.effect(Providers, Provider.collection([Tag, Project, ProjectTag, Environment])).pipe(
+    Layer.provide(
+      Layer.mergeAll(TagProvider(), ProjectProvider(), ProjectTagProvider(), EnvironmentProvider()),
+    ),
+    Layer.provideMerge(Target.layer),
+  );
+
+const provide =
+  (fake: ReturnType<typeof instance>) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provide(providersLayer().pipe(Layer.provideMerge(fake.layer))),
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+      // The hooks read only the stack's name.
+      Effect.provideService(Stack, { name: "test-stack" } as never),
+      Effect.provideService(Stage, "test"),
+    );
+
+const providerOf = <R extends ResourceLike>(type: string) =>
+  Effect.map(Providers, (collection) => collection.get<R>(type) as ProviderService<R>);
+
+const diffArgs = <Attributes>(output: Attributes, props: object) => ({
+  id: "Res",
+  fqn: "Res",
+  instanceId: "instance",
+  olds: props as never,
+  news: props as never,
+  output: output as never,
+  oldBindings: [],
+  newBindings: [],
+});
+
+const tagOutput: TagAttributes = {
+  tagId: "t1",
+  name: "team",
+  color: null,
+  target: stamp,
+  adopted: false,
+  claimed: true,
+};
+
+const projectOutput: ProjectAttributes = {
+  projectId: "p1",
+  name: "app",
+  description: null,
+  defaultEnvironmentId: "e0",
+  defaultEnvironmentDescription: null,
+  markerTagId: "m1",
+  target: stamp,
+  adopted: false,
+  claimed: true,
+};
+
+const environmentOutput: EnvironmentAttributes = {
+  environmentId: "e1",
+  projectId: "p1",
+  name: "staging",
+  description: null,
+  target: stamp,
+  adopted: false,
+  claimed: true,
+};
+
+/** A project row as `project.all` lists it. */
+const listedProject = (projectId: string) => ({
+  projectId,
+  name: "app",
+  description: null,
+  organizationId: "org-1",
+  env: "",
+  projectTags: [],
+  environments: [],
+});
+
+const notFound = (message: string): Reply => ({
+  status: 404,
+  body: { message, code: "NOT_FOUND", data: { code: "NOT_FOUND", httpStatus: 404 } },
+});
+
+describe("diff on a stored object reported gone", () => {
+  it.effect.each([
+    [
+      "a body that is not JSON",
+      { status: 404, body: "Project not found", contentType: "application/json" },
+    ],
+    ["another code", { status: 404, body: { message: "Project not found", code: "BAD_GATEWAY" } }],
+  ] as const)("fails, and plans no replacement, on a JSON-labelled 404 with %s", ([, reply]) =>
+    Effect.gen(function* () {
+      // The project is healthy: the listing still shows it.
+      const fake = instance({
+        "project.one": reply,
+        "project.all": { status: 200, body: [listedProject("p1")] },
+      });
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf<Project>("Dokploy.Project"), (provider) =>
+          provider.diff!(diffArgs(projectOutput, {})),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "HttpClientError" });
+    }),
+  );
+
+  it.effect.each([
+    [
+      "Dokploy.Tag",
+      tagOutput,
+      { "tag.one": notFound("Tag not found"), "tag.all": { status: 200, body: [tagOutput] } },
+      "tag",
+    ],
+    [
+      "Dokploy.Project",
+      projectOutput,
+      {
+        "project.one": notFound("Project not found"),
+        "project.all": { status: 200, body: [listedProject("p1")] },
+      },
+      "project",
+    ],
+    [
+      "Dokploy.Environment",
+      environmentOutput,
+      {
+        "environment.one": notFound("Environment not found"),
+        "environment.byProjectId": {
+          status: 200,
+          body: [{ environmentId: "e1", name: "staging", isDefault: false }],
+        },
+      },
+      "environment",
+    ],
+  ] as const)(
+    "%s fails when a listing still shows what the read reported gone",
+    ([type, output, routes, object]) =>
+      Effect.gen(function* () {
+        const fake = instance(routes);
+        const props = type === "Dokploy.Environment" ? { projectId: "p1" } : {};
+        const error = yield* Effect.flip(
+          Effect.flatMap(providerOf(type), (provider) =>
+            provider.diff!(diffArgs(output, props)),
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.AbsenceNotConfirmed", object });
+      }),
+  );
+
+  it.effect("replaces a tag that the listing confirms is gone", () =>
+    Effect.gen(function* () {
+      const fake = instance({
+        "tag.one": notFound("Tag not found"),
+        "tag.all": { status: 200, body: [] },
+      });
+      const diff = yield* Effect.flatMap(providerOf<Tag>("Dokploy.Tag"), (provider) =>
+        provider.diff!(diffArgs(tagOutput, {})),
+      ).pipe(provide(fake));
+      expect(diff).toMatchObject({ action: "replace" });
+    }),
+  );
+});
