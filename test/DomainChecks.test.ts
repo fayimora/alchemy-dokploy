@@ -359,6 +359,41 @@ describe("Domain create", () => {
       expect(fake.domainCalls().length).toBe(3);
     }),
   );
+
+  it.effect("refuses a retry on another route while the attempt's route has its domain", () =>
+    Effect.gen(function* () {
+      // The create made d1 and stopped before the state recorded it. The
+      // engine plans the retry from the attempt's props and the new ones.
+      const rows = { Res: attemptRow("Dokploy.Domain", { props }) };
+      const declared = { Res: {} };
+      const fake = instance({
+        "domain.byApplicationId": ok([{ domainId: "d1", host: props.host, path: "/" }]),
+        "domain.one": ok(row()),
+      });
+      const plan = (news: object) =>
+        Effect.flatMap(provider, (domain) =>
+          domain.diff!({ ...hookArgs(news, undefined), olds: props as never }),
+        ).pipe(provide(fake, rows, declared));
+      const moved = { ...props, host: "alchemy-test-b.invalid" };
+      for (const news of [moved, { ...moved, domainId: "d7" }]) {
+        expect(yield* Effect.flip(plan(news))).toMatchObject({
+          _tag: "Dokploy.DomainConflict",
+          applicationId: "a1",
+          domainId: "d1",
+          host: props.host,
+          path: "/",
+        });
+      }
+
+      // Naming that domain by id is how it is adopted: the plan goes on,
+      // and the apply finds it as a candidate.
+      const adopting = { ...props, domainId: "d1" };
+      expect(yield* plan(adopting)).toBe(undefined);
+      const found = yield* read(adopting).pipe(provide(fake, rows, declared));
+      expect(Unowned.is(found)).toBe(true);
+      expect(fake.count("domain.create")).toBe(0);
+    }),
+  );
 });
 
 describe("Domain update", () => {

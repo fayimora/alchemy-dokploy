@@ -101,11 +101,12 @@ export type Domain = Resource<
  *
  * A create interrupted before its state was saved leaves a domain this
  * resource cannot prove it made, so the next deploy fails with
- * {@link DomainConflict} naming it. Delete it in the dashboard, or adopt it
- * by `domainId`, and deploy again. A deploy or destroy that drops such a
- * declaration fails the same way while the application has a domain on its
- * route that no other resource records, and keeps the attempt in state
- * until that domain is deleted.
+ * {@link DomainConflict} naming it, even when it declares another host or
+ * path. Delete it in the dashboard, or adopt it by `domainId`, and deploy
+ * again. A deploy or destroy that drops such a declaration fails the same
+ * way while the application has a domain on its route that no other
+ * resource records, and keeps the attempt in state until that domain is
+ * deleted.
  *
  * Only `host`, `path`, `port`, `https` and `certificateType` are managed.
  * Settings made in the dashboard, such as `stripPath` or a disabled
@@ -462,11 +463,14 @@ const refuseNamedCreate = Effect.fn(function* (domainId: string, applicationId: 
  * that no other resource in this stack and stage records: the attempt's
  * create may have made it. Its row then stays, so the route is not left
  * behind with no state, until the domain is deleted in Dokploy.
+ * `adopting` is a domain the new declaration names by id, which is never
+ * the conflict.
  */
 const refuseAbandonedRoute = Effect.fn(function* (
   fqn: string,
   olds: DomainProps,
   stamp: TargetStamp,
+  adopting?: string,
 ) {
   // Read before the routes: another resource's domain goes from Dokploy
   // before its row goes from state.
@@ -482,6 +486,7 @@ const refuseAbandonedRoute = Effect.fn(function* (
   const candidate = findConflict(
     routes.filter((other) => !others.has(other.domainId)),
     route,
+    adopting,
   );
   if (candidate !== undefined) {
     return yield* new DomainConflict({
@@ -498,12 +503,30 @@ export const DomainProvider = () =>
     // comparing each one with ===, which an object read back from state fails.
     stables: ["domainId", "applicationId"],
 
-    diff: Effect.fn(function* ({ fqn, news, output }) {
+    diff: Effect.fn(function* ({ fqn, news, olds, output }) {
       yield* refuseRename(fqn, (formerFqns) => new DomainRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, "Dokploy.Domain", DomainTypeChanged);
-      if (output === undefined) return undefined;
-      yield* (yield* Target).bind(output.target);
       const domainId = (news as { readonly domainId?: unknown }).domainId;
+      if (output === undefined) {
+        // An attempt the state records with no domain id may have made a
+        // domain on its route. Only the plan sees the attempt's props next
+        // to the new ones: apply records the new props before reconcile, so
+        // a retry on another route would make that one and drop this.
+        if (
+          olds !== undefined &&
+          isResolved(olds) &&
+          olds.domainId === undefined &&
+          typeof olds.applicationId === "string" &&
+          typeof olds.host === "string" &&
+          (yield* stateRow(fqn, "Dokploy.Domain")) !== undefined
+        ) {
+          const stamp = yield* (yield* Target).bind();
+          const adopting = typeof domainId === "string" ? domainId : undefined;
+          yield* refuseAbandonedRoute(fqn, olds, stamp, adopting);
+        }
+        return undefined;
+      }
+      yield* (yield* Target).bind(output.target);
       // A domain adopted or named by id is not this stack's to replace.
       const pinned = output.adopted || domainId !== undefined;
       const refuse = (reason: DomainReplacementRefused["reason"]) =>
