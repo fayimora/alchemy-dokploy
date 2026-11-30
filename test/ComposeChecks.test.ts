@@ -270,8 +270,8 @@ describe("checkIntent", () => {
     checkIntent(live(), [row()], intent, "send"),
   );
 
-  it.effect("passes when the env is left to the dashboard", () =>
-    checkIntent(live({ env: null }), [row()], { ...intent, env: undefined }, "send"),
+  it.effect("passes while an env left to the dashboard stays empty", () =>
+    checkIntent(live({ env: null }), [row()], { ...intent, env: null }, "send"),
   );
 
   for (const [title, change, rows] of [

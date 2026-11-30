@@ -563,6 +563,32 @@ describe("Compose guards before the send and before success", () => {
       }),
     );
   }
+  test.provider(
+    "fails a deploy whose env changes while it runs, also when the props leave it alone",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        fake.rows.get("cmp1")!.env = "SECRET='dashboard'";
+        onCall("deployment.queueList", 2, () => {
+          fake.rows.get("cmp1")!.env = "SECRET='late'";
+        });
+        const before = fake.writes().length;
+        const send = yield* Effect.flip(stack.deploy(declare({ composeFile: file("b") })));
+        expect(send).toMatchObject({ _tag: "Dokploy.ComposeConfigChanged", at: "send" });
+        expect(fake.writes().slice(before)).toEqual(["compose.update"]);
+        delete fake.intercepts["deployment.queueList"];
+        once("compose.deploy", (_body, _url, real) => {
+          const answer = real();
+          fake.rows.get("cmp1")!.env = "SECRET='later'";
+          return answer;
+        });
+        const success = yield* Effect.flip(stack.deploy(declare({ composeFile: file("b") })));
+        expect(success).toMatchObject({ _tag: "Dokploy.ComposeConfigChanged", at: "success" });
+        expect(fake.writes()).not.toContain("compose.saveEnvironment");
+        expect(JSON.stringify((yield* recorded(stack))!.attr)).not.toContain("later");
+      }),
+  );
 });
 
 describe("Compose interruptions", () => {

@@ -632,12 +632,16 @@ export interface Intent {
   readonly environmentId: string;
   readonly stamp: TargetStamp;
   readonly file: Redacted.Redacted<string>;
-  readonly env: Redacted.Redacted<string> | undefined;
+  /**
+   * The declared env or, when the props leave it alone, the one the row
+   * held once earlier deploys finished. Kept in memory only.
+   */
+  readonly env: Redacted.Redacted<string> | null;
   readonly domains: Readonly<Record<string, ComposeDomain>>;
 }
 
-const sameText = (a: Redacted.Redacted<string> | null, b: Redacted.Redacted<string>) =>
-  Redacted.value(a ?? Redacted.make("")) === Redacted.value(b);
+const sameText = (a: Redacted.Redacted<string> | null, b: Redacted.Redacted<string> | null) =>
+  Redacted.value(a ?? Redacted.make("")) === Redacted.value(b ?? Redacted.make(""));
 
 const sameRoute = (a: DesiredDomain, b: DesiredDomain) =>
   a.service === b.service &&
@@ -706,7 +710,7 @@ export const checkIntent = (
       refusedField(live, false) === undefined &&
       live.autoDeploy === false &&
       sameText(live.composeFile, intent.file) &&
-      (intent.env === undefined || sameText(live.env, intent.env)) &&
+      sameText(live.env, intent.env) &&
       sameDomainRows(rows, intent.domains);
     if (!holdsIntent) return yield* new ComposeConfigChanged({ composeId: live.composeId, at });
   });
@@ -1096,7 +1100,7 @@ const converge = Effect.fn(function* (input: Converge) {
     environmentId: news.environmentId,
     stamp,
     file,
-    env: env?.text,
+    env: env?.text ?? live.env,
     domains,
   };
   const checkNow = (at: ComposeConfigChanged["at"]) =>
