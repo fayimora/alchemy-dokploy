@@ -746,6 +746,10 @@ export interface ComposeRolloutInput<E = never, R = never> extends ComposeIdenti
  * {@link projectInventory}; when they cannot all be shown to be this
  * Compose's, it fails with {@link ComposeContainersUnverifiable} and sends
  * nothing. The deploy is never sent twice.
+ *
+ * It verifies services that keep running. A one-off service that runs to
+ * completion, such as a migration, is not supported: it fails as `exited`
+ * when it ends before a poll, and may pass before its exit code is known.
  */
 export const rolloutCompose = <E, R, E2 = never, R2 = never>(
   reads: ComposeReads<E, R>,
