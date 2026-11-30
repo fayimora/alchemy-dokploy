@@ -272,6 +272,91 @@ test.provider(
   LIVE_TIMEOUT,
 );
 
+/** The application's Swarm service, found by its recorded id. */
+const service = (app: ApplicationAttributes) =>
+  DockerApi.resolveService({
+    applicationId: app.applicationId,
+    appName: app.appName,
+    serviceId: app.serviceId,
+    neverDeployed: false,
+  }).pipe(
+    Effect.flatMap((resolved) =>
+      resolved._tag === "Found" ? Effect.succeed(resolved.service) : Effect.fail(resolved),
+    ),
+  );
+
+test.provider(
+  "deploys Swarm settings and a label, redeploys on a change and removes the label",
+  (stack) =>
+    Effect.gen(function* () {
+      const SECOND = 1_000_000_000;
+      const LABEL = "alchemy-test.tier";
+      const app = (change: Partial<ApplicationProps> = {}) =>
+        web({
+          // whoami is one static binary, which exits 0 on -h.
+          healthCheck: { test: ["CMD", "/whoami", "-h"], interval: "2 seconds", retries: 3 },
+          restartPolicy: { condition: "on-failure", delay: "1 second", maxAttempts: 3 },
+          updateConfig: { parallelism: 1, order: "start-first", monitor: "2 seconds" },
+          placement: { constraints: ["node.role==manager"] },
+          stopGracePeriod: "5 seconds",
+          labels: { [LABEL]: "web" },
+          ...change,
+        });
+      const created = yield* stack.deploy(app());
+      const { applicationId, appName } = created;
+      expect(created).toMatchObject({
+        swarm: {
+          healthCheck: { Test: ["CMD", "/whoami", "-h"], Interval: 2 * SECOND, Retries: 3 },
+          placement: { Constraints: ["node.role==manager"] },
+          stopGracePeriod: 5 * SECOND,
+        },
+        labels: { [LABEL]: "web" },
+        labelKeys: [LABEL],
+      });
+      const running = yield* service(created);
+      expect(running.settings).toMatchObject({
+        healthCheck: { Test: ["CMD", "/whoami", "-h"], Interval: 2 * SECOND, Retries: 3 },
+        restartPolicy: { Condition: "on-failure", Delay: SECOND, MaxAttempts: 3 },
+        updateConfig: { Parallelism: 1, Order: "start-first", Monitor: 2 * SECOND },
+        placement: { Constraints: ["node.role==manager"] },
+        stopGracePeriod: 5 * SECOND,
+      });
+      expect(running.labels[LABEL]).toBe("web");
+      expect(yield* answers(30080, `Name: ${TEST_PREFIX}web`)).toContain("Hostname");
+      expect(yield* deploymentCount(applicationId)).toBe(1);
+      expect((yield* stack.plan(app())).resources.Web?.action).toBe("noop");
+
+      // A changed update config is written whole, deployed and checked.
+      const stopFirst = app({ updateConfig: { parallelism: 1, order: "stop-first" } });
+      expect((yield* stack.plan(stopFirst)).resources.Web?.action).toBe("update");
+      const changed = yield* stack.deploy(stopFirst);
+      expect(changed.swarm.updateConfig).toEqual({ Parallelism: 1, Order: "stop-first" });
+      expect((yield* service(changed)).settings.updateConfig).toMatchObject({
+        Order: "stop-first",
+        Monitor: 5 * SECOND,
+      });
+      expect(yield* deploymentCount(applicationId)).toBe(2);
+
+      // Listing no labels removes the one this resource set, and keeps the marker.
+      const cleared = yield* stack.deploy(
+        app({ updateConfig: { parallelism: 1, order: "stop-first" }, labels: {} }),
+      );
+      expect(cleared.labels).toEqual({});
+      expect(cleared.labelKeys).toBe(undefined);
+      const live = (yield* findApplication(applicationId))!;
+      expect(live.labelsSwarm).toEqual({ [MARKER_LABEL]: created.markerValue });
+      expect(LABEL in (yield* service(cleared)).labels).toBe(false);
+      expect(yield* deploymentCount(applicationId)).toBe(3);
+      expect(yield* answers(30080, `Name: ${TEST_PREFIX}web`)).toContain("Hostname");
+
+      yield* stack.destroy();
+      expect(yield* findApplication(applicationId)).toBe(undefined);
+      yield* serviceGone(appName);
+      expect(yield* failureTag(ProjectApi.one(created.projectId))).toBe("Dokploy.ProjectNotFound");
+    }),
+  LIVE_TIMEOUT,
+);
+
 test.provider(
   "deploys twice to restore a port moved outside the stack and to finish a reverted move",
   (stack) =>
