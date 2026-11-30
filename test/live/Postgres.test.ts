@@ -126,3 +126,45 @@ test.provider(
     }),
   { timeout: 600_000 },
 );
+
+test.provider(
+  "keeps the data of Postgres 18 in its volume when the task is replaced",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* guardResolvedCredentials;
+      const secret = Redacted.make(password());
+      let created: { readonly postgresId: string; readonly appName: string } | undefined;
+      yield* Effect.gen(function* () {
+        const database = yield* stack.deploy(
+          db({ password: secret, image: "postgres:18.1-alpine" }),
+        );
+        created = database;
+        yield* query(secret, (sql) => sql`create table notes (body text)`);
+        yield* query(secret, (sql) => sql`insert into notes values ('kept')`);
+
+        // A new image is a new task, with a new container and none of the old one's files.
+        const upgraded = yield* stack.deploy(
+          db({ password: secret, image: "postgres:18.2-alpine" }),
+        );
+        expect(upgraded.serviceId).toBe(database.serviceId);
+        expect(
+          yield* query(secret, (sql) => sql`select current_setting('server_version') as version`),
+        ).toEqual([{ version: expect.stringMatching(/^18\.2/) }]);
+        expect(yield* query(secret, (sql) => sql`select body from notes`)).toEqual([
+          { body: "kept" },
+        ]);
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            yield* stack.destroy().pipe(Effect.ignore);
+            if (created !== undefined) {
+              yield* removeDatabase("postgres", created.postgresId, created.appName).pipe(
+                Effect.orDie,
+              );
+            }
+          }),
+        ),
+      );
+    }),
+  { timeout: 600_000 },
+);
