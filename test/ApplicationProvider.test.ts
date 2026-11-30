@@ -1,11 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ResourceContext } from "alchemy/ResourceContext";
+import * as State from "alchemy/State";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import type { Application, ApplicationAttributes, ApplicationProps } from "../src/Application.ts";
 import { appNameBase, fingerprintOf } from "../src/Application.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
-import type { Reply } from "./fakeDokploy.ts";
+import { refusal, type Reply } from "./fakeDokploy.ts";
 import {
   diffArgs,
   instance,
@@ -95,6 +96,21 @@ const output: ApplicationAttributes = {
 };
 
 const ok = (body: unknown): Reply => ({ status: 200, body });
+
+/** The state row the engine keeps for `Res` while a reconcile runs. */
+const engineRow = (attr: ApplicationAttributes) => ({
+  status: "updating",
+  fqn: "Res",
+  logicalId: "Res",
+  instanceId: "instance",
+  namespace: undefined,
+  resourceType: "Dokploy.Application",
+  props,
+  attr,
+  providerVersion: 0,
+  bindings: [],
+  downstream: [],
+});
 
 /** Routes for a healthy `a1` with nothing queued. */
 const routes = (live: unknown = detail()): Record<string, Reply> => ({
@@ -326,6 +342,91 @@ describe("Application reconcile", () => {
       );
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
       expect(written(fake.calls)).toEqual({ "application.saveDockerProvider": 1 });
+    }),
+  );
+
+  it.live("checkpoints a new marker only once the row is seen to carry it", () =>
+    Effect.gen(function* () {
+      const base = yield* appNameBase("Res", "instance").pipe(
+        Effect.provideService(ResourceContext, {
+          logicalId: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          type: "Dokploy.Application",
+        }),
+        provide(instance({})),
+      );
+      const appName = `${base}-abc123`;
+      // The fake never lists a deploy, so a rollout fails at once.
+      const quick: ApplicationProps = {
+        ...props,
+        rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+      };
+      // The row an interrupted create leaves: no marker recorded, none live.
+      const interrupted = { ...output, appName, markerValue: undefined };
+      let label: string | undefined;
+      let deleted = false;
+      let step: "refuse" | "lose-read" | "accept" = "refuse";
+      let lostRead = false;
+      const fake = instance({
+        ...routes(),
+        "application.one": () => {
+          if (deleted) return notFound("application.one", "Service not found");
+          if (lostRead) {
+            lostRead = false;
+            return refusal("application.one", 400, "unavailable");
+          }
+          const labels =
+            label === undefined ? { team: "web" } : { team: "web", [MARKER_LABEL]: label };
+          return ok(detail({ appName, labelsSwarm: labels }));
+        },
+        "application.update": () => {
+          if (step === "refuse") return refusal("application.update", 400, "unavailable");
+          label = created;
+          lostRead = step === "lose-read";
+          return ok(true);
+        },
+        "application.delete": () => {
+          deleted = true;
+          return ok({ applicationId: "a1", name: "web" });
+        },
+      });
+      // One reconcile under the engine's in-flight row; what the row holds after it.
+      const attempt = (current: ApplicationAttributes) =>
+        Effect.gen(function* () {
+          const result = yield* Effect.result(reconcile(current, quick));
+          const state = yield* yield* State.State;
+          const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+          return {
+            result,
+            attr: (row as unknown as { readonly attr: ApplicationAttributes }).attr,
+          };
+        }).pipe(provide(fake, { Res: engineRow(current) }));
+
+      // The label write fails: the row still records no marker, so the
+      // next run neither refuses the app nor loses it on destroy.
+      const refused = yield* attempt(interrupted);
+      expect(refused.result._tag).toBe("Failure");
+      expect(refused.attr).toMatchObject({ markerValue: undefined, rolloutPending: true });
+      yield* destroy(refused.attr).pipe(provide(fake));
+      expect(deleted).toBe(true);
+      deleted = false;
+
+      // The write lands but the read after it fails: the row still records
+      // no marker, and the label is this resource's.
+      step = "lose-read";
+      const lost = yield* attempt(refused.attr);
+      expect(lost.result._tag).toBe("Failure");
+      expect(lost.attr.markerValue).toBe(undefined);
+      expect(label).toBe(created);
+
+      // The next run finds the label and records it before it deploys.
+      step = "accept";
+      const found = yield* attempt(lost.attr);
+      expect(found.result).toMatchObject({ _tag: "Failure" });
+      expect(found.attr.markerValue).toBe(created);
+      yield* destroy(lost.attr).pipe(provide(fake));
+      expect(deleted).toBe(true);
     }),
   );
 

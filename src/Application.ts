@@ -1102,9 +1102,10 @@ const converge = Effect.fn(function* (input: Converge) {
     serviceExists: portsMoved && (yield* DockerApi.service(live.appName)) !== undefined,
   });
 
-  let book: Bookkeeping = { ...bookkeeping(current), markerValue: expected };
-  // Every write and deploy goes out only while the row still carries the
-  // marker it carried when read.
+  // State records the marker the row carries now; the new one only once
+  // the row is seen to carry it.
+  let book: Bookkeeping = { ...bookkeeping(current), markerValue: liveMarker };
+  // Every write and deploy goes out only while the row still carries it.
   let witness = liveMarker;
   const guard = Effect.suspend(() => guardWitness(applicationId, witness));
   const writes =
@@ -1120,6 +1121,9 @@ const converge = Effect.fn(function* (input: Converge) {
     yield* guard;
     yield* ApplicationApi.update({ applicationId, labelsSwarm: labels });
     witness = expected;
+    const labeled = yield* guard;
+    book = { ...book, markerValue: expected };
+    yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(labeled, book));
   }
   if (imageChange) {
     yield* guard;
