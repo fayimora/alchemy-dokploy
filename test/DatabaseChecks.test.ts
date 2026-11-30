@@ -27,6 +27,13 @@ const ROOTED: DatabaseEngine<"postgres", "postgresId", RootedProps> = {
   }),
 };
 
+/** An engine that gives the container its own entrypoint and arguments, as Redis does. */
+const OWN_ARGS: DatabaseEngine<"postgres", "postgresId", PostgresProps> = {
+  ...POSTGRES,
+  command: "/bin/sh",
+  args: (row) => ["-c", `server --requirepass ${Redacted.value(row.databasePassword)}`],
+};
+
 const props = (change: Partial<RootedProps> = {}): RootedProps => ({
   environmentId: "e1",
   image: "postgres:17.5-alpine",
@@ -98,6 +105,48 @@ describe("the database lifecycle for other engines", () => {
         reason: "rootPassword",
       });
       expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  it.effect("refuses a stored empty argument list that would replace the engine's own", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.rows.set(
+        "pgx",
+        pgRow({
+          postgresId: "pgx",
+          appName: "legacy-db-abc123",
+          databasePassword: PASSWORD,
+          args: [],
+        }),
+      );
+      const error = yield* Effect.flip(
+        reconcile(OWN_ARGS, {
+          news: { ...props(), postgresId: "pgx" },
+          olds: undefined,
+          output: attributes({
+            postgresId: "pgx",
+            appName: "legacy-db-abc123",
+            adopted: true,
+            claimed: false,
+          }),
+        }),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "args" });
+      expect(fake.writes()).toEqual([]);
+
+      // The engine without arguments of its own runs the same row as Dokploy deploys it.
+      yield* reconcile(POSTGRES, {
+        news: { ...props(), postgresId: "pgx" },
+        olds: undefined,
+        output: attributes({
+          postgresId: "pgx",
+          appName: "legacy-db-abc123",
+          adopted: true,
+          claimed: false,
+        }),
+      });
+      expect(fake.writes()).toEqual(["postgres.update"]);
     }),
   );
 });

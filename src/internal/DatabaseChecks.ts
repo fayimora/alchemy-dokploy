@@ -666,7 +666,9 @@ export const isStopFirst = (column: Readonly<Record<string, unknown>> | null) =>
  * Fail unless this provider supports the live row: on the Dokploy server
  * itself, one replica in the mode Dokploy derives, no endpoint, network,
  * entrypoint or argument override, stop-first update and rollback order
- * where set, and nothing the engine refuses.
+ * where set, and nothing the engine refuses. For an engine whose container
+ * Dokploy gives arguments of its own, any stored arguments, even none,
+ * replace them (`command || args` in Dokploy's Redis builder).
  */
 export const checkSupport = (engine: AnyEngine, live: DatabaseDetail) => {
   const field =
@@ -686,7 +688,8 @@ export const checkSupport = (engine: AnyEngine, live: DatabaseDetail) => {
                   ? "detachDokployNetwork"
                   : (live.command ?? "") !== ""
                     ? "command"
-                    : live.args !== null && Redacted.value(live.args).length > 0
+                    : live.args !== null &&
+                        (Redacted.value(live.args).length > 0 || engine.args(live).length > 0)
                       ? "args"
                       : live.updateConfigSwarm !== null && !isStopFirst(live.updateConfigSwarm)
                         ? "updateConfigSwarm"
