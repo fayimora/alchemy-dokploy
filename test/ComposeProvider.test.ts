@@ -268,6 +268,44 @@ describe("Compose domains", () => {
     }),
   );
 
+  test.provider("finishes a domain move whose update answer was lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const domain = { service: "web", host: "web.example.invalid", port: 80 };
+      const web = yield* stack.deploy(declare({ domains: { main: domain } }));
+      const moved = { ...domain, host: "moved.example.invalid" };
+      once("domain.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ domains: { main: moved } })));
+      expect((yield* recorded(stack))!.attr.domains.main?.host).toBe("web.example.invalid");
+      const before = fake.writes().length;
+      const retried = yield* stack.deploy(declare({ domains: { main: moved } }));
+      expect(fake.writes().slice(before)).toEqual(["compose.deploy"]);
+      expect(retried.domains.main).toMatchObject({
+        domainId: "dom2",
+        host: "moved.example.invalid",
+      });
+      const router = `traefik.http.routers.${web.appName}-501-web.rule`;
+      expect(containerOf("web").labels[router]).toBe("Host(`moved.example.invalid`)");
+    }),
+  );
+
+  test.provider("deploys a recorded route that changed even when its row holds it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const domain = { service: "web", host: "web.example.invalid", port: 80 };
+      const web = yield* stack.deploy(declare({ domains: { main: domain } }));
+      fake.domains.get("dom2")!.host = "moved.example.invalid";
+      const before = fake.writes().length;
+      const moved = yield* stack.deploy(
+        declare({ domains: { main: { ...domain, host: "moved.example.invalid" } } }),
+      );
+      expect(fake.writes().slice(before)).toEqual(["compose.deploy"]);
+      expect(moved.domains.main?.host).toBe("moved.example.invalid");
+      const router = `traefik.http.routers.${web.appName}-501-web.rule`;
+      expect(containerOf("web").labels[router]).toBe("Host(`moved.example.invalid`)");
+    }),
+  );
+
   test.provider("refuses a domain row it does not record before any write", (stack) =>
     Effect.gen(function* () {
       fake.reset();

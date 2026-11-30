@@ -921,6 +921,13 @@ const converge = Effect.fn(function* (input: Converge) {
   // Everything is planned before the first write.
   const rows = yield* DomainApi.byComposeId(composeId);
   const plan = yield* planDomains(composeId, desired.domains, current.domains, rows);
+  // A recorded row that already holds its declared route, as after an
+  // update whose answer or checkpoint was lost, is recorded with that
+  // route. The containers serve it only once a deploy has run.
+  const recordedDomains = { ...current.domains, ...plan.keep };
+  const routesChanged = Object.entries(plan.keep).some(
+    ([key, domain]) => !sameRoute(current.domains[key]!, domain),
+  );
   const env = desired.env;
   const writesEnv = env !== undefined && (!sameText(live.env, env.text) || !live.createEnvFile);
   const pending = current.pendingRevisions;
@@ -954,6 +961,7 @@ const converge = Effect.fn(function* (input: Converge) {
     writesFile ||
     writesEnv ||
     writesDomains ||
+    routesChanged ||
     !sameRecord(revisions, current.revisions);
   const update = {
     ...(live.description === expected ? {} : { description: expected }),
@@ -967,6 +975,7 @@ const converge = Effect.fn(function* (input: Converge) {
   // row is seen to hold it.
   let book: ComposeAttributes = {
     ...current,
+    domains: recordedDomains,
     name: live.name,
     markerValue: live.description === expected ? expected : undefined,
   };
@@ -1012,7 +1021,7 @@ const converge = Effect.fn(function* (input: Converge) {
     yield* ComposeApi.saveEnvironment({ composeId, env: env.text, createEnvFile: true });
   }
 
-  let domains: Record<string, ComposeDomain> = { ...current.domains };
+  let domains: Record<string, ComposeDomain> = { ...recordedDomains };
   const record = (next: Record<string, ComposeDomain>) => {
     domains = next;
     book = { ...book, domains };
