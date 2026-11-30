@@ -12,11 +12,11 @@ import { keptOnDestroy } from "./Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./Claim.ts";
 import {
   checkAdmission,
+  checkEnvKeysNamed,
   checkProps,
   checkRow,
   checkSupport,
   DatabaseAdoptionWithdrawn,
-  DatabaseAdoptionWouldDropEnvKeys,
   DatabaseConfigChanged,
   DatabaseDeleteUnconfirmed,
   DatabaseIdChanged,
@@ -54,7 +54,7 @@ import {
   type ExpectedSpec,
 } from "./DatabaseDeploy.ts";
 import { isOwnImage } from "./Deploy.ts";
-import { envKeys, prepareEnv, sameEnv, swarmEnv, type EnvMap } from "./Env.ts";
+import { prepareEnv, sameEnv, swarmEnv, type EnvMap } from "./Env.ts";
 import { confirmedExists, existsNow, ObjectGone } from "./Gone.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
@@ -483,18 +483,7 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
       owner: reading.owner,
     });
   }
-  if (news.env !== undefined) {
-    const keys = envKeys(live.env ?? Redacted.make("")).filter(
-      (key) => !Object.hasOwn(news.env!, key),
-    );
-    if (keys.length > 0) {
-      return yield* new DatabaseAdoptionWouldDropEnvKeys({
-        engine: engine.engine,
-        databaseId,
-        keys,
-      });
-    }
-  }
+  if (news.env !== undefined) yield* checkEnvKeysNamed(engine.engine, live, [news.env]);
   // The service must be the database's own, or shown absent, and one this
   // provider deploys over, before anything is reserved or written.
   yield* checkSingleNode(engine.engine, databaseId);
@@ -672,15 +661,14 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     });
   }
   // An adopted env is written whole, so a key added in Dokploy after the
-  // claim, which neither these props nor the last ones name, is not dropped.
-  if (current.adopted && env !== undefined && inputs.env !== undefined) {
-    const named = (key: string) =>
-      Object.hasOwn(news.env ?? {}, key) || Object.hasOwn(olds?.env ?? {}, key);
-    const keys = envKeys(live.env ?? Redacted.make("")).filter((key) => !named(key));
-    if (keys.length > 0) {
-      return yield* new DatabaseAdoptionWouldDropEnvKeys({ engine: kind, databaseId, keys });
-    }
-  }
+  // claim, which neither these props nor the last ones name, is not
+  // dropped. Checked here, before anything is written, and again on the
+  // read right before the write.
+  const dropsNoKey = (row: DatabaseDetail) =>
+    current.adopted && inputs.env !== undefined
+      ? checkEnvKeysNamed(kind, row, [news.env, olds?.env])
+      : Effect.void;
+  yield* dropsNoKey(live);
 
   // State records the marker the row carries now; the new one only once
   // the row is seen to carry it.
@@ -709,7 +697,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     yield* checkpoint(labeled);
   }
   if (Object.keys(config).length > 0) {
-    yield* guard;
+    yield* dropsNoKey(yield* guard);
     yield* DatabaseApi.update(kind, databaseId, config);
   }
 

@@ -842,3 +842,22 @@ export const checkAdmission = Effect.fn(function* (
   yield* checkRow(engine, row, desired, env);
   if (service !== undefined) yield* checkService(engine, row, service, desired);
 });
+
+/**
+ * Fail, naming them, when the env of `row` has keys none of `named`
+ * declares: a write of the whole env would drop them.
+ */
+export const checkEnvKeysNamed = (
+  engine: Engine,
+  row: DatabaseDetail,
+  named: ReadonlyArray<EnvMap | undefined>,
+) => {
+  const keys = envKeys(row.env ?? Redacted.make("")).filter(
+    (key) => !named.some((env) => env !== undefined && Object.hasOwn(env, key)),
+  );
+  return keys.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new DatabaseAdoptionWouldDropEnvKeys({ engine, databaseId: row.databaseId, keys }),
+      );
+};

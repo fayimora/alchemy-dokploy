@@ -915,6 +915,27 @@ describe("Postgres adoption", () => {
       }),
   );
 
+  test.provider("keeps a key added in the dashboard while the run plans its env write", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      seed();
+      yield* stack.deploy(adopting());
+      // The node list is read after the first row read and before the guard.
+      once("swarm.getNodes", (_body, _url, real) => {
+        fake.rows.get("pgx")!.env = `TZ=${ENV_CANARY}\nLANG=C`;
+        return real();
+      });
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(stack.deploy(adopting({ env: { TZ: "UTC" } })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseAdoptionWouldDropEnvKeys",
+        keys: ["LANG"],
+      });
+      expect(fake.writes().slice(before)).toEqual([]);
+      expect(fake.rows.get("pgx")!.env).toBe(`TZ=${ENV_CANARY}\nLANG=C`);
+    }),
+  );
+
   test.provider("records no password revision until the row holds the declared password", (stack) =>
     Effect.gen(function* () {
       fake.reset();
