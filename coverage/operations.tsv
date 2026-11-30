@@ -195,7 +195,7 @@ postgres.remove	POST	deletePostgres	resource-lifecycle	yes	Best-effort service c
 postgres.saveEnvironment	POST	savePostgresEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
 postgres.reload	POST	reloadPostgres	action	yes	Scale down and up; not a config deploy.	missing
 postgres.update	POST	updatePostgres	resource-lifecycle	yes	Partial row patch; deploy separately.	tested
-postgres.changePassword	POST	changePostgresPassword	resource-lifecycle	yes	Mutate running credential and stored password.	implemented
+postgres.changePassword	POST	changePostgresPassword	resource-lifecycle	yes	Mutate running credential and stored password.	tested
 postgres.move	POST	movePostgres	resource-lifecycle	yes	Set target Environment FK only.	missing
 postgres.rebuild	POST	rebuildPostgres	action	yes	Explicit destructive volume reset and deploy.	missing
 postgres.search	GET	searchPostgres	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
@@ -385,7 +385,7 @@ cluster.getNodes	GET	getClusterNodes	internal	yes	Docker inventory (`apps/dokplo
 cluster.removeWorker	POST	removeClusterWorker	action	yes	Drain and force-remove node (`apps/dokploy/server/api/routers/cluster.ts:39`).	missing
 cluster.addWorker	GET	addClusterWorker	internal	yes	Read secret worker join command, does not join (`apps/dokploy/server/api/routers/cluster.ts:84`).	missing
 cluster.addManager	GET	addClusterManager	internal	yes	Read secret manager join command, does not join (`apps/dokploy/server/api/routers/cluster.ts:119`).	missing
-swarm.getNodes	GET	getSwarmNodes	internal	yes	Swarm inventory (`apps/dokploy/server/api/routers/swarm.ts:16`).	implemented
+swarm.getNodes	GET	getSwarmNodes	internal	yes	Swarm inventory (`apps/dokploy/server/api/routers/swarm.ts:16`).	tested
 swarm.getNodeInfo	GET	getSwarmNodeInfo	internal	yes	Node inspection (`apps/dokploy/server/api/routers/swarm.ts:35`).	missing
 swarm.getNodeApps	GET	getSwarmNodeApps	internal	yes	Node workload inspection (`apps/dokploy/server/api/routers/swarm.ts:50`).	tested
 swarm.getContainerStats	GET	getSwarmContainerStats	internal	yes	Runtime metrics (`apps/dokploy/server/api/routers/swarm.ts:101`).	missing
