@@ -1729,8 +1729,9 @@ const claim = Effect.fn(function* (input: Converge) {
   // Adoption records no labels either.
   yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], live.labelsSwarm);
   // The service must be the application's own, or shown absent, and a Git
-  // source buildable here, as before any later write.
-  yield* findService(
+  // source buildable here, as before any later write: the declared one,
+  // and the live one the claim leaves in place.
+  const service = yield* findService(
     { applicationId: live.applicationId, appName: live.appName, neverDeployed: false },
     "writes",
   );
@@ -1740,7 +1741,10 @@ const claim = Effect.fn(function* (input: Converge) {
       input.desired.git,
       input.desired.envFile ?? live.createEnvFile,
     );
+  } else if (live.sourceType === "git") {
+    yield* checkGitHost(live.applicationId);
   }
+  yield* checkMountedPlacement(live, input.desired.swarm.placement, service);
   // Another declaration may have claimed the same application in this
   // deploy since the plan offered it to both.
   const holder = yield* finalClaim<ApplicationAttributes>(
@@ -1958,19 +1962,7 @@ const converge = Effect.fn(function* (input: Converge) {
         )
       : undefined;
   const deploying = rollouts(service !== undefined);
-  // Swarm runs a task with a mount on the node that holds its data, which
-  // Dokploy's default placement keeps on a manager. The next deploy applies
-  // the declared placement, or else the row's, which may never have been
-  // deployed, so it must be the one the service runs.
-  if (live.mountCount > 0) {
-    const next =
-      desired.swarm.placement === undefined ? live.placementSwarm : desired.swarm.placement;
-    const stays =
-      service === undefined
-        ? samePlacement(next, live.placementSwarm, live.mountCount)
-        : SWARM.placement.runs(next, service.settings.placement, live.mountCount);
-    if (!stays) return yield* new ApplicationUnsupported({ applicationId, field: "placement" });
-  }
+  yield* checkMountedPlacement(live, desired.swarm.placement, service);
 
   // State records the marker the row carries now; the new one only once
   // the row is seen to carry it.
@@ -2157,11 +2149,41 @@ const checkGitTarget = Effect.fn(function* (
   if (envFile && publishesCheckout(git.build)) {
     return yield* new ApplicationUnsupported({ applicationId, field: "createEnvFile" });
   }
+  yield* checkGitHost(applicationId);
+});
+
+/** Fail unless the application's Git source builds on one node, with no enabled patch. */
+const checkGitHost = Effect.fn(function* (applicationId: string) {
   yield* checkSingleNode(applicationId);
   if ((yield* PatchApi.enabledCount(applicationId)) > 0) {
     return yield* new ApplicationUnsupported({ applicationId, field: "patches" });
   }
 });
+
+/**
+ * Swarm runs a task with a mount on the node that holds its data, which
+ * Dokploy's default placement keeps on a manager. The next deploy applies
+ * the declared placement, or else the row's, which may never have been
+ * deployed, so fail unless it is the one `service` runs, or with no
+ * service, the row's.
+ */
+const checkMountedPlacement = (
+  live: ApplicationApi.ApplicationDetail,
+  declared: SwarmSettings["placement"],
+  service: DockerApi.Service | undefined,
+) => {
+  if (live.mountCount === 0) return Effect.void;
+  const next = declared === undefined ? live.placementSwarm : declared;
+  const stays =
+    service === undefined
+      ? samePlacement(next, live.placementSwarm, live.mountCount)
+      : SWARM.placement.runs(next, service.settings.placement, live.mountCount);
+  return stays
+    ? Effect.void
+    : Effect.fail(
+        new ApplicationUnsupported({ applicationId: live.applicationId, field: "placement" }),
+      );
+};
 
 /** Fail unless Swarm lists exactly one node, where a Git build's image stays. */
 const checkSingleNode = Effect.fn(function* (applicationId: string | undefined) {

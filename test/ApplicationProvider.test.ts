@@ -2049,20 +2049,63 @@ describe("Application adoption", () => {
       { _tag: "Dokploy.ServiceUnverifiable", withheld: "writes" },
     ],
   ] as const)(
-    "refuses the first adoption of a Git app before the marker when %s",
+    "refuses the first adoption of a Git app, declared as Git or Docker, before the marker when %s",
     ([, extra, tag]) =>
       Effect.gen(function* () {
-        const fake = gitDokploy(
-          { ...gitColumns, labelsSwarm: { team: "web" }, ports: [] },
-          { "docker.getConfig": inspects(swarmService(0)), ...extra },
-        );
+        // The claim leaves the live source in place, so a Docker declaration
+        // does not lift the Git checks.
+        for (const declared of [gitProps, props]) {
+          const fake = gitDokploy(
+            { ...gitColumns, labelsSwarm: { team: "web" }, ports: [] },
+            { "docker.getConfig": inspects(swarmService(0)), ...extra },
+          );
+          const error = yield* Effect.flip(
+            reconcile(candidate, { ...declared, applicationId: "a1", ports: undefined }).pipe(
+              provide(fake),
+            ),
+          );
+          expect(error).toMatchObject(tag);
+          expect(written(fake.calls)).toEqual({});
+        }
+      }),
+  );
+
+  it.effect.each([
+    ["the props omit", undefined],
+    ["the props declare", { constraints: ["node.labels.zone==a"] }],
+  ] as const)(
+    "refuses the first adoption of an app with mounts under a placement %s that its service does not run",
+    ([, placement]) =>
+      Effect.gen(function* () {
+        const zoned = { Constraints: ["node.labels.zone==a"] };
+        const live = detail({
+          ports: [],
+          labelsSwarm: { team: "web" },
+          mounts: [{ mountId: "m1" }],
+          placementSwarm: zoned,
+        });
+        // The placement was saved in Dokploy and never deployed.
+        const fake = instance(routes(live));
         const error = yield* Effect.flip(
-          reconcile(candidate, { ...gitProps, applicationId: "a1", ports: undefined }).pipe(
-            provide(fake),
-          ),
+          reconcile(candidate, { ...byId, placement }).pipe(provide(fake)),
         );
-        expect(error).toMatchObject(tag);
+        expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "placement" });
         expect(written(fake.calls)).toEqual({});
+
+        // Once the service runs it, the claim goes ahead.
+        const deployed = swarmService(0);
+        const running = instance({
+          ...routes(live),
+          "docker.getConfig": inspects({
+            ...deployed,
+            Spec: {
+              ...deployed.Spec,
+              TaskTemplate: { ...deployed.Spec.TaskTemplate, Placement: zoned },
+            },
+          }),
+        });
+        yield* reconcile(candidate, { ...byId, placement }).pipe(provide(running));
+        expect(written(running.calls)).toEqual({ "application.update": 1 });
       }),
   );
 
