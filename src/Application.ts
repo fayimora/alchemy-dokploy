@@ -139,7 +139,8 @@ export interface ApplicationProps {
    * ports alone. Given, the listed ports are made or updated and the ports
    * this resource made that are no longer listed are deleted. A live port
    * this resource did not make is never changed, and one on a key the props
-   * list fails with `PortConflict`.
+   * list fails with `PortConflict`, as does one on a key an interrupted
+   * deploy was writing, listed or not.
    */
   ports?: ReadonlyArray<ApplicationPortProps>;
   /** Deadlines of the rollout. They are not part of what is deployed. */
@@ -217,6 +218,15 @@ export interface ApplicationAttributes {
    * port rows already match.
    */
   portsPending?: boolean;
+  /**
+   * Keys, as `published/protocol`, that a reconcile that deploys is still
+   * settling: a port it creates until state records its row, and a managed
+   * port it removes until its rollout succeeds. While a key is here, a live
+   * port state does not record on it fails the next deploy with
+   * `PortConflict`, and the rollout checks that the service does not
+   * publish it unless the props list it.
+   */
+  portsUnsettled?: ReadonlyArray<string>;
   /**
    * The exact ownership label value. Destroy and every write go ahead only
    * while the label still has it.
@@ -758,6 +768,7 @@ type Bookkeeping = Pick<
   | "deploymentId"
   | "rolloutPending"
   | "portsPending"
+  | "portsUnsettled"
   | "markerValue"
   | "target"
   | "adopted"
@@ -771,6 +782,7 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   deploymentId: attributes.deploymentId,
   rolloutPending: attributes.rolloutPending,
   portsPending: attributes.portsPending,
+  portsUnsettled: attributes.portsUnsettled,
   markerValue: attributes.markerValue,
   target: attributes.target,
   adopted: attributes.adopted,
@@ -1082,7 +1094,8 @@ const converge = Effect.fn(function* (input: Converge) {
   if (!witnessed) return yield* new ApplicationOwnershipChanged({ applicationId });
 
   // Everything is planned before the first write.
-  const portPlan = planPorts(applicationId, desired.ports, current.ports, live.ports);
+  const unsettled = current.portsUnsettled ?? [];
+  const portPlan = planPorts(applicationId, desired.ports, current.ports, live.ports, unsettled);
   if (portPlan instanceof PortConflict) return yield* portPlan;
   const env = yield* prepareEnv(news.env);
   const name = news.name ?? current.name;
@@ -1104,10 +1117,11 @@ const converge = Effect.fn(function* (input: Converge) {
   const relabel = liveMarker !== expected;
   const wrotePorts = portPlan.update.length + portPlan.create.length + portPlan.remove.length > 0;
   // A managed port the props drop must be gone from the service too, unless
-  // a port this resource does not manage holds its key now.
+  // a port this resource does not manage holds its key now, and so must an
+  // unsettled key the props do not list.
   const kept = new Set([...(desired.ports ?? []).map(portKey), ...portPlan.siblings]);
-  const removedPorts =
-    desired.ports === undefined ? [] : current.ports.map(portKey).filter((key) => !kept.has(key));
+  const dropped = desired.ports === undefined ? [] : current.ports.map(portKey);
+  const removedPorts = [...new Set([...dropped, ...unsettled])].filter((key) => !kept.has(key));
   const envRevision = yield* nextEnvRevision(env, input.olds, current);
   const fingerprint = fingerprintOf(
     desired,
@@ -1142,9 +1156,16 @@ const converge = Effect.fn(function* (input: Converge) {
     // when it deploys, that a rollout is due, so a run that stops part way
     // deploys again next time, twice when the ports move. A reconcile that
     // writes only the name, description or label deploys nothing, then or
-    // next time.
+    // next time. The port keys it creates or removes stay unsettled until
+    // then too.
     if (deploying > 0) {
-      book = { ...book, rolloutPending: true, portsPending: deploying === 2 || undefined };
+      const settling = [...new Set([...removedPorts, ...portPlan.create.map(portKey)])];
+      book = {
+        ...book,
+        rolloutPending: true,
+        portsPending: deploying === 2 || undefined,
+        portsUnsettled: settling.length > 0 ? settling : undefined,
+      };
     }
     yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
   }
@@ -1186,7 +1207,11 @@ const converge = Effect.fn(function* (input: Converge) {
       yield* guard;
       const row = yield* PortApi.create({ applicationId, ...toTuple(port) });
       ports = [...ports, { ...port, portId: row.portId }];
-      book = { ...book, ports };
+      book = {
+        ...book,
+        ports,
+        portsUnsettled: book.portsUnsettled?.filter((key) => key !== portKey(port)),
+      };
       yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
     }
   }
@@ -1235,6 +1260,7 @@ const converge = Effect.fn(function* (input: Converge) {
     deploymentId: deployed?.deploymentId ?? current.deploymentId,
     rolloutPending: undefined,
     portsPending: undefined,
+    portsUnsettled: undefined,
   });
 });
 

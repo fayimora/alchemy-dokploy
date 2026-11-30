@@ -16,9 +16,10 @@ export interface ManagedPort extends DesiredPort {
 
 /**
  * A live port row that state does not record holds a key the props
- * declare. Swarm publishes one port per number and protocol, and nothing
- * proves who made the row, so it is not taken over, even when it matches
- * the props exactly. Nothing was written.
+ * declare, or a key an interrupted deploy of this resource was writing.
+ * Swarm publishes one port per number and protocol, and nothing proves who
+ * made the row, so it is not taken over, even when it matches the props
+ * exactly. Nothing was written.
  */
 export class PortConflict extends Data.TaggedError("Dokploy.PortConflict")<{
   readonly applicationId: string;
@@ -27,7 +28,7 @@ export class PortConflict extends Data.TaggedError("Dokploy.PortConflict")<{
   readonly protocol: PortProtocol;
 }> {
   override get message() {
-    return `Dokploy application ${this.applicationId} already has port ${this.published}/${this.protocol} (row ${this.portId}), which this resource does not manage, so no port was changed. Remove that port in the dashboard, or leave ${this.published}/${this.protocol} out of the props.`;
+    return `Dokploy application ${this.applicationId} already has port ${this.published}/${this.protocol} (row ${this.portId}), which this resource does not manage, so no port was changed. Remove that port in the dashboard and deploy again. If no deploy of this resource was interrupted while writing ${this.published}/${this.protocol}, leaving it out of the props also works.`;
   }
 }
 
@@ -78,7 +79,8 @@ export interface PortPlan {
  *   that has no recorded row.
  * - A recorded row whose key the props no longer list is deleted.
  * - A live row that state does not record is never changed. One on a key
- *   the props declare is a {@link PortConflict}, even when it matches.
+ *   the props declare is a {@link PortConflict}, even when it matches, and
+ *   so is one on an `unsettled` key, whatever the props declare.
  *
  * `desired` undefined means the props leave ports alone: nothing is
  * written, and the recorded rows stay recorded.
@@ -88,13 +90,12 @@ export const planPorts = (
   desired: ReadonlyArray<DesiredPort> | undefined,
   recorded: ReadonlyArray<ManagedPort>,
   live: ReadonlyArray<PortRow>,
+  unsettled: ReadonlyArray<string> = [],
 ): PortPlan | PortConflict => {
   const recordedIds = new Set(recorded.map((port) => port.portId));
   const unrecorded = live.filter((row) => !recordedIds.has(row.portId));
   const siblings = unrecorded.map(rowKey).toSorted();
-  if (desired === undefined) return { keep: [], update: [], create: [], remove: [], siblings };
-
-  const keys = new Set(desired.map(portKey));
+  const keys = new Set([...(desired ?? []).map(portKey), ...unsettled]);
   const held = unrecorded.find((row) => keys.has(rowKey(row)));
   if (held !== undefined) {
     return new PortConflict({
@@ -104,6 +105,7 @@ export const planPorts = (
       protocol: held.protocol,
     });
   }
+  if (desired === undefined) return { keep: [], update: [], create: [], remove: [], siblings };
 
   const liveById = new Map(live.map((row) => [row.portId, row]));
   const keep: Array<ManagedPort> = [];

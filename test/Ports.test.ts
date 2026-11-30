@@ -33,6 +33,19 @@ describe("planPorts", () => {
     expect(plan).toMatchObject({ portId: "p9" });
   });
 
+  it("is a conflict when an unrecorded live row holds an unsettled key the props do not list", () => {
+    const next = { ...web, published: 30081 };
+    const conflict = new PortConflict({
+      applicationId: "a1",
+      portId: "p9",
+      published: 30081,
+      protocol: "tcp",
+    });
+    const live = [row("p1", web), row("p9", next)];
+    expect(planPorts("a1", [web], [managed("p1", web)], live, ["30081/tcp"])).toEqual(conflict);
+    expect(planPorts("a1", undefined, [managed("p1", web)], live, ["30081/tcp"])).toEqual(conflict);
+  });
+
   it("keeps a recorded live row that matches, with no write", () => {
     expect(planPorts("a1", [web], [managed("p1", web)], [row("p1", web)])).toEqual({
       keep: [managed("p1", web)],

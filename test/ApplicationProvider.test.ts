@@ -569,6 +569,122 @@ describe("Application reconcile", () => {
     }),
   );
 
+  it.live("refuses a port an interrupted create may have made, after the props drop it", () =>
+    Effect.gen(function* () {
+      const added = { ...port, portId: "p2", publishedPort: 30081 };
+      const ports = [port];
+      const fake = instance({
+        ...routes(),
+        "application.one": () => ok(detail({ ports: [...ports] })),
+        // Dokploy makes the row, but its answer never arrives.
+        "port.create": () => {
+          ports.push(added);
+          return refusal("port.create", 400, "unavailable");
+        },
+      });
+      const quick = { queueTimeout: "10 millis", timeout: "10 millis" } as const;
+      const attr = yield* Effect.gen(function* () {
+        yield* Effect.flip(
+          reconcile(output, {
+            ...props,
+            ports: [...props.ports!, { published: 30081, target: 80 }],
+            rollout: quick,
+          }),
+        );
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+        return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+      }).pipe(provide(fake, { Res: engineRow(output) }));
+      expect(attr).toMatchObject({ ports: output.ports, rolloutPending: true });
+
+      // The declaration goes back to the one port: the new row is not
+      // recorded and no longer declared, yet it is refused, not deployed.
+      const error = yield* Effect.flip(
+        reconcile(attr, { ...props, rollout: quick }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.PortConflict",
+        portId: "p2",
+        published: 30081,
+        protocol: "tcp",
+      });
+      expect(written(fake.calls)).toEqual({ "port.create": 1 });
+    }),
+  );
+
+  it.live("still checks that a removed port is gone on the retry of a port move", () =>
+    Effect.gen(function* () {
+      const moved = { ...port, portId: "p2", publishedPort: 30081 };
+      const news: ApplicationProps = {
+        ...props,
+        ports: [{ published: 30081, target: 80 }],
+        rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+      };
+      // The move removes p1 and makes p2; the fake never lists the deploy,
+      // so the rollout fails after the port writes.
+      let ports = [port];
+      const first = instance({
+        ...routes(),
+        "application.one": () => ok(detail({ ports })),
+        "port.delete": () => {
+          ports = [];
+          return ok(port);
+        },
+        "port.create": () => {
+          ports = [moved];
+          return ok(moved);
+        },
+      });
+      const attr = yield* Effect.gen(function* () {
+        yield* Effect.flip(reconcile(output, news));
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+        return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+      }).pipe(provide(first, { Res: engineRow(output) }));
+      expect(attr.ports).toEqual([{ ...output.ports[0], portId: "p2", published: 30081 }]);
+
+      // On the retry an endpoint override set in the dashboard still
+      // publishes the removed port, and the rollout must see that.
+      let deployed = false;
+      const time = "2026-11-30T02:46:27.570Z";
+      const retry = instance({
+        ...routes(detail({ ports: [moved] })),
+        "application.deploy": () => {
+          deployed = true;
+          return ok(true);
+        },
+        "deployment.all": () => {
+          if (!deployed) return ok([]);
+          const [{ title }] = retry.bodies["application.deploy"] as [{ readonly title: string }];
+          const row = { deploymentId: "d2", title, status: "done", errorMessage: null };
+          return ok([{ ...row, createdAt: time, startedAt: time, finishedAt: time }]);
+        },
+        "docker.getConfig": () =>
+          ok({
+            Spec: {
+              Name: output.appName,
+              Mode: { Replicated: { Replicas: 1 } },
+              TaskTemplate: {
+                ForceUpdate: deployed ? 1 : 0,
+                ContainerSpec: { Image: "traefik/whoami:v1.10" },
+              },
+              EndpointSpec: {
+                Ports: [
+                  { Protocol: "tcp", TargetPort: 80, PublishedPort: 30080 },
+                  { Protocol: "tcp", TargetPort: 80, PublishedPort: 30081 },
+                ],
+              },
+            },
+          }),
+      });
+      const error = yield* Effect.flip(
+        reconcile(attr, { ...news, rollout: { timeout: "1 second" } }).pipe(provide(retry)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", reason: "config-changed" });
+      expect(written(retry.calls)).toEqual({ "application.deploy": 1 });
+    }),
+  );
+
   it.effect("fails with ApplicationIdChanged when the props name another id", () =>
     Effect.gen(function* () {
       const fake = instance(routes());
