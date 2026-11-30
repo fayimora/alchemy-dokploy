@@ -308,20 +308,26 @@ export class ComposeOwnershipChanged extends Data.TaggedError("Dokploy.ComposeOw
 /**
  * The deploy would replace the Compose, which this resource refuses: its
  * `environmentId` changed or is not known yet (`environment`), or it is
- * gone and its file declares named volumes, which a replacement would make
- * new and empty under another project name (`gone-with-volumes`). Nothing
- * was changed.
+ * gone and has named volumes, which a replacement would make new and empty
+ * under another project name (`gone-with-volumes`), or it is gone and its
+ * file is not known yet, so neither is whether it has some
+ * (`gone-file-unknown`). Nothing was changed.
  */
 export class ComposeReplacementRefused extends Data.TaggedError(
   "Dokploy.ComposeReplacementRefused",
 )<{
   readonly composeId: string;
-  readonly reason: "environment" | "gone-with-volumes";
+  readonly reason: "environment" | "gone-with-volumes" | "gone-file-unknown";
 }> {
   override get message() {
-    return this.reason === "environment"
-      ? `Dokploy Compose ${this.composeId} would move to another environment, and a Compose never moves, so nothing was changed. Set environmentId back. To run it there, declare a new Compose under another logical id, deploy, then remove this one.`
-      : `Dokploy Compose ${this.composeId} no longer exists, and its file declares named volumes. A new Compose would get a new project name and so new, empty volumes while the old ones stay, so it was not replaced. Remove the resource from the stack, or move the data and declare it under a new logical id.`;
+    if (this.reason === "environment") {
+      return `Dokploy Compose ${this.composeId} would move to another environment, and a Compose never moves, so nothing was changed. Set environmentId back. To run it there, declare a new Compose under another logical id, deploy, then remove this one.`;
+    }
+    const why =
+      this.reason === "gone-with-volumes"
+        ? "it has named volumes"
+        : "its file is known only once the deploy runs, so it may declare named volumes";
+    return `Dokploy Compose ${this.composeId} no longer exists, and ${why}. A new Compose would get a new project name and so new, empty volumes while the old ones stay, so it was not replaced. Remove the resource from the stack, or move the data and declare it under a new logical id.`;
   }
 }
 
@@ -1212,6 +1218,20 @@ const composeExists = (target: TargetStamp, composeId: string, environmentId: st
     ),
   );
 
+/**
+ * Fail unless a gone Compose may be made again. A new one gets a new
+ * project name and so new, empty volumes, so it is refused while state
+ * records named volumes, or the file declares some or is not known yet.
+ */
+const checkReplaceable = Effect.fn(function* (output: ComposeAttributes, props: unknown) {
+  const refuse = (reason: ComposeReplacementRefused["reason"]) =>
+    new ComposeReplacementRefused({ composeId: output.composeId, reason });
+  if (output.volumes.length > 0) return yield* refuse("gone-with-volumes");
+  if (props === undefined || !isResolved(props)) return yield* refuse("gone-file-unknown");
+  const { model } = yield* checkProps(props as ComposeProps);
+  if (volumeNames(model, output.appName).length > 0) return yield* refuse("gone-with-volumes");
+});
+
 /** Whether the live row and domains differ from what the props would write. */
 const drifted = Effect.fn(function* (
   output: ComposeAttributes,
@@ -1270,16 +1290,7 @@ export const ComposeProvider = () =>
         });
       }
       if (!(yield* composeExists(output.target, output.composeId, output.environmentId))) {
-        // A new Compose gets a new project name, so new, empty volumes.
-        const declared = isResolved(news)
-          ? volumeNames((yield* checkProps(news)).model, output.appName)
-          : [];
-        if (output.volumes.length > 0 || declared.length > 0) {
-          return yield* new ComposeReplacementRefused({
-            composeId: output.composeId,
-            reason: "gone-with-volumes",
-          });
-        }
+        yield* checkReplaceable(output, news);
         return { action: "replace" as const };
       }
       if (output.rolloutPending === true) return { action: "update" as const };
@@ -1298,8 +1309,13 @@ export const ComposeProvider = () =>
       if (previous !== undefined) yield* target.bind(previous.target);
       const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
-        const live = yield* findCompose(output.composeId);
-        return live === undefined ? undefined : { ...output, name: live.name };
+        // Drift repair makes a resource read as gone again from its stored
+        // props, without a diff, so the diff's refusals hold here too.
+        if (!(yield* composeExists(output.target, output.composeId, output.environmentId))) {
+          yield* checkReplaceable(output, olds);
+          return undefined;
+        }
+        return { ...output, name: (yield* readLive(output.composeId)).name };
       }
       if (olds === undefined) return undefined;
       const composeId = (olds as { readonly composeId?: unknown }).composeId;

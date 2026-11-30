@@ -14,7 +14,7 @@ import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { composeRow, fakeCompose, lost, type Intercept } from "./fakeCompose.ts";
-import { noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
+import { diffArgs, noteTaker, notFound, provide, providerOf, stamp } from "./providerHarness.ts";
 import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // The Compose provider driven by the Alchemy engine, against a fake
@@ -949,6 +949,49 @@ describe("Compose hooks", () => {
       ).pipe(provide(fake));
       expect(fake.rows.size).toBe(0);
       expect(notes.join("\n")).toContain("web-x1y2z3_data");
+    }),
+  );
+
+  it.effect("reads a gone Compose as gone only when a new one would lose no volume", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const plain = props({ composeFile: "services:\n  web:\n    image: traefik/whoami:v1.11\n" });
+      const read = (output: ComposeAttributes, olds: unknown) =>
+        Effect.flatMap(hooks, (provider) =>
+          provider.read!({ id: "Res", fqn: "Res", instanceId: "instance", olds, output } as never),
+        ).pipe(provide(fake));
+      // Drift repair makes a resource read as gone again, with no diff.
+      expect(yield* read(attributes(), plain)).toBeUndefined();
+      const recordedVolumes = yield* Effect.flip(
+        read(attributes({ volumes: ["web-x1y2z3_data"] }), plain),
+      );
+      expect(recordedVolumes).toMatchObject({
+        _tag: "Dokploy.ComposeReplacementRefused",
+        reason: "gone-with-volumes",
+      });
+      const declaredVolumes = yield* Effect.flip(read(attributes(), props()));
+      expect(declaredVolumes).toMatchObject({ reason: "gone-with-volumes" });
+      // A listing that still shows it outweighs the 404.
+      fake.rows.set("cmp1", composeRow({ composeId: "cmp1", appName: "web-x1y2z3" }));
+      fake.intercepts["compose.one"] = () => notFound("compose.one", "Service not found");
+      const unconfirmed = yield* Effect.flip(read(attributes(), plain));
+      expect(unconfirmed._tag).toBe("Dokploy.AbsenceNotConfirmed");
+    }),
+  );
+
+  it.effect("plans no replacement of a gone Compose whose file is not known yet", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const unresolved = props({ composeFile: Effect.succeed("services: {}") as never });
+      const error = yield* Effect.flip(
+        Effect.flatMap(hooks, (provider) =>
+          provider.diff!(diffArgs(attributes(), unresolved) as never),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeReplacementRefused",
+        reason: "gone-file-unknown",
+      });
     }),
   );
 
