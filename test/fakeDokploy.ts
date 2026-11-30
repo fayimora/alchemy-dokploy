@@ -117,3 +117,13 @@ export const DOCKER_APP_COLUMNS = {
   stopGracePeriodSwarm: null,
   mounts: [],
 };
+
+/** The `swarm` attribute of an application with {@link DOCKER_APP_COLUMNS}: every setting Dokploy's default. */
+export const DEFAULT_SWARM = {
+  healthCheck: null,
+  restartPolicy: null,
+  updateConfig: null,
+  rollbackConfig: null,
+  placement: null,
+  stopGracePeriod: null,
+};

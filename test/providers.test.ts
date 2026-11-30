@@ -9,7 +9,7 @@ import { encodeMarker } from "../src/internal/ProjectMarker.ts";
 import type { Project, ProjectAttributes } from "../src/Project.ts";
 import type { ProjectTag } from "../src/ProjectTag.ts";
 import type { Tag, TagAttributes } from "../src/Tag.ts";
-import { DOCKER_APP_COLUMNS, fixtureReply, type Reply } from "./fakeDokploy.ts";
+import { DEFAULT_SWARM, DOCKER_APP_COLUMNS, fixtureReply, type Reply } from "./fakeDokploy.ts";
 import {
   diffArgs,
   inPlan,
@@ -65,6 +65,7 @@ const applicationOutput: ApplicationAttributes = {
   args: null,
   replicas: 1,
   resources: { memoryLimit: null, memoryReservation: null, cpuLimit: null, cpuReservation: null },
+  swarm: DEFAULT_SWARM,
   ports: [],
   target: stamp,
   adopted: false,

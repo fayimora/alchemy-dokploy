@@ -5,8 +5,15 @@ import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import type { Application, ApplicationAttributes, ApplicationProps } from "../src/Application.ts";
 import { appNameBase, fingerprintOf } from "../src/Application.ts";
+import { canonical } from "../src/internal/Swarm.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
-import { DOCKER_APP_COLUMNS, refusal, type Reply, type Route } from "./fakeDokploy.ts";
+import {
+  DEFAULT_SWARM,
+  DOCKER_APP_COLUMNS,
+  refusal,
+  type Reply,
+  type Route,
+} from "./fakeDokploy.ts";
 import {
   diffArgs,
   instance,
@@ -87,6 +94,7 @@ const output: ApplicationAttributes = {
   args: null,
   replicas: 1,
   resources: limits,
+  swarm: DEFAULT_SWARM,
   ports: [{ portId: "p1", published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
   rollout: fingerprintOf(
     { image: "traefik/whoami:v1.10", command: null, args: null, replicas: 1, resources: limits },
@@ -1041,15 +1049,18 @@ const gitOutput: ApplicationAttributes = {
 /**
  * A one-node Dokploy whose `a1` row takes every `application.update`, and
  * whose `n`th deploy runs the row's image, or builds {@link BUILT} at
- * {@link commitOf} `n` for a Git source. `onSend` runs as each
- * deploy is sent.
+ * {@link commitOf} `n` for a Git source, with the row's Swarm settings and
+ * labels as Dokploy applies them. `onSend` runs as each deploy is sent;
+ * `apply` gives the row the service then runs.
  */
 const gitDokploy = (
   start: Record<string, unknown>,
   extra: Record<string, Route> = {},
   onSend: (row: Record<string, unknown>) => Record<string, unknown> = (row) => row,
+  apply: (row: Record<string, unknown>) => Record<string, unknown> = (row) => row,
 ) => {
   let row: Record<string, unknown> = detail(start);
+  let applied = row;
   let deploys = 0;
   const image = () => (row.sourceType === "docker" ? String(row.dockerImage) : BUILT);
   const time = "2026-11-30T02:46:27.570Z";
@@ -1066,6 +1077,7 @@ const gitDokploy = (
     "application.deploy": () => {
       deploys++;
       row = onSend(row);
+      applied = apply(row);
       return ok(true);
     },
     "swarm.getNodes": ok([{ ID: "n1", Status: "Ready", Availability: "Active" }]),
@@ -1112,14 +1124,35 @@ const gitDokploy = (
       if (asked !== SERVICE_ID) return ok({ RepoTags: [BUILT] });
       const service = swarmService(deploys, [{ PublishedPort: 30080 }]);
       const template = service.Spec.TaskTemplate;
+      // What `generateConfigContainer` sends for the row, as Docker reports it.
       return ok({
         ...service,
         Spec: {
           ...service.Spec,
           TaskTemplate: {
             ...template,
-            ContainerSpec: { ...template.ContainerSpec, Image: image() },
+            ContainerSpec: {
+              ...template.ContainerSpec,
+              Image: image(),
+              Labels: { ...(applied.labelsSwarm as object), ...OWNER },
+              ...(applied.healthCheckSwarm !== null && { Healthcheck: applied.healthCheckSwarm }),
+              ...(applied.stopGracePeriodSwarm !== null && {
+                StopGracePeriod: applied.stopGracePeriodSwarm,
+              }),
+            },
+            ...(applied.restartPolicySwarm !== null && {
+              RestartPolicy: applied.restartPolicySwarm,
+            }),
+            Placement: applied.placementSwarm ?? {
+              Constraints: (applied.mounts as []).length > 0 ? ["node.role==manager"] : [],
+            },
           },
+          UpdateConfig: applied.updateConfigSwarm ?? {
+            Parallelism: 1,
+            Order: "start-first",
+            FailureAction: "rollback",
+          },
+          RollbackConfig: applied.rollbackConfigSwarm ?? { Parallelism: 1, Order: "start-first" },
         },
       });
     },
@@ -1303,6 +1336,190 @@ describe("Application Git source", () => {
       );
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationSourceChanged", at: "success" });
       expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+    }),
+  );
+});
+
+/** Every Swarm setting, as props and as Dokploy stores them. */
+const settings = {
+  healthCheck: {
+    test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"],
+    interval: "2 seconds",
+    retries: 2,
+  },
+  restartPolicy: { condition: "on-failure", delay: "1 second", maxAttempts: 3 },
+  updateConfig: { parallelism: 1, order: "stop-first", monitor: "1 second" },
+  rollbackConfig: { parallelism: 1, order: "stop-first", failureAction: "pause" },
+  placement: { constraints: ["node.role==manager"] },
+  stopGracePeriod: "5 seconds",
+} as const satisfies Partial<ApplicationProps>;
+const columns = {
+  healthCheckSwarm: {
+    Test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"],
+    Interval: 2_000_000_000,
+    Retries: 2,
+  },
+  restartPolicySwarm: { Condition: "on-failure", Delay: 1_000_000_000, MaxAttempts: 3 },
+  updateConfigSwarm: { Parallelism: 1, Order: "stop-first", Monitor: 1_000_000_000 },
+  rollbackConfigSwarm: { Parallelism: 1, Order: "stop-first", FailureAction: "pause" },
+  placementSwarm: { Constraints: ["node.role==manager"] },
+  stopGracePeriodSwarm: 5_000_000_000,
+};
+const attribute = {
+  healthCheck: columns.healthCheckSwarm,
+  restartPolicy: columns.restartPolicySwarm,
+  updateConfig: columns.updateConfigSwarm,
+  rollbackConfig: columns.rollbackConfigSwarm,
+  placement: columns.placementSwarm,
+  stopGracePeriod: columns.stopGracePeriodSwarm,
+};
+
+/** What state records after a deploy of {@link props} with every one of {@link settings}. */
+const settled: ApplicationAttributes = {
+  ...output,
+  serviceId: SERVICE_ID,
+  swarm: attribute,
+  rollout: {
+    ...output.rollout!,
+    swarm: Object.fromEntries(
+      Object.entries(attribute).map(([key, value]) => [key, canonical(value)]),
+    ),
+  },
+};
+
+describe("Application Swarm settings", () => {
+  it.live("writes each managed setting whole in the one config update and deploys", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({});
+      const result = yield* reconcile(
+        { ...output, serviceId: SERVICE_ID },
+        { ...props, ...settings, ...quickly },
+      ).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+      expect(fake.bodies["application.update"]).toEqual([{ applicationId: "a1", ...columns }]);
+      expect(result.swarm).toEqual(attribute);
+      expect(result.rollout?.swarm).toMatchObject({ stopGracePeriod: "5000000000" });
+      expect(yield* diff(result, { ...props, ...settings }).pipe(provide(fake))).toBe(undefined);
+    }),
+  );
+
+  it.live("leaves a setting the props omit alone: no write, no deploy, no check", () =>
+    Effect.gen(function* () {
+      // The row and the service run every setting; the props manage only one.
+      const fake = gitDokploy(columns);
+      const news = { ...props, stopGracePeriod: settings.stopGracePeriod };
+      expect(yield* diff(settled, news).pipe(provide(fake))).toBe(undefined);
+      const result = yield* reconcile(settled, news).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({});
+      expect(result.rollout?.swarm).toEqual(settled.rollout?.swarm);
+
+      // A change to it deploys, and only it is written.
+      const longer = { ...news, stopGracePeriod: "6 seconds" as const, ...quickly };
+      expect(yield* diff(settled, longer).pipe(provide(fake))).toEqual({ action: "update" });
+      yield* reconcile(settled, longer).pipe(provide(fake));
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", stopGracePeriodSwarm: 6_000_000_000 },
+      ]);
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+    }),
+  );
+
+  it.live("puts Dokploy's defaults back for null and checks the service runs them", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy(columns);
+      const cleared = Object.fromEntries(Object.keys(settings).map((key) => [key, null]));
+      const result = yield* reconcile(settled, { ...props, ...cleared, ...quickly }).pipe(
+        provide(fake),
+      );
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", ...Object.fromEntries(Object.keys(columns).map((k) => [k, null])) },
+      ]);
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+      expect(result.swarm).toEqual(DEFAULT_SWARM);
+    }),
+  );
+
+  it.live("fails the rollout while the service still runs a field the setting dropped", () =>
+    Effect.gen(function* () {
+      // The deploy leaves the old update config on the service.
+      const fake = gitDokploy(columns, {}, undefined, (row) => ({
+        ...row,
+        updateConfigSwarm: columns.updateConfigSwarm,
+      }));
+      const error = yield* Effect.flip(
+        reconcile(settled, {
+          ...props,
+          ...settings,
+          updateConfig: { parallelism: 1, order: "stop-first" },
+          ...quickly,
+        }).pipe(provide(fake)),
+      );
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", updateConfigSwarm: { Parallelism: 1, Order: "stop-first" } },
+      ]);
+      expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", reason: "config-changed" });
+    }),
+  );
+
+  it.live.each([
+    ["another constraint", { constraints: ["node.labels.zone==a"] }],
+    ["a spread preference only", { preferences: [{ spread: "node.labels.zone" }] }],
+    ["no constraint", {}],
+  ] as const)("refuses to move an app with mounts to %s before any write", ([, placement]) =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({ mounts: [{ mountId: "m1" }] });
+      const error = yield* Effect.flip(
+        reconcile({ ...output, serviceId: SERVICE_ID }, { ...props, placement, ...quickly }).pipe(
+          provide(fake),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "placement" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.live("keeps an app with mounts where Dokploy's default placement puts it", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({ mounts: [{ mountId: "m1" }] });
+      // null is the default, and the default's own constraint is the same
+      // placement. Starting to manage a setting deploys once.
+      yield* reconcile(
+        { ...output, serviceId: SERVICE_ID },
+        { ...props, placement: null, ...quickly },
+      ).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+      yield* reconcile(
+        { ...output, serviceId: SERVICE_ID },
+        { ...props, placement: settings.placement, ...quickly },
+      ).pipe(provide(fake));
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", placementSwarm: columns.placementSwarm },
+      ]);
+    }),
+  );
+
+  it.effect("plans an update when the row holds another value of a managed setting", () =>
+    Effect.gen(function* () {
+      const news = { ...props, ...settings };
+      const changed = { ...settled, swarm: { ...attribute, stopGracePeriod: 1 } };
+      expect(yield* diff(changed, news).pipe(provide(gitDokploy(columns)))).toEqual({
+        action: "update",
+      });
+    }),
+  );
+
+  it.effect("adopts the live settings as what runs, and deploys nothing for them", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ ...columns, labelsSwarm: { team: "web" } })));
+      const news = { ...props, ...settings, applicationId: "a1", ports: undefined };
+      const claimed = yield* reconcile(candidate, news).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(claimed.rollout?.swarm).toEqual(settled.rollout?.swarm);
+      const again = instance(
+        routes(detail({ ...columns, labelsSwarm: { [MARKER_LABEL]: adopted } })),
+      );
+      yield* reconcile(claimed, news).pipe(provide(again));
+      expect(written(again.calls)).toEqual({});
     }),
   );
 });

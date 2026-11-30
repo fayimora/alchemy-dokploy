@@ -150,6 +150,81 @@ describe("checkProps", () => {
       }),
   );
 
+  it.effect("stores each Swarm setting as Dokploy does, with only the fields given", () =>
+    Effect.gen(function* () {
+      const desired = yield* checkProps({
+        ...props,
+        healthCheck: { test: ["CMD", "/healthcheck"], interval: "2 seconds", retries: 0 },
+        restartPolicy: { condition: "on-failure", delay: 1500, maxAttempts: 3 },
+        updateConfig: { parallelism: 2, order: "stop-first", failureAction: "rollback" },
+        rollbackConfig: { parallelism: 0, order: "start-first", maxFailureRatio: 0.5 },
+        placement: {
+          constraints: ["node.role==manager"],
+          preferences: [{ spread: "node.labels.zone" }],
+          maxReplicas: 1,
+          platforms: [{ architecture: "amd64", os: "linux" }],
+        },
+        stopGracePeriod: "5 seconds",
+      });
+      expect(desired.swarm).toEqual({
+        healthCheck: { Test: ["CMD", "/healthcheck"], Interval: 2_000_000_000, Retries: 0 },
+        restartPolicy: { Condition: "on-failure", Delay: 1_500_000_000, MaxAttempts: 3 },
+        updateConfig: { Parallelism: 2, Order: "stop-first", FailureAction: "rollback" },
+        rollbackConfig: { Parallelism: 0, Order: "start-first", MaxFailureRatio: 0.5 },
+        placement: {
+          Constraints: ["node.role==manager"],
+          Preferences: [{ Spread: { SpreadDescriptor: "node.labels.zone" } }],
+          MaxReplicas: 1,
+          Platforms: [{ Architecture: "amd64", OS: "linux" }],
+        },
+        stopGracePeriod: 5_000_000_000,
+      });
+    }),
+  );
+
+  it.effect("keeps null as Dokploy's default and manages no setting the props leave out", () =>
+    Effect.gen(function* () {
+      expect((yield* checkProps(props)).swarm).toEqual({});
+      const cleared = yield* checkProps({ ...props, healthCheck: null, stopGracePeriod: null });
+      expect(cleared.swarm).toEqual({ healthCheck: null, stopGracePeriod: null });
+    }),
+  );
+
+  it.effect.each([
+    ["healthCheck", { healthCheck: "CMD true" as never }],
+    ["healthCheck.test", { healthCheck: { test: ["CMD"] as never } }],
+    ["healthCheck.test", { healthCheck: { test: ["cmd", "true"] as never } }],
+    ["healthCheck.test", { healthCheck: { test: ["CMD-SHELL", "a", "b"] as never } }],
+    ["healthCheck.test", { healthCheck: { test: ["NONE", "x"] as never } }],
+    ["healthCheck.test", { healthCheck: { test: ["true"] as never } }],
+    ["healthCheck.interval", { healthCheck: { test: ["NONE"], interval: -1 } }],
+    ["healthCheck.retries", { healthCheck: { test: ["NONE"], retries: 1.5 } }],
+    ["restartPolicy.condition", { restartPolicy: { condition: "always" as never } }],
+    ["restartPolicy.window", { restartPolicy: { window: "forever" as never } }],
+    ["updateConfig.parallelism", { updateConfig: { order: "stop-first" } as never }],
+    ["updateConfig.order", { updateConfig: { parallelism: 1 } as never }],
+    [
+      "updateConfig.maxFailureRatio",
+      { updateConfig: { parallelism: 1, order: "stop-first", maxFailureRatio: 2 } as const },
+    ],
+    [
+      "rollbackConfig.failureAction",
+      {
+        rollbackConfig: { parallelism: 1, order: "stop-first", failureAction: "rollback" as never },
+      },
+    ],
+    ["placement.constraints", { placement: { constraints: [""] } }],
+    ["placement.preferences", { placement: { preferences: [{ spread: 1 as never }] } }],
+    ["placement.platforms", { placement: { platforms: [{ architecture: "arm64" } as never] } }],
+    ["placement.maxReplicas", { placement: { maxReplicas: -1 } }],
+    ["stopGracePeriod", { stopGracePeriod: "Infinity" as never }],
+  ] as const)("refuses an invalid Swarm setting %s", ([field, change]) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(checkProps({ ...props, ...change }));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
+    }),
+  );
+
   it.effect("allows the same port number over two protocols", () =>
     Effect.gen(function* () {
       const desired = yield* checkProps({

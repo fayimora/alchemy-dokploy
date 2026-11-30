@@ -5,7 +5,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Data, Duration, Effect, Redacted } from "effect";
+import { Data, Duration, Effect, Option, Redacted } from "effect";
 import * as ApplicationApi from "./api/application.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
@@ -65,6 +65,7 @@ import {
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
+import { canonical, samePlacement, type SwarmSettings } from "./internal/Swarm.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import {
   markerLabel,
@@ -171,6 +172,53 @@ export interface ApplicationGitSource {
 /** A public Docker image, or a public Git repository Dokploy builds. */
 export type ApplicationSourceProps = { type: "docker"; image: string } | ApplicationGitSource;
 
+/** Swarm's health check of each task. Durations are sent as whole nanoseconds. */
+export interface ApplicationHealthCheck {
+  /** `["CMD", ...words]`, `["CMD-SHELL", command]` or `["NONE"]`. */
+  test: readonly ["CMD", ...string[]] | readonly ["CMD-SHELL", string] | readonly ["NONE"];
+  interval?: Duration.Input;
+  timeout?: Duration.Input;
+  startPeriod?: Duration.Input;
+  retries?: number;
+}
+
+/** When Swarm restarts a task that stopped. */
+export interface ApplicationRestartPolicy {
+  condition?: "none" | "on-failure" | "any";
+  delay?: Duration.Input;
+  /** 0 means no limit. */
+  maxAttempts?: number;
+  window?: Duration.Input;
+}
+
+/** How Swarm replaces tasks when the service changes. */
+export interface ApplicationUpdateConfig {
+  /** Tasks replaced at a time; 0 means all at once. */
+  parallelism: number;
+  order: "stop-first" | "start-first";
+  delay?: Duration.Input;
+  failureAction?: "pause" | "continue" | "rollback";
+  monitor?: Duration.Input;
+  /** From 0 to 1. */
+  maxFailureRatio?: number;
+}
+
+/** How Swarm rolls a failed update back. */
+export interface ApplicationRollbackConfig extends Omit<ApplicationUpdateConfig, "failureAction"> {
+  failureAction?: "pause" | "continue";
+}
+
+/** Which nodes Swarm may run the tasks on. */
+export interface ApplicationPlacement {
+  /** Such as `node.role==manager`. */
+  constraints?: ReadonlyArray<string>;
+  /** Spread the tasks over the values of a node label, such as `node.labels.zone`. */
+  preferences?: ReadonlyArray<{ spread: string }>;
+  /** Tasks per node; 0 means no limit. */
+  maxReplicas?: number;
+  platforms?: ReadonlyArray<{ architecture: string; os: string }>;
+}
+
 export interface ApplicationProps {
   /**
    * The environment the application belongs to. It cannot change: an
@@ -226,6 +274,21 @@ export interface ApplicationProps {
    * deploy was writing, listed or not.
    */
   ports?: ReadonlyArray<ApplicationPortProps>;
+  /**
+   * Each Swarm setting below is written whole. Omitted leaves the live
+   * setting alone; `null` puts back Dokploy's default. A change deploys.
+   */
+  healthCheck?: ApplicationHealthCheck | null;
+  restartPolicy?: ApplicationRestartPolicy | null;
+  updateConfig?: ApplicationUpdateConfig | null;
+  rollbackConfig?: ApplicationRollbackConfig | null;
+  /**
+   * Dokploy's default pins an application with mounts to a manager, so an
+   * application with mounts refuses a placement that would move it.
+   */
+  placement?: ApplicationPlacement | null;
+  /** How long Swarm waits for a task to stop before it kills it. Default 10 seconds. */
+  stopGracePeriod?: Duration.Input | null;
   /** Deadlines of the rollout. They are not part of what is deployed. */
   rollout?: ApplicationRolloutProps;
 }
@@ -264,7 +327,15 @@ export interface RolloutFingerprint {
   readonly ports: ReadonlyArray<string>;
   /** What a Git source built, absent for a Docker image. */
   readonly source?: GitRollout;
+  /**
+   * Each Swarm setting the props managed, as canonical JSON in Dokploy's
+   * form. Absent while they manage none.
+   */
+  readonly swarm?: Readonly<Record<string, string>>;
 }
+
+/** The Swarm settings an application row holds, in Docker's spelling; `null` is Dokploy's default. */
+export type ApplicationSwarm = { readonly [K in keyof SwarmSettings]-?: SwarmSettings[K] };
 
 export interface ApplicationAttributes {
   applicationId: string;
@@ -284,6 +355,8 @@ export interface ApplicationAttributes {
   args: ReadonlyArray<string> | null;
   replicas: number;
   resources: ApplicationLimits;
+  /** The Swarm settings the application row holds. */
+  swarm: ApplicationSwarm;
   /**
    * An opaque, random revision of the env, present while `env` is managed
    * and applied. It changes whenever the env value does. It is not derived
@@ -545,7 +618,8 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
     | "customGitSSHKeyId"
     | "buildServerId"
     | "createEnvFile"
-    | "patches";
+    | "patches"
+    | "placement";
 }> {
   override get message() {
     const what = {
@@ -561,6 +635,8 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
       createEnvFile:
         "writes its env to a .env file in a build that publishes the checkout (set envFile to false)",
       patches: "has enabled patches, which change the checkout before the build",
+      placement:
+        "has mounts, whose data stays on the node that holds it, so the placement prop cannot move its tasks",
     }[this.field];
     return `Dokploy application ${this.applicationId} ${what}, which this provider does not support, so nothing was written.`;
   }
@@ -671,6 +747,8 @@ export interface DesiredApplication {
   readonly resources: ApplicationLimits;
   /** `undefined` when the props leave ports alone. */
   readonly ports: ReadonlyArray<DesiredPort> | undefined;
+  /** The Swarm settings the props manage, in Dokploy's form. */
+  readonly swarm: SwarmSettings;
   readonly queueTimeout: Duration.Duration;
   readonly timeout: Duration.Duration;
   readonly settle: Duration.Duration;
@@ -830,6 +908,171 @@ const checkGit = Effect.fn(function* (source: GitInput) {
   } satisfies DesiredGit;
 });
 
+/** A duration of zero or more in whole nanoseconds, as Docker takes it. */
+const nanoseconds = (field: string, input: Duration.Input | undefined) => {
+  if (input === undefined) return Effect.undefined;
+  const nanos = Option.flatMap(Duration.fromInput(input), Duration.toNanos);
+  return Option.isSome(nanos) && nanos.value >= 0n && nanos.value <= BigInt(Number.MAX_SAFE_INTEGER)
+    ? Effect.succeed(Number(nanos.value))
+    : Effect.fail(invalid(field, "must be a finite duration of zero or more"));
+};
+
+const wholeNumber = (field: string, value: unknown) => {
+  if (value === undefined) return Effect.undefined;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? Effect.succeed(value)
+    : Effect.fail(invalid(field, "must be a whole number of 0 or more"));
+};
+
+const oneOf = <A extends string>(field: string, value: unknown, options: ReadonlyArray<A>) => {
+  if (value === undefined) return Effect.undefined;
+  return options.includes(value as A)
+    ? Effect.succeed(value as A)
+    : Effect.fail(
+        invalid(field, `must be ${options.slice(0, -1).join(", ")} or ${options.at(-1)}`),
+      );
+};
+
+const isText = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The fields that are not `undefined`, as Dokploy stores a Swarm setting. */
+const columnOf = (fields: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+
+// Dokploy rewrites any other spelling of a health check test before it
+// sends it to Docker, so only these forms are compared as they are stored.
+const isCanonicalTest = (test: unknown) => {
+  if (!Array.isArray(test) || !test.every((word) => typeof word === "string")) return false;
+  const [instruction, ...rest] = test as ReadonlyArray<string>;
+  return (
+    (instruction === "CMD" && rest.some(isText)) ||
+    (instruction === "CMD-SHELL" && rest.length === 1 && isText(rest[0])) ||
+    (instruction === "NONE" && rest.length === 0)
+  );
+};
+
+const checkHealthCheck = Effect.fn(function* (check: ApplicationHealthCheck) {
+  if (!isCanonicalTest(check.test)) {
+    return yield* invalid(
+      "healthCheck.test",
+      'must be ["CMD", ...words], ["CMD-SHELL", command] or ["NONE"]',
+    );
+  }
+  return columnOf({
+    Test: [...check.test],
+    Interval: yield* nanoseconds("healthCheck.interval", check.interval),
+    Timeout: yield* nanoseconds("healthCheck.timeout", check.timeout),
+    StartPeriod: yield* nanoseconds("healthCheck.startPeriod", check.startPeriod),
+    Retries: yield* wholeNumber("healthCheck.retries", check.retries),
+  });
+});
+
+const checkRestartPolicy = Effect.fn(function* (policy: ApplicationRestartPolicy) {
+  return columnOf({
+    Condition: yield* oneOf("restartPolicy.condition", policy.condition, [
+      "none",
+      "on-failure",
+      "any",
+    ]),
+    Delay: yield* nanoseconds("restartPolicy.delay", policy.delay),
+    MaxAttempts: yield* wholeNumber("restartPolicy.maxAttempts", policy.maxAttempts),
+    Window: yield* nanoseconds("restartPolicy.window", policy.window),
+  });
+});
+
+const checkUpdateConfig = Effect.fn(function* (
+  field: "updateConfig" | "rollbackConfig",
+  config: ApplicationUpdateConfig | ApplicationRollbackConfig,
+) {
+  const ratio = config.maxFailureRatio;
+  if (ratio !== undefined && !(typeof ratio === "number" && ratio >= 0 && ratio <= 1)) {
+    return yield* invalid(`${field}.maxFailureRatio`, "must be a number from 0 to 1");
+  }
+  const actions =
+    field === "updateConfig"
+      ? (["pause", "continue", "rollback"] as const)
+      : (["pause", "continue"] as const);
+  return columnOf({
+    // Both are required: an absent one fails its check.
+    Parallelism: yield* wholeNumber(`${field}.parallelism`, config.parallelism ?? Number.NaN),
+    Delay: yield* nanoseconds(`${field}.delay`, config.delay),
+    FailureAction: yield* oneOf(`${field}.failureAction`, config.failureAction, actions),
+    Monitor: yield* nanoseconds(`${field}.monitor`, config.monitor),
+    MaxFailureRatio: ratio,
+    Order: yield* oneOf(`${field}.order`, config.order ?? "", ["stop-first", "start-first"]),
+  });
+});
+
+const checkPlacementSetting = Effect.fn(function* (placement: ApplicationPlacement) {
+  const { constraints, preferences, platforms } = placement;
+  if (constraints !== undefined && !(Array.isArray(constraints) && constraints.every(isText))) {
+    return yield* invalid("placement.constraints", "must be a list of constraints");
+  }
+  if (
+    preferences !== undefined &&
+    !(Array.isArray(preferences) && preferences.every((item) => isText(item?.spread)))
+  ) {
+    return yield* invalid("placement.preferences", "must be a list of { spread } objects");
+  }
+  if (
+    platforms !== undefined &&
+    !(
+      Array.isArray(platforms) &&
+      platforms.every((item) => isText(item?.architecture) && isText(item?.os))
+    )
+  ) {
+    return yield* invalid("placement.platforms", "must be a list of { architecture, os } objects");
+  }
+  return columnOf({
+    Constraints: constraints && [...constraints],
+    Preferences: preferences?.map((item) => ({ Spread: { SpreadDescriptor: item.spread } })),
+    MaxReplicas: yield* wholeNumber("placement.maxReplicas", placement.maxReplicas),
+    Platforms: platforms?.map((item) => ({ Architecture: item.architecture, OS: item.os })),
+  });
+});
+
+/** The Swarm settings the props manage, in Dokploy's form: given, or `null` for Dokploy's default. */
+const checkSwarm = Effect.fn(function* (props: ApplicationProps) {
+  const settings: { -readonly [K in keyof SwarmSettings]: SwarmSettings[K] } = {};
+  const column = <A>(field: string, value: A | null | undefined) =>
+    value === undefined || value === null || isObject(value)
+      ? Effect.succeed(value)
+      : Effect.fail(invalid(field, "must be an object or null"));
+  const healthCheck = yield* column("healthCheck", props.healthCheck);
+  if (healthCheck !== undefined) {
+    settings.healthCheck = healthCheck && (yield* checkHealthCheck(healthCheck));
+  }
+  const restartPolicy = yield* column("restartPolicy", props.restartPolicy);
+  if (restartPolicy !== undefined) {
+    settings.restartPolicy = restartPolicy && (yield* checkRestartPolicy(restartPolicy));
+  }
+  const updateConfig = yield* column("updateConfig", props.updateConfig);
+  if (updateConfig !== undefined) {
+    settings.updateConfig =
+      updateConfig && (yield* checkUpdateConfig("updateConfig", updateConfig));
+  }
+  const rollbackConfig = yield* column("rollbackConfig", props.rollbackConfig);
+  if (rollbackConfig !== undefined) {
+    settings.rollbackConfig =
+      rollbackConfig && (yield* checkUpdateConfig("rollbackConfig", rollbackConfig));
+  }
+  const placement = yield* column("placement", props.placement);
+  if (placement !== undefined) {
+    settings.placement = placement && (yield* checkPlacementSetting(placement));
+  }
+  if (props.stopGracePeriod !== undefined) {
+    settings.stopGracePeriod =
+      props.stopGracePeriod === null
+        ? null
+        : yield* nanoseconds("stopGracePeriod", props.stopGracePeriod);
+  }
+  return settings;
+});
+
 /**
  * Check the props without any request, and put them in the form Dokploy
  * stores. Fails with {@link ApplicationInvalidProps} naming the field.
@@ -916,6 +1159,7 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
     replicas,
     resources,
     ports,
+    swarm: yield* checkSwarm(props),
     queueTimeout: yield* checkDuration(
       "rollout.queueTimeout",
       props.rollout?.queueTimeout,
@@ -948,6 +1192,7 @@ export const fingerprintOf = (
   env: string,
   ports: ReadonlyArray<string>,
   source?: GitRollout,
+  swarm?: Readonly<Record<string, string>>,
 ): RolloutFingerprint => ({
   image: desired.image,
   command: desired.command,
@@ -957,7 +1202,35 @@ export const fingerprintOf = (
   env,
   ports,
   ...(source === undefined ? {} : { source }),
+  ...(swarm === undefined ? {} : { swarm }),
 });
+
+const SWARM_KEYS = [
+  "healthCheck",
+  "restartPolicy",
+  "updateConfig",
+  "rollbackConfig",
+  "placement",
+  "stopGracePeriod",
+] as const;
+
+/**
+ * The fingerprint's `swarm` component: each setting `swarm` manages, and
+ * the last value of each one it leaves out, so leaving a setting out
+ * restarts nothing.
+ */
+export const swarmComponent = (
+  swarm: SwarmSettings,
+  previous: Readonly<Record<string, string>> | undefined,
+): Readonly<Record<string, string>> | undefined => {
+  const component = Object.fromEntries(
+    SWARM_KEYS.flatMap((key) => {
+      const value = swarm[key] === undefined ? previous?.[key] : canonical(swarm[key]);
+      return value === undefined ? [] : [[key, value]];
+    }),
+  );
+  return Object.keys(component).length > 0 ? component : undefined;
+};
 
 /** Whether two fingerprints name the same rollout, component by component. */
 export const sameFingerprint = (a: RolloutFingerprint, b: RolloutFingerprint) =>
@@ -968,7 +1241,8 @@ export const sameFingerprint = (a: RolloutFingerprint, b: RolloutFingerprint) =>
   sameJson(a.resources, b.resources) &&
   a.env === b.env &&
   sameJson(a.ports, b.ports) &&
-  sameJson(a.source, b.source);
+  sameJson(a.source, b.source) &&
+  sameJson(a.swarm, b.swarm);
 
 /**
  * How many deploys a reconcile sends: none when what it would deploy is
@@ -1065,6 +1339,34 @@ const limitsOf = (live: ApplicationApi.ApplicationDetail): ApplicationLimits => 
 
 const LIMITS = ["memoryLimit", "memoryReservation", "cpuLimit", "cpuReservation"] as const;
 
+const swarmOf = (live: ApplicationApi.ApplicationDetail): ApplicationSwarm => ({
+  healthCheck: live.healthCheckSwarm,
+  restartPolicy: live.restartPolicySwarm,
+  updateConfig: live.updateConfigSwarm,
+  rollbackConfig: live.rollbackConfigSwarm,
+  placement: live.placementSwarm,
+  stopGracePeriod: live.stopGracePeriodSwarm,
+});
+
+const SWARM_COLUMNS = {
+  healthCheck: "healthCheckSwarm",
+  restartPolicy: "restartPolicySwarm",
+  updateConfig: "updateConfigSwarm",
+  rollbackConfig: "rollbackConfigSwarm",
+  placement: "placementSwarm",
+  stopGracePeriod: "stopGracePeriodSwarm",
+} as const;
+
+/** The managed Swarm settings in `swarm` that differ from `live`, each written whole. */
+const changedSwarm = (live: ApplicationSwarm, swarm: SwarmSettings): ApplicationApi.UpdateBuild =>
+  Object.fromEntries(
+    SWARM_KEYS.flatMap((key) =>
+      swarm[key] === undefined || canonical(swarm[key]) === canonical(live[key])
+        ? []
+        : [[SWARM_COLUMNS[key], swarm[key]]],
+    ),
+  );
+
 /** The limits in `desired` that differ from `live`. */
 const changedLimits = (live: ApplicationLimits, desired: ApplicationLimits) => {
   const change: { -readonly [K in keyof ApplicationLimits]?: ApplicationLimits[K] } = {};
@@ -1125,6 +1427,7 @@ const toAttributes = (
   args: live.args,
   replicas: live.replicas,
   resources: limitsOf(live),
+  swarm: swarmOf(live),
   ...book,
 });
 
@@ -1390,8 +1693,15 @@ const claim = Effect.fn(function* (input: Converge) {
     news.env !== undefined && sameEnv(live.env ?? Redacted.make(""), news.env)
       ? yield* randomRevision
       : undefined;
-  // A Git source counts as built at the declared revision.
+  // A Git source counts as built at the declared revision, and the managed
+  // Swarm settings as running what the row holds.
   const git = liveGit(live);
+  const liveSettings = swarmOf(live);
+  const managed = Object.fromEntries(
+    SWARM_KEYS.flatMap((key) =>
+      input.desired.swarm[key] === undefined ? [] : [[key, liveSettings[key]]],
+    ),
+  );
   const rollout = fingerprintOf(
     {
       image: live.sourceType === "docker" ? (live.dockerImage ?? "") : "",
@@ -1403,6 +1713,7 @@ const claim = Effect.fn(function* (input: Converge) {
     envRevision ?? "unmanaged",
     [],
     git && gitRollout(git, live.createEnvFile, input.desired.git?.revision ?? null),
+    swarmComponent(managed, undefined),
   );
   return toAttributes(live, {
     envRevision,
@@ -1429,6 +1740,15 @@ const converge = Effect.fn(function* (input: Converge) {
   yield* checkSupported(live, !current.adopted && current.rollout === undefined);
   const envFile = desired.envFile ?? (current.adopted ? live.createEnvFile : false);
   if (desired.git !== undefined) yield* checkGitTarget(applicationId, desired.git, envFile);
+  // Swarm runs a task with a mount on the node that holds its data, which
+  // Dokploy's default placement keeps on a manager.
+  if (
+    desired.swarm.placement !== undefined &&
+    live.mountCount > 0 &&
+    !samePlacement(desired.swarm.placement, live.placementSwarm, live.mountCount)
+  ) {
+    return yield* new ApplicationUnsupported({ applicationId, field: "placement" });
+  }
 
   // The label is the ownership witness, checked again on every write.
   const liveMarker = markerLabel(live.labelsSwarm);
@@ -1459,6 +1779,7 @@ const converge = Effect.fn(function* (input: Converge) {
     ...(live.replicas === desired.replicas ? {} : { replicas: desired.replicas }),
     ...changedLimits(limitsOf(live), desired.resources),
     ...sourceChange(live, desired, envFile),
+    ...changedSwarm(swarmOf(live), desired.swarm),
   };
   const config = {
     ...(live.name === name ? {} : { name }),
@@ -1493,6 +1814,7 @@ const converge = Effect.fn(function* (input: Converge) {
     envRevision ?? current.rollout?.env ?? "unmanaged",
     desired.ports === undefined ? (current.rollout?.ports ?? []) : portsComponent(desired.ports),
     desired.git && gitRollout(desired.git, envFile, desired.git.revision),
+    swarmComponent(desired.swarm, current.rollout?.swarm),
   );
   const wroteInputs = Object.keys(inputs).length > 0;
   const writes = relabel || Object.keys(config).length > 0 || wrotePorts;
@@ -1634,6 +1956,7 @@ const converge = Effect.fn(function* (input: Converge) {
           env: env === undefined ? undefined : swarmEnv(env.text),
           ports: desired.ports,
           removedPorts,
+          swarm: { settings: desired.swarm, mountCount: live.mountCount },
         },
         timeout: desired.timeout,
         settle: desired.settle,
@@ -1850,6 +2173,14 @@ export const ApplicationProvider = () =>
               output.rollout?.source,
               gitRollout(desired.git, envFile, desired.git.revision),
             );
+      // A managed Swarm setting changed when the row holds another value,
+      // or the last rollout deployed another one.
+      const swarmChanged =
+        SWARM_KEYS.some(
+          (key) =>
+            desired.swarm[key] !== undefined &&
+            canonical(desired.swarm[key]) !== canonical(output.swarm?.[key]),
+        ) || !sameJson(swarmComponent(desired.swarm, output.rollout?.swarm), output.rollout?.swarm);
       const changed =
         (news.name !== undefined && news.name !== output.name) ||
         (news.description !== undefined && news.description !== output.description) ||
@@ -1860,7 +2191,8 @@ export const ApplicationProvider = () =>
         desired.replicas !== output.replicas ||
         !sameJson(desired.resources, output.resources) ||
         envChanged ||
-        portsChanged;
+        portsChanged ||
+        swarmChanged;
       return changed ? { action: "update" as const } : undefined;
     }),
 

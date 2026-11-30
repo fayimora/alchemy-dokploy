@@ -69,7 +69,7 @@ const dokployDefault = (column: SwarmColumn, mountCount: number): Fields | undef
 };
 
 /** JSON with object keys sorted, so key order never counts. */
-const canonical = (value: unknown): string =>
+export const canonical = (value: unknown): string =>
   JSON.stringify(value, (_key, item: unknown) =>
     typeof item === "object" && item !== null && !Array.isArray(item)
       ? Object.fromEntries(Object.entries(item).toSorted(([a], [b]) => a.localeCompare(b)))
@@ -102,6 +102,13 @@ export const runsColumn = (
   }
   return sameFields(DOCKER_DEFAULTS[column], effective ?? {}, running ?? {});
 };
+
+/**
+ * Whether two placement columns, as Dokploy stores them, put the tasks on
+ * the same nodes once Dokploy fills in its default.
+ */
+export const samePlacement = (a: Fields | null, b: Fields | null, mountCount: number): boolean =>
+  runsColumn("placement", a, b ?? dokployDefault("placement", mountCount), mountCount);
 
 const COLUMNS: ReadonlyArray<SwarmColumn> = [
   "healthCheck",
