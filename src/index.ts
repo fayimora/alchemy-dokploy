@@ -137,7 +137,6 @@ export {
   DomainConflict,
   DomainIdChanged,
   DomainManagedElsewhere,
-  DomainMoveUnresolved,
   DomainNotInApplication,
   DomainRenameUnsupported,
   DomainReplacementRefused,

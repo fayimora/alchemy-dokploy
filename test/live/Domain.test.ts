@@ -365,7 +365,7 @@ test.provider(
     ),
 );
 
-test.provider("moves a domain to another application by deleting it first", (stack) =>
+test.provider("refuses to move a domain, and moves the route under a new logical id", (stack) =>
   withApplications("moved", { count: 2, deploy: false }, ([from, to]) =>
     Effect.gen(function* () {
       const host = testHost();
@@ -373,31 +373,25 @@ test.provider("moves a domain to another application by deleting it first", (sta
         Domain("Web", { applicationId: from!.applicationId, host, port: 80 }),
       );
 
-      // A move that cannot succeed fails the plan, and the domain stays.
-      const blocker = yield* DomainApi.create({
-        applicationId: to!.applicationId,
-        host,
-        path: "/",
-        port: 80,
-        https: false,
-        certificateType: "none",
-      });
+      // A domain never moves: the plan fails and the domain stays.
       const moved = Domain("Web", { applicationId: to!.applicationId, host, port: 80 });
-      expect(yield* failure(stack.deploy(moved))).toMatchObject({
-        _tag: "Dokploy.DomainConflict",
-        domainId: blocker.domainId,
-      });
-      yield* DomainApi.remove(blocker.domainId);
-      const invalid = Domain("Web", { applicationId: to!.applicationId, host, port: 0 });
-      expect(yield* failureTag(stack.deploy(invalid))).toBe("Dokploy.InvalidDomainProps");
+      const refused = {
+        _tag: "Dokploy.DomainReplacementRefused",
+        domainId: created.domainId,
+        reason: "application",
+      };
+      expect(yield* failure(stack.plan(moved))).toMatchObject(refused);
+      expect(yield* failure(stack.deploy(moved))).toMatchObject(refused);
       expect(yield* domainIds(from!.applicationId)).toEqual([created.domainId]);
       expect(yield* domainIds(to!.applicationId)).toEqual([]);
 
-      expect((yield* stack.plan(moved)).resources.Web?.action).toBe("replace");
-      const replaced = yield* stack.deploy(moved);
-      expect(replaced.domainId).not.toBe(created.domainId);
+      // Under a new logical id, the new domain is made and the old one deleted.
+      const next = yield* stack.deploy(
+        Domain("Next", { applicationId: to!.applicationId, host, port: 80 }),
+      );
+      expect(next.domainId).not.toBe(created.domainId);
       expect(yield* domainIds(from!.applicationId)).toEqual([]);
-      expect(yield* domainIds(to!.applicationId)).toEqual([replaced.domainId]);
+      expect(yield* domainIds(to!.applicationId)).toEqual([next.domainId]);
 
       yield* stack.destroy();
       expect(yield* domainIds(to!.applicationId)).toEqual([]);

@@ -410,47 +410,22 @@ describe("Domain replacement", () => {
     "domain.byApplicationId": ok([]),
   };
 
-  it.effect("deletes a stack-created domain before making it on another application", () =>
+  it.effect("refuses to move a stack-created domain to another application", () =>
     Effect.gen(function* () {
       const fake = instance({
         ...exists,
         "domain.byApplicationId": ok([{ domainId: "d7", host: "other.invalid", path: "/" }]),
       });
-      expect(yield* diff({ ...props, applicationId: "a2" }, output).pipe(provide(fake))).toEqual({
-        action: "replace",
-        deleteFirst: true,
+      const error = yield* Effect.flip(
+        diff({ ...props, applicationId: "a2" }, output).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainReplacementRefused",
+        domainId: "d1",
+        reason: "application",
       });
-      expect(fake.count("domain.byApplicationId")).toBe(1);
-    }),
-  );
-
-  it.effect.each([
-    [
-      "the props are invalid",
-      { ...props, applicationId: "a2", port: 0 },
-      { "domain.byApplicationId": ok([]) },
-      "Dokploy.InvalidDomainProps",
-    ],
-    [
-      "the application does not exist",
-      { ...props, applicationId: "a2" },
-      {
-        "domain.byApplicationId": notFound("domain.byApplicationId", "Service not found"),
-      },
-      "Dokploy.ApplicationNotFound",
-    ],
-    [
-      "the application already routes the host",
-      { ...props, applicationId: "a2" },
-      { "domain.byApplicationId": ok([{ domainId: "d9", host: props.host, path: null }]) },
-      "Dokploy.DomainConflict",
-    ],
-  ] as const)("fails the plan of a move, deleting nothing, when %s", ([, news, routes, tag]) =>
-    Effect.gen(function* () {
-      const fake = instance({ ...exists, ...routes });
-      const error = yield* Effect.flip(diff(news, output).pipe(provide(fake)));
-      expect(error).toMatchObject({ _tag: tag });
-      expect(fake.count("domain.delete")).toBe(0);
+      expect(error.message).toContain("new logical id");
+      expect(fake.domainCalls().map((call) => call.procedure)).toEqual(["domain.one"]);
     }),
   );
 
@@ -467,31 +442,31 @@ describe("Domain replacement", () => {
         reconcile({ ...props, applicationId: "a2" }, output).pipe(provide(fake)),
       );
       expect(error).toMatchObject({
-        _tag: "Dokploy.DomainMoveUnresolved",
+        _tag: "Dokploy.DomainReplacementRefused",
         domainId: "d1",
-        from: "a1",
-        to: "a2",
+        reason: "application",
       });
       expect(fake.domainCalls()).toEqual([]);
     }),
   );
 
-  it.effect("refuses a move of a domain named by id whose application id is not known yet", () =>
+  it.effect("plans an update for a domain named by id whose application id is not known yet", () =>
     Effect.gen(function* () {
       const unknown = { ...props, domainId: "d1", applicationId: Effect.succeed("a1") };
-      const error = yield* Effect.flip(diff(unknown, output).pipe(provide(instance(exists))));
-      expect(error).toMatchObject({
-        _tag: "Dokploy.DomainReplacementRefused",
-        reason: "application",
+      expect(yield* diff(unknown, output).pipe(provide(instance(exists)))).toEqual({
+        action: "update",
       });
     }),
   );
 
-  it.effect("replaces a stack-created domain that is gone", () =>
+  it.effect("makes a stack-created domain that is gone again, deleting nothing first", () =>
     Effect.gen(function* () {
       expect(yield* diff(props, output).pipe(provide(instance(gone)))).toEqual({
         action: "replace",
       });
+      expect(
+        yield* diff({ ...props, applicationId: "a2" }, output).pipe(provide(instance(gone))),
+      ).toEqual({ action: "replace" });
     }),
   );
 
@@ -539,7 +514,7 @@ describe("Domain replacement", () => {
       "another application",
       { ...props, applicationId: "a2" },
       output,
-      "Dokploy.DomainMoveUnresolved",
+      "Dokploy.DomainReplacementRefused",
     ],
   ] as const)("reconcile refuses %s before any request", ([, news, attributes, tag]) =>
     Effect.gen(function* () {

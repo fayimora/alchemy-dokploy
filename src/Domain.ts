@@ -19,13 +19,11 @@ import type { Providers } from "./Providers.ts";
 
 export interface DomainProps {
   /**
-   * The application Traefik routes the host to. Changing it replaces the
-   * domain: the old one is deleted before the new one is made, so two
-   * applications never hold the same route. The move is planned only when
-   * the new id is known before the deploy, the other props are valid, the
-   * application exists and has no domain on the route; otherwise nothing is
-   * deleted. A domain that was adopted or is declared by `domainId` is never
-   * replaced.
+   * The application Traefik routes the host to. It cannot change: a domain
+   * never moves to another application, so a deploy that would move it
+   * fails the plan with {@link DomainReplacementRefused}. To route the host
+   * to another application, declare the domain there under a new logical
+   * id.
    */
   applicationId: string;
   /**
@@ -109,9 +107,10 @@ export type Domain = Resource<
  * Settings made in the dashboard, such as `stripPath` or a disabled
  * domain, are left alone.
  *
- * An adopted domain is never deleted, and it is never replaced, nor is one
- * declared by `domainId`: the deploy fails with
- * {@link DomainReplacementRefused} instead. The logical id cannot be renamed
+ * No domain moves to another application, an adopted domain is never
+ * deleted, and it is never replaced, nor is one declared by `domainId`: the
+ * deploy fails with {@link DomainReplacementRefused} instead. The logical id
+ * cannot be renamed
  * with `renamedFrom`: the plan fails with {@link DomainRenameUnsupported}
  * and nothing changes.
  *
@@ -215,40 +214,25 @@ export class DomainIdChanged extends Data.TaggedError("Dokploy.DomainIdChanged")
 }
 
 /**
- * The domain was adopted or is declared by `domainId`, so it never takes
- * part in a replacement, and the deploy would replace it: `applicationId`
- * changed or is not known yet (`application`), the domain no longer exists
- * (`gone`), or a replacement of this resource has not finished
- * (`replacing`). Nothing was changed.
+ * The deploy would move the domain to another application, which no domain
+ * does (`application`), or it would replace a domain that was adopted or
+ * is declared by `domainId`, which never takes part in a replacement: the
+ * domain no longer exists (`gone`), or a replacement of this resource has
+ * not finished (`replacing`). Nothing was changed.
  */
 export class DomainReplacementRefused extends Data.TaggedError("Dokploy.DomainReplacementRefused")<{
   readonly domainId: string;
   readonly reason: "application" | "gone" | "replacing";
 }> {
   override get message() {
-    const why = {
-      application: "would move to another application",
-      gone: "no longer exists",
-      replacing: "would be taken over by an unfinished replacement",
-    }[this.reason];
+    if (this.reason === "application") {
+      return `Dokploy domain ${this.domainId} would move to another application, and a domain never moves, so nothing was changed. Set applicationId back. To route the host to the other application, declare the domain there under a new logical id and remove this declaration: the deploy makes the new domain, then deletes this one unless it was adopted.`;
+    }
+    const why =
+      this.reason === "gone"
+        ? "no longer exists"
+        : "would be taken over by an unfinished replacement";
     return `Dokploy domain ${this.domainId} ${why}. It was adopted or is declared by domainId, so it is never replaced, and nothing was changed. Make the change by hand in Dokploy, then declare the domain by domainId under a new logical id, or set the props back.`;
-  }
-}
-
-/**
- * The domain would move to another application, but the new id, or a
- * prop the move is checked against, was not known when the deploy was
- * planned, so the move could not be checked. Nothing was changed.
- */
-export class DomainMoveUnresolved extends Data.TaggedError("Dokploy.DomainMoveUnresolved")<{
-  readonly domainId: string;
-  /** The application the domain belongs to. */
-  readonly from: string;
-  /** The application the declaration names now. */
-  readonly to: string;
-}> {
-  override get message() {
-    return `Dokploy domain ${this.domainId} would move from application ${this.from} to ${this.to}, but the move was not known when the deploy was planned, so it could not be checked and nothing was changed. Declare the new applicationId and the other props with values known before the deploy, so that the move is planned, or set applicationId back.`;
   }
 }
 
@@ -490,38 +474,25 @@ export const DomainProvider = () =>
       }
       const applicationId = (news as { readonly applicationId?: unknown }).applicationId;
       const known = isResolved(applicationId);
-      if (known && applicationId !== output.applicationId) {
+      const moved = known && applicationId !== output.applicationId;
+      if (moved) {
         // A candidate found by id on another application was never this stack's.
         if (output.claimed !== true && typeof applicationId === "string") {
           return yield* new DomainNotInApplication({ domainId: output.domainId, applicationId });
         }
         if (pinned) return yield* refuse("application");
-        // Reconcile refuses a move it cannot check.
-        if (!isResolved(news)) return { action: "update" as const };
-        // A domain cannot move to another application in place. The old one
-        // goes first, so the route never has two routers, one per
-        // application. So the move is checked here, before anything is
-        // deleted: the props, the application, and its routes.
-        const desired = yield* desiredDomain(news);
-        const conflict = findConflict(
-          yield* DomainApi.byApplicationId(news.applicationId),
-          desired,
-        );
-        if (conflict !== undefined) {
-          return yield* conflictWith(news.applicationId, desired, conflict);
-        }
-        return { action: "replace" as const, deleteFirst: true };
       }
-      // A domain adopted or named by id never moves, so an application id
-      // not known yet is refused now.
-      if (!known && pinned) return yield* refuse("application");
       // The domain id is stable, so a domain that is gone is replaced, not
-      // recreated by an update. Every diff in this deploy plan gets the
-      // same answer.
+      // recreated by an update; there is nothing left to delete first. Every
+      // diff in this deploy plan gets the same answer.
       if (!(yield* domainExists(output))) {
         if (pinned) return yield* refuse("gone");
         return { action: "replace" as const };
       }
+      // A domain never moves to another application: Dokploy cannot move
+      // one in place, and a replacement would delete a working route before
+      // its new one could be made.
+      if (moved) return yield* refuse("application");
       // An application id not known yet may still be the same one: reconcile
       // goes ahead only if it is.
       if (!known) return { action: "update" as const };
@@ -628,13 +599,11 @@ export const DomainProvider = () =>
         if (news.domainId !== undefined && news.domainId !== output.domainId) {
           return yield* new DomainIdChanged({ from: output.domainId, to: news.domainId });
         }
-        // A move the plan could check is a replacement, so one that reaches
-        // reconcile was not known when the deploy was planned.
+        // A domain never moves; the plan refused a move it could see.
         if (applicationId !== output.applicationId) {
-          return yield* new DomainMoveUnresolved({
+          return yield* new DomainReplacementRefused({
             domainId: output.domainId,
-            from: output.applicationId,
-            to: applicationId,
+            reason: "application",
           });
         }
         // A candidate found by id is claimed only while the declaration
