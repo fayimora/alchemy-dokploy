@@ -165,10 +165,12 @@ export const makeClient = (origin: string, apiKey: string): Client => {
       headers["content-type"] = "application/json";
       body = JSON.stringify(input);
     }
+    // `fetch` keeps `x-api-key` on a redirect to another origin, so none is followed.
     const response = await fetch(url, {
       method,
       headers,
       body,
+      redirect: "error",
       signal: AbortSignal.timeout(30_000),
     });
     const bytes = new Uint8Array(await response.arrayBuffer());

@@ -8,6 +8,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
+import { makeClient } from "../probes/lib.ts";
 import * as TagApi from "../src/api/tag.ts";
 import { transport } from "../src/internal/Transport.ts";
 import { assertTestTarget } from "./guard.ts";
@@ -88,6 +89,23 @@ describe("redirects", () => {
           assertTestTarget({ url: servers.originUrl, apiKey: FAKE_KEY, recordPath }).then(
             () => false,
             (error: unknown) => (error as { readonly _tag?: string })._tag === "TestTargetRefused",
+          ),
+        );
+        expect(refused).toBe(true);
+        expect(servers.received).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("the probe client does not follow a redirect with the API key", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const servers = yield* serverPair;
+        const client = makeClient(servers.originUrl, FAKE_KEY);
+        const refused = yield* Effect.promise(() =>
+          client.call("GET", "project.all").then(
+            () => false,
+            () => true,
           ),
         );
         expect(refused).toBe(true);
