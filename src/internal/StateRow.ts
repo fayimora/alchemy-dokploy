@@ -25,6 +25,41 @@ const resourceRow = Effect.fn(function* (fqn: string) {
   return row === undefined || isActionState(row) ? undefined : (row satisfies ResourceState);
 });
 
+// The statuses a row has while the engine waits for a lifecycle hook of the
+// generation it names to return.
+const IN_FLIGHT = new Set(["creating", "updating", "replacing", "replaced"]);
+
+/**
+ * Record `attr` in the state row of the generation `instanceId` of the
+ * resource at `fqn` while its reconcile runs. The engine writes attributes
+ * only when reconcile returns, so a reconcile that fails after it made
+ * something, such as a port row, would leave the next run with no record
+ * of it. The row then keeps `attr` as its output, and the engine hands it
+ * to the next run's hooks; a successful reconcile replaces it with what it
+ * returns. Nothing is written unless the row is that generation's and in
+ * flight, as in a test that calls a hook without the engine.
+ */
+export const checkpointAttributes = Effect.fn(function* (
+  fqn: string,
+  resourceType: string,
+  instanceId: string,
+  attr: object,
+) {
+  const state = yield* yield* State;
+  const stack = yield* Stack;
+  const stage = yield* Stage;
+  const row = yield* resourceRow(fqn);
+  if (
+    row === undefined ||
+    row.resourceType !== resourceType ||
+    row.instanceId !== instanceId ||
+    !IN_FLIGHT.has(row.status)
+  ) {
+    return;
+  }
+  yield* state.set({ stack: stack.name, stage, fqn, value: { ...row, attr } as ResourceState });
+});
+
 /** Every row of a resource of `resourceType` in this stack and stage. */
 export const stateRows = Effect.fn(function* (resourceType: string) {
   const state = yield* yield* State;

@@ -28,8 +28,8 @@ const CRASH_LOOP_FAILURES = 3;
 export const DEFAULT_QUEUE_TIMEOUT = Duration.minutes(5);
 export const DEFAULT_TIMEOUT = Duration.minutes(10);
 export const DEFAULT_SETTLE = Duration.seconds(10);
-const MAX_TIMEOUT = Duration.hours(1);
-const MAX_SETTLE = Duration.minutes(5);
+export const MAX_TIMEOUT = Duration.hours(1);
+export const MAX_SETTLE = Duration.minutes(5);
 
 export type FailureReason =
   | "deployment-error"
