@@ -531,6 +531,19 @@ describe("read during a replacement", () => {
       }),
   );
 
+  it.effect("Dokploy.ProjectTag refuses the pair the cleanup after it detaches", () =>
+    Effect.gen(function* () {
+      const pair = { projectId: "p1", tagId: "t1" };
+      const replaced = { ...pair, target: stamp, adopted: false, claimed: true };
+      const fake = instance(everythingExists);
+      const error = yield* Effect.flip(
+        read("Dokploy.ProjectTag", pair, replaced).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ProjectTagCleanupPending", links: ["p1/t1"] });
+      expect(fake.calls["project.one"]).toBe(undefined);
+    }),
+  );
+
   it.effect.each(cases)(
     "%s offers nothing while the state row records a replacement",
     ([type, olds]) =>

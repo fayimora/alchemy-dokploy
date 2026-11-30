@@ -161,7 +161,7 @@ export class ProjectTagCleanupPending extends Data.TaggedError("Dokploy.ProjectT
   readonly links: ReadonlyArray<string>;
 }> {
   override get message() {
-    return `An earlier replacement of this link has not finished, and its cleanup detaches ${this.links.join(", ")}. The new pair is one of those, or is not known yet, so it was refused and nothing was changed. Deploy the pair the replacement was making until it succeeds, or remove the link from the stack and deploy, then declare it again.`;
+    return `A replacement of this link has not finished, and its cleanup detaches ${this.links.join(", ")}. The new pair is one of those, or is not known yet, so it was refused and nothing was changed. Deploy the pair the replacement was making until it succeeds, or remove the link from the stack and deploy, then declare it again.`;
   }
 }
 
@@ -254,9 +254,22 @@ export const ProjectTagProvider = () =>
         return (yield* findLink(output.projectId, output.tagId)) === undefined ? undefined : output;
       }
       if (olds === undefined) return undefined;
-      // A replacement never takes over a link that is already there, which
-      // could be the very link it replaces; its reconcile then fails on it.
-      if (yield* duringReplacement(fqn, "Dokploy.ProjectTag", previous)) return undefined;
+      // During a replacement, a pair the cleanup after it detaches would be
+      // made and then detached, even when nothing is attached now, so it is
+      // refused. Any other link already there is never taken over; its
+      // reconcile then fails on it.
+      if (yield* duringReplacement(fqn, "Dokploy.ProjectTag", previous)) {
+        const generations = [previous, ...(yield* linksToDetach(fqn))];
+        const links = new Set(
+          generations.flatMap((link) =>
+            link?.claimed === true ? [`${link.projectId}/${link.tagId}`] : [],
+          ),
+        );
+        if (links.has(`${olds.projectId}/${olds.tagId}`)) {
+          return yield* new ProjectTagCleanupPending({ links: [...links] });
+        }
+        return undefined;
+      }
       const link = yield* findLink(olds.projectId, olds.tagId);
       if (link === undefined) return undefined;
       // Only a candidate. Reconcile refuses a marker before it writes

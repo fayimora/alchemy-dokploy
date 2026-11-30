@@ -1,5 +1,6 @@
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
+import * as Output from "alchemy/Output";
 import type { ProviderService } from "alchemy/Provider";
 import { Effect } from "effect";
 import * as ProjectApi from "../../src/api/project.ts";
@@ -168,6 +169,39 @@ test.provider("refuses to roll back onto a link detached by hand meanwhile", (st
 
     yield* stack.destroy();
     yield* TagApi.remove(first.tagId);
+  }),
+);
+
+test.provider("refuses a replacement that resolves to the link it replaces", (stack) =>
+  Effect.gen(function* () {
+    const tag = yield* TagApi.create({ name: `${TEST_PREFIX}tag-same-pair` });
+    const program = (deferred: boolean) =>
+      Effect.gen(function* () {
+        const project = yield* Project("App", { name: `${TEST_PREFIX}project-same-pair` });
+        // A tag made in this deploy keeps the pair unknown until it exists.
+        const tagId = deferred
+          ? Output.map(
+              (yield* Tag("Probe", { name: `${TEST_PREFIX}tag-same-pair-probe` })).tagId,
+              () => tag.tagId,
+            )
+          : tag.tagId;
+        yield* ProjectTag("Link", { projectId: project.projectId, tagId });
+        return project;
+      });
+    const project = yield* stack.deploy(program(false));
+    const marker = project.markerTagId!;
+    yield* TagApi.removeFromProject({ projectId: project.projectId, tagId: tag.tagId });
+
+    // The cleanup after the replacement would detach the link it just made.
+    expect((yield* stack.plan(program(true))).resources.Link?.action).toBe("replace");
+    expect(yield* failure(stack.deploy(program(true)))).toMatchObject({
+      _tag: "Dokploy.ProjectTagCleanupPending",
+      links: [`${project.projectId}/${tag.tagId}`],
+    });
+    expect(yield* tagIdsOf(project.projectId)).toEqual([marker]);
+
+    yield* stack.destroy();
+    yield* TagApi.remove(tag.tagId);
   }),
 );
 
