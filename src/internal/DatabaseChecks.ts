@@ -6,7 +6,7 @@ import { DEFAULT_SETTLE, DEFAULT_TIMEOUT, MAX_SETTLE, MAX_TIMEOUT } from "./Depl
 import { envKeys, prepareEnv, type EnvMap } from "./Env.ts";
 import { renameUnsupportedMessage } from "./Rename.ts";
 import { typeChangedMessage } from "./StateRow.ts";
-import { SWARM } from "./Swarm.ts";
+import { DOCKER_STOP_GRACE, SWARM } from "./Swarm.ts";
 
 // What a database engine is, the typed errors of the database lifecycle,
 // and the checks it runs on props, rows and services without sending any
@@ -137,6 +137,11 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
    * may have none.
    */
   readonly runningArgs?: (args: ReadonlyArray<string>) => boolean;
+  /**
+   * The shortest stop grace period, in nanoseconds, the engine needs to
+   * save its data when its task is replaced. Without it, any period.
+   */
+  readonly minStopGrace?: number;
   /** A live column of the engine this provider does not support, or `undefined`. */
   readonly unsupported?: (row: DatabaseDetail) => string | undefined;
 }
@@ -777,6 +782,13 @@ export const checkRow = Effect.fn(function* (
   if (live.mounts.length === 0) {
     return yield* new DatabaseIncomplete({ engine: engine.engine, databaseId });
   }
+  if (shortStopGrace(engine, live.stopGracePeriodSwarm ?? undefined)) {
+    return yield* new DatabaseUnsupported({
+      engine: engine.engine,
+      databaseId,
+      field: "stopGracePeriodSwarm",
+    });
+  }
   const [mount] = live.mounts;
   if (
     live.mounts.length !== 1 ||
@@ -798,6 +810,10 @@ export const checkRow = Effect.fn(function* (
     }
   }
 });
+
+/** Whether `period` (nanoseconds, absent for Docker's default) is too short for `engine`. */
+const shortStopGrace = (engine: AnyEngine, period: number | undefined) =>
+  engine.minStopGrace !== undefined && (period ?? DOCKER_STOP_GRACE) < engine.minStopGrace;
 
 /**
  * What in the running service can move its data off `target`: another
@@ -864,6 +880,15 @@ export const checkService = (
   if (shell !== undefined) {
     return Effect.fail(
       new DatabaseUnsupported({ engine: engine.engine, databaseId, field: shell }),
+    );
+  }
+  if (shortStopGrace(engine, service.settings.stopGracePeriod)) {
+    return Effect.fail(
+      new DatabaseUnsupported({
+        engine: engine.engine,
+        databaseId,
+        field: "stopGracePeriodSwarm",
+      }),
     );
   }
   if (!SWARM.placement.runs(live.placementSwarm, service.settings.placement, 1)) {

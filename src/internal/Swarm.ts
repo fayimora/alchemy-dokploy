@@ -49,7 +49,7 @@ const DOCKER_DEFAULTS: Record<SwarmColumn, Fields> = {
   rollbackConfig: UPDATE_DEFAULTS,
   placement: { Constraints: [], Preferences: [], MaxReplicas: 0, Platforms: [] },
 };
-const DOCKER_STOP_GRACE = 10 * SECONDS;
+export const DOCKER_STOP_GRACE = 10 * SECONDS;
 
 /**
  * What Dokploy writes for a column that is `null`

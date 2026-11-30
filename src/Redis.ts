@@ -70,6 +70,9 @@ export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   // one. Alpine's shell runs Redis in its place, and the live test proves
   // a write survives a redeploy there.
   variants: ["alpine"],
+  // Redis saves its snapshot when it is stopped; a shorter grace period
+  // than Docker's default may kill it mid-save, losing the latest writes.
+  minStopGrace: 10_000_000_000,
   port: 6379,
   dataTarget: () => "/data",
   // The key Dokploy gives the container the password under.

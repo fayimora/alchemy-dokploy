@@ -204,6 +204,45 @@ describe("Redis", () => {
     );
   }
 
+  test.provider("refuses to adopt a Redis whose row stops it in less than ten seconds", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      seed({ stopGracePeriodSwarm: 1_000_000_000 });
+      const error = yield* Effect.flip(stack.deploy(adopting()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseUnsupported",
+        field: "stopGracePeriodSwarm",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "refuses to adopt a Redis whose service stops it in less than ten seconds",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const row = seed();
+        serviceOf(row).Spec.TaskTemplate.ContainerSpec.StopGracePeriod = 1_000_000_000;
+        const error = yield* Effect.flip(stack.deploy(adopting()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseUnsupported",
+          field: "stopGracePeriodSwarm",
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
+  test.provider("adopts a Redis stopped in Docker's default ten seconds", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const row = seed();
+      delete serviceOf(row).Spec.TaskTemplate.ContainerSpec.StopGracePeriod;
+      yield* stack.deploy(adopting());
+      expect(fake.writes()).toEqual(["redis.update"]);
+    }),
+  );
+
   test.provider(
     "adopts with the running command line as the baseline only when it is the row's",
     (stack) =>

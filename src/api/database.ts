@@ -162,6 +162,8 @@ export interface DatabaseDetail extends DatabaseRow {
   readonly updateConfigSwarm: typeof SwarmColumn.Type;
   readonly rollbackConfigSwarm: typeof SwarmColumn.Type;
   readonly placementSwarm: typeof SwarmColumn.Type;
+  /** Nanoseconds, or `null` for Docker's default. */
+  readonly stopGracePeriodSwarm: number | null;
   readonly mounts: ReadonlyArray<typeof Mount.Type>;
 }
 
@@ -207,6 +209,7 @@ const Detail = <const F extends Schema.Struct.Fields>(engine: Engine, extra: F) 
     updateConfigSwarm: SwarmColumn,
     rollbackConfigSwarm: SwarmColumn,
     placementSwarm: SwarmColumn,
+    stopGracePeriodSwarm: Schema.NullOr(Schema.Number),
     mounts: Schema.Array(Mount),
     ...extra,
   }).pipe(
