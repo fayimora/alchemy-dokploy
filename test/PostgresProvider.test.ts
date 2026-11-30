@@ -910,6 +910,22 @@ describe("Postgres adoption", () => {
       { _tag: "Dokploy.DatabaseDataOutsideVolume", field: "PGDATA" },
     ],
     [
+      "a service whose write-ahead log directory may be outside the volume",
+      {},
+      (inspect: any) =>
+        inspect.Spec.TaskTemplate.ContainerSpec.Env.push("POSTGRES_INITDB_WALDIR=/srv/wal"),
+      { _tag: "Dokploy.DatabaseDataOutsideVolume", field: "POSTGRES_INITDB_WALDIR" },
+    ],
+    [
+      "a service whose initdb arguments choose the write-ahead log directory",
+      {},
+      (inspect: any) =>
+        inspect.Spec.TaskTemplate.ContainerSpec.Env.push(
+          "POSTGRES_INITDB_ARGS=--data-checksums --waldir=/srv/wal",
+        ),
+      { _tag: "Dokploy.DatabaseDataOutsideVolume", field: "POSTGRES_INITDB_ARGS" },
+    ],
+    [
       "a service with another entrypoint",
       {},
       (inspect: any) => (inspect.Spec.TaskTemplate.ContainerSpec.Command = ["postgres"]),

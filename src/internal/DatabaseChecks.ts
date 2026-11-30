@@ -97,6 +97,12 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
    * A running service may set it only to the data target.
    */
   readonly dataEnv?: string;
+  /**
+   * Running env entries (`KEY=value`) that can keep part of the data off
+   * the data volume whatever their value, such as Postgres's write-ahead
+   * log directory.
+   */
+  readonly dataEnvOutside?: RegExp;
   /** The longest database user the engine accepts. */
   readonly maxUserLength?: number;
   /** Database users the engine refuses. */
@@ -764,11 +770,13 @@ export const checkRow = Effect.fn(function* (
 const dataOverride = (engine: AnyEngine, service: DockerApi.Service, target: string) => {
   if (service.command !== engine.command) return "command";
   if (engine.command === null && Redacted.value(service.args).length > 0) return "args";
+  const env = Redacted.value(service.env);
+  const outside = engine.dataEnvOutside;
+  const elsewhere = outside === undefined ? undefined : env.find((entry) => outside.test(entry));
+  if (elsewhere !== undefined) return elsewhere.slice(0, elsewhere.indexOf("="));
   const key = engine.dataEnv;
   if (key === undefined) return undefined;
-  return Redacted.value(service.env).some(
-    (entry) => entry.startsWith(`${key}=`) && entry !== `${key}=${target}`,
-  )
+  return env.some((entry) => entry.startsWith(`${key}=`) && entry !== `${key}=${target}`)
     ? key
     : undefined;
 };

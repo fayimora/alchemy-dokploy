@@ -168,3 +168,26 @@ export const mismatchedDescriptors = () => [
     rotation: "changePassword",
   }),
 ];
+
+describe("Postgres's write-ahead log settings", () => {
+  const outside = POSTGRES.dataEnvOutside!;
+  it("refuses a directory chosen by env or by initdb arguments", () => {
+    for (const entry of [
+      "POSTGRES_INITDB_WALDIR=/srv/wal",
+      "POSTGRES_INITDB_ARGS=--waldir=/srv/wal",
+      "POSTGRES_INITDB_ARGS=--data-checksums -X /srv/wal",
+      "POSTGRES_INITDB_ARGS=-X/srv/wal",
+    ]) {
+      expect(outside.test(entry)).toBe(true);
+    }
+  });
+  it("accepts other initdb arguments", () => {
+    for (const entry of [
+      "POSTGRES_INITDB_ARGS=--data-checksums",
+      "POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --locale-provider=icu",
+      "POSTGRES_DB=app",
+    ]) {
+      expect(outside.test(entry)).toBe(false);
+    }
+  });
+});
