@@ -1,8 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ResourceContext } from "alchemy/ResourceContext";
 import * as State from "alchemy/State";
-import { Effect, Fiber } from "effect";
+import { ConfigProvider, Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
+import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import type { Application, ApplicationAttributes, ApplicationProps } from "../src/Application.ts";
 import { appNameBase, fingerprintOf, swarmComponent } from "../src/Application.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -1923,38 +1924,48 @@ describe("Application adoption", () => {
     }),
   );
 
-  it.effect("keeps a health check and labels it does not manage out of state and lookups", () =>
-    Effect.gen(function* () {
-      const canary = "canary-3f9a1c";
-      const command = `curl -H 'Authorization: Bearer ${canary}' http://127.0.0.1/`;
-      const live = detail({
-        ports: [],
-        healthCheckSwarm: { Test: ["CMD-SHELL", command] },
-        labelsSwarm: { token: canary },
-      });
-      const serialized = (value: unknown) => JSON.stringify(State.encodeState(value));
+  it.effect(
+    "keeps a health check, labels and args it does not manage out of state and lookups",
+    () =>
+      Effect.gen(function* () {
+        const canary = "canary-3f9a1c";
+        const command = `curl -H 'Authorization: Bearer ${canary}' http://127.0.0.1/`;
+        const live = detail({
+          ports: [],
+          healthCheckSwarm: { Test: ["CMD-SHELL", command] },
+          labelsSwarm: { token: canary },
+          command: `run-${canary}`,
+          args: ["--token", canary],
+        });
+        const serialized = (value: unknown) => JSON.stringify(State.encodeState(value));
 
-      const fake = instance(routes(live));
-      const offered = yield* read(byId, {}, fake);
-      const claimed = yield* reconcile(candidate, byId).pipe(provide(fake));
-      const found = yield* Effect.flatMap(
-        providerOf<Application>("Dokploy.Application"),
-        (provider) => provider.lookup!({ applicationId: "a1" }),
-      ).pipe(provide(fake));
-      expect(claimed).toMatchObject({ claimed: true, swarm: {}, labels: {} });
-      for (const value of [offered, claimed, found]) {
-        expect(serialized(value)).not.toContain(canary);
-      }
+        const fake = instance(routes(live));
+        const offered = yield* read(byId, {}, fake);
+        const claimed = yield* reconcile(candidate, byId).pipe(provide(fake));
+        const found = yield* Effect.flatMap(
+          providerOf<Application>("Dokploy.Application"),
+          (provider) => provider.lookup!({ applicationId: "a1" }),
+        ).pipe(provide(fake));
+        expect(claimed).toMatchObject({
+          claimed: true,
+          swarm: {},
+          labels: {},
+          command: { revision: expect.any(String) },
+          args: { revision: expect.any(String) },
+        });
+        for (const value of [offered, claimed, found]) {
+          expect(serialized(value)).not.toContain(canary);
+        }
 
-      // A managed health check is in the fingerprint only as a revision.
-      const managed = yield* reconcile(candidate, {
-        ...byId,
-        healthCheck: { test: ["CMD-SHELL", command] },
-      }).pipe(provide(instance(routes(live))));
-      expect(managed.swarm).toEqual({ healthCheck: { Test: ["CMD-SHELL", command] } });
-      expect(serialized(managed.rollout)).not.toContain(canary);
-      expect(serialized(managed.labels)).not.toContain(canary);
-    }),
+        // A managed health check is in the fingerprint only as a revision.
+        const managed = yield* reconcile(candidate, {
+          ...byId,
+          healthCheck: { test: ["CMD-SHELL", command] },
+        }).pipe(provide(instance(routes(live))));
+        expect(managed.swarm).toEqual({ healthCheck: { Test: ["CMD-SHELL", command] } });
+        expect(serialized(managed.rollout)).not.toContain(canary);
+        expect(serialized(managed.labels)).not.toContain(canary);
+      }),
   );
 
   it.effect("records a managed health check the declaration replaces only as a revision", () =>
@@ -1964,12 +1975,15 @@ describe("Application adoption", () => {
         ports: [],
         healthCheckSwarm: { Test: ["CMD-SHELL", `curl -H 'Authorization: Bearer ${canary}'`] },
         labelsSwarm: { team: "web" },
+        args: ["--token", canary],
       });
-      const news = { ...byId, healthCheck: null };
+      const news = { ...byId, healthCheck: null, args: ["--port", "80"] };
       const fake = instance(routes(live));
       const claimed = yield* reconcile(candidate, news).pipe(provide(fake));
       expect(written(fake.calls)).toEqual({ "application.update": 1 });
       expect(claimed.swarm).toEqual({ healthCheck: { revision: expect.any(String) } });
+      expect(claimed.args).toEqual({ revision: expect.any(String) });
+      expect(claimed.rollout?.args).toEqual(claimed.args);
       expect(JSON.stringify(State.encodeState(claimed))).not.toContain(canary);
       expect(yield* diff(claimed, news).pipe(provide(fake))).toEqual({ action: "update" });
 
@@ -1989,6 +2003,58 @@ describe("Application adoption", () => {
     }),
   );
 
+  it.live("rolls out args a claim found as a revision once the row holds the declared ones", () =>
+    Effect.gen(function* () {
+      const declared: ApplicationProps = {
+        ...byId,
+        command: ["/whoami"],
+        args: ["--port", "80"],
+        rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+      };
+      const row = (labelsSwarm: Record<string, string>, args: ReadonlyArray<string>) =>
+        detail({ ports: [], labelsSwarm, command: "/whoami", args });
+      const claimed = yield* reconcile(candidate, declared).pipe(
+        provide(instance(routes(row({ team: "web" }, ["--token", "canary-5b8e17"])))),
+      );
+      expect(claimed.command).toBe("/whoami");
+      expect(claimed.rollout?.args).toEqual({ revision: expect.any(String) });
+
+      // Someone set the declared args in the dashboard; the service still
+      // runs the old ones, so the next reconcile writes nothing but deploys.
+      const settled = row({ team: "web", [MARKER_LABEL]: adopted }, ["--port", "80"]);
+      const fake = instance(routes(settled));
+      const error = yield* Effect.flip(reconcile(claimed, declared).pipe(provide(fake)));
+      expect(error._tag).toMatch(/^Dokploy\.Deployment/);
+      expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+
+      // A claim that finds the declared args records them, and deploys nothing after.
+      const matched = yield* reconcile(candidate, declared).pipe(
+        provide(instance(routes(row({ team: "web" }, ["--port", "80"])))),
+      );
+      expect(matched).toMatchObject({ command: "/whoami", args: ["--port", "80"] });
+      expect(matched.rollout).toMatchObject({ command: "/whoami", args: ["--port", "80"] });
+      const steady = instance(routes(settled));
+      const again = yield* reconcile(matched, declared).pipe(provide(steady));
+      expect(written(steady.calls)).toEqual({});
+      // Reread, the declared args stay as they are, so nothing is planned.
+      const reread = yield* Effect.flatMap(
+        providerOf<Application>("Dokploy.Application"),
+        (provider) =>
+          provider.read!({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: declared,
+            output: again,
+          }),
+      ).pipe(provide(steady));
+      for (const value of [again, reread]) {
+        expect(value).toMatchObject({ command: "/whoami", args: ["--port", "80"] });
+      }
+      expect(yield* diff(reread!, declared, declared).pipe(provide(steady))).toBe(undefined);
+    }),
+  );
+
   it.live.each([
     ["a health check it starts to manage", { healthCheck: null }, {}],
     ["a managed label", { labels: { tier: "1" } }, { tier: "canary-c51b08" }],
@@ -1998,6 +2064,7 @@ describe("Application adoption", () => {
       Effect.gen(function* () {
         const canary = "canary-c51b08";
         const current = { ...output, labels: { tier: "1" }, labelKeys: ["tier"] };
+        // The props leave args to Dokploy's default, so the write clears them.
         // The first write fails, so the state row is the one recorded before it.
         const fake = instance({
           ...routes(
@@ -2006,6 +2073,7 @@ describe("Application adoption", () => {
                 Test: ["CMD-SHELL", `curl -H 'Authorization: Bearer ${canary}'`],
               },
               labelsSwarm: { [MARKER_LABEL]: created, tier: "1", ...labels },
+              args: ["--token", canary],
             }),
           ),
           "application.update": refusal("application.update", 400, "unavailable"),
@@ -2581,6 +2649,62 @@ describe("Application list", () => {
       expect(fake.calls["project.all"]).toBe(undefined);
     }),
   );
+
+  it.effect("lists a created app with its command and args only as revisions", () =>
+    Effect.gen(function* () {
+      const canary = "canary-e92f61";
+      const entry = { applicationId: "a1", appName: output.appName, name: "web" };
+      const fake = instance({
+        ...routes(detail({ command: `run-${canary}`, args: ["--token", canary] })),
+        "project.all": ok([
+          {
+            projectId: "p1",
+            name: "app",
+            description: null,
+            organizationId: "org-1",
+            env: "",
+            projectTags: [],
+            environments: [
+              {
+                environmentId: "e1",
+                name: "production",
+                isDefault: true,
+                ...Object.fromEntries(WORKLOAD_LISTS.map((list) => [list, []])),
+                applications: [entry],
+              },
+            ],
+          },
+        ]),
+        "environment.one": ok({
+          environmentId: "e1",
+          name: "production",
+          description: null,
+          projectId: "p1",
+          isDefault: true,
+          env: "",
+        }),
+        "project.one": ok({ environments: [{ environmentId: "e1", applications: [entry] }] }),
+      });
+      const listed = yield* Effect.flatMap(
+        providerOf<Application>("Dokploy.Application"),
+        (provider) => provider.list!(),
+      ).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+        ),
+        provide(fake),
+      );
+      expect(listed).toMatchObject([
+        {
+          applicationId: "a1",
+          command: { revision: expect.any(String) },
+          args: { revision: expect.any(String) },
+        },
+      ]);
+      expect(JSON.stringify(State.encodeState(listed))).not.toContain(canary);
+    }),
+  );
 });
 
 const read = (olds: object, rows: Record<string, unknown> = {}, fake = instance(routes())) =>
@@ -2617,7 +2741,14 @@ describe("Application read", () => {
   it.effect("takes back an app named by id whose marker is this resource's", () =>
     Effect.gen(function* () {
       const found = yield* read({ ...props, applicationId: "a1" });
-      expect(found).toMatchObject({ applicationId: "a1", claimed: true, markerValue: created });
+      // With no command or args to hide, they read as unset, not as revisions.
+      expect(found).toMatchObject({
+        applicationId: "a1",
+        claimed: true,
+        markerValue: created,
+        command: null,
+        args: null,
+      });
     }),
   );
 

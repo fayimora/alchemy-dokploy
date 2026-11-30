@@ -345,8 +345,9 @@ export interface ApplicationLimits {
  */
 export interface RolloutFingerprint {
   readonly image: string;
-  readonly command: string | null;
-  readonly args: ReadonlyArray<string> | null;
+  /** One a claim found with another value than the props is only its revision. */
+  readonly command: string | null | UndeclaredValue;
+  readonly args: ReadonlyArray<string> | null | UndeclaredValue;
   readonly replicas: number;
   readonly resources: ApplicationLimits;
   /** An opaque revision of the env, or `unmanaged`. */
@@ -395,8 +396,12 @@ export interface ApplicationAttributes {
   source: ApplicationSource;
   /** Whether a Dockerfile build writes the env to a `.env` file. */
   envFile: boolean;
-  command: string | null;
-  args: ReadonlyArray<string> | null;
+  /**
+   * The command and args the application row holds; one with another value
+   * than the props, or read without props, is only its revision.
+   */
+  command: string | null | UndeclaredValue;
+  args: ReadonlyArray<string> | null | UndeclaredValue;
   replicas: number;
   resources: ApplicationLimits;
   /**
@@ -1204,7 +1209,7 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringif
  * ports components, and what a Git source builds.
  */
 export const fingerprintOf = (
-  desired: Pick<DesiredApplication, "image" | "command" | "args" | "replicas" | "resources">,
+  desired: Pick<RolloutFingerprint, "image" | "command" | "args" | "replicas" | "resources">,
   env: string,
   ports: ReadonlyArray<string>,
   source?: GitRollout,
@@ -1373,6 +1378,10 @@ const swarmOf = (
 const verified = <A>(live: A, declared: unknown): A | UndeclaredValue =>
   canonical(live) === canonical(declared) ? live : { revision: revisionOf(live) };
 
+/** Like {@link verified}, but an unset value, which holds nothing, stays `null`. */
+const verifiedSet = <A>(live: A | null, declared: unknown): A | null | UndeclaredValue =>
+  live === null ? null : verified(live, declared);
+
 /** The managed Swarm settings in `swarm` that differ from `live`, each written whole. */
 const changedSwarm = (live: SwarmSettings, swarm: SwarmSettings): ApplicationApi.UpdateBuild =>
   Object.fromEntries(
@@ -1432,8 +1441,13 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   claimed: attributes.claimed,
 });
 
-/** The values a declaration sets, which state may record as the row holds them. */
+/**
+ * The values a declaration sets, which state may record as the row holds
+ * them. Without a command or args, those are recorded only as revisions.
+ */
 interface Declared {
+  readonly command?: ApplicationAttributes["command"];
+  readonly args?: ApplicationAttributes["args"];
   readonly swarm: ApplicationSwarm;
   readonly labels: ApplicationAttributes["labels"];
 }
@@ -1443,7 +1457,7 @@ interface Declared {
  * and the labels `book` manages: a health check or label may hold a
  * secret, so one this resource does not manage never reaches state, and
  * one the row holds with another value than `declared` reaches it only as
- * a revision.
+ * a revision. So do a command and args, which may hold a token too.
  */
 const toAttributes = (
   live: ApplicationApi.ApplicationDetail,
@@ -1459,8 +1473,8 @@ const toAttributes = (
   image: live.dockerImage,
   source: liveSource(live),
   envFile: live.createEnvFile,
-  command: live.command,
-  args: live.args,
+  command: verifiedSet(live.command, declared.command),
+  args: verifiedSet(live.args, declared.args),
   replicas: live.replicas,
   resources: limitsOf(live),
   swarm: Object.fromEntries(
@@ -1782,14 +1796,15 @@ const claim = Effect.fn(function* (input: Converge) {
       ? yield* randomRevision
       : undefined;
   // A Git source counts as built at the declared revision, and the managed
-  // Swarm settings as running what the row holds.
+  // Swarm settings as running what the row holds. A command or args the
+  // props do not name may hold a token, so it counts only as its revision.
   const git = liveGit(live);
   const swarmKeys = managedKeys(input.desired.swarm);
   const rollout = fingerprintOf(
     {
       image: live.sourceType === "docker" ? (live.dockerImage ?? "") : "",
-      command: live.command,
-      args: live.args,
+      command: verifiedSet(live.command, input.desired.command),
+      args: verifiedSet(live.args, input.desired.args),
       replicas: live.replicas,
       resources: limitsOf(live),
     },
@@ -1809,7 +1824,12 @@ const claim = Effect.fn(function* (input: Converge) {
       adopted: current.adopted,
       claimed: true,
     },
-    { swarm: input.desired.swarm, labels: input.desired.labels ?? {} },
+    {
+      command: input.desired.command,
+      args: input.desired.args,
+      swarm: input.desired.swarm,
+      labels: input.desired.labels ?? {},
+    },
   );
 });
 
@@ -1820,7 +1840,12 @@ const converge = Effect.fn(function* (input: Converge) {
   const swarmKeys = managedKeys(desired.swarm);
   // A managed label the props leave out is compared with the value state
   // last recorded, which was a declared one.
-  const declared = { swarm: desired.swarm, labels: { ...current.labels, ...desired.labels } };
+  const declared = {
+    command: desired.command,
+    args: desired.args,
+    swarm: desired.swarm,
+    labels: { ...current.labels, ...desired.labels },
+  };
   const attributes = (row: ApplicationApi.ApplicationDetail, book: Bookkeeping) =>
     toAttributes(row, book, declared);
   const target = yield* Target;
@@ -2378,6 +2403,8 @@ export const ApplicationProvider = () =>
         return live === undefined
           ? undefined
           : toAttributes(live, bookkeeping(output), {
+              command: output.command,
+              args: output.args,
               swarm: output.swarm ?? {},
               labels: output.labels,
             });
