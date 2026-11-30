@@ -36,9 +36,9 @@ export const fixtureReply = (name: string): Reply => {
  * The SDK's services pointed at a fake Dokploy that answers each procedure
  * (`tag.one`, `user.get`, ...) from `routes`. Every request is counted in
  * `calls` by procedure, and each JSON request body in `bodies`. Nothing
- * leaves the process.
+ * leaves the process. A route that is a function gets the request URL.
  */
-export const fakeDokploy = (routes: Record<string, Reply | (() => Reply)>) => {
+export const fakeDokploy = (routes: Record<string, Reply | ((url: URL) => Reply)>) => {
   const calls: Record<string, number> = {};
   const bodies: Record<string, Array<unknown>> = {};
   const client = HttpClient.make((request, url) =>
@@ -53,7 +53,7 @@ export const fakeDokploy = (routes: Record<string, Reply | (() => Reply)>) => {
         route === undefined
           ? { status: 404, body: "<html>no such route</html>" }
           : typeof route === "function"
-            ? route()
+            ? route(url)
             : route;
       const text = typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
       const contentType =

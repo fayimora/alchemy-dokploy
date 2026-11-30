@@ -1118,8 +1118,15 @@ const converge = Effect.fn(function* (input: Converge) {
   const wrotePorts = portPlan.update.length + portPlan.create.length + portPlan.remove.length > 0;
   // A managed port the props drop must be gone from the service too, unless
   // a port this resource does not manage holds its key now, and so must an
-  // unsettled key the props do not list.
-  const kept = new Set([...(desired.ports ?? []).map(portKey), ...portPlan.siblings]);
+  // unsettled key the props do not list. Props that omit ports leave every
+  // live row alone, recorded ones included.
+  const left =
+    desired.ports === undefined
+      ? live.ports
+          .filter((row) => current.ports.some((own) => own.portId === row.portId))
+          .map((row) => portKey({ published: row.publishedPort, protocol: row.protocol }))
+      : [];
+  const kept = new Set([...(desired.ports ?? []).map(portKey), ...portPlan.siblings, ...left]);
   const dropped = desired.ports === undefined ? [] : current.ports.map(portKey);
   const removedPorts = [...new Set([...dropped, ...unsettled])].filter((key) => !kept.has(key));
   const envRevision = yield* nextEnvRevision(env, input.olds, current);

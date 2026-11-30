@@ -685,6 +685,99 @@ describe("Application reconcile", () => {
     }),
   );
 
+  it.live("keeps a recorded port the props stop managing on the retry of its removal", () =>
+    Effect.gen(function* () {
+      // The removal stops after its intent is recorded, before the row goes.
+      const first = instance({
+        ...routes(),
+        "port.delete": () => refusal("port.delete", 400, "unavailable"),
+      });
+      const attr = yield* Effect.gen(function* () {
+        yield* Effect.flip(reconcile(output, { ...props, ports: [] }));
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+        return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+      }).pipe(provide(first, { Res: engineRow(output) }));
+      expect(attr).toMatchObject({
+        ports: output.ports,
+        rolloutPending: true,
+        portsUnsettled: ["30080/tcp"],
+      });
+
+      // The retry leaves ports alone, so the port that still serves passes.
+      // Each deploy runs one healthy task of its own.
+      let deploys = 0;
+      const time = "2026-11-30T02:46:27.570Z";
+      const later = "2026-11-30T02:46:28.570Z";
+      const retry = instance({
+        ...routes(),
+        "application.deploy": () => {
+          deploys++;
+          return ok(true);
+        },
+        "deployment.all": () => {
+          const sent = (retry.bodies["application.deploy"] ?? []) as ReadonlyArray<{
+            readonly title: string;
+          }>;
+          return ok(
+            sent.map(({ title }, index) => ({
+              deploymentId: `d${index + 2}`,
+              title,
+              status: "done",
+              errorMessage: null,
+              createdAt: time,
+              startedAt: time,
+              finishedAt: time,
+            })),
+          );
+        },
+        "docker.getServiceContainersByAppName": () =>
+          ok(
+            deploys === 0
+              ? []
+              : [
+                  {
+                    containerId: `t${deploys}`,
+                    state: "Running",
+                    currentState: "Running 1 second ago",
+                    error: "",
+                  },
+                ],
+          ),
+        "docker.getConfig": (url) =>
+          url.searchParams.get("containerId") === output.appName
+            ? ok({
+                Spec: {
+                  Name: output.appName,
+                  Mode: { Replicated: { Replicas: 1 } },
+                  TaskTemplate: {
+                    ForceUpdate: deploys,
+                    ContainerSpec: { Image: "traefik/whoami:v1.10" },
+                  },
+                  EndpointSpec: {
+                    Ports: [{ Protocol: "tcp", TargetPort: 80, PublishedPort: 30080 }],
+                  },
+                },
+              })
+            : ok({
+                CreatedAt: later,
+                Spec: {
+                  ForceUpdate: deploys,
+                  ContainerSpec: { Image: "traefik/whoami:v1.10" },
+                },
+              }),
+      });
+      const result = yield* reconcile(attr, {
+        ...props,
+        ports: undefined,
+        rollout: { timeout: "10 seconds", settle: "1 millis" },
+      }).pipe(provide(retry));
+      expect(result).toMatchObject({ ports: output.ports, portsUnsettled: undefined });
+      expect(written(retry.calls)).toEqual({ "application.deploy": deploys });
+      expect(deploys).toBeGreaterThan(0);
+    }),
+  );
+
   it.effect("fails with ApplicationIdChanged when the props name another id", () =>
     Effect.gen(function* () {
       const fake = instance(routes());

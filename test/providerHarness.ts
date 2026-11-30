@@ -30,7 +30,7 @@ export const stamp: TargetStamp = {
 };
 
 /** A fake Dokploy that resolves to {@link stamp}, plus `routes`. */
-export const instance = (routes: Record<string, Reply | (() => Reply)>) =>
+export const instance = (routes: Record<string, Reply | ((url: URL) => Reply)>) =>
   fakeDokploy({
     "user.get": { status: 200, body: { organizationId: "org-1", role: "owner" } },
     "settings.isCloud": fixtureReply("settings.isCloud"),
