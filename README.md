@@ -2,11 +2,11 @@
 
 A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), built on the `@distilled.cloud/dokploy` SDK.
 
-**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project`, `Dokploy.Environment`, `Dokploy.ProjectTag`, `Dokploy.Application`, `Dokploy.Domain` and `Dokploy.Postgres`. Nothing is published to npm.
+**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project`, `Dokploy.Environment`, `Dokploy.ProjectTag`, `Dokploy.Application`, `Dokploy.Domain`, `Dokploy.Postgres` and `Dokploy.MySQL`. Nothing is published to npm.
 
 ## Package exports
 
-`alchemy-dokploy` exports the seven resources with their props, attributes and lookup types, `providers()`, the `DokployAuth` layer and the error classes a caller can catch or match by tag; `src/index.ts` lists them. `alchemy-dokploy/Contributions` is there for the alchemy CLI, which finds it through `alchemy.contributes` in `package.json`. No other path in the package can be imported.
+`alchemy-dokploy` exports the eight resources with their props, attributes and lookup types, `providers()`, the `DokployAuth` layer and the error classes a caller can catch or match by tag; `src/index.ts` lists them. `alchemy-dokploy/Contributions` is there for the alchemy CLI, which finds it through `alchemy.contributes` in `package.json`. No other path in the package can be imported.
 
 ## Resources
 
@@ -186,6 +186,29 @@ const db = yield* Dokploy.Postgres("Db", {
 - **Destroy.** A database this stack created is deleted with its Swarm service, only while its label is still the one state recorded, and only when a Swarm service of its name is its own or none is. A fresh read decides whether the delete happened, also when Dokploy refuses or the answer is lost. Then the provider waits up to a minute for the service to go, and fails with `DatabaseServiceLeft`, naming it, if it stays. Dokploy keeps the data volume, `<appName>-data`, and so does the provider; destroy notes its name. To free the space, remove it on the Dokploy server with `docker volume rm <appName>-data` once the data is no longer needed. An adopted database is kept: destroy removes only the label.
 - `Dokploy.Postgres.lookup({ postgresId })` reads a database without managing it.
 - For `alchemy unsafe nuke`, `list` returns every Postgres database an Alchemy stack created on the target, by its `created` label, and runs only when `DOKPLOY_NUKE_ORIGIN` is set to the origin of `DOKPLOY_URL`. Nuke deletes databases before environments and projects, and keeps their volumes.
+
+### `Dokploy.MySQL`
+
+A MySQL database that runs the official `mysql` image as a Swarm service on the Dokploy server, with its data in a Docker volume on `/var/lib/mysql`. It works as `Dokploy.Postgres` does, rollout, external port, single node, data mount, ownership, adoption, destroy, lookup and nuke included, except for what follows.
+
+```ts
+const db = yield* Dokploy.MySQL("Db", {
+  environmentId: project.defaultEnvironmentId,
+  image: "mysql:8.4.7",
+  databaseName: "app",
+  databaseUser: "app",
+  password: yield* Config.Redacted("DB_PASSWORD"),
+  rootPassword: yield* Config.Redacted("DB_ROOT_PASSWORD"),
+  externalPort: 3307,
+});
+```
+
+- **Props.** `image` must be `mysql:<major>.<minor>.<patch>`, with an optional `-<variant>` suffix such as `-oracle`, from MySQL 8.0 on. `mysql:8.4` and `mysql:8` are refused, since they move to new releases on their own. `databaseUser` has at most 32 characters and must not be `root`: for `root`, Dokploy creates no user and gives the container another env. `rootPassword` is required and follows the rules for `password`. Env keys that start with `MYSQL_` are refused, since the image reads them to set up the root account.
+- **What cannot change.** `databaseName`, `databaseUser`, `rootPassword` and `environmentId` fail the plan with `DatabaseReplacementRefused`, naming the field. The root password is never recorded, so it is compared with the last props applied, in the plan and again right before the first write. Dokploy's own root password change alters only `root@'%'`, while its later password changes log in as root inside the container, so the provider never changes the root password. Adopting a database whose row holds another root password fails with `DatabaseIdentityMismatch` (field `rootPassword`) before anything is written.
+- **Image changes.** A release series is the first two numbers of the version, such as `8.4`, the long-term release, or `9.1`. The image moves only up within its series and variant: `mysql:8.4.3` to `mysql:8.4.7` is an update with one deploy, while `mysql:9.1.0` or `mysql:8.0.40` fails with `DatabaseImageChangeRefused` (reason `series`). MySQL upgrades a data directory to a later series in place and cannot take it back.
+- **Password.** A password change runs through Dokploy's `changePassword` for the user, never root: Dokploy runs `ALTER USER` as root with the row's root password. It does not need the user's old password, so the next deploy can send it again after a lost answer.
+- **Startup.** MySQL's first start initializes the data directory and can take 15 seconds or more after the task runs. A verified deploy does not mean the server accepts connections yet.
+- **Attributes.** As for Postgres, with `mysqlId` and `port` 3306. Neither password reaches attributes, a lookup or an error.
 
 ### Errors
 
