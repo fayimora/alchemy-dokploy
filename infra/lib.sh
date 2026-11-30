@@ -21,6 +21,10 @@ TUNNEL_PORT="${DOKPLOY_TUNNEL_PORT:-13000}"
 # keeps closed, so the tunnel forwards it too.
 TRAEFIK_TUNNEL_PORT="${DOKPLOY_TRAEFIK_TUNNEL_PORT:-13080}"
 
+# Ports the live tests publish on the server. Each is forwarded under the
+# same number, so a test reaches a published port at 127.0.0.1:<port>.
+TEST_PORTS=(30080 30081 30082 30083)
+
 # The Dokploy version to install, and the SHA-256 of the installer script that
 # was read before it was first run. If dokploy.com serves a different script,
 # the install stops until someone reads the new one and updates this value.

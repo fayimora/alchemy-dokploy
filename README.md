@@ -119,7 +119,7 @@ The suite runs against one disposable Dokploy instance on a Hetzner server. The 
 
 ```sh
 pnpm infra:up            # create the server and its firewall, install Dokploy
-pnpm infra:tunnel start  # the panel at http://127.0.0.1:13000, deployed apps through Traefik at http://127.0.0.1:13080
+pnpm infra:tunnel start  # the panel at http://127.0.0.1:13000, deployed apps through Traefik at http://127.0.0.1:13080, test ports 30080 to 30083 under their own numbers
 pnpm bootstrap           # create the owner and an API key, fill in mise.local.toml
 pnpm infra:down          # delete the server, which stops the billing
 ```
