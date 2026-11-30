@@ -380,6 +380,11 @@ describe("Postgres refusals", () => {
       const before = fake.writes().length;
       const mounts = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
       expect(mounts).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "mounts" });
+      // The path comes from the image, so a row that agrees with the service proves nothing.
+      fake.rows.get("pg1")!.mounts[0].mountPath = "/var/lib/postgresql/17/docker";
+      const agreed = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect(agreed).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "mounts" });
+      fake.rows.get("pg1")!.mounts[0].mountPath = "/var/lib/postgresql/data";
       service.Spec.TaskTemplate.ContainerSpec.Mounts[0].Target = "/var/lib/postgresql/data";
       service.Spec.TaskTemplate.Placement = { Constraints: ["node.labels.db==true"] };
       const placed = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
@@ -494,6 +499,25 @@ describe("Postgres password", () => {
         _tag: "Dokploy.DatabaseIdentityMismatch",
         field: "databaseUser",
       });
+      expect(fake.writes()).not.toContain("postgres.changePassword");
+
+      // Also when the row changes while the deploy before the change runs.
+      fake.rows.get("pg1")!.databaseUser = "app";
+      once("postgres.deploy", (_body, _url, real) => {
+        const reply = real();
+        fake.rows.get("pg1")!.databaseUser = "intruder";
+        return reply;
+      });
+      const late = yield* Effect.flip(
+        stack.deploy(
+          declare({ image: "postgres:17.6-alpine", password: Redacted.make(NEW_PASSWORD) }),
+        ),
+      );
+      expect(late).toMatchObject({
+        _tag: "Dokploy.DatabaseIdentityMismatch",
+        field: "databaseUser",
+      });
+      expect(fake.writes()).toContain("postgres.deploy");
       expect(fake.writes()).not.toContain("postgres.changePassword");
     }),
   );
@@ -642,6 +666,23 @@ describe("Postgres adoption", () => {
     }),
   );
 
+  test.provider("never makes an adopted database again once it is gone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      seed();
+      yield* stack.deploy(adopting());
+      fake.rows.delete("pgx");
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(stack.deploy(adopting()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseReplacementRefused",
+        databaseId: "pgx",
+        reason: "gone",
+      });
+      expect(fake.writes().slice(before)).toEqual([]);
+    }),
+  );
+
   test.provider("records no baseline for a service that runs something else", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -784,6 +825,24 @@ describe("Postgres adoption", () => {
       expect(fake.writes()).not.toContain("postgres.remove");
     }),
   );
+
+  test.provider("keeps any other marker on a database whose claim was interrupted", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      seed();
+      once("postgres.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(adopting()));
+      const foreign = workloadMarker({ ...ownerOf(stack), stage: "other" }, "adopted", "pgx");
+      fake.rows.get("pgx")!.labelsSwarm = { team: "data", "run.alchemy.owner": foreign };
+      const before = fake.writes().length;
+      yield* stack.destroy();
+      expect(fake.rows.get("pgx")!.labelsSwarm).toEqual({
+        team: "data",
+        "run.alchemy.owner": foreign,
+      });
+      expect(fake.writes().slice(before)).toEqual([]);
+    }),
+  );
 });
 
 describe("Postgres destroy", () => {
@@ -840,6 +899,25 @@ describe("Postgres destroy", () => {
       fake.reset();
       yield* stack.deploy(declare());
       fake.rows.get("pg1")!.labelsSwarm = { "run.alchemy.owner": "someone-else" };
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseOwnershipChanged" });
+      expect(fake.rows.has("pg1")).toBe(true);
+    }),
+  );
+
+  test.provider("deletes nothing whose recorded label is another resource's", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      // State copied from another stage records that stage's label.
+      const state = yield* yield* State.State;
+      const key = { stack: stack.name, stage: stack.stage, fqn: "Db" };
+      const row = (yield* recorded(stack))!;
+      const other = workloadMarker({ ...ownerOf(stack), stage: "other" }, "created", "pg1");
+      yield* state.set({
+        ...key,
+        value: { ...row, attr: { ...row.attr, markerValue: other } } as any,
+      });
       const error = yield* destroyFailure(stack);
       expect(error).toMatchObject({ _tag: "Dokploy.DatabaseOwnershipChanged" });
       expect(fake.rows.has("pg1")).toBe(true);
