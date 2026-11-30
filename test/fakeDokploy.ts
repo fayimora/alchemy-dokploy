@@ -81,3 +81,36 @@ export const against = <A, E>(procedure: string, reply: Reply, call: ApiCall<A, 
 /** What `call` fails with against a fake Dokploy that answers `procedure` with `reply`. */
 export const failAgainst = <A, E>(procedure: string, reply: Reply, call: ApiCall<A, E>) =>
   Effect.flip(against(procedure, reply, call));
+
+/**
+ * The source, build and Swarm columns `application.one` returns for a
+ * Docker application that never had another source or any Swarm setting,
+ * with no mounts. The deploy probe's fixtures predate them.
+ */
+export const DOCKER_APP_COLUMNS = {
+  customGitUrl: null,
+  customGitBranch: null,
+  customGitBuildPath: null,
+  customGitSSHKeyId: null,
+  enableSubmodules: false,
+  buildType: "nixpacks",
+  dockerfile: null,
+  dockerContextPath: null,
+  dockerBuildStage: null,
+  herokuVersion: "24",
+  railpackVersion: "0.15.4",
+  publishDirectory: null,
+  isStaticSpa: false,
+  createEnvFile: true,
+  registryId: null,
+  buildRegistryId: null,
+  rollbackRegistryId: null,
+  buildServerId: null,
+  healthCheckSwarm: null,
+  restartPolicySwarm: null,
+  updateConfigSwarm: null,
+  rollbackConfigSwarm: null,
+  placementSwarm: null,
+  stopGracePeriodSwarm: null,
+  mounts: [],
+};

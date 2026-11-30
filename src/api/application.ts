@@ -58,9 +58,63 @@ const SwarmMode = Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)).pi
 );
 
 /**
+ * Whether `text` is a Git URL the provider accepts: `https:` with a host,
+ * and no user info, query, fragment or whitespace. Credentials therefore
+ * never sit in a URL the provider handles; Dokploy prints the clone URL in
+ * the deploy log.
+ */
+export const isAcceptedGitUrl = (text: string): boolean => {
+  if (/[\s?#]/.test(text) || !URL.canParse(text)) return false;
+  const url = new URL(text);
+  return (
+    url.protocol === "https:" && url.hostname !== "" && url.username === "" && url.password === ""
+  );
+};
+
+/** A live `customGitUrl`: accepted, or rejected with its text dropped. */
+export type LiveGitUrl =
+  | { readonly _tag: "Accepted"; readonly url: string }
+  | { readonly _tag: "Rejected" };
+
+// The text of a rejected URL may hold a credential, so it is never kept
+// where it could reach attributes, notes or errors.
+const GitUrl = Schema.NullOr(Schema.String).pipe(
+  Schema.decodeTo(
+    Schema.NullOr(
+      Schema.Union([
+        Schema.TaggedStruct("Accepted", { url: Schema.String }),
+        Schema.TaggedStruct("Rejected", {}),
+      ]),
+    ),
+    {
+      decode: SchemaGetter.transform((text): LiveGitUrl | null =>
+        text === null || text === ""
+          ? null
+          : isAcceptedGitUrl(text)
+            ? { _tag: "Accepted", url: text }
+            : { _tag: "Rejected" },
+      ),
+      encode: SchemaGetter.transform((url) => (url?._tag === "Accepted" ? url.url : null)),
+    },
+  ),
+);
+
+// Only the number of mounts is kept: a file mount holds its content.
+const MountCount = Schema.Array(Schema.Unknown).pipe(
+  Schema.decodeTo(Schema.Number, {
+    decode: SchemaGetter.transform((mounts) => mounts.length),
+    encode: SchemaGetter.transform(() => []),
+  }),
+);
+
+/** A Swarm setting column, in Docker's spelling, or `null` for Dokploy's default. */
+const SwarmColumn = Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown));
+
+/**
  * An application as `application.one` returns it, with only the fields the
  * provider reads. Fixtures: `deploy/application.one.with-port.json`,
- * `application.one.json`.
+ * `application.one.json`, `service/application.one.git-built.json`,
+ * `extras/application.one.swarm-set.json`.
  */
 export const ApplicationDetail = Schema.Struct({
   ...ApplicationRow.fields,
@@ -90,7 +144,41 @@ export const ApplicationDetail = Schema.Struct({
   hasEndpointSpec: Present,
   serverId: Schema.NullOr(Schema.String),
   ports: Schema.Array(PortRow),
-}).pipe(Schema.encodeKeys({ hasPassword: "password", hasEndpointSpec: "endpointSpecSwarm" }));
+  customGitUrl: GitUrl,
+  customGitBranch: Schema.NullOr(Schema.String),
+  customGitBuildPath: Schema.NullOr(Schema.String),
+  customGitSSHKeyId: Schema.NullOr(Schema.String),
+  enableSubmodules: Schema.Boolean,
+  buildType: Schema.String,
+  dockerfile: Schema.NullOr(Schema.String),
+  dockerContextPath: Schema.NullOr(Schema.String),
+  dockerBuildStage: Schema.NullOr(Schema.String),
+  herokuVersion: Schema.NullOr(Schema.String),
+  railpackVersion: Schema.NullOr(Schema.String),
+  publishDirectory: Schema.NullOr(Schema.String),
+  isStaticSpa: Schema.NullOr(Schema.Boolean),
+  /** Whether a Dockerfile build writes the env to `.env` next to the Dockerfile. */
+  createEnvFile: Schema.Boolean,
+  registryId: Schema.NullOr(Schema.String),
+  buildRegistryId: Schema.NullOr(Schema.String),
+  rollbackRegistryId: Schema.NullOr(Schema.String),
+  buildServerId: Schema.NullOr(Schema.String),
+  healthCheckSwarm: SwarmColumn,
+  restartPolicySwarm: SwarmColumn,
+  updateConfigSwarm: SwarmColumn,
+  rollbackConfigSwarm: SwarmColumn,
+  placementSwarm: SwarmColumn,
+  /** Nanoseconds, or `null` for Docker's default. */
+  stopGracePeriodSwarm: Schema.NullOr(Schema.Number),
+  /** How many mounts the application has; nothing else about them is kept. */
+  mountCount: MountCount,
+}).pipe(
+  Schema.encodeKeys({
+    hasPassword: "password",
+    hasEndpointSpec: "endpointSpecSwarm",
+    mountCount: "mounts",
+  }),
+);
 export type ApplicationDetail = typeof ApplicationDetail.Type;
 
 /** What `application.delete` returns, narrowed. Fixture: `application.delete.json`. */
@@ -136,6 +224,38 @@ export const one = (applicationId: string) =>
     .getApplication({ applicationId })
     .pipe(query("application.one", ApplicationDetail, missingApplication(applicationId)));
 
+type UpdateRequest = Dokploy.application.UpdateApplicationRequest;
+
+/** The source, build and Swarm columns `application.update` also takes. */
+export interface UpdateBuild {
+  readonly sourceType?: "docker" | "git";
+  readonly customGitUrl?: string | null;
+  readonly customGitBranch?: string | null;
+  readonly customGitBuildPath?: string | null;
+  readonly enableSubmodules?: boolean;
+  readonly buildType?:
+    | "dockerfile"
+    | "heroku_buildpacks"
+    | "paketo_buildpacks"
+    | "nixpacks"
+    | "static"
+    | "railpack";
+  readonly dockerfile?: string;
+  readonly dockerContextPath?: string | null;
+  readonly dockerBuildStage?: string | null;
+  readonly herokuVersion?: string | null;
+  readonly railpackVersion?: string | null;
+  readonly publishDirectory?: string | null;
+  readonly isStaticSpa?: boolean;
+  readonly createEnvFile?: boolean;
+  readonly healthCheckSwarm?: UpdateRequest["healthCheckSwarm"];
+  readonly restartPolicySwarm?: UpdateRequest["restartPolicySwarm"];
+  readonly updateConfigSwarm?: UpdateRequest["updateConfigSwarm"];
+  readonly rollbackConfigSwarm?: UpdateRequest["rollbackConfigSwarm"];
+  readonly placementSwarm?: UpdateRequest["placementSwarm"];
+  readonly stopGracePeriodSwarm?: number | null;
+}
+
 /**
  * Update the listed fields of an application; omitted fields keep their
  * value. `env` is unwrapped only for the request. Sending `labelsSwarm`
@@ -157,7 +277,7 @@ export const update = ({
   readonly cpuLimit?: string | null;
   readonly cpuReservation?: string | null;
   readonly labelsSwarm?: Readonly<Record<string, string>> | null;
-}) =>
+} & UpdateBuild) =>
   Dokploy.application
     .updateApplication({
       ...input,

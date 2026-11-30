@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing";
 import type { Application, ApplicationAttributes, ApplicationProps } from "../src/Application.ts";
 import { appNameBase, fingerprintOf } from "../src/Application.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
-import { refusal, type Reply } from "./fakeDokploy.ts";
+import { DOCKER_APP_COLUMNS, refusal, type Reply } from "./fakeDokploy.ts";
 import {
   diffArgs,
   instance,
@@ -56,6 +56,7 @@ const detail = (change: Record<string, unknown> = {}) => ({
   endpointSpecSwarm: null,
   serverId: null,
   ports: [port],
+  ...DOCKER_APP_COLUMNS,
   ...change,
 });
 

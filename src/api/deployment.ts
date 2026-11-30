@@ -25,8 +25,20 @@ const IsSet = Schema.NullOr(Schema.String).pipe(
   }),
 );
 
+// After a Git build, Dokploy sets a row's description to `Commit: <hash>`
+// once the status is final (`extras/deployment.all.git-finished.json`).
+// Only a full hash is kept; any other description, ours included, is dropped.
+const COMMIT = /^Commit: ([0-9a-f]{40})$/;
+const Commit = Schema.optional(Schema.NullOr(Schema.String)).pipe(
+  Schema.decodeTo(Schema.optional(Schema.String), {
+    decode: SchemaGetter.transform((text) => (text == null ? undefined : COMMIT.exec(text)?.[1])),
+    encode: SchemaGetter.transform((commit) => (commit === undefined ? null : `Commit: ${commit}`)),
+  }),
+);
+
 /**
- * A deployment row of an application. Fixtures: `deploy/deployment.all.*.json`.
+ * A deployment row of an application. Fixtures: `deploy/deployment.all.*.json`,
+ * `extras/deployment.all.git-*.json`.
  */
 export const DeploymentRow = Schema.Struct({
   deploymentId: Schema.String,
@@ -37,7 +49,9 @@ export const DeploymentRow = Schema.Struct({
   finishedAt: Schema.NullOr(Timestamp),
   /** Whether Dokploy set an error message; the text is not kept. */
   hasErrorMessage: IsSet,
-}).pipe(Schema.encodeKeys({ hasErrorMessage: "errorMessage" }));
+  /** The commit a Git build checked out, once Dokploy has written it. */
+  commit: Commit,
+}).pipe(Schema.encodeKeys({ hasErrorMessage: "errorMessage", commit: "description" }));
 export type DeploymentRow = typeof DeploymentRow.Type;
 
 /**

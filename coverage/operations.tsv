@@ -134,7 +134,7 @@ schedule.one	GET	getSchedule	resource-lifecycle	yes	Read schedule. `apps/dokploy
 schedule.runManually	POST	runScheduleManually	binding	yes	Run scheduled command now. `apps/dokploy/server/api/routers/schedule.ts:318`	missing
 patch.create	POST	createPatch	resource-lifecycle	yes	Create file patch. `apps/dokploy/server/api/routers/patch.ts:53`	missing
 patch.one	GET	getPatch	resource-lifecycle	yes	Read patch row. `apps/dokploy/server/api/routers/patch.ts:77`	missing
-patch.byEntityId	GET	listPatchesByEntityId	resource-lifecycle	yes	Enumerate patches for service. `apps/dokploy/server/api/routers/patch.ts:86`	missing
+patch.byEntityId	GET	listPatchesByEntityId	resource-lifecycle	yes	Enumerate patches for service. `apps/dokploy/server/api/routers/patch.ts:86`	implemented
 patch.update	POST	updatePatch	resource-lifecycle	yes	Change file patch. `apps/dokploy/server/api/routers/patch.ts:97`	missing
 patch.delete	POST	deletePatch	resource-lifecycle	yes	Forget patch, doesn't undo deployment. `apps/dokploy/server/api/routers/patch.ts:117`	missing
 patch.toggleEnabled	POST	togglePatchEnabled	resource-lifecycle	yes	Set explicit enabled. `apps/dokploy/server/api/routers/patch.ts:136`	missing

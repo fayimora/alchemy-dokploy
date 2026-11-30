@@ -8,8 +8,16 @@ import * as DeploymentApi from "../src/api/deployment.ts";
 import * as DockerApi from "../src/api/docker.ts";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import { isDokployRefusal } from "../src/api/operation.ts";
+import * as PatchApi from "../src/api/patch.ts";
 import * as PortApi from "../src/api/port.ts";
-import { against, failAgainst, fakeDokploy, fixtureReply, type Reply } from "./fakeDokploy.ts";
+import {
+  against,
+  DOCKER_APP_COLUMNS,
+  failAgainst,
+  fakeDokploy,
+  fixtureReply,
+  type Reply,
+} from "./fakeDokploy.ts";
 
 const withBody = (name: string, change: (body: any) => void): Reply => {
   const reply = fixtureReply(name);
@@ -24,6 +32,7 @@ const withBody = (name: string, change: (body: any) => void): Reply => {
  */
 const applicationReply = (change: (body: any) => void = () => {}): Reply =>
   withBody("deploy/application.one.with-port", (body) => {
+    Object.assign(body, DOCKER_APP_COLUMNS);
     body.env = "";
     body.password = "";
     change(body);
@@ -125,6 +134,99 @@ describe("application", () => {
         ApplicationApi.one("a"),
       );
       expect(application).toMatchObject({ modeSwarm: kind, hasEndpointSpec: true });
+    }),
+  );
+
+  it.effect("reads a built Git app's source, build, relations and mount count", () =>
+    Effect.gen(function* () {
+      const application = yield* against(
+        "application.one",
+        withBody("service/application.one.git-built", (body) => {
+          body.env = "";
+          body.password = "";
+        }),
+        ApplicationApi.one("a"),
+      );
+      expect(application).toMatchObject({
+        sourceType: "git",
+        customGitUrl: { _tag: "Accepted", url: "https://github.com/traefik/whoami.git" },
+        customGitBranch: "master",
+        customGitBuildPath: "/",
+        customGitSSHKeyId: null,
+        enableSubmodules: false,
+        buildType: "dockerfile",
+        dockerfile: "Dockerfile",
+        isStaticSpa: false,
+        createEnvFile: true,
+        registryId: null,
+        buildRegistryId: null,
+        rollbackRegistryId: null,
+        buildServerId: null,
+        healthCheckSwarm: null,
+        stopGracePeriodSwarm: null,
+        mountCount: 0,
+      });
+    }),
+  );
+
+  it.effect("reads the Swarm columns as stored, and only the number of mounts", () =>
+    Effect.gen(function* () {
+      const swarm = fixtureReply("extras/application.one.swarm-set").body as any;
+      const mounts = fixtureReply("extras/application.one.with-mounts").body as any;
+      const application = yield* against(
+        "application.one",
+        applicationReply((body) => {
+          Object.assign(body, swarm);
+          body.mounts = mounts.mounts;
+        }),
+        ApplicationApi.one("a"),
+      );
+      expect(application).toMatchObject({
+        healthCheckSwarm: swarm.healthCheckSwarm,
+        restartPolicySwarm: swarm.restartPolicySwarm,
+        updateConfigSwarm: swarm.updateConfigSwarm,
+        rollbackConfigSwarm: swarm.rollbackConfigSwarm,
+        placementSwarm: swarm.placementSwarm,
+        stopGracePeriodSwarm: 5_000_000_000,
+        mountCount: 1,
+      });
+      expect(JSON.stringify(application)).not.toContain(mounts.mounts[0].content);
+    }),
+  );
+
+  it.effect.each([
+    "https://user:token-canary@github.com/o/r.git",
+    "https://token-canary@github.com/o/r.git",
+    "https://github.com/o/r.git?token-canary",
+    "https://github.com/o/r.git#token-canary",
+    "http://github.com/o/token-canary.git",
+    "git@github.com:o/token-canary.git",
+    "https://github.com/o/token canary.git",
+  ])("rejects the live Git URL %s and keeps none of its text", (url) =>
+    Effect.gen(function* () {
+      const application = yield* against(
+        "application.one",
+        applicationReply((body) => {
+          body.customGitUrl = url;
+        }),
+        ApplicationApi.one("a"),
+      );
+      expect(application.customGitUrl).toEqual({ _tag: "Rejected" });
+      expect(JSON.stringify(application)).not.toMatch(/token.canary/);
+      expect(ApplicationApi.isAcceptedGitUrl(url)).toBe(false);
+    }),
+  );
+
+  it.effect("reads an empty Git URL as none", () =>
+    Effect.gen(function* () {
+      const application = yield* against(
+        "application.one",
+        applicationReply((body) => {
+          body.customGitUrl = "";
+        }),
+        ApplicationApi.one("a"),
+      );
+      expect(application.customGitUrl).toBe(null);
     }),
   );
 
@@ -325,6 +427,38 @@ describe("deployment", () => {
       expect(rows[0]).toMatchObject({ status: "error", hasErrorMessage: true });
       expect(typeof rows[0]?.startedAt).toBe("number");
       expect(JSON.stringify(rows)).not.toContain(canary);
+    }),
+  );
+
+  it.effect("reads the commit a Git build recorded, and nothing from other descriptions", () =>
+    Effect.gen(function* () {
+      const [git] = yield* against(
+        "deployment.all",
+        fixtureReply("extras/deployment.all.git-finished"),
+        DeploymentApi.all("a"),
+      );
+      const [redeploy] = yield* against(
+        "deployment.all",
+        fixtureReply("extras/deployment.all.git-redeploy-finished"),
+        DeploymentApi.all("a"),
+      );
+      const [ours] = yield* against(
+        "deployment.all",
+        fixtureReply("deploy/deployment.all.deploy-finished"),
+        DeploymentApi.all("a"),
+      );
+      const [short] = yield* against(
+        "deployment.all",
+        withBody("extras/deployment.all.git-finished", (body) => {
+          body[0].description = "Commit: abc123";
+        }),
+        DeploymentApi.all("a"),
+      );
+      expect(git?.commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(redeploy?.commit).toBeUndefined();
+      expect(ours?.commit).toBeUndefined();
+      expect(short?.commit).toBeUndefined();
+      expect(JSON.stringify(ours)).not.toContain("alchemy-test-description");
     }),
   );
 
@@ -554,6 +688,22 @@ describe("docker", () => {
         expect(service).toMatchObject({ _tag: "Dokploy.RolloutUnverifiable" });
         expect(tasks).toMatchObject({ _tag: "Dokploy.RolloutUnverifiable" });
       }
+    }),
+  );
+});
+
+describe("patch", () => {
+  it.effect("counts enabled patches and keeps none of their content", () =>
+    Effect.gen(function* () {
+      const count = (name: string, change: (body: any) => void = () => {}) =>
+        against("patch.byEntityId", withBody(name, change), PatchApi.enabledCount("a"));
+      expect(yield* count("service/patch.byEntityId.none")).toBe(0);
+      expect(
+        yield* count("service/patch.byEntityId.enabled", (body) => {
+          body[0].content = "alchemy-test-patch-canary";
+        }),
+      ).toBe(1);
+      expect(yield* count("service/patch.byEntityId.disabled")).toBe(0);
     }),
   );
 });

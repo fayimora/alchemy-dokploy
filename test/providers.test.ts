@@ -9,7 +9,7 @@ import { encodeMarker } from "../src/internal/ProjectMarker.ts";
 import type { Project, ProjectAttributes } from "../src/Project.ts";
 import type { ProjectTag } from "../src/ProjectTag.ts";
 import type { Tag, TagAttributes } from "../src/Tag.ts";
-import { fixtureReply, type Reply } from "./fakeDokploy.ts";
+import { DOCKER_APP_COLUMNS, fixtureReply, type Reply } from "./fakeDokploy.ts";
 import {
   diffArgs,
   inPlan,
@@ -408,6 +408,7 @@ const everythingExists: Record<string, Reply> = {
       endpointSpecSwarm: null,
       serverId: null,
       ports: [],
+      ...DOCKER_APP_COLUMNS,
     },
   },
 };
