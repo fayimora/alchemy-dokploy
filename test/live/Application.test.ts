@@ -3,7 +3,7 @@ import { adopt } from "alchemy/AdoptPolicy";
 import { renamedFrom } from "alchemy/Rename";
 import * as State from "alchemy/State";
 import { parse } from "dotenv";
-import { Effect, Redacted, Schedule } from "effect";
+import { Duration, Effect, Redacted, Schedule } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DockerApi from "../../src/api/docker.ts";
@@ -194,6 +194,63 @@ test.provider(
       expect(yield* findApplication(applicationId)).toBe(undefined);
       yield* serviceGone(appName);
       expect(yield* failureTag(ProjectApi.one(created.projectId))).toBe("Dokploy.ProjectNotFound");
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
+  "deploys twice to restore a port moved outside the stack and to finish a reverted move",
+  (stack) =>
+    Effect.gen(function* () {
+      const app = (
+        published: number,
+        timeout: Duration.Input = rollout.timeout,
+        description = "first",
+      ) =>
+        web({
+          description,
+          env: undefined,
+          ports: [{ published, target: 80 }],
+          rollout: { ...rollout, timeout },
+        });
+      const created = yield* stack.deploy(app(30080));
+      const { applicationId } = created;
+      expect(yield* deploymentCount(applicationId)).toBe(1);
+
+      // A port row moved in the dashboard is put back, by the next update,
+      // with two deploys, though the declared ports are those of the last
+      // rollout. Plans compare the props with state, so only another change
+      // runs that update.
+      yield* PortApi.update({
+        portId: created.ports[0]!.portId,
+        publishedPort: 30081,
+        targetPort: 80,
+        protocol: "tcp",
+        publishMode: "ingress",
+      });
+      const restored = yield* stack.deploy(app(30080, rollout.timeout, "second"));
+      expect(restored.portsPending).toBe(undefined);
+      expect(yield* deploymentCount(applicationId)).toBe(3);
+      expect(yield* answers(30080, "Hostname")).toContain("Hostname");
+
+      // A move whose first deploy times out, then a revert whose first
+      // deploy times out: the rows match the props once more, but Swarm
+      // has been updated once for each, so the next run deploys twice.
+      expect(yield* failureTag(stack.deploy(app(30081, "1 second", "second")))).toBe(
+        "Dokploy.DeploymentTimedOut",
+      );
+      expect(yield* failureTag(stack.deploy(app(30080, "1 second", "second")))).toBe(
+        "Dokploy.DeploymentTimedOut",
+      );
+      expect(yield* deploymentCount(applicationId)).toBe(5);
+      const finished = yield* stack.deploy(app(30080, rollout.timeout, "second"));
+      expect(finished.portsPending).toBe(undefined);
+      expect(yield* deploymentCount(applicationId)).toBe(7);
+      expect(yield* answers(30080, "Hostname")).toContain("Hostname");
+
+      yield* stack.destroy();
+      expect(yield* findApplication(applicationId)).toBe(undefined);
+      yield* serviceGone(created.appName);
     }),
   LIVE_TIMEOUT,
 );

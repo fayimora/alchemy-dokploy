@@ -212,6 +212,12 @@ export interface ApplicationAttributes {
    */
   rolloutPending?: boolean;
   /**
+   * Set from a reconcile that moves published ports until both of its
+   * deploys succeed. The next deploy then deploys twice, even when the
+   * port rows already match.
+   */
+  portsPending?: boolean;
+  /**
    * The exact ownership label value. Destroy and every write go ahead only
    * while the label still has it.
    */
@@ -644,9 +650,10 @@ export const sameFingerprint = (a: RolloutFingerprint, b: RolloutFingerprint) =>
 /**
  * How many deploys a reconcile sends: none when what it would deploy is
  * what the last successful rollout deployed, nothing it deploys was
- * rewritten and the last reconcile finished; otherwise one, or two when
- * the published ports differ from the last successful rollout's on a
- * service that already exists.
+ * rewritten and the last reconcile finished; otherwise one, or two on a
+ * service that already exists when the published ports move: they differ
+ * from the last successful rollout's, this reconcile writes port rows, or
+ * an earlier port move has not finished both deploys.
  */
 export const rolloutCount = (input: {
   readonly desired: RolloutFingerprint;
@@ -656,6 +663,8 @@ export const rolloutCount = (input: {
   readonly wrotePorts: boolean;
   /** Whether the last reconcile stopped part way. */
   readonly pending: boolean;
+  /** Whether an earlier port move stopped before both deploys succeeded. */
+  readonly portsPending?: boolean;
   /** Whether Swarm already runs a service for the application. */
   readonly serviceExists: boolean;
 }): 0 | 1 | 2 => {
@@ -667,7 +676,11 @@ export const rolloutCount = (input: {
     input.wrotePorts ||
     input.pending;
   if (!deploy) return 0;
-  return input.serviceExists && !sameJson(desired.ports, previous?.ports ?? []) ? 2 : 1;
+  const portsMove =
+    input.wrotePorts ||
+    input.portsPending === true ||
+    !sameJson(desired.ports, previous?.ports ?? []);
+  return input.serviceExists && portsMove ? 2 : 1;
 };
 
 /** A fresh opaque revision, unrelated to any value. */
@@ -744,6 +757,7 @@ type Bookkeeping = Pick<
   | "rollout"
   | "deploymentId"
   | "rolloutPending"
+  | "portsPending"
   | "markerValue"
   | "target"
   | "adopted"
@@ -756,6 +770,7 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   rollout: attributes.rollout,
   deploymentId: attributes.deploymentId,
   rolloutPending: attributes.rolloutPending,
+  portsPending: attributes.portsPending,
   markerValue: attributes.markerValue,
   target: attributes.target,
   adopted: attributes.adopted,
@@ -1091,15 +1106,18 @@ const converge = Effect.fn(function* (input: Converge) {
     desired.ports === undefined ? (current.rollout?.ports ?? []) : portsComponent(desired.ports),
   );
   const wroteInputs = imageChange || Object.keys(inputs).length > 0;
-  // The service is read only when the ports moved, the one case it decides.
-  const portsMoved = !sameJson(fingerprint.ports, current.rollout?.ports ?? []);
+  const portsPending = current.portsPending === true;
+  // The service is read only when the ports may move, the one case it decides.
+  const portsMove =
+    wrotePorts || portsPending || !sameJson(fingerprint.ports, current.rollout?.ports ?? []);
   const deploying = rolloutCount({
     desired: fingerprint,
     previous: current.rollout,
     wroteInputs,
     wrotePorts,
     pending: current.rolloutPending === true,
-    serviceExists: portsMoved && (yield* DockerApi.service(live.appName)) !== undefined,
+    portsPending,
+    serviceExists: portsMove && (yield* DockerApi.service(live.appName)) !== undefined,
   });
 
   // State records the marker the row carries now; the new one only once
@@ -1113,8 +1131,9 @@ const converge = Effect.fn(function* (input: Converge) {
   if (writes || deploying > 0) {
     yield* target.assertWritable;
     // Until this reconcile returns, the state row says a rollout is due,
-    // so a run that stops part way deploys again next time.
-    book = { ...book, rolloutPending: true };
+    // so a run that stops part way deploys again next time, twice when
+    // the ports move.
+    book = { ...book, rolloutPending: true, portsPending: deploying === 2 || undefined };
     yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
   }
   if (labels !== undefined) {
@@ -1198,6 +1217,7 @@ const converge = Effect.fn(function* (input: Converge) {
     rollout: deployed === undefined ? current.rollout : fingerprint,
     deploymentId: deployed?.deploymentId ?? current.deploymentId,
     rolloutPending: undefined,
+    portsPending: undefined,
   });
 });
 

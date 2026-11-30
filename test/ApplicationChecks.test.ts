@@ -189,7 +189,6 @@ describe("rolloutCount", () => {
     ["the env revision changed", { desired: deployed({ env: "rev-2" }) }],
     ["the args changed", { desired: deployed({ args: ["--port", "81"] }) }],
     ["this reconcile rewrote an input", { wroteInputs: true }],
-    ["this reconcile rewrote a port with the same set", { wrotePorts: true }],
     ["the last reconcile stopped part way", { pending: true }],
   ] as const)("deploys once when %s", (_, change) => {
     expect(rolloutCount({ ...unchanged, ...change })).toBe(1);
@@ -200,6 +199,14 @@ describe("rolloutCount", () => {
     expect(rolloutCount({ ...unchanged, desired: moved, wrotePorts: true })).toBe(2);
     // A failed first deploy does not store the fingerprint, so the next run deploys twice too.
     expect(rolloutCount({ ...unchanged, desired: moved, pending: true })).toBe(2);
+  });
+
+  it.each([
+    ["this reconcile restores a port row moved outside the stack", { wrotePorts: true }],
+    ["an earlier port move did not finish both deploys", { pending: true, portsPending: true }],
+  ] as const)("deploys twice, with the same ports as the last rollout, when %s", (_, change) => {
+    expect(rolloutCount({ ...unchanged, ...change })).toBe(2);
+    expect(rolloutCount({ ...unchanged, ...change, serviceExists: false })).toBe(1);
   });
 
   it("deploys once when the ports change on an app Swarm runs no service for", () => {

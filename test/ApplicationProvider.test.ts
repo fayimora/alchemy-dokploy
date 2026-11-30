@@ -430,6 +430,37 @@ describe("Application reconcile", () => {
     }),
   );
 
+  it.live("records a port move until both deploys succeed", () =>
+    Effect.gen(function* () {
+      // Someone moved the recorded port in the dashboard; the fingerprint
+      // still names the declared one.
+      const moved = detail({ ports: [{ ...port, publishedPort: 30090 }] });
+      const fake = instance({
+        ...routes(moved),
+        "docker.getConfig": ok({
+          Spec: {
+            Name: output.appName,
+            Mode: { Replicated: { Replicas: 1 } },
+            TaskTemplate: { ForceUpdate: 0, ContainerSpec: { Image: "traefik/whoami:v1.10" } },
+          },
+        }),
+      });
+      const quick: ApplicationProps = {
+        ...props,
+        rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+      };
+      const attr = yield* Effect.gen(function* () {
+        // The fake never lists the deploy, so the first one fails.
+        yield* Effect.flip(reconcile(output, quick));
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+        return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+      }).pipe(provide(fake, { Res: engineRow(output) }));
+      expect(written(fake.calls)).toEqual({ "port.update": 1, "application.deploy": 1 });
+      expect(attr).toMatchObject({ rolloutPending: true, portsPending: true });
+    }),
+  );
+
   it.effect("fails with ApplicationIdChanged when the props name another id", () =>
     Effect.gen(function* () {
       const fake = instance(routes());
