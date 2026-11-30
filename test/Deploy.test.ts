@@ -631,6 +631,24 @@ describe("judge by service id and latched row", () => {
     expect(errorOf(last(fromBaseline))).toMatchObject({ cause: "service-replaced" });
   });
 
+  it("binds the first service seen while our row runs, with no service at the baseline", () => {
+    const replaced = observe({
+      ...healthy(),
+      service: service(0, { id: "replacement" }),
+      specs: [spec("t1", 0, STARTED + 500, IMAGE, "replacement")],
+    });
+    const verdicts = judgeAll([
+      observe({ jobs: [job("j1", TITLE)], service: service(0) }),
+      observe({ rows: [row("d1", TITLE, "running")], service: service(0) }),
+      replaced,
+    ]);
+    expect(errorOf(last(verdicts))).toMatchObject({
+      _tag: "Dokploy.DeploymentAmbiguous",
+      cause: "service-replaced",
+      deploymentId: "d1",
+    });
+  });
+
   it("fails three complete tasks of the new spec as a crash loop", () => {
     const complete = (taskId: string) => task(taskId, "complete");
     const verdict = last(

@@ -490,7 +490,8 @@ const runsConfig = (service: Service, config: RuntimeConfig) =>
  *   more apart overall, means Dokploy dropped the job, or, when another
  *   row appeared, that ours cannot be told apart.
  * - The service is the one seen at the baseline, or else the first one
- *   seen; another id means it was made again.
+ *   seen on any poll, before our row is even listed; another id means it
+ *   was made again.
  * - Once our row is `done`, the service must carry the next `ForceUpdate`
  *   after the baseline, our image and replicated mode with our replicas,
  *   and its update must not be in progress, paused or rolled back. A
@@ -538,9 +539,17 @@ export const judge = (
   if (ownRows.length > 1 || ownJobs.length > 1) return ambiguous("duplicate-title", undefined);
 
   const own = ownRows[0];
+  // The first service seen is bound before anything else is judged, so one
+  // seen while the row is missing or running counts too.
+  const service = observation.service;
+  const bound = memory.serviceId ?? baseline.serviceId;
+  if (service !== undefined && bound !== undefined && service.id !== bound) {
+    return ambiguous("service-replaced", own);
+  }
   let next: Memory = {
     ...memory,
     ownRowId: own?.deploymentId ?? memory.ownRowId,
+    serviceId: service?.id ?? bound,
     competitorRows,
     competitorJobs,
   };
@@ -602,12 +611,6 @@ export const judge = (
   if (own.status === "error") return failed("deployment-error");
   if (own.status === "cancelled") return failed("deployment-cancelled");
 
-  const service = observation.service;
-  const bound = memory.serviceId ?? baseline.serviceId;
-  if (service !== undefined && bound !== undefined && service.id !== bound) {
-    return ambiguous("service-replaced", own);
-  }
-  next = { ...next, serviceId: service?.id ?? bound };
   const unsettled = timedOut("verifying") ?? proceed({ ...next, settle: undefined });
   if (service === undefined) return unsettled;
   const expected = baseline.forceUpdate + 1;
