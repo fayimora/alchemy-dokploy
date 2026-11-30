@@ -131,3 +131,19 @@ export { InvalidCredentials } from "./internal/InstanceUrl.ts";
 export { NukeOriginMismatch } from "./internal/NukeOrigin.ts";
 export { AbsenceNotConfirmed, ObjectGone } from "./internal/Gone.ts";
 export { TargetMismatch, UntestedDokployVersion } from "./internal/Target.ts";
+export {
+  Domain,
+  DomainAdoptionWithdrawn,
+  DomainConflict,
+  DomainIdChanged,
+  DomainManagedElsewhere,
+  DomainNotInApplication,
+  DomainRenameUnsupported,
+  DomainReplacementRefused,
+  DomainTypeChanged,
+  InvalidDomainProps,
+  type DomainAttributes,
+  type DomainLookup,
+  type DomainProps,
+} from "./Domain.ts";
+export { DomainNotFound, DomainNotPermitted } from "./api/domain.ts";

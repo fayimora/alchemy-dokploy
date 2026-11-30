@@ -25,13 +25,7 @@ import {
 
 // Domain is not registered in `providers()` yet, so this file builds its own
 // layer. Tag is in it for the type-change test.
-const domainProviders = () =>
-  Layer.effect(Providers, Provider.collection([Domain, Tag])).pipe(
-    Layer.provide(Layer.mergeAll(DomainProvider(), TagProvider())),
-    Layer.provideMerge(apiClients()),
-  );
-
-const { test } = liveTest({ providers: domainProviders() });
+const { test } = liveTest();
 
 /** Traefik on the test instance, through the tunnel. */
 const TRAEFIK = { host: "127.0.0.1", port: 13080 };

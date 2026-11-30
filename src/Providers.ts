@@ -5,6 +5,7 @@ import { Layer } from "effect";
 import { Application, ApplicationProvider } from "./Application.ts";
 import { DokployAuth } from "./AuthProvider.ts";
 import { fromAuthProvider } from "./Credentials.ts";
+import { Domain, DomainProvider } from "./Domain.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
 import { Target } from "./internal/Target.ts";
 import { transport } from "./internal/Transport.ts";
@@ -40,7 +41,7 @@ export type ProviderRequirements = Layer.Services<ReturnType<typeof providers>>;
 export const providers = () =>
   Layer.effect(
     Providers,
-    Provider.collection([Tag, Project, ProjectTag, Environment, Application]),
+    Provider.collection([Tag, Project, ProjectTag, Environment, Application, Domain]),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -49,6 +50,7 @@ export const providers = () =>
         ProjectTagProvider(),
         EnvironmentProvider(),
         ApplicationProvider(),
+        DomainProvider(),
       ),
     ),
     Layer.provideMerge(apiClients()),
