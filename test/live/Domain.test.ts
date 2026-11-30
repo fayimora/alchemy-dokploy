@@ -278,10 +278,52 @@ test.provider("reports the row an interrupted create left as a conflict", (stack
       expect(String((error as Error).message)).toContain(`domainId ${created.domainId}`);
       expect(yield* domainIds(applicationId)).toEqual([created.domainId]);
 
-      // Destroy has nothing it may delete: the state proves no domain.
-      yield* stack.destroy();
+      // Destroy has nothing it may delete, since the state proves no domain,
+      // and keeps the attempt while the domain is there, naming it.
+      expect(yield* failure(stack.destroy())).toMatchObject({
+        _tag: "Dokploy.DomainConflict",
+        domainId: created.domainId,
+      });
       expect(yield* domainIds(applicationId)).toEqual([created.domainId]);
       yield* DomainApi.remove(created.domainId);
+      yield* stack.destroy();
+    }),
+  ),
+);
+
+test.provider("keeps the attempt of an interrupted cutover when the cutover is reverted", (stack) =>
+  withApplications("cutover", { count: 2, deploy: false }, ([from, to]) =>
+    Effect.gen(function* () {
+      const host = testHost();
+      const web = Domain("Web", { applicationId: from!.applicationId, host, port: 80 });
+      const created = yield* stack.deploy(web);
+
+      // The cutover made the new domain, then stopped before the state
+      // recorded it and before the old one was collected.
+      const [, next] = yield* stack.deploy(
+        Effect.all([web, Domain("Next", { applicationId: to!.applicationId, host, port: 80 })]),
+      );
+      yield* forgetAttributes(stack, "Next");
+
+      // The revert does not drop the attempt while the new route is there.
+      expect(yield* failure(stack.deploy(web))).toMatchObject({
+        _tag: "Dokploy.DomainConflict",
+        applicationId: to!.applicationId,
+        domainId: next.domainId,
+      });
+      expect(yield* domainIds(to!.applicationId)).toEqual([next.domainId]);
+      expect(yield* domainIds(from!.applicationId)).toEqual([created.domainId]);
+      const state = yield* yield* State.State;
+      expect(yield* state.get(stateKey(stack, "Next"))).toMatchObject({ status: "creating" });
+
+      // Once the domain is deleted in Dokploy, the revert finishes.
+      yield* DomainApi.remove(next.domainId);
+      yield* stack.deploy(web);
+      expect(yield* state.get(stateKey(stack, "Next"))).toBe(undefined);
+      expect(yield* domainIds(from!.applicationId)).toEqual([created.domainId]);
+
+      yield* stack.destroy();
+      expect(yield* domainIds(from!.applicationId)).toEqual([]);
     }),
   ),
 );

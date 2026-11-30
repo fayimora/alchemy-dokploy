@@ -313,12 +313,50 @@ describe("Domain create", () => {
         "domain.create": ok(row({ domainId: "d2" })),
       });
       const rows = { Res: attemptRow("Dokploy.Domain", { props }) };
-      const found = yield* read(props).pipe(provide(fake, rows));
+      const declared = { Res: {} };
+      const found = yield* read(props).pipe(provide(fake, rows, declared));
       expect(found).toBe(undefined);
-      const error = yield* Effect.flip(reconcile(props).pipe(provide(fake, rows)));
+      const error = yield* Effect.flip(reconcile(props).pipe(provide(fake, rows, declared)));
       expect(error).toMatchObject({ _tag: "Dokploy.DomainConflict", domainId: "d1" });
       expect(fake.count("domain.create")).toBe(0);
       expect(fake.count("domain.one")).toBe(0);
+    }),
+  );
+
+  it.effect("keeps the attempt of a reverted cutover while its application has the route", () =>
+    Effect.gen(function* () {
+      // A cutover made the domain on the new application and stopped before
+      // the state recorded it. The revert drops the declaration, so the
+      // engine reads the attempt from its props before it drops the row.
+      const next = { ...props, applicationId: "a2", host: "Alchemy-test-a.invalid." };
+      const rows = { Res: attemptRow("Dokploy.Domain", { props: next }) };
+      let routes = [
+        { domainId: "d1", host: "alchemy-test-b.invalid", path: "/" },
+        { domainId: "d2", host: props.host, path: "/" },
+      ];
+      const fake = instance({ "domain.byApplicationId": () => ok(routes) });
+      const error = yield* Effect.flip(read(next).pipe(provide(fake, rows)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainConflict",
+        applicationId: "a2",
+        domainId: "d2",
+        host: props.host,
+        path: "/",
+      });
+
+      // A domain another resource records is not the attempt's.
+      const other = { fqn: "Other", status: "created", attr: { ...output, domainId: "d2" } };
+      const recorded = { ...rows, Other: { ...attemptRow("Dokploy.Domain"), ...other } };
+      expect(yield* read(next).pipe(provide(fake, recorded))).toBe(undefined);
+
+      // Nor is there anything once the domain or its application is gone.
+      routes = routes.slice(0, 1);
+      expect(yield* read(next).pipe(provide(fake, rows))).toBe(undefined);
+      const gone = instance({
+        "domain.byApplicationId": notFound("domain.byApplicationId", "Service not found"),
+      });
+      expect(yield* read(next).pipe(provide(gone, rows))).toBe(undefined);
+      expect(fake.domainCalls().length).toBe(3);
     }),
   );
 });

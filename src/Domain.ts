@@ -2,6 +2,7 @@ import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
 import { Data, Effect, Semaphore } from "effect";
 import * as DomainApi from "./api/domain.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
@@ -101,7 +102,10 @@ export type Domain = Resource<
  * A create interrupted before its state was saved leaves a domain this
  * resource cannot prove it made, so the next deploy fails with
  * {@link DomainConflict} naming it. Delete it in the dashboard, or adopt it
- * by `domainId`, and deploy again.
+ * by `domainId`, and deploy again. A deploy or destroy that drops such a
+ * declaration fails the same way while the application has a domain on its
+ * route that no other resource records, and keeps the attempt in state
+ * until that domain is deleted.
  *
  * Only `host`, `path`, `port`, `https` and `certificateType` are managed.
  * Settings made in the dashboard, such as `stripPath` or a disabled
@@ -452,6 +456,42 @@ const refuseNamedCreate = Effect.fn(function* (domainId: string, applicationId: 
   return yield* new DomainReplacementRefused({ domainId, reason: "replacing" });
 });
 
+/**
+ * Fail with {@link DomainConflict} when the application of an attempt the
+ * state records, with no domain id, has a domain on the attempt's route
+ * that no other resource in this stack and stage records: the attempt's
+ * create may have made it. Its row then stays, so the route is not left
+ * behind with no state, until the domain is deleted in Dokploy.
+ */
+const refuseAbandonedRoute = Effect.fn(function* (
+  fqn: string,
+  olds: DomainProps,
+  stamp: TargetStamp,
+) {
+  // Read before the routes: another resource's domain goes from Dokploy
+  // before its row goes from state.
+  const others = new Set<string>();
+  yield* recordedElsewhere<DomainAttributes>("Dokploy.Domain", fqn, stamp, (attr) => {
+    others.add(attr.domainId);
+    return false;
+  });
+  const routes = yield* DomainApi.byApplicationId(olds.applicationId).pipe(
+    Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed([])),
+  );
+  const route = { host: canonicalHost(olds.host), path: canonicalPath(olds.path) };
+  const candidate = findConflict(
+    routes.filter((other) => !others.has(other.domainId)),
+    route,
+  );
+  if (candidate !== undefined) {
+    return yield* new DomainConflict({
+      applicationId: olds.applicationId,
+      domainId: candidate.domainId,
+      ...route,
+    });
+  }
+});
+
 export const DomainProvider = () =>
   Provider.succeed(Domain, {
     // Physical ids only: the engine finds a lookup of a managed resource by
@@ -526,7 +566,18 @@ export const DomainProvider = () =>
       // interrupted create of this resource looks the same as a domain
       // someone added in the dashboard. Reconcile then reports it as a
       // conflict. Only a domain named by id is offered for adoption.
-      if (olds?.domainId === undefined) return undefined;
+      if (olds?.domainId === undefined) {
+        // With no declaration left there is no reconcile: the engine reads
+        // the attempt the state records only to drop it.
+        if (
+          olds !== undefined &&
+          (yield* Stack).resources[fqn] === undefined &&
+          (yield* stateRow(fqn, "Dokploy.Domain")) !== undefined
+        ) {
+          yield* refuseAbandonedRoute(fqn, olds, stamp);
+        }
+        return undefined;
+      }
       // A replacement never takes over an existing domain; its reconcile
       // then fails on the id instead.
       if (yield* duringReplacement(fqn, "Dokploy.Domain", previous)) return undefined;
