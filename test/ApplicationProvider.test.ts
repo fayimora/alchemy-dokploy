@@ -1,0 +1,684 @@
+import { describe, expect, it } from "@effect/vitest";
+import { ResourceContext } from "alchemy/ResourceContext";
+import { Effect } from "effect";
+import type { Application, ApplicationAttributes, ApplicationProps } from "../src/Application.ts";
+import { appNameBase, fingerprintOf } from "../src/Application.ts";
+import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import type { Reply } from "./fakeDokploy.ts";
+import {
+  diffArgs,
+  instance,
+  noteTaker,
+  notFound,
+  provide,
+  providerOf,
+  stamp,
+} from "./providerHarness.ts";
+
+const owner = { stack: "test-stack", stage: "test", logicalId: "Res" };
+const created = workloadMarker(owner, "created", "a1");
+const adopted = workloadMarker(owner, "adopted", "a1");
+
+const port = {
+  portId: "p1",
+  publishedPort: 30080,
+  targetPort: 80,
+  protocol: "tcp",
+  publishMode: "ingress",
+};
+
+/** The application `a1` as `application.one` returns it, with `change` applied. */
+const detail = (change: Record<string, unknown> = {}) => ({
+  applicationId: "a1",
+  appName: "res-instance-abc123",
+  name: "web",
+  description: "old",
+  environmentId: "e1",
+  environment: { projectId: "p1", project: { organizationId: "org-1" } },
+  applicationStatus: "done",
+  sourceType: "docker",
+  dockerImage: "traefik/whoami:v1.10",
+  username: null,
+  registryUrl: null,
+  password: null,
+  env: "",
+  command: null,
+  args: null,
+  replicas: 1,
+  memoryLimit: null,
+  memoryReservation: null,
+  cpuLimit: null,
+  cpuReservation: null,
+  labelsSwarm: { team: "web", [MARKER_LABEL]: created },
+  modeSwarm: null,
+  endpointSpecSwarm: null,
+  serverId: null,
+  ports: [port],
+  ...change,
+});
+
+const props: ApplicationProps = {
+  environmentId: "e1",
+  name: "web",
+  description: "old",
+  source: { type: "docker", image: "traefik/whoami:v1.10" },
+  ports: [{ published: 30080, target: 80 }],
+};
+
+const limits = { memoryLimit: null, memoryReservation: null, cpuLimit: null, cpuReservation: null };
+
+/** What state records for `a1` after a successful deploy of {@link props}. */
+const output: ApplicationAttributes = {
+  applicationId: "a1",
+  appName: "res-instance-abc123",
+  name: "web",
+  description: "old",
+  environmentId: "e1",
+  projectId: "p1",
+  image: "traefik/whoami:v1.10",
+  command: null,
+  args: null,
+  replicas: 1,
+  resources: limits,
+  ports: [{ portId: "p1", published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
+  rollout: fingerprintOf(
+    { image: "traefik/whoami:v1.10", command: null, args: null, replicas: 1, resources: limits },
+    "unmanaged",
+    ["30080:80/tcp/ingress"],
+  ),
+  deploymentId: "d1",
+  markerValue: created,
+  target: stamp,
+  adopted: false,
+  claimed: true,
+};
+
+const ok = (body: unknown): Reply => ({ status: 200, body });
+
+/** Routes for a healthy `a1` with nothing queued. */
+const routes = (live: unknown = detail()): Record<string, Reply> => ({
+  "application.one": ok(live),
+  "application.update": ok(true),
+  "application.saveDockerProvider": ok(true),
+  "application.deploy": ok(true),
+  "application.delete": ok({ applicationId: "a1", name: "web" }),
+  "port.create": ok({ ...port, portId: "p2" }),
+  "port.update": ok(port),
+  "port.delete": ok(port),
+  "deployment.all": ok([]),
+  "deployment.queueList": ok([]),
+  "docker.getConfig": ok({}),
+  "docker.getServiceContainersByAppName": ok([]),
+});
+
+/** Every write a reconcile or delete can send. */
+const writes = [
+  "application.create",
+  "application.update",
+  "application.saveDockerProvider",
+  "application.deploy",
+  "application.delete",
+  "port.create",
+  "port.update",
+  "port.delete",
+];
+
+const written = (calls: Record<string, number>) =>
+  Object.fromEntries(writes.flatMap((write) => (calls[write] ? [[write, calls[write]]] : [])));
+
+const reconcile = (
+  current: ApplicationAttributes | undefined,
+  news: ApplicationProps,
+  session = noteTaker().session,
+) =>
+  Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+    provider.reconcile({
+      id: "Res",
+      fqn: "Res",
+      instanceId: "instance",
+      news,
+      olds: props,
+      output: current,
+      session,
+      bindings: [],
+    }),
+  );
+
+const destroy = (current: ApplicationAttributes, force?: boolean) =>
+  Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+    provider.delete({
+      id: "Res",
+      fqn: "Res",
+      instanceId: "instance",
+      olds: props,
+      output: current,
+      session: noteTaker().session,
+      bindings: [],
+      force,
+    }),
+  );
+
+const diff = (current: ApplicationAttributes, news: object, olds: object = props) =>
+  Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+    provider.diff!({ ...diffArgs(current, olds), news: news as never }),
+  );
+
+describe("Application reconcile", () => {
+  it.effect("sends one config write, no port write and no deploy for a description change", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const result = yield* reconcile(output, { ...props, description: "new" }).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", description: "new" },
+      ]);
+      expect(result.ports).toEqual(output.ports);
+      expect(result.rollout).toEqual(output.rollout);
+    }),
+  );
+
+  it.effect("writes nothing and deploys nothing when the live app matches", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      yield* reconcile(output, props).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("stops managing env and ports, with no write, when the props omit them", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const managed = {
+        ...output,
+        envRevision: "rev-1",
+        rollout: { ...output.rollout!, env: "rev-1" },
+      };
+      const { ports: _, ...rest } = props;
+      const result = yield* reconcile(managed, rest).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({});
+      expect(result.envRevision).toBe(undefined);
+      expect(result.rollout).toEqual(managed.rollout);
+    }),
+  );
+
+  it.live("deploys again after a reconcile that stopped part way, with nothing changed", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...output, rolloutPending: true },
+          { ...props, rollout: { queueTimeout: "10 millis", timeout: "10 millis" } },
+        ).pipe(provide(fake)),
+      );
+      // The fake never lists the deploy, so the rollout fails after sending it.
+      expect(error._tag).toMatch(/^Dokploy\.Deployment/);
+      expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+    }),
+  );
+
+  it.effect(
+    "fails with PortConflict, before any write, on an unrecorded port with the same tuple",
+    () =>
+      Effect.gen(function* () {
+        const fake = instance(routes());
+        const error = yield* Effect.flip(
+          reconcile({ ...output, ports: [] }, { ...props, description: "new" }).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.PortConflict",
+          portId: "p1",
+          published: 30080,
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  it.effect.each([
+    ["a missing label", { labelsSwarm: { team: "web" } }],
+    [
+      "another id's copy",
+      { labelsSwarm: { [MARKER_LABEL]: workloadMarker(owner, "created", "a0") } },
+    ],
+    ["an adopted marker", { labelsSwarm: { [MARKER_LABEL]: adopted } }],
+  ] as const)("fails with ApplicationOwnershipChanged, before any write, on %s", ([, change]) =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail(change)));
+      const error = yield* Effect.flip(
+        reconcile(output, { ...props, description: "new" }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("fails with ApplicationOwnedElsewhere on another owner's marker", () =>
+    Effect.gen(function* () {
+      const other = workloadMarker({ ...owner, stage: "prod" }, "created", "a1");
+      const fake = instance(routes(detail({ labelsSwarm: { [MARKER_LABEL]: other } })));
+      const error = yield* Effect.flip(reconcile(output, props).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationOwnedElsewhere",
+        owner: "test-stack/prod/Res",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each([
+    ["serverId", { serverId: "s1" }],
+    ["sourceType", { sourceType: "git" }],
+    ["modeSwarm", { modeSwarm: { Global: {} } }],
+    ["endpointSpecSwarm", { endpointSpecSwarm: { Mode: "vip" } }],
+    ["registry", { username: "me" }],
+  ] as const)("refuses a live app whose %s is unsupported before any write", ([field, change]) =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail(change)));
+      const error = yield* Effect.flip(
+        reconcile(output, { ...props, description: "new" }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.live("updates a managed port in place with the full tuple and deploys", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const error = yield* Effect.flip(
+        reconcile(output, {
+          ...props,
+          ports: [{ published: 30080, target: 8080 }],
+          rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+        }).pipe(provide(fake)),
+      );
+      expect(error._tag).toMatch(/^Dokploy\.Deployment/);
+      expect(fake.bodies["port.update"]).toEqual([
+        {
+          portId: "p1",
+          publishedPort: 30080,
+          targetPort: 8080,
+          protocol: "tcp",
+          publishMode: "ingress",
+        },
+      ]);
+      expect(written(fake.calls)).toEqual({ "port.update": 1, "application.deploy": 1 });
+    }),
+  );
+
+  it.effect("fails with ApplicationIdChanged when the props name another id", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const error = yield* Effect.flip(
+        reconcile(output, { ...props, applicationId: "a2" }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationIdChanged", from: "a1", to: "a2" });
+      expect(fake.calls["application.one"]).toBe(undefined);
+    }),
+  );
+});
+
+/** A candidate found by id, as `read` offers it for adoption. */
+const candidate: ApplicationAttributes = {
+  ...output,
+  ports: [],
+  rollout: undefined,
+  deploymentId: undefined,
+  markerValue: undefined,
+  adopted: true,
+  claimed: false,
+};
+
+describe("Application adoption", () => {
+  const unmarked = detail({ labelsSwarm: { team: "web" }, ports: [] });
+  const byId = { ...props, applicationId: "a1", ports: undefined };
+
+  it.effect("writes only the marker, keeps the other labels and deploys nothing", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(unmarked));
+      const result = yield* reconcile(candidate, { ...byId, description: "new" }).pipe(
+        provide(fake),
+      );
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", labelsSwarm: { team: "web", [MARKER_LABEL]: adopted } },
+      ]);
+      expect(result).toMatchObject({
+        claimed: true,
+        adopted: true,
+        markerValue: adopted,
+        ports: [],
+      });
+      expect(result.rollout?.image).toBe("traefik/whoami:v1.10");
+    }),
+  );
+
+  it.effect("refuses a live port on a declared key before the marker", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ labelsSwarm: null })));
+      const error = yield* Effect.flip(
+        reconcile(candidate, { ...byId, ports: props.ports }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.PortConflict", portId: "p1" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses env that would drop live keys, naming only the keys", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ labelsSwarm: null, env: "KEEP=secret\nOLD=x" })));
+      const error = yield* Effect.flip(
+        reconcile(candidate, { ...byId, env: { KEEP: "secret" } }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationAdoptionWouldDropEnvKeys",
+        keys: ["OLD"],
+      });
+      expect(error.message).not.toContain("secret");
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses an unsupported app before the marker", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ labelsSwarm: null, serverId: "s1" })));
+      const error = yield* Effect.flip(reconcile(candidate, byId).pipe(provide(fake)));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "serverId" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each([
+    ["ApplicationNotInEnvironment", { environmentId: "e9" }],
+    [
+      "ApplicationNotInOrganization",
+      { environment: { projectId: "p1", project: { organizationId: "org-2" } } },
+    ],
+  ] as const)("fails with %s before the marker", ([error, change]) =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ labelsSwarm: null, ports: [], ...change })));
+      const failed = yield* Effect.flip(reconcile(candidate, byId).pipe(provide(fake)));
+      expect(failed).toMatchObject({ _tag: `Dokploy.${error}` });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses a candidate the props no longer name", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(unmarked));
+      const error = yield* Effect.flip(reconcile(candidate, props).pipe(provide(fake)));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationAdoptionWithdrawn" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+});
+
+describe("Application diff", () => {
+  it.effect("plans nothing when the props match", () =>
+    Effect.gen(function* () {
+      const plan = yield* diff(output, props).pipe(provide(instance(routes())));
+      expect(plan).toBe(undefined);
+    }),
+  );
+
+  it.effect.each([
+    ["the description changed", { description: "new" }],
+    ["a published port moved", { ports: [{ published: 30081, target: 80 }] }],
+    ["the image changed", { source: { type: "docker", image: "traefik/whoami:v1.11" } }],
+  ] as const)("plans an update when %s", ([, change]) =>
+    Effect.gen(function* () {
+      const plan = yield* diff(output, { ...props, ...change }).pipe(provide(instance(routes())));
+      expect(plan).toEqual({ action: "update" });
+    }),
+  );
+
+  it.effect("plans nothing when env and ports are left out", () =>
+    Effect.gen(function* () {
+      const { ports: _, ...rest } = props;
+      const plan = yield* diff(output, rest).pipe(provide(instance(routes())));
+      expect(plan).toBe(undefined);
+    }),
+  );
+
+  it.effect("plans an update after a reconcile that stopped part way", () =>
+    Effect.gen(function* () {
+      const plan = yield* diff({ ...output, rolloutPending: true }, props).pipe(
+        provide(instance(routes())),
+      );
+      expect(plan).toEqual({ action: "update" });
+    }),
+  );
+
+  it.effect("replaces a created app moved to another environment, deleting first", () =>
+    Effect.gen(function* () {
+      const plan = yield* diff(output, { ...props, environmentId: "e2" }).pipe(
+        provide(instance(routes())),
+      );
+      expect(plan).toEqual({ action: "replace", deleteFirst: true });
+    }),
+  );
+
+  it.effect.each([
+    ["an adopted app", { ...output, adopted: true }, { ...props, environmentId: "e2" }],
+    ["an app named by id", output, { ...props, environmentId: "e2", applicationId: "a1" }],
+  ] as const)("refuses to replace %s moved to another environment", ([, current, news]) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(diff(current, news).pipe(provide(instance(routes()))));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationReplacementRefused",
+        reason: "environment",
+      });
+    }),
+  );
+
+  it.effect("refuses another applicationId", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        diff(output, { ...props, applicationId: "a2" }).pipe(provide(instance(routes()))),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationIdChanged" });
+    }),
+  );
+});
+
+describe("Application delete", () => {
+  it.effect("deletes a created app whose label is the recorded one", () =>
+    Effect.gen(function* () {
+      let deleted = false;
+      const fake = instance({
+        ...routes(),
+        "application.one": () =>
+          deleted ? notFound("application.one", "Service not found") : ok(detail()),
+        "application.delete": () => {
+          deleted = true;
+          return ok({ applicationId: "a1", name: "web" });
+        },
+      });
+      yield* destroy(output).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.delete": 1 });
+    }),
+  );
+
+  it.effect("fails with ApplicationDeleteUnconfirmed when the app is still there", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const error = yield* Effect.flip(destroy(output).pipe(provide(fake)));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationDeleteUnconfirmed" });
+    }),
+  );
+
+  it.effect("keeps an adopted app and removes only the marker", () =>
+    Effect.gen(function* () {
+      const fake = instance(
+        routes(detail({ labelsSwarm: { team: "web", [MARKER_LABEL]: adopted } })),
+      );
+      yield* destroy({ ...output, adopted: true, markerValue: adopted }).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", labelsSwarm: { team: "web" } },
+      ]);
+    }),
+  );
+
+  it.effect.each([
+    ["a created app", output],
+    ["an adopted app", { ...output, adopted: true, markerValue: adopted }],
+  ] as const)("refuses %s whose label changed", ([, current]) =>
+    Effect.gen(function* () {
+      const other = workloadMarker({ ...owner, stage: "prod" }, "created", "a1");
+      const fake = instance(routes(detail({ labelsSwarm: { [MARKER_LABEL]: other } })));
+      const error = yield* Effect.flip(destroy(current).pipe(provide(fake)));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("does nothing for a candidate whose adoption never completed", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      yield* destroy(candidate).pipe(provide(fake));
+      expect(fake.calls["application.one"]).toBe(undefined);
+    }),
+  );
+
+  it.effect("deletes an unlabelled app only when its appName is this resource's exactly", () =>
+    Effect.gen(function* () {
+      const base = yield* appNameBase("Res", "instance").pipe(
+        Effect.provideService(ResourceContext, {
+          logicalId: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          type: "Dokploy.Application",
+        }),
+        provide(instance({})),
+      );
+      const interrupted = { ...output, markerValue: undefined, rollout: undefined };
+      const foreign = instance(routes(detail({ labelsSwarm: null, appName: `${base}-abc12` })));
+      const error = yield* Effect.flip(destroy(interrupted).pipe(provide(foreign)));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
+      expect(written(foreign.calls)).toEqual({});
+
+      let deleted = false;
+      const own = instance({
+        ...routes(),
+        "application.one": () =>
+          deleted
+            ? notFound("application.one", "Service not found")
+            : ok(detail({ labelsSwarm: null, appName: `${base}-abc123` })),
+        "application.delete": () => {
+          deleted = true;
+          return ok({ applicationId: "a1", name: "web" });
+        },
+      });
+      yield* destroy(interrupted).pipe(provide(own));
+      expect(written(own.calls)).toEqual({ "application.delete": 1 });
+    }),
+  );
+
+  it.effect("deletes in a nuke only what the listed created marker still proves", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ labelsSwarm: { [MARKER_LABEL]: adopted } })));
+      const error = yield* Effect.flip(
+        destroy({ ...output, markerValue: adopted }, true).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+});
+
+describe("Application list", () => {
+  it.effect("refuses unless DOKPLOY_NUKE_ORIGIN names the target", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+          provider.list!(),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.NukeOriginMismatch" });
+      expect(fake.calls["project.all"]).toBe(undefined);
+    }),
+  );
+});
+
+const read = (olds: object, rows: Record<string, unknown> = {}, fake = instance(routes())) =>
+  Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+    provider.read!({
+      id: "Res",
+      fqn: "Res",
+      instanceId: "instance",
+      olds: olds as never,
+      output: undefined,
+    }),
+  ).pipe(provide(fake, rows));
+
+describe("Application read", () => {
+  it.effect("refuses an id another resource in the stack records", () =>
+    Effect.gen(function* () {
+      const other = {
+        status: "created",
+        fqn: "Other",
+        logicalId: "Other",
+        instanceId: "other",
+        resourceType: "Dokploy.Application",
+        props: {},
+        attr: output,
+        providerVersion: 0,
+        bindings: [],
+        downstream: [],
+      };
+      const error = yield* Effect.flip(read({ ...props, applicationId: "a1" }, { Other: other }));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationManagedElsewhere", fqn: "Other" });
+    }),
+  );
+
+  it.effect("takes back an app named by id whose marker is this resource's", () =>
+    Effect.gen(function* () {
+      const found = yield* read({ ...props, applicationId: "a1" });
+      expect(found).toMatchObject({ applicationId: "a1", claimed: true, markerValue: created });
+    }),
+  );
+
+  it.effect(
+    "fails with ApplicationOwnershipAmbiguous when two apps match an interrupted create",
+    () =>
+      Effect.gen(function* () {
+        const base = yield* appNameBase("Res", "instance").pipe(
+          Effect.provideService(ResourceContext, {
+            logicalId: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            type: "Dokploy.Application",
+          }),
+          provide(instance({})),
+        );
+        const entries = ["a1", "a2"].map((applicationId, i) => ({
+          applicationId,
+          appName: `${base}-abc12${i}`,
+          name: "web",
+        }));
+        let reads = 0;
+        const fake = instance({
+          ...routes(),
+          "environment.one": ok({
+            environmentId: "e1",
+            name: "production",
+            description: null,
+            projectId: "p1",
+            isDefault: true,
+            env: "",
+          }),
+          "project.one": ok({ environments: [{ environmentId: "e1", applications: entries }] }),
+          "application.one": () => {
+            const entry = entries[reads++ % 2]!;
+            return ok(detail({ ...entry, labelsSwarm: null }));
+          },
+        });
+        const error = yield* Effect.flip(read(props, {}, fake));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationOwnershipAmbiguous",
+          applicationIds: ["a1", "a2"],
+        });
+      }),
+  );
+});

@@ -1,0 +1,219 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Duration, Effect, Redacted } from "effect";
+import {
+  checkProps,
+  checkSupported,
+  fingerprintOf,
+  matchesBase,
+  rolloutCount,
+  type ApplicationProps,
+  type RolloutFingerprint,
+} from "../src/Application.ts";
+
+const props: ApplicationProps = {
+  environmentId: "e1",
+  source: { type: "docker", image: "traefik/whoami:v1.10" },
+};
+
+describe("checkProps", () => {
+  it.effect("fills in the defaults", () =>
+    Effect.gen(function* () {
+      const desired = yield* checkProps({ ...props, ports: [{ published: 30080, target: 80 }] });
+      expect(desired).toMatchObject({
+        image: "traefik/whoami:v1.10",
+        command: null,
+        args: null,
+        replicas: 1,
+        resources: {
+          memoryLimit: null,
+          memoryReservation: null,
+          cpuLimit: null,
+          cpuReservation: null,
+        },
+        ports: [{ published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
+      });
+      expect(Duration.toSeconds(desired.settle)).toBe(10);
+    }),
+  );
+
+  it.effect("stores command words joined by one space and limits as decimal strings", () =>
+    Effect.gen(function* () {
+      const desired = yield* checkProps({
+        ...props,
+        command: ["sh", "-c"],
+        resources: { memoryLimitBytes: 268435456, cpuLimit: 0.5 },
+      });
+      expect(desired.command).toBe("sh -c");
+      expect(desired.resources).toMatchObject({ memoryLimit: "268435456", cpuLimit: "500000000" });
+    }),
+  );
+
+  it.effect.each([
+    ["source.type", { source: { type: "git", image: "x" } as never }],
+    ["source.image", { source: { type: "docker", image: "two words" } as const }],
+    ["name", { name: " " }],
+    ["command", { command: ["echo hello"] }],
+    ["command", { command: [""] }],
+    ["replicas", { replicas: 0 }],
+    ["replicas", { replicas: 1.5 }],
+    ["env.A", { env: { A: "${{project.SECRET}}" } }],
+    ["env.B", { env: { B: Redacted.make("x ${{environment.KEY}}") } }],
+    ["resources.memoryLimitBytes", { resources: { memoryLimitBytes: 1.5 } }],
+    ["resources.cpuLimit", { resources: { cpuLimit: 1e-10 } }],
+    ["ports", { ports: [{ published: 0, target: 80 }] }],
+    ["ports", { ports: [{ published: 30080, target: 70000 }] }],
+    [
+      "ports",
+      {
+        ports: [
+          { published: 30080, target: 80 },
+          { published: 30080, target: 81, protocol: "tcp" as const },
+        ],
+      },
+    ],
+    ["rollout.settle", { rollout: { settle: "6 minutes" as const } }],
+    ["rollout.timeout", { rollout: { timeout: 0 } }],
+  ] as const)("refuses an invalid %s", ([field, change]) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(checkProps({ ...props, ...change }));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
+    }),
+  );
+
+  it.effect("allows the same port number over two protocols", () =>
+    Effect.gen(function* () {
+      const desired = yield* checkProps({
+        ...props,
+        ports: [
+          { published: 30080, target: 80 },
+          { published: 30080, target: 80, protocol: "udp" },
+        ],
+      });
+      expect(desired.ports).toHaveLength(2);
+    }),
+  );
+});
+
+const supported = {
+  applicationId: "a1",
+  serverId: null,
+  sourceType: "docker",
+  dockerImage: "traefik/whoami:v1.10",
+  modeSwarm: null,
+  hasEndpointSpec: false,
+  username: "",
+  registryUrl: "",
+  hasPassword: false,
+} as const;
+
+describe("checkSupported", () => {
+  it.effect("accepts an app on the server, from a public image, in replicated mode", () =>
+    checkSupported(supported, false),
+  );
+
+  it.effect("accepts the source Dokploy gives a new app only for one this resource made", () =>
+    Effect.gen(function* () {
+      const fresh = { ...supported, sourceType: "github", dockerImage: null };
+      yield* checkSupported(fresh, true);
+      const error = yield* Effect.flip(checkSupported(fresh, false));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "sourceType" });
+    }),
+  );
+
+  it.effect.each([
+    ["serverId", { serverId: "s1" }],
+    ["sourceType", { sourceType: "git" }],
+    ["modeSwarm", { modeSwarm: "global" }],
+    ["modeSwarm", { modeSwarm: "other" }],
+    ["endpointSpecSwarm", { hasEndpointSpec: true }],
+    ["registry", { username: "me" }],
+    ["registry", { registryUrl: "ghcr.io" }],
+    ["registry", { hasPassword: true }],
+  ] as const)("refuses an app whose %s this provider does not manage", ([field, change]) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(checkSupported({ ...supported, ...change }, true));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field });
+    }),
+  );
+
+  it.effect("refuses a modeSwarm override, which would make Dokploy ignore replicas", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        checkSupported({ ...supported, modeSwarm: "replicated" }, false),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationLiveSettingOverridesProps",
+        field: "modeSwarm",
+      });
+    }),
+  );
+});
+
+const deployed = (change: Partial<RolloutFingerprint> = {}): RolloutFingerprint => ({
+  ...fingerprintOf(
+    {
+      image: "traefik/whoami:v1.10",
+      command: null,
+      args: null,
+      replicas: 1,
+      resources: {
+        memoryLimit: null,
+        memoryReservation: null,
+        cpuLimit: null,
+        cpuReservation: null,
+      },
+    },
+    "rev-1",
+    ["30080:80/tcp/ingress"],
+  ),
+  ...change,
+});
+
+const unchanged = {
+  desired: deployed(),
+  previous: deployed(),
+  wroteInputs: false,
+  wrotePorts: false,
+  pending: false,
+  serviceExists: true,
+};
+
+describe("rolloutCount", () => {
+  it("deploys nothing when nothing changed since the last successful rollout", () => {
+    expect(rolloutCount(unchanged)).toBe(0);
+  });
+
+  it.each([
+    ["no rollout succeeded yet", { previous: undefined, serviceExists: false }],
+    ["the image changed", { desired: deployed({ image: "traefik/whoami:v1.11" }) }],
+    ["the env revision changed", { desired: deployed({ env: "rev-2" }) }],
+    ["the args changed", { desired: deployed({ args: ["--port", "81"] }) }],
+    ["this reconcile rewrote an input", { wroteInputs: true }],
+    ["this reconcile rewrote a port with the same set", { wrotePorts: true }],
+    ["the last reconcile stopped part way", { pending: true }],
+  ] as const)("deploys once when %s", (_, change) => {
+    expect(rolloutCount({ ...unchanged, ...change })).toBe(1);
+  });
+
+  it("deploys twice when the published ports differ from the last successful rollout", () => {
+    const moved = deployed({ ports: ["30081:80/tcp/ingress"] });
+    expect(rolloutCount({ ...unchanged, desired: moved, wrotePorts: true })).toBe(2);
+    // A failed first deploy does not store the fingerprint, so the next run deploys twice too.
+    expect(rolloutCount({ ...unchanged, desired: moved, pending: true })).toBe(2);
+  });
+
+  it("deploys once when the ports change on an app Swarm runs no service for", () => {
+    const moved = deployed({ ports: ["30081:80/tcp/ingress"] });
+    expect(rolloutCount({ ...unchanged, desired: moved, serviceExists: false })).toBe(1);
+  });
+});
+
+describe("matchesBase", () => {
+  it("matches the base with exactly the six characters Dokploy appends", () => {
+    expect(matchesBase("web-abc123-x9y8z7", "web-abc123")).toBe(true);
+    expect(matchesBase("web-abc123-x9y8z", "web-abc123")).toBe(false);
+    expect(matchesBase("web-abc123-X9Y8Z7", "web-abc123")).toBe(false);
+    expect(matchesBase("web-abc123-x9y8z7-q", "web-abc123")).toBe(false);
+    expect(matchesBase("other-abc123-x9y8z7", "web-abc123")).toBe(false);
+  });
+});

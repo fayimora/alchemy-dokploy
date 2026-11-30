@@ -2,6 +2,7 @@ import { CredentialsStoreLive } from "alchemy/Auth/Credentials";
 import { ProfileStoreLive } from "alchemy/Auth/Profile";
 import * as Provider from "alchemy/Provider";
 import { Layer } from "effect";
+import { Application, ApplicationProvider } from "./Application.ts";
 import { DokployAuth } from "./AuthProvider.ts";
 import { fromAuthProvider } from "./Credentials.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
@@ -37,9 +38,18 @@ export type ProviderRequirements = Layer.Services<ReturnType<typeof providers>>;
  * ```
  */
 export const providers = () =>
-  Layer.effect(Providers, Provider.collection([Tag, Project, ProjectTag, Environment])).pipe(
+  Layer.effect(
+    Providers,
+    Provider.collection([Tag, Project, ProjectTag, Environment, Application]),
+  ).pipe(
     Layer.provide(
-      Layer.mergeAll(TagProvider(), ProjectProvider(), ProjectTagProvider(), EnvironmentProvider()),
+      Layer.mergeAll(
+        TagProvider(),
+        ProjectProvider(),
+        ProjectTagProvider(),
+        EnvironmentProvider(),
+        ApplicationProvider(),
+      ),
     ),
     Layer.provideMerge(apiClients()),
   );

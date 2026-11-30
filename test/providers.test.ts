@@ -1,88 +1,24 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Unowned } from "alchemy/AdoptPolicy";
-import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
-import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
-import type { ResourceLike } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
-import { Stage } from "alchemy/Stage";
-import * as State from "alchemy/State";
-import { ConfigProvider, Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
-import { Environment, EnvironmentProvider } from "../src/Environment.ts";
+import type { ApplicationAttributes } from "../src/Application.ts";
 import type { EnvironmentAttributes } from "../src/Environment.ts";
 import { encodeMarker } from "../src/internal/ProjectMarker.ts";
-import { Target, type TargetStamp } from "../src/internal/Target.ts";
-import { Project, ProjectProvider, type ProjectAttributes } from "../src/Project.ts";
-import { ProjectTag, ProjectTagProvider } from "../src/ProjectTag.ts";
-import { Providers } from "../src/Providers.ts";
-import { Tag, TagProvider, type TagAttributes } from "../src/Tag.ts";
-import { fakeDokploy, fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
-
-const stamp: TargetStamp = {
-  origin: "https://dokploy.test",
-  organizationId: "org-1",
-  instanceId: "instance-1",
-};
-
-/** A fake Dokploy that resolves to {@link stamp}, plus `routes`. */
-const instance = (routes: Record<string, Reply | (() => Reply)>) =>
-  fakeDokploy({
-    "user.get": { status: 200, body: { organizationId: "org-1", role: "owner" } },
-    "settings.isCloud": fixtureReply("settings.isCloud"),
-    "settings.getWebServerSettings": { status: 200, body: { id: "instance-1" } },
-    "settings.getDokployVersion": { status: 200, body: "v0.31.4" },
-    ...routes,
-  });
-
-/** The Dokploy providers, wired as `providers()` wires them, against a fake instance. */
-const providersLayer = () =>
-  Layer.effect(Providers, Provider.collection([Tag, Project, ProjectTag, Environment])).pipe(
-    Layer.provide(
-      Layer.mergeAll(TagProvider(), ProjectProvider(), ProjectTagProvider(), EnvironmentProvider()),
-    ),
-    Layer.provideMerge(Target.layer),
-  );
-
-/** Run as the engine runs one deploy plan: with a fresh store for the resource's artifacts. */
-const inPlan = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.provideService(effect, Artifacts, makeScopedArtifacts(createArtifactStore(), "Res"));
-
-/** State rows of the test stack and stage, by fqn. */
-type Rows = Record<string, unknown>;
-
-/** The declarations in the test stack, by fqn. */
-type Declarations = Record<string, Partial<ResourceLike>>;
-
-const provide =
-  (fake: ReturnType<typeof instance>, rows: Rows = {}, resources: Declarations = {}) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      inPlan,
-      Effect.provide(providersLayer().pipe(Layer.provideMerge(fake.layer))),
-      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
-      Effect.provideService(
-        State.State,
-        State.InMemoryService({ "test-stack": { test: rows } } as never),
-      ),
-      // The hooks read only the stack's name and declarations.
-      Effect.provideService(Stack, { name: "test-stack", resources } as never),
-      Effect.provideService(Stage, "test"),
-    );
-
-const providerOf = <R extends ResourceLike>(type: string) =>
-  Effect.map(Providers, (collection) => collection.get<R>(type) as ProviderService<R>);
-
-const diffArgs = <Attributes>(output: Attributes, props: object) => ({
-  id: "Res",
-  fqn: "Res",
-  instanceId: "instance",
-  olds: props as never,
-  news: props as never,
-  output: output as never,
-  oldBindings: [],
-  newBindings: [],
-});
+import type { Project, ProjectAttributes } from "../src/Project.ts";
+import type { ProjectTag } from "../src/ProjectTag.ts";
+import type { Tag, TagAttributes } from "../src/Tag.ts";
+import { fixtureReply, type Reply } from "./fakeDokploy.ts";
+import {
+  diffArgs,
+  inPlan,
+  instance,
+  notFound,
+  provide,
+  providerOf,
+  stamp,
+} from "./providerHarness.ts";
 
 const tagOutput: TagAttributes = {
   tagId: "t1",
@@ -115,6 +51,31 @@ const environmentOutput: EnvironmentAttributes = {
   claimed: true,
 };
 
+const applicationOutput: ApplicationAttributes = {
+  applicationId: "a1",
+  appName: "res-instance-abc123",
+  name: "web",
+  description: null,
+  environmentId: "e1",
+  projectId: "p1",
+  image: "traefik/whoami:v1.10",
+  command: null,
+  args: null,
+  replicas: 1,
+  resources: { memoryLimit: null, memoryReservation: null, cpuLimit: null, cpuReservation: null },
+  ports: [],
+  target: stamp,
+  adopted: false,
+  claimed: true,
+};
+
+/** Application props that name `a1` in `e1`. */
+const applicationProps = {
+  environmentId: "e1",
+  applicationId: "a1",
+  source: { type: "docker", image: "traefik/whoami:v1.10" },
+};
+
 /** A project row as `project.all` lists it. */
 const listedProject = (projectId: string) => ({
   projectId,
@@ -125,8 +86,6 @@ const listedProject = (projectId: string) => ({
   projectTags: [],
   environments: [],
 });
-
-const notFound = (procedure: string, message: string) => refusal(procedure, 404, message);
 
 describe("diff on a stored object reported gone", () => {
   it.effect.each([
@@ -253,6 +212,12 @@ describe("read of an explicit id that names nothing", () => {
       { projectId: "p1", environmentId: "missing" },
       { "environment.one": notFound("environment.one", "Environment not found") },
       "Dokploy.EnvironmentNotFound",
+    ],
+    [
+      "Dokploy.Application",
+      { ...applicationProps, applicationId: "missing" },
+      { "application.one": notFound("application.one", "Service not found") },
+      "Dokploy.ApplicationNotFound",
     ],
   ] as const;
   const read = (type: string, olds: object) =>
@@ -422,6 +387,29 @@ const everythingExists: Record<string, Reply> = {
       ...noWorkloads,
     },
   },
+  "application.one": {
+    status: 200,
+    body: {
+      ...applicationOutput,
+      environment: { projectId: "p1", project: { organizationId: "org-1" } },
+      applicationStatus: "done",
+      sourceType: "docker",
+      dockerImage: "traefik/whoami:v1.10",
+      username: null,
+      registryUrl: null,
+      password: null,
+      env: "",
+      memoryLimit: null,
+      memoryReservation: null,
+      cpuLimit: null,
+      cpuReservation: null,
+      labelsSwarm: null,
+      modeSwarm: null,
+      endpointSpecSwarm: null,
+      serverId: null,
+      ports: [],
+    },
+  },
 };
 
 describe("replacement of an adopted or id-named resource", () => {
@@ -432,6 +420,7 @@ describe("replacement of an adopted or id-named resource", () => {
     "project.all": { status: 200, body: [] },
     "environment.one": notFound("environment.one", "Environment not found"),
     "environment.byProjectId": { status: 200, body: [] },
+    "application.one": notFound("application.one", "Service not found"),
   };
   const adopted = { adopted: true };
 
@@ -473,6 +462,27 @@ describe("replacement of an adopted or id-named resource", () => {
       {},
     ],
     [
+      "an adopted application that is gone",
+      "Dokploy.Application",
+      { ...applicationOutput, ...adopted },
+      { ...applicationProps, applicationId: undefined },
+      gone,
+    ],
+    [
+      "an application named by id that is gone",
+      "Dokploy.Application",
+      applicationOutput,
+      applicationProps,
+      gone,
+    ],
+    [
+      "an application named by id moved to another environment",
+      "Dokploy.Application",
+      applicationOutput,
+      { ...applicationProps, environmentId: "e2" },
+      {},
+    ],
+    [
       "an adopted link given another pair",
       "Dokploy.ProjectTag",
       { projectId: "p1", tagId: "t1", target: stamp, ...adopted, claimed: true },
@@ -499,6 +509,7 @@ describe("read during a replacement", () => {
     ["Dokploy.Project", { projectId: "p1" }],
     ["Dokploy.Environment", { projectId: "p1", environmentId: "e1" }],
     ["Dokploy.ProjectTag", { projectId: "p1", tagId: "t1" }],
+    ["Dokploy.Application", applicationProps],
   ] as const;
   const read = (type: string, olds: object, previous?: object) =>
     Effect.flatMap(providerOf(type), (provider) =>
@@ -566,6 +577,7 @@ describe("renamedFrom", () => {
       { projectId: "p1", tagId: "t1", target: stamp, adopted: false, claimed: true },
       { projectId: "p1", tagId: "t1" },
     ],
+    "Dokploy.Application": [applicationOutput, applicationProps],
   } as const;
   const hooks = (type: keyof typeof outputs) => {
     const [output, props] = outputs[type];
@@ -625,6 +637,7 @@ describe("a state row of another resource type", () => {
       { projectId: "p1", tagId: "t1", target: stamp, adopted: false, claimed: true },
       { projectId: "p1", tagId: "t1" },
     ],
+    "Dokploy.Application": [applicationOutput, applicationProps],
   } as const;
   const hooks = {
     diff: (provider: ProviderService<any>, output: object, props: object) =>

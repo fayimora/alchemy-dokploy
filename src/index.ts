@@ -26,6 +26,18 @@ export {
   type EnvironmentProps,
 } from "./Environment.ts";
 export { ProjectTag, type ProjectTagAttributes, type ProjectTagProps } from "./ProjectTag.ts";
+export {
+  Application,
+  type ApplicationAttributes,
+  type ApplicationLimits,
+  type ApplicationLookup,
+  type ApplicationPort,
+  type ApplicationPortProps,
+  type ApplicationProps,
+  type ApplicationResources,
+  type ApplicationRolloutProps,
+  type RolloutFingerprint,
+} from "./Application.ts";
 export type { EnvMap } from "./internal/Env.ts";
 export type { TargetStamp } from "./internal/Target.ts";
 
@@ -85,6 +97,35 @@ export {
   ProjectTagReplacementRefused,
   ProjectTagTypeChanged,
 } from "./ProjectTag.ts";
+export {
+  ApplicationAdoptionWithdrawn,
+  ApplicationAdoptionWouldDropEnvKeys,
+  ApplicationDeleteUnconfirmed,
+  ApplicationIdChanged,
+  ApplicationInvalidProps,
+  ApplicationLiveSettingOverridesProps,
+  ApplicationManagedElsewhere,
+  ApplicationNotInEnvironment,
+  ApplicationNotInOrganization,
+  ApplicationOwnedElsewhere,
+  ApplicationOwnershipAmbiguous,
+  ApplicationOwnershipChanged,
+  ApplicationRenameUnsupported,
+  ApplicationReplacementRefused,
+  ApplicationTypeChanged,
+  ApplicationUnsupported,
+} from "./Application.ts";
+export { ApplicationNotFound } from "./api/application.ts";
+export { PortCreateFailed, PortNotFound } from "./api/port.ts";
+export { RolloutUnverifiable } from "./api/docker.ts";
+export { PortConflict } from "./internal/Ports.ts";
+export {
+  DeploymentAmbiguous,
+  DeploymentFailed,
+  DeploymentLost,
+  DeploymentTimedOut,
+  InvalidRollout,
+} from "./internal/Deploy.ts";
 export { InvalidEnvKey, UnrepresentableEnvValue } from "./internal/Env.ts";
 export { InvalidCredentials } from "./internal/InstanceUrl.ts";
 export { NukeOriginMismatch } from "./internal/NukeOrigin.ts";

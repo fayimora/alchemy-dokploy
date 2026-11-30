@@ -1,0 +1,104 @@
+import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
+import * as Provider from "alchemy/Provider";
+import type { ProviderService } from "alchemy/Provider";
+import type { ResourceLike } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
+import { ConfigProvider, Effect, Layer } from "effect";
+import { Application, ApplicationProvider } from "../src/Application.ts";
+import { Environment, EnvironmentProvider } from "../src/Environment.ts";
+import { Target, type TargetStamp } from "../src/internal/Target.ts";
+import { Project, ProjectProvider } from "../src/Project.ts";
+import { ProjectTag, ProjectTagProvider } from "../src/ProjectTag.ts";
+import { Providers } from "../src/Providers.ts";
+import { Tag, TagProvider } from "../src/Tag.ts";
+import { fakeDokploy, fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
+
+// The resource providers wired as `providers()` wires them, against a fake
+// Dokploy, with the engine services their hooks read.
+
+export const stamp: TargetStamp = {
+  origin: "https://dokploy.test",
+  organizationId: "org-1",
+  instanceId: "instance-1",
+};
+
+/** A fake Dokploy that resolves to {@link stamp}, plus `routes`. */
+export const instance = (routes: Record<string, Reply | (() => Reply)>) =>
+  fakeDokploy({
+    "user.get": { status: 200, body: { organizationId: "org-1", role: "owner" } },
+    "settings.isCloud": fixtureReply("settings.isCloud"),
+    "settings.getWebServerSettings": { status: 200, body: { id: "instance-1" } },
+    "settings.getDokployVersion": { status: 200, body: "v0.31.4" },
+    ...routes,
+  });
+
+/** The Dokploy providers, wired as `providers()` wires them, against a fake instance. */
+export const providersLayer = () =>
+  Layer.effect(
+    Providers,
+    Provider.collection([Tag, Project, ProjectTag, Environment, Application]),
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        TagProvider(),
+        ProjectProvider(),
+        ProjectTagProvider(),
+        EnvironmentProvider(),
+        ApplicationProvider(),
+      ),
+    ),
+    Layer.provideMerge(Target.layer),
+  );
+
+/** Run as the engine runs one deploy plan: with a fresh store for the resource's artifacts. */
+export const inPlan = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.provideService(effect, Artifacts, makeScopedArtifacts(createArtifactStore(), "Res"));
+
+/** State rows of the test stack and stage, by fqn. */
+export type Rows = Record<string, unknown>;
+
+/** The declarations in the test stack, by fqn. */
+export type Declarations = Record<string, Partial<ResourceLike>>;
+
+export const provide =
+  (fake: ReturnType<typeof instance>, rows: Rows = {}, resources: Declarations = {}) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      inPlan,
+      Effect.provide(providersLayer().pipe(Layer.provideMerge(fake.layer))),
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+      Effect.provideService(
+        State.State,
+        State.InMemoryService({ "test-stack": { test: rows } } as never),
+      ),
+      // The hooks read only the stack's name and declarations.
+      Effect.provideService(Stack, { name: "test-stack", resources } as never),
+      Effect.provideService(Stage, "test"),
+    );
+
+export const providerOf = <R extends ResourceLike>(type: string) =>
+  Effect.map(Providers, (collection) => collection.get<R>(type) as ProviderService<R>);
+
+export const diffArgs = <Attributes>(output: Attributes, props: object) => ({
+  id: "Res",
+  fqn: "Res",
+  instanceId: "instance",
+  olds: props as never,
+  news: props as never,
+  output: output as never,
+  oldBindings: [],
+  newBindings: [],
+});
+
+export const notFound = (procedure: string, message: string) => refusal(procedure, 404, message);
+
+/** A plan session that keeps the notes a hook writes. */
+export const noteTaker = () => {
+  const notes: Array<string> = [];
+  const session = {
+    note: (note: string) => Effect.sync(() => void notes.push(note)),
+  } as never;
+  return { notes, session };
+};

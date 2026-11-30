@@ -35,14 +35,19 @@ export const fixtureReply = (name: string): Reply => {
 /**
  * The SDK's services pointed at a fake Dokploy that answers each procedure
  * (`tag.one`, `user.get`, ...) from `routes`. Every request is counted in
- * `calls` by procedure. Nothing leaves the process.
+ * `calls` by procedure, and each JSON request body in `bodies`. Nothing
+ * leaves the process.
  */
 export const fakeDokploy = (routes: Record<string, Reply | (() => Reply)>) => {
   const calls: Record<string, number> = {};
+  const bodies: Record<string, Array<unknown>> = {};
   const client = HttpClient.make((request, url) =>
     Effect.sync(() => {
       const procedure = url.pathname.replace(/^\/api\//, "");
       calls[procedure] = (calls[procedure] ?? 0) + 1;
+      if (request.body._tag === "Uint8Array") {
+        (bodies[procedure] ??= []).push(JSON.parse(new TextDecoder().decode(request.body.body)));
+      }
       const route = routes[procedure];
       const reply =
         route === undefined
@@ -63,7 +68,7 @@ export const fakeDokploy = (routes: Record<string, Reply | (() => Reply)>) => {
     Layer.succeed(HttpClient.HttpClient, client),
     credentials({ url: "https://dokploy.test", apiKey: Redacted.make("fake-key") }),
   );
-  return { layer, calls };
+  return { layer, calls, bodies };
 };
 
 /** A call into the API layer: it needs the SDK's credentials and HTTP client, nothing more. */
