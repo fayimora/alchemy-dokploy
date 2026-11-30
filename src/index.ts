@@ -227,6 +227,7 @@ export {
 } from "./api/database.ts";
 export {
   ComposeConfigChanged,
+  ComposeContainersLeft,
   ComposeDeleteUnconfirmed,
   ComposeHasDependents,
   ComposeInvalidProps,

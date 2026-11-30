@@ -432,6 +432,26 @@ export class ComposeDeleteUnconfirmed extends Data.TaggedError("Dokploy.ComposeD
   }
 }
 
+/**
+ * The Compose row is gone, but its containers are still there or cannot be
+ * shown gone: Dokploy deletes the row before it takes the project down,
+ * and hides any failure of that.
+ */
+export class ComposeContainersLeft extends Data.TaggedError("Dokploy.ComposeContainersLeft")<{
+  readonly composeId: string;
+  readonly appName: string;
+  /** Short ids of the containers still listed; empty when Docker could not be shown read. */
+  readonly containerIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    const found =
+      this.containerIds.length === 0
+        ? `its containers cannot be shown gone: Dokploy's listing of every container could not be shown complete. Check on the Dokploy server with docker ps -a --filter label=com.docker.compose.project=${this.appName}`
+        : `its containers ${this.containerIds.join(", ")} are still there. Remove them on the Dokploy server with docker rm -f ${this.containerIds.join(" ")}`;
+    return `Dokploy Compose ${this.composeId} was removed from Dokploy, but ${found}, then destroy again. Nuke cannot find them, since the row is gone.`;
+  }
+}
+
 /** The state at this logical id records another resource type. Nothing was changed. */
 export class ComposeTypeChanged extends Data.TaggedError("Dokploy.ComposeTypeChanged")<{
   readonly fqn: string;
@@ -1121,23 +1141,33 @@ const converge = Effect.fn(function* (input: Converge) {
   } satisfies ComposeAttributes;
 });
 
-/** How many seconds destroy waits for a deleted Compose's containers to go. */
+/** How many seconds destroy waits for a deleted Compose's containers to be shown gone. */
 const CONTAINERS_GONE_WITHIN = 30;
 
-/** Wait until the project lists no container, or note that some may be left. */
-const awaitContainersGone = Effect.fn(function* (
-  appName: string,
-  session: { readonly note: (note: string) => Effect.Effect<void> },
-) {
+/**
+ * Wait until the containers of a deleted Compose are shown gone, or fail
+ * with {@link ComposeContainersLeft}. Gone needs the proof a deploy needs
+ * of an empty project: the project lists no container, and the listing of
+ * every container holds Dokploy's own, which shows Docker was read, and
+ * none named `<appName>-...` or with an id state records.
+ */
+const awaitContainersGone = Effect.fn(function* (output: ComposeAttributes) {
+  const { composeId, appName } = output;
+  const recorded = Object.values(output.containers ?? {}).flat();
+  let left: ReadonlyArray<string> = [];
   for (let second = 0; second < CONTAINERS_GONE_WITHIN; second++) {
-    const listed = yield* DockerApi.projectContainers(appName).pipe(
-      Effect.catchTag("Dokploy.RolloutUnverifiable", () => Effect.succeed(undefined)),
+    if (second > 0) yield* Effect.sleep(Duration.seconds(1));
+    const listed = yield* DockerApi.projectContainers(appName);
+    const everything = yield* DockerApi.serverContainers();
+    const named = everything.filter(
+      (line) =>
+        line.name.startsWith(`${appName}-`) ||
+        recorded.some((id) => id.startsWith(line.containerId)),
     );
-    if (listed === undefined) break;
-    if (listed.length === 0) return;
-    yield* Effect.sleep(Duration.seconds(1));
+    left = [...new Set([...listed, ...named].map((line) => line.containerId.slice(0, 12)))];
+    if (left.length === 0 && everything.some(DockerApi.isDokployContainer)) return;
   }
-  yield* session.note(`Compose project ${appName} may still have containers.`);
+  return yield* new ComposeContainersLeft({ composeId, appName, containerIds: left });
 });
 
 const isWithin = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
@@ -1430,8 +1460,7 @@ export const ComposeProvider = () =>
         if (live === undefined) {
           // Dokploy deletes the row before it takes the project down, so a
           // delete that stopped part way may have left containers.
-          yield* awaitContainersGone(output.appName, session);
-          return;
+          return yield* awaitContainersGone(output);
         }
         if (force === true) {
           // Nuke passes what `list` saw: a created marker naming this id.
@@ -1463,10 +1492,7 @@ export const ComposeProvider = () =>
         // after the delete, so it finishes first.
         yield* drainCompose(dokployComposeReads, { composeId });
         const fresher = yield* findCompose(composeId);
-        if (fresher === undefined) {
-          yield* awaitContainersGone(output.appName, session);
-          return;
-        }
+        if (fresher === undefined) return yield* awaitContainersGone(output);
         if (fresher.description !== live.description) {
           return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
         }
@@ -1496,12 +1522,12 @@ export const ComposeProvider = () =>
         if ((yield* findCompose(composeId)) !== undefined) {
           return yield* new ComposeDeleteUnconfirmed({ composeId });
         }
-        yield* awaitContainersGone(fresher.appName, session);
         if (output.volumes.length > 0) {
           yield* session.note(
             `Kept the volumes of Compose ${output.name}: ${output.volumes.join(", ")}. Remove them by hand when the data is no longer needed.`,
           );
         }
+        yield* awaitContainersGone(output);
       }).pipe(withComposeLock(output.target.origin, composeId));
     }),
   });

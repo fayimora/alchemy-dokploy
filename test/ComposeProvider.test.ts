@@ -3,7 +3,8 @@ import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
+import { Cause, ConfigProvider, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
+import { TestClock } from "effect/testing";
 import {
   Compose,
   ComposeProvider,
@@ -15,6 +16,7 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import { composeRow, fakeCompose, lost, type Intercept } from "./fakeCompose.ts";
 import { diffArgs, noteTaker, notFound, provide, providerOf, stamp } from "./providerHarness.ts";
+import { ok } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
 
 // The Compose provider driven by the Alchemy engine, against a fake
@@ -1026,6 +1028,61 @@ describe("Compose hooks", () => {
         _tag: "Dokploy.ComposeReplacementRefused",
         reason: "gone-file-unknown",
       });
+    }),
+  );
+
+  it.effect("fails a destroy whose containers outlive the row, also once the row is gone", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const marked = attributes();
+      const row = composeRow({
+        composeId: "cmp1",
+        appName: marked.appName,
+        description: marked.markerValue!,
+        composeFile: `services:\n  web:\n    image: traefik/whoami:v1.11\n    labels:\n      run.alchemy.owner: "${marked.markerValue}"\n`,
+      });
+      fake.rows.set("cmp1", row);
+      fake.up(row, "t");
+      const [container] = fake.project(row);
+      const output = { ...marked, containers: { web: [container!.id] } };
+      const destroy = Effect.flatMap(hooks, (provider) =>
+        provider.delete({
+          id: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          output,
+          session: noteTaker().session,
+          bindings: [],
+        } as never),
+      ).pipe(provide(fake));
+      const failed = Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(Effect.flip(destroy));
+        yield* TestClock.adjust("31 seconds");
+        return (yield* Fiber.join(fiber)) as any;
+      });
+      // Dokploy deletes the row and swallows a failed `docker compose down`.
+      once("compose.delete", () => {
+        fake.rows.delete("cmp1");
+        return ok(row);
+      });
+      const short = container!.id.slice(0, 12);
+      expect(yield* failed).toMatchObject({
+        _tag: "Dokploy.ComposeContainersLeft",
+        appName: marked.appName,
+        containerIds: [short],
+      });
+      // The row is gone; a survivor out of the project is still found by its recorded id.
+      container!.name = "renamed";
+      container!.labels["com.docker.compose.project"] = "other";
+      expect(yield* failed).toMatchObject({ containerIds: [short] });
+      fake.containers.clear();
+      fake.state.dockerFails = true;
+      expect(yield* failed).toMatchObject({
+        _tag: "Dokploy.ComposeContainersLeft",
+        containerIds: [],
+      });
+      fake.state.dockerFails = false;
+      yield* destroy;
     }),
   );
 
