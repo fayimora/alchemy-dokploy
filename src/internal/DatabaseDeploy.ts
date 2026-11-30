@@ -1,0 +1,600 @@
+import type { DokployOpContext } from "@distilled.cloud/dokploy";
+import { Clock, Data, Duration, Effect, Option, Redacted, Semaphore } from "effect";
+import { DatabaseDeployStepFailed, type Engine } from "../api/database.ts";
+import * as DockerApi from "../api/docker.ts";
+import {
+  ServiceUnverifiable,
+  type PublishedPort,
+  type RolloutUnverifiable,
+  type Service,
+  type ServiceOwnershipUnclear,
+  type ServiceQuery,
+  type ServiceResolution,
+  type Task,
+  type TaskSpec,
+} from "../api/docker.ts";
+import { RequestFailed, type ApiError } from "../api/errors.ts";
+import {
+  CRASH_LOOP_FAILURES,
+  DEFAULT_SETTLE,
+  DEFAULT_TIMEOUT,
+  elapsed,
+  isFailedTask,
+  isOwnImage,
+  POLL_INTERVAL,
+  sameJson,
+  samePort,
+} from "./Deploy.ts";
+import { MARKER_LABEL } from "./WorkloadMarker.ts";
+
+// A database deploy is one long request with no queue job and no
+// deployment row: Dokploy pulls the image, updates or creates the Swarm
+// service, then waits up to 45 s for any running task. Its 200 does not
+// prove the new spec runs (the old task can satisfy that wait before Swarm
+// stops it), and its row status says nothing either. So the waiter sends
+// once and then reads the service itself. Every deploy raises the service's
+// `ForceUpdate` by one, which tells a deploy's generation of tasks apart.
+// Nothing about a deploy names who sent it, so a generation is taken as
+// this deploy's only after Dokploy answered 200, or after a failure that
+// says the service update had passed.
+
+/** Polls in a row, at least this long apart overall, that must see a refused deploy change nothing. */
+const UNCHANGED_POLLS = 2;
+const UNCHANGED_AFTER = Duration.seconds(3);
+
+export type DatabaseFailureReason =
+  | "rejected"
+  | "server-error"
+  | "rolled-back"
+  | "update-paused"
+  | "config-changed"
+  | "crash-loop";
+
+const FAILURE_TAILS: Record<DatabaseFailureReason, (failures: number) => string> = {
+  rejected: () =>
+    "Docker could not pull the image, and the Swarm service was not updated. The database row may now name an image that never ran.",
+  "server-error": () =>
+    "Dokploy reported a server error, so whether it updated the Swarm service is unknown.",
+  "rolled-back": () => "Swarm rolled the update back to the previous version.",
+  "update-paused": () => "Swarm paused the update.",
+  "config-changed": () =>
+    "The service runs another image, replica count, command, arguments, env, published ports, data mount or owner label than this deploy expected, so the config changed after it was written.",
+  "crash-loop": (failures) => `The new version failed ${failures} times.`,
+};
+
+/**
+ * The deploy ran, or was refused by Docker, and the new version does not
+ * run. `reason` is chosen by the provider; no Dokploy, Docker or Swarm text
+ * is carried.
+ */
+export class DatabaseDeployFailed extends Data.TaggedError("Dokploy.DatabaseDeployFailed")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly reason: DatabaseFailureReason;
+  /** Tasks of the new spec that failed, for `crash-loop`. */
+  readonly failures?: number;
+  /** The exit code of a failed task, when Docker reported one. */
+  readonly exitCode?: number;
+}> {
+  override get message() {
+    const exit = this.exitCode === undefined ? "" : ` The last exit code was ${this.exitCode}.`;
+    return `The deploy of ${this.engine} database ${this.databaseId} failed. ${FAILURE_TAILS[this.reason](this.failures ?? 0)}${exit} Nothing was deployed again; the next run deploys once more.`;
+  }
+}
+
+export type DatabaseAmbiguousCause = "service-replaced" | "competing-deploy" | "outcome-unknown";
+
+const AMBIGUOUS_TAILS: Record<DatabaseAmbiguousCause, string> = {
+  "service-replaced":
+    "The Swarm service was removed and made again while the deploy ran, so what runs may be another writer's.",
+  "competing-deploy":
+    "Another deploy of the database updated its service while this one ran, so what runs may be another writer's config.",
+  "outcome-unknown":
+    "The service runs the expected spec, but the deploy request never answered, so it is not known to be this deploy's result.",
+};
+
+/** What runs cannot be told to be this deploy's result. */
+export class DatabaseDeployAmbiguous extends Data.TaggedError("Dokploy.DatabaseDeployAmbiguous")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly cause: DatabaseAmbiguousCause;
+}> {
+  override get message() {
+    return `The deploy of ${this.engine} database ${this.databaseId} has no clear result. ${AMBIGUOUS_TAILS[this.cause]} Check the database and deploy again.`;
+  }
+}
+
+/** `not-applied`: no new generation of the service was seen. `verifying`: one was, and did not settle. */
+export type DatabaseDeployPhase = "not-applied" | "verifying";
+
+const PHASE_TAILS: Record<DatabaseDeployPhase, string> = {
+  "not-applied": "The Swarm service was not seen to take the deploy.",
+  verifying: "The new version was not yet running and stable.",
+};
+
+/** The deadline, counted from just before the send, passed. */
+export class DatabaseDeployTimedOut extends Data.TaggedError("Dokploy.DatabaseDeployTimedOut")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly phase: DatabaseDeployPhase;
+  readonly waited: Duration.Duration;
+}> {
+  override get message() {
+    return `The deploy of ${this.engine} database ${this.databaseId} timed out after ${Duration.format(this.waited)}. ${PHASE_TAILS[this.phase]} Nothing was deployed again; the next run deploys once more.`;
+  }
+}
+
+export type UnsupportedServiceReason = "stopped" | "replicas" | "update-order" | "rollback-order";
+
+const UNSUPPORTED_TAILS: Record<UnsupportedServiceReason, string> = {
+  stopped: "It is stopped, and a deploy would start it. Start it in the dashboard, or leave it.",
+  replicas:
+    "It does not run exactly one replica in replicated mode, and two copies of a database must never share its data.",
+  "update-order":
+    "Its update order is not stop-first, so an update would run two copies of the database on one data volume.",
+  "rollback-order":
+    "Its rollback order is not stop-first, so a rollback would run two copies of the database on one data volume.",
+};
+
+/** The database's Swarm service is in a state this provider does not deploy over. Nothing was sent. */
+export class DatabaseServiceUnsupported extends Data.TaggedError(
+  "Dokploy.DatabaseServiceUnsupported",
+)<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly reason: UnsupportedServiceReason;
+}> {
+  override get message() {
+    return `The Swarm service of ${this.engine} database ${this.databaseId} was not deployed. ${UNSUPPORTED_TAILS[this.reason]}`;
+  }
+}
+
+/** What the waiter reads from Dokploy. */
+export interface DatabaseReads<E = never, R = never> {
+  readonly service: (query: ServiceQuery) => Effect.Effect<ServiceResolution, E, R>;
+  readonly tasks: (appName: string) => Effect.Effect<ReadonlyArray<Task>, E, R>;
+  readonly taskSpec: (taskId: string) => Effect.Effect<TaskSpec | undefined, E, R>;
+}
+
+/** {@link DatabaseReads} through the API layer. */
+export const databaseReads: DatabaseReads<
+  ApiError | RolloutUnverifiable | ServiceOwnershipUnclear,
+  DokployOpContext
+> = {
+  service: DockerApi.resolveService,
+  tasks: DockerApi.tasks,
+  taskSpec: DockerApi.taskSpec,
+};
+
+const locks = new Map<string, Semaphore.Semaphore>();
+
+/**
+ * Run `self` holding the in-process lock of one database on one Dokploy
+ * instance. A reconcile holds it from its first guarded read through its
+ * writes, the deploy, verification and password change; destroy holds it
+ * too. Writers in other processes are not locked out; the competing-deploy
+ * check reports them. The lock is not reentrant.
+ */
+export const withDatabaseLock =
+  (origin: string, engine: Engine, databaseId: string) =>
+  <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.suspend(() => {
+      const key = JSON.stringify([origin, engine, databaseId]);
+      let lock = locks.get(key);
+      if (lock === undefined) {
+        lock = Semaphore.makeUnsafe(1);
+        locks.set(key, lock);
+      }
+      return lock.withPermits(1)(self);
+    });
+
+/** What the database's service must run once the deploy is done. */
+export interface ExpectedSpec {
+  /** Exactly as sent. */
+  readonly image: string;
+  /** The container env Dokploy builds, one `KEY=value` each. */
+  readonly env: Redacted.Redacted<ReadonlyArray<string>>;
+  /** The entrypoint's words joined by spaces, or `null` for the image's. */
+  readonly command: string | null;
+  /** The arguments, empty for the image's. Redis holds its password here. */
+  readonly args: Redacted.Redacted<ReadonlyArray<string>>;
+  /** Every port the service publishes; the set is compared whole. */
+  readonly ports: ReadonlyArray<PublishedPort>;
+  /** The data volume. */
+  readonly mount: { readonly source: string; readonly target: string };
+  /** The value of the owner label. */
+  readonly marker: string;
+}
+
+/** One database deploy. */
+export interface DatabaseRolloutInput<E = never, R = never> {
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  /** The service id recorded after an earlier rollout; checked before it is used. */
+  readonly serviceId?: string;
+  /**
+   * The provider's own record says it created the database and has not yet
+   * sent it a deploy, so empty reads may show there is no service yet.
+   */
+  readonly neverDeployed?: boolean;
+  /** The deploy, or `saveExternalPort`, through the API layer. Sent once. */
+  readonly send: Effect.Effect<void, E, R>;
+  readonly expected: ExpectedSpec;
+  /** From just before the send until the verdict, the send included. The caller checks its range. */
+  readonly timeout?: Duration.Duration;
+  /** How long the new task must stay running and unchanged. */
+  readonly settle?: Duration.Duration;
+}
+
+/** The new spec runs one task, stable for the settle interval. */
+export interface DatabaseRolloutSucceeded {
+  readonly serviceId: string;
+  /** The service's `ForceUpdate` this deploy set. */
+  readonly forceUpdate: number;
+  readonly taskId: string;
+}
+
+export type DatabaseRolloutFailure =
+  | DatabaseDeployFailed
+  | DatabaseDeployAmbiguous
+  | DatabaseDeployTimedOut;
+
+/**
+ * How the send ended. `answered`: 200. `pull-failed`: Docker could not
+ * pull, so Dokploy did not touch the service. `converge-failed`: Dokploy
+ * updated the service and stopped waiting for it. `unknown`: no answer, a
+ * gateway error or the client wait ran out; Dokploy may still be working.
+ */
+export type SendOutcome = "answered" | "pull-failed" | "converge-failed" | "unknown";
+
+/** What was true before the deploy was sent. */
+export interface DatabaseBaseline {
+  /** The service's `ForceUpdate`, or -1 when there was no service. */
+  readonly forceUpdate: number;
+  readonly serviceId?: string;
+  /** Tasks listed before the send; none of them is the new generation's. */
+  readonly taskIds: ReadonlyArray<string>;
+}
+
+/** The fixed inputs of {@link judgeDatabase}. */
+export interface DatabasePolicy {
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly outcome: SendOutcome;
+  readonly baseline: DatabaseBaseline;
+  readonly expected: ExpectedSpec;
+  /** Just before the send, by the monotonic clock. */
+  readonly startedAt: bigint;
+  readonly timeout: Duration.Duration;
+  readonly settle: Duration.Duration;
+}
+
+/**
+ * One poll's reads. `service` is `"absent"` only when its absence is
+ * proven, and `undefined` when the read could not tell.
+ */
+export interface DatabaseObservation {
+  readonly service: Service | "absent" | undefined;
+  readonly tasks: ReadonlyArray<Task>;
+  readonly specs: ReadonlyMap<string, TaskSpec>;
+}
+
+/** What {@link judgeDatabase} carries from one poll to the next. Times are monotonic nanoseconds. */
+export interface DatabaseMemory {
+  readonly serviceId: string | undefined;
+  /** Whether the new `ForceUpdate` was ever seen. */
+  readonly applied: boolean;
+  /** Consecutive polls, after a refused pull, that saw the service as it was. */
+  readonly unchanged: { readonly polls: number; readonly since: bigint } | undefined;
+  readonly settle: { readonly since: bigint; readonly fingerprint: string } | undefined;
+}
+
+export const initialDatabaseMemory: DatabaseMemory = {
+  serviceId: undefined,
+  applied: false,
+  unchanged: undefined,
+  settle: undefined,
+};
+
+export type DatabaseVerdict =
+  | { readonly _tag: "Continue"; readonly memory: DatabaseMemory }
+  | { readonly _tag: "Succeeded"; readonly result: DatabaseRolloutSucceeded }
+  | { readonly _tag: "Failed"; readonly error: DatabaseRolloutFailure };
+
+const proceed = (memory: DatabaseMemory): DatabaseVerdict => ({ _tag: "Continue", memory });
+const fail = (error: DatabaseRolloutFailure): DatabaseVerdict => ({ _tag: "Failed", error });
+
+/** Whether the service runs `expected`. Env and arguments are compared without being read out anywhere else. */
+const runsSpec = (service: Service, expected: ExpectedSpec) =>
+  service.image === expected.image &&
+  service.replicas === 1 &&
+  service.command === expected.command &&
+  sameJson(Redacted.value(service.args), Redacted.value(expected.args)) &&
+  sameJson(Redacted.value(service.env), Redacted.value(expected.env).toSorted()) &&
+  service.ports.length === expected.ports.length &&
+  expected.ports.every((port) => service.ports.some((other) => samePort(port, other))) &&
+  service.mounts.some(
+    (mount) =>
+      mount.type === "volume" &&
+      mount.source === expected.mount.source &&
+      mount.target === expected.mount.target,
+  ) &&
+  service.labels[MARKER_LABEL] === expected.marker;
+
+/**
+ * One step of the waiter: judge a poll's reads against what earlier polls
+ * saw. Pure: `now` is the monotonic clock in nanoseconds.
+ *
+ * - The service is the one seen at the baseline, or else the first one
+ *   seen; another id means it was made again.
+ * - A `ForceUpdate` beyond the next one after the baseline means another
+ *   deploy ran too. So does the next one after a refused pull, which did
+ *   not touch the service.
+ * - The service still at the baseline after a 200, or after a failure past
+ *   the service update, was rolled back. After a refused pull it must stay
+ *   so, or stay proven absent, on two polls three seconds apart, and the
+ *   deploy was rejected. After an unknown outcome it stays open.
+ * - At the next `ForceUpdate`, the service must run the expected spec, and
+ *   its update must not be in progress, paused or rolled back. Exactly one
+ *   task of that generation, not listed before the send, must be running,
+ *   and every such task must keep its id and state for the settle
+ *   interval. Three of them failed are a crash loop. A settled generation
+ *   after an unknown outcome is not known to be ours.
+ * - One deadline, from just before the send, bounds every verdict,
+ *   including polls that cannot find the service.
+ */
+export const judgeDatabase = (
+  observation: DatabaseObservation,
+  memory: DatabaseMemory,
+  policy: DatabasePolicy,
+  now: bigint,
+): DatabaseVerdict => {
+  const { engine, databaseId, baseline, outcome } = policy;
+  const service = observation.service === "absent" ? undefined : observation.service;
+  const bound = memory.serviceId ?? baseline.serviceId;
+  const ambiguous = (cause: DatabaseAmbiguousCause) =>
+    fail(new DatabaseDeployAmbiguous({ engine, databaseId, cause }));
+  const failed = (
+    reason: DatabaseFailureReason,
+    extra: { failures?: number; exitCode?: number } = {},
+  ) => fail(new DatabaseDeployFailed({ engine, databaseId, reason, ...extra }));
+  if (service !== undefined && bound !== undefined && service.id !== bound) {
+    return ambiguous("service-replaced");
+  }
+  const expected = baseline.forceUpdate + 1;
+  const applied = memory.applied || service?.forceUpdate === expected;
+  let next: DatabaseMemory = { ...memory, serviceId: service?.id ?? bound, applied };
+  const waited = elapsed(policy.startedAt, now);
+  const open = (memory: DatabaseMemory): DatabaseVerdict =>
+    Duration.isGreaterThanOrEqualTo(waited, policy.timeout)
+      ? fail(
+          new DatabaseDeployTimedOut({
+            engine,
+            databaseId,
+            phase: applied ? "verifying" : "not-applied",
+            waited,
+          }),
+        )
+      : proceed(memory);
+
+  if (service !== undefined && service.forceUpdate > expected) return ambiguous("competing-deploy");
+  const unchanged =
+    service === undefined
+      ? observation.service === "absent" && bound === undefined
+      : service.forceUpdate < expected;
+  if (outcome === "pull-failed") {
+    if (service !== undefined && service.forceUpdate === expected) {
+      return ambiguous("competing-deploy");
+    }
+    if (!unchanged) return open({ ...next, unchanged: undefined });
+    const seen = {
+      polls: (memory.unchanged?.polls ?? 0) + 1,
+      since: memory.unchanged?.since ?? now,
+    };
+    return seen.polls >= UNCHANGED_POLLS &&
+      Duration.isGreaterThanOrEqualTo(elapsed(seen.since, now), UNCHANGED_AFTER)
+      ? failed("rejected")
+      : open({ ...next, unchanged: seen });
+  }
+
+  next = { ...next, settle: undefined };
+  if (service === undefined) return open(next);
+  // Swarm's rollback restores the previous spec, `ForceUpdate` included.
+  if (unchanged) return outcome === "unknown" ? open(next) : failed("rolled-back");
+  if (service.updateState?.startsWith("rollback") === true) return failed("rolled-back");
+  if (service.updateState === "paused") return failed("update-paused");
+  if (!runsSpec(service, policy.expected)) return failed("config-changed");
+
+  const generation = observation.tasks.filter((task) => {
+    const spec = observation.specs.get(task.taskId);
+    return (
+      !baseline.taskIds.includes(task.taskId) &&
+      spec !== undefined &&
+      spec.serviceId === service.id &&
+      spec.forceUpdate === service.forceUpdate
+    );
+  });
+  const failures = generation.filter(isFailedTask);
+  if (failures.length >= CRASH_LOOP_FAILURES) {
+    const exitCode = failures.find((task) => task.exitCode !== undefined)?.exitCode;
+    return failed("crash-loop", {
+      failures: failures.length,
+      ...(exitCode === undefined ? {} : { exitCode }),
+    });
+  }
+  const running = generation.filter(
+    (task) => task.desired === "running" && task.state === "running",
+  );
+  if (
+    running.some(
+      (task) => !isOwnImage(observation.specs.get(task.taskId)!.image, policy.expected.image),
+    )
+  ) {
+    return failed("config-changed");
+  }
+  const updating = service.updateState !== undefined && service.updateState !== "completed";
+  if (running.length !== 1 || updating) return open(next);
+
+  const fingerprint = generation
+    .map((task) => `${task.taskId}:${task.desired}:${task.state}`)
+    .toSorted()
+    .join(",");
+  const settle =
+    memory.settle?.fingerprint === fingerprint ? memory.settle : { since: now, fingerprint };
+  if (Duration.isGreaterThanOrEqualTo(elapsed(settle.since, now), policy.settle)) {
+    if (outcome === "unknown") return ambiguous("outcome-unknown");
+    return {
+      _tag: "Succeeded",
+      result: {
+        serviceId: service.id,
+        forceUpdate: service.forceUpdate,
+        taskId: running[0]!.taskId,
+      },
+    };
+  }
+  return open({ ...next, settle });
+};
+
+// A failure that is Dokploy's answer before it deploys: the guards, the
+// finder and the port check all run first.
+const REFUSED = new Set(["BadRequest", "NotFound", "Unauthorized", "Forbidden", "Conflict"]);
+
+type Classified<E> =
+  | { readonly _tag: "Outcome"; readonly outcome: SendOutcome }
+  | { readonly _tag: "Fail"; readonly error: E | DatabaseDeployFailed };
+
+/** How a failed send ended. Typed API errors are Dokploy's refusals; an unrecognized 500 fails. */
+const classify = <E extends { readonly _tag: string }>(
+  engine: Engine,
+  databaseId: string,
+  error: E,
+): Classified<E> => {
+  if (error instanceof DatabaseDeployStepFailed) {
+    return { _tag: "Outcome", outcome: error.step === "pull" ? "pull-failed" : "converge-failed" };
+  }
+  if (!(error instanceof RequestFailed) || REFUSED.has(error.reason)) {
+    return { _tag: "Fail", error };
+  }
+  return error.reason === "InternalServerError"
+    ? {
+        _tag: "Fail",
+        error: new DatabaseDeployFailed({ engine, databaseId, reason: "server-error" }),
+      }
+    : { _tag: "Outcome", outcome: "unknown" };
+};
+
+const unsupported = (service: Service): UnsupportedServiceReason | undefined => {
+  if (service.replicas === 0) return "stopped";
+  if (service.replicas !== 1) return "replicas";
+  // Docker's own order, when the spec sets none, is stop-first.
+  if ((service.settings.updateConfig?.Order ?? "stop-first") !== "stop-first") {
+    return "update-order";
+  }
+  return (service.settings.rollbackConfig?.Order ?? "stop-first") === "stop-first"
+    ? undefined
+    : "rollback-order";
+};
+
+/**
+ * Deploy the database once and wait for the verdict. Call it inside
+ * {@link withDatabaseLock}, after the config writes. The deploy is sent
+ * once and never again: a deadline fails with
+ * {@link DatabaseDeployTimedOut} and leaves the next run to deploy. A
+ * service that can be neither found nor shown absent fails with
+ * {@link ServiceUnverifiable}, and a stopped one, or one whose update or
+ * rollback is not stop-first, with {@link DatabaseServiceUnsupported};
+ * nothing is sent either way. Dokploy's refusal fails with the send's own
+ * error.
+ */
+export const databaseRollout = <E, R, E2 extends { readonly _tag: string }, R2>(
+  reads: DatabaseReads<E, R>,
+  input: DatabaseRolloutInput<E2, R2>,
+): Effect.Effect<
+  DatabaseRolloutSucceeded,
+  E | E2 | DatabaseRolloutFailure | ServiceUnverifiable | DatabaseServiceUnsupported,
+  R | R2
+> =>
+  Effect.gen(function* () {
+    const { engine, databaseId, appName } = input;
+    const timeout = input.timeout ?? DEFAULT_TIMEOUT;
+    const query = (serviceId: string | undefined, neverDeployed: boolean): ServiceQuery => ({
+      applicationId: databaseId,
+      appName,
+      workload: engine,
+      serviceId,
+      neverDeployed,
+    });
+    const [resolved, listed] = yield* Effect.all([
+      reads.service(query(input.serviceId, input.neverDeployed === true)),
+      reads.tasks(appName),
+    ]);
+    if (resolved._tag === "Unverifiable") {
+      return yield* new ServiceUnverifiable({
+        applicationId: databaseId,
+        appName,
+        reason: resolved.reason,
+        withheld: "deploy",
+        workload: engine,
+      });
+    }
+    const service = resolved._tag === "Found" ? resolved.service : undefined;
+    const refusal = service === undefined ? undefined : unsupported(service);
+    if (refusal !== undefined) {
+      return yield* new DatabaseServiceUnsupported({ engine, databaseId, reason: refusal });
+    }
+    const baseline: DatabaseBaseline = {
+      forceUpdate: service?.forceUpdate ?? -1,
+      ...(service === undefined ? {} : { serviceId: service.id }),
+      taskIds: listed.map((task) => task.taskId),
+    };
+
+    const startedAt = yield* Clock.monotonicTimeNanos;
+    const classified = yield* input.send.pipe(
+      Effect.timeoutOption(timeout),
+      Effect.map((answer): Classified<E2> => ({
+        _tag: "Outcome",
+        outcome: Option.isSome(answer) ? "answered" : "unknown",
+      })),
+      Effect.catch((error) => Effect.succeed(classify(engine, databaseId, error))),
+    );
+    if (classified._tag === "Fail") return yield* Effect.fail(classified.error);
+
+    const policy: DatabasePolicy = {
+      engine,
+      databaseId,
+      outcome: classified.outcome,
+      baseline,
+      expected: input.expected,
+      startedAt,
+      timeout,
+      settle: input.settle ?? DEFAULT_SETTLE,
+    };
+    const specs = new Map<string, TaskSpec>();
+    let memory = initialDatabaseMemory;
+    while (true) {
+      const [resolved, tasks] = yield* Effect.all([
+        reads.service(query(memory.serviceId ?? baseline.serviceId, false)),
+        reads.tasks(appName),
+      ]);
+      // A task's spec never changes, so each is read once; tasks listed
+      // before the send are not read at all.
+      for (const task of tasks) {
+        if (specs.has(task.taskId) || baseline.taskIds.includes(task.taskId)) continue;
+        const spec = yield* reads.taskSpec(task.taskId);
+        if (spec !== undefined) specs.set(task.taskId, spec);
+      }
+      const observed =
+        resolved._tag === "Found"
+          ? resolved.service
+          : resolved._tag === "Absent"
+            ? ("absent" as const)
+            : undefined;
+      const now = yield* Clock.monotonicTimeNanos;
+      const verdict = judgeDatabase({ service: observed, tasks, specs }, memory, policy, now);
+      if (verdict._tag === "Succeeded") return verdict.result;
+      if (verdict._tag === "Failed") return yield* verdict.error;
+      memory = verdict.memory;
+      yield* Effect.sleep(POLL_INTERVAL);
+    }
+  });

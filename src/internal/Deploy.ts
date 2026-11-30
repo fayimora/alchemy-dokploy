@@ -38,7 +38,7 @@ const LOST_POLLS = 3;
 const LOST_AFTER = Duration.seconds(3);
 
 /** Task failures of the new spec that make a crash loop. */
-const CRASH_LOOP_FAILURES = 3;
+export const CRASH_LOOP_FAILURES = 3;
 
 export const DEFAULT_QUEUE_TIMEOUT = Duration.minutes(5);
 export const DEFAULT_TIMEOUT = Duration.minutes(10);
@@ -243,7 +243,7 @@ export interface Drained {
   readonly queueTimeout: Duration.Duration;
 }
 
-const elapsed = (since: bigint, now: bigint) => Duration.nanos(now - since);
+export const elapsed = (since: bigint, now: bigint) => Duration.nanos(now - since);
 
 const checkDuration = (
   applicationId: string,
@@ -448,18 +448,25 @@ const fail = (error: RolloutFailure): Verdict => ({ _tag: "Failed", error });
 const union = (known: ReadonlyArray<string>, seen: ReadonlyArray<string>) =>
   seen.every((id) => known.includes(id)) ? known : [...new Set([...known, ...seen])];
 
-const isOwnImage = (image: string, wanted: string) =>
+export const isOwnImage = (image: string, wanted: string) =>
   image === wanted || image.startsWith(`${wanted}@sha256:`);
 
 const LIMITS = ["memoryLimit", "memoryReservation", "cpuLimit", "cpuReservation"] as const;
 
-const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+export const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-const samePort = (a: PublishedPort, b: PublishedPort) =>
+export const samePort = (a: PublishedPort, b: PublishedPort) =>
   a.published === b.published &&
   a.target === b.target &&
   a.protocol === b.protocol &&
   a.publishMode === b.publishMode;
+
+/** Whether a task ended badly. Swarm ends a task its health check killed as `complete`, with no error. */
+export const isFailedTask = (task: Task) =>
+  task.state === "failed" ||
+  task.state === "rejected" ||
+  task.state === "complete" ||
+  task.exitCode !== undefined;
 
 /**
  * Whether the service runs `config`: the ports it must publish, and none
@@ -641,14 +648,7 @@ export const judge = (
       spec.createdAt >= startedAt
     );
   });
-  // Swarm ends a task its health check killed as `complete`, with no error.
-  const failures = generation.filter(
-    (task) =>
-      task.state === "failed" ||
-      task.state === "rejected" ||
-      task.state === "complete" ||
-      task.exitCode !== undefined,
-  );
+  const failures = generation.filter(isFailedTask);
   if (failures.length >= CRASH_LOOP_FAILURES) {
     const exitCode = failures.find((task) => task.exitCode !== undefined)?.exitCode;
     return failed("crash-loop", {
