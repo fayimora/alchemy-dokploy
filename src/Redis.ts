@@ -76,7 +76,8 @@ export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   identity: () => ({}),
   credentials: () => ({}),
   // Redis takes the password from its command line when it starts.
-  // Dokploy's `changePassword` changes only the running process.
+  // Dokploy's `changePassword` changes the running process and the row, but
+  // not the task spec, so a restart brings the old password back.
   rotation: "deploy",
   // `buildRedis` in Dokploy v0.31.4 (`docker.getConfig.redis.json`).
   containerEnv: (row) => `REDIS_PASSWORD="${Redacted.value(row.databasePassword)}"`,
