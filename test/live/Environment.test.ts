@@ -349,6 +349,34 @@ test.provider("never replaces an adopted environment, and a rollback keeps it", 
   }),
 );
 
+test.provider("refuses to adopt by id an environment the stack already manages", (stack) =>
+  Effect.gen(function* () {
+    const project = yield* scratchProject("environment-managed");
+    const projectId = project.projectId;
+    const env = { KEEP: "one" };
+    const created = yield* stack.deploy(
+      Environment("Staging", { projectId, name: `${TEST_PREFIX}env-managed`, env }),
+    );
+    const environmentId = created.environmentId;
+
+    // The old declaration is gone, so this deploy would delete the
+    // environment right after the new one claims it.
+    const moved = Environment("Adopted", { projectId, environmentId }).pipe(adopt(true));
+    const refused = yield* failure(stack.deploy(moved));
+    expect(refused).toMatchObject({
+      _tag: "Dokploy.EnvironmentManagedElsewhere",
+      environmentId,
+      fqn: "Staging",
+    });
+    const kept = (yield* findEnvironment(environmentId))!;
+    expect(yield* sameEnv(kept.env, env)).toBe(true);
+
+    yield* stack.destroy();
+    expect(yield* findEnvironment(environmentId)).toBe(undefined);
+    yield* ProjectApi.remove(projectId);
+  }),
+);
+
 test.provider("does not claim a refused candidate once the declaration drops its id", (stack) =>
   Effect.gen(function* () {
     const project = yield* scratchProject("environment-withdrawn");

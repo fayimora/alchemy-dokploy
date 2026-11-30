@@ -298,6 +298,25 @@ test.provider("lists only with DOKPLOY_NUKE_ORIGIN set to the target", (stack) =
   }),
 );
 
+test.provider("refuses to adopt by id a project the same deploy would delete", (stack) =>
+  Effect.gen(function* () {
+    const name = `${TEST_PREFIX}project-moved`;
+    const owned = yield* stack.deploy(Project("Owner", { name }));
+
+    // The old declaration is gone, so this deploy would delete the project
+    // after the new one claims it. Its marker names the old logical id.
+    const moved = Project("Moved", { projectId: owned.projectId }).pipe(adopt(true));
+    expect(yield* failure(stack.deploy(moved))).toMatchObject({
+      _tag: "Dokploy.ProjectOwnedElsewhere",
+      owners: [`${stack.name}/${stack.stage}/Owner`],
+    });
+    expect((yield* findProject(owned.projectId))!.name).toBe(name);
+
+    yield* stack.destroy();
+    expect(yield* findProject(owned.projectId)).toBe(undefined);
+  }),
+);
+
 test.provider("refuses to adopt a project another resource already owns", (stack) =>
   Effect.gen(function* () {
     const owned = yield* stack.deploy(Project("Owner", { name: `${TEST_PREFIX}project-owned` }));

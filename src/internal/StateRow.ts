@@ -25,6 +25,15 @@ const resourceRow = Effect.fn(function* (fqn: string) {
   return row === undefined || isActionState(row) ? undefined : (row satisfies ResourceState);
 });
 
+/** Every row of a resource of `resourceType` in this stack and stage. */
+export const stateRows = Effect.fn(function* (resourceType: string) {
+  const state = yield* yield* State;
+  const stack = yield* Stack;
+  const fqns = yield* state.list({ stack: stack.name, stage: yield* Stage });
+  const rows = yield* Effect.forEach(fqns, resourceRow);
+  return rows.filter((row) => row?.resourceType === resourceType) as Array<ResourceState>;
+});
+
 /**
  * Fail with a `Refusal` when the state row at `fqn` is another resource
  * type's. The engine hands that row to whichever provider the declaration

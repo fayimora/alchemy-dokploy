@@ -68,6 +68,7 @@ export {
   EnvironmentAdoptionWithdrawn,
   EnvironmentAdoptionWouldDropEnvKeys,
   EnvironmentIdChanged,
+  EnvironmentManagedElsewhere,
   EnvironmentNotInOrganization,
   EnvironmentNotInProject,
   EnvironmentOwnershipAmbiguous,

@@ -3,6 +3,7 @@ import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
+import type { ResourceState } from "alchemy/State";
 import { Data, Effect } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
@@ -14,9 +15,10 @@ import {
   duringReplacement,
   refuseTypeChange,
   stateRow,
+  stateRows,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
-import { Target, type TargetStamp } from "./internal/Target.ts";
+import { compareTargets, Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
 export interface EnvironmentProps {
@@ -205,6 +207,22 @@ export class EnvironmentAdoptionWithdrawn extends Data.TaggedError(
   }
 }
 
+/**
+ * Another resource in this stack and stage records the environment, even
+ * one this deploy deletes, so it was not adopted. Nothing was changed.
+ */
+export class EnvironmentManagedElsewhere extends Data.TaggedError(
+  "Dokploy.EnvironmentManagedElsewhere",
+)<{
+  readonly environmentId: string;
+  /** The fqn of the resource that records it. */
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `Dokploy environment ${this.environmentId} is already managed by ${this.fqn} in this stack, so it was not adopted and nothing was changed. Keep it declared as ${this.fqn}: a logical id cannot move, and removing that declaration deletes an environment the stack created.`;
+  }
+}
+
 /** The state at this logical id records another resource type. Nothing was changed. */
 export class EnvironmentTypeChanged extends Data.TaggedError("Dokploy.EnvironmentTypeChanged")<{
   readonly fqn: string;
@@ -367,6 +385,36 @@ const toAttributes = (
   claimed: observed.claimed,
 });
 
+/**
+ * The fqn of another resource in this stack and stage that records the
+ * environment on this target, in any generation it still replaces, or
+ * `undefined`. A row this deploy deletes counts: deleting it deletes the
+ * environment.
+ */
+const managedElsewhere = Effect.fn(function* (
+  fqn: string,
+  environmentId: string,
+  stamp: TargetStamp,
+) {
+  for (const other of yield* stateRows("Dokploy.Environment")) {
+    let generation: ResourceState | undefined = other.fqn === fqn ? undefined : other;
+    while (generation !== undefined) {
+      const attr = generation.attr as EnvironmentAttributes | undefined;
+      if (
+        attr?.environmentId === environmentId &&
+        compareTargets(stamp, attr.target) === undefined
+      ) {
+        return other.fqn;
+      }
+      generation =
+        generation.status === "replacing" || generation.status === "replaced"
+          ? generation.old
+          : undefined;
+    }
+  }
+  return undefined;
+});
+
 export const EnvironmentProvider = () =>
   Provider.succeed(Environment, {
     // Physical ids only: the engine finds a lookup of a managed resource by
@@ -445,6 +493,13 @@ export const EnvironmentProvider = () =>
         // A replacement never takes over an existing environment; its
         // reconcile then fails on the id instead.
         if (yield* duringReplacement(fqn, "Dokploy.Environment", previous)) return undefined;
+        const owner = yield* managedElsewhere(fqn, olds.environmentId, stamp);
+        if (owner !== undefined) {
+          return yield* new EnvironmentManagedElsewhere({
+            environmentId: olds.environmentId,
+            fqn: owner,
+          });
+        }
         const live = yield* findEnvironment(olds.environmentId);
         // A fresh declaration cannot create an environment it names by id,
         // so a missing one fails the deploy plan before anything is applied.
