@@ -1,0 +1,33 @@
+{
+  "operation": "mysql.one",
+  "variant": "mysql-after-remove",
+  "method": "GET",
+  "path": "/api/mysql.one",
+  "request": {
+    "mysqlId": "7ohxVCq5eezsvn6aYcG2J"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 130,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Service not found",
+    "code": "NOT_FOUND",
+    "data": {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "path": "mysql.one"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

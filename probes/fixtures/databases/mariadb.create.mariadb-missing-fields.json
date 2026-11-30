@@ -1,0 +1,50 @@
+{
+  "operation": "mariadb.create",
+  "variant": "mariadb-missing-fields",
+  "method": "POST",
+  "path": "/api/mariadb.create",
+  "request": {
+    "environmentId": "q4PFHjO-MSNDVr6pciolx"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 981,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "mariadb.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.name": "array",
+    "$.data.zodError.fieldErrors.name[]": "string",
+    "$.data.zodError.fieldErrors.databaseName": "array",
+    "$.data.zodError.fieldErrors.databaseName[]": "string",
+    "$.data.zodError.fieldErrors.databaseUser": "array",
+    "$.data.zodError.fieldErrors.databaseUser[]": "string",
+    "$.data.zodError.fieldErrors.databasePassword": "array",
+    "$.data.zodError.fieldErrors.databasePassword[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].expected": "string",
+    "$.issues[].code": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "operation": "mongo.deploy",
+  "variant": "mongo-default-image",
+  "method": "POST",
+  "path": "/api/mongo.deploy",
+  "request": {
+    "mongoId": "NZwVkrI-f1lCUAHzz0jDL"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 265,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Error on deploy mongoError: Error response from daemon: manifest for mongo:15 not found: manifest unknown: manifest unknown\n",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "mongo.deploy"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

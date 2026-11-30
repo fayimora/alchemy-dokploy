@@ -1,0 +1,25 @@
+{
+  "operation": "deployment.all",
+  "variant": "postgres",
+  "method": "GET",
+  "path": "/api/deployment.all",
+  "request": {
+    "applicationId": "XSizAww1RkDii5qZhvS6b"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].deploymentId"
+  ],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

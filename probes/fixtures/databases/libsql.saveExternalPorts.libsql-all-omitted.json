@@ -1,0 +1,41 @@
+{
+  "operation": "libsql.saveExternalPorts",
+  "variant": "libsql-all-omitted",
+  "method": "POST",
+  "path": "/api/libsql.saveExternalPorts",
+  "request": {
+    "libsqlId": "jF0AgCEu6ex2Sl44YYBQe"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 168,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.libsqlId",
+    "$.externalPort"
+  ],
+  "sample": {
+    "message": "No values to set",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "libsql.saveExternalPorts"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

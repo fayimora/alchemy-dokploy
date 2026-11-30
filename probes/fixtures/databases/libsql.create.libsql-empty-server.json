@@ -1,0 +1,43 @@
+{
+  "operation": "libsql.create",
+  "variant": "libsql-empty-server",
+  "method": "POST",
+  "path": "/api/libsql.create",
+  "request": {
+    "environmentId": "q4PFHjO-MSNDVr6pciolx",
+    "name": "alchemy-test-db-libsql-empty-server",
+    "appName": "alchemy-test-db-libsql",
+    "dockerImage": "ghcr.io/tursodatabase/libsql-server:v0.24.31",
+    "description": "database probe",
+    "databaseUser": "alchemy_test",
+    "databasePassword": "canary-<redacted>",
+    "sqldNode": "primary",
+    "sqldPrimaryUrl": null,
+    "enableNamespaces": true,
+    "serverId": ""
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2046,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Failed query: insert into \"libsql\" (\"libsqlId\", \"name\", \"appName\", \"description\", \"databaseUser\", \"databasePassword\", \"sqldNode\", \"sqldPrimaryUrl\", \"enableNamespaces\", \"dockerImage\", \"command\", \"env\", \"memoryReservation\", \"memoryLimit\", \"cpuReservation\", \"cpuLimit\", \"externalPort\", \"externalGRPCPort\", \"externalAdminPort\", \"applicationStatus\", \"healthCheckSwarm\", \"restartPolicySwarm\", \"placementSwarm\", \"updateConfigSwarm\", \"rollbackConfigSwarm\", \"modeSwarm\", \"labelsSwarm\", \"networkSwarm\", \"stopGracePeriodSwarm\", \"endpointSpecSwarm\", \"replicas\", \"networkIds\", \"detachDokployNetwork\", \"createdAt\", \"environmentId\", \"serverId\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, default, default, default, default, default, default, default, default, default, default, default, default, default, default, default, default, default, default, default, default, default, default, default, $11, $12, $13) returning \"libsqlId\", \"name\", \"appName\", \"description\", \"databaseUser\", \"databasePassword\", \"sqldNode\", \"sqldPrimaryUrl\", \"enableNamespaces\", \"dockerImage\", \"command\", \"env\", \"memoryReservation\", \"memoryLimit\", \"cpuReservation\", \"cpuLimit\", \"externalPort\", \"externalGRPCPort\", \"externalAdminPort\", \"applicationStatus\", \"healthCheckSwarm\", \"restartPolicySwarm\", \"placementSwarm\", \"updateConfigSwarm\", \"rollbackConfigSwarm\", \"modeSwarm\", \"labelsSwarm\", \"networkSwarm\", \"stopGracePeriodSwarm\", \"endpointSpecSwarm\", \"replicas\", \"networkIds\", \"detachDokployNetwork\", \"createdAt\", \"environmentId\", \"serverId\"\nparams: wrmLFhlpK7QG3B0AtavY5,alchemy-test-db-libsql-empty-server,alchemy-test-db-libsql-kc9izm,database probe,alchemy_test,canary-<redacted>,primary,,true,ghcr.io/tursodatabase/libsql-server:v0.24.31,2026-11-30T12:03:51.815Z,q4PFHjO-MSNDVr6pciolx,",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "libsql.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

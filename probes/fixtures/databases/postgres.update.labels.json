@@ -1,0 +1,21 @@
+{
+  "operation": "postgres.update",
+  "variant": "labels",
+  "method": "POST",
+  "path": "/api/postgres.update",
+  "request": {
+    "postgresId": "XSizAww1RkDii5qZhvS6b",
+    "labelsSwarm": {
+      "alchemy.test.owner": "alchemy-test-db-ab189c4d"
+    }
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

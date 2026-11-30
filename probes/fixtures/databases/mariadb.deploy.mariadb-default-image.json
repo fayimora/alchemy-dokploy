@@ -1,0 +1,33 @@
+{
+  "operation": "mariadb.deploy",
+  "variant": "mariadb-default-image",
+  "method": "POST",
+  "path": "/api/mariadb.deploy",
+  "request": {
+    "mariadbId": "_j3VkEISOBXeEb1OIM8Vd"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 270,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Error on deploy mariadbError: Error response from daemon: manifest for mariadb:6 not found: manifest unknown: manifest unknown\n",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "mariadb.deploy"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "operation": "postgres.deploy",
+  "variant": "bad-image",
+  "method": "POST",
+  "path": "/api/postgres.deploy",
+  "request": {
+    "postgresId": "W3-wzd3rwhMMaym4paufB"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 296,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Error on deploy postgresError: Error response from daemon: manifest for postgres:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown\n",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "postgres.deploy"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

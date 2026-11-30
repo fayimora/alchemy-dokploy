@@ -1,0 +1,19 @@
+{
+  "operation": "postgres.reload",
+  "variant": "reload",
+  "method": "POST",
+  "path": "/api/postgres.reload",
+  "request": {
+    "postgresId": "XSizAww1RkDii5qZhvS6b",
+    "appName": "alchemy-test-db-pg-w1theu"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

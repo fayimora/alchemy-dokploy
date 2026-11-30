@@ -15,27 +15,31 @@ export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
 export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
 
 /**
- * `RESULTS.md` holds the output of four scripts. probes/run.ts writes the
+ * `RESULTS.md` holds the output of five scripts. probes/run.ts writes the
  * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING},
- * probes/application-extras.ts the part from {@link EXTRAS_HEADING} and
- * probes/service-identity.ts the part from {@link SERVICE_HEADING}; each
- * keeps the others' parts when it rewrites the file.
+ * probes/application-extras.ts the part from {@link EXTRAS_HEADING},
+ * probes/service-identity.ts the part from {@link SERVICE_HEADING} and
+ * probes/databases.ts the part from {@link DATABASES_HEADING}; each keeps
+ * the others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
 export const EXTRAS_HEADING = "## Application extras probes";
 export const SERVICE_HEADING = "## Service identity probes";
+export const DATABASES_HEADING = "## Database probes";
 
 export interface Results {
   readonly main: string;
   readonly deploy: string;
   readonly extras: string;
   readonly service: string;
+  readonly databases: string;
 }
 
 const PARTS = [
   ["deploy", DEPLOY_HEADING],
   ["extras", EXTRAS_HEADING],
   ["service", SERVICE_HEADING],
+  ["databases", DATABASES_HEADING],
 ] as const;
 
 /** The current `RESULTS.md`, split at the part headings. */
@@ -44,7 +48,7 @@ export const readResults = (): Results => {
   try {
     text = readFileSync(RESULTS_PATH, "utf8");
   } catch {
-    return { main: "", deploy: "", extras: "", service: "" };
+    return { main: "", deploy: "", extras: "", service: "", databases: "" };
   }
   const starts = PARTS.map(([name, heading]) => {
     const index = text.indexOf(`\n${heading}\n`);
@@ -62,12 +66,13 @@ export const readResults = (): Results => {
     deploy: part("deploy"),
     extras: part("extras"),
     service: part("service"),
+    databases: part("databases"),
   };
 };
 
 /** Join the parts of `RESULTS.md` in their order, one blank line apart. */
 export const joinResults = (results: Results): string =>
-  [results.main, results.deploy, results.extras, results.service]
+  [results.main, results.deploy, results.extras, results.service, results.databases]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")
     .join("\n\n")
@@ -180,7 +185,11 @@ export interface Client {
     method: Method,
     operation: string,
     input?: Record<string, unknown>,
-    options?: { readonly apiKey?: string },
+    options?: {
+      readonly apiKey?: string;
+      /** How long to wait for the answer; 30 s unless set. */
+      readonly timeoutMs?: number;
+    },
   ) => Promise<Exchange>;
   /**
    * POST a multipart form. `request` is what the fixture records in place of
@@ -199,7 +208,12 @@ export const makeClient = (origin: string, apiKey: string): Client => {
     method: Method,
     operation: string,
     request: Record<string, unknown>,
-    init: { readonly query?: string; readonly body?: string | FormData; readonly apiKey?: string },
+    init: {
+      readonly query?: string;
+      readonly body?: string | FormData;
+      readonly apiKey?: string;
+      readonly timeoutMs?: number;
+    },
   ): Promise<Exchange> => {
     const path = `/api/${operation}`;
     const url = `${origin}${path}${init.query === undefined || init.query === "" ? "" : `?${init.query}`}`;
@@ -215,7 +229,7 @@ export const makeClient = (origin: string, apiKey: string): Client => {
       headers,
       body: init.body,
       redirect: "error",
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(init.timeoutMs ?? 30_000),
     });
     const bytes = new Uint8Array(await response.arrayBuffer());
     const text = new TextDecoder().decode(bytes);
@@ -244,9 +258,9 @@ export const makeClient = (origin: string, apiKey: string): Client => {
     if (method === "GET") {
       const query = new URLSearchParams();
       for (const [name, value] of Object.entries(input)) query.append(name, String(value));
-      return send(method, operation, input, { query: query.toString(), apiKey: options.apiKey });
+      return send(method, operation, input, { query: query.toString(), ...options });
     }
-    return send(method, operation, input, { body: JSON.stringify(input), apiKey: options.apiKey });
+    return send(method, operation, input, { body: JSON.stringify(input), ...options });
   };
   const upload: Client["upload"] = (operation, form, request) =>
     send("POST", operation, request, { body: form });

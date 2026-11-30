@@ -1,0 +1,62 @@
+{
+  "operation": "libsql.create",
+  "variant": "libsql-missing-fields",
+  "method": "POST",
+  "path": "/api/libsql.create",
+  "request": {
+    "environmentId": "q4PFHjO-MSNDVr6pciolx"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2273,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "libsql.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.name": "array",
+    "$.data.zodError.fieldErrors.name[]": "string",
+    "$.data.zodError.fieldErrors.appName": "array",
+    "$.data.zodError.fieldErrors.appName[]": "string",
+    "$.data.zodError.fieldErrors.dockerImage": "array",
+    "$.data.zodError.fieldErrors.dockerImage[]": "string",
+    "$.data.zodError.fieldErrors.description": "array",
+    "$.data.zodError.fieldErrors.description[]": "string",
+    "$.data.zodError.fieldErrors.databaseUser": "array",
+    "$.data.zodError.fieldErrors.databaseUser[]": "string",
+    "$.data.zodError.fieldErrors.databasePassword": "array",
+    "$.data.zodError.fieldErrors.databasePassword[]": "string",
+    "$.data.zodError.fieldErrors.sqldNode": "array",
+    "$.data.zodError.fieldErrors.sqldNode[]": "string",
+    "$.data.zodError.fieldErrors.sqldPrimaryUrl": "array",
+    "$.data.zodError.fieldErrors.sqldPrimaryUrl[]": "string",
+    "$.data.zodError.fieldErrors.enableNamespaces": "array",
+    "$.data.zodError.fieldErrors.enableNamespaces[]": "string",
+    "$.data.zodError.fieldErrors.serverId": "array",
+    "$.data.zodError.fieldErrors.serverId[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].expected": "string",
+    "$.issues[].code": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

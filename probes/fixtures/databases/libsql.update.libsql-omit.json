@@ -1,0 +1,19 @@
+{
+  "operation": "libsql.update",
+  "variant": "libsql-omit",
+  "method": "POST",
+  "path": "/api/libsql.update",
+  "request": {
+    "libsqlId": "jF0AgCEu6ex2Sl44YYBQe",
+    "description": "database probe, changed"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

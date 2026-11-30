@@ -1,0 +1,21 @@
+{
+  "operation": "libsql.update",
+  "variant": "libsql-clear-ports",
+  "method": "POST",
+  "path": "/api/libsql.update",
+  "request": {
+    "libsqlId": "jF0AgCEu6ex2Sl44YYBQe",
+    "externalPort": null,
+    "externalGRPCPort": null,
+    "externalAdminPort": null
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

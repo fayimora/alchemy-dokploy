@@ -1,0 +1,148 @@
+{
+  "operation": "docker.getConfig",
+  "variant": "postgres",
+  "method": "GET",
+  "path": "/api/docker.getConfig",
+  "request": {
+    "containerId": "alchemy-test-db-pg-w1theu"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1568,
+  "kept": [
+    "$.ID",
+    "$.Spec.Name",
+    "$.Spec.Labels",
+    "$.Spec.Mode",
+    "$.Spec.TaskTemplate.ForceUpdate",
+    "$.Spec.TaskTemplate.ContainerSpec.Image",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts",
+    "$.Spec.TaskTemplate.ContainerSpec.Command",
+    "$.Spec.TaskTemplate.ContainerSpec.StopGracePeriod",
+    "$.Spec.TaskTemplate.Networks",
+    "$.Spec.UpdateConfig",
+    "$.Spec.EndpointSpec",
+    "$.Endpoint.Ports",
+    "$.UpdateStatus.State"
+  ],
+  "sample": {
+    "ID": "r0ws7s58v1pvyo1wwptsrnniw",
+    "Spec": {
+      "Name": "alchemy-test-db-pg-w1theu",
+      "Labels": {},
+      "Mode": {
+        "Replicated": {
+          "Replicas": 1
+        }
+      },
+      "TaskTemplate": {
+        "ForceUpdate": 0,
+        "ContainerSpec": {
+          "Image": "postgres:17.5-alpine",
+          "Labels": {
+            "alchemy.test.owner": "alchemy-test-db-ab189c4d",
+            "dokploy.application": "alchemy-test-db-pg",
+            "dokploy.application.id": "XSizAww1RkDii5qZhvS6b",
+            "dokploy.environment": "production",
+            "dokploy.environment.id": "q4PFHjO-MSNDVr6pciolx",
+            "dokploy.organization.id": "Q0rhyolKxNbedLPQkai8I",
+            "dokploy.project": "alchemy-test-db-project",
+            "dokploy.project.id": "CV2oRyrZ7uWnSEkpRU2TO"
+          },
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "alchemy-test-db-pg-w1theu-data",
+              "Target": "/var/lib/postgresql/data"
+            }
+          ],
+          "StopGracePeriod": 30000000000
+        },
+        "Networks": [
+          {
+            "Target": "l90df3wk1vt2jsiz2pdvcx1ii"
+          }
+        ]
+      },
+      "UpdateConfig": {
+        "Parallelism": 1,
+        "FailureAction": "rollback",
+        "Monitor": 5000000000,
+        "MaxFailureRatio": 0,
+        "Order": "stop-first"
+      },
+      "EndpointSpec": {
+        "Mode": "dnsrr"
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.ID": "string",
+    "$.Version": "object",
+    "$.Version.Index": "number",
+    "$.CreatedAt": "string",
+    "$.UpdatedAt": "string",
+    "$.Spec": "object",
+    "$.Spec.Name": "string",
+    "$.Spec.Labels": "object",
+    "$.Spec.TaskTemplate": "object",
+    "$.Spec.TaskTemplate.ContainerSpec": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Image": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.alchemy.test.owner": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.application": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.application.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.environment": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.environment.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.organization.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.project": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.project.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Env": "array",
+    "$.Spec.TaskTemplate.ContainerSpec.Env[]": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts": "array",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[]": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].Type": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].Source": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].Target": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.StopGracePeriod": "number",
+    "$.Spec.TaskTemplate.ContainerSpec.DNSConfig": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Isolation": "string",
+    "$.Spec.TaskTemplate.Resources": "object",
+    "$.Spec.TaskTemplate.Resources.Limits": "object",
+    "$.Spec.TaskTemplate.Resources.Reservations": "object",
+    "$.Spec.TaskTemplate.RestartPolicy": "object",
+    "$.Spec.TaskTemplate.RestartPolicy.Condition": "string",
+    "$.Spec.TaskTemplate.RestartPolicy.Delay": "number",
+    "$.Spec.TaskTemplate.RestartPolicy.MaxAttempts": "number",
+    "$.Spec.TaskTemplate.Placement": "object",
+    "$.Spec.TaskTemplate.Placement.Constraints": "array",
+    "$.Spec.TaskTemplate.Placement.Constraints[]": "string",
+    "$.Spec.TaskTemplate.Networks": "array",
+    "$.Spec.TaskTemplate.Networks[]": "object",
+    "$.Spec.TaskTemplate.Networks[].Target": "string",
+    "$.Spec.TaskTemplate.ForceUpdate": "number",
+    "$.Spec.TaskTemplate.Runtime": "string",
+    "$.Spec.Mode": "object",
+    "$.Spec.Mode.Replicated": "object",
+    "$.Spec.Mode.Replicated.Replicas": "number",
+    "$.Spec.UpdateConfig": "object",
+    "$.Spec.UpdateConfig.Parallelism": "number",
+    "$.Spec.UpdateConfig.FailureAction": "string",
+    "$.Spec.UpdateConfig.Monitor": "number",
+    "$.Spec.UpdateConfig.MaxFailureRatio": "number",
+    "$.Spec.UpdateConfig.Order": "string",
+    "$.Spec.RollbackConfig": "object",
+    "$.Spec.RollbackConfig.Parallelism": "number",
+    "$.Spec.RollbackConfig.FailureAction": "string",
+    "$.Spec.RollbackConfig.Monitor": "number",
+    "$.Spec.RollbackConfig.MaxFailureRatio": "number",
+    "$.Spec.RollbackConfig.Order": "string",
+    "$.Spec.EndpointSpec": "object",
+    "$.Spec.EndpointSpec.Mode": "string",
+    "$.Endpoint": "object",
+    "$.Endpoint.Spec": "object"
+  }
+}
