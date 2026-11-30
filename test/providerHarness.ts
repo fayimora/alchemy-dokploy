@@ -12,6 +12,7 @@ import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { Application, ApplicationProvider } from "../src/Application.ts";
+import { Compose, ComposeProvider } from "../src/Compose.ts";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
 import { Target, type TargetStamp } from "../src/internal/Target.ts";
 import { Postgres, PostgresProvider } from "../src/Postgres.ts";
@@ -44,7 +45,7 @@ export const instance = (routes: Record<string, Reply | ((url: URL) => Reply)>) 
 export const providersLayer = () =>
   Layer.effect(
     Providers,
-    Provider.collection([Tag, Project, ProjectTag, Environment, Application, Postgres]),
+    Provider.collection([Tag, Project, ProjectTag, Environment, Application, Postgres, Compose]),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -54,6 +55,7 @@ export const providersLayer = () =>
         EnvironmentProvider(),
         ApplicationProvider(),
         PostgresProvider(),
+        ComposeProvider(),
       ),
     ),
     Layer.provideMerge(Target.layer),
