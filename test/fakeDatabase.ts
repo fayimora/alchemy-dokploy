@@ -9,7 +9,9 @@ import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
 // Swarm services in memory and answers as Dokploy v0.31.4 does
 // (`probes/fixtures/databases/`): create adds the data mount row, deploy
 // builds the service from the row the way the engine's builder in
-// `utils/databases/` does, and every request is recorded.
+// `utils/databases/` does, and every request is recorded. As probed for
+// every engine, `saveExternalPort` answers with the row read before its
+// write, while the new task has not started yet.
 
 /** A database row as `<engine>.one` answers it, keyed by the engine's id field. */
 export type DbRow = Record<string, any> & { appName: string; databasePassword: string };
@@ -194,6 +196,8 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   /** Ports another container publishes, which `saveExternalPort` refuses. */
   const usedPorts = new Set<number>();
   const state = { nodes: 1 as number | undefined, ids: 0, tasks: 0, suffix: "x1y2z3" };
+  /** Services whose newest task starts after this many more task listings. */
+  const starting = new Map<string, number>();
 
   const missing = (procedure: string) => refusal(procedure, 404, shape.notFound);
 
@@ -265,6 +269,34 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     return ok({ ...row });
   };
 
+  /**
+   * Leave the service of `appName` updating, its old task stopping and its
+   * newest one not started, until the second listing of its tasks.
+   */
+  const startLater = (appName: string) => {
+    const service = services.get(appName)!;
+    service.inspect.UpdateStatus = { State: "updating" };
+    service.tasks.at(-1)!.state = "preparing";
+    const previous = service.tasks.at(-2);
+    if (previous !== undefined) previous.state = "stopping";
+    starting.set(appName, 2);
+  };
+
+  /** Count one listing of the tasks of `appName`, starting its newest task on the last. */
+  const listTasks = (appName: string) => {
+    const left = starting.get(appName);
+    if (left === undefined) return;
+    if (left > 1) {
+      starting.set(appName, left - 1);
+      return;
+    }
+    starting.delete(appName);
+    const service = services.get(appName)!;
+    for (const task of service.tasks) task.state = "shutdown";
+    service.tasks.at(-1)!.state = "running";
+    service.inspect.UpdateStatus = { State: "completed" };
+  };
+
   const entries = () =>
     [...rows.values()]
       .filter((row) => row.environmentId === ENVIRONMENT_ID)
@@ -319,8 +351,11 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
           },
         };
       }
+      const before = structuredClone(row);
       row.externalPort = body.externalPort;
-      return deploy(row);
+      deploy(row);
+      startLater(row.appName);
+      return ok(before);
     },
     [`${engine}.changePassword`]: (body) => {
       const row = rows.get(body[idField]);
@@ -360,14 +395,17 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       }
       return ok({});
     },
-    "docker.getServiceContainersByAppName": (_body, url) =>
-      ok(
-        (services.get(url.searchParams.get("appName") ?? "")?.tasks ?? []).map((task) => ({
+    "docker.getServiceContainersByAppName": (_body, url) => {
+      const appName = url.searchParams.get("appName") ?? "";
+      listTasks(appName);
+      return ok(
+        (services.get(appName)?.tasks ?? []).map((task) => ({
           containerId: task.taskId,
           ...TASK_LINES[task.state],
           error: "Error:",
         })),
-      ),
+      );
+    },
     // Dokploy runs as a Swarm service itself, so the listing is never empty.
     "swarm.getNodeApps": () =>
       ok([
@@ -445,11 +483,23 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     rows.clear();
     services.clear();
     usedPorts.clear();
+    starting.clear();
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     Object.assign(state, { nodes: 1, ids: 0, tasks: 0, suffix: "x1y2z3" });
   };
-  return { ...fake, rows, services, intercepts, usedPorts, state, writes, deploy, reset };
+  return {
+    ...fake,
+    rows,
+    services,
+    intercepts,
+    usedPorts,
+    state,
+    writes,
+    deploy,
+    startLater,
+    reset,
+  };
 };
 
 export type FakeDatabase = ReturnType<typeof fakeDatabase>;

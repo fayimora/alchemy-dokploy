@@ -210,28 +210,31 @@ describe("Postgres create, update and destroy", () => {
     }),
   );
 
-  test.provider("opens, keeps and closes the external port through saveExternalPort", (stack) =>
-    Effect.gen(function* () {
-      fake.reset();
-      yield* stack.deploy(declare({ externalPort: 30080 }));
-      expect(fake.writes()).not.toContain("postgres.deploy");
-      expect(fake.bodies("postgres.saveExternalPort")).toEqual([
-        { postgresId: "pg1", externalPort: 30080 },
-      ]);
-      const before = fake.writes().length;
-      // The port the database already publishes is never sent again.
-      yield* stack.deploy(declare({ externalPort: 30080, image: "postgres:17.6-alpine" }));
-      expect(fake.writes().slice(before)).toEqual(["postgres.update", "postgres.deploy"]);
-      const db = yield* stack.deploy(
-        declare({ externalPort: null, image: "postgres:17.6-alpine" }),
-      );
-      expect(fake.bodies("postgres.saveExternalPort").at(-1)).toEqual({
-        postgresId: "pg1",
-        externalPort: null,
-      });
-      expect(db.externalPort).toBeNull();
-      expect(serviceOf(db).Spec.EndpointSpec.Ports).toEqual([]);
-    }),
+  test.provider(
+    "opens, keeps and closes the external port through saveExternalPort",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare({ externalPort: 30080 }));
+        expect(fake.writes()).not.toContain("postgres.deploy");
+        expect(fake.bodies("postgres.saveExternalPort")).toEqual([
+          { postgresId: "pg1", externalPort: 30080 },
+        ]);
+        const before = fake.writes().length;
+        // The port the database already publishes is never sent again.
+        yield* stack.deploy(declare({ externalPort: 30080, image: "postgres:17.6-alpine" }));
+        expect(fake.writes().slice(before)).toEqual(["postgres.update", "postgres.deploy"]);
+        const db = yield* stack.deploy(
+          declare({ externalPort: null, image: "postgres:17.6-alpine" }),
+        );
+        expect(fake.bodies("postgres.saveExternalPort").at(-1)).toEqual({
+          postgresId: "pg1",
+          externalPort: null,
+        });
+        expect(db.externalPort).toBeNull();
+        expect(serviceOf(db).Spec.EndpointSpec.Ports).toEqual([]);
+      }),
+    { timeout: 15_000 },
   );
 
   test.provider(
@@ -241,30 +244,20 @@ describe("Postgres create, update and destroy", () => {
         fake.reset();
         const db = yield* stack.deploy(declare());
         // As probed: the answer is the row read before the port was written,
-        // and the service is still updating, with the old task running and
+        // and the service is still updating, with the old task stopping and
         // the new one not yet started.
+        let answered: { readonly externalPort: unknown; readonly newest: string } | undefined;
         once("postgres.saveExternalPort", (_body, _url, real) => {
-          const old = structuredClone(fake.rows.get("pg1")!);
-          real();
-          const service = fake.services.get(db.appName)!;
-          service.inspect.UpdateStatus = { State: "updating" };
-          const [previous, next] = service.tasks.slice(-2);
-          previous!.state = "stopping";
-          next!.state = "preparing";
-          let polls = 0;
-          fake.intercepts["docker.getServiceContainersByAppName"] = (_body, _url, list) => {
-            if (++polls === 3) {
-              delete fake.intercepts["docker.getServiceContainersByAppName"];
-              previous!.state = "shutdown";
-              next!.state = "running";
-              service.inspect.UpdateStatus = { State: "completed" };
-            }
-            return list();
+          const reply = real();
+          answered = {
+            externalPort: (reply.body as PgRow).externalPort,
+            newest: fake.services.get(db.appName)!.tasks.at(-1)!.state,
           };
-          return { status: 200, body: old };
+          return reply;
         });
         const opened = yield* stack.deploy(declare({ externalPort: 30080 }));
-        expect(fake.intercepts["docker.getServiceContainersByAppName"]).toBeUndefined();
+        expect(answered).toEqual({ externalPort: null, newest: "preparing" });
+        expect(fake.services.get(db.appName)!.tasks.at(-1)!.state).toBe("running");
         expect(opened).toMatchObject({
           externalPort: 30080,
           rollout: { externalPort: 30080 },

@@ -101,6 +101,24 @@ describe("Redis", () => {
       }),
   );
 
+  test.provider("waits out a rotation's deploy that answers before its new task starts", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(declare());
+      once("redis.deploy", (_body, _url, real) => {
+        const reply = real();
+        fake.startLater(first.appName);
+        return reply;
+      });
+      const db = yield* stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) }));
+      const tasks = fake.services.get(first.appName)!.tasks;
+      expect(tasks.at(-1)!.state).toBe("running");
+      expect(tasks.at(-2)!.state).toBe("shutdown");
+      expect(db.rollout?.password).toBe(db.passwordRevision);
+      expect(serviceOf(db).Spec.TaskTemplate.ContainerSpec.Args.at(-1)).toContain(NEW_PASSWORD);
+    }),
+  );
+
   test.provider("deploys the new password after its write's answer was lost", (stack) =>
     Effect.gen(function* () {
       fake.reset();
