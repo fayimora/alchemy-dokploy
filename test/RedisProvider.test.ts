@@ -145,6 +145,29 @@ describe("Redis", () => {
       }),
   );
 
+  for (const [title, args] of [
+    ["another data directory", ["-c", `redis-server --requirepass ${PASSWORD} --dir /srv`]],
+    [
+      "a snapshot file elsewhere",
+      ["-c", `redis-server --requirepass ${PASSWORD} --dbfilename ../x`],
+    ],
+    ["a second command", ["-c", `redis-server --requirepass ${PASSWORD};true`]],
+    ["an option in the password's place", ["-c", "redis-server --requirepass --dir"]],
+    ["another argument list", ["-c", `redis-server --requirepass ${PASSWORD}`, "x"]],
+  ] as const) {
+    test.provider(`refuses to adopt a service run with ${title} before any write`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const row = seed();
+        serviceOf(row).Spec.TaskTemplate.ContainerSpec.Args = [...args];
+        const error = yield* Effect.flip(stack.deploy(adopting()));
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseDataOutsideVolume", field: "args" });
+        secretFree(String(error.message));
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
   test.provider(
     "adopts with the running command line as the baseline only when it is the row's",
     (stack) =>

@@ -126,6 +126,12 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   readonly command: string | null;
   /** The arguments Dokploy gives the container, from the row's columns. */
   readonly args: (row: DatabaseDetail) => ReadonlyArray<string>;
+  /**
+   * Whether a running service's arguments are the ones Dokploy gives the
+   * container, whatever password they carry. Without it, a running service
+   * may have none.
+   */
+  readonly runningArgs?: (args: ReadonlyArray<string>) => boolean;
   /** A live column of the engine this provider does not support, or `undefined`. */
   readonly unsupported?: (row: DatabaseDetail) => string | undefined;
 }
@@ -769,13 +775,15 @@ export const checkRow = Effect.fn(function* (
 
 /**
  * What in the running service can move its data off `target`: another
- * entrypoint, arguments to the image's own, or the engine's data env key
- * set elsewhere. An engine with its own entrypoint takes its arguments
- * from the row, and the deploy verdict compares them.
+ * entrypoint, arguments other than the ones Dokploy gives the container,
+ * or the engine's data env key set elsewhere.
  */
 const dataOverride = (engine: AnyEngine, service: DockerApi.Service, target: string) => {
   if (service.command !== engine.command) return "command";
-  if (engine.command === null && Redacted.value(service.args).length > 0) return "args";
+  const args = Redacted.value(service.args);
+  if (engine.runningArgs === undefined ? args.length > 0 : !engine.runningArgs(args)) {
+    return "args";
+  }
   const env = Redacted.value(service.env);
   const outside = engine.dataEnvOutside;
   const elsewhere = outside === undefined ? undefined : env.find((entry) => outside.test(entry));
