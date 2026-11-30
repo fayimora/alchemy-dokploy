@@ -386,13 +386,16 @@ export class ComposeHasDependents extends Data.TaggedError("Dokploy.ComposeHasDe
 }
 
 /**
- * Deleting the Compose removes its project directory, and something may
- * keep data there. Nothing was deleted.
+ * A deploy empties the Compose's project files and a delete removes its
+ * project directory, and something may keep data there. Nothing was
+ * written or deleted.
  */
 export class ComposeProjectFilesAtRisk extends Data.TaggedError(
   "Dokploy.ComposeProjectFilesAtRisk",
 )<{
   readonly composeId: string;
+  /** What was held back. */
+  readonly withheld: "deploy" | "delete";
   /**
    * `file`: the live file is not one this provider writes, so its mounts
    * cannot be worked out. `mounts`: the row has file mounts. `bind`: a
@@ -408,7 +411,9 @@ export class ComposeProjectFilesAtRisk extends Data.TaggedError(
       mounts: "it has file mounts, which Dokploy keeps there",
       bind: `containers bind paths there: ${this.containerIds.join(", ")}`,
     }[this.reason];
-    return `Deleting Dokploy Compose ${this.composeId} removes its project directory under ${PROJECTS_ROOT}, and ${what}. Nothing was deleted. Move the data out and set the file back, then destroy again.`;
+    return this.withheld === "deploy"
+      ? `A deploy of Dokploy Compose ${this.composeId} empties its project directory under ${PROJECTS_ROOT}, and ${what}. Nothing was written. Move the data out, remove the mount from the file in the dashboard and deploy it there, then deploy again.`
+      : `Deleting Dokploy Compose ${this.composeId} removes its project directory under ${PROJECTS_ROOT}, and ${what}. Nothing was deleted. Move the data out and set the file back, then destroy again.`;
   }
 }
 
@@ -973,11 +978,14 @@ const converge = Effect.fn(function* (input: Converge) {
   // Every container in the project must be this Compose's, or shown
   // absent, before anything is written.
   if (deploying) {
-    yield* projectInventory(dokployComposeReads, {
+    const containers = yield* projectInventory(dokployComposeReads, {
       ...identity,
       neverDeployed: current.neverDeployed === true,
       withheld: "deploy",
     });
+    // Dokploy empties the project's files at every deploy, so the file as
+    // it is and the containers' mounts must keep nothing there.
+    yield* checkProjectFiles(live, containers, "deploy");
     book = { ...book, rolloutPending: true, pendingRevisions: revisions };
     yield* checkpoint(book);
   }
@@ -1120,19 +1128,20 @@ const awaitContainersGone = Effect.fn(function* (
 const isWithin = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
 
 /**
- * Fail unless deleting the project directory loses nothing this provider
- * did not write there: the live file must be one it could have written
+ * Fail unless emptying or deleting the project directory loses nothing
+ * this provider did not write there: the live file must be one it could have written
  * (or empty, before the first write), the row must have no file mounts,
  * and no container may bind a path in the directory.
  */
 const checkProjectFiles = Effect.fn(function* (
   live: ComposeApi.ComposeDetail,
   containers: ReadonlyArray<DockerApi.Container>,
+  withheld: ComposeProjectFilesAtRisk["withheld"],
 ) {
   const refuse = (
     reason: ComposeProjectFilesAtRisk["reason"],
     containerIds: ReadonlyArray<string> = [],
-  ) => new ComposeProjectFilesAtRisk({ composeId: live.composeId, reason, containerIds });
+  ) => new ComposeProjectFilesAtRisk({ composeId: live.composeId, withheld, reason, containerIds });
   if (live.mountCount > 0) return yield* refuse("mounts");
   if (Redacted.value(live.composeFile) !== "") {
     const parsed = yield* Effect.result(parseRenderedFile(live.composeFile));
@@ -1446,7 +1455,7 @@ export const ComposeProvider = () =>
           neverDeployed: output.neverDeployed === true,
           withheld: "delete",
         });
-        yield* checkProjectFiles(fresher, containers);
+        yield* checkProjectFiles(fresher, containers, "delete");
         yield* ComposeApi.remove(composeId).pipe(
           Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.void),
         );

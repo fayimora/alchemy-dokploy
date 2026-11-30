@@ -414,6 +414,39 @@ describe("Compose refusals before any write", () => {
     }),
   );
 
+  test.provider("writes and deploys nothing while the project directory may hold data", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const web = yield* stack.deploy(declare());
+      containerOf("box").mounts.push({
+        Type: "bind",
+        Source: `/etc/dokploy/compose/${web.appName}/code/data`,
+        Destination: "/data",
+      });
+      let before = fake.writes().length;
+      const bound = yield* Effect.flip(stack.deploy(declare({ composeFile: file("b") })));
+      expect(bound).toMatchObject({
+        _tag: "Dokploy.ComposeProjectFilesAtRisk",
+        reason: "bind",
+        withheld: "deploy",
+        containerIds: [containerOf("box").id.slice(0, 12)],
+      });
+      expect(fake.writes().slice(before)).toEqual([]);
+      containerOf("box").mounts.pop();
+
+      // A relative bind added in the dashboard keeps its data under the project.
+      const row = fake.rows.get("cmp1")!;
+      const rendered = row.composeFile;
+      row.composeFile = rendered.replace("- data:/data", "- ./data:/data");
+      before = fake.writes().length;
+      const relative = yield* Effect.flip(stack.deploy(declare({ composeFile: file("b") })));
+      expect(relative).toMatchObject({ reason: "file", withheld: "deploy" });
+      expect(fake.writes().slice(before)).toEqual([]);
+      row.composeFile = rendered;
+      yield* stack.deploy(declare({ composeFile: file("b") }));
+    }),
+  );
+
   test.provider("deploys over no container that is not this Compose's", (stack) =>
     Effect.gen(function* () {
       fake.reset();
