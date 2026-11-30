@@ -364,10 +364,22 @@ export interface RolloutFingerprint {
 }
 
 /**
- * The Swarm settings the props manage, as the application row holds them,
- * in Docker's spelling; `null` is Dokploy's default.
+ * A live value that is not the declared one, as the SHA-256 of its
+ * canonical JSON. It may hold a secret, such as a token in a health check
+ * set in the dashboard, so state never records the value itself.
  */
-export type ApplicationSwarm = SwarmSettings;
+export interface UndeclaredValue {
+  readonly revision: string;
+}
+
+/**
+ * The Swarm settings the props manage, as the application row holds them,
+ * in Docker's spelling; `null` is Dokploy's default. One the row holds
+ * with another value than the props is only its revision.
+ */
+export type ApplicationSwarm = {
+  readonly [K in SwarmKey]?: SwarmSettings[K] | UndeclaredValue;
+};
 
 export interface ApplicationAttributes {
   applicationId: string;
@@ -392,8 +404,12 @@ export interface ApplicationAttributes {
    * them. The others may hold secrets, so state never records them.
    */
   swarm: ApplicationSwarm;
-  /** The labels in `labelKeys`, as the application row holds them. The others are never recorded. */
-  labels: Readonly<Record<string, string>>;
+  /**
+   * The labels in `labelKeys`, as the application row holds them; one with
+   * another value than the props is only its revision. The others are
+   * never recorded.
+   */
+  labels: Readonly<Record<string, string | UndeclaredValue>>;
   /**
    * The label keys this resource manages: the ones a read showed it set,
    * including those a reconcile part way through removes.
@@ -1351,10 +1367,14 @@ const managedKeys = (swarm: SwarmSettings): ReadonlyArray<SwarmKey> =>
 const swarmOf = (
   live: ApplicationApi.ApplicationDetail,
   keys: ReadonlyArray<SwarmKey>,
-): ApplicationSwarm => Object.fromEntries(keys.map((key) => [key, live[SWARM[key].column]]));
+): SwarmSettings => Object.fromEntries(keys.map((key) => [key, live[SWARM[key].column]]));
+
+/** `live` when it is the `declared` value, and otherwise only its revision. */
+const verified = <A>(live: A, declared: unknown): A | UndeclaredValue =>
+  canonical(live) === canonical(declared) ? live : { revision: revisionOf(live) };
 
 /** The managed Swarm settings in `swarm` that differ from `live`, each written whole. */
-const changedSwarm = (live: ApplicationSwarm, swarm: SwarmSettings): ApplicationApi.UpdateBuild =>
+const changedSwarm = (live: SwarmSettings, swarm: SwarmSettings): ApplicationApi.UpdateBuild =>
   Object.fromEntries(
     SWARM_KEYS.flatMap((key) =>
       swarm[key] === undefined || canonical(swarm[key]) === canonical(live[key])
@@ -1412,15 +1432,23 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   claimed: attributes.claimed,
 });
 
+/** The values a declaration sets, which state may record as the row holds them. */
+interface Declared {
+  readonly swarm: ApplicationSwarm;
+  readonly labels: ApplicationAttributes["labels"];
+}
+
 /**
- * The attributes of `live`, with only the Swarm settings `swarmKeys` names
- * and the labels `book` manages: a health check or label this resource
- * does not manage may hold a secret, so it never reaches state.
+ * The attributes of `live`, with only the Swarm settings `declared` sets
+ * and the labels `book` manages: a health check or label may hold a
+ * secret, so one this resource does not manage never reaches state, and
+ * one the row holds with another value than `declared` reaches it only as
+ * a revision.
  */
 const toAttributes = (
   live: ApplicationApi.ApplicationDetail,
   book: Bookkeeping,
-  swarmKeys: ReadonlyArray<SwarmKey> = [],
+  declared: Declared = { swarm: {}, labels: {} },
 ): ApplicationAttributes => ({
   applicationId: live.applicationId,
   appName: live.appName,
@@ -1435,9 +1463,17 @@ const toAttributes = (
   args: live.args,
   replicas: live.replicas,
   resources: limitsOf(live),
-  swarm: swarmOf(live, swarmKeys),
+  swarm: Object.fromEntries(
+    SWARM_KEYS.flatMap((key) =>
+      declared.swarm[key] === undefined
+        ? []
+        : [[key, verified(live[SWARM[key].column], declared.swarm[key])]],
+    ),
+  ),
   labels: Object.fromEntries(
-    Object.entries(live.labelsSwarm ?? {}).filter(([key]) => book.labelKeys?.includes(key)),
+    Object.entries(live.labelsSwarm ?? {}).flatMap(([key, value]) =>
+      book.labelKeys?.includes(key) ? [[key, verified(value, declared.labels[key])]] : [],
+    ),
   ),
   ...book,
 });
@@ -1769,7 +1805,7 @@ const claim = Effect.fn(function* (input: Converge) {
       adopted: current.adopted,
       claimed: true,
     },
-    swarmKeys,
+    { swarm: input.desired.swarm, labels: input.desired.labels ?? {} },
   );
 });
 
@@ -1778,8 +1814,11 @@ const converge = Effect.fn(function* (input: Converge) {
   const { current, desired, news, owner, stamp, session } = input;
   const applicationId = current.applicationId;
   const swarmKeys = managedKeys(desired.swarm);
+  // A managed label the props leave out is compared with the value state
+  // last recorded, which was a declared one.
+  const declared = { swarm: desired.swarm, labels: { ...current.labels, ...desired.labels } };
   const attributes = (row: ApplicationApi.ApplicationDetail, book: Bookkeeping) =>
-    toAttributes(row, book, swarmKeys);
+    toAttributes(row, book, declared);
   const target = yield* Target;
   yield* readLive(current, news);
   // Earlier deploys finish before anything is written, so none of them
@@ -2313,9 +2352,13 @@ export const ApplicationProvider = () =>
       const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
         const live = yield* findApplication(output.applicationId);
+        // State records a raw value only when it was the declared one.
         return live === undefined
           ? undefined
-          : toAttributes(live, bookkeeping(output), managedKeys(output.swarm ?? {}));
+          : toAttributes(live, bookkeeping(output), {
+              swarm: output.swarm ?? {},
+              labels: output.labels,
+            });
       }
       if (olds === undefined) return undefined;
       const owner = yield* currentOwner(fqn);

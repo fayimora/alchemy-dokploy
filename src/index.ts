@@ -46,6 +46,7 @@ export {
   type ApplicationSwarm,
   type ApplicationUpdateConfig,
   type RolloutFingerprint,
+  type UndeclaredValue,
 } from "./Application.ts";
 export type { EnvMap } from "./internal/Env.ts";
 export type { TargetStamp } from "./internal/Target.ts";

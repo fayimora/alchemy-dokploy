@@ -1957,6 +1957,70 @@ describe("Application adoption", () => {
     }),
   );
 
+  it.effect("records a managed health check the declaration replaces only as a revision", () =>
+    Effect.gen(function* () {
+      const canary = "canary-7d2e40";
+      const live = detail({
+        ports: [],
+        healthCheckSwarm: { Test: ["CMD-SHELL", `curl -H 'Authorization: Bearer ${canary}'`] },
+        labelsSwarm: { team: "web" },
+      });
+      const news = { ...byId, healthCheck: null };
+      const fake = instance(routes(live));
+      const claimed = yield* reconcile(candidate, news).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(claimed.swarm).toEqual({ healthCheck: { revision: expect.any(String) } });
+      expect(JSON.stringify(State.encodeState(claimed))).not.toContain(canary);
+      expect(yield* diff(claimed, news).pipe(provide(fake))).toEqual({ action: "update" });
+
+      // A later read of the row records it the same way.
+      const reread = yield* Effect.flatMap(
+        providerOf<Application>("Dokploy.Application"),
+        (provider) =>
+          provider.read!({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: news,
+            output: claimed,
+          }),
+      ).pipe(provide(instance(routes(live))));
+      expect(JSON.stringify(State.encodeState(reread))).not.toContain(canary);
+    }),
+  );
+
+  it.live.each([
+    ["a health check it starts to manage", { healthCheck: null }, {}],
+    ["a managed label", { labels: { tier: "1" } }, { tier: "canary-c51b08" }],
+  ] as const)(
+    "checkpoints %s the row holds with another value only as a revision",
+    ([, declared, labels]) =>
+      Effect.gen(function* () {
+        const canary = "canary-c51b08";
+        const current = { ...output, labels: { tier: "1" }, labelKeys: ["tier"] };
+        // The first write fails, so the state row is the one recorded before it.
+        const fake = instance({
+          ...routes(
+            detail({
+              healthCheckSwarm: {
+                Test: ["CMD-SHELL", `curl -H 'Authorization: Bearer ${canary}'`],
+              },
+              labelsSwarm: { [MARKER_LABEL]: created, tier: "1", ...labels },
+            }),
+          ),
+          "application.update": refusal("application.update", 400, "unavailable"),
+        });
+        const { result, attr } = yield* stateAfter(
+          current,
+          reconcile(current, { ...props, ...declared, ...quickly }),
+          fake,
+        );
+        expect(result._tag).toBe("Failure");
+        expect(fake.calls["application.update"]).toBe(1);
+        expect(JSON.stringify(State.encodeState(attr))).not.toContain(canary);
+      }),
+  );
+
   it.effect.each([
     [
       "Swarm lists two nodes",
