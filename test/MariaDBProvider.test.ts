@@ -216,6 +216,16 @@ describe("MariaDB", () => {
       "env.MARIADB_ROOT_HOST",
     ],
     ["a MySQL alias in the env", { env: { MYSQL_ROOT_HOST: "localhost" } }, "env.MYSQL_ROOT_HOST"],
+    [
+      "an option file directory in the env",
+      { env: { MARIADB_HOME: "/etc/alt" } },
+      "env.MARIADB_HOME",
+    ],
+    [
+      "a MySQL option file directory in the env",
+      { env: { MYSQL_HOME: "/etc/alt" } },
+      "env.MYSQL_HOME",
+    ],
   ] as const) {
     test.provider(`refuses ${title} before any request`, (stack) =>
       Effect.gen(function* () {
@@ -225,6 +235,31 @@ describe("MariaDB", () => {
         secretFree(String(error.message));
         expect(fake.writes()).toEqual([]);
       }),
+    );
+  }
+
+  for (const key of ["MARIADB_HOME", "MYSQL_HOME"]) {
+    test.provider(
+      `refuses to adopt a clean row whose service runs with ${key}, before any write`,
+      (stack) =>
+        Effect.gen(function* () {
+          fake.reset();
+          const row = databaseRow("mariadb", {
+            mariadbId: "max",
+            appName: "legacy-db-abc123",
+            databasePassword: PASSWORD,
+            databaseRootPassword: ROOT_PASSWORD,
+          });
+          fake.rows.set("max", row);
+          fake.deploy(row);
+          serviceOf(row).Spec.TaskTemplate.ContainerSpec.Env.push(`${key}=/etc/alt`);
+          const error = yield* Effect.flip(
+            stack.deploy(declare({ mariadbId: "max" }).pipe(adopt(true))),
+          );
+          expect(error).toMatchObject({ _tag: "Dokploy.DatabaseDataOutsideVolume", field: key });
+          secretFree(String(error.message));
+          expect(fake.writes()).toEqual([]);
+        }),
     );
   }
 

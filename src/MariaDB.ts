@@ -87,7 +87,10 @@ export const MARIADB: DatabaseEngine<"mariadb", "mariadbId", MariaDBProps> = {
   port: 3306,
   dataTarget: () => "/var/lib/mysql",
   // The image's init and auth settings, under either prefix it reads.
+  // `MARIADB_HOME` and `MYSQL_HOME` also name a directory whose `my.cnf`
+  // the server reads, which can choose another data directory.
   reservedEnv: /^(MARIADB_|MYSQL_)/,
+  dataEnvOutside: /^(MARIADB|MYSQL)_HOME=/,
   // The image refuses to create `root` as the user.
   reservedUsers: ["root"],
   identity: (props) => ({

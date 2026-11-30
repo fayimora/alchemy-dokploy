@@ -84,8 +84,11 @@ export const MYSQL: DatabaseEngine<"mysql", "mysqlId", MySQLProps> = {
   series: ([major, minor]) => (major! >= 8 ? `${major}.${minor}` : undefined),
   port: 3306,
   dataTarget: () => "/var/lib/mysql",
-  // The image's init and auth settings.
+  // The image's init and auth settings. `MYSQL_HOME` also names a
+  // directory whose `my.cnf` the server reads, which can choose another
+  // data directory.
   reservedEnv: /^MYSQL_/,
+  dataEnvOutside: /^MYSQL_HOME=/,
   // MySQL user names have at most 32 characters. As `root`, Dokploy creates
   // no user and gives the container another env.
   maxUserLength: 32,
