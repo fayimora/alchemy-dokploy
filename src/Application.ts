@@ -65,7 +65,7 @@ import {
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
-import { canonical, samePlacement, type SwarmSettings } from "./internal/Swarm.ts";
+import { canonical, runsColumn, samePlacement, type SwarmSettings } from "./internal/Swarm.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import {
   MARKER_LABEL,
@@ -285,7 +285,9 @@ export interface ApplicationProps {
   rollbackConfig?: ApplicationRollbackConfig | null;
   /**
    * Dokploy's default pins an application with mounts to a manager, so an
-   * application with mounts refuses a placement that would move it.
+   * application with mounts refuses a deploy that would run it under
+   * another placement than its service has, from the props or saved in
+   * Dokploy and not yet deployed.
    */
   placement?: ApplicationPlacement | null;
   /** How long Swarm waits for a task to stop before it kills it. Default 10 seconds. */
@@ -659,7 +661,7 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
         "writes its env to a .env file in a build that publishes the checkout (set envFile to false)",
       patches: "has enabled patches, which change the checkout before the build",
       placement:
-        "has mounts, whose data stays on the node that holds it, so the placement prop cannot move its tasks",
+        "has mounts, whose data stays on the node that holds it, and the next deploy would run its tasks under another placement than the service has, from the props or saved in Dokploy",
     }[this.field];
     return `Dokploy application ${this.applicationId} ${what}, which this provider does not support, so nothing was written.`;
   }
@@ -1840,15 +1842,6 @@ const converge = Effect.fn(function* (input: Converge) {
   yield* checkSupported(live, !current.adopted && current.rollout === undefined);
   const envFile = desired.envFile ?? (current.adopted ? live.createEnvFile : false);
   if (desired.git !== undefined) yield* checkGitTarget(applicationId, desired.git, envFile);
-  // Swarm runs a task with a mount on the node that holds its data, which
-  // Dokploy's default placement keeps on a manager.
-  if (
-    desired.swarm.placement !== undefined &&
-    live.mountCount > 0 &&
-    !samePlacement(desired.swarm.placement, live.placementSwarm, live.mountCount)
-  ) {
-    return yield* new ApplicationUnsupported({ applicationId, field: "placement" });
-  }
 
   // The label is the ownership witness, checked again on every write.
   const liveMarker = markerLabel(live.labelsSwarm);
@@ -1967,6 +1960,19 @@ const converge = Effect.fn(function* (input: Converge) {
         )
       : undefined;
   const deploying = rollouts(service !== undefined);
+  // Swarm runs a task with a mount on the node that holds its data, which
+  // Dokploy's default placement keeps on a manager. The next deploy applies
+  // the declared placement, or else the row's, which may never have been
+  // deployed, so it must be the one the service runs.
+  if (live.mountCount > 0) {
+    const next =
+      desired.swarm.placement === undefined ? live.placementSwarm : desired.swarm.placement;
+    const stays =
+      service === undefined
+        ? samePlacement(next, live.placementSwarm, live.mountCount)
+        : runsColumn("placement", next, service.settings.placement, live.mountCount);
+    if (!stays) return yield* new ApplicationUnsupported({ applicationId, field: "placement" });
+  }
 
   // State records the marker the row carries now; the new one only once
   // the row is seen to carry it.

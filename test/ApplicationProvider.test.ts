@@ -1052,7 +1052,8 @@ const gitOutput: ApplicationAttributes = {
  * whose `n`th deploy runs the row's image, or builds {@link BUILT} at
  * {@link commitOf} `n` for a Git source, with the row's Swarm settings and
  * labels as Dokploy applies them. `onSend` runs as each deploy is sent;
- * `apply` gives the row the service then runs.
+ * `apply` gives the row the service then runs, and the one it runs before
+ * the first deploy.
  */
 const gitDokploy = (
   start: Record<string, unknown>,
@@ -1061,7 +1062,7 @@ const gitDokploy = (
   apply: (row: Record<string, unknown>) => Record<string, unknown> = (row) => row,
 ) => {
   let row: Record<string, unknown> = detail(start);
-  let applied = row;
+  let applied = apply(row);
   let deploys = 0;
   const image = () => (row.sourceType === "docker" ? String(row.dockerImage) : BUILT);
   const time = "2026-11-30T02:46:27.570Z";
@@ -1477,6 +1478,40 @@ describe("Application Swarm settings", () => {
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "placement" });
       expect(written(fake.calls)).toEqual({});
     }),
+  );
+
+  it.live.each([
+    ["the props omit", undefined],
+    ["the props declare", { constraints: ["node.labels.zone==a"] }],
+  ] as const)(
+    "refuses to deploy an app with mounts under a saved placement %s that its service does not run",
+    ([, placement]) =>
+      Effect.gen(function* () {
+        // The placement was saved in Dokploy and never deployed: the service
+        // still runs Dokploy's default.
+        const fake = gitDokploy(
+          { mounts: [{ mountId: "m1" }], placementSwarm: { Constraints: ["node.labels.zone==a"] } },
+          {},
+          undefined,
+          (row) => ({ ...row, placementSwarm: null }),
+        );
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...output, serviceId: SERVICE_ID },
+            {
+              ...props,
+              source: { type: "docker", image: "traefik/whoami:v1.11" },
+              placement,
+              ...quickly,
+            },
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationUnsupported",
+          field: "placement",
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
   );
 
   it.live("keeps an app with mounts where Dokploy's default placement puts it", () =>
