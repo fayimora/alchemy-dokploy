@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ServiceSettings } from "../api/docker.ts";
 
 // Dokploy stores each Swarm setting as one column in Docker's spelling and
@@ -75,6 +76,13 @@ export const canonical = (value: unknown): string =>
       ? Object.fromEntries(Object.entries(item).toSorted(([a], [b]) => a.localeCompare(b)))
       : item,
   );
+
+/**
+ * An opaque revision of a setting: the SHA-256 of its canonical JSON, so a
+ * health check's command or a label's value never shows in it.
+ */
+export const revisionOf = (value: unknown): string =>
+  createHash("sha256").update(canonical(value)).digest("hex");
 
 /**
  * Whether every field of the two objects is equal, a missing one taken as

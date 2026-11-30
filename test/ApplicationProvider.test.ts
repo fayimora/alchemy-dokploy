@@ -4,8 +4,7 @@ import * as State from "alchemy/State";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import type { Application, ApplicationAttributes, ApplicationProps } from "../src/Application.ts";
-import { appNameBase, fingerprintOf } from "../src/Application.ts";
-import { canonical } from "../src/internal/Swarm.ts";
+import { appNameBase, fingerprintOf, swarmComponent } from "../src/Application.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import {
   DEFAULT_SWARM,
@@ -94,8 +93,8 @@ const output: ApplicationAttributes = {
   args: null,
   replicas: 1,
   resources: limits,
-  swarm: DEFAULT_SWARM,
-  labels: { team: "web" },
+  swarm: {},
+  labels: {},
   ports: [{ portId: "p1", published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
   rollout: fingerprintOf(
     { image: "traefik/whoami:v1.10", command: null, args: null, replicas: 1, resources: limits },
@@ -1383,9 +1382,7 @@ const settled: ApplicationAttributes = {
   swarm: attribute,
   rollout: {
     ...output.rollout!,
-    swarm: Object.fromEntries(
-      Object.entries(attribute).map(([key, value]) => [key, canonical(value)]),
-    ),
+    swarm: swarmComponent(attribute, undefined, undefined),
   },
 };
 
@@ -1400,7 +1397,7 @@ describe("Application Swarm settings", () => {
       expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
       expect(fake.bodies["application.update"]).toEqual([{ applicationId: "a1", ...columns }]);
       expect(result.swarm).toEqual(attribute);
-      expect(result.rollout?.swarm).toMatchObject({ stopGracePeriod: "5000000000" });
+      expect(result.rollout?.swarm).toEqual(settled.rollout?.swarm);
       expect(yield* diff(result, { ...props, ...settings }).pipe(provide(fake))).toBe(undefined);
     }),
   );
@@ -1590,7 +1587,7 @@ describe("Application labels", () => {
         expect(fake.bodies["application.update"]).toEqual([
           { applicationId: "a1", labelsSwarm: { ...labelled, tier: "1" } },
         ]);
-        expect(result).toMatchObject({ labels: { team: "web", tier: "1" }, labelKeys: ["tier"] });
+        expect(result).toMatchObject({ labels: { tier: "1" }, labelKeys: ["tier"] });
         expect(result.labelsUnsettled).toBe(undefined);
         expect(yield* diff(result, news).pipe(provide(fake))).toBe(undefined);
 
@@ -1690,7 +1687,7 @@ describe("Application labels", () => {
         { applicationId: "a1", labelsSwarm: labelled },
       ]);
       expect(written(next.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
-      expect(result).toMatchObject({ labels: { team: "web" } });
+      expect(result.labels).toEqual({});
       expect(result.labelKeys).toBe(undefined);
     }),
   );
@@ -1766,11 +1763,11 @@ describe("Application labels", () => {
     Effect.gen(function* () {
       const current: ApplicationAttributes = {
         ...output,
-        labels: { team: "web", tier: "1" },
+        labels: { tier: "1" },
         labelKeys,
         rollout: {
           ...output.rollout!,
-          ...(Object.keys(listed).length > 0 && { swarm: { labels: canonical(listed) } }),
+          swarm: swarmComponent({}, listed, undefined),
         },
       };
       const news = { ...props, labels: listed };
@@ -1800,6 +1797,40 @@ describe("Application adoption", () => {
         ports: [],
       });
       expect(result.rollout?.image).toBe("traefik/whoami:v1.10");
+    }),
+  );
+
+  it.effect("keeps a health check and labels it does not manage out of state and lookups", () =>
+    Effect.gen(function* () {
+      const canary = "canary-3f9a1c";
+      const command = `curl -H 'Authorization: Bearer ${canary}' http://127.0.0.1/`;
+      const live = detail({
+        ports: [],
+        healthCheckSwarm: { Test: ["CMD-SHELL", command] },
+        labelsSwarm: { token: canary },
+      });
+      const serialized = (value: unknown) => JSON.stringify(State.encodeState(value));
+
+      const fake = instance(routes(live));
+      const offered = yield* read(byId, {}, fake);
+      const claimed = yield* reconcile(candidate, byId).pipe(provide(fake));
+      const found = yield* Effect.flatMap(
+        providerOf<Application>("Dokploy.Application"),
+        (provider) => provider.lookup!({ applicationId: "a1" }),
+      ).pipe(provide(fake));
+      expect(claimed).toMatchObject({ claimed: true, swarm: {}, labels: {} });
+      for (const value of [offered, claimed, found]) {
+        expect(serialized(value)).not.toContain(canary);
+      }
+
+      // A managed health check is in the fingerprint only as a revision.
+      const managed = yield* reconcile(candidate, {
+        ...byId,
+        healthCheck: { test: ["CMD-SHELL", command] },
+      }).pipe(provide(instance(routes(live))));
+      expect(managed.swarm).toEqual({ healthCheck: { Test: ["CMD-SHELL", command] } });
+      expect(serialized(managed.rollout)).not.toContain(canary);
+      expect(serialized(managed.labels)).not.toContain(canary);
     }),
   );
 

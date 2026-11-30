@@ -65,7 +65,13 @@ import {
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
-import { canonical, runsColumn, samePlacement, type SwarmSettings } from "./internal/Swarm.ts";
+import {
+  canonical,
+  revisionOf,
+  runsColumn,
+  samePlacement,
+  type SwarmSettings,
+} from "./internal/Swarm.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import {
   MARKER_LABEL,
@@ -341,14 +347,18 @@ export interface RolloutFingerprint {
   /** What a Git source built, absent for a Docker image. */
   readonly source?: GitRollout;
   /**
-   * Each Swarm setting the props managed, as canonical JSON in Dokploy's
-   * form. Absent while they manage none.
+   * An opaque revision of each Swarm setting the props managed, and of the
+   * managed labels: the SHA-256 of its canonical JSON in Dokploy's form.
+   * Absent while they manage none.
    */
   readonly swarm?: Readonly<Record<string, string>>;
 }
 
-/** The Swarm settings an application row holds, in Docker's spelling; `null` is Dokploy's default. */
-export type ApplicationSwarm = { readonly [K in keyof SwarmSettings]-?: SwarmSettings[K] };
+/**
+ * The Swarm settings the props manage, as the application row holds them,
+ * in Docker's spelling; `null` is Dokploy's default.
+ */
+export type ApplicationSwarm = SwarmSettings;
 
 export interface ApplicationAttributes {
   applicationId: string;
@@ -368,9 +378,12 @@ export interface ApplicationAttributes {
   args: ReadonlyArray<string> | null;
   replicas: number;
   resources: ApplicationLimits;
-  /** The Swarm settings the application row holds. */
+  /**
+   * The Swarm settings the props manage, as the application row holds
+   * them. The others may hold secrets, so state never records them.
+   */
   swarm: ApplicationSwarm;
-  /** The Swarm labels the application row holds, without the ownership label. */
+  /** The labels in `labelKeys`, as the application row holds them. The others are never recorded. */
   labels: Readonly<Record<string, string>>;
   /**
    * The label keys this resource manages. While a reconcile that writes
@@ -1291,14 +1304,14 @@ export const swarmComponent = (
     ...Object.fromEntries(
       SWARM_KEYS.map((key) => [
         key,
-        swarm[key] === undefined ? previous?.[key] : canonical(swarm[key]),
+        swarm[key] === undefined ? previous?.[key] : revisionOf(swarm[key]),
       ]),
     ),
     labels:
       labels === undefined
         ? previous?.labels
         : Object.keys(labels).length > 0
-          ? canonical(labels)
+          ? revisionOf(labels)
           : undefined,
   };
   const component = Object.fromEntries(
@@ -1414,15 +1427,6 @@ const limitsOf = (live: ApplicationApi.ApplicationDetail): ApplicationLimits => 
 
 const LIMITS = ["memoryLimit", "memoryReservation", "cpuLimit", "cpuReservation"] as const;
 
-const swarmOf = (live: ApplicationApi.ApplicationDetail): ApplicationSwarm => ({
-  healthCheck: live.healthCheckSwarm,
-  restartPolicy: live.restartPolicySwarm,
-  updateConfig: live.updateConfigSwarm,
-  rollbackConfig: live.rollbackConfigSwarm,
-  placement: live.placementSwarm,
-  stopGracePeriod: live.stopGracePeriodSwarm,
-});
-
 const SWARM_COLUMNS = {
   healthCheck: "healthCheckSwarm",
   restartPolicy: "restartPolicySwarm",
@@ -1431,6 +1435,18 @@ const SWARM_COLUMNS = {
   placement: "placementSwarm",
   stopGracePeriod: "stopGracePeriodSwarm",
 } as const;
+
+type SwarmKey = (typeof SWARM_KEYS)[number];
+
+/** The keys of the settings `swarm` manages. */
+const managedKeys = (swarm: SwarmSettings): ReadonlyArray<SwarmKey> =>
+  SWARM_KEYS.filter((key) => swarm[key] !== undefined);
+
+/** The settings `keys` names, as the live row holds them. */
+const swarmOf = (
+  live: ApplicationApi.ApplicationDetail,
+  keys: ReadonlyArray<SwarmKey>,
+): ApplicationSwarm => Object.fromEntries(keys.map((key) => [key, live[SWARM_COLUMNS[key]]]));
 
 /** The managed Swarm settings in `swarm` that differ from `live`, each written whole. */
 const changedSwarm = (live: ApplicationSwarm, swarm: SwarmSettings): ApplicationApi.UpdateBuild =>
@@ -1489,9 +1505,15 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   claimed: attributes.claimed,
 });
 
+/**
+ * The attributes of `live`, with only the Swarm settings `swarmKeys` names
+ * and the labels `book` manages: a health check or label this resource
+ * does not manage may hold a secret, so it never reaches state.
+ */
 const toAttributes = (
   live: ApplicationApi.ApplicationDetail,
   book: Bookkeeping,
+  swarmKeys: ReadonlyArray<SwarmKey> = [],
 ): ApplicationAttributes => ({
   applicationId: live.applicationId,
   appName: live.appName,
@@ -1506,8 +1528,10 @@ const toAttributes = (
   args: live.args,
   replicas: live.replicas,
   resources: limitsOf(live),
-  swarm: swarmOf(live),
-  labels: withoutMarker(live.labelsSwarm),
+  swarm: swarmOf(live, swarmKeys),
+  labels: Object.fromEntries(
+    Object.entries(live.labelsSwarm ?? {}).filter(([key]) => book.labelKeys?.includes(key)),
+  ),
   ...book,
 });
 
@@ -1798,12 +1822,7 @@ const claim = Effect.fn(function* (input: Converge) {
   // A Git source counts as built at the declared revision, and the managed
   // Swarm settings as running what the row holds.
   const git = liveGit(live);
-  const liveSettings = swarmOf(live);
-  const managed = Object.fromEntries(
-    SWARM_KEYS.flatMap((key) =>
-      input.desired.swarm[key] === undefined ? [] : [[key, liveSettings[key]]],
-    ),
-  );
+  const swarmKeys = managedKeys(input.desired.swarm);
   const rollout = fingerprintOf(
     {
       image: live.sourceType === "docker" ? (live.dockerImage ?? "") : "",
@@ -1815,23 +1834,30 @@ const claim = Effect.fn(function* (input: Converge) {
     envRevision ?? "unmanaged",
     [],
     git && gitRollout(git, live.createEnvFile, input.desired.git?.revision ?? null),
-    swarmComponent(managed, undefined, undefined),
+    swarmComponent(swarmOf(live, swarmKeys), undefined, undefined),
   );
-  return toAttributes(live, {
-    envRevision,
-    ports: [],
-    rollout,
-    markerValue: value,
-    target: stamp,
-    adopted: current.adopted,
-    claimed: true,
-  });
+  return toAttributes(
+    live,
+    {
+      envRevision,
+      ports: [],
+      rollout,
+      markerValue: value,
+      target: stamp,
+      adopted: current.adopted,
+      claimed: true,
+    },
+    swarmKeys,
+  );
 });
 
 /** Every later reconcile: config, then ports, then the rollout, under the application's lock. */
 const converge = Effect.fn(function* (input: Converge) {
   const { current, desired, news, owner, stamp, session } = input;
   const applicationId = current.applicationId;
+  const swarmKeys = managedKeys(desired.swarm);
+  const attributes = (row: ApplicationApi.ApplicationDetail, book: Bookkeeping) =>
+    toAttributes(row, book, swarmKeys);
   const target = yield* Target;
   yield* readLive(current, news);
   // Earlier deploys finish before anything is written, so none of them
@@ -1895,7 +1921,7 @@ const converge = Effect.fn(function* (input: Converge) {
     ...(live.replicas === desired.replicas ? {} : { replicas: desired.replicas }),
     ...changedLimits(limitsOf(live), desired.resources),
     ...sourceChange(live, desired, envFile),
-    ...changedSwarm(swarmOf(live), desired.swarm),
+    ...changedSwarm(swarmOf(live, swarmKeys), desired.swarm),
   };
   const config = {
     ...(live.name === name ? {} : { name }),
@@ -1997,7 +2023,7 @@ const converge = Effect.fn(function* (input: Converge) {
         portsUnsettled: settling.length > 0 ? settling : undefined,
       };
     }
-    yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
+    yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
   }
   if (relabel) {
     // Dokploy replaces the whole map, so it is built from the latest read,
@@ -2012,13 +2038,13 @@ const converge = Effect.fn(function* (input: Converge) {
         labelKeys: nonEmpty([...new Set([...labelKeys, ...Object.keys(desired.labels ?? {})])]),
         labelsUnsettled: nonEmpty(removedLabels),
       };
-      yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
+      yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
     }
     yield* ApplicationApi.update({ applicationId, labelsSwarm: labelled(fresh.labelsSwarm) });
     witness = expected;
     const labeled = yield* guard;
     book = { ...book, markerValue: expected };
-    yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(labeled, book));
+    yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(labeled, book));
   }
   // One write holds the source, the build, the env-file setting and the
   // rest of the config, so no deploy ever builds or runs half of them.
@@ -2049,7 +2075,7 @@ const converge = Effect.fn(function* (input: Converge) {
         ports,
         portsUnsettled: book.portsUnsettled?.filter((key) => key !== portKey(port)),
       };
-      yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
+      yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
     }
   }
   if (portPlan.siblings.length > 0) {
@@ -2076,7 +2102,7 @@ const converge = Effect.fn(function* (input: Converge) {
                 input.fqn,
                 TYPE,
                 input.instanceId,
-                toAttributes(live, book),
+                attributes(live, book),
               );
             })
           : Effect.void;
@@ -2112,7 +2138,7 @@ const converge = Effect.fn(function* (input: Converge) {
   }
 
   const after = writes ? yield* ApplicationApi.one(applicationId) : live;
-  return toAttributes(after, {
+  return attributes(after, {
     ...book,
     envRevision,
     ports,
@@ -2373,7 +2399,9 @@ export const ApplicationProvider = () =>
       const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
         const live = yield* findApplication(output.applicationId);
-        return live === undefined ? undefined : toAttributes(live, bookkeeping(output));
+        return live === undefined
+          ? undefined
+          : toAttributes(live, bookkeeping(output), managedKeys(output.swarm ?? {}));
       }
       if (olds === undefined) return undefined;
       const owner = yield* currentOwner(fqn);
