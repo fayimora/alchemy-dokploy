@@ -1,5 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Data, Redacted, Schema, SchemaGetter } from "effect";
+import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 
 /** No environment with this id exists in the caller's organization. */
@@ -165,6 +165,48 @@ export const tree = (environmentId: string) =>
   Dokploy.environment
     .getEnvironment({ environmentId })
     .pipe(query("environment.one", EnvironmentTree, missing(environmentId)));
+
+/** An application as an environment lists it: its ids and nothing else. */
+export const ApplicationEntry = Schema.Struct({
+  applicationId: Schema.String,
+  appName: Schema.String,
+  name: Schema.String,
+});
+export type ApplicationEntry = typeof ApplicationEntry.Type;
+
+// `environment.one` lists applications without `appName`; `project.one`
+// lists them with it (`findProjectById`, `serviceColumns`).
+const ProjectApplications = Schema.Struct({
+  environments: Schema.Array(
+    Schema.Struct({
+      environmentId: Schema.String,
+      applications: Schema.Array(ApplicationEntry),
+    }),
+  ),
+});
+
+/**
+ * The applications of an environment with their `appName`. It reads the
+ * environment, then its project, which is the only read that lists
+ * `appName`; a project that is gone in between means the environment is
+ * gone too. For a key that is not an owner or admin, Dokploy leaves out the
+ * applications the key cannot see.
+ */
+export const applications = (environmentId: string) =>
+  Effect.gen(function* () {
+    const environment = yield* one(environmentId);
+    const project = yield* Dokploy.project.getProject({ projectId: environment.projectId }).pipe(
+      query(
+        "project.one",
+        ProjectApplications,
+        whenNotFound(/^Project not found$/, () => new EnvironmentNotFound({ environmentId })),
+      ),
+    );
+    const listed = project.environments.find((entry) => entry.environmentId === environmentId);
+    return listed === undefined
+      ? yield* new EnvironmentNotFound({ environmentId })
+      : listed.applications;
+  });
 
 /** The environments of a project. An unknown project id gives an empty list. */
 export const byProjectId = (projectId: string) =>

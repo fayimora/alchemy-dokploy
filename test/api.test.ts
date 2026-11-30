@@ -1,6 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
 import { Cause, Effect, Exit, Layer, Logger, Redacted, References, Tracer } from "effect";
+import * as DockerApi from "../src/api/docker.ts";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import { RequestFailed } from "../src/api/errors.ts";
 import { isDokployRefusal } from "../src/api/operation.ts";
@@ -536,6 +537,59 @@ describe("tracing", () => {
       // The provider's own span records the failure, in its own words.
       const own = traced.spans.find((span) => span.name === "Dokploy.project.update");
       expect(own === undefined ? "" : exported(own)).toContain("Dokploy.RequestFailed");
+    }),
+  );
+});
+
+describe("service inspection", () => {
+  it.effect("neither logs nor traces the env a service spec holds", () =>
+    Effect.gen(function* () {
+      const canary = "alchemy-test-inspect-canary-2a7c";
+      const appName = "alchemy-test-inspect-hdvif7";
+      const inspect = fixtureReply("deploy/docker.getConfig.service-update");
+      const body = structuredClone(inspect.body) as any;
+      // Docker merges the application's env into the spec, secrets included.
+      body.Spec.TaskTemplate.ContainerSpec.Env = [`APP_SECRET=${canary}`];
+      body.PreviousSpec.TaskTemplate.ContainerSpec.Env = [`APP_SECRET=${canary}`];
+      const task = fixtureReply("deploy/docker.getConfig.healthy");
+      const taskBody = structuredClone(task.body) as any;
+      taskBody.Spec.ContainerSpec.Env = [`APP_SECRET=${canary}`];
+      let reply: Reply = { status: 200, body };
+      const logged: Array<string> = [];
+      const collector = Logger.make((options) => {
+        logged.push(`${Logger.formatLogFmt.log(options)}\n${Logger.formatJson.log(options)}`);
+      });
+      const debug = Layer.mergeAll(
+        fakeDokploy({ "docker.getConfig": () => reply }).layer,
+        Logger.layer([collector]),
+        Layer.succeed(References.MinimumLogLevel, "Debug"),
+        yield* telemetryDebug,
+      );
+
+      // The same call straight through the SDK logs and traces the env, so the captures work.
+      const raw = recordingTracer();
+      yield* Dokploy.docker
+        .getDockerConfig({ containerId: appName })
+        .pipe(Effect.withTracer(raw.tracer), Effect.provide(debug));
+      expect(logged.some((line) => line.includes(canary))).toBe(true);
+
+      logged.length = 0;
+      const traced = recordingTracer();
+      const service = yield* DockerApi.service(appName).pipe(
+        Effect.withTracer(traced.tracer),
+        Effect.provide(debug),
+      );
+      reply = { status: 200, body: taskBody };
+      const spec = yield* DockerApi.taskSpec("t1").pipe(
+        Effect.withTracer(traced.tracer),
+        Effect.provide(debug),
+      );
+      expect(service).toMatchObject({ forceUpdate: 1, image: "traefik/whoami:v1.11" });
+      expect(spec).toMatchObject({ forceUpdate: 0 });
+      expect(JSON.stringify([service, spec])).not.toContain(canary);
+      expect(logged.some((line) => line.includes(canary))).toBe(false);
+      expect(traced.spans.some((span) => exported(span).includes(canary))).toBe(false);
+      expect(traced.spans.some((span) => span.name === "Dokploy.docker.getConfig")).toBe(true);
     }),
   );
 });

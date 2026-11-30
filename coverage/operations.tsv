@@ -18,11 +18,11 @@ environment.remove	POST	deleteEnvironment	resource-lifecycle	yes	Delete empty no
 environment.update	POST	updateEnvironment	resource-lifecycle	yes	Change metadata or shared env. `apps/dokploy/server/api/routers/environment.ts:210`	tested
 environment.duplicate	POST	duplicateEnvironment	action	yes	Copy metadata and env, not services. `apps/dokploy/server/api/routers/environment.ts:277`	missing
 environment.search	GET	searchEnvironment	resource-lifecycle	yes	Paginated summaries. `apps/dokploy/server/api/routers/environment.ts:324`	missing
-application.create	POST	createApplication	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/application.ts:97`	missing
+application.create	POST	createApplication	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/application.ts:97`	implemented
 application.deployNginxQuickstart	POST	deployApplicationNginxQuickstart	internal	yes	Opinionated onboarding flow; creates and queues sample. `apps/dokploy/server/api/routers/application.ts:157`	missing
-application.one	GET	getApplication	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/application.ts:273`	missing
+application.one	GET	getApplication	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/application.ts:273`	implemented
 application.reload	POST	reloadApplication	action	yes	Reapply Swarm runtime config. `apps/dokploy/server/api/routers/application.ts:330`	missing
-application.delete	POST	deleteApplication	resource-lifecycle	yes	Delete row and attempt runtime cleanup. `apps/dokploy/server/api/routers/application.ts:359`	missing
+application.delete	POST	deleteApplication	resource-lifecycle	yes	Delete row and attempt runtime cleanup. `apps/dokploy/server/api/routers/application.ts:359`	implemented
 application.stop	POST	stopApplication	action	yes	Stop service. `apps/dokploy/server/api/routers/application.ts:424`	missing
 application.start	POST	startApplication	action	yes	Start service. `apps/dokploy/server/api/routers/application.ts:446`	missing
 application.redeploy	POST	redeployApplication	action	yes	Build from existing checkout. `apps/dokploy/server/api/routers/application.ts:468`	missing
@@ -32,13 +32,13 @@ application.saveGithubProvider	POST	saveApplicationGithubProvider	resource-lifec
 application.saveGitlabProvider	POST	saveApplicationGitlabProvider	resource-lifecycle	yes	Configure GitLab source. `apps/dokploy/server/api/routers/application.ts:585`	missing
 application.saveBitbucketProvider	POST	saveApplicationBitbucketProvider	resource-lifecycle	yes	Configure Bitbucket source. `apps/dokploy/server/api/routers/application.ts:613`	missing
 application.saveGiteaProvider	POST	saveApplicationGiteaProvider	resource-lifecycle	yes	Configure Gitea source. `apps/dokploy/server/api/routers/application.ts:640`	missing
-application.saveDockerProvider	POST	saveApplicationDockerProvider	resource-lifecycle	yes	Configure Docker source. `apps/dokploy/server/api/routers/application.ts:666`	missing
+application.saveDockerProvider	POST	saveApplicationDockerProvider	resource-lifecycle	yes	Configure Docker source. `apps/dokploy/server/api/routers/application.ts:666`	implemented
 application.saveGitProvider	POST	saveApplicationGitProvider	resource-lifecycle	yes	Configure plain Git source. `apps/dokploy/server/api/routers/application.ts:688`	missing
 application.disconnectGitProvider	POST	disconnectApplicationGitProvider	resource-lifecycle	yes	Reset source configuration. `apps/dokploy/server/api/routers/application.ts:713`	missing
 application.markRunning	POST	markApplicationRunning	internal	yes	Marks status only, not a deploy. `apps/dokploy/server/api/routers/application.ts:765`	missing
-application.update	POST	updateApplication	resource-lifecycle	yes	Patch desired-state fields. `apps/dokploy/server/api/routers/application.ts:780`	missing
+application.update	POST	updateApplication	resource-lifecycle	yes	Patch desired-state fields. `apps/dokploy/server/api/routers/application.ts:780`	implemented
 application.refreshToken	POST	refreshApplicationToken	action	yes	Rotate webhook token. `apps/dokploy/server/api/routers/application.ts:862`	missing
-application.deploy	POST	deployApplication	action	yes	Fetch/build and roll out. `apps/dokploy/server/api/routers/application.ts:880`	missing
+application.deploy	POST	deployApplication	action	yes	Fetch/build and roll out. `apps/dokploy/server/api/routers/application.ts:880`	implemented
 application.cleanQueues	POST	cleanApplicationQueues	action	yes	Drop waiting work. `apps/dokploy/server/api/routers/application.ts:924`	missing
 application.clearDeployments	POST	clearApplicationDeployments	internal	yes	Historical log housekeeping. `apps/dokploy/server/api/routers/application.ts:932`	missing
 application.killBuild	POST	killApplicationBuild	action	yes	Signal active build process. `apps/dokploy/server/api/routers/application.ts:948`	missing
@@ -92,10 +92,10 @@ domain.toggleEnable	POST	toggleDomainEnable	resource-lifecycle	yes	Flip enabled;
 domain.one	GET	getDomain	resource-lifecycle	yes	Read route. `apps/dokploy/server/api/routers/domain.ts:260`	missing
 domain.delete	POST	deleteDomain	resource-lifecycle	yes	Delete route. `apps/dokploy/server/api/routers/domain.ts:277`	missing
 domain.validateDomain	POST	validateDomain	action	yes	Resolve DNS/check targets, no write. `apps/dokploy/server/api/routers/domain.ts:311`	missing
-port.create	POST	createPort	resource-lifecycle	yes	Create published port. `apps/dokploy/server/api/routers/port.ts:18`	missing
+port.create	POST	createPort	resource-lifecycle	yes	Create published port. `apps/dokploy/server/api/routers/port.ts:18`	implemented
 port.one	GET	getPort	resource-lifecycle	yes	Read port. `apps/dokploy/server/api/routers/port.ts:41`	missing
-port.delete	POST	deletePort	resource-lifecycle	yes	Delete desired port. `apps/dokploy/server/api/routers/port.ts:60`	missing
-port.update	POST	updatePort	resource-lifecycle	yes	Set port tuple. `apps/dokploy/server/api/routers/port.ts:87`	missing
+port.delete	POST	deletePort	resource-lifecycle	yes	Delete desired port. `apps/dokploy/server/api/routers/port.ts:60`	implemented
+port.update	POST	updatePort	resource-lifecycle	yes	Set port tuple. `apps/dokploy/server/api/routers/port.ts:87`	implemented
 mounts.create	POST	createMount	resource-lifecycle	yes	Create mount or managed file. `apps/dokploy/server/api/routers/mount.ts:31`	missing
 mounts.remove	POST	deleteMount	resource-lifecycle	yes	Delete mount and managed file if applicable. `apps/dokploy/server/api/routers/mount.ts:53`	missing
 mounts.one	GET	getMount	resource-lifecycle	yes	Read mount metadata/config. `apps/dokploy/server/api/routers/mount.ts:79`	missing
@@ -111,11 +111,11 @@ security.create	POST	createSecurity	resource-lifecycle	yes	Create basic auth ent
 security.one	GET	getSecurity	resource-lifecycle	yes	Read basic auth row. `apps/dokploy/server/api/routers/security.ts:33`	missing
 security.delete	POST	deleteSecurity	resource-lifecycle	yes	Delete entry/middleware. `apps/dokploy/server/api/routers/security.ts:43`	missing
 security.update	POST	updateSecurity	resource-lifecycle	yes	Replace credentials/middleware. `apps/dokploy/server/api/routers/security.ts:59`	missing
-deployment.all	GET	listDeployments	action	yes	Observe application rollout history. `apps/dokploy/server/api/routers/deployment.ts:46`	missing
+deployment.all	GET	listDeployments	action	yes	Observe application rollout history. `apps/dokploy/server/api/routers/deployment.ts:46`	implemented
 deployment.allByCompose	GET	listDeploymentsByCompose	action	yes	Observe Compose rollout history. `apps/dokploy/server/api/routers/deployment.ts:55`	missing
 deployment.allByServer	GET	listDeploymentsByServer	internal	yes	Server maintenance history, not service deploy waiter. `apps/dokploy/server/api/routers/deployment.ts:63`	missing
 deployment.allCentralized	GET	listDeploymentsCentralized	internal	yes	Dashboard cross-service aggregate, no stable per-resource selector. `apps/dokploy/server/api/routers/deployment.ts:75`	missing
-deployment.queueList	GET	getDeploymentQueueList	action	yes	Inspect transient deployment work. `apps/dokploy/server/api/routers/deployment.ts:89`	missing
+deployment.queueList	GET	getDeploymentQueueList	action	yes	Inspect transient deployment work. `apps/dokploy/server/api/routers/deployment.ts:89`	implemented
 deployment.allByType	GET	listDeploymentsByType	action	yes	Observe selected service/job history. `apps/dokploy/server/api/routers/deployment.ts:148`	missing
 deployment.killProcess	POST	killDeploymentProcess	action	yes	Signal running PID. `apps/dokploy/server/api/routers/deployment.ts:226`	missing
 deployment.removeDeployment	POST	removeDeployment	internal	yes	Delete history, not workload state. `apps/dokploy/server/api/routers/deployment.ts:262`	missing
@@ -173,11 +173,11 @@ docker.startContainer	POST	startDockerContainer	binding	yes	Start runtime contai
 docker.stopContainer	POST	stopDockerContainer	binding	yes	Stop runtime container. `apps/dokploy/server/api/routers/docker.ts:137`	missing
 docker.killContainer	POST	killDockerContainer	binding	yes	Signal runtime container. `apps/dokploy/server/api/routers/docker.ts:164`	missing
 docker.removeContainer	POST	removeDockerContainer	binding	yes	Remove runtime container. `apps/dokploy/server/api/routers/docker.ts:191`	missing
-docker.getConfig	GET	getDockerConfig	binding	yes	Inspect runtime config. `apps/dokploy/server/api/routers/docker.ts:218`	missing
+docker.getConfig	GET	getDockerConfig	binding	yes	Inspect runtime config. `apps/dokploy/server/api/routers/docker.ts:218`	implemented
 docker.getContainersByAppNameMatch	GET	getDockerContainersByAppNameMatch	binding	yes	Name-filtered runtime discovery. `apps/dokploy/server/api/routers/docker.ts:239`	missing
 docker.getContainersByAppLabel	GET	getDockerContainersByAppLabel	binding	yes	Label-filtered runtime discovery. `apps/dokploy/server/api/routers/docker.ts:262`	missing
 docker.getStackContainersByAppName	GET	getDockerStackContainersByAppName	binding	yes	Discover stack containers. `apps/dokploy/server/api/routers/docker.ts:285`	missing
-docker.getServiceContainersByAppName	GET	getDockerServiceContainersByAppName	binding	yes	Discover Swarm service containers. `apps/dokploy/server/api/routers/docker.ts:303`	missing
+docker.getServiceContainersByAppName	GET	getDockerServiceContainersByAppName	binding	yes	Discover Swarm service containers. `apps/dokploy/server/api/routers/docker.ts:303`	implemented
 docker.uploadFileToContainer	POST	uploadDockerFileToContainer	binding	yes	Upload runtime file. `apps/dokploy/server/api/routers/docker.ts:321`	missing
 docker.listContainerFiles	GET	listDockerContainerFiles	binding	yes	List runtime directory. `apps/dokploy/server/api/routers/docker.ts:355`	missing
 docker.readContainerFile	GET	readDockerContainerFile	binding	yes	Read runtime file. `apps/dokploy/server/api/routers/docker.ts:381`	missing
