@@ -1,0 +1,18 @@
+{
+  "operation": "compose.getConvertedCompose",
+  "variant": "https",
+  "method": "GET",
+  "path": "/api/compose.getConvertedCompose",
+  "request": {
+    "composeId": "CpL5PS3-dyjyKawv-0mWR"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2430,
+  "kept": ["$"],
+  "sample": "services:\n  web:\n    image: traefik/whoami:v1.11\n    environment:\n      WHOAMI_NAME: alchemy-test-https\n      ALCHEMY_TEST_SECRET: ${ALCHEMY_TEST_SECRET:-unset}\n    labels:\n      alchemy.test.owner: alchemy-test-compose-owner-07e9689b\n      traefik.enable: \"true\"\n      traefik.docker.network: dokploy-network\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-619-web.rule: Host(`alchemy-test-compose-plain-d19b1a07.invalid`)\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-619-web.entrypoints: web\n      traefik.http.services.alchemy-test-compose-https-n4dl1a-619-web.loadbalancer.server.port: \"80\"\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-619-web.service: alchemy-test-compose-https-n4dl1a-619-web\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-web.rule: Host(`alchemy-test-compose-secure-a2c1b9b7.invalid`) && PathPrefix(`/alchemy-test`)\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-web.entrypoints: web\n      traefik.http.services.alchemy-test-compose-https-n4dl1a-620-web.loadbalancer.server.port: \"80\"\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-web.service: alchemy-test-compose-https-n4dl1a-620-web\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-web.middlewares: redirect-to-https@file\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-websecure.rule: Host(`alchemy-test-compose-secure-a2c1b9b7.invalid`) && PathPrefix(`/alchemy-test`)\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-websecure.entrypoints: websecure\n      traefik.http.services.alchemy-test-compose-https-n4dl1a-620-websecure.loadbalancer.server.port: \"80\"\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-websecure.service: alchemy-test-compose-https-n4dl1a-620-websecure\n      traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-websecure.tls: \"true\"\n      dokploy.organization.id: Q0rhyolKxNbedLPQkai8I\n      dokploy.project.id: 96pO5moabRdyIbdtfe5jl\n      dokploy.project: alchemy-test-compose-https\n      dokploy.environment.id: nboKwFYEgkE7c90a1H8Tp\n      dokploy.environment: production\n      dokploy.application.id: CpL5PS3-dyjyKawv-0mWR\n      dokploy.application: alchemy-test-compose-https\n      dokploy.service: web\n    networks:\n      - dokploy-network\n      - default\nnetworks:\n  dokploy-network:\n    external: true\n",
+  "fields": {
+    "$": "string"
+  }
+}

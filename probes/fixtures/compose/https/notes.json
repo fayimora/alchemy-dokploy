@@ -1,0 +1,25 @@
+{
+  "part": "https",
+  "date": "2026-11-30",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q15",
+      "claim": "An HTTPS Compose domain with `certificateType` `none` gets two routers, `<appName>-<uniqueConfigKey>-web` with the `redirect-to-https@file` middleware and `<appName>-<uniqueConfigKey>-websecure` with `tls=true`, each linked to its own service on the domain's port, next to `traefik.enable=true` and `traefik.docker.network=dokploy-network`; turning HTTPS off and deploying removes the `websecure` router and the redirect.",
+      "verdict": "confirmed",
+      "evidence": "`domain.create` with `https` true and `certificateType` `none` answered 200 with an object (`https/domain.create.https.json`), next to an HTTP domain on the same service. `compose.getConvertedCompose` then held `websecure`: true, `redirect-to-https@file`: true (`https/compose.getConvertedCompose.https.json`). The deploy went `running` then `done`; the web container's Traefik labels were `traefik.docker.network=dokploy-network`, `traefik.enable=true`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-619-web.entrypoints=web`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-619-web.rule=Host(`alchemy-test-compose-plain-d19b1a07.invalid`)`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-619-web.service=alchemy-test-compose-https-n4dl1a-619-web`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-web.entrypoints=web`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-web.middlewares=redirect-to-https@file`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-web.rule=Host(`alchemy-test-compose-secure-a2c1b9b7.invalid`) && PathPrefix(`/alchemy-test`)`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-web.service=alchemy-test-compose-https-n4dl1a-620-web`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-websecure.entrypoints=websecure`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-websecure.rule=Host(`alchemy-test-compose-secure-a2c1b9b7.invalid`) && PathPrefix(`/alchemy-test`)`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-websecure.service=alchemy-test-compose-https-n4dl1a-620-websecure`, `traefik.http.routers.alchemy-test-compose-https-n4dl1a-620-websecure.tls=true`, `traefik.http.services.alchemy-test-compose-https-n4dl1a-619-web.loadbalancer.server.port=80`, `traefik.http.services.alchemy-test-compose-https-n4dl1a-620-web.loadbalancer.server.port=80`, `traefik.http.services.alchemy-test-compose-https-n4dl1a-620-websecure.loadbalancer.server.port=80` (`https/docker.getConfig.https.json`), and they equal what `createDomainLabels` gives for both domains: true. Through Traefik on port 13080, the HTTP host answered `200 alchemy-test-https`; the HTTPS host answered 301 with `Location` `https://alchemy-test-compose-secure-a2c1b9b7.invalid/alchemy-test`. `domain.update` with `https` false answered 200 with an object (`https/domain.update.https-off.json`); after the next deploy (`running` then `done`) the web container was new: true, and its Traefik labels equal the HTTP-only set: true; `websecure` keys left: none (`https/docker.getConfig.https-off.json`). The host then answered `200 alchemy-test-https`."
+    }
+  ],
+  "sections": [
+    {
+      "name": "HTTPS domains",
+      "items": [
+        {
+          "topic": "Redirects and certificates",
+          "evidence": "A Compose domain has no redirect setting of its own: `https` true is the redirect, through the `redirect-to-https@file` middleware on the `web` router, which Traefik's file configuration defines. With `certificateType` `letsencrypt` the `websecure` router gets `tls.certresolver=letsencrypt` in place of `tls=true` (from source; not run here, since it would ask Let's Encrypt for a `.invalid` host)."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), 0 of them this probe's, and `tag.all` 0 tag(s) (`https/project.all.after-cleanup.json`, `https/tag.all.after-cleanup.json`). The final sweep removed 1 project(s), 1 Compose service(s) and 0 application(s). Containers of this part left: none; volumes named `alchemy-test-compose-*` left: none; networks: none; host schedules: 0."
+}

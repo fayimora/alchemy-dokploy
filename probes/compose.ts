@@ -1,8 +1,8 @@
 /**
  * Probe Dokploy's Compose services and the resources around them: create,
  * deploy and what runs, failing deploys, removal with and without
- * `deleteVolumes`, a Git source, schedules, networks, Docker volumes and
- * patches. Writes fixtures under `probes/fixtures/compose/<part>/` and the
+ * `deleteVolumes`, a Git source, schedules, networks, Docker volumes,
+ * patches and HTTPS domains. Writes fixtures under `probes/fixtures/compose/<part>/` and the
  * Compose part of `probes/RESULTS.md`.
  *
  * Run with `mise exec -- pnpm probes:compose`, holding the shared live
@@ -13,7 +13,7 @@
  * removes everything it made, as well as leftovers of a run that crashed.
  *
  * Each part runs on its own: pass part names (`deploy`, `failures`,
- * `remove`, `git`, `schedules`, `docker`, `patch`) to run only those. A part
+ * `remove`, `git`, `schedules`, `docker`, `patch`, `https`) to run only those. A part
  * saves its findings in `notes.json` beside its fixtures, and every run
  * rebuilds the Compose part of `RESULTS.md` from the notes of all parts.
  */
@@ -66,7 +66,16 @@ interface Notes {
   readonly cleanup: string;
 }
 
-const PARTS = ["deploy", "failures", "remove", "git", "schedules", "docker", "patch"] as const;
+const PARTS = [
+  "deploy",
+  "failures",
+  "remove",
+  "git",
+  "schedules",
+  "docker",
+  "patch",
+  "https",
+] as const;
 type Part = (typeof PARTS)[number];
 
 /** Every name this script creates starts with this, so a later run can sweep leftovers. */
@@ -227,6 +236,8 @@ interface HttpAnswer {
   /** The `Name:` line whoami prints, when it answered. */
   readonly name: string | undefined;
   readonly body: string;
+  /** The `Location` header of a redirect. */
+  readonly location: string | undefined;
 }
 
 const httpGet = (host: string, path = "/"): Promise<HttpAnswer> =>
@@ -253,12 +264,13 @@ const httpGet = (host: string, path = "/"): Promise<HttpAnswer> =>
             status: response.statusCode ?? 0,
             name: line?.slice("Name: ".length).trim(),
             body,
+            location: response.headers.location,
           });
         });
       },
     );
     req.on("timeout", () => req.destroy());
-    req.on("error", () => resolve({ status: -1, name: undefined, body: "" }));
+    req.on("error", () => resolve({ status: -1, name: undefined, body: "", location: undefined }));
     req.end();
   });
 
@@ -2451,6 +2463,165 @@ const patchPart = async (environmentId: string): Promise<void> => {
 };
 
 // ---------------------------------------------------------------------------
+// Part: HTTPS domains.
+
+interface RouteDomain {
+  readonly uniqueConfigKey: number;
+  readonly host: string;
+  readonly path: string;
+  readonly port: number;
+  readonly https: boolean;
+  readonly certificateType: string;
+}
+
+/**
+ * The router labels Dokploy's `createDomainLabels` writes for a domain
+ * with no custom entrypoint, middlewares, `stripPath` or `internalPath`,
+ * as read from its source.
+ */
+const sourceLabels = (appName: string, domain: RouteDomain): Record<string, string> => {
+  const labels: Record<string, string> = {};
+  for (const entrypoint of domain.https ? ["web", "websecure"] : ["web"]) {
+    const router = `${appName}-${domain.uniqueConfigKey}-${entrypoint}`;
+    const prefix = domain.path !== "/" ? ` && PathPrefix(\`${domain.path}\`)` : "";
+    labels[`traefik.http.routers.${router}.rule`] = `Host(\`${domain.host}\`)${prefix}`;
+    labels[`traefik.http.routers.${router}.entrypoints`] = entrypoint;
+    labels[`traefik.http.services.${router}.loadbalancer.server.port`] = String(domain.port);
+    labels[`traefik.http.routers.${router}.service`] = router;
+    if (entrypoint === "web" && domain.https) {
+      labels[`traefik.http.routers.${router}.middlewares`] = "redirect-to-https@file";
+    }
+    if (entrypoint === "websecure") {
+      if (domain.certificateType === "letsencrypt") {
+        labels[`traefik.http.routers.${router}.tls.certresolver`] = "letsencrypt";
+      } else {
+        labels[`traefik.http.routers.${router}.tls`] = "true";
+      }
+    }
+  }
+  return labels;
+};
+
+const traefikLabels = (labels: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(labels)
+      .filter(([key]) => key.startsWith("traefik."))
+      .toSorted(([left], [right]) => left.localeCompare(right)),
+  );
+
+const httpsPart = async (environmentId: string): Promise<void> => {
+  const SECTION = "HTTPS domains";
+  // The provider writes its labels as a mapping, so the file has one.
+  const { ref } = await createCompose(
+    environmentId,
+    "https",
+    "docker-compose",
+    webFile({ name: "alchemy-test-https", marker: `${PREFIX}owner-${suffix()}` }),
+  );
+  const domainInput = (host: string, path: string, https: boolean) => ({
+    host,
+    path,
+    port: 80,
+    https,
+    certificateType: "none",
+    composeId: ref.id,
+    serviceName: "web",
+    domainType: "compose",
+  });
+  const routeOf = (body: unknown): RouteDomain => ({
+    uniqueConfigKey: Number(field(body, "uniqueConfigKey")),
+    host: String(field(body, "host")),
+    path: String(field(body, "path")),
+    port: Number(field(body, "port")),
+    https: field(body, "https") === true,
+    certificateType: String(field(body, "certificateType")),
+  });
+  const plainHost = newHost("plain");
+  const secureHost = newHost("secure");
+  const plain = ok(await call("POST", "domain.create", domainInput(plainHost, "/", false)));
+  const secure = ok(
+    await call("POST", "domain.create", domainInput(secureHost, "/alchemy-test", true)),
+  );
+  const secureFixture = fixture(secure, DOMAIN_KEEP, "https");
+  const secureId = stringField(secure.body, "domainId");
+  const converted = ok(await call("GET", "compose.getConvertedCompose", { composeId: ref.id }));
+  const convertedFixture = fixture(converted, ["$"], "https");
+  const convertedText = typeof converted.body === "string" ? converted.body : "";
+
+  const first = await deploy(ref, "https");
+  const running = await waitProject(ref, allRunning(1), first.sent, 90_000);
+  const web = containerOf(running.last, "web");
+  if (web === undefined) throw new Error("the HTTPS deploy left no running web container.");
+  const webFixture = fixture(web.exchange, web.keep, "https");
+  const expected = traefikLabels({
+    "traefik.enable": "true",
+    "traefik.docker.network": "dokploy-network",
+    ...sourceLabels(ref.appName, routeOf(plain.body)),
+    ...sourceLabels(ref.appName, routeOf(secure.body)),
+  });
+  const actual = traefikLabels(web.labels);
+  const matches = JSON.stringify(actual) === JSON.stringify(expected);
+  const served = await waitHttp(
+    plainHost,
+    (item) => item.name === "alchemy-test-https",
+    first.sent,
+  );
+  const redirect = await httpGet(secureHost, "/alchemy-test");
+
+  const updated = ok(
+    await call("POST", "domain.update", {
+      domainId: secureId,
+      ...domainInput(secureHost, "/alchemy-test", false),
+    }),
+  );
+  const updatedFixture = fixture(updated, DOMAIN_KEEP, "https-off");
+  const second = await deploy(ref, "https-off");
+  const after = await waitProject(
+    ref,
+    (state) => allRunning(1)(state) && containerOf(state, "web")?.id !== web.id,
+    second.sent,
+    90_000,
+  );
+  const webAfter = containerOf(after.last, "web");
+  const webAfterFixture =
+    webAfter === undefined ? "none" : fixture(webAfter.exchange, webAfter.keep, "https-off");
+  const expectedAfter = traefikLabels({
+    "traefik.enable": "true",
+    "traefik.docker.network": "dokploy-network",
+    ...sourceLabels(ref.appName, routeOf(plain.body)),
+    ...sourceLabels(ref.appName, routeOf(updated.body)),
+  });
+  const actualAfter = traefikLabels(webAfter?.labels ?? {});
+  const matchesAfter = JSON.stringify(actualAfter) === JSON.stringify(expectedAfter);
+  const servedAfter = await waitHttp(
+    secureHost,
+    (item) => item.name === "alchemy-test-https",
+    second.sent,
+    30_000,
+    "/alchemy-test",
+  );
+  const websecureLeft = Object.keys(actualAfter).filter((key) => key.includes("-websecure."));
+
+  rows.push({
+    id: "Q15",
+    claim:
+      "An HTTPS Compose domain with `certificateType` `none` gets two routers, `<appName>-<uniqueConfigKey>-web` with the `redirect-to-https@file` middleware and `<appName>-<uniqueConfigKey>-websecure` with `tls=true`, each linked to its own service on the domain's port, next to `traefik.enable=true` and `traefik.docker.network=dokploy-network`; turning HTTPS off and deploying removes the `websecure` router and the redirect.",
+    verdict:
+      matches && matchesAfter && websecureLeft.length === 0
+        ? "confirmed"
+        : matches || matchesAfter
+          ? "partly"
+          : "refuted",
+    evidence: `\`domain.create\` with \`https\` true and \`certificateType\` \`none\` answered ${answer(secure)} (${fx(secureFixture)}), next to an HTTP domain on the same service. \`compose.getConvertedCompose\` then held \`websecure\`: ${convertedText.includes("websecure")}, \`redirect-to-https@file\`: ${convertedText.includes("redirect-to-https@file")} (${fx(convertedFixture)}). The deploy went ${statusText(first)}; the web container's Traefik labels were ${list(Object.entries(actual).map(([key, value]) => code(`${key}=${value}`)))} (${fx(webFixture)}), and they equal what \`createDomainLabels\` gives for both domains: ${matches}. Through Traefik on port ${TRAEFIK_PORT}, the HTTP host answered ${list(served.seen.map(code))}; the HTTPS host answered ${redirect.status} with \`Location\` ${code(redirect.location)}. \`domain.update\` with \`https\` false answered ${answer(updated)} (${fx(updatedFixture)}); after the next deploy (${statusText(second)}) the web container was new: ${webAfter !== undefined && webAfter.id !== web.id}, and its Traefik labels equal the HTTP-only set: ${matchesAfter}; \`websecure\` keys left: ${list(websecureLeft.map(code))} (${fx(webAfterFixture)}). The host then answered ${list(servedAfter.seen.map(code))}.`,
+  });
+  note(
+    SECTION,
+    "Redirects and certificates",
+    `A Compose domain has no redirect setting of its own: \`https\` true is the redirect, through the \`redirect-to-https@file\` middleware on the \`web\` router, which Traefik's file configuration defines. With \`certificateType\` \`letsencrypt\` the \`websecure\` router gets \`tls.certresolver=letsencrypt\` in place of \`tls=true\` (from source; not run here, since it would ask Let's Encrypt for a \`.invalid\` host).`,
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Notes and results.
 
 const cell = (text: string): string => text.replaceAll("|", "\\|").replaceAll("\n", " ");
@@ -2464,6 +2635,7 @@ const PART_INTRO: Record<Part, string> = {
   schedules: "Schedules",
   docker: "Networks and Docker volumes",
   patch: "Patches",
+  https: "HTTPS domains",
 };
 
 const resultText = (): string => {
@@ -2517,6 +2689,7 @@ const RUNNERS: Record<Part, (environmentId: string, projectId: string) => Promis
   schedules: schedulesPart,
   docker: dockerPart,
   patch: patchPart,
+  https: httpsPart,
 };
 
 const runPart = async (part: Part): Promise<boolean> => {

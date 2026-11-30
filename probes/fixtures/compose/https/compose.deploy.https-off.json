@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "https-off",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "CpL5PS3-dyjyKawv-0mWR",
+    "title": "alchemy-test-compose-https-off-31c4dd76",
+    "description": "alchemy-test-compose-https-off-description-f888a657"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "CpL5PS3-dyjyKawv-0mWR"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}
