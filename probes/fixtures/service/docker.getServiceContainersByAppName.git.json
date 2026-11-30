@@ -4,18 +4,18 @@
   "method": "GET",
   "path": "/api/docker.getServiceContainersByAppName",
   "request": {
-    "appName": "alchemy-test-svc-git-m1joxa"
+    "appName": "alchemy-test-svc-git-eqkd4y"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 189,
+  "bodyBytes": 179,
   "kept": ["$[].containerId", "$[].state", "$[].currentState", "$[].error"],
   "sample": [
     {
-      "containerId": "qg0g218dy8ltikesrf2ngk2ds",
+      "containerId": "cwosh7crr27zwmrg5e9glcntn",
       "state": "running",
-      "currentState": "Running less than a second ago",
+      "currentState": "Running 1 second ago",
       "error": "Error:"
     }
   ],

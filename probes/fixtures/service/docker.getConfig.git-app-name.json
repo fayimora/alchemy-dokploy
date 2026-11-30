@@ -4,12 +4,12 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "alchemy-test-svc-git-m1joxa"
+    "containerId": "alchemy-test-svc-git-eqkd4y"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 1307,
+  "bodyBytes": 1344,
   "kept": ["$.Spec.Name", "$.ID"],
   "sample": null,
   "fields": {

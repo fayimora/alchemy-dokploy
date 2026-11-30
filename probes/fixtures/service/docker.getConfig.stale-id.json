@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "bewpn5lcul0oqu0uas0kfsk7v"
+    "containerId": "99exk46dl2rp10gj8i98g62mw"
   },
   "status": 200,
   "contentType": "application/json",

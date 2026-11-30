@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "alchemy-test-svc-docker-m6uixt"
+    "containerId": "alchemy-test-svc-docker-fumzpn"
   },
   "status": 200,
   "contentType": "application/json",
@@ -20,9 +20,9 @@
     "$.UpdateStatus.State"
   ],
   "sample": {
-    "ID": "wortgjpuri7ien3kb6fztz1ag",
+    "ID": "mdkuso4hooxvg68c6a66g5chf",
     "Spec": {
-      "Name": "alchemy-test-svc-docker-m6uixt",
+      "Name": "alchemy-test-svc-docker-fumzpn",
       "Mode": {
         "Replicated": {
           "Replicas": 1
@@ -33,7 +33,7 @@
         "ContainerSpec": {
           "Image": "traefik/whoami:v1.11",
           "Labels": {
-            "dokploy.application.id": "DgGtIltp64Z1lP0KC92Dn"
+            "dokploy.application.id": "YpzhwPq8-CTNfXEr7hBFv"
           }
         }
       }

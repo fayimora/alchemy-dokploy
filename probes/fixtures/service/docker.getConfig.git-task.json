@@ -4,18 +4,29 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "qg0g218dy8ltikesrf2ngk2ds"
+    "containerId": "cwosh7crr27zwmrg5e9glcntn"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
   "bodyBytes": 1657,
-  "kept": ["$.ID", "$.ServiceID", "$.Spec.ForceUpdate", "$.Status.State"],
+  "kept": [
+    "$.ID",
+    "$.ServiceID",
+    "$.CreatedAt",
+    "$.Spec.ForceUpdate",
+    "$.Spec.ContainerSpec.Image",
+    "$.Status.State"
+  ],
   "sample": {
-    "ID": "qg0g218dy8ltikesrf2ngk2ds",
-    "ServiceID": "bewpn5lcul0oqu0uas0kfsk7v",
+    "ID": "cwosh7crr27zwmrg5e9glcntn",
+    "ServiceID": "99exk46dl2rp10gj8i98g62mw",
+    "CreatedAt": "2026-11-30T08:38:50.863696587Z",
     "Spec": {
-      "ForceUpdate": 0
+      "ForceUpdate": 0,
+      "ContainerSpec": {
+        "Image": "alchemy-test-svc-git-eqkd4y:latest"
+      }
     },
     "Status": {
       "State": "running"

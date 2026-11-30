@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getServiceContainersByAppName",
   "request": {
-    "appName": "alchemy-test-svc-git-m1joxa"
+    "appName": "alchemy-test-svc-git-eqkd4y"
   },
   "status": 200,
   "contentType": "application/json",

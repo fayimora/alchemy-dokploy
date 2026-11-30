@@ -108,7 +108,14 @@ const SERVICE_KEEP = [
   "$.UpdateStatus.State",
 ] as const;
 
-const TASK_INSPECT_KEEP = ["$.ID", "$.ServiceID", "$.Spec.ForceUpdate", "$.Status.State"] as const;
+const TASK_INSPECT_KEEP = [
+  "$.ID",
+  "$.ServiceID",
+  "$.CreatedAt",
+  "$.Spec.ForceUpdate",
+  "$.Spec.ContainerSpec.Image",
+  "$.Status.State",
+] as const;
 
 const TASK_KEEP = ["$[].containerId", "$[].state", "$[].currentState", "$[].error"] as const;
 

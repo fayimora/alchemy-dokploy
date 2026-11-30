@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.one",
   "request": {
-    "applicationId": "SIyhf7EFFoXfnoiTMy1fG"
+    "applicationId": "LeKyDLX6qSrcQiOqSk0Uh"
   },
   "status": 200,
   "contentType": "application/json",
@@ -62,13 +62,13 @@
     "$.mounts"
   ],
   "sample": {
-    "applicationId": "SIyhf7EFFoXfnoiTMy1fG",
-    "appName": "alchemy-test-svc-git-m1joxa",
+    "applicationId": "LeKyDLX6qSrcQiOqSk0Uh",
+    "appName": "alchemy-test-svc-git-eqkd4y",
     "name": "alchemy-test-svc-git",
     "description": "service identity probe",
-    "environmentId": "GRTMjnc2e6rDDfah3sq7c",
+    "environmentId": "RQYvFA1TGwaFQM4TMUhVJ",
     "environment": {
-      "projectId": "V_CQ9rKXwdYRA6qrWeHqY",
+      "projectId": "d7931ZIUS8JhcBdcsEDIa",
       "project": {
         "organizationId": "Q0rhyolKxNbedLPQkai8I"
       }

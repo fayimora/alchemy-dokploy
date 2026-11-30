@@ -4,12 +4,12 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "bewpn5lcul0oqu0uas0kfsk7v"
+    "containerId": "99exk46dl2rp10gj8i98g62mw"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 2247,
+  "bodyBytes": 2246,
   "kept": [
     "$.ID",
     "$.Spec.Name",
@@ -20,9 +20,9 @@
     "$.UpdateStatus.State"
   ],
   "sample": {
-    "ID": "bewpn5lcul0oqu0uas0kfsk7v",
+    "ID": "99exk46dl2rp10gj8i98g62mw",
     "Spec": {
-      "Name": "alchemy-test-svc-git-m1joxa",
+      "Name": "alchemy-test-svc-git-eqkd4y",
       "Mode": {
         "Replicated": {
           "Replicas": 0
@@ -31,9 +31,9 @@
       "TaskTemplate": {
         "ForceUpdate": 0,
         "ContainerSpec": {
-          "Image": "alchemy-test-svc-git-m1joxa:latest",
+          "Image": "alchemy-test-svc-git-eqkd4y:latest",
           "Labels": {
-            "dokploy.application.id": "SIyhf7EFFoXfnoiTMy1fG"
+            "dokploy.application.id": "LeKyDLX6qSrcQiOqSk0Uh"
           }
         }
       }
