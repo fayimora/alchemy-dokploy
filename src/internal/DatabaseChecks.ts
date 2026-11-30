@@ -23,7 +23,7 @@ export interface DatabaseProps {
   /**
    * The engine's official image with a full version tag, such as
    * `postgres:17.5-alpine`. After create it only moves up within the same
-   * major version and variant.
+   * release series, such as a Postgres major version, and variant.
    */
   image: string;
   /**
