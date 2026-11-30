@@ -9,6 +9,7 @@ import { Domain, DomainProvider } from "./Domain.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
 import { Target } from "./internal/Target.ts";
 import { transport } from "./internal/Transport.ts";
+import { MariaDB, MariaDBProvider } from "./MariaDB.ts";
 import { MySQL, MySQLProvider } from "./MySQL.ts";
 import { Postgres, PostgresProvider } from "./Postgres.ts";
 import { Project, ProjectProvider } from "./Project.ts";
@@ -52,6 +53,7 @@ export const providers = () =>
       Domain,
       Postgres,
       MySQL,
+      MariaDB,
     ]),
   ).pipe(
     Layer.provide(
@@ -64,6 +66,7 @@ export const providers = () =>
         DomainProvider(),
         PostgresProvider(),
         MySQLProvider(),
+        MariaDBProvider(),
       ),
     ),
     Layer.provideMerge(apiClients()),

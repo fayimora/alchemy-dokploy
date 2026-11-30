@@ -167,6 +167,12 @@ export {
   type PostgresProps,
 } from "./Postgres.ts";
 export { MySQL, type MySQLAttributes, type MySQLLookup, type MySQLProps } from "./MySQL.ts";
+export {
+  MariaDB,
+  type MariaDBAttributes,
+  type MariaDBLookup,
+  type MariaDBProps,
+} from "./MariaDB.ts";
 export type { DatabaseRollout } from "./internal/Database.ts";
 export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {
