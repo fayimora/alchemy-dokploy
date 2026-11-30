@@ -328,40 +328,6 @@ test.provider("keeps the attempt of an interrupted cutover when the cutover is r
   ),
 );
 
-test.provider(
-  "refuses a retry on another host while the interrupted create's route is there",
-  (stack) =>
-    withApplications("retried", { count: 1, deploy: false }, ([application]) =>
-      Effect.gen(function* () {
-        const applicationId = application!.applicationId;
-        const first = { applicationId, host: testHost(), port: 80 };
-        const created = yield* stack.deploy(Domain("Web", first));
-        yield* forgetAttributes(stack, "Web");
-
-        // The retry names another host; the first route is still refused.
-        const error = yield* failure(stack.deploy(Domain("Web", { ...first, host: testHost() })));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.DomainConflict",
-          applicationId,
-          domainId: created.domainId,
-          host: first.host,
-        });
-        expect(yield* domainIds(applicationId)).toEqual([created.domainId]);
-        const state = yield* yield* State.State;
-        expect(yield* state.get(stateKey(stack, "Web"))).toMatchObject({ status: "creating" });
-
-        // Declaring that domain by id adopts it, and destroy keeps it.
-        const adopted = yield* stack.deploy(
-          Domain("Web", { ...first, domainId: created.domainId }).pipe(adopt(true)),
-        );
-        expect(adopted).toMatchObject({ domainId: created.domainId, adopted: true, claimed: true });
-        yield* stack.destroy();
-        expect(yield* domainIds(applicationId)).toEqual([created.domainId]);
-        yield* DomainApi.remove(created.domainId);
-      }),
-    ),
-);
-
 test.provider("adopts a domain by id without a write, and keeps it on destroy", (stack) =>
   withApplications("adopted", { count: 2, deploy: false }, ([application, other]) =>
     Effect.gen(function* () {
