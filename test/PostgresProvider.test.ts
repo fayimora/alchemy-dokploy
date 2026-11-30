@@ -866,6 +866,27 @@ describe("Postgres adoption", () => {
       }),
   );
 
+  test.provider(
+    "repairs a row naming an image that never ran with the image the service runs",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const row = seed();
+        // A dashboard deploy of a missing tag fails its pull and leaves the
+        // row naming it while the service keeps running the old image.
+        fake.rows.get(row.postgresId)!.dockerImage = "postgres:alchemy-test-no-such-tag";
+        const claimed = yield* stack.deploy(adopting());
+        expect(claimed.rollout).toBeUndefined();
+        const before = fake.writes().length;
+        const db = yield* stack.deploy(adopting());
+        expect(fake.writes().slice(before)).toEqual(["postgres.update", "postgres.deploy"]);
+        expect(fake.bodies("postgres.update").at(-1)).toMatchObject({
+          dockerImage: "postgres:17.5-alpine",
+        });
+        expect(db.rollout?.image).toBe("postgres:17.5-alpine");
+      }),
+  );
+
   test.provider("records no password revision until the row holds the declared password", (stack) =>
     Effect.gen(function* () {
       fake.reset();

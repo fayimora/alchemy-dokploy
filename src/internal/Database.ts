@@ -947,7 +947,13 @@ export const databaseProvider = <Id extends string, P extends DatabaseProps>(
         ) {
           return yield* refuse("rootPassword");
         }
-        const reason = imageChange(engine, recordedImage(output), desired.image);
+        // Without a verified deploy, only the service shows what runs: a
+        // failed pull leaves the row naming an image that never ran. The
+        // reconcile reads the service and decides.
+        const reason =
+          output.rollout === undefined
+            ? undefined
+            : imageChange(engine, output.rollout.image, desired.image);
         if (reason !== undefined) {
           return yield* new DatabaseImageChangeRefused({ engine: kind, databaseId, reason });
         }
