@@ -58,7 +58,8 @@
   },
   "dependencies": {
     "@distilled.cloud/dokploy": "1.0.0-rc.20",
-    "dotenv": "16.4.5"
+    "dotenv": "16.4.5",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@alchemy.run/hetzner": "2.0.0-beta.87",
