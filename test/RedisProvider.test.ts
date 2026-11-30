@@ -154,6 +154,16 @@ describe("Redis", () => {
     ["a second command", ["-c", `redis-server --requirepass ${PASSWORD};true`]],
     ["an option in the password's place", ["-c", "redis-server --requirepass --dir"]],
     ["another argument list", ["-c", `redis-server --requirepass ${PASSWORD}`, "x"]],
+    ["a second word", ["-c", `redis-server --requirepass ${PASSWORD} x`]],
+    ["an expansion", ["-c", "redis-server --requirepass $HOME"]],
+    ["a command substitution", ["-c", "redis-server --requirepass a`id`"]],
+    ["a quoted password", ["-c", `redis-server --requirepass '${PASSWORD}'`]],
+    ["a glob", ["-c", "redis-server --requirepass a*"]],
+    ["braces", ["-c", "redis-server --requirepass a{b,c}"]],
+    ["a redirection", ["-c", `redis-server --requirepass ${PASSWORD}>/tmp/x`]],
+    ["a pipe", ["-c", `redis-server --requirepass ${PASSWORD}|true`]],
+    ["a comment", ["-c", "redis-server --requirepass #x"]],
+    ["a home directory", ["-c", "redis-server --requirepass ~x"]],
   ] as const) {
     test.provider(`refuses to adopt a service run with ${title} before any write`, (stack) =>
       Effect.gen(function* () {
@@ -198,6 +208,25 @@ describe("Redis", () => {
           rollbackConfigSwarm: { Parallelism: 1, Order: "stop-first" },
         });
         expect(serviceOf(row).Spec.TaskTemplate.ContainerSpec.Args.at(-1)).toContain(PASSWORD);
+      }),
+  );
+
+  test.provider(
+    "adopts a dashboard password the shell reads as it is, such as one with . and @",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        // Dokploy accepts it, and its command line runs it as one word.
+        seed({ databasePassword: "dash.board@pass#1~x" });
+        const db = yield* stack.deploy(adopting());
+        expect(fake.writes()).toEqual(["redis.update"]);
+        expect(db).toMatchObject({ adopted: true, claimed: true });
+        const before = fake.writes().length;
+        // The next run writes the declared password and deploys it.
+        const rotated = yield* stack.deploy(adopting());
+        expect(fake.writes().slice(before)).toEqual(["redis.update", "redis.deploy"]);
+        expect(serviceOf(rotated).Spec.TaskTemplate.ContainerSpec.Args.at(-1)).toContain(PASSWORD);
+        expect(fake.rows.get("rdx")!.databasePassword).toBe(PASSWORD);
       }),
   );
 

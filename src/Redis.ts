@@ -82,12 +82,16 @@ export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   containerEnv: (row) => `REDIS_PASSWORD="${Redacted.value(row.databasePassword)}"`,
   command: "/bin/sh",
   args: (row) => ["-c", `redis-server --requirepass ${Redacted.value(row.databasePassword)}`],
-  // A running Redis may still have an older password than the row; any
-  // other argument, such as `--dir`, could keep its data off the volume.
+  // A running Redis may still have an older password than the row, set in
+  // the dashboard, so any one word the shell reads as it is passes: no
+  // expansion, quote, glob, separator or redirection, and no `#` or `~`
+  // first, which would start a comment or name a home directory, or `-`
+  // first, which would read as an option. Any other argument, such as
+  // `--dir`, could keep the data off the volume.
   runningArgs: (args) =>
     args.length === 2 &&
     args[0] === "-c" &&
-    /^redis-server --requirepass [A-Za-z0-9][A-Za-z0-9_-]*$/.test(args[1]!),
+    /^redis-server --requirepass [A-Za-z0-9@%^_+=:,.][A-Za-z0-9@%^_+=:,.#~-]*$/.test(args[1]!),
 };
 
 export const RedisProvider = () => Provider.succeed(Redis, databaseProvider(REDIS));
