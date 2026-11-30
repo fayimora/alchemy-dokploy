@@ -86,15 +86,17 @@ export interface ComposeProps {
   /**
    * The Compose file. Every service must keep running: one that exits,
    * such as a migration, fails the rollout. Bind mounts need an absolute
-   * host path outside Dokploy's project directories. Props sit in state,
-   * so keep secrets in `env` and reference them as `${VAR}`.
+   * host path outside Dokploy's project directories. `build` is refused.
+   * The file sits in state as given, like `env`: use a state store
+   * approved for secrets.
    */
   composeFile: string | Redacted.Redacted<string>;
   /**
    * The variables Dokploy writes to the project's `.env`, where `${VAR}` in
    * the file reads them. Omitted leaves the live env alone; given, it
    * replaces the whole env. A value holding `${` is refused. Any change
-   * recreates every service.
+   * recreates every service. The values sit in state as given, `Redacted`
+   * ones too: use a state store approved for secrets.
    */
   env?: EnvMap;
   /** Traefik routes to services of the file, by a stable key. */
