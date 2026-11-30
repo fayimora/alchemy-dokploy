@@ -3,7 +3,7 @@
   "method": "POST",
   "path": "/api/domain.delete",
   "request": {
-    "domainId": "FYYElOrl98v_786qM5lzy"
+    "domainId": "DcC0j-l4i4WpNaN8dkJ9z"
   },
   "status": 200,
   "contentType": "application/json",
@@ -19,7 +19,7 @@
     "$.enabled"
   ],
   "sample": {
-    "host": "alchemy-test-b687a4c8.invalid",
+    "host": "alchemy-test-6f5d2239.invalid",
     "https": false,
     "certificateType": "none",
     "port": 80,

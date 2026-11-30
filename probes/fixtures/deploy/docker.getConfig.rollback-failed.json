@@ -4,12 +4,12 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "94l0wmjzk2u6te37txgzyy9nt"
+    "containerId": "accaofgan8axq94mbjstun78x"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 1712,
+  "bodyBytes": 1711,
   "kept": [
     "$.CreatedAt",
     "$.DesiredState",
@@ -19,7 +19,7 @@
     "$.Spec.ForceUpdate"
   ],
   "sample": {
-    "CreatedAt": "2026-11-30T01:32:02.336428155Z",
+    "CreatedAt": "2026-11-30T02:27:13.365065387Z",
     "DesiredState": "shutdown",
     "Status": {
       "State": "failed",

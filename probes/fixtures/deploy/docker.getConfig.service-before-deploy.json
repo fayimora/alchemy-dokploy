@@ -1,0 +1,30 @@
+{
+  "operation": "docker.getConfig",
+  "variant": "service-before-deploy",
+  "method": "GET",
+  "path": "/api/docker.getConfig",
+  "request": {
+    "containerId": "alchemy-test-inspect-d10cdz"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.Spec.Name",
+    "$.Spec.Mode",
+    "$.Spec.TaskTemplate.ForceUpdate",
+    "$.Spec.TaskTemplate.ContainerSpec.Image",
+    "$.Spec.EndpointSpec.Ports",
+    "$.PreviousSpec.TaskTemplate.ForceUpdate",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Image",
+    "$.UpdateStatus.State",
+    "$.UpdateStatus.Message",
+    "$.UpdateStatus.StartedAt",
+    "$.UpdateStatus.CompletedAt",
+    "$.CreatedAt",
+    "$.UpdatedAt"
+  ],
+  "sample": null,
+  "fields": {}
+}

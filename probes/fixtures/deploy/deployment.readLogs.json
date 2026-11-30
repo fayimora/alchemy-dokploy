@@ -3,7 +3,7 @@
   "method": "GET",
   "path": "/api/deployment.readLogs",
   "request": {
-    "deploymentId": "gYehkezdQ7VPnbeVKEq2b"
+    "deploymentId": "kYCZgB9S3yqH4IbJ6GnqA"
   },
   "status": 200,
   "contentType": "application/json",

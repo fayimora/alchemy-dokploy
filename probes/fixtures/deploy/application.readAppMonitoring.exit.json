@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.readAppMonitoring",
   "request": {
-    "appName": "alchemy-test-exit-50yobw"
+    "appName": "alchemy-test-exit-0entgr"
   },
   "status": 200,
   "contentType": "application/json",

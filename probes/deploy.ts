@@ -6,9 +6,10 @@
  * Run with `mise exec -- pnpm probes:deploy`. It refuses to run unless
  * test/guard.ts accepts DOKPLOY_URL and DOKPLOY_API_KEY. Unlike
  * probes/run.ts it deploys: public images into applications named
- * `alchemy-test-*`, reached only through Traefik with made-up `.invalid`
- * hosts and no published ports. It removes everything it made, including
- * leftovers from a run that crashed.
+ * `alchemy-test-*`, reached through Traefik with made-up `.invalid` hosts
+ * and on the published test ports 30080 and 30081, which the tunnel
+ * forwards. It removes everything it made, including leftovers from a run
+ * that crashed.
  */
 import { randomBytes } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -17,6 +18,7 @@ import { join } from "node:path";
 import { assertTestTarget } from "../test/guard.ts";
 import {
   DEPLOY_HEADING,
+  ERROR_KEEP,
   type Exchange,
   FIXTURES_DIR,
   type Method,
@@ -24,6 +26,7 @@ import {
   RESULTS_PATH,
   asArray,
   field,
+  makeCanary,
   makeClient,
   readResults,
   safeText,
@@ -53,6 +56,9 @@ const DIR = join(FIXTURES_DIR, "deploy");
 const POLL_MS = 200;
 const TRAEFIK_HOST = "127.0.0.1";
 const TRAEFIK_PORT = Number(process.env.DOKPLOY_TRAEFIK_TUNNEL_PORT ?? "13080");
+/** Published test ports; the tunnel forwards each under the same number. */
+const PORT_A = 30080;
+const PORT_B = 30081;
 
 const WHOAMI_OLD = "traefik/whoami:v1.10";
 const WHOAMI_NEW = "traefik/whoami:v1.11";
@@ -364,16 +370,19 @@ interface Answer {
   readonly name: string | undefined;
 }
 
-/** GET / through Traefik with the given `Host` header. `fetch` does not let a caller set `Host`. */
-const traefikGet = (host: string): Promise<Answer> =>
+/**
+ * GET / on a local port, with the given `Host` header when there is one.
+ * `fetch` does not let a caller set `Host`.
+ */
+const localGet = (port: number, host?: string): Promise<Answer> =>
   new Promise((resolve) => {
     const req = request(
       // A new connection each time, so no answer comes over a connection opened before a deploy.
       {
         host: TRAEFIK_HOST,
-        port: TRAEFIK_PORT,
+        port,
         path: "/",
-        headers: { host },
+        headers: host === undefined ? {} : { host },
         agent: false,
         timeout: 5_000,
       },
@@ -393,6 +402,9 @@ const traefikGet = (host: string): Promise<Answer> =>
     req.on("error", () => resolve({ status: -1, name: undefined }));
     req.end();
   });
+
+/** GET / through Traefik with the given `Host` header. */
+const traefikGet = (host: string): Promise<Answer> => localGet(TRAEFIK_PORT, host);
 
 const describeAnswer = (answer: Answer): string =>
   answer.status === 200 ? `200 ${answer.name ?? "(no name)"}` : String(answer.status);
@@ -1104,6 +1116,379 @@ const exitProbe = async (environmentId: string, healthy: App): Promise<void> => 
 };
 
 // ---------------------------------------------------------------------------
+// Probe 20: inspecting the Swarm service. Probe 21: a published port.
+
+// No env, no labels, no networks: only what a waiter reads.
+const SERVICE_INSPECT_KEEP = [
+  "$.Spec.Name",
+  "$.Spec.Mode",
+  "$.Spec.TaskTemplate.ForceUpdate",
+  "$.Spec.TaskTemplate.ContainerSpec.Image",
+  "$.Spec.EndpointSpec.Ports",
+  "$.PreviousSpec.TaskTemplate.ForceUpdate",
+  "$.PreviousSpec.TaskTemplate.ContainerSpec.Image",
+  "$.UpdateStatus.State",
+  "$.UpdateStatus.Message",
+  "$.UpdateStatus.StartedAt",
+  "$.UpdateStatus.CompletedAt",
+  "$.CreatedAt",
+  "$.UpdatedAt",
+] as const;
+
+const PORT_KEEP = [
+  "$.portId",
+  "$.publishedPort",
+  "$.targetPort",
+  "$.protocol",
+  "$.publishMode",
+  "$.applicationId",
+] as const;
+
+const APPLICATION_DETAIL_KEEP = [
+  "$.applicationId",
+  "$.appName",
+  "$.name",
+  "$.description",
+  "$.environmentId",
+  "$.environment.projectId",
+  "$.environment.project.organizationId",
+  "$.applicationStatus",
+  "$.sourceType",
+  "$.dockerImage",
+  "$.username",
+  "$.registryUrl",
+  "$.command",
+  "$.args",
+  "$.replicas",
+  "$.memoryLimit",
+  "$.memoryReservation",
+  "$.cpuLimit",
+  "$.cpuReservation",
+  "$.labelsSwarm",
+  "$.modeSwarm",
+  "$.endpointSpecSwarm",
+  "$.serverId",
+  "$.ports",
+] as const;
+
+interface ServiceView {
+  readonly exchange: Exchange;
+  /** Whether the answer is a Swarm service named `appName`. */
+  readonly exists: boolean;
+  readonly forceUpdate: unknown;
+  readonly image: unknown;
+  readonly mode: unknown;
+  readonly updateState: unknown;
+}
+
+/** `docker.getConfig` runs `docker inspect` on any name, so the app name reads the service. */
+const inspectService = async (appName: string): Promise<ServiceView> => {
+  const exchange = ok(await call("GET", "docker.getConfig", { containerId: appName }));
+  const spec = field(exchange.body, "Spec");
+  const exists = field(spec, "Name") === appName && field(spec, "TaskTemplate") !== undefined;
+  return {
+    exchange,
+    exists,
+    // Docker leaves `ForceUpdate` out while it is 0.
+    forceUpdate: exists ? (field(spec, "TaskTemplate", "ForceUpdate") ?? 0) : undefined,
+    image: field(spec, "TaskTemplate", "ContainerSpec", "Image"),
+    mode: field(spec, "Mode"),
+    updateState: field(exchange.body, "UpdateStatus", "State"),
+  };
+};
+
+const describeService = (view: ServiceView): string =>
+  view.exists
+    ? `ForceUpdate ${code(view.forceUpdate)}, image ${code(view.image)}, mode ${code(view.mode)}, UpdateStatus ${view.updateState === undefined ? "(none)" : code(view.updateState)}`
+    : "no service";
+
+/** Inspect the service every second until `done` holds; return every distinct view on the way. */
+const watchService = async (
+  appName: string,
+  done: (view: ServiceView) => boolean,
+  since: number,
+  timeoutMs = 120_000,
+): Promise<{ last: ServiceView; seen: ReadonlyArray<string>; ms: number | undefined }> => {
+  const seen: Array<string> = [];
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const view = await inspectService(appName);
+    const text = describeService(view);
+    if (seen.at(-1)?.endsWith(text) !== true) seen.push(`${seconds(Date.now() - since)}: ${text}`);
+    if (done(view)) return { last: view, seen, ms: Date.now() - since };
+    if (Date.now() > deadline) return { last: view, seen, ms: undefined };
+    await sleep(1_000);
+  }
+};
+
+/** Poll a published port until `done` holds. */
+const waitForPort = async (
+  port: number,
+  done: (answer: Answer) => boolean,
+  since: number,
+  timeoutMs = 60_000,
+): Promise<{ ms: number | undefined; seen: ReadonlyArray<string> }> => {
+  const seen: Array<string> = [];
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const answer = await localGet(port);
+    const text = describeAnswer(answer);
+    if (seen.at(-1) !== text) seen.push(text);
+    if (done(answer)) return { ms: Date.now() - since, seen };
+    if (Date.now() > deadline) return { ms: undefined, seen };
+    await sleep(200);
+  }
+};
+
+/** Send a deploy and wait for its row to be final, without writing fixtures. */
+const deployAndWait = async (app: App, title: string): Promise<DeploymentRow> => {
+  const known = await rowIds(app.applicationId);
+  ok(await call("POST", "application.deploy", { applicationId: app.applicationId, title }));
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    const row = (await listRows(app.applicationId)).rows.find(
+      (item) => !known.has(item.deploymentId),
+    );
+    if (row !== undefined && TERMINAL.has(row.status)) return row;
+    await sleep(POLL_MS);
+  }
+  throw new Error(`the deploy ${title} did not finish in time.`);
+};
+
+const PORT_NAME = "alchemy-test-port";
+
+const serviceProbe = async (environmentId: string): Promise<void> => {
+  const missing = ok(
+    await call("GET", "docker.getConfig", { containerId: `${PREFIX}no-such-service` }),
+  );
+  const missingFixture = fixture(missing, ["$"], "service-missing");
+  // A made-up secret in the env: the service spec carries the merged env, and
+  // no fixture may hold it.
+  const app = await createApp(environmentId, `${PREFIX}inspect`, WHOAMI_OLD, {
+    env: `WHOAMI_NAME=${PORT_NAME}\nPROBE_SECRET=${makeCanary()}`,
+  });
+  const { applicationId, appName } = app;
+  let portBGone: { ms: number | undefined; seen: ReadonlyArray<string> } | undefined;
+  try {
+    const before = await inspectService(appName);
+    const beforeFixture = fixture(before.exchange, SERVICE_INSPECT_KEEP, "service-before-deploy");
+    const created = ok(
+      await call("POST", "port.create", {
+        applicationId,
+        publishedPort: PORT_A,
+        targetPort: 80,
+        protocol: "tcp",
+        publishMode: "ingress",
+      }),
+    );
+    const portCreateFixture = fixture(created, PORT_KEEP);
+    const portId = stringField(created.body, "portId");
+    const withPort = ok(await call("GET", "application.one", { applicationId }));
+    const withPortFixture = fixture(withPort, APPLICATION_DETAIL_KEEP, "with-port");
+
+    // A new service.
+    const freshSent = Date.now();
+    const freshRow = await deployAndWait(app, `${PREFIX}inspect-fresh`);
+    await waitForRunningTask(appName, freshSent);
+    const fresh = await inspectService(appName);
+    const freshFixture = fixture(fresh.exchange, SERVICE_INSPECT_KEEP, "service-fresh");
+    const portA = await waitForPort(PORT_A, (answer) => answer.name === PORT_NAME, freshSent);
+
+    // A normal update: a new image and a new published port.
+    const updated = ok(
+      await call("POST", "port.update", {
+        portId,
+        publishedPort: PORT_B,
+        targetPort: 80,
+        protocol: "tcp",
+        publishMode: "ingress",
+      }),
+    );
+    const portUpdateFixture = fixture(updated, PORT_KEEP);
+    ok(
+      await call("POST", "application.saveDockerProvider", {
+        applicationId,
+        dockerImage: WHOAMI_NEW,
+        username: "",
+        password: "",
+        registryUrl: "",
+      }),
+    );
+    const updateSent = Date.now();
+    const updateRow = await deployAndWait(app, `${PREFIX}inspect-update`);
+    const updateFirst = await inspectService(appName);
+    const updateFirstFixture = fixture(
+      updateFirst.exchange,
+      SERVICE_INSPECT_KEEP,
+      "service-update-first",
+    );
+    const update = await watchService(
+      appName,
+      (view) => view.updateState === "completed",
+      updateSent,
+    );
+    const updateFixture = fixture(update.last.exchange, SERVICE_INSPECT_KEEP, "service-update");
+    const portB = await waitForPort(
+      PORT_B,
+      (answer) => answer.name === PORT_NAME,
+      updateSent,
+      30_000,
+    );
+    const portAGone = await waitForPort(PORT_A, (answer) => answer.status !== 200, updateSent);
+    // One more deploy with nothing changed.
+    const againSent = Date.now();
+    const againRow = await deployAndWait(app, `${PREFIX}inspect-again`);
+    const portBAgain = await waitForPort(PORT_B, (answer) => answer.name === PORT_NAME, againSent);
+    await watchService(appName, (view) => view.updateState === "completed", againSent);
+
+    // The port rows go; the next deploy publishes nothing.
+    const deleted = ok(await call("POST", "port.delete", { portId }));
+    const portDeleteFixture = fixture(deleted, PORT_KEEP);
+
+    // An image that exits, onto the running service: Swarm rolls it back.
+    ok(
+      await call("POST", "application.saveDockerProvider", {
+        applicationId,
+        dockerImage: EXIT_IMAGE,
+        username: "",
+        password: "",
+        registryUrl: "",
+      }),
+    );
+    ok(await call("POST", "application.update", { applicationId, command: "false" }));
+    const rollbackSent = Date.now();
+    const rollbackRow = await deployAndWait(app, `${PREFIX}inspect-rollback`);
+    const rollbackFirst = await inspectService(appName);
+    const rollbackFirstFixture = fixture(
+      rollbackFirst.exchange,
+      SERVICE_INSPECT_KEEP,
+      "service-rollback-first",
+    );
+    // Done once the spec is back to the previous deploy's and Swarm has stopped updating.
+    const rollback = await watchService(
+      appName,
+      (view) =>
+        view.forceUpdate !== rollbackFirst.forceUpdate &&
+        !["updating", "rollback_started"].includes(String(view.updateState)),
+      rollbackSent,
+    );
+    const rollbackFixture = fixture(
+      rollback.last.exchange,
+      SERVICE_INSPECT_KEEP,
+      "service-rollback",
+    );
+    const rollbackPort = describeAnswer(await localGet(PORT_B));
+
+    const freshOk = fresh.exists && fresh.forceUpdate === 0 && fresh.image === WHOAMI_OLD;
+    const updateOk =
+      update.ms !== undefined && update.last.forceUpdate === 1 && update.last.image === WHOAMI_NEW;
+    const rollbackOk =
+      rollback.ms !== undefined &&
+      rollback.last.forceUpdate === Number(update.last.forceUpdate) + 1 &&
+      rollbackFirst.forceUpdate === Number(rollback.last.forceUpdate) + 1 &&
+      rollback.last.image === WHOAMI_NEW;
+    rows.push({
+      id: "20",
+      claim:
+        "`docker.getConfig` called with an application's `appName` returns its Swarm service: `Spec.TaskTemplate.ForceUpdate`, the spec's image, `Spec.Mode` with the replicas, and `UpdateStatus`; after a Swarm rollback the spec's `ForceUpdate` is back at the previous deploy's value.",
+      verdict:
+        freshOk && updateOk && rollbackOk
+          ? "confirmed"
+          : freshOk || updateOk
+            ? "partly"
+            : "refuted",
+      evidence:
+        `A name that is no Docker object answered ${describeBody(missing)} (${fx(missingFixture)}), and so did the app name before its first deploy: ${describeService(before)} (${fx(beforeFixture)}). ` +
+        `After the first deploy (row ${code(freshRow.status)}): ${describeService(fresh)} (${fx(freshFixture)}). ` +
+        `After a deploy of a new image (row ${code(updateRow.status)}), the first read gave ${describeService(updateFirst)} (${fx(updateFirstFixture)}); reading every second: ${update.seen.join("; ")} (${fx(updateFixture)}). ` +
+        `After a deploy of \`${EXIT_IMAGE}\` with command \`false\` onto it (row ${code(rollbackRow.status)}), the first read gave ${describeService(rollbackFirst)} (${fx(rollbackFirstFixture)}); reading every second: ${rollback.seen.join("; ")} (${fx(rollbackFixture)}). ` +
+        (rollbackOk
+          ? `Swarm restored the previous spec, \`ForceUpdate\` included, while \`UpdateStatus\` then read ${code(rollback.last.updateState)} with message ${code(field(rollback.last.exchange.body, "UpdateStatus", "Message"))}. So the spec's \`ForceUpdate\` going back down shows the rollback${String(rollback.last.updateState).startsWith("rollback") ? ", and so does `UpdateStatus` in this run" : ", and `UpdateStatus` does not"}. An earlier run on 2026-11-30 saw the same rollback end with \`UpdateStatus\` \`completed\` and message \`update completed\`, so \`UpdateStatus\` alone does not tell a rollback apart.`
+          : "The rollback did not show on the service as expected."),
+    });
+    rows.push({
+      id: "21",
+      claim:
+        "A port published in `ingress` mode answers on the server's `127.0.0.1`, so the tunnel reaches it under the same number, and the deploy after a `port.update` moves it.",
+      verdict:
+        portA.ms !== undefined && portBAgain.ms !== undefined && portAGone.ms !== undefined
+          ? portB.ms !== undefined
+            ? "confirmed"
+            : "partly"
+          : portA.ms !== undefined
+            ? "partly"
+            : "refuted",
+      evidence:
+        `\`port.create\` with ${PORT_A} to 80, \`tcp\`, \`ingress\` answered ${describeBody(created)} (${fx(portCreateFixture)}); \`application.one\` then listed it under \`ports\` (${fx(withPortFixture)}). After the first deploy, \`127.0.0.1:${PORT_A}\` answered ${portA.seen.join(", then ")}, the first expected answer ${seconds(portA.ms)} after the deploy was sent. ` +
+        `\`port.update\` to ${PORT_B} answered ${describeBody(updated)} (${fx(portUpdateFixture)}). After the next deploy \`127.0.0.1:${PORT_B}\` answered ${portB.seen.join(", then ")} (after ${seconds(portB.ms)}) and \`127.0.0.1:${PORT_A}\` ${portAGone.seen.join(", then ")} (after ${seconds(portAGone.ms)}). ` +
+        `Another deploy with nothing changed (row ${code(againRow.status)}): \`127.0.0.1:${PORT_B}\` answered ${portBAgain.seen.join(", then ")} (after ${seconds(portBAgain.ms)} from that deploy). ` +
+        `\`port.delete\` answered ${describeBody(deleted)} (${fx(portDeleteFixture)}). The deploy that followed was rolled back, and Swarm's restored spec publishes the port again: \`127.0.0.1:${PORT_B}\` then answered ${rollbackPort}.`,
+    });
+  } finally {
+    await deleteApp(applicationId);
+    portBGone = await waitForPort(PORT_B, (answer) => answer.status !== 200, Date.now(), 30_000);
+  }
+  signals.push({
+    topic: "Published port after the application is deleted",
+    evidence: `\`127.0.0.1:${PORT_B}\` answered ${portBGone.seen.join(", then ")} after \`application.delete\`, which removes the service.`,
+  });
+};
+
+/** What each operation the provider uses answers for an id that names nothing. */
+const missingIdProbe = async (): Promise<void> => {
+  const id = `${PREFIX}missing-id`;
+  const port = { publishedPort: PORT_A, targetPort: 80, protocol: "tcp", publishMode: "ingress" };
+  const cases: ReadonlyArray<
+    readonly [Method, string, Record<string, unknown>, string, ReadonlyArray<string>]
+  > = [
+    [
+      "POST",
+      "application.create",
+      { name: `${PREFIX}x`, environmentId: id },
+      "not-found",
+      ERROR_KEEP,
+    ],
+    [
+      "POST",
+      "application.update",
+      { applicationId: id, description: "x" },
+      "not-found",
+      ERROR_KEEP,
+    ],
+    [
+      "POST",
+      "application.saveDockerProvider",
+      { applicationId: id, dockerImage: WHOAMI_OLD, username: "", password: "", registryUrl: "" },
+      "not-found",
+      ERROR_KEEP,
+    ],
+    [
+      "POST",
+      "application.deploy",
+      { applicationId: id, title: `${PREFIX}x` },
+      "not-found",
+      ERROR_KEEP,
+    ],
+    ["POST", "application.delete", { applicationId: id }, "not-found", ERROR_KEEP],
+    ["GET", "deployment.all", { applicationId: id }, "not-found", ERROR_KEEP],
+    ["GET", "docker.getServiceContainersByAppName", { appName: id }, "missing", ["$"]],
+    ["POST", "port.create", { applicationId: id, ...port }, "missing-application", ERROR_KEEP],
+    ["POST", "port.update", { portId: id, ...port }, "not-found", ERROR_KEEP],
+    ["POST", "port.delete", { portId: id }, "not-found", ERROR_KEEP],
+  ];
+  const answers: Array<string> = [];
+  for (const [method, operation, input, variant, keep] of cases) {
+    const exchange = await call(method, operation, input);
+    const name = fixture(exchange, keep, variant);
+    const message = field(exchange.body, "message");
+    answers.push(
+      `\`${operation}\` ${exchange.status}${typeof message === "string" ? ` ${code(message)}` : exchange.emptyBody ? " with an empty body" : ` with ${code(exchange.body)}`} (${fx(name)})`,
+    );
+  }
+  signals.push({ topic: "An id that names nothing", evidence: `${answers.join("; ")}.` });
+};
+
+// ---------------------------------------------------------------------------
 
 const cell = (text: string): string => text.replaceAll("|", "\\|").replaceAll("\n", " ");
 
@@ -1192,6 +1577,9 @@ const main = async (): Promise<number> => {
     await exitProbe(environmentId, whoami);
     await rollbackProbe(whoami, host);
     console.log("deploy probes: failure probes done");
+    await serviceProbe(environmentId);
+    console.log("deploy probes: probes 20 and 21 done");
+    await missingIdProbe();
   } catch (error) {
     failure = error;
   } finally {

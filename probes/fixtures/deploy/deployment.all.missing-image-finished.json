@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.all",
   "request": {
-    "applicationId": "P3VujVGI8xZM-RVJK-gOi"
+    "applicationId": "eQtBeOfvaha3asBpzOkm8"
   },
   "status": 200,
   "contentType": "application/json",
@@ -22,13 +22,13 @@
   ],
   "sample": [
     {
-      "deploymentId": "iCi1nf_gU1LHT8Cpnt1Xn",
+      "deploymentId": "cfAfqv43FuDgrtNTOdILX",
       "title": "alchemy-test-missing",
       "description": "",
       "status": "error",
-      "createdAt": "2026-11-30T01:31:36.008Z",
-      "startedAt": "2026-11-30T01:31:36.008Z",
-      "finishedAt": "2026-11-30T01:31:37.045Z",
+      "createdAt": "2026-11-30T02:26:46.955Z",
+      "startedAt": "2026-11-30T02:26:46.955Z",
+      "finishedAt": "2026-11-30T02:26:47.994Z",
       "errorMessage": null
     }
   ],

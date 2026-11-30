@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.all",
   "request": {
-    "applicationId": "P0NM9DiGxFvBlAOG4Yfo1"
+    "applicationId": "Ctk1splj6UlvpkItH6NHz"
   },
   "status": 200,
   "contentType": "application/json",
@@ -22,13 +22,13 @@
   ],
   "sample": [
     {
-      "deploymentId": "troEWb0SJJsCJCceJsLRi",
+      "deploymentId": "4MeY_m5tqC7HV1v8OXJIh",
       "title": "alchemy-test-rollback",
       "description": "",
       "status": "done",
-      "createdAt": "2026-11-30T01:32:01.520Z",
-      "startedAt": "2026-11-30T01:32:01.520Z",
-      "finishedAt": "2026-11-30T01:32:02.640Z",
+      "createdAt": "2026-11-30T02:27:12.394Z",
+      "startedAt": "2026-11-30T02:27:12.394Z",
+      "finishedAt": "2026-11-30T02:27:13.673Z",
       "errorMessage": null
     }
   ],

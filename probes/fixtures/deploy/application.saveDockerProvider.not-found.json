@@ -1,0 +1,37 @@
+{
+  "operation": "application.saveDockerProvider",
+  "variant": "not-found",
+  "method": "POST",
+  "path": "/api/application.saveDockerProvider",
+  "request": {
+    "applicationId": "alchemy-test-missing-id",
+    "dockerImage": "traefik/whoami:v1.10",
+    "username": "",
+    "password": "",
+    "registryUrl": ""
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 151,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Service not found",
+    "code": "NOT_FOUND",
+    "data": {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "path": "application.saveDockerProvider"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

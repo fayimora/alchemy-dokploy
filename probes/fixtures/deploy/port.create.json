@@ -1,0 +1,41 @@
+{
+  "operation": "port.create",
+  "method": "POST",
+  "path": "/api/port.create",
+  "request": {
+    "applicationId": "Fzhy-Xe-hu1aF38rqmB17",
+    "publishedPort": 30080,
+    "targetPort": 80,
+    "protocol": "tcp",
+    "publishMode": "ingress"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 153,
+  "kept": [
+    "$.portId",
+    "$.publishedPort",
+    "$.targetPort",
+    "$.protocol",
+    "$.publishMode",
+    "$.applicationId"
+  ],
+  "sample": {
+    "portId": "IuaRJyipIJoTVMpu418xu",
+    "publishedPort": 30080,
+    "targetPort": 80,
+    "protocol": "tcp",
+    "publishMode": "ingress",
+    "applicationId": "Fzhy-Xe-hu1aF38rqmB17"
+  },
+  "fields": {
+    "$": "object",
+    "$.portId": "string",
+    "$.publishedPort": "number",
+    "$.publishMode": "string",
+    "$.targetPort": "number",
+    "$.protocol": "string",
+    "$.applicationId": "string"
+  }
+}

@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getServiceContainersByAppName",
   "request": {
-    "appName": "alchemy-test-whoami-g81wvf"
+    "appName": "alchemy-test-whoami-fycghi"
   },
   "status": 200,
   "contentType": "application/json",
@@ -13,7 +13,7 @@
   "kept": ["$[].name", "$[].state", "$[].currentState", "$[].error"],
   "sample": [
     {
-      "name": "alchemy-test-whoami-g81wvf.1",
+      "name": "alchemy-test-whoami-fycghi.1",
       "state": "running",
       "currentState": "Running 23 seconds ago",
       "error": ""

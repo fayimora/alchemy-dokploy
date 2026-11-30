@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getServiceContainersByAppName",
   "request": {
-    "appName": "alchemy-test-exit-50yobw"
+    "appName": "alchemy-test-exit-0entgr"
   },
   "status": 200,
   "contentType": "application/json",
@@ -13,7 +13,7 @@
   "kept": ["$[].name", "$[].state", "$[].currentState", "$[].error"],
   "sample": [
     {
-      "name": "alchemy-test-exit-50yobw.1",
+      "name": "alchemy-test-exit-0entgr.1",
       "state": "ready",
       "currentState": "Ready 1 second ago",
       "error": ""

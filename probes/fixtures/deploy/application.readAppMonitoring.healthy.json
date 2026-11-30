@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.readAppMonitoring",
   "request": {
-    "appName": "alchemy-test-whoami-g81wvf"
+    "appName": "alchemy-test-whoami-fycghi"
   },
   "status": 200,
   "contentType": "application/json",

@@ -1,0 +1,37 @@
+{
+  "operation": "port.create",
+  "variant": "missing-application",
+  "method": "POST",
+  "path": "/api/port.create",
+  "request": {
+    "applicationId": "alchemy-test-missing-id",
+    "publishedPort": 30080,
+    "targetPort": 80,
+    "protocol": "tcp",
+    "publishMode": "ingress"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 146,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Error input: Inserting port",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "port.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

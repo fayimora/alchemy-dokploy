@@ -1,0 +1,138 @@
+{
+  "operation": "docker.getConfig",
+  "variant": "service-fresh",
+  "method": "GET",
+  "path": "/api/docker.getConfig",
+  "request": {
+    "containerId": "alchemy-test-inspect-d10cdz"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1727,
+  "kept": [
+    "$.Spec.Name",
+    "$.Spec.Mode",
+    "$.Spec.TaskTemplate.ForceUpdate",
+    "$.Spec.TaskTemplate.ContainerSpec.Image",
+    "$.Spec.EndpointSpec.Ports",
+    "$.PreviousSpec.TaskTemplate.ForceUpdate",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Image",
+    "$.UpdateStatus.State",
+    "$.UpdateStatus.Message",
+    "$.UpdateStatus.StartedAt",
+    "$.UpdateStatus.CompletedAt",
+    "$.CreatedAt",
+    "$.UpdatedAt"
+  ],
+  "sample": {
+    "Spec": {
+      "Name": "alchemy-test-inspect-d10cdz",
+      "Mode": {
+        "Replicated": {
+          "Replicas": 1
+        }
+      },
+      "TaskTemplate": {
+        "ForceUpdate": 0,
+        "ContainerSpec": {
+          "Image": "traefik/whoami:v1.10"
+        }
+      },
+      "EndpointSpec": {
+        "Ports": [
+          {
+            "Protocol": "tcp",
+            "TargetPort": 80,
+            "PublishedPort": 30080,
+            "PublishMode": "ingress"
+          }
+        ]
+      }
+    },
+    "CreatedAt": "2026-11-30T02:27:47.082022846Z",
+    "UpdatedAt": "2026-11-30T02:27:47.082860824Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.ID": "string",
+    "$.Version": "object",
+    "$.Version.Index": "number",
+    "$.CreatedAt": "string",
+    "$.UpdatedAt": "string",
+    "$.Spec": "object",
+    "$.Spec.Name": "string",
+    "$.Spec.Labels": "object",
+    "$.Spec.TaskTemplate": "object",
+    "$.Spec.TaskTemplate.ContainerSpec": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Image": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.application": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.application.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.environment": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.environment.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.organization.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.project": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.project.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Env": "array",
+    "$.Spec.TaskTemplate.ContainerSpec.Env[]": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.StopGracePeriod": "number",
+    "$.Spec.TaskTemplate.ContainerSpec.DNSConfig": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Isolation": "string",
+    "$.Spec.TaskTemplate.Resources": "object",
+    "$.Spec.TaskTemplate.Resources.Limits": "object",
+    "$.Spec.TaskTemplate.Resources.Reservations": "object",
+    "$.Spec.TaskTemplate.RestartPolicy": "object",
+    "$.Spec.TaskTemplate.RestartPolicy.Condition": "string",
+    "$.Spec.TaskTemplate.RestartPolicy.Delay": "number",
+    "$.Spec.TaskTemplate.RestartPolicy.MaxAttempts": "number",
+    "$.Spec.TaskTemplate.Placement": "object",
+    "$.Spec.TaskTemplate.Networks": "array",
+    "$.Spec.TaskTemplate.Networks[]": "object",
+    "$.Spec.TaskTemplate.Networks[].Target": "string",
+    "$.Spec.TaskTemplate.ForceUpdate": "number",
+    "$.Spec.TaskTemplate.Runtime": "string",
+    "$.Spec.Mode": "object",
+    "$.Spec.Mode.Replicated": "object",
+    "$.Spec.Mode.Replicated.Replicas": "number",
+    "$.Spec.UpdateConfig": "object",
+    "$.Spec.UpdateConfig.Parallelism": "number",
+    "$.Spec.UpdateConfig.FailureAction": "string",
+    "$.Spec.UpdateConfig.Monitor": "number",
+    "$.Spec.UpdateConfig.MaxFailureRatio": "number",
+    "$.Spec.UpdateConfig.Order": "string",
+    "$.Spec.RollbackConfig": "object",
+    "$.Spec.RollbackConfig.Parallelism": "number",
+    "$.Spec.RollbackConfig.FailureAction": "string",
+    "$.Spec.RollbackConfig.Monitor": "number",
+    "$.Spec.RollbackConfig.MaxFailureRatio": "number",
+    "$.Spec.RollbackConfig.Order": "string",
+    "$.Spec.EndpointSpec": "object",
+    "$.Spec.EndpointSpec.Mode": "string",
+    "$.Spec.EndpointSpec.Ports": "array",
+    "$.Spec.EndpointSpec.Ports[]": "object",
+    "$.Spec.EndpointSpec.Ports[].Protocol": "string",
+    "$.Spec.EndpointSpec.Ports[].TargetPort": "number",
+    "$.Spec.EndpointSpec.Ports[].PublishedPort": "number",
+    "$.Spec.EndpointSpec.Ports[].PublishMode": "string",
+    "$.Endpoint": "object",
+    "$.Endpoint.Spec": "object",
+    "$.Endpoint.Spec.Mode": "string",
+    "$.Endpoint.Spec.Ports": "array",
+    "$.Endpoint.Spec.Ports[]": "object",
+    "$.Endpoint.Spec.Ports[].Protocol": "string",
+    "$.Endpoint.Spec.Ports[].TargetPort": "number",
+    "$.Endpoint.Spec.Ports[].PublishedPort": "number",
+    "$.Endpoint.Spec.Ports[].PublishMode": "string",
+    "$.Endpoint.Ports": "array",
+    "$.Endpoint.Ports[]": "object",
+    "$.Endpoint.Ports[].Protocol": "string",
+    "$.Endpoint.Ports[].TargetPort": "number",
+    "$.Endpoint.Ports[].PublishedPort": "number",
+    "$.Endpoint.Ports[].PublishMode": "string",
+    "$.Endpoint.VirtualIPs": "array",
+    "$.Endpoint.VirtualIPs[]": "object",
+    "$.Endpoint.VirtualIPs[].NetworkID": "string",
+    "$.Endpoint.VirtualIPs[].Addr": "string"
+  }
+}
