@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Open, close or check the SSH tunnel to the Dokploy panel.
-# The panel is then at http://127.0.0.1:13000 on this machine.
+# The panel is then at http://127.0.0.1:13000 on this machine, and Traefik,
+# which serves deployed apps, at http://127.0.0.1:13080.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -14,8 +15,9 @@ case "${1:-status}" in
     else
       rm -f "$TUNNEL_SOCKET"
       ssh "${SSH_OPTS[@]}" -fN -M -S "$TUNNEL_SOCKET" -o ExitOnForwardFailure=yes \
-        -L "127.0.0.1:$TUNNEL_PORT:127.0.0.1:3000" "root@$host"
-      echo "The tunnel is open on 127.0.0.1:$TUNNEL_PORT."
+        -L "127.0.0.1:$TUNNEL_PORT:127.0.0.1:3000" \
+        -L "127.0.0.1:$TRAEFIK_TUNNEL_PORT:127.0.0.1:80" "root@$host"
+      echo "The tunnel is open on 127.0.0.1:$TUNNEL_PORT, and Traefik on 127.0.0.1:$TRAEFIK_TUNNEL_PORT."
     fi
     ;;
   stop)
