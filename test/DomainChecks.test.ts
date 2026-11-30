@@ -398,10 +398,77 @@ describe("Domain replacement", () => {
 
   it.effect("deletes a stack-created domain before making it on another application", () =>
     Effect.gen(function* () {
-      const fake = instance(exists);
+      const fake = instance({
+        ...exists,
+        "domain.byApplicationId": ok([{ domainId: "d7", host: "other.invalid", path: "/" }]),
+      });
       expect(yield* diff({ ...props, applicationId: "a2" }, output).pipe(provide(fake))).toEqual({
         action: "replace",
         deleteFirst: true,
+      });
+      expect(fake.count("domain.byApplicationId")).toBe(1);
+    }),
+  );
+
+  it.effect.each([
+    [
+      "the props are invalid",
+      { ...props, applicationId: "a2", port: 0 },
+      { "domain.byApplicationId": ok([]) },
+      "Dokploy.InvalidDomainProps",
+    ],
+    [
+      "the application does not exist",
+      { ...props, applicationId: "a2" },
+      {
+        "domain.byApplicationId": notFound("domain.byApplicationId", "Service not found"),
+      },
+      "Dokploy.ApplicationNotFound",
+    ],
+    [
+      "the application already routes the host",
+      { ...props, applicationId: "a2" },
+      { "domain.byApplicationId": ok([{ domainId: "d9", host: props.host, path: null }]) },
+      "Dokploy.DomainConflict",
+    ],
+  ] as const)("fails the plan of a move, deleting nothing, when %s", ([, news, routes, tag]) =>
+    Effect.gen(function* () {
+      const fake = instance({ ...exists, ...routes });
+      const error = yield* Effect.flip(diff(news, output).pipe(provide(fake)));
+      expect(error).toMatchObject({ _tag: tag });
+      expect(fake.count("domain.delete")).toBe(0);
+    }),
+  );
+
+  it.effect("plans an update for an application id not known yet, which reconcile checks", () =>
+    Effect.gen(function* () {
+      const fake = instance({ ...exists, "domain.update": (body) => ok(row(body)) });
+      const unknown = { ...props, applicationId: Effect.succeed("a1") };
+      expect(yield* diff(unknown, output).pipe(provide(fake))).toEqual({ action: "update" });
+      // The same application: reconcile goes ahead.
+      expect(yield* reconcile(props, output).pipe(provide(fake))).toEqual(output);
+      // Another one: refused before any request.
+      fake.sent.length = 0;
+      const error = yield* Effect.flip(
+        reconcile({ ...props, applicationId: "a2" }, output).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainMoveUnresolved",
+        domainId: "d1",
+        from: "a1",
+        to: "a2",
+      });
+      expect(fake.domainCalls()).toEqual([]);
+    }),
+  );
+
+  it.effect("refuses a move of a domain named by id whose application id is not known yet", () =>
+    Effect.gen(function* () {
+      const unknown = { ...props, domainId: "d1", applicationId: Effect.succeed("a1") };
+      const error = yield* Effect.flip(diff(unknown, output).pipe(provide(instance(exists))));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainReplacementRefused",
+        reason: "application",
       });
     }),
   );
@@ -458,7 +525,7 @@ describe("Domain replacement", () => {
       "another application",
       { ...props, applicationId: "a2" },
       output,
-      "Dokploy.DomainNotInApplication",
+      "Dokploy.DomainMoveUnresolved",
     ],
   ] as const)("reconcile refuses %s before any request", ([, news, attributes, tag]) =>
     Effect.gen(function* () {

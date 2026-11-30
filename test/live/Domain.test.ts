@@ -330,7 +330,27 @@ test.provider("moves a domain to another application by deleting it first", (sta
       const created = yield* stack.deploy(
         Domain("Web", { applicationId: from!.applicationId, host, port: 80 }),
       );
+
+      // A move that cannot succeed fails the plan, and the domain stays.
+      const blocker = yield* DomainApi.create({
+        applicationId: to!.applicationId,
+        host,
+        path: "/",
+        port: 80,
+        https: false,
+        certificateType: "none",
+      });
       const moved = Domain("Web", { applicationId: to!.applicationId, host, port: 80 });
+      expect(yield* failure(stack.deploy(moved))).toMatchObject({
+        _tag: "Dokploy.DomainConflict",
+        domainId: blocker.domainId,
+      });
+      yield* DomainApi.remove(blocker.domainId);
+      const invalid = Domain("Web", { applicationId: to!.applicationId, host, port: 0 });
+      expect(yield* failureTag(stack.deploy(invalid))).toBe("Dokploy.InvalidDomainProps");
+      expect(yield* domainIds(from!.applicationId)).toEqual([created.domainId]);
+      expect(yield* domainIds(to!.applicationId)).toEqual([]);
+
       expect((yield* stack.plan(moved)).resources.Web?.action).toBe("replace");
       const replaced = yield* stack.deploy(moved);
       expect(replaced.domainId).not.toBe(created.domainId);
