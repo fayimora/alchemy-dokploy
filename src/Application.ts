@@ -213,6 +213,12 @@ export interface ApplicationAttributes {
    */
   rolloutPending?: boolean;
   /**
+   * Set from the create until the first deploy is sent: this resource made
+   * the application and has deployed nothing, so an application whose name
+   * and tasks show no Swarm service has none.
+   */
+  neverDeployed?: true;
+  /**
    * Set from a reconcile that moves published ports until both of its
    * deploys succeed. The next deploy then deploys twice, even when the
    * port rows already match.
@@ -767,6 +773,7 @@ type Bookkeeping = Pick<
   | "rollout"
   | "deploymentId"
   | "rolloutPending"
+  | "neverDeployed"
   | "portsPending"
   | "portsUnsettled"
   | "markerValue"
@@ -781,6 +788,7 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   rollout: attributes.rollout,
   deploymentId: attributes.deploymentId,
   rolloutPending: attributes.rolloutPending,
+  neverDeployed: attributes.neverDeployed,
   portsPending: attributes.portsPending,
   portsUnsettled: attributes.portsUnsettled,
   markerValue: attributes.markerValue,
@@ -1147,7 +1155,13 @@ const converge = Effect.fn(function* (input: Converge) {
     wrotePorts,
     pending: current.rolloutPending === true,
     portsPending,
-    serviceExists: portsMove && (yield* DockerApi.service(live.appName)) !== undefined,
+    serviceExists:
+      portsMove &&
+      (yield* serviceExists({
+        applicationId,
+        appName: live.appName,
+        neverDeployed: current.neverDeployed === true,
+      })),
   });
 
   // State records the marker the row carries now; the new one only once
@@ -1237,9 +1251,23 @@ const converge = Effect.fn(function* (input: Converge) {
         round === 0
           ? drained
           : yield* drain(dokployReads, { applicationId, queueTimeout: desired.queueTimeout });
+      // Once the first deploy is sent, state no longer says there was none.
+      const sending =
+        book.neverDeployed === true
+          ? Effect.suspend(() => {
+              book = { ...book, neverDeployed: undefined };
+              return checkpointAttributes(
+                input.fqn,
+                TYPE,
+                input.instanceId,
+                toAttributes(live, book),
+              );
+            })
+          : Effect.void;
       deployed = yield* rollout(dokployReads, ready, {
         applicationId,
         appName: live.appName,
+        neverDeployed: book.neverDeployed === true,
         logicalId: input.fqn,
         image: desired.image,
         replicas: desired.replicas,
@@ -1253,7 +1281,7 @@ const converge = Effect.fn(function* (input: Converge) {
         },
         timeout: desired.timeout,
         settle: desired.settle,
-        afterBaseline: Effect.asVoid(guard),
+        afterBaseline: Effect.andThen(guard, sending),
       });
     }
   }
@@ -1269,6 +1297,23 @@ const converge = Effect.fn(function* (input: Converge) {
     portsPending: undefined,
     portsUnsettled: undefined,
   });
+});
+
+/**
+ * Whether Swarm runs a service for the application. One that can be neither
+ * found nor shown absent fails before anything is written.
+ */
+const serviceExists = Effect.fn(function* (query: DockerApi.ServiceQuery) {
+  const resolved = yield* DockerApi.resolveService(query);
+  if (resolved._tag === "Unverifiable") {
+    return yield* new DockerApi.ServiceUnverifiable({
+      applicationId: query.applicationId,
+      appName: query.appName,
+      reason: resolved.reason,
+      withheld: "writes",
+    });
+  }
+  return resolved._tag === "Found";
 });
 
 /** Fail unless `labels` still carry exactly `value`. */
@@ -1542,7 +1587,13 @@ export const ApplicationProvider = () =>
           description: news.description,
         });
         const live = yield* ApplicationApi.one(created.applicationId);
-        current = toAttributes(live, { ports: [], target: stamp, adopted: false, claimed: true });
+        current = toAttributes(live, {
+          ports: [],
+          target: stamp,
+          adopted: false,
+          claimed: true,
+          neverDeployed: true,
+        });
         yield* checkpointAttributes(fqn, TYPE, instanceId, { ...current, rolloutPending: true });
       }
       const input: Converge = {
@@ -1633,9 +1684,17 @@ export const ApplicationProvider = () =>
         yield* target.assertDeletable;
         // A deploy still queued or running would recreate the service after
         // the delete, so it finishes first. A drain that times out leaves
-        // the application and its service.
+        // the application and its service. Dokploy removes the service by
+        // name, so one named like it must carry the application's id.
         const present = yield* drain(dokployReads, { applicationId: live.applicationId }).pipe(
           Effect.andThen(guardWitness(live.applicationId, witness)),
+          Effect.andThen(
+            DockerApi.resolveService({
+              applicationId: live.applicationId,
+              appName: live.appName,
+              neverDeployed: false,
+            }),
+          ),
           Effect.as(true),
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
         );

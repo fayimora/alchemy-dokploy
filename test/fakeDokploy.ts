@@ -15,6 +15,9 @@ export interface Reply {
   readonly contentType?: string;
 }
 
+/** How a fake procedure answers: always the same, or by the request URL. */
+export type Route = Reply | ((url: URL) => Reply);
+
 /**
  * Dokploy's tRPC refusal of `procedure` with `status`, as it sends every
  * one: the code, the HTTP status and the procedure path in `data` too.
@@ -38,7 +41,7 @@ export const fixtureReply = (name: string): Reply => {
  * `calls` by procedure, and each JSON request body in `bodies`. Nothing
  * leaves the process. A route that is a function gets the request URL.
  */
-export const fakeDokploy = (routes: Record<string, Reply | ((url: URL) => Reply)>) => {
+export const fakeDokploy = (routes: Record<string, Route>) => {
   const calls: Record<string, number> = {};
   const bodies: Record<string, Array<unknown>> = {};
   const client = HttpClient.make((request, url) =>

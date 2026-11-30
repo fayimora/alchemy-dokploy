@@ -45,6 +45,23 @@ const findApplication = (applicationId: string) =>
 const deploymentCount = (applicationId: string) =>
   Effect.map(DeploymentApi.all(applicationId), (rows) => rows.length);
 
+/** Deploy outside the stack, as from the dashboard, and wait for the row to finish. */
+const deployOutside = (applicationId: string) =>
+  Effect.andThen(
+    ApplicationApi.deploy({
+      applicationId,
+      title: `${TEST_PREFIX}outside`,
+      description: "a deploy from the dashboard",
+    }),
+    DeploymentApi.all(applicationId).pipe(
+      Effect.map((rows) => rows.find((row) => row.title === `${TEST_PREFIX}outside`)),
+      Effect.flatMap((row) =>
+        row !== undefined && row.status === "done" ? Effect.void : Effect.fail("unfinished"),
+      ),
+      Effect.retry({ schedule: Schedule.spaced("1 second"), times: 120 }),
+    ),
+  );
+
 /** The body `http://127.0.0.1:<port>/` answers with once it holds `text`, within a minute. */
 const answers = (port: number, text: string) =>
   Effect.tryPromise(async () => {
@@ -57,10 +74,21 @@ const answers = (port: number, text: string) =>
     Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }),
   );
 
+/**
+ * Whether Swarm lists a service named `appName`. Dokploy's own service is
+ * always listed, so an empty list is an error, not an answer.
+ */
+const serviceListed = (appName: string) =>
+  Effect.flatMap(DockerApi.listServices(), (lines) =>
+    lines.length === 0
+      ? Effect.fail("unlisted")
+      : Effect.succeed(lines.some((line) => line.Name === appName)),
+  );
+
 /** Wait until Swarm has no service named `appName`, within a minute. */
 const serviceGone = (appName: string) =>
-  DockerApi.service(appName).pipe(
-    Effect.flatMap((service) => (service === undefined ? Effect.void : Effect.fail("running"))),
+  serviceListed(appName).pipe(
+    Effect.flatMap((listed) => (listed ? Effect.fail("running") : Effect.void)),
     Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }),
   );
 
@@ -316,7 +344,7 @@ test.provider(
       expect(yield* findApplication(applicationId)).toBe(undefined);
       yield* serviceGone(appName);
       yield* Effect.sleep("5 seconds");
-      expect(yield* DockerApi.service(appName)).toBe(undefined);
+      expect(yield* serviceListed(appName)).toBe(false);
     }),
   LIVE_TIMEOUT,
 );
@@ -409,6 +437,8 @@ test.provider(
       });
       yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: WHOAMI });
       yield* ApplicationApi.update({ applicationId, env: Redacted.make("MODE=old") });
+      // Only a deploy proves the service exists, so the adopted app has run once.
+      yield* deployOutside(applicationId);
       const props: ApplicationProps = {
         environmentId,
         applicationId,
@@ -434,7 +464,7 @@ test.provider(
       const applied = yield* stack.deploy(Application("Adopted", props));
       expect(applied.envRevision).toEqual(expect.any(String));
       expect(yield* liveMode).toBe("new");
-      expect(yield* deploymentCount(applicationId)).toBe(1);
+      expect(yield* deploymentCount(applicationId)).toBe(2);
       expect((yield* stack.plan(Application("Adopted", props))).resources.Adopted?.action).toBe(
         "noop",
       );

@@ -385,9 +385,9 @@ cluster.getNodes	GET	getClusterNodes	internal	yes	Docker inventory (`apps/dokplo
 cluster.removeWorker	POST	removeClusterWorker	action	yes	Drain and force-remove node (`apps/dokploy/server/api/routers/cluster.ts:39`).	missing
 cluster.addWorker	GET	addClusterWorker	internal	yes	Read secret worker join command, does not join (`apps/dokploy/server/api/routers/cluster.ts:84`).	missing
 cluster.addManager	GET	addClusterManager	internal	yes	Read secret manager join command, does not join (`apps/dokploy/server/api/routers/cluster.ts:119`).	missing
-swarm.getNodes	GET	getSwarmNodes	internal	yes	Swarm inventory (`apps/dokploy/server/api/routers/swarm.ts:16`).	missing
+swarm.getNodes	GET	getSwarmNodes	internal	yes	Swarm inventory (`apps/dokploy/server/api/routers/swarm.ts:16`).	implemented
 swarm.getNodeInfo	GET	getSwarmNodeInfo	internal	yes	Node inspection (`apps/dokploy/server/api/routers/swarm.ts:35`).	missing
-swarm.getNodeApps	GET	getSwarmNodeApps	internal	yes	Node workload inspection (`apps/dokploy/server/api/routers/swarm.ts:50`).	missing
+swarm.getNodeApps	GET	getSwarmNodeApps	internal	yes	Node workload inspection (`apps/dokploy/server/api/routers/swarm.ts:50`).	tested
 swarm.getContainerStats	GET	getSwarmContainerStats	internal	yes	Runtime metrics (`apps/dokploy/server/api/routers/swarm.ts:101`).	missing
 gitProvider.getAll	GET	listGitProviders	resource-lifecycle	yes	Aggregate visible connections (`apps/dokploy/server/api/routers/git-provider.ts:25`).	missing
 gitProvider.toggleShare	POST	toggleGitProviderShare	binding	yes	Set organization sharing (`apps/dokploy/server/api/routers/git-provider.ts:87`).	missing

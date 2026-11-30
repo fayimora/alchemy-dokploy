@@ -138,6 +138,7 @@ const withApplications = <A, E, R>(
     );
   });
 
+/** Deploy an application this test just made, so none was ever sent before. */
 const deployWhoami = (application: ApplicationApi.ApplicationRow) =>
   Effect.gen(function* () {
     const drained = yield* drain(dokployReads, {
@@ -150,6 +151,7 @@ const deployWhoami = (application: ApplicationApi.ApplicationRow) =>
       logicalId: "Web",
       image: WHOAMI,
       replicas: 1,
+      neverDeployed: true,
       config: {
         command: null,
         args: null,

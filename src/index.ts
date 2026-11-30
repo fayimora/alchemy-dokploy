@@ -117,7 +117,7 @@ export {
 } from "./Application.ts";
 export { ApplicationNotFound } from "./api/application.ts";
 export { PortCreateFailed, PortNotFound } from "./api/port.ts";
-export { RolloutUnverifiable } from "./api/docker.ts";
+export { RolloutUnverifiable, ServiceOwnershipUnclear, ServiceUnverifiable } from "./api/docker.ts";
 export { PortConflict } from "./internal/Ports.ts";
 export {
   DeploymentAmbiguous,

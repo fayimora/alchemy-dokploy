@@ -2,7 +2,7 @@ import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { Timestamp } from "./deployment.ts";
 import { UnexpectedResponse } from "./errors.ts";
-import { query, type ErrorRule } from "./operation.ts";
+import { decodeResponse, query, type ErrorRule } from "./operation.ts";
 
 /**
  * The API key may not read Docker state, so a rollout cannot be checked.
@@ -15,6 +15,50 @@ export class RolloutUnverifiable extends Data.TaggedError("Dokploy.RolloutUnveri
     return `Dokploy refused ${this.operation} for this API key, so the rollout cannot be verified. Use a key that may read Docker state.`;
   }
 }
+
+export type ServiceUnverifiableReason = "absence-unproven" | "id-mismatch";
+
+const UNVERIFIABLE_TAILS: Record<ServiceUnverifiableReason, string> = {
+  "absence-unproven":
+    "No read found it, and nothing proves it does not exist: Dokploy answers empty on any Docker error.",
+  "id-mismatch": "The service listing names it under an id that inspects as another object.",
+};
+
+/**
+ * The application's Swarm service could neither be found nor shown to be
+ * absent, so nothing that depends on it was done.
+ */
+export class ServiceUnverifiable extends Data.TaggedError("Dokploy.ServiceUnverifiable")<{
+  readonly applicationId: string;
+  readonly appName: string;
+  readonly reason: ServiceUnverifiableReason;
+  /** What was held back: every write, or only the deploy. */
+  readonly withheld: "writes" | "deploy";
+}> {
+  override get message() {
+    const withheld =
+      this.withheld === "writes" ? "Nothing was written." : "The deploy was not sent.";
+    return `The Swarm service ${this.appName} of Dokploy application ${this.applicationId} cannot be verified. ${UNVERIFIABLE_TAILS[this.reason]} ${withheld} Run again.`;
+  }
+}
+
+/**
+ * The Swarm service named for the application does not carry the
+ * application's id in its `dokploy.application.id` label, so it may belong
+ * to something else. Nothing was deployed to it or deleted.
+ */
+export class ServiceOwnershipUnclear extends Data.TaggedError("Dokploy.ServiceOwnershipUnclear")<{
+  readonly applicationId: string;
+  readonly appName: string;
+  readonly serviceId: string;
+}> {
+  override get message() {
+    return `The Swarm service ${this.appName} (${this.serviceId}) does not carry the label ${OWNER_LABEL}=${this.applicationId}, so it may not belong to Dokploy application ${this.applicationId}. Nothing was changed; check the service and remove it by hand if it is left over.`;
+  }
+}
+
+/** The container label Dokploy sets to the application id on every service it creates. */
+export const OWNER_LABEL = "dokploy.application.id";
 
 const refused: ErrorRule<RolloutUnverifiable> = (failure, operation) =>
   failure._tag === "Forbidden" || failure._tag === "Unauthorized"
@@ -52,8 +96,14 @@ const Resources = Schema.optional(
   }),
 );
 
+// A Swarm setting as Docker reports it. Its fields are compared whole, so
+// they are kept as Docker sends them.
+const Setting = Schema.optional(Schema.Record(Schema.String, Schema.Unknown));
+
 /**
- * `docker inspect` of a Swarm service. Fixtures:
+ * `docker inspect` of a Swarm service. Docker spells the health check
+ * `Healthcheck`; Dokploy's own spelling `HealthCheck` is refused, so a
+ * health check never passes unread. Fixtures:
  * `deploy/docker.getConfig.service-fresh.json`, `service-update.json`,
  * `service-rollback-first.json`, `service-rollback.json`. The fixtures
  * record the shape of the env and limits but keep no values; Dokploy writes
@@ -61,6 +111,7 @@ const Resources = Schema.optional(
  * in `mechanizeDockerContainer` (v0.31.4).
  */
 const ServiceInspect = Schema.Struct({
+  ID: Schema.String,
   Spec: Schema.Struct({
     Name: Schema.String,
     Mode: Schema.Struct({
@@ -73,9 +124,17 @@ const ServiceInspect = Schema.Struct({
         Command: Schema.optional(Schema.Array(Schema.String)),
         Args: Schema.optional(Schema.Array(Schema.String)),
         Env: Schema.optional(Schema.RedactedFromValue(Schema.Array(Schema.String))),
+        Labels: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+        Healthcheck: Setting,
+        HealthCheck: Schema.optional(Schema.Never),
+        StopGracePeriod: Schema.optional(Schema.Number),
       }),
       Resources: Schema.optional(Schema.Struct({ Limits: Resources, Reservations: Resources })),
+      RestartPolicy: Setting,
+      Placement: Setting,
     }),
+    UpdateConfig: Setting,
+    RollbackConfig: Setting,
     EndpointSpec: Schema.optional(
       Schema.Struct({
         Ports: Schema.optional(
@@ -99,6 +158,7 @@ const ServiceInspect = Schema.Struct({
  * `deploy/docker.getConfig.rollback.json`.
  */
 const TaskInspect = Schema.Struct({
+  ServiceID: Schema.String,
   CreatedAt: Timestamp,
   Spec: Schema.Struct({
     ForceUpdate,
@@ -133,8 +193,21 @@ export interface PublishedPort {
   readonly publishMode: string;
 }
 
+/** Swarm settings as Docker reports them; a field Docker leaves out is absent. */
+export interface ServiceSettings {
+  readonly healthCheck: Readonly<Record<string, unknown>> | undefined;
+  readonly restartPolicy: Readonly<Record<string, unknown>> | undefined;
+  readonly updateConfig: Readonly<Record<string, unknown>> | undefined;
+  readonly rollbackConfig: Readonly<Record<string, unknown>> | undefined;
+  readonly placement: Readonly<Record<string, unknown>> | undefined;
+  /** Nanoseconds. */
+  readonly stopGracePeriod: number | undefined;
+}
+
 /** A Swarm service as the waiter reads it. */
 export interface Service {
+  /** The full service id. */
+  readonly id: string;
   /** `Spec.TaskTemplate.ForceUpdate`. Dokploy raises it by one on every deploy. */
   readonly forceUpdate: number;
   readonly image: string;
@@ -150,11 +223,16 @@ export interface Service {
   /** The container env, one `KEY=value` each, sorted. It holds secrets: compare it, never show it. */
   readonly env: Redacted.Redacted<ReadonlyArray<string>>;
   readonly ports: ReadonlyArray<PublishedPort>;
+  /** The container labels, Dokploy's own included. */
+  readonly labels: Readonly<Record<string, string>>;
+  readonly settings: ServiceSettings;
 }
 
 /** A task's spec. It never changes for a task id. */
 export interface TaskSpec {
   readonly taskId: string;
+  /** The full id of the service the task belongs to. */
+  readonly serviceId: string;
   /** When Swarm created the task, in milliseconds since the epoch, by the server's clock. */
   readonly createdAt: number;
   readonly forceUpdate: number;
@@ -174,9 +252,6 @@ export interface Task {
   readonly exitCode: number | undefined;
 }
 
-const unexpected = (operation: string, path: string) =>
-  Effect.fail(new UnexpectedResponse({ operation, path }));
-
 const limit = (value: number | undefined) =>
   value === undefined || value === 0 ? null : String(value);
 
@@ -184,6 +259,7 @@ const toService = (inspect: typeof ServiceInspect.Type): Service => {
   const { TaskTemplate, Mode, EndpointSpec } = inspect.Spec;
   const { ContainerSpec, Resources } = TaskTemplate;
   return {
+    id: inspect.ID,
     forceUpdate: TaskTemplate.ForceUpdate,
     image: ContainerSpec.Image,
     replicas: Mode.Replicated?.Replicas,
@@ -211,6 +287,15 @@ const toService = (inspect: typeof ServiceInspect.Type): Service => {
       protocol: port.Protocol ?? "tcp",
       publishMode: port.PublishMode ?? "ingress",
     })),
+    labels: ContainerSpec.Labels ?? {},
+    settings: {
+      healthCheck: ContainerSpec.Healthcheck,
+      restartPolicy: TaskTemplate.RestartPolicy,
+      updateConfig: inspect.Spec.UpdateConfig,
+      rollbackConfig: inspect.Spec.RollbackConfig,
+      placement: TaskTemplate.Placement,
+      stopGracePeriod: ContainerSpec.StopGracePeriod,
+    },
   };
 };
 
@@ -228,37 +313,64 @@ const toTask = (line: typeof TaskLine.Type): Task => {
   };
 };
 
+type Inspected =
+  | { readonly kind: "service"; readonly service: Service; readonly name: string }
+  | { readonly kind: "task"; readonly spec: Omit<TaskSpec, "taskId"> }
+  | { readonly kind: "nothing" }
+  // An image, a container or anything else `docker inspect` finds by that name.
+  | { readonly kind: "other" };
+
+const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /**
- * The Swarm service named `appName`, or `undefined` when there is none, as
- * before an application's first deploy
- * (`deploy/docker.getConfig.service-before-deploy.json`).
+ * `docker inspect` of any id or name. Once a build has tagged
+ * `<appName>:latest`, the app name inspects as that image
+ * (`extras/docker.getConfig.git-app-name.json`), so only an id is sure to
+ * read the service (`service/docker.getConfig.service-by-id.json`).
  */
-export const service = (appName: string) =>
-  Dokploy.docker.getDockerConfig({ containerId: appName }).pipe(
-    query("docker.getConfig", Schema.Union([ServiceInspect, NoObject]), refused),
-    Effect.flatMap((inspect) =>
-      inspect === undefined
-        ? Effect.succeed(undefined)
-        : inspect.Spec.Name !== appName
-          ? unexpected("docker.getConfig", "$.Spec.Name")
-          : Effect.succeed(toService(inspect)),
-    ),
+const inspect = (containerId: string) =>
+  Dokploy.docker.getDockerConfig({ containerId }).pipe(
+    query("docker.getConfig", Schema.Unknown, refused),
+    Effect.flatMap((body): Effect.Effect<Inspected, UnexpectedResponse> => {
+      if (!isObject(body) || Object.keys(body).length === 0)
+        return Effect.succeed({ kind: "nothing" });
+      if (isObject(body.Spec) && "TaskTemplate" in body.Spec) {
+        return decodeResponse(
+          "docker.getConfig",
+          ServiceInspect,
+        )(body).pipe(
+          Effect.map((decoded) => ({
+            kind: "service" as const,
+            service: toService(decoded),
+            name: decoded.Spec.Name,
+          })),
+        );
+      }
+      if ("ServiceID" in body) {
+        return decodeResponse(
+          "docker.getConfig",
+          TaskInspect,
+        )(body).pipe(
+          Effect.map((decoded) => ({
+            kind: "task" as const,
+            spec: {
+              serviceId: decoded.ServiceID,
+              createdAt: decoded.CreatedAt,
+              forceUpdate: decoded.Spec.ForceUpdate,
+              image: decoded.Spec.ContainerSpec.Image,
+            },
+          })),
+        );
+      }
+      return Effect.succeed({ kind: "other" });
+    }),
   );
 
 /** The spec of the task `taskId`, or `undefined` when Docker no longer has it. */
 export const taskSpec = (taskId: string) =>
-  Dokploy.docker.getDockerConfig({ containerId: taskId }).pipe(
-    query("docker.getConfig", Schema.Union([TaskInspect, NoObject]), refused),
-    Effect.map((inspect): TaskSpec | undefined =>
-      inspect === undefined
-        ? undefined
-        : {
-            taskId,
-            createdAt: inspect.CreatedAt,
-            forceUpdate: inspect.Spec.ForceUpdate,
-            image: inspect.Spec.ContainerSpec.Image,
-          },
-    ),
+  Effect.map(inspect(taskId), (inspected): TaskSpec | undefined =>
+    inspected.kind === "task" ? { taskId, ...inspected.spec } : undefined,
   );
 
 /**
@@ -276,3 +388,134 @@ export const tasks = (appName: string) =>
     ),
     Effect.map((lines): ReadonlyArray<Task> => (lines === undefined ? [] : lines.map(toTask))),
   );
+
+/**
+ * One line of `docker service ls`. Its `ID` is the short id. Fixture:
+ * `service/swarm.getNodeApps.after-deploy.json`.
+ */
+const ServiceLine = Schema.Struct({ ID: Schema.String, Name: Schema.String });
+
+/**
+ * The Swarm services on the server, by short id and name. Dokploy leaves
+ * out every name that starts `dokploy-`, and answers `[]` or nothing on
+ * any error, so a name missing from the list proves nothing.
+ */
+export const listServices = () =>
+  Dokploy.swarm.getSwarmNodeApps({}).pipe(
+    query("swarm.getNodeApps", Schema.Union([Schema.Array(ServiceLine), NoObject]), refused),
+    Effect.map((lines) => lines ?? []),
+  );
+
+/** A Swarm node, without its host name or address. */
+export interface SwarmNode {
+  readonly id: string;
+  readonly status: string;
+  readonly availability: string;
+}
+
+const NodeLine = Schema.Struct({
+  ID: Schema.String,
+  Status: Schema.String,
+  Availability: Schema.String,
+});
+
+/**
+ * The nodes of the server's Swarm, or `undefined` when Dokploy could not
+ * read them: it answers nothing on any error, never a partial list.
+ * Fixture: `service/swarm.getNodes.json`.
+ */
+export const nodes = () =>
+  Dokploy.swarm.getSwarmNodes({}).pipe(
+    query("swarm.getNodes", Schema.Union([Schema.Array(NodeLine), NoObject]), refused),
+    Effect.map((lines): ReadonlyArray<SwarmNode> | undefined =>
+      lines === undefined || lines.length === 0
+        ? undefined
+        : lines.map((line) => ({
+            id: line.ID,
+            status: line.Status,
+            availability: line.Availability,
+          })),
+    ),
+  );
+
+/** What {@link resolveService} concluded. */
+export type ServiceResolution =
+  | { readonly _tag: "Found"; readonly service: Service }
+  | { readonly _tag: "Absent" }
+  | { readonly _tag: "Unverifiable"; readonly reason: ServiceUnverifiableReason };
+
+/** What {@link resolveService} looks for. */
+export interface ServiceQuery {
+  readonly applicationId: string;
+  readonly appName: string;
+  /** A service id recorded earlier. Only a hint: it is checked like any other. */
+  readonly serviceId?: string;
+  /**
+   * The provider's own record says it created the application and has not
+   * sent it a deploy. Only then can empty answers mean there is no service.
+   */
+  readonly neverDeployed: boolean;
+}
+
+/**
+ * Find the application's Swarm service by id. Each step stops at the first
+ * conclusive answer:
+ *
+ * 1. The recorded id, when given.
+ * 2. The app name, which reads the service until a build tags an image
+ *    with the same name.
+ * 3. The `ServiceID` of a task that `docker service ps <appName>` lists.
+ * 4. The short id `docker service ls` lists for the name.
+ *
+ * Each step counts only an inspection of a service named `appName` whose
+ * full `ID` is, or starts with, the id asked for. A service found must carry
+ * the application id in its {@link OWNER_LABEL} label, or the resolution
+ * fails with {@link ServiceOwnershipUnclear}. Absence is concluded only for
+ * an application the provider created and never deployed, whose name
+ * inspects as nothing and which has no task; every other miss is
+ * `Unverifiable`.
+ */
+export const resolveService = (input: ServiceQuery) =>
+  Effect.gen(function* () {
+    const { applicationId, appName } = input;
+    const verified = (asked: string, inspected: Inspected) =>
+      inspected.kind === "service" &&
+      inspected.name === appName &&
+      inspected.service.id.startsWith(asked)
+        ? inspected.service
+        : undefined;
+    const found = (service: Service) =>
+      service.labels[OWNER_LABEL] === applicationId
+        ? Effect.succeed<ServiceResolution>({ _tag: "Found", service })
+        : Effect.fail(
+            new ServiceOwnershipUnclear({ applicationId, appName, serviceId: service.id }),
+          );
+
+    if (input.serviceId !== undefined && input.serviceId !== "") {
+      const stored = verified(input.serviceId, yield* inspect(input.serviceId));
+      if (stored !== undefined) return yield* found(stored);
+    }
+    const byName = yield* inspect(appName);
+    if (byName.kind === "service" && byName.name === appName) return yield* found(byName.service);
+
+    const listed = yield* tasks(appName);
+    for (const task of listed) {
+      const spec = yield* inspect(task.taskId);
+      if (spec.kind !== "task") continue;
+      const service = verified(spec.spec.serviceId, yield* inspect(spec.spec.serviceId));
+      if (service !== undefined && service.id === spec.spec.serviceId) return yield* found(service);
+      break;
+    }
+    if (input.neverDeployed && byName.kind === "nothing" && listed.length === 0) {
+      return { _tag: "Absent" } satisfies ServiceResolution;
+    }
+
+    const named = (yield* listServices()).filter((line) => line.Name === appName);
+    if (named.length === 1) {
+      const short = named[0]!.ID;
+      const service = verified(short, yield* inspect(short));
+      if (service !== undefined) return yield* found(service);
+      return { _tag: "Unverifiable", reason: "id-mismatch" } satisfies ServiceResolution;
+    }
+    return { _tag: "Unverifiable", reason: "absence-unproven" } satisfies ServiceResolution;
+  });

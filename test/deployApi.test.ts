@@ -514,15 +514,63 @@ describe("deployment", () => {
 
 describe("docker", () => {
   const appName = "alchemy-test-inspect-hdvif7";
+  const ok = (body: unknown): Reply => ({ status: 200, body });
+
+  // A built Git app, as the service identity probe recorded it.
+  const GIT_APP = "alchemy-test-svc-git-eqkd4y";
+  const GIT_OWNER = "LeKyDLX6qSrcQiOqSk0Uh";
+  const GIT_ID = "99exk46dl2rp10gj8i98g62mw";
+  const GIT_SHORT = "99exk46dl2rp";
+  const GIT_TASK = "cwosh7crr27zwmrg5e9glcntn";
+  const image = fixtureReply("extras/docker.getConfig.git-app-name");
+  const byId = fixtureReply("service/docker.getConfig.service-by-id");
+  const gitTask = fixtureReply("service/docker.getConfig.git-task");
+  const gitTasks = fixtureReply("service/docker.getServiceContainersByAppName.git");
+  const listing = withBody("service/swarm.getNodeApps.after-deploy", (body) => {
+    body.push({ ID: GIT_SHORT, Name: GIT_APP });
+  });
+
+  /**
+   * A fake Dokploy whose `docker.getConfig` answers by the id or name asked
+   * for, and nothing for any other; no tasks and an empty listing unless
+   * `routes` says otherwise.
+   */
+  const docker = (objects: Record<string, Reply>, routes: Record<string, Reply> = {}) =>
+    fakeDokploy({
+      "docker.getConfig": (url) => objects[url.searchParams.get("containerId") ?? ""] ?? EMPTY,
+      "docker.getServiceContainersByAppName": ok([]),
+      "swarm.getNodeApps": ok([]),
+      ...routes,
+    });
+
+  const resolve = (fake: ReturnType<typeof docker>, query: Partial<DockerApi.ServiceQuery> = {}) =>
+    DockerApi.resolveService({
+      applicationId: GIT_OWNER,
+      appName: GIT_APP,
+      neverDeployed: false,
+      ...query,
+    }).pipe(Effect.provide(fake.layer));
+
+  /** A recorded service fixture read by name, with an id and the owner label added. */
+  const named = (name: string, change: (body: any) => void = () => {}) =>
+    docker({
+      [appName]: withBody(name, (body) => {
+        body.ID = "svc-1";
+        body.Spec.TaskTemplate.ContainerSpec.Labels = { "dokploy.application.id": "a1" };
+        change(body);
+      }),
+    });
+
+  const service = (fake: ReturnType<typeof docker>) =>
+    Effect.map(resolve(fake, { applicationId: "a1", appName }), (resolved) =>
+      resolved._tag === "Found" ? resolved.service : undefined,
+    );
 
   it.effect("reads a new service, with ForceUpdate 0 when Docker leaves it out", () =>
     Effect.gen(function* () {
-      const fresh = yield* against(
-        "docker.getConfig",
-        fixtureReply("deploy/docker.getConfig.service-fresh"),
-        DockerApi.service(appName),
-      );
+      const fresh = yield* service(named("deploy/docker.getConfig.service-fresh"));
       expect(fresh).toEqual({
+        id: "svc-1",
         forceUpdate: 0,
         image: "traefik/whoami:v1.10",
         replicas: 1,
@@ -537,6 +585,15 @@ describe("docker", () => {
         },
         env: expect.anything(),
         ports: [{ published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
+        labels: { "dokploy.application.id": "a1" },
+        settings: {
+          healthCheck: undefined,
+          restartPolicy: undefined,
+          updateConfig: undefined,
+          rollbackConfig: undefined,
+          placement: undefined,
+          stopGracePeriod: undefined,
+        },
       });
       expect(Redacted.value(fresh!.env)).toEqual([]);
     }),
@@ -544,16 +601,8 @@ describe("docker", () => {
 
   it.effect("reads an update and a rollback", () =>
     Effect.gen(function* () {
-      const update = yield* against(
-        "docker.getConfig",
-        fixtureReply("deploy/docker.getConfig.service-update"),
-        DockerApi.service(appName),
-      );
-      const rollback = yield* against(
-        "docker.getConfig",
-        fixtureReply("deploy/docker.getConfig.service-rollback"),
-        DockerApi.service(appName),
-      );
+      const update = yield* service(named("deploy/docker.getConfig.service-update"));
+      const rollback = yield* service(named("deploy/docker.getConfig.service-rollback"));
       expect(update).toMatchObject({ forceUpdate: 1, updateState: "completed" });
       expect(rollback).toMatchObject({
         forceUpdate: 2,
@@ -565,27 +614,200 @@ describe("docker", () => {
 
   it.effect("reads global mode as no replica count", () =>
     Effect.gen(function* () {
-      const service = yield* against(
-        "docker.getConfig",
-        withBody("deploy/docker.getConfig.service-fresh", (body) => {
+      const global = yield* service(
+        named("deploy/docker.getConfig.service-fresh", (body) => {
           body.Spec.Mode = { Global: {} };
         }),
-        DockerApi.service(appName),
       );
-      expect(service?.replicas).toBeUndefined();
+      expect(global?.replicas).toBeUndefined();
     }),
   );
 
-  it.effect("reads an empty answer as no service and no task", () =>
+  it.effect("reads the Swarm settings in Docker's spelling", () =>
+    Effect.gen(function* () {
+      const swarm = fixtureReply("extras/docker.getConfig.swarm-set").body as any;
+      const read = yield* service(
+        named("deploy/docker.getConfig.service-fresh", (body) => {
+          Object.assign(
+            body.Spec.TaskTemplate.ContainerSpec,
+            swarm.Spec.TaskTemplate.ContainerSpec,
+          );
+          body.Spec.TaskTemplate.RestartPolicy = swarm.Spec.TaskTemplate.RestartPolicy;
+          body.Spec.TaskTemplate.Placement = swarm.Spec.TaskTemplate.Placement;
+          body.Spec.UpdateConfig = swarm.Spec.UpdateConfig;
+          body.Spec.RollbackConfig = swarm.Spec.RollbackConfig;
+        }),
+      );
+      expect(read?.settings).toEqual({
+        healthCheck: swarm.Spec.TaskTemplate.ContainerSpec.Healthcheck,
+        restartPolicy: swarm.Spec.TaskTemplate.RestartPolicy,
+        updateConfig: swarm.Spec.UpdateConfig,
+        rollbackConfig: swarm.Spec.RollbackConfig,
+        placement: swarm.Spec.TaskTemplate.Placement,
+        stopGracePeriod: 5_000_000_000,
+      });
+    }),
+  );
+
+  it.effect("refuses a health check under Dokploy's spelling rather than reading none", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        service(
+          named("deploy/docker.getConfig.service-fresh", (body) => {
+            body.Spec.TaskTemplate.ContainerSpec.HealthCheck = { Test: ["CMD", "true"] };
+          }),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.UnexpectedResponse",
+        path: "$.Spec.TaskTemplate.ContainerSpec.HealthCheck",
+      });
+    }),
+  );
+
+  it.effect("finds a Docker source's service by its name", () =>
+    Effect.gen(function* () {
+      const recorded = fixtureReply("service/docker.getConfig.docker-by-name");
+      const fake = docker({ "alchemy-test-svc-docker-fumzpn": recorded });
+      const resolved = yield* resolve(fake, {
+        applicationId: "YpzhwPq8-CTNfXEr7hBFv",
+        appName: "alchemy-test-svc-docker-fumzpn",
+      });
+      expect(resolved).toMatchObject({
+        _tag: "Found",
+        service: { id: "mdkuso4hooxvg68c6a66g5chf" },
+      });
+      expect(fake.calls).toEqual({ "docker.getConfig": 1 });
+    }),
+  );
+
+  it.effect("finds a built Git app through a task once its name reads the image", () =>
+    Effect.gen(function* () {
+      expect(image.body).toHaveProperty("RepoTags");
+      const fake = docker(
+        { [GIT_APP]: image, [GIT_TASK]: gitTask, [GIT_ID]: byId },
+        { "docker.getServiceContainersByAppName": gitTasks },
+      );
+      expect(yield* resolve(fake)).toMatchObject({ _tag: "Found", service: { id: GIT_ID } });
+      expect(fake.calls["swarm.getNodeApps"]).toBeUndefined();
+    }),
+  );
+
+  it.effect("finds the service by its stored id first, and past a stale one", () =>
+    Effect.gen(function* () {
+      const stored = docker({ [GIT_ID]: byId });
+      expect(yield* resolve(stored, { serviceId: GIT_ID })).toMatchObject({ _tag: "Found" });
+      expect(stored.calls).toEqual({ "docker.getConfig": 1 });
+
+      const gone = "gone0000000000000000000000";
+      const staleFake = docker(
+        {
+          [GIT_APP]: image,
+          [GIT_TASK]: gitTask,
+          [GIT_ID]: byId,
+          [gone]: fixtureReply("service/docker.getConfig.stale-id"),
+        },
+        { "docker.getServiceContainersByAppName": gitTasks },
+      );
+      expect(yield* resolve(staleFake, { serviceId: gone })).toMatchObject({
+        _tag: "Found",
+        service: { id: GIT_ID },
+      });
+    }),
+  );
+
+  it.effect("finds a service with no task through the listing's short id", () =>
+    Effect.gen(function* () {
+      const prefix = fixtureReply("service/docker.getConfig.service-by-prefix");
+      const fake = docker(
+        { [GIT_APP]: image, [GIT_SHORT]: prefix },
+        { "swarm.getNodeApps": listing },
+      );
+      expect(yield* resolve(fake)).toMatchObject({ _tag: "Found", service: { id: GIT_ID } });
+    }),
+  );
+
+  it.effect("calls a listed short id that inspects as another service id-mismatch", () =>
+    Effect.gen(function* () {
+      const elsewhere = withBody("service/docker.getConfig.service-by-prefix", (body) => {
+        body.ID = "zz0000000000000000000000";
+      });
+      const fake = docker(
+        { [GIT_APP]: image, [GIT_SHORT]: elsewhere },
+        { "swarm.getNodeApps": listing },
+      );
+      expect(yield* resolve(fake)).toEqual({ _tag: "Unverifiable", reason: "id-mismatch" });
+    }),
+  );
+
+  it.effect("never reads a name missing from the listing as absent", () =>
+    Effect.gen(function* () {
+      const listed = fixtureReply("service/swarm.getNodeApps.after-delete");
+      for (const routes of [{}, { "swarm.getNodeApps": listed }] as ReadonlyArray<
+        Record<string, Reply>
+      >) {
+        expect(yield* resolve(docker({}, routes))).toEqual({
+          _tag: "Unverifiable",
+          reason: "absence-unproven",
+        });
+      }
+    }),
+  );
+
+  it.effect("reads absence only for an app never deployed whose name and tasks are empty", () =>
+    Effect.gen(function* () {
+      const fresh = docker({});
+      expect(yield* resolve(fresh, { neverDeployed: true })).toEqual({ _tag: "Absent" });
+      expect(fresh.calls["swarm.getNodeApps"]).toBeUndefined();
+
+      const built = docker({ [GIT_APP]: image });
+      expect(yield* resolve(built, { neverDeployed: true })).toMatchObject({
+        _tag: "Unverifiable",
+      });
+      const tasked = docker({}, { "docker.getServiceContainersByAppName": gitTasks });
+      expect(yield* resolve(tasked, { neverDeployed: true })).toMatchObject({
+        _tag: "Unverifiable",
+      });
+    }),
+  );
+
+  it.effect("refuses a service whose owner label is missing or another application's", () =>
+    Effect.gen(function* () {
+      const other = yield* Effect.flip(
+        resolve(docker({ [GIT_ID]: byId }), {
+          applicationId: "someone-else",
+          serviceId: GIT_ID,
+        }),
+      );
+      const unlabeled = yield* Effect.flip(
+        resolve(
+          docker({
+            [GIT_ID]: withBody("service/docker.getConfig.service-by-id", (body) => {
+              delete body.Spec.TaskTemplate.ContainerSpec.Labels;
+            }),
+          }),
+          { serviceId: GIT_ID },
+        ),
+      );
+      for (const error of [other, unlabeled]) {
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceOwnershipUnclear",
+          appName: GIT_APP,
+          serviceId: GIT_ID,
+        });
+      }
+    }),
+  );
+
+  it.effect("reads an empty answer as no task", () =>
     Effect.gen(function* () {
       expect(
         yield* against(
           "docker.getConfig",
           fixtureReply("deploy/docker.getConfig.service-missing"),
-          DockerApi.service(appName),
+          DockerApi.taskSpec("t"),
         ),
       ).toBeUndefined();
-      expect(yield* against("docker.getConfig", EMPTY, DockerApi.service(appName))).toBeUndefined();
       expect(yield* against("docker.getConfig", EMPTY, DockerApi.taskSpec("t"))).toBeUndefined();
       expect(
         yield* against("docker.getServiceContainersByAppName", EMPTY, DockerApi.tasks(appName)),
@@ -593,42 +815,26 @@ describe("docker", () => {
     }),
   );
 
-  it.effect("refuses an object that is not the service asked for", () =>
+  it.effect("reads a task's spec with the service it belongs to", () =>
     Effect.gen(function* () {
-      const other = yield* failAgainst(
-        "docker.getConfig",
-        fixtureReply("deploy/docker.getConfig.service-fresh"),
-        DockerApi.service("alchemy-test-other"),
-      );
-      const task = yield* failAgainst(
-        "docker.getConfig",
-        fixtureReply("deploy/docker.getConfig.healthy"),
-        DockerApi.service(appName),
-      );
-      expect(other).toMatchObject({ _tag: "Dokploy.UnexpectedResponse", path: "$.Spec.Name" });
-      expect(task._tag).toBe("Dokploy.UnexpectedResponse");
-    }),
-  );
-
-  it.effect("reads a task's spec", () =>
-    Effect.gen(function* () {
-      const healthy = yield* against(
-        "docker.getConfig",
-        fixtureReply("deploy/docker.getConfig.healthy"),
-        DockerApi.taskSpec("t1"),
-      );
+      const git = yield* against("docker.getConfig", gitTask, DockerApi.taskSpec(GIT_TASK));
       const failed = yield* against(
         "docker.getConfig",
-        fixtureReply("deploy/docker.getConfig.rollback-failed"),
+        withBody("deploy/docker.getConfig.rollback-failed", (body) => {
+          body.ServiceID = "svc-1";
+        }),
         DockerApi.taskSpec("t2"),
       );
-      expect(healthy).toEqual({
-        taskId: "t1",
-        createdAt: Date.parse("2026-11-30T02:46:28.378Z"),
+      expect(git).toEqual({
+        taskId: GIT_TASK,
+        serviceId: GIT_ID,
+        createdAt: Date.parse("2026-11-30T08:38:50.863Z"),
         forceUpdate: 0,
-        image: "traefik/whoami:v1.10",
+        image: `${GIT_APP}:latest`,
       });
-      expect(failed).toMatchObject({ forceUpdate: 6, image: "busybox:1.37" });
+      expect(failed).toMatchObject({ serviceId: "svc-1", forceUpdate: 6, image: "busybox:1.37" });
+      // A service where a task was asked for is no task.
+      expect(yield* against("docker.getConfig", byId, DockerApi.taskSpec("t3"))).toBeUndefined();
     }),
   );
 
@@ -675,18 +881,46 @@ describe("docker", () => {
     }),
   );
 
+  it.effect("reads the service listing and the nodes, and an unreadable inventory as such", () =>
+    Effect.gen(function* () {
+      expect(yield* against("swarm.getNodeApps", listing, DockerApi.listServices())).toEqual([
+        { ID: "mdkuso4hooxv", Name: "alchemy-test-svc-docker-fumzpn" },
+        { ID: GIT_SHORT, Name: GIT_APP },
+      ]);
+      const nodes = yield* against(
+        "swarm.getNodes",
+        withBody("service/swarm.getNodes", (body) => {
+          body[0].ID = "node-1";
+          body[0].Hostname = "alchemy-test-host";
+        }),
+        DockerApi.nodes(),
+      );
+      expect(nodes).toEqual([{ id: "node-1", status: "Ready", availability: "Active" }]);
+      expect(yield* against("swarm.getNodes", EMPTY, DockerApi.nodes())).toBeUndefined();
+    }),
+  );
+
   it.effect("reads 401 and 403 as RolloutUnverifiable", () =>
     Effect.gen(function* () {
       for (const status of [401, 403]) {
         const reply = { status, body: { message: "no", code: "FORBIDDEN" } };
-        const service = yield* failAgainst("docker.getConfig", reply, DockerApi.service(appName));
-        const tasks = yield* failAgainst(
-          "docker.getServiceContainersByAppName",
-          reply,
-          DockerApi.tasks(appName),
-        );
-        expect(service).toMatchObject({ _tag: "Dokploy.RolloutUnverifiable" });
-        expect(tasks).toMatchObject({ _tag: "Dokploy.RolloutUnverifiable" });
+        const errors = [
+          yield* failAgainst(
+            "docker.getConfig",
+            reply,
+            DockerApi.resolveService({ applicationId: "a", appName, neverDeployed: true }),
+          ),
+          yield* failAgainst(
+            "docker.getServiceContainersByAppName",
+            reply,
+            DockerApi.tasks(appName),
+          ),
+          yield* failAgainst("swarm.getNodeApps", reply, DockerApi.listServices()),
+          yield* failAgainst("swarm.getNodes", reply, DockerApi.nodes()),
+        ];
+        for (const error of errors) {
+          expect(error).toMatchObject({ _tag: "Dokploy.RolloutUnverifiable" });
+        }
       }
     }),
   );

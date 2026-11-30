@@ -551,6 +551,8 @@ describe("service inspection", () => {
       // Docker merges the application's env into the spec, secrets included.
       body.Spec.TaskTemplate.ContainerSpec.Env = [`APP_SECRET=${canary}`];
       body.PreviousSpec.TaskTemplate.ContainerSpec.Env = [`APP_SECRET=${canary}`];
+      body.ID = "svc-1";
+      body.Spec.TaskTemplate.ContainerSpec.Labels = { "dokploy.application.id": "a1" };
       const task = fixtureReply("deploy/docker.getConfig.healthy");
       const taskBody = structuredClone(task.body) as any;
       taskBody.Spec.ContainerSpec.Env = [`APP_SECRET=${canary}`];
@@ -575,10 +577,13 @@ describe("service inspection", () => {
 
       logged.length = 0;
       const traced = recordingTracer();
-      const service = yield* DockerApi.service(appName).pipe(
-        Effect.withTracer(traced.tracer),
-        Effect.provide(debug),
-      );
+      const resolved = yield* DockerApi.resolveService({
+        applicationId: "a1",
+        appName,
+        neverDeployed: false,
+      }).pipe(Effect.withTracer(traced.tracer), Effect.provide(debug));
+      const service = resolved._tag === "Found" ? resolved.service : undefined;
+      taskBody.ServiceID = "svc-1";
       reply = { status: 200, body: taskBody };
       const spec = yield* DockerApi.taskSpec("t1").pipe(
         Effect.withTracer(traced.tracer),

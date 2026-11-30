@@ -5,16 +5,21 @@ import type { ApplicationNotFound } from "../api/application.ts";
 import * as DeploymentApi from "../api/deployment.ts";
 import type { DeploymentRow, DeploymentStatus, QueueJob } from "../api/deployment.ts";
 import * as DockerApi from "../api/docker.ts";
-import type {
-  Limits,
-  PublishedPort,
-  RolloutUnverifiable,
-  Service,
-  Task,
-  TaskSpec,
+import {
+  ServiceUnverifiable,
+  type Limits,
+  type PublishedPort,
+  type RolloutUnverifiable,
+  type Service,
+  type ServiceOwnershipUnclear,
+  type ServiceQuery,
+  type ServiceResolution,
+  type Task,
+  type TaskSpec,
 } from "../api/docker.ts";
 import type { ApiError, RequestFailed } from "../api/errors.ts";
 import { portKey } from "./Ports.ts";
+import { runsLabels, runsSettings, type LabelCheck, type SwarmSettings } from "./Swarm.ts";
 
 // A Dokploy deploy is a queued job with no id: `application.deploy` answers
 // before the job starts, the job makes its deployment row when it starts,
@@ -22,6 +27,8 @@ import { portKey } from "./Ports.ts";
 // Swarm may still roll the update back, or the new tasks may crash. So the
 // waiter finds its job and row by a title nonce, follows both, and then
 // checks the service and its tasks until the new spec runs and stays up.
+// The service is read by its id: once a build tags `<appName>:latest`,
+// the name reads the image.
 
 /** How often the waiter reads Dokploy. */
 export const POLL_INTERVAL = Duration.seconds(1);
@@ -55,7 +62,7 @@ const FAILURE_TAILS: Record<FailureReason, (exits: number) => string> = {
   "rolled-back": () => "Swarm rolled the update back to the previous version.",
   "update-paused": () => "Swarm paused the update.",
   "config-changed": () =>
-    "The service runs another image, command, arguments, replica count, limits, env or published ports than this deploy wrote, so the config changed after it was written.",
+    "The service runs another image, command, arguments, replica count, limits, env, published ports, Swarm settings or labels than this deploy wrote, so the config changed after it was written.",
 };
 
 /**
@@ -79,13 +86,21 @@ export class DeploymentFailed extends Data.TaggedError("Dokploy.DeploymentFailed
   }
 }
 
-export type AmbiguousCause = "competing-deploy" | "duplicate-title";
+export type AmbiguousCause =
+  | "competing-deploy"
+  | "duplicate-title"
+  | "unattributed"
+  | "service-replaced";
 
 const AMBIGUOUS_TAILS: Record<AmbiguousCause, string> = {
   "competing-deploy":
     "Another deploy of the application ran or was queued while this one ran, so what runs may be another writer's config.",
   "duplicate-title":
     "Two deployments carry this deploy's title, so neither can be told to be ours.",
+  unattributed:
+    "The deploy left the queue, and no deployment was ever seen with its title, so none can be told to be ours.",
+  "service-replaced":
+    "The Swarm service was removed and made again while the deploy ran, so what runs may be another writer's.",
 };
 
 /** The deploy finished, but what runs cannot be told to be this deploy's result. */
@@ -151,7 +166,7 @@ export class InvalidRollout extends Data.TaggedError("Dokploy.InvalidRollout")<{
 export interface DeployReads<E = never, R = never> {
   readonly rows: (applicationId: string) => Effect.Effect<ReadonlyArray<DeploymentRow>, E, R>;
   readonly queue: () => Effect.Effect<ReadonlyArray<QueueJob>, E, R>;
-  readonly service: (appName: string) => Effect.Effect<Service | undefined, E, R>;
+  readonly service: (query: ServiceQuery) => Effect.Effect<ServiceResolution, E, R>;
   readonly tasks: (appName: string) => Effect.Effect<ReadonlyArray<Task>, E, R>;
   readonly taskSpec: (taskId: string) => Effect.Effect<TaskSpec | undefined, E, R>;
   /**
@@ -174,13 +189,17 @@ const outcomeUnknown = (error: { readonly _tag: string }): error is RequestFaile
   error._tag === "Dokploy.RequestFailed" && !REFUSED.has((error as RequestFailed).reason);
 
 /** The errors {@link dokployReads} fails with. */
-export type DokployReadError = ApiError | ApplicationNotFound | RolloutUnverifiable;
+export type DokployReadError =
+  | ApiError
+  | ApplicationNotFound
+  | RolloutUnverifiable
+  | ServiceOwnershipUnclear;
 
 /** {@link DeployReads} through the API layer. */
 export const dokployReads: DeployReads<DokployReadError, DokployOpContext> = {
   rows: DeploymentApi.all,
   queue: DeploymentApi.queue,
-  service: DockerApi.service,
+  service: DockerApi.resolveService,
   tasks: DockerApi.tasks,
   taskSpec: DockerApi.taskSpec,
   send: (input) =>
@@ -300,6 +319,14 @@ export interface RuntimeConfig {
   readonly ports: ReadonlyArray<PublishedPort> | undefined;
   /** Keys, as `published/protocol`, of managed ports the deploy removed, which it must not publish. */
   readonly removedPorts: ReadonlyArray<string>;
+  /** Managed Swarm settings, each compared whole, or `undefined` when none are managed. */
+  readonly swarm?: {
+    readonly settings: SwarmSettings;
+    /** The application's mounts decide Dokploy's default placement. */
+    readonly mountCount: number;
+  };
+  /** Managed container labels, or `undefined` when none are managed. */
+  readonly labels?: LabelCheck;
 }
 
 /** What one rollout must reach. */
@@ -312,6 +339,13 @@ export interface RolloutInput<E = never, R = never> {
   readonly image: string;
   /** At least 1. The service must be in replicated mode. */
   readonly replicas: number;
+  /** The service id recorded after an earlier rollout; checked before it is used. */
+  readonly serviceId?: string;
+  /**
+   * The provider's own record says it created the application and has not
+   * yet sent it a deploy, so empty reads may show there is no service yet.
+   */
+  readonly neverDeployed?: boolean;
   /** The rest of what the service must run. */
   readonly config: RuntimeConfig;
   /** From our row's first listing until the verdict. */
@@ -330,7 +364,11 @@ export interface RolloutSucceeded {
   readonly finishedAt: number | undefined;
   /** The service's `ForceUpdate` this deploy set. */
   readonly forceUpdate: number;
+  /** The full id of the service the tasks belong to. */
+  readonly serviceId: string;
   readonly taskIds: ReadonlyArray<string>;
+  /** The commit a Git build checked out, when Dokploy recorded it on our row. */
+  readonly commit?: string;
 }
 
 export type RolloutFailure =
@@ -344,6 +382,8 @@ export interface Baseline {
   readonly rowIds: ReadonlyArray<string>;
   /** The service's `ForceUpdate`, or -1 when there was no service. */
   readonly forceUpdate: number;
+  /** The service's id, or `undefined` when there was no service. */
+  readonly serviceId?: string;
 }
 
 /** The fixed inputs of {@link judge}. */
@@ -372,6 +412,10 @@ export interface Observation {
 
 /** What {@link judge} carries from one poll to the next. Times are monotonic nanoseconds. */
 export interface Memory {
+  /** Our row, once it was seen with our title; Git builds change the title when they end. */
+  readonly ownRowId: string | undefined;
+  /** The id of the service the deploy updates, once it was seen. */
+  readonly serviceId: string | undefined;
   readonly rowSeenAt: bigint | undefined;
   /** Consecutive polls that saw neither our job nor our row, and when the first was. */
   readonly missing: { readonly polls: number; readonly since: bigint } | undefined;
@@ -382,6 +426,8 @@ export interface Memory {
 }
 
 export const initialMemory = (competitorJobs: ReadonlyArray<string> = []): Memory => ({
+  ownRowId: undefined,
+  serviceId: undefined,
   rowSeenAt: undefined,
   missing: undefined,
   competitorRows: [],
@@ -425,27 +471,35 @@ const runsConfig = (service: Service, config: RuntimeConfig) =>
   (config.env === undefined || sameJson(Redacted.value(service.env), Redacted.value(config.env))) &&
   (config.ports === undefined ||
     config.ports.every((port) => service.ports.some((other) => samePort(port, other)))) &&
-  !service.ports.some((port) => config.removedPorts.includes(portKey(port)));
+  !service.ports.some((port) => config.removedPorts.includes(portKey(port))) &&
+  (config.swarm === undefined ||
+    runsSettings(config.swarm.settings, service.settings, config.swarm.mountCount)) &&
+  (config.labels === undefined || runsLabels(config.labels, service.labels));
 
 /**
  * One step of the waiter: judge a poll's reads against what earlier polls
  * saw. Pure: `now` is the monotonic clock in nanoseconds.
  *
- * - Our row is the one not in the baseline whose title is our nonce; our
- *   job is the queued one with that title. Two of either are ambiguous.
+ * - Our row is the one not in the baseline whose title is our nonce, and
+ *   stays ours by id once seen; our job is the queued one with that title.
+ *   Two of either are ambiguous.
  * - Any other job of the application, or row not in the baseline, is a
  *   competitor. Once our row is final, a competitor makes the result
  *   ambiguous, so our own job is never still in flight when we return.
  * - Neither our job nor our row on three polls in a row, three seconds or
- *   more apart overall, means Dokploy dropped the job.
+ *   more apart overall, means Dokploy dropped the job, or, when another
+ *   row appeared, that ours cannot be told apart.
+ * - The service is the one seen at the baseline, or else the first one
+ *   seen; another id means it was made again.
  * - Once our row is `done`, the service must carry the next `ForceUpdate`
  *   after the baseline, our image and replicated mode with our replicas,
  *   and its update must not be in progress, paused or rolled back. A
  *   service that runs another image or config than the policy's means the
  *   config changed after it was written. Exactly `replicas` tasks of that
- *   spec, created after our row started, must be running, and every task
- *   of that spec must keep its id and state for the settle interval. A
- *   read with no service or no tasks never counts.
+ *   spec and service, created after our row started, must be running, and
+ *   every task of that spec must keep its id and state for the settle
+ *   interval. Three of those tasks failed, rejected, exited or complete are
+ *   a crash loop. A read with no service or no tasks never counts.
  */
 export const judge = (
   observation: Observation,
@@ -458,10 +512,11 @@ export const judge = (
     (job) => job.data.applicationId === applicationId && job.data.titleLog === title,
   );
   const fresh = observation.rows.filter((row) => !baseline.rowIds.includes(row.deploymentId));
-  const ownRows = fresh.filter((row) => row.title === title);
+  const isOwn = (row: DeploymentRow) => row.deploymentId === memory.ownRowId || row.title === title;
+  const ownRows = fresh.filter(isOwn);
   const competitorRows = union(
     memory.competitorRows,
-    fresh.filter((row) => row.title !== title).map((row) => row.deploymentId),
+    fresh.filter((row) => !isOwn(row)).map((row) => row.deploymentId),
   );
   const competitorJobs = union(
     memory.competitorJobs,
@@ -483,7 +538,12 @@ export const judge = (
   if (ownRows.length > 1 || ownJobs.length > 1) return ambiguous("duplicate-title", undefined);
 
   const own = ownRows[0];
-  let next: Memory = { ...memory, competitorRows, competitorJobs };
+  let next: Memory = {
+    ...memory,
+    ownRowId: own?.deploymentId ?? memory.ownRowId,
+    competitorRows,
+    competitorJobs,
+  };
   if (own === undefined && ownJobs.length === 0) {
     const missing = {
       polls: (memory.missing?.polls ?? 0) + 1,
@@ -493,7 +553,11 @@ export const judge = (
       missing.polls >= LOST_POLLS &&
       Duration.isGreaterThanOrEqualTo(elapsed(missing.since, now), LOST_AFTER)
     ) {
-      return fail(new DeploymentLost({ applicationId, title }));
+      // A build that ends between two polls may have changed our title
+      // before it was ever seen.
+      return competitorRows.length > 0
+        ? ambiguous("unattributed", undefined)
+        : fail(new DeploymentLost({ applicationId, title }));
     }
     next = { ...next, missing };
   } else {
@@ -538,8 +602,13 @@ export const judge = (
   if (own.status === "error") return failed("deployment-error");
   if (own.status === "cancelled") return failed("deployment-cancelled");
 
-  const unsettled = timedOut("verifying") ?? proceed({ ...next, settle: undefined });
   const service = observation.service;
+  const bound = memory.serviceId ?? baseline.serviceId;
+  if (service !== undefined && bound !== undefined && service.id !== bound) {
+    return ambiguous("service-replaced", own);
+  }
+  next = { ...next, serviceId: service?.id ?? bound };
+  const unsettled = timedOut("verifying") ?? proceed({ ...next, settle: undefined });
   if (service === undefined) return unsettled;
   const expected = baseline.forceUpdate + 1;
   // Swarm's rollback restores the previous spec, `ForceUpdate` included.
@@ -560,11 +629,19 @@ export const judge = (
   const generation = observation.tasks.filter((task) => {
     const spec = observation.specs.get(task.taskId);
     return (
-      spec !== undefined && spec.forceUpdate === service.forceUpdate && spec.createdAt >= startedAt
+      spec !== undefined &&
+      spec.serviceId === service.id &&
+      spec.forceUpdate === service.forceUpdate &&
+      spec.createdAt >= startedAt
     );
   });
+  // Swarm ends a task its health check killed as `complete`, with no error.
   const failures = generation.filter(
-    (task) => task.state === "failed" || task.state === "rejected" || task.exitCode !== undefined,
+    (task) =>
+      task.state === "failed" ||
+      task.state === "rejected" ||
+      task.state === "complete" ||
+      task.exitCode !== undefined,
   );
   if (failures.length >= CRASH_LOOP_FAILURES) {
     const exitCode = failures.find((task) => task.exitCode !== undefined)?.exitCode;
@@ -598,7 +675,9 @@ export const judge = (
         title,
         finishedAt: own.finishedAt ?? undefined,
         forceUpdate: service.forceUpdate,
+        serviceId: service.id,
         taskIds: running.map((task) => task.taskId).toSorted(),
+        ...(own.commit === undefined ? {} : { commit: own.commit }),
       },
     };
   }
@@ -615,12 +694,18 @@ const nonce = Effect.sync(() => {
  * {@link withApplicationLock}, after {@link drain} and the config writes.
  * The deploy is sent once and never again, whatever happens: a deadline
  * fails with {@link DeploymentTimedOut} and leaves the next run to deploy.
+ * A service that can be neither found nor shown absent before the send
+ * fails with {@link ServiceUnverifiable}, and nothing is sent.
  */
 export const rollout = <E, R, E2 = never, R2 = never>(
   reads: DeployReads<E, R>,
   drained: Drained,
   input: RolloutInput<E2, R2>,
-): Effect.Effect<RolloutSucceeded, E | E2 | RolloutFailure | InvalidRollout, R | R2> =>
+): Effect.Effect<
+  RolloutSucceeded,
+  E | E2 | RolloutFailure | InvalidRollout | ServiceUnverifiable,
+  R | R2
+> =>
   Effect.gen(function* () {
     const { applicationId, appName } = input;
     if (!Number.isInteger(input.replicas) || input.replicas < 1) {
@@ -629,16 +714,31 @@ export const rollout = <E, R, E2 = never, R2 = never>(
     const timeout = yield* checkDuration(applicationId, "timeout", input.timeout, DEFAULT_TIMEOUT);
     const settle = yield* checkDuration(applicationId, "settle", input.settle, DEFAULT_SETTLE);
 
-    const [rows, jobs, service] = yield* Effect.all([
+    const [rows, jobs, resolved] = yield* Effect.all([
       reads.rows(applicationId),
       reads.queue(),
-      reads.service(appName),
+      reads.service({
+        applicationId,
+        appName,
+        serviceId: input.serviceId,
+        neverDeployed: input.neverDeployed === true,
+      }),
     ]);
+    if (resolved._tag === "Unverifiable") {
+      return yield* new ServiceUnverifiable({
+        applicationId,
+        appName,
+        reason: resolved.reason,
+        withheld: "deploy",
+      });
+    }
+    const service = resolved._tag === "Found" ? resolved.service : undefined;
     // The drain left nothing queued or running, so a job or a running row
     // seen now came from another writer during our config writes.
     const baseline: Baseline = {
       rowIds: rows.filter((row) => row.status !== "running").map((row) => row.deploymentId),
       forceUpdate: service?.forceUpdate ?? -1,
+      ...(service === undefined ? {} : { serviceId: service.id }),
     };
     const preexisting = jobs
       .filter((job) => job.data.applicationId === applicationId)
@@ -663,12 +763,19 @@ export const rollout = <E, R, E2 = never, R2 = never>(
     const specs = new Map<string, TaskSpec>();
     let memory = initialMemory(preexisting);
     while (true) {
-      const [rows, jobs, service, tasks] = yield* Effect.all([
+      const [rows, jobs, resolved, tasks] = yield* Effect.all([
         reads.rows(applicationId),
         reads.queue(),
-        reads.service(appName),
+        reads.service({
+          applicationId,
+          appName,
+          serviceId: memory.serviceId ?? baseline.serviceId,
+          neverDeployed: false,
+        }),
         reads.tasks(appName),
       ]);
+      // A poll that cannot find the service only leaves the verdict open.
+      const service = resolved._tag === "Found" ? resolved.service : undefined;
       // A task's spec never changes, so each is read once.
       for (const task of tasks) {
         if (specs.has(task.taskId)) continue;

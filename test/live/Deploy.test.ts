@@ -65,10 +65,15 @@ const withApplication = <A, E, R>(
 const deploy = <E = never, R = never>(
   application: ApplicationApi.ApplicationRow,
   image: string,
-  extra: Partial<Pick<RolloutInput<E, R>, "config" | "afterBaseline">> = {},
+  extra: Partial<
+    Pick<RolloutInput<E, R>, "config" | "afterBaseline" | "serviceId" | "settle" | "timeout">
+  > = {},
 ) =>
   Effect.gen(function* () {
     const live = yield* ApplicationApi.one(application.applicationId);
+    // This test made the application and is its only writer, so no row
+    // means it was never deployed.
+    const neverDeployed = (yield* DeploymentApi.all(application.applicationId)).length === 0;
     const drained = yield* drain(dokployReads, {
       applicationId: application.applicationId,
       queueTimeout: "2 minutes",
@@ -79,6 +84,7 @@ const deploy = <E = never, R = never>(
       logicalId: "Web",
       image,
       replicas: 1,
+      neverDeployed,
       timeout: "2 minutes",
       settle: "3 seconds",
       // What the row holds, which the deploy runs; env and ports are not checked.
@@ -99,6 +105,12 @@ const deploy = <E = never, R = never>(
     });
   }).pipe(withApplicationLock(ORIGIN, application.applicationId));
 
+/** The application's Swarm service, or `undefined` when none is found. */
+const serviceOf = (application: ApplicationApi.ApplicationRow) =>
+  Effect.map(DockerApi.resolveService({ ...application, neverDeployed: false }), (resolved) =>
+    resolved._tag === "Found" ? resolved.service : undefined,
+  );
+
 test.provider(
   "deploys whoami and returns its row once the new task runs",
   () =>
@@ -108,7 +120,7 @@ test.provider(
         expect(result.title).toMatch(/^alchemy-[0-9a-f]{16}$/);
         expect(result.forceUpdate).toBe(0);
         expect(result.taskIds).toHaveLength(1);
-        const service = yield* DockerApi.service(application.appName);
+        const service = yield* serviceOf(application);
         expect(service).toMatchObject({
           forceUpdate: 0,
           image: "traefik/whoami:v1.10",
@@ -185,7 +197,7 @@ test.provider(
           reason: "config-changed",
           status: "done",
         });
-        expect((yield* DockerApi.service(application.appName))?.args).toEqual(["--port", "8080"]);
+        expect((yield* serviceOf(application))?.args).toEqual(["--port", "8080"]);
       }),
     ),
   { timeout: 180_000 },
@@ -206,7 +218,7 @@ test.provider(
           reason: "rolled-back",
           status: "done",
         });
-        expect((yield* DockerApi.service(application.appName))?.image).toBe("traefik/whoami:v1.10");
+        expect((yield* serviceOf(application))?.image).toBe("traefik/whoami:v1.10");
       }),
     ),
   { timeout: 300_000 },
@@ -250,4 +262,50 @@ test.provider(
       }),
     ),
   { timeout: 300_000 },
+);
+
+test.provider(
+  "verifies a Git build through the stored service id, then through its tasks",
+  () =>
+    withApplication("git", "traefik/whoami:v1.10", {}, (application) =>
+      Effect.gen(function* () {
+        const { applicationId, appName } = application;
+        yield* ApplicationApi.update({
+          applicationId,
+          sourceType: "git",
+          customGitUrl: "https://github.com/traefik/whoami.git",
+          customGitBranch: "master",
+          customGitBuildPath: "/",
+          enableSubmodules: false,
+          buildType: "dockerfile",
+          dockerfile: "Dockerfile",
+          dockerContextPath: null,
+          dockerBuildStage: null,
+          createEnvFile: false,
+        });
+        const live = yield* ApplicationApi.one(applicationId);
+        expect(live).toMatchObject({
+          sourceType: "git",
+          customGitUrl: { _tag: "Accepted", url: "https://github.com/traefik/whoami.git" },
+          buildType: "dockerfile",
+          createEnvFile: false,
+        });
+        // The overwrite of our row with the commit follows the final status.
+        const git = { timeout: "8 minutes", settle: "10 seconds" } as const;
+        const image = `${appName}:latest`;
+        const first = yield* deploy(application, image, git);
+        expect(first.forceUpdate).toBe(0);
+        expect(first.commit).toMatch(/^[0-9a-f]{40}$/);
+        const rows = yield* DeploymentApi.all(applicationId);
+        expect(rows.find((row) => row.deploymentId === first.deploymentId)?.title).not.toBe(
+          first.title,
+        );
+        // The name now reads the built image, so only an id finds the service.
+        const stored = yield* deploy(application, image, { ...git, serviceId: first.serviceId });
+        expect(stored).toMatchObject({ forceUpdate: 1, serviceId: first.serviceId });
+        const cleared = yield* deploy(application, image, git);
+        expect(cleared).toMatchObject({ forceUpdate: 2, serviceId: first.serviceId });
+      }),
+    ),
+  { timeout: 1_800_000 },
 );

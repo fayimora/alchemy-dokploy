@@ -6,7 +6,7 @@ import { TestClock } from "effect/testing";
 import type { Application, ApplicationAttributes, ApplicationProps } from "../src/Application.ts";
 import { appNameBase, fingerprintOf } from "../src/Application.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
-import { DOCKER_APP_COLUMNS, refusal, type Reply } from "./fakeDokploy.ts";
+import { DOCKER_APP_COLUMNS, refusal, type Reply, type Route } from "./fakeDokploy.ts";
 import {
   diffArgs,
   instance,
@@ -113,8 +113,42 @@ const engineRow = (attr: ApplicationAttributes) => ({
   downstream: [],
 });
 
+const SERVICE_ID = "svc-a1";
+const OWNER = { "dokploy.application.id": "a1" };
+
+/**
+ * `a1`'s Swarm service as `docker.getConfig` answers for its id or name,
+ * at `forceUpdate`, publishing `ports`, with `labels` on its containers.
+ */
+const swarmService = (
+  forceUpdate: number,
+  ports: ReadonlyArray<{ readonly PublishedPort: number }> = [],
+  labels: Record<string, string> | null = OWNER,
+) => ({
+  ID: SERVICE_ID,
+  Spec: {
+    Name: output.appName,
+    Mode: { Replicated: { Replicas: 1 } },
+    TaskTemplate: {
+      ForceUpdate: forceUpdate,
+      ContainerSpec: { Image: "traefik/whoami:v1.10", ...(labels !== null && { Labels: labels }) },
+    },
+    EndpointSpec: {
+      Ports: ports.map((item) => ({ Protocol: "tcp", TargetPort: 80, ...item })),
+    },
+  },
+});
+
+/** `docker.getConfig` answering `service` for `a1`'s id and name, and nothing for anything else. */
+const inspects =
+  (service: unknown) =>
+  (url: URL): Reply =>
+    [SERVICE_ID, output.appName].includes(url.searchParams.get("containerId") ?? "")
+      ? ok(service)
+      : ok({});
+
 /** Routes for a healthy `a1` with nothing queued. */
-const routes = (live: unknown = detail()): Record<string, Reply> => ({
+const routes = (live: unknown = detail()): Record<string, Route> => ({
   "application.one": ok(live),
   "application.update": ok(true),
   "application.saveDockerProvider": ok(true),
@@ -125,8 +159,10 @@ const routes = (live: unknown = detail()): Record<string, Reply> => ({
   "port.delete": ok(port),
   "deployment.all": ok([]),
   "deployment.queueList": ok([]),
-  "docker.getConfig": ok({}),
+  "docker.getConfig": inspects(swarmService(0)),
   "docker.getServiceContainersByAppName": ok([]),
+  // Dokploy runs as a Swarm service itself, so the listing is never empty.
+  "swarm.getNodeApps": ok([{ ID: "dokploy00000", Name: "dokploy" }]),
 });
 
 /** Every write a reconcile or delete can send. */
@@ -323,6 +359,68 @@ describe("Application reconcile", () => {
     }),
   );
 
+  it.effect(
+    "writes nothing for a port move when the service can be neither found nor shown absent",
+    () =>
+      Effect.gen(function* () {
+        // A built Git image answers for the name, and no task or listing
+        // leads to the service.
+        const fake = instance({
+          ...routes(),
+          "docker.getConfig": ok({ RepoTags: [`${output.appName}:latest`] }),
+        });
+        const error = yield* Effect.flip(
+          reconcile(output, { ...props, ports: [{ published: 30080, target: 8080 }] }).pipe(
+            provide(fake),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceUnverifiable",
+          applicationId: "a1",
+          reason: "absence-unproven",
+          withheld: "writes",
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  it.live("deploys an app it made and never deployed while Swarm has no service for it", () =>
+    Effect.gen(function* () {
+      // A create that stopped before its first deploy; Swarm has nothing.
+      const fresh: ApplicationAttributes = {
+        ...output,
+        rollout: undefined,
+        deploymentId: undefined,
+        rolloutPending: true,
+        neverDeployed: true,
+      };
+      const quick: ApplicationProps = {
+        ...props,
+        rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+      };
+      const nothing = { ...routes(), "docker.getConfig": ok({}) };
+      const fake = instance(nothing);
+      const attr = yield* Effect.gen(function* () {
+        // The fake never lists the deploy, so it fails once sent.
+        const error = yield* Effect.flip(reconcile(fresh, quick));
+        expect(error._tag).toMatch(/^Dokploy\.Deployment/);
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+        return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+      }).pipe(provide(fake, { Res: engineRow(fresh) }));
+      expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+      // Once a deploy is sent, a missing service no longer reads as absent.
+      expect(attr.neverDeployed).toBeUndefined();
+
+      const unknown = instance(nothing);
+      const error = yield* Effect.flip(
+        reconcile({ ...fresh, neverDeployed: undefined }, quick).pipe(provide(unknown)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceUnverifiable", withheld: "writes" });
+      expect(written(unknown.calls)).toEqual({});
+    }),
+  );
+
   it.effect("sends nothing more once the label changes after the first write", () =>
     Effect.gen(function* () {
       let label = created;
@@ -504,13 +602,7 @@ describe("Application reconcile", () => {
       const moved = detail({ ports: [{ ...port, publishedPort: 30090 }] });
       const fake = instance({
         ...routes(moved),
-        "docker.getConfig": ok({
-          Spec: {
-            Name: output.appName,
-            Mode: { Replicated: { Replicas: 1 } },
-            TaskTemplate: { ForceUpdate: 0, ContainerSpec: { Image: "traefik/whoami:v1.10" } },
-          },
-        }),
+        "docker.getConfig": inspects(swarmService(0)),
       });
       const quick: ApplicationProps = {
         ...props,
@@ -545,20 +637,8 @@ describe("Application reconcile", () => {
           return ok([{ ...row, createdAt: time, startedAt: time, finishedAt: time }]);
         },
         // An endpoint override set in the dashboard keeps publishing the port.
-        "docker.getConfig": () =>
-          ok({
-            Spec: {
-              Name: output.appName,
-              Mode: { Replicated: { Replicas: 1 } },
-              TaskTemplate: {
-                ForceUpdate: deployed ? 1 : 0,
-                ContainerSpec: { Image: "traefik/whoami:v1.10" },
-              },
-              EndpointSpec: {
-                Ports: [{ Protocol: "tcp", TargetPort: 80, PublishedPort: 30080 }],
-              },
-            },
-          }),
+        "docker.getConfig": (url) =>
+          inspects(swarmService(deployed ? 1 : 0, [{ PublishedPort: 30080 }]))(url),
       });
       const error = yield* Effect.flip(
         reconcile(output, { ...props, ports: [], rollout: { timeout: "1 second" } }).pipe(
@@ -660,23 +740,10 @@ describe("Application reconcile", () => {
           const row = { deploymentId: "d2", title, status: "done", errorMessage: null };
           return ok([{ ...row, createdAt: time, startedAt: time, finishedAt: time }]);
         },
-        "docker.getConfig": () =>
-          ok({
-            Spec: {
-              Name: output.appName,
-              Mode: { Replicated: { Replicas: 1 } },
-              TaskTemplate: {
-                ForceUpdate: deployed ? 1 : 0,
-                ContainerSpec: { Image: "traefik/whoami:v1.10" },
-              },
-              EndpointSpec: {
-                Ports: [
-                  { Protocol: "tcp", TargetPort: 80, PublishedPort: 30080 },
-                  { Protocol: "tcp", TargetPort: 80, PublishedPort: 30081 },
-                ],
-              },
-            },
-          }),
+        "docker.getConfig": (url) =>
+          inspects(
+            swarmService(deployed ? 1 : 0, [{ PublishedPort: 30080 }, { PublishedPort: 30081 }]),
+          )(url),
       });
       const error = yield* Effect.flip(
         reconcile(attr, { ...news, rollout: { timeout: "1 second" } }).pipe(provide(retry)),
@@ -746,27 +813,16 @@ describe("Application reconcile", () => {
                 ],
           ),
         "docker.getConfig": (url) =>
-          url.searchParams.get("containerId") === output.appName
+          url.searchParams.get("containerId")?.startsWith("t") === true
             ? ok({
-                Spec: {
-                  Name: output.appName,
-                  Mode: { Replicated: { Replicas: 1 } },
-                  TaskTemplate: {
-                    ForceUpdate: deploys,
-                    ContainerSpec: { Image: "traefik/whoami:v1.10" },
-                  },
-                  EndpointSpec: {
-                    Ports: [{ Protocol: "tcp", TargetPort: 80, PublishedPort: 30080 }],
-                  },
-                },
-              })
-            : ok({
+                ServiceID: SERVICE_ID,
                 CreatedAt: later,
                 Spec: {
                   ForceUpdate: deploys,
                   ContainerSpec: { Image: "traefik/whoami:v1.10" },
                 },
-              }),
+              })
+            : inspects(swarmService(deploys, [{ PublishedPort: 30080 }]))(url),
       });
       const result = yield* reconcile(attr, {
         ...props,
@@ -1094,6 +1150,22 @@ describe("Application delete", () => {
       const error = yield* Effect.flip(destroy(output).pipe(provide(fake)));
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
       expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("deletes nothing when a service of its name is another application's", () =>
+    Effect.gen(function* () {
+      const foreign = swarmService(0, [], { "dokploy.application.id": "a2" });
+      for (const service of [foreign, swarmService(0, [], null)]) {
+        const fake = instance({ ...routes(), "docker.getConfig": inspects(service) });
+        const error = yield* Effect.flip(destroy(output).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceOwnershipUnclear",
+          applicationId: "a1",
+          serviceId: SERVICE_ID,
+        });
+        expect(written(fake.calls)).toEqual({});
+      }
     }),
   );
 

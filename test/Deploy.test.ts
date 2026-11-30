@@ -5,7 +5,13 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import { TestClock } from "effect/testing";
 import type { DeploymentRow, QueueJob } from "../src/api/deployment.ts";
-import type { Service, Task, TaskSpec } from "../src/api/docker.ts";
+import type {
+  Service,
+  ServiceQuery,
+  ServiceResolution,
+  Task,
+  TaskSpec,
+} from "../src/api/docker.ts";
 import {
   dokployReads,
   drain,
@@ -29,6 +35,7 @@ import { against, failAgainst, fixtureReply } from "./fakeDokploy.ts";
 
 const APP = "app-1";
 const APP_NAME = "alchemy-test-app-abc123";
+const SERVICE_ID = "bewpn5lcul0oqu0uas0kfsk7v";
 const IMAGE = "traefik/whoami:v1.10";
 const OTHER = "alchemy-test-other";
 const STARTED = Date.parse("2026-11-30T02:26:37.510Z");
@@ -47,6 +54,7 @@ const row = (
   startedAt,
   finishedAt: status === "running" ? null : startedAt + 1000,
   hasErrorMessage: false,
+  commit: undefined,
 });
 
 const job = (id: string, title: string, state = "waiting"): QueueJob => ({
@@ -62,7 +70,17 @@ const NO_LIMITS = {
   cpuReservation: null,
 };
 
+const NO_SETTINGS: Service["settings"] = {
+  healthCheck: undefined,
+  restartPolicy: undefined,
+  updateConfig: undefined,
+  rollbackConfig: undefined,
+  placement: undefined,
+  stopGracePeriod: undefined,
+};
+
 const service = (forceUpdate: number, change: Partial<Service> = {}): Service => ({
+  id: SERVICE_ID,
   forceUpdate,
   image: IMAGE,
   replicas: 1,
@@ -72,6 +90,8 @@ const service = (forceUpdate: number, change: Partial<Service> = {}): Service =>
   resources: NO_LIMITS,
   env: Redacted.make([]),
   ports: [],
+  labels: { "dokploy.application.id": APP },
+  settings: NO_SETTINGS,
   ...change,
 });
 
@@ -91,7 +111,8 @@ const spec = (
   forceUpdate: number,
   createdAt = STARTED + 500,
   image = IMAGE,
-): TaskSpec => ({ taskId, createdAt, forceUpdate, image });
+  serviceId = SERVICE_ID,
+): TaskSpec => ({ taskId, serviceId, createdAt, forceUpdate, image });
 
 // ---------------------------------------------------------------------------
 // The step function.
@@ -554,6 +575,122 @@ describe("judge", () => {
   });
 });
 
+describe("judge by service id and latched row", () => {
+  const COMMIT = "0123456789abcdef0123456789abcdef01234567";
+
+  it("keeps our row by id after a Git build overwrites its title, and returns its commit", () => {
+    const built = { ...row("d1", "Fix release and updates", "done"), commit: COMMIT };
+    const verdicts = judgeAll([
+      observe({ rows: [row("d1", TITLE, "running")] }),
+      ...repeat(11, observe({ ...healthy(), rows: [built] })),
+    ]);
+    expect(last(verdicts)).toMatchObject({
+      _tag: "Succeeded",
+      result: { deploymentId: "d1", title: TITLE, serviceId: SERVICE_ID, commit: COMMIT },
+    });
+  });
+
+  it("reports a deploy whose title was never seen as unattributed, not lost", () => {
+    const retitled = { ...row("d1", "Fix release and updates", "done"), commit: COMMIT };
+    const verdicts = judgeAll([
+      observe({ jobs: [job("j1", TITLE)] }),
+      ...repeat(4, observe({ ...healthy(), rows: [retitled] })),
+    ]);
+    expect(errorOf(last(verdicts))).toMatchObject({
+      _tag: "Dokploy.DeploymentAmbiguous",
+      cause: "unattributed",
+      competitorDeploymentIds: ["d1"],
+    });
+  });
+
+  it("counts only tasks of the bound service", () => {
+    const elsewhere = observe({
+      ...healthy(),
+      specs: [spec("t1", 0, STARTED + 500, IMAGE, "another-service")],
+    });
+    expect(judgeAll(repeat(30, elsewhere)).every((verdict) => verdict._tag === "Continue")).toBe(
+      true,
+    );
+  });
+
+  it("reports a service made again under another id while the deploy ran", () => {
+    const replaced = observe({
+      ...healthy(),
+      service: service(0, { id: "replacement" }),
+      specs: [spec("t1", 0, STARTED + 500, IMAGE, "replacement")],
+    });
+    const verdicts = judgeAll([...repeat(3, healthy()), replaced]);
+    expect(errorOf(last(verdicts))).toMatchObject({
+      _tag: "Dokploy.DeploymentAmbiguous",
+      cause: "service-replaced",
+      deploymentId: "d1",
+    });
+    const fromBaseline = judgeAll([healthy(5)], {
+      policy: policy({ baseline: { rowIds: ["old"], forceUpdate: 4, serviceId: "before" } }),
+    });
+    expect(errorOf(last(fromBaseline))).toMatchObject({ cause: "service-replaced" });
+  });
+
+  it("fails three complete tasks of the new spec as a crash loop", () => {
+    const complete = (taskId: string) => task(taskId, "complete");
+    const verdict = last(
+      judgeAll([
+        observe({
+          rows: [row("d1", TITLE, "done")],
+          service: service(0),
+          tasks: [task("t9", "starting"), complete("c1"), complete("c2"), complete("c3")],
+          specs: [spec("t9", 0), spec("c1", 0), spec("c2", 0), spec("c3", 0)],
+        }),
+      ]),
+    );
+    expect(errorOf(verdict)).toMatchObject({
+      _tag: "Dokploy.DeploymentFailed",
+      reason: "crash-loop",
+      failures: 3,
+    });
+  });
+
+  it("fails a managed Swarm setting or label the service does not run as a config change", () => {
+    const base: RuntimeConfig = {
+      command: null,
+      args: null,
+      resources: NO_LIMITS,
+      env: undefined,
+      ports: undefined,
+      removedPorts: [],
+    };
+    const restart = { Condition: "on-failure", Delay: 1_000_000_000, MaxAttempts: 3, Window: 0 };
+    const runs = service(0, {
+      labels: { "dokploy.application.id": APP, team: "web" },
+      settings: { ...service(0).settings, restartPolicy: restart },
+    });
+    const withConfig = (config: RuntimeConfig) =>
+      last(
+        judgeAll(repeat(11, observe({ ...healthy(), service: runs })), {
+          policy: policy({ config }),
+        }),
+      );
+    const swarm = (restartPolicy: Record<string, unknown> | null) => ({
+      settings: { restartPolicy },
+      mountCount: 0,
+    });
+    expect(
+      withConfig({
+        ...base,
+        swarm: swarm(restart),
+        labels: { present: { team: "web" }, absent: [] },
+      })._tag,
+    ).toBe("Succeeded");
+    for (const config of [
+      { ...base, swarm: swarm(null) },
+      { ...base, swarm: swarm({ ...restart, MaxAttempts: 1 }) },
+      { ...base, labels: { present: {}, absent: ["team"] } },
+    ]) {
+      expect(errorOf(withConfig(config))).toMatchObject({ reason: "config-changed" });
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // The loop, under the test clock, against scripted reads.
 
@@ -561,6 +698,8 @@ interface Frame {
   readonly rows?: ReadonlyArray<DeploymentRow>;
   readonly jobs?: ReadonlyArray<QueueJob>;
   readonly service?: Service;
+  /** What the resolver answers when there is no `service`; `Absent` by default. */
+  readonly missing?: ServiceResolution;
   readonly tasks?: ReadonlyArray<Task>;
   readonly specs?: ReadonlyArray<TaskSpec>;
 }
@@ -584,10 +723,17 @@ const scripted = (
   const frame = Effect.map(now, (at) =>
     world(at, title, sentAt === undefined ? undefined : at - sentAt),
   );
+  const queries: Array<ServiceQuery> = [];
   const reads: DeployReads = {
     rows: () => Effect.map(frame, (f) => f.rows ?? []),
     queue: () => Effect.map(frame, (f) => f.jobs ?? []),
-    service: () => Effect.map(frame, (f) => f.service),
+    service: (query) =>
+      Effect.map(frame, (f): ServiceResolution => {
+        queries.push(query);
+        return f.service === undefined
+          ? (f.missing ?? { _tag: "Absent" })
+          : { _tag: "Found", service: f.service };
+      }),
     tasks: () => Effect.map(frame, (f) => f.tasks ?? []),
     taskSpec: (taskId) => Effect.map(frame, (f) => f.specs?.find((item) => item.taskId === taskId)),
     send: (input) =>
@@ -598,7 +744,7 @@ const scripted = (
         return sendResult;
       }),
   };
-  return { reads, sends };
+  return { reads, sends, queries };
 };
 
 const INPUT: RolloutInput = {
@@ -878,6 +1024,41 @@ describe("rollout", () => {
         deploymentId: "d1",
       });
       expect(sends).toHaveLength(1);
+    }),
+  );
+
+  it.effect("sends nothing when the service can be neither found nor shown absent", () =>
+    Effect.gen(function* () {
+      const { reads, sends } = scripted(() => ({
+        missing: { _tag: "Unverifiable", reason: "absence-unproven" },
+      }));
+      expect(failureOf(yield* run(reads))).toMatchObject({
+        _tag: "Dokploy.ServiceUnverifiable",
+        applicationId: APP,
+        appName: APP_NAME,
+        reason: "absence-unproven",
+        withheld: "deploy",
+      });
+      expect(sends).toHaveLength(0);
+    }),
+  );
+
+  it.effect("resolves the baseline from the stored id, then polls by the service it bound", () =>
+    Effect.gen(function* () {
+      const healthy = healthyWorld();
+      const { reads, queries } = scripted((at, title, sent) =>
+        title === undefined ? {} : healthy(at, title, sent),
+      );
+      const exit = yield* run(reads, { serviceId: "stored", neverDeployed: true });
+      expect(Exit.isSuccess(exit) && exit.value.serviceId).toBe(SERVICE_ID);
+      expect(queries[0]).toEqual({
+        applicationId: APP,
+        appName: APP_NAME,
+        serviceId: "stored",
+        neverDeployed: true,
+      });
+      expect(queries.slice(1).every((query) => !query.neverDeployed)).toBe(true);
+      expect(queries.at(-1)).toMatchObject({ serviceId: SERVICE_ID });
     }),
   );
 
