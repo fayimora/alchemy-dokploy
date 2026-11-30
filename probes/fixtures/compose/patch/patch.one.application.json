@@ -1,0 +1,52 @@
+{
+  "operation": "patch.one",
+  "variant": "application",
+  "method": "GET",
+  "path": "/api/patch.one",
+  "request": {
+    "patchId": "tRZuQlZKqZU8IKc5lWiRs"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 278,
+  "kept": [
+    "$.patchId",
+    "$.filePath",
+    "$.type",
+    "$.enabled",
+    "$.content",
+    "$.applicationId",
+    "$.composeId",
+    "$.createdAt",
+    "$.updatedAt",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "patchId": "tRZuQlZKqZU8IKc5lWiRs",
+    "filePath": "alchemy-test-patch.html",
+    "type": "create",
+    "enabled": true,
+    "content": "<p>alchemy-test-patch</p>\n",
+    "applicationId": "VfgrA97IDC-rC06u4UsSy",
+    "composeId": null,
+    "createdAt": "2026-11-30T15:10:36.366Z",
+    "updatedAt": "2026-11-30T15:10:36.366Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.patchId": "string",
+    "$.type": "string",
+    "$.filePath": "string",
+    "$.enabled": "boolean",
+    "$.content": "string",
+    "$.createdAt": "string",
+    "$.updatedAt": "string",
+    "$.applicationId": "string",
+    "$.composeId": "null"
+  }
+}

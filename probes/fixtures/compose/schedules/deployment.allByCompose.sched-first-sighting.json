@@ -1,0 +1,65 @@
+{
+  "operation": "deployment.allByCompose",
+  "variant": "sched-first-sighting",
+  "method": "GET",
+  "path": "/api/deployment.allByCompose",
+  "request": {
+    "composeId": "dcQNxpve-GjNr_aLm9zrq"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 662,
+  "kept": [
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].composeId",
+    "$[].applicationId",
+    "$[].scheduleId"
+  ],
+  "sample": [
+    {
+      "deploymentId": "HYkSUW3P3uYGMdoiZvOq-",
+      "title": "alchemy-test-compose-sched-17167080",
+      "description": "alchemy-test-compose-sched-description-94de307a",
+      "status": "done",
+      "createdAt": "2026-11-30T15:12:48.421Z",
+      "startedAt": "2026-11-30T15:12:48.421Z",
+      "finishedAt": "2026-11-30T15:12:48.720Z",
+      "errorMessage": null,
+      "composeId": "dcQNxpve-GjNr_aLm9zrq",
+      "applicationId": null,
+      "scheduleId": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "string",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "operation": "schedule.runManually",
+  "variant": "compose",
+  "method": "POST",
+  "path": "/api/schedule.runManually",
+  "request": {
+    "scheduleId": "VpMd0_6nPxup7U68Ad3jA"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 181,
+  "kept": [
+    "$.status",
+    "$.deploymentId",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "status": "done",
+    "deploymentId": "yDcnQde_2u66Ys3mLvIpg"
+  },
+  "fields": {
+    "$": "object",
+    "$.status": "string",
+    "$.deploymentId": "string",
+    "$.logPath": "string"
+  }
+}

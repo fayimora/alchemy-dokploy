@@ -1,0 +1,65 @@
+{
+  "operation": "deployment.allByCompose",
+  "variant": "docker-final",
+  "method": "GET",
+  "path": "/api/deployment.allByCompose",
+  "request": {
+    "composeId": "Tt6ElLBLfiwZePkQadPqr"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 666,
+  "kept": [
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].composeId",
+    "$[].applicationId",
+    "$[].scheduleId"
+  ],
+  "sample": [
+    {
+      "deploymentId": "Vqox2xnByR5wvrFP-88yB",
+      "title": "alchemy-test-compose-docker-b4b9090a",
+      "description": "alchemy-test-compose-docker-description-52d6e00e",
+      "status": "done",
+      "createdAt": "2026-11-30T15:10:17.509Z",
+      "startedAt": "2026-11-30T15:10:17.509Z",
+      "finishedAt": "2026-11-30T15:10:17.847Z",
+      "errorMessage": null,
+      "composeId": "Tt6ElLBLfiwZePkQadPqr",
+      "applicationId": null,
+      "scheduleId": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "string",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "operation": "dockerVolume.getVolumes",
+  "method": "GET",
+  "path": "/api/dockerVolume.getVolumes",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 886,
+  "kept": ["$[].Name", "$[].Driver", "$[].Scope", "$[].Mountpoint"],
+  "sample": [
+    {
+      "Name": "alchemy-test-compose-docker-af6wdw_data",
+      "Driver": "local",
+      "Scope": "local",
+      "Mountpoint": "/var/lib/docker/volumes/alchemy-test-compose-docker-af6wdw_data/_data"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].Availability": "string",
+    "$[].Driver": "string",
+    "$[].Group": "string",
+    "$[].Labels": "string",
+    "$[].Links": "string",
+    "$[].Mountpoint": "string",
+    "$[].Name": "string",
+    "$[].Scope": "string",
+    "$[].Size": "string",
+    "$[].Status": "string"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "sched",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "dcQNxpve-GjNr_aLm9zrq",
+    "title": "alchemy-test-compose-sched-17167080",
+    "description": "alchemy-test-compose-sched-description-94de307a"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "dcQNxpve-GjNr_aLm9zrq"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

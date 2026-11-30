@@ -1,0 +1,54 @@
+{
+  "operation": "schedule.list",
+  "variant": "compose",
+  "method": "GET",
+  "path": "/api/schedule.list",
+  "request": {
+    "id": "dcQNxpve-GjNr_aLm9zrq",
+    "scheduleType": "compose"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 652,
+  "kept": ["$[].scheduleId", "$[].name", "$[].compose.appName", "$[].deployments"],
+  "sample": [
+    {
+      "scheduleId": "VpMd0_6nPxup7U68Ad3jA",
+      "name": "alchemy-test-compose-sched-compose",
+      "compose": {
+        "appName": "alchemy-test-compose-sched-8fviwz"
+      },
+      "deployments": []
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].scheduleId": "string",
+    "$[].name": "string",
+    "$[].description": "null",
+    "$[].cronExpression": "string",
+    "$[].appName": "string",
+    "$[].serviceName": "string",
+    "$[].shellType": "string",
+    "$[].scheduleType": "string",
+    "$[].command": "string",
+    "$[].script": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "string",
+    "$[].serverId": "null",
+    "$[].organizationId": "null",
+    "$[].enabled": "boolean",
+    "$[].timezone": "null",
+    "$[].createdAt": "string",
+    "$[].application": "null",
+    "$[].server": "null",
+    "$[].compose": "object",
+    "$[].compose.composeId": "string",
+    "$[].compose.appName": "string",
+    "$[].compose.name": "string",
+    "$[].compose.serverId": "null",
+    "$[].deployments": "array (empty)"
+  }
+}

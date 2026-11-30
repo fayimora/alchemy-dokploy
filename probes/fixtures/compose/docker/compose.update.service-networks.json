@@ -1,0 +1,96 @@
+{
+  "operation": "compose.update",
+  "variant": "service-networks",
+  "method": "POST",
+  "path": "/api/compose.update",
+  "request": {
+    "composeId": "Tt6ElLBLfiwZePkQadPqr",
+    "serviceNetworks": [
+      {
+        "serviceName": "box",
+        "networkIds": ["o02WodVUwZt3vVrAXNqSJ"],
+        "detachDokployNetwork": false
+      }
+    ]
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1487,
+  "kept": [
+    "$.composeId",
+    "$.serviceNetworks",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "composeId": "Tt6ElLBLfiwZePkQadPqr",
+    "serviceNetworks": [
+      {
+        "networkIds": ["o02WodVUwZt3vVrAXNqSJ"],
+        "serviceName": "box",
+        "detachDokployNetwork": false
+      }
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.composeId": "string",
+    "$.name": "string",
+    "$.appName": "string",
+    "$.description": "null",
+    "$.env": "null",
+    "$.composeFile": "string",
+    "$.refreshToken": "string",
+    "$.sourceType": "string",
+    "$.composeType": "string",
+    "$.repository": "null",
+    "$.owner": "null",
+    "$.branch": "null",
+    "$.autoDeploy": "boolean",
+    "$.gitlabProjectId": "null",
+    "$.gitlabRepository": "null",
+    "$.gitlabOwner": "null",
+    "$.gitlabBranch": "null",
+    "$.gitlabPathNamespace": "null",
+    "$.bitbucketRepository": "null",
+    "$.bitbucketRepositorySlug": "null",
+    "$.bitbucketOwner": "null",
+    "$.bitbucketBranch": "null",
+    "$.giteaRepository": "null",
+    "$.giteaOwner": "null",
+    "$.giteaBranch": "null",
+    "$.customGitUrl": "null",
+    "$.customGitBranch": "null",
+    "$.customGitSSHKeyId": "null",
+    "$.command": "string",
+    "$.createEnvFile": "boolean",
+    "$.enableSubmodules": "boolean",
+    "$.composePath": "string",
+    "$.suffix": "string",
+    "$.randomize": "boolean",
+    "$.isolatedDeployment": "boolean",
+    "$.isolatedDeploymentsVolume": "boolean",
+    "$.pullImages": "boolean",
+    "$.triggerType": "string",
+    "$.composeStatus": "string",
+    "$.icon": "null",
+    "$.environmentId": "string",
+    "$.createdAt": "string",
+    "$.watchPaths": "null",
+    "$.githubId": "null",
+    "$.gitlabId": "null",
+    "$.bitbucketId": "null",
+    "$.giteaId": "null",
+    "$.serverId": "null",
+    "$.serviceNetworks": "array",
+    "$.serviceNetworks[]": "object",
+    "$.serviceNetworks[].networkIds": "array",
+    "$.serviceNetworks[].networkIds[]": "string",
+    "$.serviceNetworks[].serviceName": "string",
+    "$.serviceNetworks[].detachDokployNetwork": "boolean"
+  }
+}

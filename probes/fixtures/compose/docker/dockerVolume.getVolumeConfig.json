@@ -1,0 +1,55 @@
+{
+  "operation": "dockerVolume.getVolumeConfig",
+  "method": "GET",
+  "path": "/api/dockerVolume.getVolumeConfig",
+  "request": {
+    "volumeName": "alchemy-test-compose-docker-af6wdw_data"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 467,
+  "kept": [
+    "$.Name",
+    "$.Driver",
+    "$.Scope",
+    "$.Mountpoint",
+    "$.Labels[\"com.docker.compose.project\"]",
+    "$.Labels[\"com.docker.compose.volume\"]",
+    "$[].Name",
+    "$[].Driver",
+    "$[].Scope",
+    "$[].Mountpoint",
+    "$[].Labels[\"com.docker.compose.project\"]",
+    "$[].Labels[\"com.docker.compose.volume\"]",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "Name": "alchemy-test-compose-docker-af6wdw_data",
+    "Driver": "local",
+    "Scope": "local",
+    "Mountpoint": "/var/lib/docker/volumes/alchemy-test-compose-docker-af6wdw_data/_data",
+    "Labels": {
+      "com.docker.compose.project": "alchemy-test-compose-docker-af6wdw",
+      "com.docker.compose.volume": "data"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.CreatedAt": "string",
+    "$.Driver": "string",
+    "$.Labels": "object",
+    "$.Labels.com.docker.compose.config-hash": "string",
+    "$.Labels.com.docker.compose.project": "string",
+    "$.Labels.com.docker.compose.version": "string",
+    "$.Labels.com.docker.compose.volume": "string",
+    "$.Mountpoint": "string",
+    "$.Name": "string",
+    "$.Options": "null",
+    "$.Scope": "string"
+  }
+}

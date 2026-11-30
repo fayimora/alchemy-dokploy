@@ -1,0 +1,32 @@
+{
+  "operation": "schedule.runManually",
+  "variant": "host",
+  "method": "POST",
+  "path": "/api/schedule.runManually",
+  "request": {
+    "scheduleId": "8sqaZyfm6M-Zv-jBcVlW3"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 205,
+  "kept": [
+    "$.status",
+    "$.deploymentId",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "status": "done",
+    "deploymentId": "RirbNTt9tpG97sdVKzbQ9"
+  },
+  "fields": {
+    "$": "object",
+    "$.status": "string",
+    "$.deploymentId": "string",
+    "$.logPath": "string"
+  }
+}

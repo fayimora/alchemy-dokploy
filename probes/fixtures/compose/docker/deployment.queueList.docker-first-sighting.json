@@ -1,0 +1,58 @@
+{
+  "operation": "deployment.queueList",
+  "variant": "docker-first-sighting",
+  "method": "GET",
+  "path": "/api/deployment.queueList",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 490,
+  "kept": [
+    "$[].id",
+    "$[].name",
+    "$[].state",
+    "$[].data.composeId",
+    "$[].data.applicationId",
+    "$[].data.applicationType",
+    "$[].data.type",
+    "$[].data.titleLog",
+    "$[].data.descriptionLog",
+    "$[].data.server",
+    "$[].data.freshVolumes"
+  ],
+  "sample": [
+    {
+      "id": "job-1693",
+      "name": "deployments",
+      "state": "active",
+      "data": {
+        "composeId": "Tt6ElLBLfiwZePkQadPqr",
+        "applicationType": "compose",
+        "type": "deploy",
+        "titleLog": "alchemy-test-compose-docker-b4b9090a",
+        "descriptionLog": "alchemy-test-compose-docker-description-52d6e00e",
+        "server": false
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].id": "string",
+    "$[].name": "string",
+    "$[].data": "object",
+    "$[].data.composeId": "string",
+    "$[].data.titleLog": "string",
+    "$[].data.type": "string",
+    "$[].data.applicationType": "string",
+    "$[].data.descriptionLog": "string",
+    "$[].data.server": "boolean",
+    "$[].timestamp": "number",
+    "$[].processedOn": "number",
+    "$[].state": "string",
+    "$[].servicePath": "object",
+    "$[].servicePath.href": "string",
+    "$[].servicePath.label": "string"
+  }
+}

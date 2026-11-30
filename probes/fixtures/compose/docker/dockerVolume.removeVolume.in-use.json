@@ -1,0 +1,34 @@
+{
+  "operation": "dockerVolume.removeVolume",
+  "variant": "in-use",
+  "method": "POST",
+  "path": "/api/dockerVolume.removeVolume",
+  "request": {
+    "volumeName": "alchemy-test-compose-docker-af6wdw_data"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 377,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Command execution failed: Command failed: [command omitted]\nError response from daemon: remove alchemy-test-compose-docker-af6wdw_data: volume is in use - [0f4127e2630c89adef847550216c895aca4b0c42096ab18c705557d4bda79dfe]\n",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "dockerVolume.removeVolume",
+      "zodError": null
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

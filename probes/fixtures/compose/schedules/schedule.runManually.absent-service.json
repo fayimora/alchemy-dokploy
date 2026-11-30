@@ -1,0 +1,32 @@
+{
+  "operation": "schedule.runManually",
+  "variant": "absent-service",
+  "method": "POST",
+  "path": "/api/schedule.runManually",
+  "request": {
+    "scheduleId": "5H_AyQ341RwElVwSrl30Z"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 202,
+  "kept": [
+    "$.status",
+    "$.deploymentId",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "status": "error",
+    "deploymentId": "FrZfzq0bbdE3zkqhXBGhW"
+  },
+  "fields": {
+    "$": "object",
+    "$.status": "string",
+    "$.deploymentId": "string",
+    "$.logPath": "string"
+  }
+}

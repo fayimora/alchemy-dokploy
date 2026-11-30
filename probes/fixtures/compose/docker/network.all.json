@@ -1,0 +1,35 @@
+{
+  "operation": "network.all",
+  "method": "GET",
+  "path": "/api/network.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 305,
+  "kept": ["$[].networkId", "$[].name", "$[].dockerId"],
+  "sample": [
+    {
+      "networkId": "o02WodVUwZt3vVrAXNqSJ",
+      "name": "alchemy-test-compose-net-a094c5dc",
+      "dockerId": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].networkId": "string",
+    "$[].name": "string",
+    "$[].dockerId": "null",
+    "$[].driver": "string",
+    "$[].internal": "boolean",
+    "$[].attachable": "boolean",
+    "$[].enableIPv4": "boolean",
+    "$[].enableIPv6": "boolean",
+    "$[].mtu": "null",
+    "$[].ipam": "object",
+    "$[].createdAt": "string",
+    "$[].organizationId": "string",
+    "$[].serverId": "null"
+  }
+}

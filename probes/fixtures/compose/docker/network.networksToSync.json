@@ -1,0 +1,22 @@
+{
+  "operation": "network.networksToSync",
+  "method": "GET",
+  "path": "/api/network.networksToSync",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 43,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "importable": [],
+    "missing": [],
+    "changed": []
+  },
+  "fields": {
+    "$": "object",
+    "$.importable": "array (empty)",
+    "$.missing": "array (empty)",
+    "$.changed": "array (empty)"
+  }
+}

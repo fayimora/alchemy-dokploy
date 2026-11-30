@@ -1,0 +1,75 @@
+{
+  "operation": "network.one",
+  "variant": "after-resync",
+  "method": "GET",
+  "path": "/api/network.one",
+  "request": {
+    "networkId": "o02WodVUwZt3vVrAXNqSJ"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 444,
+  "kept": [
+    "$.networkId",
+    "$.name",
+    "$.dockerId",
+    "$.driver",
+    "$.internal",
+    "$.attachable",
+    "$.enableIPv4",
+    "$.enableIPv6",
+    "$.mtu",
+    "$.ipam",
+    "$.serverId",
+    "$.createdAt",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "networkId": "o02WodVUwZt3vVrAXNqSJ",
+    "name": "alchemy-test-compose-net-a094c5dc",
+    "dockerId": "b19ab602d843b81f7ff893f4afe5c7d57729bb0e090c32cb673b3e153f2decef",
+    "driver": "bridge",
+    "internal": false,
+    "attachable": true,
+    "enableIPv4": true,
+    "enableIPv6": false,
+    "mtu": null,
+    "ipam": {
+      "config": [
+        {
+          "subnet": "172.19.0.0/16",
+          "gateway": "172.19.0.1"
+        }
+      ],
+      "driver": "default"
+    },
+    "serverId": null,
+    "createdAt": "2026-11-30T15:10:16.108Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.networkId": "string",
+    "$.name": "string",
+    "$.dockerId": "string",
+    "$.driver": "string",
+    "$.internal": "boolean",
+    "$.attachable": "boolean",
+    "$.enableIPv4": "boolean",
+    "$.enableIPv6": "boolean",
+    "$.mtu": "null",
+    "$.ipam": "object",
+    "$.ipam.config": "array",
+    "$.ipam.config[]": "object",
+    "$.ipam.config[].subnet": "string",
+    "$.ipam.config[].gateway": "string",
+    "$.ipam.driver": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.serverId": "null"
+  }
+}

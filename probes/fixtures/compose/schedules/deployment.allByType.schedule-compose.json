@@ -1,0 +1,67 @@
+{
+  "operation": "deployment.allByType",
+  "variant": "schedule-compose",
+  "method": "GET",
+  "path": "/api/deployment.allByType",
+  "request": {
+    "id": "VpMd0_6nPxup7U68Ad3jA",
+    "type": "schedule"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1229,
+  "kept": [
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].composeId",
+    "$[].applicationId",
+    "$[].scheduleId"
+  ],
+  "sample": [
+    {
+      "deploymentId": "GKTRSHi9w_hnwsOi_kNcK",
+      "title": "Schedule",
+      "description": "Schedule",
+      "status": "done",
+      "createdAt": "2026-11-30T15:13:00.033Z",
+      "startedAt": "2026-11-30T15:13:00.033Z",
+      "finishedAt": "2026-11-30T15:13:00.117Z",
+      "errorMessage": null,
+      "composeId": null,
+      "applicationId": null,
+      "scheduleId": "VpMd0_6nPxup7U68Ad3jA"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "null",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "string",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null",
+    "$[].rollback": "null"
+  }
+}

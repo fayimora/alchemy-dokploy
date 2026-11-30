@@ -1,0 +1,15 @@
+{
+  "part": "patch",
+  "date": "2026-11-30",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q14",
+      "claim": "Patches on an application are created, read, updated and deleted through the API and apply only when the next deploy clones the code.",
+      "verdict": "confirmed",
+      "evidence": "A static build of `https://github.com/mdn/beginner-html-site.git` (done; Traefik `502`, `-1`, `200`) served /alchemy-test-patch.html with 404. `patch.create` with `applicationId`, `filePath`, `content` and `type` `create` answered 200 with an object, the row with its `patchId` (`patch/patch.create.application.json`); `patch.one` 200 with an object (`patch/patch.one.application.json`); `patch.byEntityId` 200 with an array of 1 (`patch/patch.byEntityId.application.json`). With neither `applicationId` nor `composeId`: 400 `Either applicationId or composeId must be provided` (`patch/patch.create.no-service.json`); the same path twice: 500 `Failed query: insert into \"patch\" (\"patchId\", \"type\", \"filePath\", \"enabled\", \"content\", \"createdAt\", \"updatedAt\", \"applicationId\", \"composeId\") values ($1, $2, $3, $4, $5, $6, $7, $8, default) returning \"patchId\", \"type\", \"filePath\", \"enabl` (`patch/patch.create.duplicate-path.json`). Right after the create the path answered 404; after the next deploy (done) `404`, `200`, the patched file 5.6 s after the deploy was sent. `patch.update` answered 200 with an object (`patch/patch.update.application.json`) and the served file was unchanged: true. `patch.toggleEnabled` answered 200 with an object (`patch/patch.toggleEnabled.application.json`). `patch.delete` answered 200 with an object (`patch/patch.delete.application.json`); `patch.one` then 404 `Patch not found` (`patch/patch.one.after-delete.json`); the file was still served: true, until the next deploy (done) made it `200`, `404`. From source: `deployApplication` applies the enabled patches after cloning for every source but `docker`; `application.redeploy` does not clone, and a Docker-image application has no code to patch."
+    }
+  ],
+  "sections": [],
+  "cleanup": "`project.all` returned 0 project(s), 0 of them this probe's, and `tag.all` 0 tag(s) (`patch/project.all.after-cleanup.json`, `patch/tag.all.after-cleanup.json`). The final sweep removed 1 project(s), 0 Compose service(s) and 1 application(s). Containers of this part left: none; volumes named `alchemy-test-compose-*` left: none; networks: none; host schedules: 0."
+}

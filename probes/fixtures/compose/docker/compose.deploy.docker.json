@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "docker",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "Tt6ElLBLfiwZePkQadPqr",
+    "title": "alchemy-test-compose-docker-b4b9090a",
+    "description": "alchemy-test-compose-docker-description-52d6e00e"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "Tt6ElLBLfiwZePkQadPqr"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

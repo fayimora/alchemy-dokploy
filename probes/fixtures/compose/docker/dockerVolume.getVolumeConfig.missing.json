@@ -1,0 +1,34 @@
+{
+  "operation": "dockerVolume.getVolumeConfig",
+  "variant": "missing",
+  "method": "GET",
+  "path": "/api/dockerVolume.getVolumeConfig",
+  "request": {
+    "volumeName": "alchemy-test-compose-no-such-volume"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 299,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Command execution failed: Command failed: [command omitted]\nError response from daemon: volume alchemy-test-compose-no-such-volume not found\n",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "dockerVolume.getVolumeConfig",
+      "zodError": null
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

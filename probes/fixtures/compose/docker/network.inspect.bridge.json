@@ -1,0 +1,48 @@
+{
+  "operation": "network.inspect",
+  "variant": "bridge",
+  "method": "GET",
+  "path": "/api/network.inspect",
+  "request": {
+    "networkId": "o02WodVUwZt3vVrAXNqSJ"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 473,
+  "kept": ["$.Name", "$.Id", "$.Driver", "$.Scope", "$.Attachable", "$.Internal"],
+  "sample": {
+    "Name": "alchemy-test-compose-net-a094c5dc",
+    "Id": "b19ab602d843b81f7ff893f4afe5c7d57729bb0e090c32cb673b3e153f2decef",
+    "Driver": "bridge",
+    "Scope": "local",
+    "Attachable": true,
+    "Internal": false
+  },
+  "fields": {
+    "$": "object",
+    "$.Name": "string",
+    "$.Id": "string",
+    "$.Created": "string",
+    "$.Scope": "string",
+    "$.Driver": "string",
+    "$.EnableIPv4": "boolean",
+    "$.EnableIPv6": "boolean",
+    "$.IPAM": "object",
+    "$.IPAM.Driver": "string",
+    "$.IPAM.Options": "null",
+    "$.IPAM.Config": "array",
+    "$.IPAM.Config[]": "object",
+    "$.IPAM.Config[].Subnet": "string",
+    "$.IPAM.Config[].Gateway": "string",
+    "$.Internal": "boolean",
+    "$.Attachable": "boolean",
+    "$.Ingress": "boolean",
+    "$.ConfigFrom": "object",
+    "$.ConfigFrom.Network": "string",
+    "$.ConfigOnly": "boolean",
+    "$.Containers": "object",
+    "$.Options": "object",
+    "$.Labels": "object"
+  }
+}

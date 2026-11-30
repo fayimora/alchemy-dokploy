@@ -1,0 +1,51 @@
+{
+  "operation": "network.remove",
+  "variant": "in-use",
+  "method": "POST",
+  "path": "/api/network.remove",
+  "request": {
+    "networkId": "o02WodVUwZt3vVrAXNqSJ"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 316,
+  "kept": [
+    "$.networkId",
+    "$.name",
+    "$.dockerId",
+    "$.driver",
+    "$.internal",
+    "$.attachable",
+    "$.enableIPv4",
+    "$.enableIPv6",
+    "$.mtu",
+    "$.ipam",
+    "$.serverId",
+    "$.createdAt",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "message": "(HTTP code 403) unexpected - error while removing network: network alchemy-test-compose-net-a094c5dc has active endpoints (name:\"alchemy-test-compose-docker-af6wdw-box-1\" id:\"6fd26dafb19f\") ",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "network.remove"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "operation": "dockerVolume.removeVolume",
+  "variant": "unused",
+  "method": "POST",
+  "path": "/api/dockerVolume.removeVolume",
+  "request": {
+    "volumeName": "alchemy-test-compose-docker-af6wdw_data"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}
