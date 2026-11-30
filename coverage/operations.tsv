@@ -248,17 +248,17 @@ mongo.move	POST	moveMongo	resource-lifecycle	yes	Set target Environment FK only.
 mongo.rebuild	POST	rebuildMongo	action	yes	Explicit destructive volume reset and deploy.	missing
 mongo.search	GET	searchMongo	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
 mongo.readLogs	GET	readMongoLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
-redis.create	POST	createRedis	resource-lifecycle	yes	Insert row and mount; separate deploy.	implemented
-redis.one	GET	getRedis	resource-lifecycle	yes	Read hydrated row by ID.	implemented
+redis.create	POST	createRedis	resource-lifecycle	yes	Insert row and mount; separate deploy.	tested
+redis.one	GET	getRedis	resource-lifecycle	yes	Read hydrated row by ID.	tested
 redis.start	POST	startRedis	action	yes	Scale to 1; returns previous row.	missing
 redis.reload	POST	reloadRedis	action	yes	Scale down and up; not a config deploy.	missing
 redis.stop	POST	stopRedis	action	yes	Scale to 0; returns previous row.	missing
-redis.saveExternalPort	POST	saveRedisExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	implemented
-redis.deploy	POST	deployRedis	action	yes	Await image pull and Swarm convergence.	implemented
+redis.saveExternalPort	POST	saveRedisExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	tested
+redis.deploy	POST	deployRedis	action	yes	Await image pull and Swarm convergence.	tested
 redis.changeStatus	POST	changeRedisStatus	internal	yes	Writes UI status only; does not control service.	missing
-redis.remove	POST	deleteRedis	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	implemented
+redis.remove	POST	deleteRedis	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	tested
 redis.saveEnvironment	POST	saveRedisEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
-redis.update	POST	updateRedis	resource-lifecycle	yes	Partial row patch; deploy separately.	implemented
+redis.update	POST	updateRedis	resource-lifecycle	yes	Partial row patch; deploy separately.	tested
 redis.changePassword	POST	changeRedisPassword	resource-lifecycle	yes	Mutate running credential and stored password.	missing
 redis.move	POST	moveRedis	resource-lifecycle	yes	Set target Environment FK only.	missing
 redis.rebuild	POST	rebuildRedis	action	yes	Explicit destructive volume reset and deploy.	missing
