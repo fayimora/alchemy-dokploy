@@ -183,6 +183,11 @@ describe("Mongo", () => {
       { env: { MONGO_INITDB_DATABASE: "other" } },
       "env.MONGO_INITDB_DATABASE",
     ],
+    [
+      "WiredTiger settings in the env",
+      { env: { WIREDTIGER_CONFIG: "log=(path=/tmp)" } },
+      "env.WIREDTIGER_CONFIG",
+    ],
   ] as const) {
     test.provider(`refuses ${title} before any request`, (stack) =>
       Effect.gen(function* () {
@@ -194,6 +199,57 @@ describe("Mongo", () => {
       }),
     );
   }
+
+  const WIREDTIGER = "WIREDTIGER_CONFIG=log=(path=/tmp)";
+
+  /** A Mongo made in the dashboard and deployed with WiredTiger settings, its row's env then set to `env`. */
+  const seedWiredTiger = (env: string | null) => {
+    const row = databaseRow("mongo", {
+      mongoId: "mox",
+      appName: "legacy-db-abc123",
+      databasePassword: PASSWORD,
+      env: WIREDTIGER,
+    });
+    fake.rows.set("mox", row);
+    fake.deploy(row);
+    row.env = env;
+  };
+
+  for (const [title, env, refusal] of [
+    ["stored", WIREDTIGER, { _tag: "Dokploy.DatabaseUnsupported", field: "env" }],
+    [
+      "running after the row was cleared",
+      null,
+      { _tag: "Dokploy.DatabaseDataOutsideVolume", field: "WIREDTIGER_CONFIG" },
+    ],
+  ] as const) {
+    test.provider(`refuses to adopt WiredTiger settings ${title}, before any write`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        seedWiredTiger(env);
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ mongoId: "mox" }).pipe(adopt(true))),
+        );
+        expect(error).toMatchObject(refusal);
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("deploys nothing over a service running WiredTiger settings", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const db = yield* stack.deploy(declare());
+      serviceOf(db).Spec.TaskTemplate.ContainerSpec.Env.push(WIREDTIGER);
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare({ image: "mongo:8.0.15" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseDataOutsideVolume",
+        field: "WIREDTIGER_CONFIG",
+      });
+      expect(fake.writes().slice(before)).toEqual([]);
+    }),
+  );
 
   it.effect("looks a database up without any secret", () =>
     Effect.gen(function* () {

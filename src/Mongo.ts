@@ -73,8 +73,11 @@ export const MONGO: DatabaseEngine<"mongo", "mongoId", MongoProps> = {
   series: ([major, minor]) => (major! >= 6 ? `${major}.${minor}` : undefined),
   port: 27017,
   dataTarget: () => "/data/db",
-  // The image's init and auth settings.
-  reservedEnv: /^MONGO_INITDB_/,
+  // The image's init and auth settings, and WiredTiger's own settings,
+  // which it reads after Mongo's and which can move the journal off the
+  // volume.
+  reservedEnv: /^(MONGO_INITDB_|WIREDTIGER_CONFIG$)/,
+  dataEnvOutside: /^WIREDTIGER_CONFIG=/,
   identity: (props) => ({ databaseUser: props.databaseUser }),
   credentials: (props) => ({ databaseUser: props.databaseUser }),
   rotation: "changePassword",
