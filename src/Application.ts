@@ -688,7 +688,8 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
 export class ApplicationSingleNodeRequired extends Data.TaggedError(
   "Dokploy.ApplicationSingleNodeRequired",
 )<{
-  readonly applicationId: string;
+  /** `undefined` for an application this resource has not created yet. */
+  readonly applicationId: string | undefined;
   /** How many nodes Swarm lists, or `undefined` when the list could not be read. */
   readonly nodes: number | undefined;
 }> {
@@ -697,7 +698,11 @@ export class ApplicationSingleNodeRequired extends Data.TaggedError(
       this.nodes === undefined
         ? "The Swarm node list could not be read"
         : `Swarm lists ${this.nodes} nodes`;
-    return `Dokploy application ${this.applicationId} builds from Git, and its image stays on the node that built it, so it deploys only to a Swarm of exactly one node. ${found}, so nothing was written.`;
+    const [application, withheld] =
+      this.applicationId === undefined
+        ? ["The Dokploy application", "it was not created"]
+        : [`Dokploy application ${this.applicationId}`, "nothing was written"];
+    return `${application} builds from Git, and its image stays on the node that built it, so it deploys only to a Swarm of exactly one node. ${found}, so ${withheld}.`;
   }
 }
 
@@ -1785,6 +1790,19 @@ const claim = Effect.fn(function* (input: Converge) {
   if (ports instanceof PortConflict) return yield* ports;
   // Adoption records no labels either.
   yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], live.labelsSwarm);
+  // The service must be the application's own, or shown absent, and a Git
+  // source buildable here, as before any later write.
+  yield* findService(
+    { applicationId: live.applicationId, appName: live.appName, neverDeployed: false },
+    "writes",
+  );
+  if (input.desired.git !== undefined) {
+    yield* checkGitTarget(
+      live.applicationId,
+      input.desired.git,
+      input.desired.envFile ?? live.createEnvFile,
+    );
+  }
   // Another declaration may have claimed the same application in this
   // deploy since the plan offered it to both.
   const holder = yield* finalClaim<ApplicationAttributes>(
@@ -1805,8 +1823,10 @@ const claim = Effect.fn(function* (input: Converge) {
   const marker = markerLabel(live.labelsSwarm);
   if (marker !== value) {
     yield* (yield* Target).assertWritable;
-    // Dokploy replaces the whole map, so it is built from the latest read.
+    // Dokploy replaces the whole map, so it is built from the latest read,
+    // which must not hold a listed key either.
     const fresh = yield* guardWitness(live.applicationId, marker);
+    yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], fresh.labelsSwarm);
     yield* ApplicationApi.update({
       applicationId: live.applicationId,
       labelsSwarm: withMarker(fresh.labelsSwarm, value),
@@ -2206,12 +2226,17 @@ const checkGitTarget = Effect.fn(function* (
   if (envFile && publishesCheckout(git.build)) {
     return yield* new ApplicationUnsupported({ applicationId, field: "createEnvFile" });
   }
+  yield* checkSingleNode(applicationId);
+  if ((yield* PatchApi.enabledCount(applicationId)) > 0) {
+    return yield* new ApplicationUnsupported({ applicationId, field: "patches" });
+  }
+});
+
+/** Fail unless Swarm lists exactly one node, where a Git build's image stays. */
+const checkSingleNode = Effect.fn(function* (applicationId: string | undefined) {
   const nodes = yield* DockerApi.nodes();
   if (nodes?.length !== 1) {
     return yield* new ApplicationSingleNodeRequired({ applicationId, nodes: nodes?.length });
-  }
-  if ((yield* PatchApi.enabledCount(applicationId)) > 0) {
-    return yield* new ApplicationUnsupported({ applicationId, field: "patches" });
   }
 });
 
@@ -2557,6 +2582,8 @@ export const ApplicationProvider = () =>
         });
       }
       if (current === undefined) {
+        // A Git source needs one node, so none is created on another Swarm.
+        if (desired.git !== undefined) yield* checkSingleNode(undefined);
         const base = yield* appNameBase(id, instanceId);
         yield* target.assertWritable;
         const created = yield* ApplicationApi.create({

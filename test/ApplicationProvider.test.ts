@@ -1303,6 +1303,36 @@ describe("Application Git source", () => {
     }),
   );
 
+  it.effect("creates no Git app on a Swarm of more than one node", () =>
+    Effect.gen(function* () {
+      const fake = instance({
+        ...routes(),
+        "environment.one": ok({
+          environmentId: "e1",
+          name: "production",
+          description: null,
+          projectId: "p1",
+          isDefault: true,
+          env: "",
+        }),
+        "project.one": ok({ environments: [{ environmentId: "e1", applications: [] }] }),
+        "swarm.getNodes": ok([
+          { ID: "n1", Status: "Ready", Availability: "Active" },
+          { ID: "n2", Status: "Ready", Availability: "Active" },
+        ]),
+        "application.create": ok({ applicationId: "a1" }),
+      });
+      const error = yield* Effect.flip(reconcile(undefined, gitProps).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationSingleNodeRequired",
+        applicationId: undefined,
+        nodes: 2,
+      });
+      expect(error.message).toContain("so it was not created");
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
   it.live("refuses an adopted app whose env file a static build would publish", () =>
     Effect.gen(function* () {
       const fake = gitDokploy({ ...gitColumns, createEnvFile: true });
@@ -1834,6 +1864,72 @@ describe("Application adoption", () => {
     }),
   );
 
+  it.effect.each([
+    [
+      "Swarm lists two nodes",
+      {
+        "swarm.getNodes": ok([
+          { ID: "n1", Status: "Ready", Availability: "Active" },
+          { ID: "n2", Status: "Ready", Availability: "Active" },
+        ]),
+      },
+      { _tag: "Dokploy.ApplicationSingleNodeRequired", nodes: 2 },
+    ],
+    [
+      "a patch is enabled",
+      { "patch.byEntityId": ok([{ patchId: "x", enabled: true }]) },
+      { _tag: "Dokploy.ApplicationUnsupported", field: "patches" },
+    ],
+    [
+      "its service is another application's",
+      { "docker.getConfig": inspects(swarmService(0, [], { "dokploy.application.id": "a2" })) },
+      { _tag: "Dokploy.ServiceOwnershipUnclear" },
+    ],
+    [
+      // The name reads the built image, and no task names the service.
+      "its service can be neither found nor shown absent",
+      { "docker.getConfig": ok({ RepoTags: [BUILT] }) },
+      { _tag: "Dokploy.ServiceUnverifiable", withheld: "writes" },
+    ],
+  ] as const)(
+    "refuses the first adoption of a Git app before the marker when %s",
+    ([, extra, tag]) =>
+      Effect.gen(function* () {
+        const fake = gitDokploy(
+          { ...gitColumns, labelsSwarm: { team: "web" }, ports: [] },
+          { "docker.getConfig": inspects(swarmService(0)), ...extra },
+        );
+        const error = yield* Effect.flip(
+          reconcile(candidate, { ...gitProps, applicationId: "a1", ports: undefined }).pipe(
+            provide(fake),
+          ),
+        );
+        expect(error).toMatchObject(tag);
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  it.effect("refuses a listed label first seen on the read before the marker", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const fake = instance({
+        ...routes(),
+        "application.one": () =>
+          ok(
+            detail({
+              ports: [],
+              labelsSwarm: ++reads === 1 ? { team: "web" } : { team: "web", tier: "1" },
+            }),
+          ),
+      });
+      const error = yield* Effect.flip(
+        reconcile(candidate, { ...byId, labels: { tier: "1" } }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationLabelConflict", key: "tier" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
   it.effect("refuses a live port on a declared key before the marker", () =>
     Effect.gen(function* () {
       const fake = instance(routes(detail({ labelsSwarm: null })));
@@ -1904,7 +2000,10 @@ describe("Application adoption", () => {
 
   it.effect("claims an application for only one of two declarations in one deploy", () =>
     Effect.gen(function* () {
-      const fake = instance(routes(detail({ applicationId: "a5", labelsSwarm: null, ports: [] })));
+      const fake = instance({
+        ...routes(detail({ applicationId: "a5", labelsSwarm: null, ports: [] })),
+        "docker.getConfig": inspects(swarmService(0, [], { "dokploy.application.id": "a5" })),
+      });
       const claim = (fqn: string) =>
         Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
           provider.reconcile({
