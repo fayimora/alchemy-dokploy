@@ -1,0 +1,65 @@
+{
+  "operation": "deployment.allByCompose",
+  "variant": "absence-retry-final",
+  "method": "GET",
+  "path": "/api/deployment.allByCompose",
+  "request": {
+    "composeId": "Q5ithyCQf9AkbWVtoPOZj"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1380,
+  "kept": [
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].composeId",
+    "$[].applicationId",
+    "$[].scheduleId"
+  ],
+  "sample": [
+    {
+      "deploymentId": "jrg_6DSnfvo4sqW6ITCGh",
+      "title": "alchemy-test-compose-absence-retry-3e992646",
+      "description": "alchemy-test-compose-absence-retry-description-cce724f0",
+      "status": "done",
+      "createdAt": "2026-11-30T20:43:22.740Z",
+      "startedAt": "2026-11-30T20:43:22.740Z",
+      "finishedAt": "2026-11-30T20:43:23.038Z",
+      "errorMessage": null,
+      "composeId": "Q5ithyCQf9AkbWVtoPOZj",
+      "applicationId": null,
+      "scheduleId": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "string",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null"
+  }
+}

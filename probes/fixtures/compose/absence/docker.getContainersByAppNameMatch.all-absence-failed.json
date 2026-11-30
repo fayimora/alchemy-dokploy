@@ -1,0 +1,38 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "all-absence-failed",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": "."
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 351,
+  "kept": [
+    "$[].containerId",
+    "$[].name",
+    "$[].state",
+    "$[].status",
+    "$[].node",
+    "$[].currentState",
+    "$[].error"
+  ],
+  "sample": [
+    {
+      "containerId": "d8d15747e5f7",
+      "name": "dokploy.1.j8jyg0gkp3iihy5moszg1kqc8",
+      "state": "running",
+      "status": "Up 27 hours (healthy)"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string",
+    "$[].status": "string"
+  }
+}

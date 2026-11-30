@@ -1,0 +1,38 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "all-absence-retry",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": "."
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 484,
+  "kept": [
+    "$[].containerId",
+    "$[].name",
+    "$[].state",
+    "$[].status",
+    "$[].node",
+    "$[].currentState",
+    "$[].error"
+  ],
+  "sample": [
+    {
+      "containerId": "d7d06147e93a",
+      "name": "alchemy-test-compose-absence-wajnpx-web-1",
+      "state": "running",
+      "status": "Up Less than a second"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string",
+    "$[].status": "string"
+  }
+}

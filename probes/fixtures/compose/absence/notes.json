@@ -1,0 +1,25 @@
+{
+  "part": "absence",
+  "date": "2026-11-30",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q16",
+      "claim": "`docker.getContainers` leaves out Dokploy's own containers, while `docker.getContainersByAppNameMatch` without `appType` and with the app name `.` lists every container, Dokploy's task container `dokploy.<slot>.<task id>` among them. After a first deploy fails on a missing image, neither that listing nor the project-label listing holds a container of the project; after a corrected deploy the listing holds `<appName>-<service>-<n>`.",
+      "verdict": "confirmed",
+      "evidence": "A fresh Compose with the image `traefik/whoami:alchemy-test-no-such-tag`: the deploy went `running` then `error` (`absence/deployment.allByCompose.absence-missing-image-first-sighting.json`, `absence/deployment.queueList.absence-missing-image-first-sighting.json`, `absence/deployment.allByCompose.absence-missing-image-final.json`), and the project-label listing answered 200 with an array of 0 (`absence/docker.getContainersByAppNameMatch.absence-failed.json`). `docker.getContainers` answered 200 with an array of 0, 0 of them with `dokploy` in the name (`absence/docker.getContainers.absence-failed.json`). `docker.getContainersByAppNameMatch` with the app name `.` answered 3 container(s): Dokploy's task container: true; names that start `<appName>-`: none (`absence/docker.getContainersByAppNameMatch.all-absence-failed.json`). With the image corrected, the deploy went `running` then `done`, the project ran web: running, and the same listing held `alchemy-test-compose-absence-wajnpx-web-1` (`absence/docker.getContainersByAppNameMatch.all-absence-retry.json`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Container listings",
+      "items": [
+        {
+          "topic": "Why the unfiltered listing is read through the name match",
+          "evidence": "`getContainers` drops every container whose name holds `dokploy`, except `dokploy-monitoring`, so on a server without monitoring it never lists a container that always runs. `getContainersByAppNameMatch` without `appType` pipes `docker ps -a` through `grep '^.*Name: <appName>'`, a regular expression, so `.` matches every line. It answers `[]` when `grep` matches nothing or Docker fails, so only a listing that holds Dokploy's own task container shows that Docker was read."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), 0 of them this probe's, and `tag.all` 0 tag(s) (`absence/project.all.after-cleanup.json`, `absence/tag.all.after-cleanup.json`). The final sweep removed 1 project(s), 1 Compose service(s) and 0 application(s). Containers of this part left: none; volumes named `alchemy-test-compose-*` left: none; networks: none; host schedules: 0."
+}

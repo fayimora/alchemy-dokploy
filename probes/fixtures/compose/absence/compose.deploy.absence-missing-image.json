@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "absence-missing-image",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "Q5ithyCQf9AkbWVtoPOZj",
+    "title": "alchemy-test-compose-absence-missing-image-a251d365",
+    "description": "alchemy-test-compose-absence-missing-image-description-71891607"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "Q5ithyCQf9AkbWVtoPOZj"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

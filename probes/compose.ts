@@ -2,7 +2,8 @@
  * Probe Dokploy's Compose services and the resources around them: create,
  * deploy and what runs, failing deploys, removal with and without
  * `deleteVolumes`, a Git source, schedules, networks, Docker volumes,
- * patches and HTTPS domains. Writes fixtures under `probes/fixtures/compose/<part>/` and the
+ * patches, HTTPS domains and the container listings that show a project
+ * empty. Writes fixtures under `probes/fixtures/compose/<part>/` and the
  * Compose part of `probes/RESULTS.md`.
  *
  * Run with `mise exec -- pnpm probes:compose`, holding the shared live
@@ -13,7 +14,7 @@
  * removes everything it made, as well as leftovers of a run that crashed.
  *
  * Each part runs on its own: pass part names (`deploy`, `failures`,
- * `remove`, `git`, `schedules`, `docker`, `patch`, `https`) to run only those. A part
+ * `remove`, `git`, `schedules`, `docker`, `patch`, `https`, `absence`) to run only those. A part
  * saves its findings in `notes.json` beside its fixtures, and every run
  * rebuilds the Compose part of `RESULTS.md` from the notes of all parts.
  */
@@ -75,6 +76,7 @@ const PARTS = [
   "docker",
   "patch",
   "https",
+  "absence",
 ] as const;
 type Part = (typeof PARTS)[number];
 
@@ -2622,6 +2624,83 @@ const httpsPart = async (environmentId: string): Promise<void> => {
 };
 
 // ---------------------------------------------------------------------------
+// Container listings that show a project empty.
+
+/** The name Docker gives a Swarm task's container: `<service>.<slot>.<task id>`. */
+const DOKPLOY_TASK = /^dokploy\.\d+\.[a-z0-9]{25}$/;
+
+const absencePart = async (environmentId: string): Promise<void> => {
+  const SECTION = "Container listings";
+  const { ref } = await createCompose(
+    environmentId,
+    "absence",
+    "docker-compose",
+    webFile({ name: "alchemy-test-absence", image: MISSING_IMAGE }),
+  );
+  const failed = await deploy(ref, "absence-missing-image");
+  const project = await listContainers(ref.appName, "docker-compose");
+  const projectFixture = fixture(project.exchange, CONTAINER_LIST_KEEP, "absence-failed");
+
+  const unfiltered = ok(await call("GET", "docker.getContainers"));
+  const unfilteredNames = asArray(unfiltered.body).map((item) => String(field(item, "name")));
+  // The fixture keeps the entries whose name holds `dokploy`; others belong to whatever else runs.
+  const unfilteredFixture = fixture(
+    withBody(
+      unfiltered,
+      asArray(unfiltered.body).filter((item) => String(field(item, "name")).includes("dokploy")),
+    ),
+    CONTAINER_LIST_KEEP,
+    "absence-failed",
+  );
+
+  const everything = async (variant: string) => {
+    const exchange = ok(await call("GET", "docker.getContainersByAppNameMatch", { appName: "." }));
+    const names = asArray(exchange.body).map((item) => String(field(item, "name")));
+    // The fixture keeps Dokploy's own task container first, then the project's.
+    const kept = asArray(exchange.body).filter((item) => {
+      const name = String(field(item, "name"));
+      return DOKPLOY_TASK.test(name) || name.startsWith(`${ref.appName}-`);
+    });
+    return { names, fixture: fixture(withBody(exchange, kept), CONTAINER_LIST_KEEP, variant) };
+  };
+  const afterFailure = await everything("all-absence-failed");
+  const own = (names: ReadonlyArray<string>) =>
+    names.filter((name) => name.startsWith(`${ref.appName}-`));
+
+  ok(
+    await call("POST", "compose.update", {
+      composeId: ref.id,
+      composeFile: webFile({ name: "alchemy-test-absence" }),
+    }),
+  );
+  const retried = await deploy(ref, "absence-retry");
+  const running = await waitProject(ref, allRunning(1), retried.sent, 90_000);
+  const afterRetry = await everything("all-absence-retry");
+
+  rows.push({
+    id: "Q16",
+    claim:
+      "`docker.getContainers` leaves out Dokploy's own containers, while `docker.getContainersByAppNameMatch` without `appType` and with the app name `.` lists every container, Dokploy's task container `dokploy.<slot>.<task id>` among them. After a first deploy fails on a missing image, neither that listing nor the project-label listing holds a container of the project; after a corrected deploy the listing holds `<appName>-<service>-<n>`.",
+    verdict:
+      failed.status === "error" &&
+      project.containers.length === 0 &&
+      !unfilteredNames.some((name) => DOKPLOY_TASK.test(name)) &&
+      afterFailure.names.some((name) => DOKPLOY_TASK.test(name)) &&
+      own(afterFailure.names).length === 0 &&
+      retried.status === "done" &&
+      own(afterRetry.names).includes(`${ref.appName}-web-1`)
+        ? "confirmed"
+        : "refuted",
+    evidence: `A fresh Compose with the image ${code(MISSING_IMAGE)}: the deploy went ${statusText(failed)} (${failed.fixtures.map(fx).join(", ")}), and the project-label listing answered ${answer(project.exchange)} (${fx(projectFixture)}). \`docker.getContainers\` answered ${answer(unfiltered)}, ${unfilteredNames.filter((name) => name.includes("dokploy")).length} of them with \`dokploy\` in the name (${fx(unfilteredFixture)}). \`docker.getContainersByAppNameMatch\` with the app name \`.\` answered ${afterFailure.names.length} container(s): Dokploy's task container: ${afterFailure.names.some((name) => DOKPLOY_TASK.test(name))}; names that start \`<appName>-\`: ${list(own(afterFailure.names).map(code))} (${fx(afterFailure.fixture)}). With the image corrected, the deploy went ${statusText(retried)}, the project ran ${describeProject(running.last)}, and the same listing held ${list(own(afterRetry.names).map(code))} (${fx(afterRetry.fixture)}).`,
+  });
+  note(
+    SECTION,
+    "Why the unfiltered listing is read through the name match",
+    "`getContainers` drops every container whose name holds `dokploy`, except `dokploy-monitoring`, so on a server without monitoring it never lists a container that always runs. `getContainersByAppNameMatch` without `appType` pipes `docker ps -a` through `grep '^.*Name: <appName>'`, a regular expression, so `.` matches every line. It answers `[]` when `grep` matches nothing or Docker fails, so only a listing that holds Dokploy's own task container shows that Docker was read.",
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Notes and results.
 
 const cell = (text: string): string => text.replaceAll("|", "\\|").replaceAll("\n", " ");
@@ -2636,6 +2715,7 @@ const PART_INTRO: Record<Part, string> = {
   docker: "Networks and Docker volumes",
   patch: "Patches",
   https: "HTTPS domains",
+  absence: "Container listings that show a project empty",
 };
 
 const resultText = (): string => {
@@ -2690,6 +2770,7 @@ const RUNNERS: Record<Part, (environmentId: string, projectId: string) => Promis
   docker: dockerPart,
   patch: patchPart,
   https: httpsPart,
+  absence: absencePart,
 };
 
 const runPart = async (part: Part): Promise<boolean> => {
