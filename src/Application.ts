@@ -2325,6 +2325,7 @@ const checkBuilt = Effect.fn(function* (
   const changed =
     refused ||
     Object.keys(sourceChange(live, desired, envFile)).length > 0 ||
+    live.createEnvFile !== envFile ||
     (desired.git !== undefined && (yield* PatchApi.enabledCount(live.applicationId)) > 0);
   if (changed) {
     return yield* new ApplicationSourceChanged({ applicationId: live.applicationId, at });

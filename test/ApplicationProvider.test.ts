@@ -1237,6 +1237,36 @@ describe("Application Git source", () => {
     }),
   );
 
+  it.live("fails a Docker deploy whose env-file setting changes before it is sent", () =>
+    Effect.gen(function* () {
+      // The read right before the send is the fourth.
+      let reads = 0;
+      const fake = instance({
+        ...routes(),
+        "application.one": () => ok(detail(++reads >= 4 ? { createEnvFile: true } : {})),
+      });
+      const error = yield* Effect.flip(
+        reconcile(output, { ...props, replicas: 2, ...quickly }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationSourceChanged", at: "send" });
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+    }),
+  );
+
+  it.live("fails a Docker deploy whose env-file setting changes while it runs", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({}, {}, (row) => ({ ...row, createEnvFile: true }));
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...output, serviceId: SERVICE_ID },
+          { ...props, source: { type: "docker", image: "traefik/whoami:v1.11" }, ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationSourceChanged", at: "success" });
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+    }),
+  );
+
   it.live("switches back to a Docker image in one update and clears the commit", () =>
     Effect.gen(function* () {
       const fake = gitDokploy(gitColumns);
