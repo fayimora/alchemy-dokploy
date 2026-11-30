@@ -1,9 +1,11 @@
 import * as Test from "@alchemy.run/test/Vitest";
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { DestroyError } from "alchemy/Apply";
 import * as State from "alchemy/State";
-import { Cause, Effect, Exit, Redacted } from "effect";
+import { Cause, Effect, Exit, Redacted, Schedule } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
+import * as DatabaseApi from "../../src/api/database.ts";
 import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as TagApi from "../../src/api/tag.ts";
@@ -31,13 +33,28 @@ export const guardResolvedCredentials = Effect.gen(function* () {
 
 const isTestName = (name: string) => name.startsWith(TEST_PREFIX);
 
+/**
+ * Remove a test database and then its data volume, which Dokploy keeps.
+ * Docker refuses to remove the volume until the service's last container
+ * is gone, so that is retried for a minute.
+ */
+export const removeDatabase = (engine: DatabaseApi.Engine, databaseId: string, appName: string) =>
+  DatabaseApi.remove(engine, databaseId).pipe(
+    Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
+    Effect.andThen(
+      Dokploy.dockerVolume
+        .removeDockerVolume({ volumeName: `${appName}-data` })
+        .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 })),
+    ),
+  );
+
 const removeTag = (tagId: string) =>
   TagApi.remove(tagId).pipe(Effect.catchTag("Dokploy.NotFoundOrNotPermitted", () => Effect.void));
 
 /**
  * Remove every tag and project whose name starts with {@link TEST_PREFIX},
- * with the applications in those projects, after checking the target, and
- * the ownership markers of those projects. A
+ * with the applications and databases in those projects, after checking
+ * the target, and the ownership markers of those projects. A
  * marker whose project no longer exists marks nothing, so it goes too.
  * {@link liveTest} runs it before and after each live file's tests.
  */
@@ -58,6 +75,22 @@ export const removeLeftovers = Effect.gen(function* () {
       Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
     ),
   );
+  // So do the databases' services, and their data volumes outlive them.
+  const databases = yield* Effect.forEach(
+    projects.flatMap((project) =>
+      project.environments.flatMap((environment) =>
+        DatabaseApi.ENGINES.map((engine) => ({ engine, environment })),
+      ),
+    ),
+    ({ engine, environment }) =>
+      DatabaseApi.inEnvironment(environment.environmentId, engine).pipe(
+        Effect.map((entries) => entries.map((entry) => ({ engine, ...entry }))),
+        Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
+      ),
+  ).pipe(Effect.map((lists) => lists.flat()));
+  yield* Effect.forEach(databases, (database) =>
+    removeDatabase(database.engine, database.databaseId, database.appName),
+  );
   yield* Effect.forEach(projects, (project) =>
     ProjectApi.remove(project.projectId).pipe(
       Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.void),
@@ -70,7 +103,12 @@ export const removeLeftovers = Effect.gen(function* () {
     return marker !== undefined && !remaining.has(marker.projectId);
   });
   yield* Effect.forEach(tags, (tag) => removeTag(tag.tagId));
-  return { tags: tags.length, projects: projects.length, applications: applications.length };
+  return {
+    tags: tags.length,
+    projects: projects.length,
+    applications: applications.length,
+    databases: databases.length,
+  };
 });
 
 const tagOf = (error: unknown): string =>
