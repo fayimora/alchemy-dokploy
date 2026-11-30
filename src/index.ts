@@ -160,3 +160,48 @@ export {
   type DomainProps,
 } from "./Domain.ts";
 export { DomainNotFound, DomainNotPermitted } from "./api/domain.ts";
+export {
+  Postgres,
+  type PostgresAttributes,
+  type PostgresLookup,
+  type PostgresProps,
+} from "./Postgres.ts";
+export type { DatabaseProps, DatabaseRollout } from "./internal/Database.ts";
+export {
+  DatabaseAdoptionWithdrawn,
+  DatabaseAdoptionWouldDropEnvKeys,
+  DatabaseConfigChanged,
+  DatabaseDeleteUnconfirmed,
+  DatabaseIdChanged,
+  DatabaseIdentityMismatch,
+  DatabaseImageChangeRefused,
+  DatabaseIncomplete,
+  DatabaseInvalidProps,
+  DatabaseManagedElsewhere,
+  DatabaseNotInEnvironment,
+  DatabaseNotInOrganization,
+  DatabaseOwnedElsewhere,
+  DatabaseOwnershipAmbiguous,
+  DatabaseOwnershipChanged,
+  DatabasePasswordUnconfirmed,
+  DatabasePortUnpublished,
+  DatabaseRenameUnsupported,
+  DatabaseReplacementRefused,
+  DatabaseServiceLeft,
+  DatabaseSingleNodeRequired,
+  DatabaseTypeChanged,
+  DatabaseUnsupported,
+} from "./internal/Database.ts";
+export {
+  DatabaseDeployFailed,
+  DatabaseDeployAmbiguous,
+  DatabaseDeployTimedOut,
+  DatabaseServiceUnsupported,
+} from "./internal/DatabaseDeploy.ts";
+export {
+  DatabaseExternalPortInUse,
+  DatabaseNotFound,
+  DatabaseNotRunning,
+  DatabasePasswordChangeFailed,
+  DatabaseDeployStepFailed,
+} from "./api/database.ts";
