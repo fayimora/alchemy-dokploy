@@ -125,6 +125,11 @@ describe("parseComposeFile refuses", () => {
       { reason: "profiles", service: "web" },
     ],
     [
+      "container_name",
+      `services:\n  web:\n    image: a\n    container_name: ${CANARY}\n`,
+      { reason: "container-name", service: "web", line: 4, column: 21 },
+    ],
+    [
       "labels that are neither a mapping nor a list of strings",
       `services:\n  web:\n    image: a\n    labels: [1]\n`,
       { reason: "labels", service: "web" },

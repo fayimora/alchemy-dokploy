@@ -50,6 +50,7 @@ export type ComposeFileRefusal =
   | "include"
   | "extends"
   | "profiles"
+  | "container-name"
   | "replicas"
   | "labels"
   | "label-key-interpolated"
@@ -74,6 +75,8 @@ const REASONS: Record<ComposeFileRefusal, string> = {
   include: "include is not supported: the file is the whole project",
   extends: "extends is not supported; write the service out",
   profiles: "profiles are not supported: every service must run",
+  "container-name":
+    "container_name is not supported: Compose must name the containers after the project, so a container left of it can be found",
   replicas:
     "scale and deploy.replicas must be whole numbers of at least 1, and equal when both are set",
   labels: "labels must be a mapping or a list of strings",
@@ -271,6 +274,7 @@ const composeRefusal = (
     if (!isRecord(service)) return refuse("service", at());
     if ("extends" in service) return refuse("extends", at("extends"));
     if ("profiles" in service) return refuse("profiles", at("profiles"));
+    if ("container_name" in service) return refuse("container-name", at("container_name"));
     if (replicaCount(service) === undefined) return refuse("replicas", at());
     const keys = labelKeys(service.labels);
     if (keys === undefined) return refuse("labels", at("labels"));
