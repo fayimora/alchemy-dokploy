@@ -265,7 +265,7 @@ describe("Postgres create, update and destroy", () => {
 
 describe("Postgres refusals", () => {
   for (const [title, change, expected] of [
-    ["a new major version", { image: "postgres:18.1-alpine" }, { reason: "major" }],
+    ["a new major version", { image: "postgres:18.1-alpine" }, { reason: "series" }],
     ["another variant", { image: "postgres:17.6" }, { reason: "variant" }],
     ["a lower version", { image: "postgres:17.4-alpine" }, { reason: "downgrade" }],
   ] as const) {
@@ -281,14 +281,21 @@ describe("Postgres refusals", () => {
     );
   }
 
-  test.provider("refuses a new major version before the first deploy", (stack) =>
+  test.provider("refuses any but an upward image change before the first deploy", (stack) =>
     Effect.gen(function* () {
       fake.reset();
       once("postgres.deploy", lostBefore);
       yield* Effect.flip(stack.deploy(declare({ timeout: "1 second" })));
+      expect((yield* recorded(stack))!.attr.rollout).toBeUndefined();
       const before = fake.writes().length;
-      const error = yield* Effect.flip(stack.deploy(declare({ image: "postgres:18.1-alpine" })));
-      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseImageChangeRefused", reason: "major" });
+      for (const [image, reason] of [
+        ["postgres:18.1-alpine", "series"],
+        ["postgres:17.4-alpine", "downgrade"],
+        ["postgres:17.5", "variant"],
+      ] as const) {
+        const error = yield* Effect.flip(stack.deploy(declare({ image })));
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseImageChangeRefused", reason });
+      }
       expect(fake.writes().slice(before)).toEqual([]);
     }),
   );
@@ -317,6 +324,7 @@ describe("Postgres refusals", () => {
 
   for (const [title, change, field] of [
     ["a floating tag", { image: "postgres:17" }, "image"],
+    ["a version before Postgres 10", { image: "postgres:9.6" }, "image"],
     ["another repository", { image: "docker.io/library/postgres:17.5" }, "image"],
     ["a short password", { password: Redacted.make("short") }, "password"],
     ["a password with a quote", { password: Redacted.make(`a"${PASSWORD}`) }, "password"],

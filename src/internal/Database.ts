@@ -169,17 +169,13 @@ const findService = Effect.fn(function* (
   return resolved._tag === "Found" ? resolved.service : undefined;
 });
 
-/** The image a declared one is compared with, and whether only its major version counts. */
-const imageBaseline = (
-  current: DatabaseAttributes,
-  service: DockerApi.Service | undefined,
-): { readonly image: string; readonly majorOnly: boolean } => {
-  if (service !== undefined) return { image: service.image, majorOnly: false };
-  if (current.rollout !== undefined) return { image: current.rollout.image, majorOnly: false };
-  // A database this resource made that never ran has no data yet; its
-  // first image only fixed where the volume is mounted.
-  return { image: current.image, majorOnly: !current.adopted };
-};
+/**
+ * The image a declared one is compared with: what the service runs, else
+ * what the last verified deploy ran, else the row's. Even a database that
+ * never ran is held to it: no read proves its volume is empty.
+ */
+const imageBaseline = (current: DatabaseAttributes, service: DockerApi.Service | undefined) =>
+  service?.image ?? current.rollout?.image ?? current.image;
 
 // ---------------------------------------------------------------------------
 // Attributes.
@@ -649,8 +645,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       : undefined;
   if (service !== undefined) yield* checkService(engine, live, service, desired);
   if (writes || deploying) yield* checkSingleNode(kind, databaseId);
-  const baseline = imageBaseline(current, service);
-  const refused = imageChange(engine, baseline.image, desired.image, baseline.majorOnly);
+  const refused = imageChange(engine, imageBaseline(current, service), desired.image);
   if (refused !== undefined) {
     return yield* new DatabaseImageChangeRefused({ engine: kind, databaseId, reason: refused });
   }
@@ -957,8 +952,7 @@ export const databaseProvider = <Id extends string, P extends DatabaseProps>(
         ) {
           return yield* refuse("rootPassword");
         }
-        const baseline = imageBaseline(output, undefined);
-        const reason = imageChange(engine, baseline.image, desired.image, baseline.majorOnly);
+        const reason = imageChange(engine, imageBaseline(output, undefined), desired.image);
         if (reason !== undefined) {
           return yield* new DatabaseImageChangeRefused({ engine: kind, databaseId, reason });
         }

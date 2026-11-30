@@ -73,11 +73,14 @@ export const POSTGRES: DatabaseEngine<"postgres", "postgresId", PostgresProps> =
   idField: "postgresId",
   repository: "postgres",
   versionParts: 2,
+  // From 10 on, the first number is the major version, and a major
+  // upgrade needs pg_upgrade. Before 10 it took two numbers.
+  series: ([major]) => (major! >= 10 ? String(major) : undefined),
   port: 5432,
   // The official image keeps its data in PGDATA: from Postgres 18 on, a
   // directory named for the major version.
-  dataTarget: ({ major }) =>
-    major >= 18 ? `/var/lib/postgresql/${major}/docker` : "/var/lib/postgresql/data",
+  dataTarget: ({ version: [major] }) =>
+    major! >= 18 ? `/var/lib/postgresql/${major}/docker` : "/var/lib/postgresql/data",
   // The image's init, auth and data directory settings, and the client
   // settings Dokploy's password change would run under.
   reservedEnv: /^(POSTGRES_|PG)/,

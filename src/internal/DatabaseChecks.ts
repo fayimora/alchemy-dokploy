@@ -63,7 +63,8 @@ export type IdentityField = keyof DatabaseIdentity;
 /** An image tag this provider accepts, parsed. */
 export interface ParsedImage {
   readonly version: ReadonlyArray<number>;
-  readonly major: number;
+  /** The engine's release series the version belongs to; the data moves only within it. */
+  readonly series: string;
   /** The text after the version's `-`, such as `alpine`, or `undefined`. */
   readonly variant: string | undefined;
 }
@@ -79,6 +80,12 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   readonly repository: string;
   /** How many numbers a full version tag has: `17.5` is 2, `8.4.3` is 3. */
   readonly versionParts: 2 | 3;
+  /**
+   * The release series of a full version, within which the engine's data
+   * directory may move up in place, or `undefined` for a version this
+   * provider does not support.
+   */
+  readonly series: (version: ReadonlyArray<number>) => string | undefined;
   /** The port the engine listens on in its container. */
   readonly port: number;
   /** Where the image keeps its data, which the data volume must be mounted on. */
@@ -129,11 +136,11 @@ export class DatabaseInvalidProps extends Data.TaggedError("Dokploy.DatabaseInva
   }
 }
 
-export type ImageChangeReason = "major" | "variant" | "downgrade" | "unparsed";
+export type ImageChangeReason = "series" | "variant" | "downgrade" | "unparsed";
 
 const IMAGE_TAILS: Record<ImageChangeReason, string> = {
-  major:
-    "it changes the major version, which needs a dump and restore into a new database, and for Postgres a data directory Dokploy fixed at create",
+  series:
+    "it moves to another release series, such as a new Postgres major version, which needs a dump and restore into a new database, and for Postgres a data directory Dokploy fixed at create",
   variant:
     "it changes the variant, such as alpine, whose C library sorts text differently under existing indexes",
   downgrade: "it does not move the version up, and a database cannot be moved down",
@@ -452,14 +459,21 @@ const NAME = /^[a-z_][a-z0-9_]{0,62}$/;
  * Parse `image` as `<repository>:<version>[-<variant>]`, the version with
  * exactly the engine's number of parts, or `undefined`.
  */
-export const parseImage = (engine: AnyEngine, image: string): ParsedImage | undefined => {
+const parseTag = (engine: AnyEngine, image: string) => {
   const match = /^([a-z0-9]+):(\d+(?:\.\d+)*)(?:-([a-z][a-z0-9.]*))?$/.exec(image);
   if (match === null || match[1] !== engine.repository) return undefined;
   const version = match[2]!.split(".").map(Number);
   if (version.length !== engine.versionParts || version.some((n) => !Number.isSafeInteger(n))) {
     return undefined;
   }
-  return { version, major: version[0]!, variant: match[3] };
+  return { version, variant: match[3] };
+};
+
+/** Parse `image` as {@link parseTag} does, or `undefined` for a version of no series the engine supports. */
+export const parseImage = (engine: AnyEngine, image: string): ParsedImage | undefined => {
+  const tag = parseTag(engine, image);
+  const series = tag === undefined ? undefined : engine.series(tag.version);
+  return series === undefined ? undefined : { ...tag!, series };
 };
 
 const compareVersions = (a: ReadonlyArray<number>, b: ReadonlyArray<number>) => {
@@ -472,22 +486,18 @@ const compareVersions = (a: ReadonlyArray<number>, b: ReadonlyArray<number>) => 
 
 /**
  * Why `to` may not replace `from`, or `undefined` when it may: the same
- * image, or the same major version and variant at a higher version. With
- * `majorOnly`, for a database that never ran, only the major version
- * counts: it fixed where the data volume is mounted.
+ * image, or the same release series and variant at a higher version.
  */
 export const imageChange = (
   engine: AnyEngine,
   from: string,
   to: string,
-  majorOnly = false,
 ): ImageChangeReason | undefined => {
   if (from === to) return undefined;
   const old = parseImage(engine, from);
   const next = parseImage(engine, to);
   if (old === undefined || next === undefined) return "unparsed";
-  if (old.major !== next.major) return "major";
-  if (majorOnly) return undefined;
+  if (old.series !== next.series) return "series";
   if (old.variant !== next.variant) return "variant";
   return compareVersions(next.version, old.version) > 0 ? undefined : "downgrade";
 };
@@ -523,11 +533,18 @@ export const checkProps = Effect.fn(function* <
   const invalid = (field: string, reason: string) =>
     Effect.fail(new DatabaseInvalidProps({ engine: engine.engine, field, reason }));
   const parts = engine.versionParts === 2 ? "major.minor" : "major.minor.patch";
-  const parsed = typeof props.image === "string" ? parseImage(engine, props.image) : undefined;
-  if (parsed === undefined) {
+  const tag = typeof props.image === "string" ? parseTag(engine, props.image) : undefined;
+  if (tag === undefined) {
     return yield* invalid(
       "image",
       `must be ${engine.repository}:<${parts}>, optionally with a -<variant> suffix, such as ${engine.repository}:${engine.versionParts === 2 ? "17.5" : "8.4.3"}`,
+    );
+  }
+  const parsed = parseImage(engine, props.image);
+  if (parsed === undefined) {
+    return yield* invalid(
+      "image",
+      `names a ${engine.repository} version this provider does not support`,
     );
   }
   if (props.name !== undefined && (typeof props.name !== "string" || props.name.trim() === "")) {
