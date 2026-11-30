@@ -1,7 +1,8 @@
+import { ArtifactStore } from "alchemy/Artifacts";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import type { ResourceState } from "alchemy/State";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { stateRows } from "./StateRow.ts";
 import { compareTargets, type TargetStamp } from "./Target.ts";
 
@@ -41,9 +42,22 @@ export const recordedElsewhere = Effect.fn(function* <A extends Recorded>(
 // The engine keeps a candidate in memory until its reconcile returns, so
 // two declarations can both be offered one object in the same deploy, and
 // state records neither claim while the other runs. Each claim reserves
-// the object here, for as long as this process runs or the claimant is
-// destroyed.
-const reservations = new Map<string, string>();
+// the object for the rest of the run, the plan and apply that share one
+// artifact store, or until the claimant is destroyed. A later run has the
+// state alone to go on, so a row dropped without a delete, as `retain`
+// does, frees the object. Without a store, the run is the process.
+const reservations = new WeakMap<object, Map<string, string>>();
+const processRun = {};
+
+const runReservations = Effect.map(Effect.serviceOption(ArtifactStore), (store) => {
+  const run = Option.isSome(store) ? store.value : processRun;
+  let reserved = reservations.get(run);
+  if (reserved === undefined) {
+    reserved = new Map();
+    reservations.set(run, reserved);
+  }
+  return reserved;
+});
 
 const reservationKey = Effect.fn(function* (resourceType: string, stamp: TargetStamp, id: string) {
   const stack = yield* Stack;
@@ -54,7 +68,7 @@ const reservationKey = Effect.fn(function* (resourceType: string, stamp: TargetS
 /**
  * The final check before `fqn` claims the object `id`: the fqn of another
  * resource of `resourceType` that holds it, because its state records it
- * claimed or it claimed it earlier in this process, or `undefined` once the
+ * claimed or it claimed it earlier in this run, or `undefined` once the
  * object is reserved for `fqn`. `idOf` reads the object's id from a
  * resource's attributes. Run it under the lock that serializes claims of
  * the object, right before the claim.
@@ -74,9 +88,10 @@ export const finalClaim = Effect.fn(function* <A extends Recorded>(
   );
   if (recorded !== undefined) return recorded;
   const key = yield* reservationKey(resourceType, stamp, id);
-  const holder = reservations.get(key);
+  const reserved = yield* runReservations;
+  const holder = reserved.get(key);
   if (holder !== undefined && holder !== fqn) return holder;
-  reservations.set(key, fqn);
+  reserved.set(key, fqn);
   return undefined;
 });
 
@@ -88,5 +103,6 @@ export const releaseClaim = Effect.fn(function* (
   id: string,
 ) {
   const key = yield* reservationKey(resourceType, stamp, id);
-  if (reservations.get(key) === fqn) reservations.delete(key);
+  const reserved = yield* runReservations;
+  if (reserved.get(key) === fqn) reserved.delete(key);
 });

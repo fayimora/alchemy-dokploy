@@ -1,6 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Unowned } from "alchemy/AdoptPolicy";
-import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
+import {
+  Artifacts,
+  ArtifactStore,
+  createArtifactStore,
+  makeScopedArtifacts,
+} from "alchemy/Artifacts";
 import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
 import type { ResourceLike } from "alchemy/Resource";
@@ -34,11 +39,14 @@ const providersLayer = () =>
 /** State rows of the test stack and stage, by fqn. */
 type Rows = Record<string, unknown>;
 
+/** Run as the engine runs one deploy plan and its apply: with a fresh artifact store. */
 const provide =
   (fake: Fake, rows: Rows = {}, resources: Record<string, Partial<ResourceLike>> = {}) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.provideService(Artifacts, makeScopedArtifacts(createArtifactStore(), "Res")),
+  <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+    const store = createArtifactStore();
+    return effect.pipe(
+      Effect.provideService(Artifacts, makeScopedArtifacts(store, "Res")),
+      Effect.provideService(ArtifactStore, store),
       Effect.provide(providersLayer().pipe(Layer.provideMerge(fake.layer))),
       Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
       Effect.provideService(
@@ -48,6 +56,7 @@ const provide =
       Effect.provideService(Stack, { name: "test-stack", resources } as never),
       Effect.provideService(Stage, "test"),
     );
+  };
 
 const provider = Effect.map(
   Providers,
@@ -674,6 +683,22 @@ describe("Domain adoption", () => {
         { failure: { _tag: "Dokploy.DomainManagedElsewhere", domainId: "d5" } },
       ]);
       expect(fake.count("domain.update")).toBe(0);
+    }),
+  );
+
+  it.effect("reserves a claim only for the rest of its run", () =>
+    Effect.gen(function* () {
+      const fake = instance({ "domain.one": ok(row({ domainId: "d8" })) });
+      const candidate = { ...output, domainId: "d8", adopted: true, claimed: false };
+      const claim = (fqn: string) =>
+        Effect.flatMap(provider, (domain) =>
+          domain.reconcile(hookArgs({ ...pinned, domainId: "d8" }, candidate, { id: fqn, fqn })),
+        );
+      // One claims it, and its row is then dropped without a delete, as
+      // `retain` does. A later run, whose state records no claim, may give
+      // it to another declaration.
+      expect(yield* claim("One").pipe(provide(fake))).toMatchObject({ claimed: true });
+      expect(yield* claim("Two").pipe(provide(fake))).toMatchObject({ claimed: true });
     }),
   );
 

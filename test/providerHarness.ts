@@ -1,4 +1,9 @@
-import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
+import {
+  Artifacts,
+  ArtifactStore,
+  createArtifactStore,
+  makeScopedArtifacts,
+} from "alchemy/Artifacts";
 import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
 import type { ResourceLike } from "alchemy/Resource";
@@ -52,9 +57,14 @@ export const providersLayer = () =>
     Layer.provideMerge(Target.layer),
   );
 
-/** Run as the engine runs one deploy plan: with a fresh store for the resource's artifacts. */
-export const inPlan = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.provideService(effect, Artifacts, makeScopedArtifacts(createArtifactStore(), "Res"));
+/** Run as the engine runs one deploy plan and its apply: with a fresh artifact store. */
+export const inPlan = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+  const store = createArtifactStore();
+  return effect.pipe(
+    Effect.provideService(Artifacts, makeScopedArtifacts(store, "Res")),
+    Effect.provideService(ArtifactStore, store),
+  );
+};
 
 /** State rows of the test stack and stage, by fqn. */
 export type Rows = Record<string, unknown>;
