@@ -1,0 +1,22 @@
+{
+  "operation": "application.saveGitProvider",
+  "method": "POST",
+  "path": "/api/application.saveGitProvider",
+  "request": {
+    "applicationId": "m2pbcbj1CBJt3WpRqsErd",
+    "customGitUrl": "https://github.com/traefik/whoami.git",
+    "customGitBranch": "master",
+    "customGitBuildPath": "/",
+    "watchPaths": [],
+    "enableSubmodules": false
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

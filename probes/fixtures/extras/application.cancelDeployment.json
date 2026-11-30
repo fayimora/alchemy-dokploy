@@ -1,0 +1,32 @@
+{
+  "operation": "application.cancelDeployment",
+  "method": "POST",
+  "path": "/api/application.cancelDeployment",
+  "request": {
+    "applicationId": "kduj72_X15aH2eWaTIsDz"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 191,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Deployment cancellation only available in cloud version",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "application.cancelDeployment"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

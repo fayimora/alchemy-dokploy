@@ -1,0 +1,71 @@
+{
+  "operation": "mounts.one",
+  "variant": "file",
+  "method": "GET",
+  "path": "/api/mounts.one",
+  "request": {
+    "mountId": "Qcrwb07Lmiz6e2bNxS2tt"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 619,
+  "kept": [
+    "$.mountId",
+    "$.type",
+    "$.hostPath",
+    "$.volumeName",
+    "$.filePath",
+    "$.content",
+    "$.serviceType",
+    "$.mountPath",
+    "$.applicationId",
+    "$.application.appName"
+  ],
+  "sample": {
+    "mountId": "Qcrwb07Lmiz6e2bNxS2tt",
+    "type": "file",
+    "hostPath": null,
+    "volumeName": null,
+    "filePath": "alchemy-test.txt",
+    "content": "alchemy-test-file-v1-5e155b97",
+    "serviceType": "application",
+    "mountPath": "/usr/share/nginx/html/file.txt",
+    "applicationId": "K8BJ8y3D19Go0_dj5SiHw",
+    "application": {
+      "appName": "alchemy-test-mount-cpqtzh"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.mountId": "string",
+    "$.type": "string",
+    "$.hostPath": "null",
+    "$.volumeName": "null",
+    "$.filePath": "string",
+    "$.content": "string",
+    "$.serviceType": "string",
+    "$.mountPath": "string",
+    "$.applicationId": "string",
+    "$.composeId": "null",
+    "$.libsqlId": "null",
+    "$.mariadbId": "null",
+    "$.mongoId": "null",
+    "$.mysqlId": "null",
+    "$.postgresId": "null",
+    "$.redisId": "null",
+    "$.application": "object",
+    "$.application.serverId": "null",
+    "$.application.appName": "string",
+    "$.application.environment": "object",
+    "$.application.environment.project": "object",
+    "$.application.environment.project.organizationId": "string",
+    "$.compose": "null",
+    "$.libsql": "null",
+    "$.mariadb": "null",
+    "$.mongo": "null",
+    "$.mysql": "null",
+    "$.postgres": "null",
+    "$.redis": "null"
+  }
+}

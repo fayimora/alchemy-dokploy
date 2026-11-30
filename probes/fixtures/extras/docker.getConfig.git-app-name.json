@@ -1,0 +1,58 @@
+{
+  "operation": "docker.getConfig",
+  "variant": "git-app-name",
+  "method": "GET",
+  "path": "/api/docker.getConfig",
+  "request": {
+    "containerId": "alchemy-test-git-99jmlu"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1270,
+  "kept": ["$.Spec.Name", "$.RepoTags", "$.Config.Image"],
+  "sample": {
+    "RepoTags": [
+      "alchemy-test-git-99jmlu:latest",
+      "alchemy-test-git-b8zkzf:latest",
+      "alchemy-test-git-co3fpy:latest",
+      "alchemy-test-git-l03bln:latest"
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.Id": "string",
+    "$.RepoTags": "array",
+    "$.RepoTags[]": "string",
+    "$.RepoDigests": "array (empty)",
+    "$.Parent": "string",
+    "$.Comment": "string",
+    "$.Created": "string",
+    "$.DockerVersion": "string",
+    "$.Author": "string",
+    "$.Config": "object",
+    "$.Config.ExposedPorts": "object",
+    "$.Config.ExposedPorts.80/tcp": "object",
+    "$.Config.Env": "array",
+    "$.Config.Env[]": "string",
+    "$.Config.Entrypoint": "array",
+    "$.Config.Entrypoint[]": "string",
+    "$.Config.WorkingDir": "string",
+    "$.Architecture": "string",
+    "$.Os": "string",
+    "$.Size": "number",
+    "$.GraphDriver": "object",
+    "$.GraphDriver.Data": "object",
+    "$.GraphDriver.Data.LowerDir": "string",
+    "$.GraphDriver.Data.MergedDir": "string",
+    "$.GraphDriver.Data.UpperDir": "string",
+    "$.GraphDriver.Data.WorkDir": "string",
+    "$.GraphDriver.Name": "string",
+    "$.RootFS": "object",
+    "$.RootFS.Type": "string",
+    "$.RootFS.Layers": "array",
+    "$.RootFS.Layers[]": "string",
+    "$.Metadata": "object",
+    "$.Metadata.LastTagTime": "string"
+  }
+}

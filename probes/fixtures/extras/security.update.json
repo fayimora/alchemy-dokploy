@@ -1,0 +1,17 @@
+{
+  "operation": "security.update",
+  "method": "POST",
+  "path": "/api/security.update",
+  "request": {
+    "securityId": "iI_Pra-W00_JDn3JEEdB5",
+    "username": "alchemy-test-user",
+    "password": "canary-<redacted>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.securityId", "$.username", "$.password", "$.createdAt", "$.applicationId"],
+  "sample": null,
+  "fields": {}
+}

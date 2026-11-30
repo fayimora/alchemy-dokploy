@@ -1,0 +1,59 @@
+{
+  "operation": "mounts.create",
+  "variant": "volume",
+  "method": "POST",
+  "path": "/api/mounts.create",
+  "request": {
+    "serviceId": "K8BJ8y3D19Go0_dj5SiHw",
+    "serviceType": "application",
+    "type": "volume",
+    "volumeName": "alchemy-test-volume-9ed1b25b",
+    "mountPath": "/data"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 343,
+  "kept": [
+    "$.mountId",
+    "$.type",
+    "$.hostPath",
+    "$.volumeName",
+    "$.filePath",
+    "$.content",
+    "$.serviceType",
+    "$.mountPath",
+    "$.applicationId",
+    "$.application.appName"
+  ],
+  "sample": {
+    "mountId": "UAVEdWNehklxuBakz61No",
+    "type": "volume",
+    "hostPath": null,
+    "volumeName": "alchemy-test-volume-9ed1b25b",
+    "filePath": null,
+    "content": null,
+    "serviceType": "application",
+    "mountPath": "/data",
+    "applicationId": "K8BJ8y3D19Go0_dj5SiHw"
+  },
+  "fields": {
+    "$": "object",
+    "$.mountId": "string",
+    "$.type": "string",
+    "$.hostPath": "null",
+    "$.volumeName": "string",
+    "$.filePath": "null",
+    "$.content": "null",
+    "$.serviceType": "string",
+    "$.mountPath": "string",
+    "$.applicationId": "string",
+    "$.composeId": "null",
+    "$.libsqlId": "null",
+    "$.mariadbId": "null",
+    "$.mongoId": "null",
+    "$.mysqlId": "null",
+    "$.postgresId": "null",
+    "$.redisId": "null"
+  }
+}

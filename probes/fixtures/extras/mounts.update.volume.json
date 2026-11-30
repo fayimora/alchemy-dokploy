@@ -1,0 +1,72 @@
+{
+  "operation": "mounts.update",
+  "variant": "volume",
+  "method": "POST",
+  "path": "/api/mounts.update",
+  "request": {
+    "mountId": "UAVEdWNehklxuBakz61No",
+    "mountPath": "/data2"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 581,
+  "kept": [
+    "$.mountId",
+    "$.type",
+    "$.hostPath",
+    "$.volumeName",
+    "$.filePath",
+    "$.content",
+    "$.serviceType",
+    "$.mountPath",
+    "$.applicationId",
+    "$.application.appName"
+  ],
+  "sample": {
+    "mountId": "UAVEdWNehklxuBakz61No",
+    "type": "volume",
+    "hostPath": null,
+    "volumeName": "alchemy-test-volume-9ed1b25b",
+    "filePath": null,
+    "content": null,
+    "serviceType": "application",
+    "mountPath": "/data",
+    "applicationId": "K8BJ8y3D19Go0_dj5SiHw",
+    "application": {
+      "appName": "alchemy-test-mount-cpqtzh"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.mountId": "string",
+    "$.type": "string",
+    "$.hostPath": "null",
+    "$.volumeName": "string",
+    "$.filePath": "null",
+    "$.content": "null",
+    "$.serviceType": "string",
+    "$.mountPath": "string",
+    "$.applicationId": "string",
+    "$.composeId": "null",
+    "$.libsqlId": "null",
+    "$.mariadbId": "null",
+    "$.mongoId": "null",
+    "$.mysqlId": "null",
+    "$.postgresId": "null",
+    "$.redisId": "null",
+    "$.application": "object",
+    "$.application.serverId": "null",
+    "$.application.appName": "string",
+    "$.application.environment": "object",
+    "$.application.environment.project": "object",
+    "$.application.environment.project.organizationId": "string",
+    "$.compose": "null",
+    "$.libsql": "null",
+    "$.mariadb": "null",
+    "$.mongo": "null",
+    "$.mysql": "null",
+    "$.postgres": "null",
+    "$.redis": "null"
+  }
+}

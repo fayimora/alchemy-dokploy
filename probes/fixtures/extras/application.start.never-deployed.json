@@ -1,0 +1,43 @@
+{
+  "operation": "application.start",
+  "variant": "never-deployed",
+  "method": "POST",
+  "path": "/api/application.start",
+  "request": {
+    "applicationId": "kRbk801OAVe3GsMJpkg4y"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 304,
+  "kept": [
+    "$.applicationStatus",
+    "$.sourceType",
+    "$.buildType",
+    "$.replicas",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "message": "Command execution failed: Command failed: [command omitted]\nalchemy-test-idle-r5zmwl: Error response from daemon: service alchemy-test-idle-r5zmwl not found\n",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "application.start"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

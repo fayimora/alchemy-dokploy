@@ -1,0 +1,19 @@
+{
+  "operation": "security.create",
+  "method": "POST",
+  "path": "/api/security.create",
+  "request": {
+    "applicationId": "kduj72_X15aH2eWaTIsDz",
+    "username": "alchemy-test-user",
+    "password": "canary-<redacted>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

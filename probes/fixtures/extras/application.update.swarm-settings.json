@@ -1,0 +1,54 @@
+{
+  "operation": "application.update",
+  "variant": "swarm-settings",
+  "method": "POST",
+  "path": "/api/application.update",
+  "request": {
+    "applicationId": "ZuBsz1BL0Ea7pWWY4Naxv",
+    "healthCheckSwarm": {
+      "Test": ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"],
+      "Interval": 2000000000,
+      "Timeout": 2000000000,
+      "StartPeriod": 0,
+      "Retries": 2
+    },
+    "restartPolicySwarm": {
+      "Condition": "on-failure",
+      "Delay": 1000000000,
+      "MaxAttempts": 3,
+      "Window": 0
+    },
+    "updateConfigSwarm": {
+      "Parallelism": 1,
+      "Delay": 0,
+      "FailureAction": "rollback",
+      "Monitor": 5000000000,
+      "MaxFailureRatio": 0,
+      "Order": "start-first"
+    },
+    "rollbackConfigSwarm": {
+      "Parallelism": 1,
+      "FailureAction": "pause",
+      "Order": "stop-first"
+    },
+    "placementSwarm": {
+      "Constraints": ["node.role==manager"]
+    },
+    "networkSwarm": [
+      {
+        "Target": "dokploy-network",
+        "Aliases": ["alchemy-test-alias"]
+      }
+    ],
+    "stopGracePeriodSwarm": 5000000000
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

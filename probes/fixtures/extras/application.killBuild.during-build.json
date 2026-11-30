@@ -1,0 +1,16 @@
+{
+  "operation": "application.killBuild",
+  "variant": "during-build",
+  "method": "POST",
+  "path": "/api/application.killBuild",
+  "request": {
+    "applicationId": "m2pbcbj1CBJt3WpRqsErd"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$"],
+  "sample": null,
+  "fields": {}
+}

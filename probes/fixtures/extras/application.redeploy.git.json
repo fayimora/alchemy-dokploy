@@ -1,0 +1,17 @@
+{
+  "operation": "application.redeploy",
+  "variant": "git",
+  "method": "POST",
+  "path": "/api/application.redeploy",
+  "request": {
+    "applicationId": "m2pbcbj1CBJt3WpRqsErd",
+    "title": "alchemy-test-git-redeploy-f34b28e7"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$"],
+  "sample": null,
+  "fields": {}
+}

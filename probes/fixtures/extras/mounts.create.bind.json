@@ -1,0 +1,59 @@
+{
+  "operation": "mounts.create",
+  "variant": "bind",
+  "method": "POST",
+  "path": "/api/mounts.create",
+  "request": {
+    "serviceId": "K8BJ8y3D19Go0_dj5SiHw",
+    "serviceType": "application",
+    "type": "bind",
+    "hostPath": "/etc/dokploy/applications/alchemy-test-mount-cpqtzh/files",
+    "mountPath": "/usr/share/nginx/html/bind"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 391,
+  "kept": [
+    "$.mountId",
+    "$.type",
+    "$.hostPath",
+    "$.volumeName",
+    "$.filePath",
+    "$.content",
+    "$.serviceType",
+    "$.mountPath",
+    "$.applicationId",
+    "$.application.appName"
+  ],
+  "sample": {
+    "mountId": "SZ9SdpzpSq9JHBkgq5iOo",
+    "type": "bind",
+    "hostPath": "/etc/dokploy/applications/alchemy-test-mount-cpqtzh/files",
+    "volumeName": null,
+    "filePath": null,
+    "content": null,
+    "serviceType": "application",
+    "mountPath": "/usr/share/nginx/html/bind",
+    "applicationId": "K8BJ8y3D19Go0_dj5SiHw"
+  },
+  "fields": {
+    "$": "object",
+    "$.mountId": "string",
+    "$.type": "string",
+    "$.hostPath": "string",
+    "$.volumeName": "null",
+    "$.filePath": "null",
+    "$.content": "null",
+    "$.serviceType": "string",
+    "$.mountPath": "string",
+    "$.applicationId": "string",
+    "$.composeId": "null",
+    "$.libsqlId": "null",
+    "$.mariadbId": "null",
+    "$.mongoId": "null",
+    "$.mysqlId": "null",
+    "$.postgresId": "null",
+    "$.redisId": "null"
+  }
+}

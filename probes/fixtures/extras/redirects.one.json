@@ -1,0 +1,40 @@
+{
+  "operation": "redirects.one",
+  "method": "GET",
+  "path": "/api/redirects.one",
+  "request": {
+    "redirectId": "z3woEHbEGirVFbE3qJoX6"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 284,
+  "kept": [
+    "$.redirectId",
+    "$.regex",
+    "$.replacement",
+    "$.permanent",
+    "$.uniqueConfigKey",
+    "$.createdAt",
+    "$.applicationId"
+  ],
+  "sample": {
+    "redirectId": "z3woEHbEGirVFbE3qJoX6",
+    "regex": "^http://alchemy-test-auth-f0fc7798\\.invalid/old/(.*)",
+    "replacement": "http://alchemy-test-auth-f0fc7798.invalid/new/$1",
+    "permanent": false,
+    "uniqueConfigKey": 5,
+    "createdAt": "2026-11-30T07:02:59.186Z",
+    "applicationId": "kduj72_X15aH2eWaTIsDz"
+  },
+  "fields": {
+    "$": "object",
+    "$.redirectId": "string",
+    "$.regex": "string",
+    "$.replacement": "string",
+    "$.permanent": "boolean",
+    "$.uniqueConfigKey": "number",
+    "$.createdAt": "string",
+    "$.applicationId": "string"
+  }
+}

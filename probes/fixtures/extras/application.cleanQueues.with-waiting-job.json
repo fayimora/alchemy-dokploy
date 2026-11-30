@@ -1,0 +1,16 @@
+{
+  "operation": "application.cleanQueues",
+  "variant": "with-waiting-job",
+  "method": "POST",
+  "path": "/api/application.cleanQueues",
+  "request": {
+    "applicationId": "kduj72_X15aH2eWaTIsDz"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$"],
+  "sample": null,
+  "fields": {}
+}

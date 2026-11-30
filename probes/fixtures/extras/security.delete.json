@@ -1,0 +1,28 @@
+{
+  "operation": "security.delete",
+  "method": "POST",
+  "path": "/api/security.delete",
+  "request": {
+    "securityId": "iI_Pra-W00_JDn3JEEdB5"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 185,
+  "kept": ["$.securityId", "$.username", "$.password", "$.createdAt", "$.applicationId"],
+  "sample": {
+    "securityId": "iI_Pra-W00_JDn3JEEdB5",
+    "username": "alchemy-test-user",
+    "password": "canary-<redacted>",
+    "createdAt": "2026-11-30T07:03:03.983Z",
+    "applicationId": "kduj72_X15aH2eWaTIsDz"
+  },
+  "fields": {
+    "$": "object",
+    "$.securityId": "string",
+    "$.username": "string",
+    "$.password": "string",
+    "$.createdAt": "string",
+    "$.applicationId": "string"
+  }
+}

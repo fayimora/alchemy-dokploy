@@ -1,0 +1,17 @@
+{
+  "operation": "application.refreshToken",
+  "method": "POST",
+  "path": "/api/application.refreshToken",
+  "request": {
+    "applicationId": "kduj72_X15aH2eWaTIsDz"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

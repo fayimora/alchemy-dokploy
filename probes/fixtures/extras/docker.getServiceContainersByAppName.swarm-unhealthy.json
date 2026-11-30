@@ -1,0 +1,32 @@
+{
+  "operation": "docker.getServiceContainersByAppName",
+  "variant": "swarm-unhealthy",
+  "method": "GET",
+  "path": "/api/docker.getServiceContainersByAppName",
+  "request": {
+    "appName": "alchemy-test-swarm-61nmbd"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 527,
+  "kept": ["$[].name", "$[].state", "$[].currentState", "$[].error"],
+  "sample": [
+    {
+      "name": "alchemy-test-swarm-61nmbd.1",
+      "state": "shutdown",
+      "currentState": "Complete 38 seconds ago",
+      "error": ""
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string",
+    "$[].currentState": "string",
+    "$[].node": "string",
+    "$[].error": "string"
+  }
+}

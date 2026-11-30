@@ -1,0 +1,18 @@
+{
+  "operation": "application.reload",
+  "method": "POST",
+  "path": "/api/application.reload",
+  "request": {
+    "applicationId": "kduj72_X15aH2eWaTIsDz",
+    "appName": "alchemy-test-auth-vq0qfc"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

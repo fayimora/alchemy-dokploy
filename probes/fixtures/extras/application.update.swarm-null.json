@@ -1,0 +1,25 @@
+{
+  "operation": "application.update",
+  "variant": "swarm-null",
+  "method": "POST",
+  "path": "/api/application.update",
+  "request": {
+    "applicationId": "ZuBsz1BL0Ea7pWWY4Naxv",
+    "healthCheckSwarm": null,
+    "restartPolicySwarm": null,
+    "updateConfigSwarm": null,
+    "rollbackConfigSwarm": null,
+    "placementSwarm": null,
+    "networkSwarm": null,
+    "stopGracePeriodSwarm": null
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

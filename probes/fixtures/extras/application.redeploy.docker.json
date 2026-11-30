@@ -1,0 +1,17 @@
+{
+  "operation": "application.redeploy",
+  "variant": "docker",
+  "method": "POST",
+  "path": "/api/application.redeploy",
+  "request": {
+    "applicationId": "kduj72_X15aH2eWaTIsDz",
+    "title": "alchemy-test-redeploy-65e90e35"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$"],
+  "sample": null,
+  "fields": {}
+}

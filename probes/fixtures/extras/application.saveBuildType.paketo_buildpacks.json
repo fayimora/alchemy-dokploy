@@ -1,0 +1,26 @@
+{
+  "operation": "application.saveBuildType",
+  "variant": "paketo_buildpacks",
+  "method": "POST",
+  "path": "/api/application.saveBuildType",
+  "request": {
+    "applicationId": "4h8VDuuqI6jgCg4gm5fcY",
+    "buildType": "paketo_buildpacks",
+    "dockerfile": "Dockerfile",
+    "dockerContextPath": null,
+    "dockerBuildStage": null,
+    "herokuVersion": null,
+    "railpackVersion": null,
+    "publishDirectory": null,
+    "isStaticSpa": false
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

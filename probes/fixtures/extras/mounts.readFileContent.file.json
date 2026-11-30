@@ -1,0 +1,18 @@
+{
+  "operation": "mounts.readFileContent",
+  "variant": "file",
+  "method": "GET",
+  "path": "/api/mounts.readFileContent",
+  "request": {
+    "mountId": "Qcrwb07Lmiz6e2bNxS2tt"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 31,
+  "kept": ["$"],
+  "sample": "alchemy-test-file-v1-5e155b97",
+  "fields": {
+    "$": "string"
+  }
+}

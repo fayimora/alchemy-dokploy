@@ -1,0 +1,18 @@
+{
+  "operation": "application.dropDeployment",
+  "method": "POST",
+  "path": "/api/application.dropDeployment",
+  "request": {
+    "applicationId": "USz-wCeYcPgvICLHKdWxl",
+    "zip": "<ZIP with index.html, 240 bytes>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

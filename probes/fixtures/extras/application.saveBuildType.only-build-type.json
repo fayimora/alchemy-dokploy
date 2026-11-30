@@ -1,0 +1,53 @@
+{
+  "operation": "application.saveBuildType",
+  "variant": "only-build-type",
+  "method": "POST",
+  "path": "/api/application.saveBuildType",
+  "request": {
+    "applicationId": "4h8VDuuqI6jgCg4gm5fcY",
+    "buildType": "static"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1298,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "application.saveBuildType"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.dockerfile": "array",
+    "$.data.zodError.fieldErrors.dockerfile[]": "string",
+    "$.data.zodError.fieldErrors.dockerContextPath": "array",
+    "$.data.zodError.fieldErrors.dockerContextPath[]": "string",
+    "$.data.zodError.fieldErrors.dockerBuildStage": "array",
+    "$.data.zodError.fieldErrors.dockerBuildStage[]": "string",
+    "$.data.zodError.fieldErrors.herokuVersion": "array",
+    "$.data.zodError.fieldErrors.herokuVersion[]": "string",
+    "$.data.zodError.fieldErrors.railpackVersion": "array",
+    "$.data.zodError.fieldErrors.railpackVersion[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].expected": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}
