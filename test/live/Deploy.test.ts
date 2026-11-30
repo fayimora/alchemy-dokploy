@@ -1,6 +1,7 @@
 import { expect } from "@effect/vitest";
 import { Effect } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
+import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DockerApi from "../../src/api/docker.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import {
@@ -172,4 +173,65 @@ test.provider(
       }),
     ),
   { timeout: 180_000 },
+);
+
+test.provider(
+  "fails an image that exits onto a running whoami as rolled back",
+  () =>
+    withApplication("rollback", "traefik/whoami:v1.10", {}, (application) =>
+      Effect.gen(function* () {
+        const { applicationId } = application;
+        yield* deploy(application, "traefik/whoami:v1.10");
+        yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: "busybox:1.37" });
+        yield* ApplicationApi.update({ applicationId, command: "false" });
+        const error = yield* failure(deploy(application, "busybox:1.37"));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DeploymentFailed",
+          reason: "rolled-back",
+          status: "done",
+        });
+        expect((yield* DockerApi.service(application.appName))?.image).toBe("traefik/whoami:v1.10");
+      }),
+    ),
+  { timeout: 300_000 },
+);
+
+test.provider(
+  "reports a competing deploy that finishes before ours as ambiguous",
+  () =>
+    withApplication("competitor", "traefik/whoami:v1.10", {}, (application) =>
+      Effect.gen(function* () {
+        const { applicationId } = application;
+        // Another writer deploys after our baseline and its row is done
+        // before ours is sent.
+        const competitor = Effect.gen(function* () {
+          yield* ApplicationApi.deploy({
+            applicationId,
+            title: `${TEST_PREFIX}competitor`,
+            description: "another writer",
+          });
+          while (true) {
+            const rows = yield* DeploymentApi.all(applicationId);
+            const row = rows.find((item) => item.title === `${TEST_PREFIX}competitor`);
+            if (row !== undefined && row.status !== "running") return row;
+            yield* Effect.sleep("500 millis");
+          }
+        });
+        let competitorId: string | undefined;
+        const error = yield* failure(
+          deploy(application, "traefik/whoami:v1.10", {
+            afterBaseline: Effect.map(competitor, (row) => {
+              competitorId = row.deploymentId;
+            }),
+          }),
+        );
+        expect(competitorId).toEqual(expect.any(String));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DeploymentAmbiguous",
+          cause: "competing-deploy",
+          competitorDeploymentIds: [competitorId],
+        });
+      }),
+    ),
+  { timeout: 300_000 },
 );
