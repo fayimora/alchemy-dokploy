@@ -684,6 +684,19 @@ describe("Compose plans", () => {
     }),
   );
 
+  test.provider("makes a gone Compose again when it has no volumes", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const plain = "services:\n  web:\n    image: traefik/whoami:v1.11\n";
+      const first = yield* stack.deploy(declare({ composeFile: plain }));
+      fake.rows.delete(first.composeId);
+      fake.containers.clear();
+      const again = yield* stack.deploy(declare({ composeFile: plain }));
+      expect(again.composeId).not.toBe(first.composeId);
+      expect(fake.rows.has(again.composeId)).toBe(true);
+    }),
+  );
+
   test.provider("refuses to move a Compose to another environment", (stack) =>
     Effect.gen(function* () {
       fake.reset();
