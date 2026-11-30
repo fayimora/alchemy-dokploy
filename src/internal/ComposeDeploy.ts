@@ -88,6 +88,8 @@ export class ComposeDeploymentFailed extends Data.TaggedError("Dokploy.ComposeDe
   readonly found?: number;
   /** Short ids of this Compose's containers that still run, when the row failed. */
   readonly running?: ReadonlyArray<string>;
+  /** Those of `running` that ran before the deploy was sent, so came from an earlier deploy. */
+  readonly earlier?: ReadonlyArray<string>;
 }> {
   override get message() {
     const where = [
@@ -99,7 +101,11 @@ export class ComposeDeploymentFailed extends Data.TaggedError("Dokploy.ComposeDe
       "deployment-error": `Dokploy marked the deployment as failed; its log in the dashboard says why. A missing image tag fails this way.${
         this.running === undefined || this.running.length === 0
           ? ""
-          : ` Containers of an earlier deploy still run: ${this.running.join(", ")}.`
+          : ` These containers are still running: ${this.running.join(", ")}.`
+      }${
+        this.earlier === undefined || this.earlier.length === 0
+          ? ""
+          : ` Of these, ${this.earlier.join(", ")} came from an earlier deploy.`
       }`,
       "deployment-cancelled": "The deployment was cancelled.",
       exited: `The container exited${this.exitCode === undefined ? "" : ` with code ${this.exitCode}`}.`,
@@ -466,7 +472,7 @@ export interface ComposePolicy extends ComposeIdentity {
   readonly rowIds: ReadonlyArray<string>;
   readonly services: ReadonlyArray<ExpectedService>;
   readonly routes: ReadonlyArray<ComposeRoute>;
-  /** Each container's restart count before the send, by full id. */
+  /** The restart count of each container listed before the send, by full id. */
   readonly restarts: ReadonlyMap<string, number>;
   /** When the drain began, by the monotonic clock. */
   readonly drainStartedAt: bigint;
@@ -548,7 +554,8 @@ const queueFailure = (
  *
  * - Our job and row are told apart from competitors' and followed until
  *   our row is final by {@link attribute} and {@link progress}. A row that
- *   ends `error` or `cancelled` fails, naming the containers that still run.
+ *   ends `error` or `cancelled` fails, naming the containers that still
+ *   run, and those of them listed before the send as an earlier deploy's.
  * - Once our row is `done`, a poll counts only when Dokploy listed the
  *   project's containers and each was inspected; an empty list never
  *   counts.
@@ -590,13 +597,16 @@ export const judgeCompose = (
       (container) =>
         isOwnContainer(policy, container) && !isOneOff(container) && container.status === "running",
     );
+    const ids = (list: ReadonlyArray<Container>) =>
+      list.map((container) => short(container.id)).toSorted();
     return fail(
       new ComposeDeploymentFailed({
         composeId,
         deploymentId: step.row.deploymentId,
         status: step.status,
         reason: step.status === "error" ? "deployment-error" : "deployment-cancelled",
-        running: running.map((container) => short(container.id)).toSorted(),
+        running: ids(running),
+        earlier: ids(running.filter((container) => policy.restarts.has(container.id))),
       }),
     );
   }

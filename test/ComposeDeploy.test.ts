@@ -391,7 +391,7 @@ describe("judgeCompose", () => {
               rows: [row("d1", second === 1 ? "running" : "error")],
               containers: old,
             }),
-            policy(),
+            policy({ restarts: new Map(old.map((container) => [container.id, 0])) }),
           ),
         ),
       );
@@ -400,10 +400,24 @@ describe("judgeCompose", () => {
         status: "error",
         reason: "deployment-error",
         running: ["1232a1870199", "70a3df258216"],
+        earlier: ["1232a1870199", "70a3df258216"],
       });
       expect(error.message).toContain(
-        "Containers of an earlier deploy still run: 1232a1870199, 70a3df258216.",
+        "These containers are still running: 1232a1870199, 70a3df258216. Of these, 1232a1870199, 70a3df258216 came from an earlier deploy.",
       );
+    }),
+  );
+
+  it.effect("calls no container of an error row earlier unless it ran before the send", () =>
+    Effect.gen(function* () {
+      // A first deploy started web before box failed.
+      const containers = [yield* web()];
+      const error = errorOf(
+        last(judgeEach(() => ({ rows: [row("d1", "error")], containers }), policy())),
+      );
+      expect(error).toMatchObject({ running: ["70a3df258216"], earlier: [] });
+      expect(error.message).toContain("These containers are still running: 70a3df258216.");
+      expect(error.message).not.toContain("earlier");
     }),
   );
 
@@ -763,6 +777,7 @@ describe("rolloutCompose", () => {
       expect(failureOf(yield* run(script.reads))).toMatchObject({
         reason: "deployment-error",
         running: ["1232a1870199", "70a3df258216"],
+        earlier: ["1232a1870199", "70a3df258216"],
       });
     }),
   );
