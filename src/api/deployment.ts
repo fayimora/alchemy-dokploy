@@ -1,6 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Schema, SchemaGetter } from "effect";
 import { missingApplication } from "./application.ts";
+import { missingCompose } from "./compose.ts";
 import { query } from "./operation.ts";
 
 /** An ISO time from Dokploy or Docker, decoded to milliseconds since the epoch. */
@@ -37,8 +38,9 @@ const Commit = Schema.optional(Schema.NullOr(Schema.String)).pipe(
 );
 
 /**
- * A deployment row of an application. Fixtures: `deploy/deployment.all.*.json`,
- * `extras/deployment.all.git-*.json`.
+ * A deployment row of an application or a Compose service. Fixtures:
+ * `deploy/deployment.all.*.json`, `extras/deployment.all.git-*.json`,
+ * `compose/deploy/deployment.allByCompose.*.json`.
  */
 export const DeploymentRow = Schema.Struct({
   deploymentId: Schema.String,
@@ -55,16 +57,18 @@ export const DeploymentRow = Schema.Struct({
 export type DeploymentRow = typeof DeploymentRow.Type;
 
 /**
- * A job in Dokploy's deploy queue, waiting or running. Jobs of other
- * services carry no `applicationId`. Fixtures:
+ * A job in Dokploy's deploy queue, waiting or running. An application's job
+ * names it in `applicationId`, a Compose service's in `composeId`. Fixtures:
  * `deploy/deployment.queueList.second-waiting.json`,
- * `deploy/deployment.queueList.back-to-back.json`.
+ * `deploy/deployment.queueList.back-to-back.json`,
+ * `compose/deploy/deployment.queueList.first-first-sighting.json`.
  */
 export const QueueJob = Schema.Struct({
   id: Schema.String,
   state: Schema.String,
   data: Schema.Struct({
     applicationId: Schema.optional(Schema.String),
+    composeId: Schema.optional(Schema.String),
     titleLog: Schema.optional(Schema.String),
   }),
 });
@@ -79,6 +83,16 @@ export const all = (applicationId: string) =>
   Dokploy.deployment
     .listDeployments({ applicationId })
     .pipe(query("deployment.all", Schema.Array(DeploymentRow), missingApplication(applicationId)));
+
+/**
+ * The deployment rows of a Compose service, newest first. `deployment.all`
+ * lists none of them (`compose/deploy/deployment.all.compose-id.json`). A
+ * missing service is a 404 (`compose/deploy/deployment.allByCompose.not-found.json`).
+ */
+export const allByCompose = (composeId: string) =>
+  Dokploy.deployment
+    .listDeploymentsByCompose({ composeId })
+    .pipe(query("deployment.allByCompose", Schema.Array(DeploymentRow), missingCompose(composeId)));
 
 /** Every job in the server's deploy queue, for every service; callers filter. */
 export const queue = () =>

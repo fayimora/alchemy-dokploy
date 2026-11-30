@@ -50,11 +50,11 @@ application.move	POST	moveApplication	resource-lifecycle	yes	Reparent to environ
 application.cancelDeployment	POST	cancelApplicationDeployment	action	yes	Cloud-only cancellation. `apps/dokploy/server/api/routers/application.ts:1116`	missing
 application.search	GET	searchApplication	resource-lifecycle	yes	Paginated service summaries. `apps/dokploy/server/api/routers/application.ts:1166`	missing
 application.readLogs	GET	readApplicationLogs	binding	yes	Read live container logs. `apps/dokploy/server/api/routers/application.ts:1298`	missing
-compose.create	POST	createCompose	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/compose.ts:95`	missing
-compose.one	GET	getCompose	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/compose.ts:149`	missing
-compose.update	POST	updateCompose	resource-lifecycle	yes	Patch desired-state fields. `apps/dokploy/server/api/routers/compose.ts:205`	missing
-compose.saveEnvironment	POST	saveComposeEnvironment	resource-lifecycle	yes	Save env blob and env-file flag. `apps/dokploy/server/api/routers/compose.ts:221`	missing
-compose.delete	POST	deleteCompose	resource-lifecycle	yes	Delete stack/project and optionally Compose volumes. `apps/dokploy/server/api/routers/compose.ts:247`	missing
+compose.create	POST	createCompose	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/compose.ts:95`	implemented
+compose.one	GET	getCompose	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/compose.ts:149`	implemented
+compose.update	POST	updateCompose	resource-lifecycle	yes	Patch desired-state fields. `apps/dokploy/server/api/routers/compose.ts:205`	implemented
+compose.saveEnvironment	POST	saveComposeEnvironment	resource-lifecycle	yes	Save env blob and env-file flag. `apps/dokploy/server/api/routers/compose.ts:221`	implemented
+compose.delete	POST	deleteCompose	resource-lifecycle	yes	Delete stack/project and optionally Compose volumes. `apps/dokploy/server/api/routers/compose.ts:247`	implemented
 compose.cleanQueues	POST	cleanComposeQueues	action	yes	Drop waiting work. `apps/dokploy/server/api/routers/compose.ts:292`	missing
 compose.clearDeployments	POST	clearComposeDeployments	internal	yes	Historical log housekeeping. `apps/dokploy/server/api/routers/compose.ts:301`	missing
 compose.killBuild	POST	killComposeBuild	action	yes	Signal active build. `apps/dokploy/server/api/routers/compose.ts:317`	missing
@@ -64,7 +64,7 @@ compose.fetchSourceType	POST	fetchComposeSourceType	internal	yes	Editor source f
 compose.randomizeCompose	POST	randomizeCompose	internal	yes	Preview YAML name rewriting. `apps/dokploy/server/api/routers/compose.ts:378`	missing
 compose.isolatedDeployment	POST	isolatedComposeDeployment	internal	yes	Preview isolation rewriting. `apps/dokploy/server/api/routers/compose.ts:394`	missing
 compose.getConvertedCompose	GET	getConvertedCompose	internal	yes	Inspect transformed YAML. `apps/dokploy/server/api/routers/compose.ts:413`	missing
-compose.deploy	POST	deployCompose	action	yes	Fetch source and deploy. `apps/dokploy/server/api/routers/compose.ts:427`	missing
+compose.deploy	POST	deployCompose	action	yes	Fetch source and deploy. `apps/dokploy/server/api/routers/compose.ts:427`	implemented
 compose.redeploy	POST	redeployCompose	action	yes	Use cached source or rewrite raw YAML and deploy. `apps/dokploy/server/api/routers/compose.ts:478`	missing
 compose.stop	POST	stopCompose	action	yes	Stop Docker workload. `apps/dokploy/server/api/routers/compose.ts:527`	missing
 compose.start	POST	startCompose	action	yes	Start Docker workload. `apps/dokploy/server/api/routers/compose.ts:543`	missing
@@ -83,7 +83,7 @@ compose.search	GET	searchCompose	resource-lifecycle	yes	Paginated service summar
 compose.readLogs	GET	readComposeLogs	binding	yes	Read live container logs. `apps/dokploy/server/api/routers/compose.ts:1277`	missing
 domain.create	POST	createDomain	resource-lifecycle	yes	Create route. `apps/dokploy/server/api/routers/domain.ts:41`	tested
 domain.byApplicationId	GET	listDomainsByApplicationId	resource-lifecycle	yes	List application routes. `apps/dokploy/server/api/routers/domain.ts:96`	tested
-domain.byComposeId	GET	listDomainsByComposeId	resource-lifecycle	yes	List Compose routes. `apps/dokploy/server/api/routers/domain.ts:104`	missing
+domain.byComposeId	GET	listDomainsByComposeId	resource-lifecycle	yes	List Compose routes. `apps/dokploy/server/api/routers/domain.ts:104`	implemented
 domain.generateDomain	POST	generateDomain	action	yes	Compute host for later create; no write. `apps/dokploy/server/api/routers/domain.ts:112`	missing
 domain.restriction	GET	getDomainRestriction	internal	no	Inspect caller's domain role policy. `apps/dokploy/server/api/routers/domain.ts:127`	missing
 domain.canGenerateTraefikMeDomains	GET	canGenerateTraefikMeDomains	internal	yes	UI availability check returns IP or empty text. `apps/dokploy/server/api/routers/domain.ts:128`	missing
@@ -112,7 +112,7 @@ security.one	GET	getSecurity	resource-lifecycle	yes	Read basic auth row. `apps/d
 security.delete	POST	deleteSecurity	resource-lifecycle	yes	Delete entry/middleware. `apps/dokploy/server/api/routers/security.ts:43`	missing
 security.update	POST	updateSecurity	resource-lifecycle	yes	Replace credentials/middleware. `apps/dokploy/server/api/routers/security.ts:59`	missing
 deployment.all	GET	listDeployments	action	yes	Observe application rollout history. `apps/dokploy/server/api/routers/deployment.ts:46`	tested
-deployment.allByCompose	GET	listDeploymentsByCompose	action	yes	Observe Compose rollout history. `apps/dokploy/server/api/routers/deployment.ts:55`	missing
+deployment.allByCompose	GET	listDeploymentsByCompose	action	yes	Observe Compose rollout history. `apps/dokploy/server/api/routers/deployment.ts:55`	implemented
 deployment.allByServer	GET	listDeploymentsByServer	internal	yes	Server maintenance history, not service deploy waiter. `apps/dokploy/server/api/routers/deployment.ts:63`	missing
 deployment.allCentralized	GET	listDeploymentsCentralized	internal	yes	Dashboard cross-service aggregate, no stable per-resource selector. `apps/dokploy/server/api/routers/deployment.ts:75`	missing
 deployment.queueList	GET	getDeploymentQueueList	action	yes	Inspect transient deployment work. `apps/dokploy/server/api/routers/deployment.ts:89`	tested
@@ -129,7 +129,7 @@ rollback.rollback	POST	runRollback	action	yes	Restore saved runtime spec. `apps/
 schedule.create	POST	createSchedule	resource-lifecycle	yes	Create and register schedule. `apps/dokploy/server/api/routers/schedule.ts:32`	missing
 schedule.update	POST	updateSchedule	resource-lifecycle	yes	Update and re-register schedule. `apps/dokploy/server/api/routers/schedule.ts:88`	missing
 schedule.delete	POST	deleteSchedule	resource-lifecycle	yes	Delete and unregister schedule. `apps/dokploy/server/api/routers/schedule.ts:164`	missing
-schedule.list	GET	listSchedules	resource-lifecycle	yes	Enumerate by target type. `apps/dokploy/server/api/routers/schedule.ts:203`	missing
+schedule.list	GET	listSchedules	resource-lifecycle	yes	Enumerate by target type. `apps/dokploy/server/api/routers/schedule.ts:203`	implemented
 schedule.one	GET	getSchedule	resource-lifecycle	yes	Read schedule. `apps/dokploy/server/api/routers/schedule.ts:286`	missing
 schedule.runManually	POST	runScheduleManually	binding	yes	Run scheduled command now. `apps/dokploy/server/api/routers/schedule.ts:318`	missing
 patch.create	POST	createPatch	resource-lifecycle	yes	Create file patch. `apps/dokploy/server/api/routers/patch.ts:53`	missing
@@ -174,7 +174,7 @@ docker.stopContainer	POST	stopDockerContainer	binding	yes	Stop runtime container
 docker.killContainer	POST	killDockerContainer	binding	yes	Signal runtime container. `apps/dokploy/server/api/routers/docker.ts:164`	missing
 docker.removeContainer	POST	removeDockerContainer	binding	yes	Remove runtime container. `apps/dokploy/server/api/routers/docker.ts:191`	missing
 docker.getConfig	GET	getDockerConfig	binding	yes	Inspect runtime config. `apps/dokploy/server/api/routers/docker.ts:218`	tested
-docker.getContainersByAppNameMatch	GET	getDockerContainersByAppNameMatch	binding	yes	Name-filtered runtime discovery. `apps/dokploy/server/api/routers/docker.ts:239`	missing
+docker.getContainersByAppNameMatch	GET	getDockerContainersByAppNameMatch	binding	yes	Name-filtered runtime discovery. `apps/dokploy/server/api/routers/docker.ts:239`	implemented
 docker.getContainersByAppLabel	GET	getDockerContainersByAppLabel	binding	yes	Label-filtered runtime discovery. `apps/dokploy/server/api/routers/docker.ts:262`	missing
 docker.getStackContainersByAppName	GET	getDockerStackContainersByAppName	binding	yes	Discover stack containers. `apps/dokploy/server/api/routers/docker.ts:285`	missing
 docker.getServiceContainersByAppName	GET	getDockerServiceContainersByAppName	binding	yes	Discover Swarm service containers. `apps/dokploy/server/api/routers/docker.ts:303`	tested
@@ -298,7 +298,7 @@ destination.one	GET	getDestination	resource-lifecycle	yes	Read config with secre
 destination.all	GET	listDestinations	resource-lifecycle	yes	Enumerate active-org destinations.	missing
 destination.remove	POST	deleteDestination	resource-lifecycle	yes	Delete config and cascade rows, retains files.	missing
 destination.update	POST	updateDestination	resource-lifecycle	yes	Replace stored S3 configuration fields.	missing
-volumeBackups.list	GET	listVolumeBackups	resource-lifecycle	yes	Enumerate schedules for one service.	missing
+volumeBackups.list	GET	listVolumeBackups	resource-lifecycle	yes	Enumerate schedules for one service.	implemented
 volumeBackups.create	POST	createVolumeBackup	resource-lifecycle	yes	Create one volume schedule with optional job.	missing
 volumeBackups.one	GET	getVolumeBackup	resource-lifecycle	yes	Read hydrated schedule.	missing
 volumeBackups.delete	POST	deleteVolumeBackup	resource-lifecycle	yes	Delete row; disable first to cancel the job.	missing

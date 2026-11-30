@@ -506,7 +506,7 @@ describe("deployment", () => {
           state: "waiting",
           data: { applicationId: "aPb-E9gBrVAVBjNmXSwYQ", titleLog: "alchemy-test-second" },
         },
-        { id: "job-9", state: "active", data: { titleLog: "x" } },
+        { id: "job-9", state: "active", data: { composeId: "c", titleLog: "x" } },
       ]);
     }),
   );

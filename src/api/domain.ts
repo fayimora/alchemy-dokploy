@@ -1,6 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Schema } from "effect";
 import { ApplicationNotFound, missingApplication } from "./application.ts";
+import { ComposeNotFound, missingCompose } from "./compose.ts";
 import { mutation, query, whenBadRequest, whenNotFound, type ErrorRule } from "./operation.ts";
 
 /** No domain with this id exists on the instance. */
@@ -47,6 +48,26 @@ export const DomainRow = Schema.Struct({
   enabled: Schema.Boolean,
 });
 export type DomainRow = typeof DomainRow.Type;
+
+/**
+ * A domain row of a Compose service, with the service it routes to and the
+ * key Dokploy names its Traefik router with:
+ * `<appName>-<uniqueConfigKey>-<entrypoint>`. Fixtures:
+ * `compose/deploy/domain.create.compose.json`, `compose/deploy/domain.byComposeId.json`.
+ */
+export const ComposeDomainRow = Schema.Struct({
+  domainId: Schema.String,
+  composeId: Schema.String,
+  serviceName: Schema.String,
+  host: Schema.String,
+  path: Schema.NullOr(Schema.String),
+  port: Schema.NullOr(Schema.Number),
+  https: Schema.Boolean,
+  certificateType: CertificateType,
+  uniqueConfigKey: Schema.Number,
+  enabled: Schema.Boolean,
+});
+export type ComposeDomainRow = typeof ComposeDomainRow.Type;
 
 /** A route as `domain.byApplicationId` lists it, narrowed to what a conflict check reads. */
 export const DomainRoute = Schema.Struct({
@@ -104,6 +125,34 @@ export const create = (input: DomainTuple & { readonly applicationId: string }) 
       ),
     );
 
+/**
+ * Add a domain to a service of a Compose. Nothing serves it until the next
+ * deploy writes its Traefik labels into the file. Sent once, never retried,
+ * as for an application. A missing Compose is a 400 "Service not found",
+ * as `domain.create` turns every failure but a 403 into a 400.
+ */
+export const createForCompose = (
+  input: DomainTuple & { readonly composeId: string; readonly serviceName: string },
+) =>
+  Dokploy.domain
+    .createDomain({
+      ...input,
+      domainType: "compose",
+      stripPath: false,
+      internalPath: "/",
+    })
+    .pipe(
+      mutation(
+        "domain.create",
+        ComposeDomainRow,
+        whenBadRequest(
+          /^Service not found$/,
+          () => new ComposeNotFound({ composeId: input.composeId }),
+        ),
+        forbidden(input.host),
+      ),
+    );
+
 export const one = (domainId: string) =>
   Dokploy.domain.getDomain({ domainId }).pipe(query("domain.one", DomainRow, missing(domainId)));
 
@@ -114,6 +163,15 @@ export const byApplicationId = (applicationId: string) =>
     .pipe(
       query("domain.byApplicationId", Schema.Array(DomainRoute), missingApplication(applicationId)),
     );
+
+/**
+ * Every domain row of a Compose, disabled ones included: Dokploy still
+ * attaches their service to its networks at deploy.
+ */
+export const byComposeId = (composeId: string) =>
+  Dokploy.domain
+    .listDomainsByComposeId({ composeId })
+    .pipe(query("domain.byComposeId", Schema.Array(ComposeDomainRow), missingCompose(composeId)));
 
 /**
  * Replace a domain's routing fields. Fields left out of the request, such

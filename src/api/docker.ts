@@ -421,6 +421,160 @@ export const tasks = (appName: string) =>
     Effect.map((lines): ReadonlyArray<Task> => (lines === undefined ? [] : lines.map(toTask))),
   );
 
+/** A container of a Compose project as `docker ps -a` lists it, without its free text. */
+export interface ProjectContainer {
+  /** The short id. */
+  readonly containerId: string;
+  readonly name: string;
+  /** `running`, `restarting`, `exited`, ... */
+  readonly state: string;
+}
+
+/**
+ * One line of `docker ps -a` as Dokploy parses it. Fixture:
+ * `compose/deploy/docker.getContainersByAppNameMatch.docker-compose.json`.
+ */
+const ContainerLine = Schema.Struct({
+  containerId: Schema.String,
+  name: Schema.String,
+  state: Schema.String,
+});
+
+/**
+ * The containers labelled `com.docker.compose.project=<appName>`, whatever
+ * their name. Dokploy answers `[]` whenever `docker ps` writes to stderr,
+ * so an empty list never proves that the project has no container
+ * (`compose/failures/docker.getContainersByAppNameMatch.fresh-missing-image.json`).
+ */
+export const projectContainers = (appName: string) =>
+  Dokploy.docker.getDockerContainersByAppNameMatch({ appName, appType: "docker-compose" }).pipe(
+    query(
+      "docker.getContainersByAppNameMatch",
+      Schema.Union([Schema.Array(ContainerLine), NoObject]),
+      refused,
+    ),
+    Effect.map((lines): ReadonlyArray<ProjectContainer> => lines ?? []),
+  );
+
+/** A mount of a container. */
+export interface ContainerMount {
+  /** `volume`, `bind` or `tmpfs`. */
+  readonly type: string;
+  /** The host path; for a volume, the path of its data on the host. */
+  readonly source: string | undefined;
+  /** The volume name; a bind has none. */
+  readonly name: string | undefined;
+  readonly destination: string;
+}
+
+/** A container as `docker inspect` shows it, narrowed to what a Compose rollout checks. */
+export interface Container {
+  /** The full id. */
+  readonly id: string;
+  /** When Docker created it, in milliseconds since the epoch, by the server's clock. */
+  readonly createdAt: number;
+  /** `created`, `running`, `paused`, `restarting`, `removing`, `exited` or `dead`. */
+  readonly status: string;
+  readonly exitCode: number;
+  /** `starting`, `healthy` or `unhealthy`, or `undefined` with no health check. */
+  readonly health: string | undefined;
+  readonly restartCount: number;
+  readonly mounts: ReadonlyArray<ContainerMount>;
+  /** Only the labels in {@link isProjectLabel}. */
+  readonly labels: Readonly<Record<string, string>>;
+}
+
+const PROJECT_LABELS = new Set([
+  "com.docker.compose.project",
+  "com.docker.compose.service",
+  "com.docker.compose.oneoff",
+  "com.docker.compose.container-number",
+  OWNER_LABEL,
+  "traefik.enable",
+  "traefik.docker.network",
+]);
+
+/**
+ * Whether a container label is one a Compose rollout reads: Compose's
+ * project, service and one-off labels, Dokploy's owner id, the provider's
+ * own labels (`run.alchemy.`, a prefix the provider refuses in a file), and
+ * the Traefik labels Dokploy writes for the project's domains, whose names
+ * start with `<appName>-`. Any other label may carry a value from the file,
+ * so none is kept.
+ */
+export const isProjectLabel = (appName: string, key: string) =>
+  PROJECT_LABELS.has(key) ||
+  key.startsWith("run.alchemy.") ||
+  key.startsWith(`traefik.http.routers.${appName}-`) ||
+  key.startsWith(`traefik.http.services.${appName}-`);
+
+// The inspection holds the env after interpolation under `Config.Env`, and
+// the command, health check output and image labels; none is named here,
+// so they are dropped while decoding. Fixtures: `compose/deploy/docker.getConfig.box.json`,
+// `web-with-domain.json`, `compose/failures/docker.getConfig.crash.json`,
+// `unhealthy.json`. They keep `Created` by type only.
+const ContainerInspect = Schema.Struct({
+  Id: Schema.String,
+  Created: Timestamp,
+  State: Schema.Struct({
+    Status: Schema.String,
+    ExitCode: Schema.Number,
+    Health: Schema.optional(Schema.Struct({ Status: Schema.String })),
+  }),
+  RestartCount: Schema.Number,
+  Mounts: Schema.Array(
+    Schema.Struct({
+      Type: Schema.String,
+      Source: Schema.optional(Schema.String),
+      Name: Schema.optional(Schema.String),
+      Destination: Schema.String,
+    }),
+  ),
+  Config: Schema.Struct({ Labels: Schema.NullOr(Schema.Record(Schema.String, Schema.String)) }),
+});
+
+/**
+ * `docker inspect` of a container of the project `appName`, or `undefined`
+ * when the id names no container: Docker then writes to stderr and Dokploy
+ * answers an empty body, as for a missing service
+ * (`deploy/docker.getConfig.service-missing.json`), or the id names another
+ * kind of object.
+ */
+export const projectContainer = (containerId: string, appName: string) =>
+  Dokploy.docker.getDockerConfig({ containerId }).pipe(
+    query("docker.getConfig", Schema.Unknown, refused),
+    Effect.flatMap((body): Effect.Effect<Container | undefined, UnexpectedResponse> => {
+      if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
+        return Effect.undefined;
+      }
+      return Effect.map(
+        decodeResponse("docker.getConfig", ContainerInspect)(body),
+        (inspected): Container | undefined =>
+          inspected.Id.startsWith(containerId)
+            ? {
+                id: inspected.Id,
+                createdAt: inspected.Created,
+                status: inspected.State.Status,
+                exitCode: inspected.State.ExitCode,
+                health: inspected.State.Health?.Status,
+                restartCount: inspected.RestartCount,
+                mounts: inspected.Mounts.map((mount) => ({
+                  type: mount.Type,
+                  source: mount.Source,
+                  name: mount.Name,
+                  destination: mount.Destination,
+                })),
+                labels: Object.fromEntries(
+                  Object.entries(inspected.Config.Labels ?? {}).filter(([key]) =>
+                    isProjectLabel(appName, key),
+                  ),
+                ),
+              }
+            : undefined,
+      );
+    }),
+  );
+
 /**
  * One line of `docker service ls`. Its `ID` is the short id. Fixture:
  * `service/swarm.getNodeApps.after-deploy.json`.

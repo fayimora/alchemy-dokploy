@@ -210,6 +210,22 @@ export const listed = <K extends WorkloadList, A>(
 export const applications = (environmentId: string) =>
   listed(environmentId, "applications", ApplicationEntry);
 
+/**
+ * A Compose service as an environment lists it: its ids and its
+ * description, which holds the ownership marker (`findProjectById`,
+ * `serviceColumns`, in Dokploy v0.31.4; no fixture lists one).
+ */
+export const ComposeEntry = Schema.Struct({
+  composeId: Schema.String,
+  appName: Schema.String,
+  name: Schema.String,
+  description: Schema.NullOr(Schema.String),
+});
+export type ComposeEntry = typeof ComposeEntry.Type;
+
+/** The Compose services of an environment with their `appName` (see {@link listed}). */
+export const composes = (environmentId: string) => listed(environmentId, "compose", ComposeEntry);
+
 /** The environments of a project. An unknown project id gives an empty list. */
 export const byProjectId = (projectId: string) =>
   Dokploy.environment
