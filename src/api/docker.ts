@@ -32,12 +32,15 @@ export class ServiceUnverifiable extends Data.TaggedError("Dokploy.ServiceUnveri
   readonly applicationId: string;
   readonly appName: string;
   readonly reason: ServiceUnverifiableReason;
-  /** What was held back: every write, or only the deploy. */
-  readonly withheld: "writes" | "deploy";
+  /** What was held back: every write, only the deploy, or the delete. */
+  readonly withheld: "writes" | "deploy" | "delete";
 }> {
   override get message() {
-    const withheld =
-      this.withheld === "writes" ? "Nothing was written." : "The deploy was not sent.";
+    const withheld = {
+      writes: "Nothing was written.",
+      deploy: "The deploy was not sent.",
+      delete: "Nothing was deleted.",
+    }[this.withheld];
     return `The Swarm service ${this.appName} of Dokploy application ${this.applicationId} cannot be verified. ${UNVERIFIABLE_TAILS[this.reason]} ${withheld} Run again.`;
   }
 }

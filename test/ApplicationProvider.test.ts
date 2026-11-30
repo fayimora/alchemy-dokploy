@@ -2055,6 +2055,45 @@ describe("Application delete", () => {
     }),
   );
 
+  it.effect.each([
+    ["destroy", false],
+    ["nuke", true],
+  ] as const)(
+    "deletes nothing in a %s when the service can be neither found nor shown absent",
+    ([, force]) =>
+      Effect.gen(function* () {
+        // No read finds the service, and the listing shows nothing.
+        const unseen = {
+          ...routes(),
+          "docker.getConfig": ok({}),
+          "swarm.getNodeApps": ok([]),
+        };
+        const fake = instance(unseen);
+        const error = yield* Effect.flip(destroy(output, force).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceUnverifiable",
+          applicationId: "a1",
+          withheld: "delete",
+        });
+        expect(error.message).toContain("Nothing was deleted.");
+        expect(written(fake.calls)).toEqual({});
+
+        // An app this resource made and never deployed has no service to find.
+        let deleted = false;
+        const fresh = instance({
+          ...unseen,
+          "application.one": () =>
+            deleted ? notFound("application.one", "Service not found") : ok(detail()),
+          "application.delete": () => {
+            deleted = true;
+            return ok({ applicationId: "a1", name: "web" });
+          },
+        });
+        yield* destroy({ ...output, neverDeployed: true }, force).pipe(provide(fresh));
+        expect(written(fresh.calls)).toEqual({ "application.delete": 1 });
+      }),
+  );
+
   it.effect("fails with ApplicationDeleteUnconfirmed when the app is still there", () =>
     Effect.gen(function* () {
       const fake = instance(routes());

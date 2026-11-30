@@ -1956,12 +1956,15 @@ const converge = Effect.fn(function* (input: Converge) {
   // move takes.
   const service =
     writes || rollouts(false) > 0
-      ? yield* findService({
-          applicationId,
-          appName: live.appName,
-          serviceId: current.serviceId,
-          neverDeployed: current.neverDeployed === true,
-        })
+      ? yield* findService(
+          {
+            applicationId,
+            appName: live.appName,
+            serviceId: current.serviceId,
+            neverDeployed: current.neverDeployed === true,
+          },
+          "writes",
+        )
       : undefined;
   const deploying = rollouts(service !== undefined);
 
@@ -2204,17 +2207,20 @@ const checkBuilt = Effect.fn(function* (
 
 /**
  * The application's Swarm service, or `undefined` when it has none. One
- * that can be neither found nor shown absent fails before anything is
- * written.
+ * that can be neither found nor shown absent fails before `withheld` is
+ * done.
  */
-const findService = Effect.fn(function* (query: DockerApi.ServiceQuery) {
+const findService = Effect.fn(function* (
+  query: DockerApi.ServiceQuery,
+  withheld: DockerApi.ServiceUnverifiable["withheld"],
+) {
   const resolved = yield* DockerApi.resolveService(query);
   if (resolved._tag === "Unverifiable") {
     return yield* new DockerApi.ServiceUnverifiable({
       applicationId: query.applicationId,
       appName: query.appName,
       reason: resolved.reason,
-      withheld: "writes",
+      withheld,
     });
   }
   return resolved._tag === "Found" ? resolved.service : undefined;
@@ -2623,22 +2629,24 @@ export const ApplicationProvider = () =>
         yield* target.assertDeletable;
         // A deploy still queued or running would recreate the service after
         // the delete, so it finishes first. A drain that times out leaves
-        // the application and its service. Dokploy removes the service by
-        // name, so one named like it must carry the application's id.
+        // the application and its service.
         const present = yield* drain(dokployReads, { applicationId: live.applicationId }).pipe(
           Effect.andThen(guardWitness(live.applicationId, witness)),
-          Effect.andThen(
-            DockerApi.resolveService({
-              applicationId: live.applicationId,
-              appName: live.appName,
-              serviceId: output.serviceId,
-              neverDeployed: false,
-            }),
-          ),
           Effect.as(true),
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
         );
         if (!present) return;
+        // Dokploy removes the service by name, so the delete goes ahead only
+        // when a service of that name is the application's own, or none is.
+        yield* findService(
+          {
+            applicationId: live.applicationId,
+            appName: live.appName,
+            serviceId: output.serviceId,
+            neverDeployed: output.neverDeployed === true,
+          },
+          "delete",
+        );
         yield* ApplicationApi.remove(live.applicationId).pipe(
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
         );
