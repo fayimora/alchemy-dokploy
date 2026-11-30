@@ -532,6 +532,22 @@ describe("judgeCompose", () => {
     }),
   );
 
+  it.effect("times out on the poll that passes both the deadline and the settle interval", () =>
+    Effect.gen(function* () {
+      const containers = [yield* web(), yield* box()];
+      // Ready from second 1: settled at second 11, past the deadline at 10.5.
+      const verdicts = judgeEach(
+        () => ({ ...done, containers }),
+        policy({ timeout: Duration.millis(9500), settle: Duration.seconds(10) }),
+      );
+      expect(verdicts).toHaveLength(11);
+      expect(errorOf(last(verdicts))).toMatchObject({
+        _tag: "Dokploy.ComposeDeploymentTimedOut",
+        phase: "verifying",
+      });
+    }),
+  );
+
   it.effect("fails a cancelled row, and a duplicate title", () =>
     Effect.gen(function* () {
       expect(

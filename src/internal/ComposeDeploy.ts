@@ -562,7 +562,8 @@ const queueFailure = (
  *   must carry exactly the Traefik labels of its routes, none for a service
  *   without one.
  * - Every container `running`, healthy where it has a health check, with
- *   the same id, state, health and restart count for the settle interval.
+ *   the same id, state, health and restart count for the settle interval,
+ *   before the verifying deadline.
  */
 export const judgeCompose = (
   observation: ComposeObservation,
@@ -693,7 +694,7 @@ export const judgeCompose = (
     }
     verified[service.name] = mine.map((container) => container.id).toSorted();
   }
-  if (!ready) return unsettled;
+  if (!ready || late !== undefined) return unsettled;
 
   const fingerprint = daemons
     .map(
@@ -715,7 +716,7 @@ export const judgeCompose = (
       },
     };
   }
-  return late === undefined ? proceed({ ...next, settle }) : unsettled;
+  return proceed({ ...next, settle });
 };
 
 /** What one Compose rollout must reach. */
