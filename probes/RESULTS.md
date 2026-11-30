@@ -203,3 +203,25 @@ Written by `probes/application-extras.ts` (`mise exec -- pnpm probes:extras`) on
 ### Clean-up
 
 After the run, `project.all` returned 0 project(s) and `tag.all` returned 0 tag(s) (`project.all.after-cleanup.json`, `tag.all.after-cleanup.json`). Swarm services of this run with tasks left: none. Named volumes starting with `alchemy-test-` left: none. The final sweep removed 1 project(s), 5 application(s) and 0 tag(s). Built images (`<appName>:latest`) stay in the server's image store; the API has no call that removes one image.
+
+## Service identity probes
+
+Written by `probes/service-identity.ts` (`mise exec -- pnpm probes:service`) on 2026-11-30 against Dokploy v0.31.4. It deploys `traefik/whoami:v1.11` and builds `https://github.com/traefik/whoami.git` into applications named `alchemy-test-svc-*`. Fixtures are under `probes/fixtures/service/`.
+
+| # | Claim | Verdict | Evidence |
+|---|---|---|---|
+| A1 | After a Git build has tagged `<appName>:latest`, `docker.getConfig` with the service's full id, and with the short id `swarm.getNodeApps` prints, returns the service. | confirmed | The app name read `image` (`docker.getConfig.git-app-name.json`). The running task read `task` with `ServiceID` set (`docker.getConfig.git-task.json`); that id read `service` with `ID` equal to it: true, `Spec.Name` equal to the app name: true (`docker.getConfig.service-by-id.json`). `swarm.getNodeApps` listed the service under an id of 12 characters, a prefix of the full id: true; that short id read `service` with the full `ID`: true (`docker.getConfig.service-by-prefix.json`). |
+| A2 | `swarm.getNodeApps` returns one object per service with `ID` and `Name`, and is not empty on a running Dokploy host. | confirmed | Before the first deploy it listed 1 service(s): `dokploy` (`swarm.getNodeApps.before-deploy.json`). After the deploys: `alchemy-test-svc-docker-m6uixt`, `alchemy-test-svc-git-m1joxa`, `dokploy` (`swarm.getNodeApps.after-deploy.json`). After `application.delete`: `alchemy-test-svc-docker-m6uixt`, `dokploy`; the deleted app listed: false (`swarm.getNodeApps.after-delete.json`). From source: the listing is `docker service ls` without `--no-trunc`, drops every name starting `dokploy-`, and answers `[]` on any error, so a list without a name proves nothing when it is empty, and nothing at all for a `dokploy-` name. |
+| Owner | Dokploy puts the application id on its service as the container label `dokploy.application.id`. | confirmed | The Docker source's service, read by name, carries it equal to its application id: true (`docker.getConfig.docker-by-name.json`). The Git source's, read by id: true (`docker.getConfig.service-by-id.json`). |
+
+| Topic | Evidence |
+|---|---|
+| Before the first deploy | `docker.getConfig` with the app name read `nothing` (`docker.getConfig.before-deploy.json`), and `docker.getServiceContainersByAppName` listed 0 task(s) (`docker.getServiceContainersByAppName.before-deploy.json`). |
+| Tasks of a Git build | running/Running (`docker.getServiceContainersByAppName.git.json`). |
+| `swarm.getNodes` | 1 node(s) (`swarm.getNodes.json`). From source: `docker node ls`; any stderr answers nothing and an exception answers nothing either, so an unreadable inventory is an empty body, never a list. |
+| Scaled to zero | After `application.stop` the service id read `service` with replicas `0` (`docker.getConfig.stopped.json`); the tasks: none (`docker.getServiceContainersByAppName.stopped.json`). |
+| Deleted | After `application.delete` the full id read `nothing` (`docker.getConfig.stale-id.json`) and the short id `nothing`; the tasks: none (`docker.getServiceContainersByAppName.deleted.json`). |
+| Patches | `patch.byEntityId` answered [] for an application without patches (`patch.byEntityId.none.json`); after `patch.create` it listed the patch with `enabled` `true` (`patch.byEntityId.enabled.json`), and after `patch.toggleEnabled` `false` (`patch.byEntityId.disabled.json`). The patch content is a canary and is not kept. |
+| `application.one` of a built Git app | Recorded with the Git, build, registry, build server, Swarm and mount fields (`application.one.git-built.json`). |
+
+After the run `project.all` listed 0 project(s) starting `alchemy-test-svc-`.

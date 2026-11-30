@@ -1,0 +1,28 @@
+{
+  "operation": "swarm.getNodeApps",
+  "variant": "after-deploy",
+  "method": "GET",
+  "path": "/api/swarm.getNodeApps",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 415,
+  "kept": ["$[].ID", "$[].Name"],
+  "sample": [
+    {
+      "ID": "wortgjpuri7i",
+      "Name": "alchemy-test-svc-docker-m6uixt"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].ID": "string",
+    "$[].Image": "string",
+    "$[].Mode": "string",
+    "$[].Name": "string",
+    "$[].Ports": "string",
+    "$[].Replicas": "string"
+  }
+}

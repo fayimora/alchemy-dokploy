@@ -15,44 +15,59 @@ export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
 export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
 
 /**
- * `RESULTS.md` holds the output of three scripts. probes/run.ts writes the
- * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING} and
- * probes/application-extras.ts the part from {@link EXTRAS_HEADING}; each
+ * `RESULTS.md` holds the output of four scripts. probes/run.ts writes the
+ * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING},
+ * probes/application-extras.ts the part from {@link EXTRAS_HEADING} and
+ * probes/service-identity.ts the part from {@link SERVICE_HEADING}; each
  * keeps the others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
 export const EXTRAS_HEADING = "## Application extras probes";
+export const SERVICE_HEADING = "## Service identity probes";
 
 export interface Results {
   readonly main: string;
   readonly deploy: string;
   readonly extras: string;
+  readonly service: string;
 }
 
-/** The current `RESULTS.md`, split at {@link DEPLOY_HEADING} and {@link EXTRAS_HEADING}. */
+const PARTS = [
+  ["deploy", DEPLOY_HEADING],
+  ["extras", EXTRAS_HEADING],
+  ["service", SERVICE_HEADING],
+] as const;
+
+/** The current `RESULTS.md`, split at the part headings. */
 export const readResults = (): Results => {
   let text: string;
   try {
     text = readFileSync(RESULTS_PATH, "utf8");
   } catch {
-    return { main: "", deploy: "", extras: "" };
+    return { main: "", deploy: "", extras: "", service: "" };
   }
-  const cut = (heading: string): number => {
+  const starts = PARTS.map(([name, heading]) => {
     const index = text.indexOf(`\n${heading}\n`);
-    return index === -1 ? text.length : index + 1;
+    return { name, at: index === -1 ? text.length : index + 1 };
+  });
+  // Each part runs to the next heading that follows it.
+  const end = (at: number) =>
+    Math.min(text.length, ...starts.filter((start) => start.at > at).map((start) => start.at));
+  const part = (name: (typeof PARTS)[number][0]) => {
+    const at = starts.find((start) => start.name === name)!.at;
+    return text.slice(at, end(at));
   };
-  const deployAt = cut(DEPLOY_HEADING);
-  const extrasAt = cut(EXTRAS_HEADING);
   return {
-    main: text.slice(0, Math.min(deployAt, extrasAt)),
-    deploy: deployAt < text.length ? text.slice(deployAt, Math.max(extrasAt, deployAt)) : "",
-    extras: extrasAt < text.length ? text.slice(extrasAt) : "",
+    main: text.slice(0, Math.min(...starts.map((start) => start.at))),
+    deploy: part("deploy"),
+    extras: part("extras"),
+    service: part("service"),
   };
 };
 
 /** Join the parts of `RESULTS.md` in their order, one blank line apart. */
 export const joinResults = (results: Results): string =>
-  [results.main, results.deploy, results.extras]
+  [results.main, results.deploy, results.extras, results.service]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")
     .join("\n\n")
@@ -266,21 +281,18 @@ export const fieldTypes = (value: unknown): Record<string, string> => {
 
 type Token = { readonly key: string } | { readonly element: true };
 
+// `.name`, `["a key.with dots"]` or `[]` for every element.
+const SEGMENT = /\.([^.[\]"]+)|\["([^"]+)"\]|(\[\])/gy;
+
 const parsePath = (path: string): ReadonlyArray<Token> => {
-  if (path !== "$" && !path.startsWith("$.") && !path.startsWith("$[")) {
-    throw new Error(`a kept path must start with $: ${path}`);
-  }
+  if (!path.startsWith("$")) throw new Error(`a kept path must start with $: ${path}`);
   const tokens: Array<Token> = [];
-  for (const part of path.slice(1).split(".")) {
-    if (part === "") continue;
-    let name = part;
-    let elements = 0;
-    while (name.endsWith("[]")) {
-      name = name.slice(0, -2);
-      elements++;
-    }
-    if (name !== "") tokens.push({ key: name });
-    for (let index = 0; index < elements; index++) tokens.push({ element: true });
+  SEGMENT.lastIndex = 1;
+  while (SEGMENT.lastIndex < path.length) {
+    const match = SEGMENT.exec(path);
+    if (match === null) throw new Error(`a kept path is malformed: ${path}`);
+    const key = match[1] ?? match[2];
+    tokens.push(key === undefined ? { element: true } : { key });
   }
   return tokens;
 };

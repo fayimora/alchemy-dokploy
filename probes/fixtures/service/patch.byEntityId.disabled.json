@@ -1,0 +1,34 @@
+{
+  "operation": "patch.byEntityId",
+  "variant": "disabled",
+  "method": "GET",
+  "path": "/api/patch.byEntityId",
+  "request": {
+    "id": "SIyhf7EFFoXfnoiTMy1fG",
+    "type": "application"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 280,
+  "kept": ["$[].enabled", "$[].type"],
+  "sample": [
+    {
+      "enabled": false,
+      "type": "create"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].patchId": "string",
+    "$[].type": "string",
+    "$[].filePath": "string",
+    "$[].enabled": "boolean",
+    "$[].content": "string",
+    "$[].createdAt": "string",
+    "$[].updatedAt": "string",
+    "$[].applicationId": "string",
+    "$[].composeId": "null"
+  }
+}

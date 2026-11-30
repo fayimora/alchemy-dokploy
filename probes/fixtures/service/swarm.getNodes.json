@@ -1,0 +1,31 @@
+{
+  "operation": "swarm.getNodes",
+  "method": "GET",
+  "path": "/api/swarm.getNodes",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 185,
+  "kept": ["$[].Status", "$[].Availability", "$[].ManagerStatus", "$[].EngineVersion"],
+  "sample": [
+    {
+      "Status": "Ready",
+      "Availability": "Active",
+      "ManagerStatus": "Leader",
+      "EngineVersion": "28.5.0"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].Availability": "string",
+    "$[].EngineVersion": "string",
+    "$[].Hostname": "string",
+    "$[].ID": "string",
+    "$[].ManagerStatus": "string",
+    "$[].Self": "boolean",
+    "$[].Status": "string",
+    "$[].TLSStatus": "string"
+  }
+}

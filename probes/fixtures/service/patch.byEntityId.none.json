@@ -1,0 +1,19 @@
+{
+  "operation": "patch.byEntityId",
+  "variant": "none",
+  "method": "GET",
+  "path": "/api/patch.byEntityId",
+  "request": {
+    "id": "SIyhf7EFFoXfnoiTMy1fG",
+    "type": "application"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$"],
+  "sample": [],
+  "fields": {
+    "$": "array (empty)"
+  }
+}

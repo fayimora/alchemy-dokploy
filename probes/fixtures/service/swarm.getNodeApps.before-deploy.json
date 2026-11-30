@@ -1,0 +1,28 @@
+{
+  "operation": "swarm.getNodeApps",
+  "variant": "before-deploy",
+  "method": "GET",
+  "path": "/api/swarm.getNodeApps",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 122,
+  "kept": ["$[].ID", "$[].Name"],
+  "sample": [
+    {
+      "ID": "j0x6f6it4nja",
+      "Name": "dokploy"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].ID": "string",
+    "$[].Image": "string",
+    "$[].Mode": "string",
+    "$[].Name": "string",
+    "$[].Ports": "string",
+    "$[].Replicas": "string"
+  }
+}

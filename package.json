@@ -48,6 +48,7 @@
     "probes": "node probes/run.ts && oxfmt probes/fixtures",
     "probes:deploy": "node probes/deploy.ts && oxfmt probes/fixtures/deploy",
     "probes:extras": "node probes/application-extras.ts && oxfmt probes/fixtures/extras",
+    "probes:service": "node probes/service-identity.ts && oxfmt probes/fixtures/service",
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:live": "vitest run --project live",
