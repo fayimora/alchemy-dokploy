@@ -1,6 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
 import type { ServiceSettings } from "../src/api/docker.ts";
-import { runsColumn, runsLabels, runsSettings, type SwarmSettings } from "../src/internal/Swarm.ts";
+import {
+  runsColumn,
+  runsLabels,
+  runsSettings,
+  SWARM,
+  SWARM_KEYS,
+  type SwarmSettings,
+} from "../src/internal/Swarm.ts";
 import { fixtureReply } from "./fakeDokploy.ts";
 
 // The settings Dokploy stored and the service Docker reported, from the
@@ -50,6 +57,14 @@ const KEYS = [
 
 const only = (settings: SwarmSettings, key: (typeof KEYS)[number]): SwarmSettings => ({
   [key]: settings[key],
+});
+
+describe("SWARM", () => {
+  it("names each setting the stored row holds and the service runs", () => {
+    expect(SWARM_KEYS).toEqual(KEYS);
+    const body = fixtureReply("extras/application.one.swarm-set").body as Record<string, unknown>;
+    for (const key of KEYS) expect(body[SWARM[key].column]).toEqual(set[key]);
+  });
 });
 
 describe("runsSettings", () => {

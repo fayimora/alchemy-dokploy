@@ -48,16 +48,23 @@ import {
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
+  ApplicationInvalidProps,
+  checkGit,
   gitRollout,
+  type GitInput,
+  invalid,
   liveGit,
   liveSource,
   publishesCheckout,
-  sourceOf,
-  type ApplicationBuild,
+  sourceChange,
+  sourceChanged,
   type ApplicationSource,
+  type DesiredGit,
+  type DesiredSource,
   type GitRollout,
-  type GitSource,
 } from "./internal/Source.ts";
+
+export { ApplicationInvalidProps };
 import {
   checkpointAttributes,
   duringReplacement,
@@ -68,8 +75,10 @@ import {
 import {
   canonical,
   revisionOf,
-  runsColumn,
   samePlacement,
+  SWARM,
+  SWARM_KEYS,
+  type SwarmKey,
   type SwarmSettings,
 } from "./internal/Swarm.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -517,16 +526,6 @@ export type Application = Resource<
  */
 export const Application = Resource<Application>(TYPE);
 
-/** A prop is invalid. Nothing was written. */
-export class ApplicationInvalidProps extends Data.TaggedError("Dokploy.ApplicationInvalidProps")<{
-  readonly field: string;
-  readonly reason: string;
-}> {
-  override get message() {
-    return `The ${this.field} prop of a Dokploy application ${this.reason}. Nothing was written.`;
-  }
-}
-
 /** More than one application could be this resource, so none is claimed. */
 export class ApplicationOwnershipAmbiguous extends Data.TaggedError(
   "Dokploy.ApplicationOwnershipAmbiguous",
@@ -793,17 +792,8 @@ export class ApplicationRenameUnsupported extends Data.TaggedError(
   }
 }
 
-/** A Git source, checked and in the form Dokploy stores it. */
-export interface DesiredGit extends GitSource {
-  readonly revision: string | null;
-}
-
 /** The props, checked and in the form Dokploy stores them. */
-export interface DesiredApplication {
-  /** The Docker image, or `""` for a Git source. */
-  readonly image: string;
-  /** The Git source, or `undefined` for a Docker image. */
-  readonly git: DesiredGit | undefined;
+export interface DesiredApplication extends DesiredSource {
   /** `undefined` when the props leave the env-file setting to the default. */
   readonly envFile: boolean | undefined;
   readonly command: string | null;
@@ -820,8 +810,6 @@ export interface DesiredApplication {
   readonly timeout: Duration.Duration;
   readonly settle: Duration.Duration;
 }
-
-const invalid = (field: string, reason: string) => new ApplicationInvalidProps({ field, reason });
 
 const isPortNumber = (value: unknown) =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535;
@@ -858,122 +846,6 @@ const nanoCpus = (field: string, cores: number | undefined) => {
 
 const plain = (value: string | Redacted.Redacted<string>) =>
   Redacted.isRedacted(value) ? Redacted.value(value) : value;
-
-// Dokploy's own rules for these fields (v0.31.4): `application.update`
-// takes them as plain strings and checks them only at build time.
-const BRANCH = /^[a-zA-Z0-9._\-/#]+$/;
-const BUILD_PATH = /^[a-zA-Z0-9._@+/][a-zA-Z0-9._@+/-]*$/;
-const BUILD_TOKEN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
-
-/** A path Dokploy builds from: letters, digits and `. _ - @ + /`, with no `..` part. */
-const buildPath = (field: string, value: unknown) => {
-  if (value === undefined) return Effect.succeed(null);
-  return typeof value === "string" && BUILD_PATH.test(value) && !value.split("/").includes("..")
-    ? Effect.succeed(value)
-    : Effect.fail(
-        invalid(field, "must be a path of letters, digits and . _ - @ + /, with no .. part"),
-      );
-};
-
-/** A word Dokploy passes to a builder: letters, digits and `. _ -`. */
-const buildToken = (field: string, value: unknown) => {
-  if (value === undefined) return Effect.succeed(null);
-  return typeof value === "string" && BUILD_TOKEN.test(value)
-    ? Effect.succeed(value)
-    : Effect.fail(
-        invalid(
-          field,
-          "must be letters, digits, dots, underscores and hyphens, from a letter or digit",
-        ),
-      );
-};
-
-/** A build type's settings as Dokploy stores them, with the row's defaults. */
-const checkBuild = Effect.fn(function* (build: ApplicationBuildProps | undefined) {
-  const unused = {
-    dockerfile: "Dockerfile",
-    dockerContextPath: null,
-    dockerBuildStage: null,
-    herokuVersion: null,
-    railpackVersion: null,
-    publishDirectory: null,
-    isStaticSpa: false,
-  };
-  switch (build?.type) {
-    case "dockerfile":
-      return {
-        ...unused,
-        buildType: "dockerfile",
-        dockerfile: (yield* buildPath("source.build.dockerfile", build.dockerfile)) ?? "Dockerfile",
-        dockerContextPath: yield* buildPath("source.build.context", build.context),
-        dockerBuildStage: yield* buildToken("source.build.target", build.target),
-      } satisfies ApplicationBuild;
-    case "nixpacks":
-      return {
-        ...unused,
-        buildType: "nixpacks",
-        publishDirectory: yield* buildPath("source.build.publishDirectory", build.publishDirectory),
-      } satisfies ApplicationBuild;
-    case "railpack":
-      return {
-        ...unused,
-        buildType: "railpack",
-        railpackVersion: (yield* buildToken("source.build.version", build.version)) ?? "0.15.4",
-      } satisfies ApplicationBuild;
-    case "heroku":
-      return {
-        ...unused,
-        buildType: "heroku_buildpacks",
-        herokuVersion: (yield* buildToken("source.build.version", build.version)) ?? "24",
-      } satisfies ApplicationBuild;
-    case "paketo":
-      return { ...unused, buildType: "paketo_buildpacks" } satisfies ApplicationBuild;
-    case "static":
-      if (build.spa !== undefined && typeof build.spa !== "boolean") {
-        return yield* invalid("source.build.spa", "must be a boolean");
-      }
-      return {
-        ...unused,
-        buildType: "static",
-        publishDirectory: yield* buildPath("source.build.publishDirectory", build.publishDirectory),
-        isStaticSpa: build.spa ?? false,
-      } satisfies ApplicationBuild;
-    default:
-      return yield* invalid(
-        "source.build.type",
-        "must be dockerfile, nixpacks, railpack, heroku, paketo or static",
-      );
-  }
-});
-
-/** A Git source as Dokploy stores it. */
-type GitInput = Omit<Partial<ApplicationGitSource>, "type">;
-
-const checkGit = Effect.fn(function* (source: GitInput) {
-  if (typeof source.url !== "string" || !ApplicationApi.isAcceptedGitUrl(source.url)) {
-    return yield* invalid(
-      "source.url",
-      "must be an https URL with a host and no user info, query, fragment or whitespace",
-    );
-  }
-  if (typeof source.branch !== "string" || !BRANCH.test(source.branch)) {
-    return yield* invalid("source.branch", "must be a branch of letters, digits and . _ - / #");
-  }
-  if (source.submodules !== undefined && typeof source.submodules !== "boolean") {
-    return yield* invalid("source.submodules", "must be a boolean");
-  }
-  if (source.revision !== undefined && typeof source.revision !== "string") {
-    return yield* invalid("source.revision", "must be a string");
-  }
-  return {
-    url: source.url,
-    branch: source.branch,
-    buildPath: (yield* buildPath("source.buildPath", source.buildPath)) ?? "/",
-    submodules: source.submodules ?? false,
-    build: yield* checkBuild(source.build),
-    revision: source.revision ?? null,
-  } satisfies DesiredGit;
-});
 
 /** A duration of zero or more in whole nanoseconds, as Docker takes it. */
 const nanoseconds = (field: string, input: Duration.Input | undefined) => {
@@ -1333,15 +1205,6 @@ export const fingerprintOf = (
   ...(swarm === undefined ? {} : { swarm }),
 });
 
-const SWARM_KEYS = [
-  "healthCheck",
-  "restartPolicy",
-  "updateConfig",
-  "rollbackConfig",
-  "placement",
-  "stopGracePeriod",
-] as const;
-
 /**
  * The fingerprint's `swarm` component: each setting `swarm` manages and
  * the managed labels, and the last value of each one the props leave out,
@@ -1480,17 +1343,6 @@ const limitsOf = (live: ApplicationApi.ApplicationDetail): ApplicationLimits => 
 
 const LIMITS = ["memoryLimit", "memoryReservation", "cpuLimit", "cpuReservation"] as const;
 
-const SWARM_COLUMNS = {
-  healthCheck: "healthCheckSwarm",
-  restartPolicy: "restartPolicySwarm",
-  updateConfig: "updateConfigSwarm",
-  rollbackConfig: "rollbackConfigSwarm",
-  placement: "placementSwarm",
-  stopGracePeriod: "stopGracePeriodSwarm",
-} as const;
-
-type SwarmKey = (typeof SWARM_KEYS)[number];
-
 /** The keys of the settings `swarm` manages. */
 const managedKeys = (swarm: SwarmSettings): ReadonlyArray<SwarmKey> =>
   SWARM_KEYS.filter((key) => swarm[key] !== undefined);
@@ -1499,7 +1351,7 @@ const managedKeys = (swarm: SwarmSettings): ReadonlyArray<SwarmKey> =>
 const swarmOf = (
   live: ApplicationApi.ApplicationDetail,
   keys: ReadonlyArray<SwarmKey>,
-): ApplicationSwarm => Object.fromEntries(keys.map((key) => [key, live[SWARM_COLUMNS[key]]]));
+): ApplicationSwarm => Object.fromEntries(keys.map((key) => [key, live[SWARM[key].column]]));
 
 /** The managed Swarm settings in `swarm` that differ from `live`, each written whole. */
 const changedSwarm = (live: ApplicationSwarm, swarm: SwarmSettings): ApplicationApi.UpdateBuild =>
@@ -1507,7 +1359,7 @@ const changedSwarm = (live: ApplicationSwarm, swarm: SwarmSettings): Application
     SWARM_KEYS.flatMap((key) =>
       swarm[key] === undefined || canonical(swarm[key]) === canonical(live[key])
         ? []
-        : [[SWARM_COLUMNS[key], swarm[key]]],
+        : [[SWARM[key].column, swarm[key]]],
     ),
   );
 
@@ -2077,7 +1929,7 @@ const converge = Effect.fn(function* (input: Converge) {
     const stays =
       service === undefined
         ? samePlacement(next, live.placementSwarm, live.mountCount)
-        : runsColumn("placement", next, service.settings.placement, live.mountCount);
+        : SWARM.placement.runs(next, service.settings.placement, live.mountCount);
     if (!stays) return yield* new ApplicationUnsupported({ applicationId, field: "placement" });
   }
 
@@ -2253,35 +2105,6 @@ const converge = Effect.fn(function* (input: Converge) {
 });
 
 /**
- * The source, build and env-file columns to write so that the row holds
- * what `desired` names, or none when it already does. A Git source is
- * written whole, with the env-file setting, so the row never holds a
- * buildable source with another one.
- */
-const sourceChange = (
-  live: ApplicationApi.ApplicationDetail,
-  desired: DesiredApplication,
-  envFile: boolean,
-): ApplicationApi.UpdateBuild => {
-  const { git } = desired;
-  if (git === undefined) {
-    return live.sourceType === "docker" && live.dockerImage === desired.image
-      ? {}
-      : { sourceType: "docker", dockerImage: desired.image };
-  }
-  if (sameJson(liveSource(live), sourceOf(git)) && live.createEnvFile === envFile) return {};
-  return {
-    sourceType: "git",
-    customGitUrl: git.url,
-    customGitBranch: git.branch,
-    customGitBuildPath: git.buildPath,
-    enableSubmodules: git.submodules,
-    ...git.build,
-    createEnvFile: envFile,
-  };
-};
-
-/**
  * Fail before anything is written unless a Git source can be built and
  * deployed here: the env file off when the build publishes the checkout,
  * a Swarm of exactly one node, since the image stays where it was built,
@@ -2437,14 +2260,6 @@ export const ApplicationProvider = () =>
           portsComponent(output.ports.map(({ portId: _, ...port }) => port)),
         );
       const envFile = desired.envFile ?? (output.adopted ? output.envFile : false);
-      const sourceChanged =
-        desired.git === undefined
-          ? desired.image !== output.image || !sameJson(output.source, { type: "docker" })
-          : !sameJson(output.source, sourceOf(desired.git)) ||
-            !sameJson(
-              output.rollout?.source,
-              gitRollout(desired.git, envFile, desired.git.revision),
-            );
       // A managed Swarm setting changed when the row holds another value,
       // or the last rollout deployed another one.
       const swarmChanged =
@@ -2469,7 +2284,11 @@ export const ApplicationProvider = () =>
       const changed =
         (news.name !== undefined && news.name !== output.name) ||
         (news.description !== undefined && news.description !== output.description) ||
-        sourceChanged ||
+        sourceChanged(
+          { image: output.image, source: output.source, rollout: output.rollout?.source },
+          desired,
+          envFile,
+        ) ||
         output.envFile !== envFile ||
         desired.command !== output.command ||
         !sameJson(desired.args, output.args) ||

@@ -164,6 +164,8 @@ const deployWhoami = (application: ApplicationApi.ApplicationRow) =>
         env: undefined,
         ports: undefined,
         removedPorts: [],
+        swarm: undefined,
+        labels: undefined,
       },
       timeout: "2 minutes",
       settle: "3 seconds",

@@ -320,13 +320,15 @@ export interface RuntimeConfig {
   /** Keys, as `published/protocol`, of managed ports the deploy removed, which it must not publish. */
   readonly removedPorts: ReadonlyArray<string>;
   /** Managed Swarm settings, each compared whole, or `undefined` when none are managed. */
-  readonly swarm?: {
-    readonly settings: SwarmSettings;
-    /** The application's mounts decide Dokploy's default placement. */
-    readonly mountCount: number;
-  };
+  readonly swarm:
+    | {
+        readonly settings: SwarmSettings;
+        /** The application's mounts decide Dokploy's default placement. */
+        readonly mountCount: number;
+      }
+    | undefined;
   /** Managed container labels, or `undefined` when none are managed. */
-  readonly labels?: LabelCheck;
+  readonly labels: LabelCheck | undefined;
 }
 
 /** What one rollout must reach. */
@@ -392,7 +394,7 @@ export interface Policy {
   readonly title: string;
   readonly image: string;
   readonly replicas: number;
-  readonly config?: RuntimeConfig;
+  readonly config: RuntimeConfig;
   readonly baseline: Baseline;
   /** When the drain began, by the monotonic clock. */
   readonly drainStartedAt: bigint;
@@ -623,7 +625,7 @@ export const judge = (
   if (
     service.image !== policy.image ||
     service.replicas !== policy.replicas ||
-    (policy.config !== undefined && !runsConfig(service, policy.config))
+    !runsConfig(service, policy.config)
   ) {
     return failed("config-changed");
   }

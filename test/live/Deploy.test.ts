@@ -100,6 +100,8 @@ const deploy = <E = never, R = never>(
         env: undefined,
         ports: undefined,
         removedPorts: [],
+        swarm: undefined,
+        labels: undefined,
       },
       ...extra,
     });
@@ -184,6 +186,8 @@ test.provider(
               env: undefined,
               ports: undefined,
               removedPorts: [],
+              swarm: undefined,
+              labels: undefined,
             },
             // A dashboard edit after this deploy wrote its config; the job
             // Dokploy runs reads the row and deploys the edit.

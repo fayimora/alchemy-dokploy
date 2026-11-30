@@ -70,6 +70,18 @@ const NO_LIMITS = {
   cpuReservation: null,
 };
 
+// What a service with no command, limits, Swarm settings or labels runs.
+const NO_CONFIG: RuntimeConfig = {
+  command: null,
+  args: null,
+  resources: NO_LIMITS,
+  env: undefined,
+  ports: undefined,
+  removedPorts: [],
+  swarm: undefined,
+  labels: undefined,
+};
+
 const NO_SETTINGS: Service["settings"] = {
   healthCheck: undefined,
   restartPolicy: undefined,
@@ -124,6 +136,7 @@ const policy = (change: Partial<Policy> = {}): Policy => ({
   title: TITLE,
   image: IMAGE,
   replicas: 1,
+  config: NO_CONFIG,
   baseline: { rowIds: ["old"], forceUpdate: -1 },
   drainStartedAt: 0n,
   queueTimeout: Duration.minutes(5),
@@ -378,6 +391,8 @@ describe("judge", () => {
     env: Redacted.make(["MODE=new", "TOKEN=secret-value"]),
     ports: [{ published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
     removedPorts: [],
+    swarm: undefined,
+    labels: undefined,
   };
   const running = service(0, {
     command: "/whoami",
@@ -669,14 +684,7 @@ describe("judge by service id and latched row", () => {
   });
 
   it("fails a managed Swarm setting or label the service does not run as a config change", () => {
-    const base: RuntimeConfig = {
-      command: null,
-      args: null,
-      resources: NO_LIMITS,
-      env: undefined,
-      ports: undefined,
-      removedPorts: [],
-    };
+    const base = NO_CONFIG;
     const restart = { Condition: "on-failure", Delay: 1_000_000_000, MaxAttempts: 3, Window: 0 };
     const runs = service(0, {
       labels: { "dokploy.application.id": APP, team: "web" },
@@ -771,14 +779,7 @@ const INPUT: RolloutInput = {
   logicalId: "Web",
   image: IMAGE,
   replicas: 1,
-  config: {
-    command: null,
-    args: null,
-    resources: NO_LIMITS,
-    env: undefined,
-    ports: undefined,
-    removedPorts: [],
-  },
+  config: NO_CONFIG,
 };
 
 /** Drain, then roll out, with the clock advanced far enough for any verdict. */

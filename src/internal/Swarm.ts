@@ -8,8 +8,8 @@ import type { ServiceSettings } from "../api/docker.ts";
 
 type Fields = Readonly<Record<string, unknown>>;
 
-/** A managed Swarm setting column. */
-export type SwarmColumn = Exclude<keyof ServiceSettings, "stopGracePeriod">;
+/** A managed Swarm setting that is an object Docker reports field by field. */
+type SwarmColumn = Exclude<keyof ServiceSettings, "stopGracePeriod">;
 
 /**
  * The Swarm settings a deploy must leave on the service, in Dokploy's
@@ -118,29 +118,77 @@ export const runsColumn = (
 export const samePlacement = (a: Fields | null, b: Fields | null, mountCount: number): boolean =>
   runsColumn("placement", a, b ?? dokployDefault("placement", mountCount), mountCount);
 
-const COLUMNS: ReadonlyArray<SwarmColumn> = [
-  "healthCheck",
-  "restartPolicy",
-  "updateConfig",
-  "rollbackConfig",
-  "placement",
-];
+/** A managed Swarm setting, by its prop's name. */
+export type SwarmKey = keyof SwarmSettings;
+
+/** How one managed Swarm setting is stored, written and checked. */
+export interface SwarmSetting<K extends SwarmKey & keyof ServiceSettings> {
+  /** The application row's column, which Dokploy writes to the service whole. */
+  readonly column: `${K}Swarm`;
+  /** Whether the service runs `wanted`, as Dokploy stores it; `null` is Dokploy's default. */
+  readonly runs: (
+    wanted: NonNullable<SwarmSettings[K]> | null,
+    running: ServiceSettings[K],
+    mountCount: number,
+  ) => boolean;
+}
+
+/**
+ * Every managed Swarm setting. Planning, the config write and the
+ * waiter's check all read this one table, so a setting is never written
+ * without being checked on the service, and adding one needs its column,
+ * its check and the field the service decoder reads.
+ */
+export const SWARM: { readonly [K in SwarmKey]: SwarmSetting<K> } = {
+  healthCheck: {
+    column: "healthCheckSwarm",
+    runs: (wanted, running, mountCount) => runsColumn("healthCheck", wanted, running, mountCount),
+  },
+  restartPolicy: {
+    column: "restartPolicySwarm",
+    runs: (wanted, running, mountCount) => runsColumn("restartPolicy", wanted, running, mountCount),
+  },
+  updateConfig: {
+    column: "updateConfigSwarm",
+    runs: (wanted, running, mountCount) => runsColumn("updateConfig", wanted, running, mountCount),
+  },
+  rollbackConfig: {
+    column: "rollbackConfigSwarm",
+    runs: (wanted, running, mountCount) =>
+      runsColumn("rollbackConfig", wanted, running, mountCount),
+  },
+  placement: {
+    column: "placementSwarm",
+    runs: (wanted, running, mountCount) => runsColumn("placement", wanted, running, mountCount),
+  },
+  stopGracePeriod: {
+    column: "stopGracePeriodSwarm",
+    // Docker leaves a period of 0 out of what it reports.
+    runs: (wanted, running) =>
+      (wanted === 0 && running === undefined) ||
+      (wanted ?? DOCKER_STOP_GRACE) === (running ?? DOCKER_STOP_GRACE),
+  },
+};
+
+/** The managed Swarm settings, in the order the table lists them. */
+export const SWARM_KEYS = Object.keys(SWARM) as ReadonlyArray<SwarmKey>;
+
+const runsSetting = <K extends SwarmKey>(
+  key: K,
+  wanted: SwarmSettings[K],
+  running: ServiceSettings[K],
+  mountCount: number,
+) => {
+  const setting: SwarmSetting<K> = SWARM[key];
+  return wanted === undefined || setting.runs(wanted, running, mountCount);
+};
 
 /** Whether the service runs every managed Swarm setting. */
 export const runsSettings = (
   settings: SwarmSettings,
   running: ServiceSettings,
   mountCount: number,
-): boolean =>
-  COLUMNS.every(
-    (column) =>
-      settings[column] === undefined ||
-      runsColumn(column, settings[column], running[column], mountCount),
-  ) &&
-  (settings.stopGracePeriod === undefined ||
-    (settings.stopGracePeriod === 0 && running.stopGracePeriod === undefined) ||
-    (settings.stopGracePeriod ?? DOCKER_STOP_GRACE) ===
-      (running.stopGracePeriod ?? DOCKER_STOP_GRACE));
+): boolean => SWARM_KEYS.every((key) => runsSetting(key, settings[key], running[key], mountCount));
 
 /** Whether the containers carry each present label and none of the absent ones. */
 export const runsLabels = (check: LabelCheck, labels: Readonly<Record<string, string>>): boolean =>
