@@ -1,5 +1,5 @@
 import type { DokployOpContext } from "@distilled.cloud/dokploy";
-import { Data, Duration, Effect } from "effect";
+import { Data, Duration, Effect, Result } from "effect";
 import * as ComposeApi from "../api/compose.ts";
 import type { ComposeNotFound } from "../api/compose.ts";
 import * as DeploymentApi from "../api/deployment.ts";
@@ -86,7 +86,7 @@ export class ComposeDeploymentFailed extends Data.TaggedError("Dokploy.ComposeDe
   /** The service's container count the file asks for, and how many run this deploy, for `wrong-count`. */
   readonly expected?: number;
   readonly found?: number;
-  /** Short ids of this Compose's containers that still run, when the row failed. */
+  /** Short ids of this Compose's containers that still run, when the row failed and they could be read. */
   readonly running?: ReadonlyArray<string>;
   /** Those of `running` that ran before the deploy was sent, so came from an earlier deploy. */
   readonly earlier?: ReadonlyArray<string>;
@@ -554,8 +554,9 @@ const queueFailure = (
  *
  * - Our job and row are told apart from competitors' and followed until
  *   our row is final by {@link attribute} and {@link progress}. A row that
- *   ends `error` or `cancelled` fails, naming the containers that still
- *   run, and those of them listed before the send as an earlier deploy's.
+ *   ends `error` or `cancelled` fails, even when the containers could not
+ *   be read. When they were, it names those that still run, and those of
+ *   them listed before the send as an earlier deploy's.
  * - Once our row is `done`, a poll counts only when Dokploy listed the
  *   project's containers and each was inspected; an empty list never
  *   counts.
@@ -593,7 +594,8 @@ export const judgeCompose = (
   if (step._tag === "Waiting") return proceed({ ...memory, ...step.memory });
   const { containers } = observation;
   if (step._tag === "RowFailed") {
-    const running = (containers ?? []).filter(
+    // The containers that still run are named when this poll read them all.
+    const running = containers?.filter(
       (container) =>
         isOwnContainer(policy, container) && !isOneOff(container) && container.status === "running",
     );
@@ -605,8 +607,12 @@ export const judgeCompose = (
         deploymentId: step.row.deploymentId,
         status: step.status,
         reason: step.status === "error" ? "deployment-error" : "deployment-cancelled",
-        running: ids(running),
-        earlier: ids(running.filter((container) => policy.restarts.has(container.id))),
+        ...(running === undefined
+          ? {}
+          : {
+              running: ids(running),
+              earlier: ids(running.filter((container) => policy.restarts.has(container.id))),
+            }),
       }),
     );
   }
@@ -774,10 +780,10 @@ export const rolloutCompose = <E, R, E2 = never, R2 = never>(
   runRollout<
     QueueJob,
     ReadonlyArray<Container>,
-    ReadonlyArray<Container> | undefined,
+    Result.Result<ReadonlyArray<Container> | undefined, E>,
     ComposeMemory,
     ComposeRolloutSucceeded,
-    ComposeRolloutFailure,
+    ComposeRolloutFailure | E,
     E | E2 | ComposeContainersUnverifiable,
     R | R2
   >(queueReads(reads, input.composeId), {
@@ -807,11 +813,21 @@ export const rolloutCompose = <E, R, E2 = never, R2 = never>(
       return {
         memory: initialComposeMemory(sent.competitorJobs),
         poll: () =>
-          Effect.map(readInventory(reads, input.appName), (inventory) =>
-            inventory._tag === "Complete" ? inventory.containers : undefined,
+          Effect.result(
+            Effect.map(readInventory(reads, input.appName), (inventory) =>
+              inventory._tag === "Complete" ? inventory.containers : undefined,
+            ),
           ),
-        judge: ({ rows, jobs }, containers, memory, now) =>
-          judgeCompose({ rows, jobs, containers }, memory, policy, now),
+        judge: ({ rows, jobs }, read, memory, now) => {
+          const containers = Result.isSuccess(read) ? read.success : undefined;
+          const verdict = judgeCompose({ rows, jobs, containers }, memory, policy, now);
+          // A verdict reached without the containers, such as our row's
+          // failure, wins over a failed read of them; the containers that
+          // still run are then left out.
+          return Result.isFailure(read) && verdict._tag !== "Failed"
+            ? { _tag: "Failed", error: read.failure }
+            : verdict;
+        },
       };
     },
   });

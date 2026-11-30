@@ -564,12 +564,12 @@ describe("judgeCompose", () => {
 
   it.effect("fails a cancelled row, and a duplicate title", () =>
     Effect.gen(function* () {
-      expect(
-        errorOf(last(judgeEach(() => ({ rows: [row("d1", "cancelled")] }), policy()))),
-      ).toMatchObject({
-        reason: "deployment-cancelled",
-        running: [],
-      });
+      const cancelled = errorOf(
+        last(judgeEach(() => ({ rows: [row("d1", "cancelled")] }), policy())),
+      );
+      expect(cancelled).toMatchObject({ reason: "deployment-cancelled" });
+      // Unread containers are not named.
+      expect(cancelled).not.toHaveProperty("running");
       expect(
         errorOf(
           last(judgeEach(() => ({ rows: [row("d1", "done"), row("d2", "done")] }), policy())),
@@ -632,7 +632,7 @@ const scripted = (world: (title: string | undefined, sentAt: number | undefined)
   return { reads, sends, calls };
 };
 
-const run = (reads: ComposeReads, change: { readonly neverDeployed?: boolean } = {}) =>
+const run = <E>(reads: ComposeReads<E>, change: { readonly neverDeployed?: boolean } = {}) =>
   Effect.gen(function* () {
     const fiber = yield* Effect.forkChild(
       Effect.exit(
@@ -779,6 +779,36 @@ describe("rolloutCompose", () => {
         running: ["1232a1870199", "70a3df258216"],
         earlier: ["1232a1870199", "70a3df258216"],
       });
+    }),
+  );
+
+  it.effect("fails an error row although its containers could not be inspected", () =>
+    Effect.gen(function* () {
+      const old = [yield* web({ revision: OLD_REV }), yield* box({ revision: OLD_REV })];
+      /** The script's reads, with every inspect failing once a row is `status`. */
+      const failingOnce = (status: DeploymentRow["status"]) => {
+        const script = scripted(deployWorld(old, old, status));
+        let failing = false;
+        const reads: ComposeReads<string> = {
+          ...script.reads,
+          rows: (composeId) =>
+            Effect.map(script.reads.rows(composeId), (rows) => {
+              failing = rows.some((item) => item.status === status);
+              return rows;
+            }),
+          inspect: (containerId, appName) =>
+            failing ? Effect.fail("inspect failed") : script.reads.inspect(containerId, appName),
+        };
+        return run(reads);
+      };
+      const error = failureOf(yield* failingOnce("error"));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeDeploymentFailed",
+        reason: "deployment-error",
+      });
+      expect(error).not.toHaveProperty("running");
+      // Behind a done row the read's own error stands.
+      expect(failureOf(yield* failingOnce("done"))).toBe("inspect failed");
     }),
   );
 
