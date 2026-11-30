@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "cen52gzv2ta68zztchyql2ft4"
+    "containerId": "vfsdninf2g4ofak47j7qqeef4"
   },
   "status": 200,
   "contentType": "application/json",
@@ -19,7 +19,7 @@
     "$.Spec.ForceUpdate"
   ],
   "sample": {
-    "CreatedAt": "2026-11-30T02:26:12.642906803Z",
+    "CreatedAt": "2026-11-30T02:46:28.378535433Z",
     "DesiredState": "running",
     "Status": {
       "State": "running"

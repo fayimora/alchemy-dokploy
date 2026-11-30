@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.one",
   "request": {
-    "applicationId": "Fzhy-Xe-hu1aF38rqmB17"
+    "applicationId": "74tu-WLF6cxs8l9VxsZUb"
   },
   "status": 200,
   "contentType": "application/json",
@@ -37,13 +37,13 @@
     "$.ports"
   ],
   "sample": {
-    "applicationId": "Fzhy-Xe-hu1aF38rqmB17",
-    "appName": "alchemy-test-inspect-d10cdz",
+    "applicationId": "74tu-WLF6cxs8l9VxsZUb",
+    "appName": "alchemy-test-inspect-hdvif7",
     "name": "alchemy-test-inspect",
     "description": "deploy probe",
-    "environmentId": "Aw-4jCeAIGdannm9nvAKN",
+    "environmentId": "nHT0ZA294H-O0lJe3sHN3",
     "environment": {
-      "projectId": "JrLT7wf7KWPvxG9PA_PY9",
+      "projectId": "ZlBqODgKuAm_w0DbCxBlb",
       "project": {
         "organizationId": "Q0rhyolKxNbedLPQkai8I"
       }
@@ -66,12 +66,12 @@
     "serverId": null,
     "ports": [
       {
-        "portId": "IuaRJyipIJoTVMpu418xu",
+        "portId": "bqFk_KSBDMbp9KKQ6IUY6",
         "publishedPort": 30080,
         "publishMode": "ingress",
         "targetPort": 80,
         "protocol": "tcp",
-        "applicationId": "Fzhy-Xe-hu1aF38rqmB17"
+        "applicationId": "74tu-WLF6cxs8l9VxsZUb"
       }
     ]
   },

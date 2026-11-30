@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "alchemy-test-inspect-d10cdz"
+    "containerId": "alchemy-test-inspect-hdvif7"
   },
   "status": 200,
   "contentType": "application/json",

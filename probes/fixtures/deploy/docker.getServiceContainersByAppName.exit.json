@@ -4,16 +4,17 @@
   "method": "GET",
   "path": "/api/docker.getServiceContainersByAppName",
   "request": {
-    "appName": "alchemy-test-exit-0entgr"
+    "appName": "alchemy-test-exit-zbxuvt"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
   "bodyBytes": 758,
-  "kept": ["$[].name", "$[].state", "$[].currentState", "$[].error"],
+  "kept": ["$[].containerId", "$[].name", "$[].state", "$[].currentState", "$[].error"],
   "sample": [
     {
-      "name": "alchemy-test-exit-0entgr.1",
+      "containerId": "cwvnyqn7un6622ox5gxmzzscz",
+      "name": "alchemy-test-exit-zbxuvt.1",
       "state": "ready",
       "currentState": "Ready 1 second ago",
       "error": ""

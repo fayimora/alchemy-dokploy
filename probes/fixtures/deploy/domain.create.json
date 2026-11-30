@@ -3,8 +3,8 @@
   "method": "POST",
   "path": "/api/domain.create",
   "request": {
-    "host": "alchemy-test-2af1f758.invalid",
-    "applicationId": "Ctk1splj6UlvpkItH6NHz",
+    "host": "alchemy-test-e3dc751a.invalid",
+    "applicationId": "aPb-E9gBrVAVBjNmXSwYQ",
     "port": 80,
     "path": "/",
     "https": false,
@@ -25,7 +25,7 @@
     "$.enabled"
   ],
   "sample": {
-    "host": "alchemy-test-2af1f758.invalid",
+    "host": "alchemy-test-e3dc751a.invalid",
     "https": false,
     "certificateType": "none",
     "port": 80,

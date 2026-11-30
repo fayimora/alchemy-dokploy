@@ -1,0 +1,70 @@
+{
+  "operation": "project.one",
+  "variant": "with-application",
+  "method": "GET",
+  "path": "/api/project.one",
+  "request": {
+    "projectId": "ZlBqODgKuAm_w0DbCxBlb"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1019,
+  "kept": [
+    "$.environments[].environmentId",
+    "$.environments[].applications[].applicationId",
+    "$.environments[].applications[].appName",
+    "$.environments[].applications[].name"
+  ],
+  "sample": {
+    "environments": [
+      {
+        "environmentId": "nHT0ZA294H-O0lJe3sHN3",
+        "applications": [
+          {
+            "applicationId": "aPb-E9gBrVAVBjNmXSwYQ",
+            "appName": "alchemy-test-whoami-hdtnzk",
+            "name": "alchemy-test-whoami"
+          }
+        ]
+      }
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.projectId": "string",
+    "$.name": "string",
+    "$.description": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.env": "string",
+    "$.environments": "array",
+    "$.environments[]": "object",
+    "$.environments[].environmentId": "string",
+    "$.environments[].name": "string",
+    "$.environments[].description": "string",
+    "$.environments[].createdAt": "string",
+    "$.environments[].env": "string",
+    "$.environments[].projectId": "string",
+    "$.environments[].isDefault": "boolean",
+    "$.environments[].applications": "array",
+    "$.environments[].applications[]": "object",
+    "$.environments[].applications[].name": "string",
+    "$.environments[].applications[].description": "string",
+    "$.environments[].applications[].appName": "string",
+    "$.environments[].applications[].createdAt": "string",
+    "$.environments[].applications[].serverId": "null",
+    "$.environments[].applications[].applicationStatus": "string",
+    "$.environments[].applications[].applicationId": "string",
+    "$.environments[].applications[].icon": "null",
+    "$.environments[].applications[].server": "null",
+    "$.environments[].compose": "array (empty)",
+    "$.environments[].libsql": "array (empty)",
+    "$.environments[].mariadb": "array (empty)",
+    "$.environments[].mongo": "array (empty)",
+    "$.environments[].mysql": "array (empty)",
+    "$.environments[].postgres": "array (empty)",
+    "$.environments[].redis": "array (empty)",
+    "$.projectTags": "array (empty)"
+  }
+}

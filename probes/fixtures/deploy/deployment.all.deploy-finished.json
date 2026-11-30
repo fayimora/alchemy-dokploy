@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.all",
   "request": {
-    "applicationId": "Ctk1splj6UlvpkItH6NHz"
+    "applicationId": "aPb-E9gBrVAVBjNmXSwYQ"
   },
   "status": 200,
   "contentType": "application/json",
@@ -22,13 +22,13 @@
   ],
   "sample": [
     {
-      "deploymentId": "aGh0umVIv8Sp53WmzONGK",
-      "title": "alchemy-test-deploy-cb48bd5e",
-      "description": "alchemy-test-description-71f07468",
+      "deploymentId": "Uyk9fMJCzeo5ouRpy88wY",
+      "title": "alchemy-test-deploy-43a755b3",
+      "description": "alchemy-test-description-0fab9de9",
       "status": "done",
-      "createdAt": "2026-11-30T02:26:11.841Z",
-      "startedAt": "2026-11-30T02:26:11.840Z",
-      "finishedAt": "2026-11-30T02:26:12.949Z",
+      "createdAt": "2026-11-30T02:46:27.570Z",
+      "startedAt": "2026-11-30T02:46:27.570Z",
+      "finishedAt": "2026-11-30T02:46:28.694Z",
       "errorMessage": null
     }
   ],

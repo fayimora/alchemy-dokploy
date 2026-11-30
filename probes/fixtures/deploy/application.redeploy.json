@@ -3,8 +3,8 @@
   "method": "POST",
   "path": "/api/application.redeploy",
   "request": {
-    "applicationId": "Ctk1splj6UlvpkItH6NHz",
-    "title": "alchemy-test-redeploy-6dfc047e"
+    "applicationId": "aPb-E9gBrVAVBjNmXSwYQ",
+    "title": "alchemy-test-redeploy-0744b4cc"
   },
   "status": 200,
   "contentType": "application/json",

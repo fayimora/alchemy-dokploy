@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "alchemy-test-inspect-d10cdz"
+    "containerId": "alchemy-test-inspect-hdvif7"
   },
   "status": 200,
   "contentType": "application/json",
@@ -27,7 +27,7 @@
   ],
   "sample": {
     "Spec": {
-      "Name": "alchemy-test-inspect-d10cdz",
+      "Name": "alchemy-test-inspect-hdvif7",
       "Mode": {
         "Replicated": {
           "Replicas": 1
@@ -61,11 +61,11 @@
     "UpdateStatus": {
       "State": "completed",
       "Message": "update completed",
-      "StartedAt": "2026-11-30T02:27:50.139538443Z",
-      "CompletedAt": "2026-11-30T02:27:56.325400825Z"
+      "StartedAt": "2026-11-30T02:48:05.615562477Z",
+      "CompletedAt": "2026-11-30T02:48:11.791775849Z"
     },
-    "CreatedAt": "2026-11-30T02:27:47.082022846Z",
-    "UpdatedAt": "2026-11-30T02:27:56.325412327Z"
+    "CreatedAt": "2026-11-30T02:48:02.911849507Z",
+    "UpdatedAt": "2026-11-30T02:48:11.791787591Z"
   },
   "fields": {
     "$": "object",

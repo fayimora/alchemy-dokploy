@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.all",
   "request": {
-    "applicationId": "Ctk1splj6UlvpkItH6NHz"
+    "applicationId": "aPb-E9gBrVAVBjNmXSwYQ"
   },
   "status": 200,
   "contentType": "application/json",
@@ -22,13 +22,13 @@
   ],
   "sample": [
     {
-      "deploymentId": "w7-NGbUANglqmIk_9NSSR",
+      "deploymentId": "zqvKVvt0j9netwjAO2Xka",
       "title": "alchemy-test-second",
       "description": "",
       "status": "done",
-      "createdAt": "2026-11-30T02:26:37.510Z",
-      "startedAt": "2026-11-30T02:26:37.510Z",
-      "finishedAt": "2026-11-30T02:26:38.625Z",
+      "createdAt": "2026-11-30T02:46:53.604Z",
+      "startedAt": "2026-11-30T02:46:53.604Z",
+      "finishedAt": "2026-11-30T02:46:54.715Z",
       "errorMessage": null
     }
   ],

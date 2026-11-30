@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/domain.one",
   "request": {
-    "domainId": "DcC0j-l4i4WpNaN8dkJ9z"
+    "domainId": "2QFgdoYwVPMNHLfETtzQG"
   },
   "status": 200,
   "contentType": "application/json",
@@ -20,7 +20,7 @@
     "$.enabled"
   ],
   "sample": {
-    "host": "alchemy-test-6f5d2239.invalid",
+    "host": "alchemy-test-22b619c3.invalid",
     "https": false,
     "certificateType": "none",
     "port": 80,

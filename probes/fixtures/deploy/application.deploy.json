@@ -3,9 +3,9 @@
   "method": "POST",
   "path": "/api/application.deploy",
   "request": {
-    "applicationId": "Ctk1splj6UlvpkItH6NHz",
-    "title": "alchemy-test-deploy-cb48bd5e",
-    "description": "alchemy-test-description-71f07468"
+    "applicationId": "aPb-E9gBrVAVBjNmXSwYQ",
+    "title": "alchemy-test-deploy-43a755b3",
+    "description": "alchemy-test-description-0fab9de9"
   },
   "status": 200,
   "contentType": "application/json",

@@ -3,7 +3,7 @@
   "method": "POST",
   "path": "/api/port.create",
   "request": {
-    "applicationId": "Fzhy-Xe-hu1aF38rqmB17",
+    "applicationId": "74tu-WLF6cxs8l9VxsZUb",
     "publishedPort": 30080,
     "targetPort": 80,
     "protocol": "tcp",
@@ -22,12 +22,12 @@
     "$.applicationId"
   ],
   "sample": {
-    "portId": "IuaRJyipIJoTVMpu418xu",
+    "portId": "bqFk_KSBDMbp9KKQ6IUY6",
     "publishedPort": 30080,
     "targetPort": 80,
     "protocol": "tcp",
     "publishMode": "ingress",
-    "applicationId": "Fzhy-Xe-hu1aF38rqmB17"
+    "applicationId": "74tu-WLF6cxs8l9VxsZUb"
   },
   "fields": {
     "$": "object",

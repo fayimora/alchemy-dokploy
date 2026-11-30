@@ -4,13 +4,13 @@
   "method": "GET",
   "path": "/api/docker.getServiceContainersByAppName",
   "request": {
-    "appName": "alchemy-test-missing-ngzteu"
+    "appName": "alchemy-test-missing-fzvymz"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
   "bodyBytes": 2,
-  "kept": ["$[].name", "$[].state", "$[].currentState", "$[].error"],
+  "kept": ["$[].containerId", "$[].name", "$[].state", "$[].currentState", "$[].error"],
   "sample": null,
   "fields": {
     "$": "array (empty)"

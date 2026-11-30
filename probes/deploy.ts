@@ -124,7 +124,13 @@ const DEPLOYMENT_KEEP = [
 ] as const;
 
 // No `containerId` and no `node`: the node is the server's host name.
-const TASK_KEEP = ["$[].name", "$[].state", "$[].currentState", "$[].error"] as const;
+const TASK_KEEP = [
+  "$[].containerId",
+  "$[].name",
+  "$[].state",
+  "$[].currentState",
+  "$[].error",
+] as const;
 
 const APPLICATION_KEEP = [
   "$.applicationStatus",
@@ -143,7 +149,13 @@ const DOMAIN_KEEP = [
   "$.enabled",
 ] as const;
 
-const QUEUE_KEEP = ["$[].state", "$[].data.titleLog", "$[].data.type"] as const;
+const QUEUE_KEEP = [
+  "$[].id",
+  "$[].state",
+  "$[].data.applicationId",
+  "$[].data.titleLog",
+  "$[].data.type",
+] as const;
 
 interface DeploymentRow {
   readonly deploymentId: string;
@@ -1135,6 +1147,13 @@ const SERVICE_INSPECT_KEEP = [
   "$.UpdatedAt",
 ] as const;
 
+const PROJECT_APPLICATIONS_KEEP = [
+  "$.environments[].environmentId",
+  "$.environments[].applications[].applicationId",
+  "$.environments[].applications[].appName",
+  "$.environments[].applications[].name",
+] as const;
+
 const PORT_KEEP = [
   "$.portId",
   "$.publishedPort",
@@ -1285,6 +1304,10 @@ const serviceProbe = async (environmentId: string): Promise<void> => {
     const portId = stringField(created.body, "portId");
     const withPort = ok(await call("GET", "application.one", { applicationId }));
     const withPortFixture = fixture(withPort, APPLICATION_DETAIL_KEEP, "with-port");
+    // `environment.one` lists applications without `appName`; `project.one` lists it.
+    const projectId = stringField(withPort.body, "environment", "projectId");
+    const tree = ok(await call("GET", "project.one", { projectId }));
+    fixture(tree, PROJECT_APPLICATIONS_KEEP, "with-application");
 
     // A new service.
     const freshSent = Date.now();

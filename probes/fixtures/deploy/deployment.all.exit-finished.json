@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.all",
   "request": {
-    "applicationId": "jR0cHaEb_uoxCY3rf12Ep"
+    "applicationId": "xiZFmIG_X_CU-gJ5UZscJ"
   },
   "status": 200,
   "contentType": "application/json",
@@ -22,13 +22,13 @@
   ],
   "sample": [
     {
-      "deploymentId": "Zt2ITEY_O8DsoywItSM4r",
+      "deploymentId": "dio3FCPVdUSx_S2zzGO5N",
       "title": "alchemy-test-exit",
       "description": "",
       "status": "done",
-      "createdAt": "2026-11-30T02:26:49.188Z",
-      "startedAt": "2026-11-30T02:26:49.188Z",
-      "finishedAt": "2026-11-30T02:26:50.306Z",
+      "createdAt": "2026-11-30T02:47:05.331Z",
+      "startedAt": "2026-11-30T02:47:05.331Z",
+      "finishedAt": "2026-11-30T02:47:06.448Z",
       "errorMessage": null
     }
   ],

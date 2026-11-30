@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.all",
   "request": {
-    "applicationId": "Ctk1splj6UlvpkItH6NHz"
+    "applicationId": "aPb-E9gBrVAVBjNmXSwYQ"
   },
   "status": 200,
   "contentType": "application/json",
@@ -22,12 +22,12 @@
   ],
   "sample": [
     {
-      "deploymentId": "kffvKJBaGxn6sT3pK064g",
-      "title": "alchemy-test-redeploy-6dfc047e",
+      "deploymentId": "XBvA88AI0SFdMJGm0AL3R",
+      "title": "alchemy-test-redeploy-0744b4cc",
       "description": "",
       "status": "running",
-      "createdAt": "2026-11-30T02:26:14.197Z",
-      "startedAt": "2026-11-30T02:26:14.197Z",
+      "createdAt": "2026-11-30T02:46:30.140Z",
+      "startedAt": "2026-11-30T02:46:30.140Z",
       "finishedAt": null,
       "errorMessage": null
     }
