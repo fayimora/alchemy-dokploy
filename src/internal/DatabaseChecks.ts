@@ -92,6 +92,11 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   readonly dataTarget: (image: ParsedImage) => string;
   /** Env keys the engine's image reads to initialize, authenticate or place its data. */
   readonly reservedEnv: RegExp;
+  /**
+   * The env key that moves the image's data directory, such as `PGDATA`.
+   * A running service may set it only to the data target.
+   */
+  readonly dataEnv?: string;
   /** The longest database user the engine accepts. */
   readonly maxUserLength?: number;
   /** Database users the engine refuses. */
@@ -195,6 +200,24 @@ export class DatabaseUnsupported extends Data.TaggedError("Dokploy.DatabaseUnsup
 }> {
   override get message() {
     return `The ${this.engine} database ${this.databaseId} has a ${this.field} this provider does not support, or its Swarm service runs another one than Dokploy would deploy, so nothing was written. Set it back in the dashboard.`;
+  }
+}
+
+/**
+ * The running service may keep its data outside the data volume: an env
+ * key or an entrypoint or argument override moves it there. A deploy would
+ * start the database on the volume, which may hold none of its data.
+ */
+export class DatabaseDataOutsideVolume extends Data.TaggedError(
+  "Dokploy.DatabaseDataOutsideVolume",
+)<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  /** The env key, `command` or `args`. */
+  readonly field: string;
+}> {
+  override get message() {
+    return `The Swarm service of ${this.engine} database ${this.databaseId} runs with a ${this.field} that may keep its data outside its data volume, so nothing was written: a deploy would start the database on the volume, which may hold none of that data. Move the data into the volume by hand, deploy the database from the dashboard, and run again.`;
   }
 }
 
@@ -730,9 +753,28 @@ export const checkRow = Effect.fn(function* (
 });
 
 /**
+ * What in the running service can move its data off `target`: another
+ * entrypoint, arguments to the image's own, or the engine's data env key
+ * set elsewhere. An engine with its own entrypoint takes its arguments
+ * from the row, and the deploy verdict compares them.
+ */
+const dataOverride = (engine: AnyEngine, service: DockerApi.Service, target: string) => {
+  if (service.command !== engine.command) return "command";
+  if (engine.command === null && Redacted.value(service.args).length > 0) return "args";
+  const key = engine.dataEnv;
+  if (key === undefined) return undefined;
+  return Redacted.value(service.env).some(
+    (entry) => entry.startsWith(`${key}=`) && entry !== `${key}=${target}`,
+  )
+    ? key
+    : undefined;
+};
+
+/**
  * Fail unless the existing service is one this provider deploys over: one
  * replica, updating stop-first, with only the data volume mounted where
- * the declared image keeps its data, and the placement the row will apply.
+ * the declared image keeps its data, its data directory there, and the
+ * placement the row will apply.
  */
 export const checkService = (
   engine: AnyEngine,
@@ -747,15 +789,22 @@ export const checkService = (
       new DatabaseServiceUnsupported({ engine: engine.engine, databaseId, reason }),
     );
   }
+  const target = engine.dataTarget(desired.parsed);
   const [mount] = service.mounts;
   if (
     service.mounts.length !== 1 ||
     mount!.type !== "volume" ||
     mount!.source !== `${live.appName}-data` ||
-    mount!.target !== engine.dataTarget(desired.parsed)
+    mount!.target !== target
   ) {
     return Effect.fail(
       new DatabaseUnsupported({ engine: engine.engine, databaseId, field: "mounts" }),
+    );
+  }
+  const moved = dataOverride(engine, service, target);
+  if (moved !== undefined) {
+    return Effect.fail(
+      new DatabaseDataOutsideVolume({ engine: engine.engine, databaseId, field: moved }),
     );
   }
   if (!SWARM.placement.runs(live.placementSwarm, service.settings.placement, 1)) {
@@ -765,3 +814,31 @@ export const checkService = (
   }
   return Effect.void;
 };
+
+/**
+ * Fail unless a claim or a deploy of `row` may go ahead over `service`, or
+ * over none: the declared image may replace the one the service runs, or
+ * else `recorded`, and both are ones this provider deploys. The image
+ * comes first: the data directory follows from it. The claim runs it, and
+ * every reconcile before its first write and right before its send, on
+ * fresh reads.
+ */
+export const checkAdmission = Effect.fn(function* (
+  engine: AnyEngine,
+  row: DatabaseDetail,
+  service: DockerApi.Service | undefined,
+  desired: DesiredDatabase,
+  env: EnvMap | undefined,
+  recorded: string,
+) {
+  const reason = imageChange(engine, service?.image ?? recorded, desired.image);
+  if (reason !== undefined) {
+    return yield* new DatabaseImageChangeRefused({
+      engine: engine.engine,
+      databaseId: row.databaseId,
+      reason,
+    });
+  }
+  yield* checkRow(engine, row, desired, env);
+  if (service !== undefined) yield* checkService(engine, row, service, desired);
+});

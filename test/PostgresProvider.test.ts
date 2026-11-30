@@ -404,6 +404,35 @@ describe("Postgres refusals", () => {
     }),
   );
 
+  test.provider("deploys over no service whose data directory may be outside the volume", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const db = yield* stack.deploy(declare());
+      const spec = serviceOf(db).Spec.TaskTemplate.ContainerSpec;
+      const upgrade = declare({ image: "postgres:17.6-alpine" });
+      const before = fake.writes().length;
+      spec.Env.push("PGDATA=/var/lib/postgresql/elsewhere");
+      const planned = yield* Effect.flip(stack.deploy(upgrade));
+      expect(planned).toMatchObject({ _tag: "Dokploy.DatabaseDataOutsideVolume", field: "PGDATA" });
+      expect(fake.writes().slice(before)).toEqual([]);
+
+      // Also when the service changes after this run's writes.
+      spec.Env.pop();
+      once(
+        "postgres.update",
+        (_body, _url, real) => {
+          const reply = real();
+          spec.Env.push("PGDATA=/var/lib/postgresql/elsewhere");
+          return reply;
+        },
+        configWrite,
+      );
+      const late = yield* Effect.flip(stack.deploy(upgrade));
+      expect(late).toMatchObject({ _tag: "Dokploy.DatabaseDataOutsideVolume", field: "PGDATA" });
+      expect(fake.writes().slice(before)).toEqual(["postgres.update"]);
+    }),
+  );
+
   test.provider(
     "refuses a start-first rollback column, and a deploy whose row lost the stop-first one",
     (stack) =>
@@ -691,6 +720,17 @@ describe("Postgres adoption", () => {
     }),
   );
 
+  test.provider("adopts a service whose PGDATA is the volume's own path", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const row = seed();
+      serviceOf(row).Spec.TaskTemplate.ContainerSpec.Env.push("PGDATA=/var/lib/postgresql/data");
+      const db = yield* stack.deploy(adopting());
+      expect(db.claimed).toBe(true);
+      expect(fake.writes()).toEqual(["postgres.update"]);
+    }),
+  );
+
   test.provider("records no baseline for a service that runs something else", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -745,6 +785,25 @@ describe("Postgres adoption", () => {
       {},
       (inspect: any) => (inspect.Spec.Mode.Replicated.Replicas = 0),
       { _tag: "Dokploy.DatabaseServiceUnsupported", reason: "stopped" },
+    ],
+    [
+      "a service whose PGDATA is outside the volume",
+      {},
+      (inspect: any) =>
+        inspect.Spec.TaskTemplate.ContainerSpec.Env.push("PGDATA=/var/lib/postgresql/elsewhere"),
+      { _tag: "Dokploy.DatabaseDataOutsideVolume", field: "PGDATA" },
+    ],
+    [
+      "a service with another entrypoint",
+      {},
+      (inspect: any) => (inspect.Spec.TaskTemplate.ContainerSpec.Command = ["postgres"]),
+      { _tag: "Dokploy.DatabaseDataOutsideVolume", field: "command" },
+    ],
+    [
+      "a service with arguments",
+      {},
+      (inspect: any) => (inspect.Spec.TaskTemplate.ContainerSpec.Args = ["-D", "/srv"]),
+      { _tag: "Dokploy.DatabaseDataOutsideVolume", field: "args" },
     ],
     [
       "a service mounted elsewhere",

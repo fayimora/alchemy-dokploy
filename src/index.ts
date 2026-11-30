@@ -172,6 +172,7 @@ export {
   DatabaseAdoptionWithdrawn,
   DatabaseAdoptionWouldDropEnvKeys,
   DatabaseConfigChanged,
+  DatabaseDataOutsideVolume,
   DatabaseDeleteUnconfirmed,
   DatabaseIdChanged,
   DatabaseIdentityMismatch,

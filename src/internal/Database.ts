@@ -11,9 +11,9 @@ import { appNameBase, matchesBase } from "../Application.ts";
 import { keptOnDestroy } from "./Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./Claim.ts";
 import {
+  checkAdmission,
   checkProps,
   checkRow,
-  checkService,
   checkSupport,
   DatabaseAdoptionWithdrawn,
   DatabaseAdoptionWouldDropEnvKeys,
@@ -170,12 +170,11 @@ const findService = Effect.fn(function* (
 });
 
 /**
- * The image a declared one is compared with: what the service runs, else
- * what the last verified deploy ran, else the row's. Even a database that
- * never ran is held to it: no read proves its volume is empty.
+ * The image a declared one is compared with when no service runs: what
+ * the last verified deploy ran, else the row's. Even a database that never
+ * ran is held to it: no read proves its volume is empty.
  */
-const imageBaseline = (current: DatabaseAttributes, service: DockerApi.Service | undefined) =>
-  service?.image ?? current.rollout?.image ?? current.image;
+const recordedImage = (current: DatabaseAttributes) => current.rollout?.image ?? current.image;
 
 // ---------------------------------------------------------------------------
 // Attributes.
@@ -454,7 +453,6 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   const live = yield* readLive(engine, current, news);
   const databaseId = live.databaseId;
   yield* checkPlacement(engine.engine, live, news.environmentId, stamp);
-  yield* checkRow(engine, live, desired, news.env);
   const reading = readMarker(markerLabel(live.labelsSwarm), databaseId, owner);
   if (reading.kind === "foreign") {
     return yield* new DatabaseOwnedElsewhere({
@@ -483,15 +481,7 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
     { applicationId: databaseId, appName: live.appName, neverDeployed: false },
     "writes",
   );
-  if (service !== undefined) yield* checkService(engine, live, service, desired);
-  const refused = imageChange(engine, service?.image ?? live.dockerImage, desired.image);
-  if (refused !== undefined) {
-    return yield* new DatabaseImageChangeRefused({
-      engine: engine.engine,
-      databaseId,
-      reason: refused,
-    });
-  }
+  yield* checkAdmission(engine, live, service, desired, news.env, live.dockerImage);
   // Another declaration may have claimed the same database in this deploy
   // since the plan offered it to both.
   const holder = yield* finalClaim<AttributesOf<Id>>(
@@ -557,7 +547,6 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   const target = yield* Target;
   const live = yield* readLive(engine, current, news);
   yield* checkPlacement(kind, live, news.environmentId, stamp);
-  yield* checkRow(engine, live, desired, news.env);
 
   // The label is the ownership witness, checked again on every write.
   const liveMarker = markerLabel(live.labelsSwarm);
@@ -643,12 +632,8 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
           "writes",
         )
       : undefined;
-  if (service !== undefined) yield* checkService(engine, live, service, desired);
   if (writes || deploying) yield* checkSingleNode(kind, databaseId);
-  const refused = imageChange(engine, imageBaseline(current, service), desired.image);
-  if (refused !== undefined) {
-    return yield* new DatabaseImageChangeRefused({ engine: kind, databaseId, reason: refused });
-  }
+  yield* checkAdmission(engine, live, service, desired, news.env, recordedImage(current));
   // A plain deploy publishes the stored port without Dokploy's check that
   // it is free, so it never goes out while the service does not publish it.
   const serving = service?.ports.find((item) => item.target === engine.port)?.published ?? null;
@@ -703,10 +688,20 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
 
   let deployed: DatabaseRolloutSucceeded | undefined;
   if (deploying) {
-    // Right before the send, the row must still be one this provider
-    // deploys and hold what this run wrote.
+    // Right before the send, the row and the service must still be ones
+    // this provider deploys, and the row must hold what this run wrote.
     const fresh = yield* guard;
-    yield* checkRow(engine, fresh, desired, news.env);
+    const serviceNow = yield* findService(
+      kind,
+      {
+        applicationId: databaseId,
+        appName: fresh.appName,
+        serviceId: service?.id ?? current.serviceId,
+        neverDeployed: book.neverDeployed === true,
+      },
+      "deploy",
+    );
+    yield* checkAdmission(engine, fresh, serviceNow, desired, news.env, recordedImage(current));
     if (
       fresh.dockerImage !== desired.image ||
       (news.env !== undefined && !sameEnv(fresh.env ?? Redacted.make(""), news.env)) ||
@@ -727,7 +722,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       engine: kind,
       databaseId,
       appName: fresh.appName,
-      serviceId: service?.id ?? current.serviceId,
+      serviceId: serviceNow?.id ?? current.serviceId,
       neverDeployed: book.neverDeployed === true,
       send: Effect.andThen(
         sent,
@@ -952,7 +947,7 @@ export const databaseProvider = <Id extends string, P extends DatabaseProps>(
         ) {
           return yield* refuse("rootPassword");
         }
-        const reason = imageChange(engine, imageBaseline(output, undefined), desired.image);
+        const reason = imageChange(engine, recordedImage(output), desired.image);
         if (reason !== undefined) {
           return yield* new DatabaseImageChangeRefused({ engine: kind, databaseId, reason });
         }

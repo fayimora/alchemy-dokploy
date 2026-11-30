@@ -84,6 +84,7 @@ export const POSTGRES: DatabaseEngine<"postgres", "postgresId", PostgresProps> =
   // The image's init, auth and data directory settings, and the client
   // settings Dokploy's password change would run under.
   reservedEnv: /^(POSTGRES_|PG)/,
+  dataEnv: "PGDATA",
   identity: (props) => ({ databaseName: props.databaseName, databaseUser: props.databaseUser }),
   credentials: (props) => ({ databaseName: props.databaseName, databaseUser: props.databaseUser }),
   rotation: "changePassword",
