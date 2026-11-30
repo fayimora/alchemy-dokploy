@@ -2177,6 +2177,45 @@ describe("Application adoption", () => {
       }),
   );
 
+  it.effect.each([
+    ["its service runs", true],
+    ["the row holds with no service", false],
+  ] as const)(
+    "claims an app with mounts whose declared placement lists the constraints %s in reverse",
+    ([, deployed]) =>
+      Effect.gen(function* () {
+        const constraints = ["node.role==manager", "node.labels.zone==a"];
+        const service = swarmService(0);
+        const fake = instance({
+          ...routes(
+            detail({
+              ports: [],
+              labelsSwarm: { team: "web" },
+              mounts: [{ mountId: "m1" }],
+              placementSwarm: { Constraints: constraints },
+            }),
+          ),
+          "docker.getConfig": deployed
+            ? inspects({
+                ...service,
+                Spec: {
+                  ...service.Spec,
+                  TaskTemplate: {
+                    ...service.Spec.TaskTemplate,
+                    Placement: { Constraints: constraints },
+                  },
+                },
+              })
+            : ok({}),
+        });
+        yield* reconcile(candidate, {
+          ...byId,
+          placement: { constraints: constraints.toReversed() },
+        }).pipe(provide(fake));
+        expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      }),
+  );
+
   it.effect("refuses a listed label first seen on the read before the marker", () =>
     Effect.gen(function* () {
       let reads = 0;

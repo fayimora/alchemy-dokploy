@@ -96,6 +96,21 @@ const sameFields = (defaults: Fields, wanted: Fields, running: Fields) =>
       canonical(wanted[key] ?? defaults[key]) === canonical(running[key] ?? defaults[key]),
   );
 
+/**
+ * A placement with its constraints as a sorted set: a task needs every
+ * one, so their order and repeats do not count. Preferences apply in
+ * order and stay as they are.
+ */
+const constraintSet = (placement: Fields): Fields =>
+  Array.isArray(placement.Constraints)
+    ? {
+        ...placement,
+        Constraints: [...new Set<unknown>(placement.Constraints)].toSorted((a, b) =>
+          canonical(a).localeCompare(canonical(b)),
+        ),
+      }
+    : placement;
+
 /** Whether the service runs one managed column, given as Dokploy stores it. */
 export const runsColumn = (
   column: SwarmColumn,
@@ -107,6 +122,13 @@ export const runsColumn = (
   // A health check is either there or not; Docker fills in the others.
   if (column === "healthCheck" && (effective === undefined || running === undefined)) {
     return effective === undefined && running === undefined;
+  }
+  if (column === "placement") {
+    return sameFields(
+      DOCKER_DEFAULTS.placement,
+      constraintSet(effective ?? {}),
+      constraintSet(running ?? {}),
+    );
   }
   return sameFields(DOCKER_DEFAULTS[column], effective ?? {}, running ?? {});
 };

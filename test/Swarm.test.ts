@@ -144,6 +144,22 @@ describe("runsSettings", () => {
     expect(runsColumn("updateConfig", reordered, setService.updateConfig, 0)).toBe(true);
   });
 
+  it("matches placement constraints in any order, and preferences only in order", () => {
+    const constraints = ["node.role==manager", "node.labels.zone==a"];
+    const preferences = [
+      { Spread: { SpreadDescriptor: "node.labels.zone" } },
+      { Spread: { SpreadDescriptor: "node.labels.rack" } },
+    ];
+    const running = { Constraints: constraints, Preferences: preferences };
+    expect(
+      runsColumn("placement", { ...running, Constraints: constraints.toReversed() }, running, 1),
+    ).toBe(true);
+    expect(
+      runsColumn("placement", { ...running, Preferences: preferences.toReversed() }, running, 1),
+    ).toBe(false);
+    expect(runsColumn("placement", { Constraints: constraints.slice(1) }, running, 1)).toBe(false);
+  });
+
   it("checks nothing that is not managed", () => {
     expect(runsSettings({}, setService, 0)).toBe(true);
   });
