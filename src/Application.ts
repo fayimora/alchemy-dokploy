@@ -208,6 +208,11 @@ export interface ApplicationAttributes {
   /** The deployment row of the last successful rollout. */
   deploymentId?: string;
   /**
+   * The full id of the Swarm service the last successful rollout ran on.
+   * Only a hint for finding the service: it is checked every time.
+   */
+  serviceId?: string;
+  /**
    * Set while a reconcile that deploys is part way through. The next
    * deploy then deploys and verifies again, even when nothing else changed.
    */
@@ -772,6 +777,7 @@ type Bookkeeping = Pick<
   | "ports"
   | "rollout"
   | "deploymentId"
+  | "serviceId"
   | "rolloutPending"
   | "neverDeployed"
   | "portsPending"
@@ -787,6 +793,7 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   ports: attributes.ports,
   rollout: attributes.rollout,
   deploymentId: attributes.deploymentId,
+  serviceId: attributes.serviceId,
   rolloutPending: attributes.rolloutPending,
   neverDeployed: attributes.neverDeployed,
   portsPending: attributes.portsPending,
@@ -1144,25 +1151,30 @@ const converge = Effect.fn(function* (input: Converge) {
     desired.ports === undefined ? (current.rollout?.ports ?? []) : portsComponent(desired.ports),
   );
   const wroteInputs = imageChange || Object.keys(inputs).length > 0;
-  const portsPending = current.portsPending === true;
-  // The service is read only when the ports may move, the one case it decides.
-  const portsMove =
-    wrotePorts || portsPending || !sameJson(fingerprint.ports, current.rollout?.ports ?? []);
-  const deploying = rolloutCount({
-    desired: fingerprint,
-    previous: current.rollout,
-    wroteInputs,
-    wrotePorts,
-    pending: current.rolloutPending === true,
-    portsPending,
-    serviceExists:
-      portsMove &&
-      (yield* serviceExists({
-        applicationId,
-        appName: live.appName,
-        neverDeployed: current.neverDeployed === true,
-      })),
-  });
+  const writes = relabel || imageChange || Object.keys(config).length > 0 || wrotePorts;
+  const rollouts = (serviceExists: boolean) =>
+    rolloutCount({
+      desired: fingerprint,
+      previous: current.rollout,
+      wroteInputs,
+      wrotePorts,
+      pending: current.rolloutPending === true,
+      portsPending: current.portsPending === true,
+      serviceExists,
+    });
+  // The service is found, or shown absent, before anything is written: it
+  // must be the application's own, and it decides how many deploys a port
+  // move takes.
+  const service =
+    writes || rollouts(false) > 0
+      ? yield* findService({
+          applicationId,
+          appName: live.appName,
+          serviceId: current.serviceId,
+          neverDeployed: current.neverDeployed === true,
+        })
+      : undefined;
+  const deploying = rollouts(service !== undefined);
 
   // State records the marker the row carries now; the new one only once
   // the row is seen to carry it.
@@ -1170,7 +1182,6 @@ const converge = Effect.fn(function* (input: Converge) {
   // Every write and deploy goes out only while the row still carries it.
   let witness = liveMarker;
   const guard = Effect.suspend(() => guardWitness(applicationId, witness));
-  const writes = relabel || imageChange || Object.keys(config).length > 0 || wrotePorts;
   if (writes || deploying > 0) {
     yield* target.assertWritable;
     // Until this reconcile returns, the state row records the marker, and
@@ -1267,6 +1278,8 @@ const converge = Effect.fn(function* (input: Converge) {
       deployed = yield* rollout(dokployReads, ready, {
         applicationId,
         appName: live.appName,
+        // Each round starts from the service the one before it verified.
+        serviceId: deployed?.serviceId ?? service?.id,
         neverDeployed: book.neverDeployed === true,
         logicalId: input.fqn,
         image: desired.image,
@@ -1293,6 +1306,7 @@ const converge = Effect.fn(function* (input: Converge) {
     ports,
     rollout: deployed === undefined ? current.rollout : fingerprint,
     deploymentId: deployed?.deploymentId ?? current.deploymentId,
+    serviceId: deployed?.serviceId ?? current.serviceId,
     rolloutPending: undefined,
     portsPending: undefined,
     portsUnsettled: undefined,
@@ -1300,10 +1314,11 @@ const converge = Effect.fn(function* (input: Converge) {
 });
 
 /**
- * Whether Swarm runs a service for the application. One that can be neither
- * found nor shown absent fails before anything is written.
+ * The application's Swarm service, or `undefined` when it has none. One
+ * that can be neither found nor shown absent fails before anything is
+ * written.
  */
-const serviceExists = Effect.fn(function* (query: DockerApi.ServiceQuery) {
+const findService = Effect.fn(function* (query: DockerApi.ServiceQuery) {
   const resolved = yield* DockerApi.resolveService(query);
   if (resolved._tag === "Unverifiable") {
     return yield* new DockerApi.ServiceUnverifiable({
@@ -1313,7 +1328,7 @@ const serviceExists = Effect.fn(function* (query: DockerApi.ServiceQuery) {
       withheld: "writes",
     });
   }
-  return resolved._tag === "Found";
+  return resolved._tag === "Found" ? resolved.service : undefined;
 });
 
 /** Fail unless `labels` still carry exactly `value`. */
@@ -1692,6 +1707,7 @@ export const ApplicationProvider = () =>
             DockerApi.resolveService({
               applicationId: live.applicationId,
               appName: live.appName,
+              serviceId: output.serviceId,
               neverDeployed: false,
             }),
           ),

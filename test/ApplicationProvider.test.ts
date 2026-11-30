@@ -384,6 +384,108 @@ describe("Application reconcile", () => {
       }),
   );
 
+  it.effect.each([
+    [
+      "can be neither found nor shown absent",
+      { RepoTags: [`${output.appName}:latest`] },
+      "Dokploy.ServiceUnverifiable",
+    ],
+    ["is another application's", swarmService(0, [], null), "Dokploy.ServiceOwnershipUnclear"],
+  ] as const)("writes nothing, not even a description, when the service %s", ([, answer, tag]) =>
+    Effect.gen(function* () {
+      const fake = instance({ ...routes(), "docker.getConfig": ok(answer) });
+      const error = yield* Effect.flip(
+        reconcile(output, { ...props, description: "new" }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: tag, applicationId: "a1" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.live("verifies both deploys of a port move on the service id the one before found", () =>
+    Effect.gen(function* () {
+      // A built image answers for the name and no task is listed, so only
+      // an id leads to the service.
+      let deploys = 0;
+      const time = "2026-11-30T02:46:27.570Z";
+      const later = "2026-11-30T02:46:28.570Z";
+      const moved = { ...port, portId: "p2", publishedPort: 30081 };
+      let ports = [port];
+      const fake = instance({
+        ...routes(),
+        "application.one": () => ok(detail({ ports })),
+        "port.delete": () => {
+          ports = [];
+          return ok(port);
+        },
+        "port.create": () => {
+          ports = [moved];
+          return ok(moved);
+        },
+        "application.deploy": () => {
+          deploys++;
+          return ok(true);
+        },
+        "deployment.all": () => {
+          const sent = (fake.bodies["application.deploy"] ?? []) as ReadonlyArray<{
+            readonly title: string;
+          }>;
+          return ok(
+            sent.map(({ title }, index) => ({
+              deploymentId: `d${index + 2}`,
+              title,
+              status: "done",
+              errorMessage: null,
+              createdAt: time,
+              startedAt: time,
+              finishedAt: time,
+            })),
+          );
+        },
+        "docker.getServiceContainersByAppName": () =>
+          ok(
+            deploys === 0
+              ? []
+              : [
+                  {
+                    containerId: `t${deploys}`,
+                    state: "Running",
+                    currentState: "Running 1 second ago",
+                    error: "",
+                  },
+                ],
+          ),
+        "docker.getConfig": (url) => {
+          const asked = url.searchParams.get("containerId") ?? "";
+          if (asked.startsWith("t")) {
+            return ok({
+              ServiceID: SERVICE_ID,
+              CreatedAt: later,
+              Spec: { ForceUpdate: deploys, ContainerSpec: { Image: "traefik/whoami:v1.10" } },
+            });
+          }
+          return asked === SERVICE_ID
+            ? ok(swarmService(deploys, [{ PublishedPort: 30081 }]))
+            : ok({ RepoTags: [`${output.appName}:latest`] });
+        },
+      });
+      const result = yield* reconcile(
+        { ...output, serviceId: SERVICE_ID },
+        {
+          ...props,
+          ports: [{ published: 30081, target: 80 }],
+          rollout: { timeout: "10 seconds", settle: "1 millis" },
+        },
+      ).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({
+        "port.delete": 1,
+        "port.create": 1,
+        "application.deploy": 2,
+      });
+      expect(result).toMatchObject({ serviceId: SERVICE_ID, deploymentId: "d3" });
+    }),
+  );
+
   it.live("deploys an app it made and never deployed while Swarm has no service for it", () =>
     Effect.gen(function* () {
       // A create that stopped before its first deploy; Swarm has nothing.
