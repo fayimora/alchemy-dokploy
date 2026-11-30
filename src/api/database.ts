@@ -1,0 +1,565 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { Data, Effect, Redacted, Schema } from "effect";
+import { Present, SwarmColumn, SwarmMode } from "./application.ts";
+import { EnvironmentNotFound, listed } from "./environment.ts";
+import type { ApiError } from "./errors.ts";
+import { mutation, query, whenNotFound, type ErrorRule, type SdkFailure } from "./operation.ts";
+
+// Dokploy returns a database's password, MySQL's and MariaDB's root
+// password and the database's `env` in plain text from `create`, `one`,
+// `deploy`, `remove` and `saveExternalPort`, and `one` nests the project and
+// environment `env` too. Only `one` names them, and decodes the database's
+// own straight into `Redacted`; every other answer drops them while
+// decoding. No Dokploy message is ever kept: `changePassword` quotes the
+// failing command's output, and a deploy's quotes Docker's.
+
+/** The database engines this provider manages. */
+export const ENGINES = ["postgres", "mysql", "mariadb", "mongo", "redis"] as const;
+export type Engine = (typeof ENGINES)[number];
+
+/** The engines whose password Dokploy changes in the running database. */
+export type PasswordEngine = Exclude<Engine, "redis">;
+
+/** Each engine's id field, which every procedure of the engine takes. */
+export const ID_FIELDS = {
+  postgres: "postgresId",
+  mysql: "mysqlId",
+  mariadb: "mariadbId",
+  mongo: "mongoId",
+  redis: "redisId",
+} as const satisfies Record<Engine, string>;
+
+/** No database of this engine with this id exists in the caller's organization. */
+export class DatabaseNotFound extends Data.TaggedError("Dokploy.DatabaseNotFound")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+}> {
+  override get message() {
+    return `Dokploy has no ${this.engine} database ${this.databaseId}.`;
+  }
+}
+
+/**
+ * Something else on the Dokploy server publishes the port, so Dokploy
+ * refused to publish it for the database. It refuses before it writes or
+ * deploys anything.
+ */
+export class DatabaseExternalPortInUse extends Data.TaggedError(
+  "Dokploy.DatabaseExternalPortInUse",
+)<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly port: number;
+}> {
+  override get message() {
+    return `Port ${this.port} is already in use on the Dokploy server, so ${this.engine} database ${this.databaseId} cannot publish it. Nothing was written or deployed. Free the port or choose another.`;
+  }
+}
+
+/** The database has no running container, so Dokploy could not change its password. */
+export class DatabaseNotRunning extends Data.TaggedError("Dokploy.DatabaseNotRunning")<{
+  readonly engine: PasswordEngine;
+  readonly databaseId: string;
+}> {
+  override get message() {
+    return `The ${this.engine} database ${this.databaseId} has no running container, so its password was not changed. Deploy it, then run again.`;
+  }
+}
+
+/**
+ * Dokploy answered `changePassword` with a server error, most often because
+ * the command it runs in the database failed. Its output is not kept: it
+ * can quote the database's own error text.
+ */
+export class DatabasePasswordChangeFailed extends Data.TaggedError(
+  "Dokploy.DatabasePasswordChangeFailed",
+)<{
+  readonly engine: PasswordEngine;
+  readonly databaseId: string;
+}> {
+  override get message() {
+    return `Dokploy could not change the password of ${this.engine} database ${this.databaseId}. The failure does not prove which password the database accepts now.`;
+  }
+}
+
+/** Which step of a database deploy Dokploy reported as failed. */
+export type DeployStep = "pull" | "convergence";
+
+const STEP_TAILS: Record<DeployStep, string> = {
+  pull: "Docker could not pull the image, so Dokploy did not update the Swarm service. The database row may now name an image that never ran.",
+  convergence:
+    "Dokploy updated the Swarm service, then stopped waiting for its task to run. The update may still finish.",
+};
+
+/**
+ * Dokploy answered a deploy with a failure whose step this provider
+ * recognizes. Dokploy's own text, which quotes Docker's, is not kept.
+ */
+export class DatabaseDeployStepFailed extends Data.TaggedError("Dokploy.DatabaseDeployStepFailed")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly step: DeployStep;
+}> {
+  override get message() {
+    return `The deploy of ${this.engine} database ${this.databaseId} failed. ${STEP_TAILS[this.step]}`;
+  }
+}
+
+/** A database row as `create` answers it, without its password. Fixtures: `<engine>.create.<engine>.json`. */
+export interface DatabaseRow {
+  readonly databaseId: string;
+  readonly name: string;
+  readonly appName: string;
+  readonly description: string | null;
+  readonly environmentId: string;
+}
+
+/** A mount row of a database. A file mount's content and a bind mount's host path are dropped. */
+const Mount = Schema.Struct({
+  mountId: Schema.String,
+  type: Schema.String,
+  volumeName: Schema.NullOr(Schema.String),
+  mountPath: Schema.String,
+});
+
+/** A database as `one` answers it, with only the fields the provider reads. */
+export interface DatabaseDetail extends DatabaseRow {
+  readonly environment: {
+    readonly projectId: string;
+    readonly project: { readonly organizationId: string };
+  };
+  readonly dockerImage: string;
+  /** Postgres, MySQL and MariaDB. */
+  readonly databaseName?: string;
+  /** Every engine but Redis. */
+  readonly databaseUser?: string;
+  readonly databasePassword: Redacted.Redacted<string>;
+  /** MySQL and MariaDB. */
+  readonly databaseRootPassword?: Redacted.Redacted<string> | null;
+  /** Mongo. */
+  readonly replicaSets?: boolean | null;
+  readonly env: Redacted.Redacted<string> | null;
+  readonly externalPort: number | null;
+  readonly command: string | null;
+  /** The arguments. Mongo's replica set script holds the password here. */
+  readonly args: Redacted.Redacted<ReadonlyArray<string>> | null;
+  readonly replicas: number;
+  readonly labelsSwarm: Readonly<Record<string, string>> | null;
+  /** The kind of `modeSwarm`, or `null` when the row derives the mode from `replicas`. */
+  readonly modeSwarm: typeof SwarmMode.Type;
+  /** Whether `endpointSpecSwarm` is set; Dokploy then ignores `externalPort`. */
+  readonly hasEndpointSpec: boolean;
+  /** Whether `networkSwarm` is set; Dokploy then ignores `networkIds`. */
+  readonly hasNetworkSwarm: boolean;
+  readonly networkIds: ReadonlyArray<string> | null;
+  readonly detachDokployNetwork: boolean;
+  readonly serverId: string | null;
+  readonly updateConfigSwarm: typeof SwarmColumn.Type;
+  readonly rollbackConfigSwarm: typeof SwarmColumn.Type;
+  readonly placementSwarm: typeof SwarmColumn.Type;
+  readonly mounts: ReadonlyArray<typeof Mount.Type>;
+}
+
+const rowFields = {
+  databaseId: Schema.String,
+  name: Schema.String,
+  appName: Schema.String,
+  description: Schema.NullOr(Schema.String),
+  environmentId: Schema.String,
+};
+
+const Row = (engine: Engine) =>
+  Schema.Struct(rowFields).pipe(Schema.encodeKeys({ databaseId: ID_FIELDS[engine] }));
+
+const Secret = Schema.RedactedFromValue(Schema.String);
+
+/**
+ * `one` of one engine. `extra` names the engine's own columns. Fixtures:
+ * `postgres.one.before-deploy.json`, `postgres.one.after-labels.json`, and
+ * `<engine>.create.<engine>.json` for the other engines' columns.
+ */
+const Detail = <const F extends Schema.Struct.Fields>(engine: Engine, extra: F) =>
+  Schema.Struct({
+    ...rowFields,
+    environment: Schema.Struct({
+      projectId: Schema.String,
+      project: Schema.Struct({ organizationId: Schema.String }),
+    }),
+    dockerImage: Schema.String,
+    databasePassword: Secret,
+    env: Schema.NullOr(Secret),
+    externalPort: Schema.NullOr(Schema.Number),
+    command: Schema.NullOr(Schema.String),
+    args: Schema.NullOr(Schema.RedactedFromValue(Schema.Array(Schema.String))),
+    replicas: Schema.Number,
+    labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+    modeSwarm: SwarmMode,
+    hasEndpointSpec: Present,
+    hasNetworkSwarm: Present,
+    networkIds: Schema.NullOr(Schema.Array(Schema.String)),
+    detachDokployNetwork: Schema.Boolean,
+    serverId: Schema.NullOr(Schema.String),
+    updateConfigSwarm: SwarmColumn,
+    rollbackConfigSwarm: SwarmColumn,
+    placementSwarm: SwarmColumn,
+    mounts: Schema.Array(Mount),
+    ...extra,
+  }).pipe(
+    Schema.encodeKeys({
+      databaseId: ID_FIELDS[engine],
+      hasEndpointSpec: "endpointSpecSwarm",
+      hasNetworkSwarm: "networkSwarm",
+    }),
+  );
+
+const NAMED = { databaseName: Schema.String, databaseUser: Schema.String };
+const ROOT = { ...NAMED, databaseRootPassword: Schema.NullOr(Secret) };
+
+// `remove` answers the row as it was; only its id and app name are kept
+// (`postgres.remove.remove.json`).
+const Removed = (engine: Engine) =>
+  Schema.Struct({ databaseId: Schema.String, appName: Schema.String }).pipe(
+    Schema.encodeKeys({ databaseId: ID_FIELDS[engine] }),
+  );
+
+/** The fields every engine's `create` takes. The password is sent and never read back. */
+export interface CreateInput {
+  readonly name: string;
+  readonly appName: string;
+  readonly environmentId: string;
+  readonly dockerImage: string;
+  readonly description?: string | null;
+  readonly password: Redacted.Redacted<string>;
+}
+
+/** What each engine's `create` takes besides {@link CreateInput}. */
+export interface Credentials {
+  readonly postgres: { readonly databaseName: string; readonly databaseUser: string };
+  readonly mysql: {
+    readonly databaseName: string;
+    readonly databaseUser: string;
+    readonly rootPassword: Redacted.Redacted<string>;
+  };
+  readonly mariadb: Credentials["mysql"];
+  readonly mongo: { readonly databaseUser: string };
+  readonly redis: Record<never, never>;
+}
+
+/**
+ * The columns `update` writes; an omitted one keeps its value. Sending
+ * `labelsSwarm` replaces the whole map. `env` and the password are
+ * unwrapped only for the request.
+ */
+export interface UpdateFields {
+  readonly name?: string;
+  readonly description?: string | null;
+  readonly dockerImage?: string;
+  readonly labelsSwarm?: Readonly<Record<string, string>> | null;
+  readonly env?: Redacted.Redacted<string> | null;
+  readonly password?: Redacted.Redacted<string>;
+}
+
+const toUpdate = ({ env, password, labelsSwarm, ...fields }: UpdateFields) => ({
+  ...fields,
+  ...(labelsSwarm === undefined ? {} : { labelsSwarm: labelsSwarm && { ...labelsSwarm } }),
+  ...(env === undefined ? {} : { env: env === null ? null : Redacted.value(env) }),
+  ...(password === undefined ? {} : { databasePassword: password }),
+});
+
+type SdkCall = Effect.Effect<unknown, SdkFailure, Dokploy.DokployOpContext>;
+
+/** One engine's SDK procedures, each given its id field. */
+interface Procedures<E extends Engine> {
+  readonly one: (id: string) => SdkCall;
+  readonly create: (input: CreateInput & Credentials[E]) => SdkCall;
+  readonly update: (id: string, fields: UpdateFields) => SdkCall;
+  readonly deploy: (id: string) => SdkCall;
+  readonly remove: (id: string) => SdkCall;
+  readonly saveExternalPort: (id: string, port: number | null) => SdkCall;
+}
+
+const common = (input: CreateInput) => ({
+  name: input.name,
+  appName: input.appName,
+  environmentId: input.environmentId,
+  dockerImage: input.dockerImage,
+  databasePassword: input.password,
+  ...(input.description === undefined ? {} : { description: input.description }),
+});
+
+const PROCEDURES: { readonly [E in Engine]: Procedures<E> } = {
+  postgres: {
+    one: (postgresId) => Dokploy.postgres.getPostgres({ postgresId }),
+    create: (input) =>
+      Dokploy.postgres.createPostgres({
+        ...common(input),
+        databaseName: input.databaseName,
+        databaseUser: input.databaseUser,
+      }),
+    update: (postgresId, fields) =>
+      Dokploy.postgres.updatePostgres({ postgresId, ...toUpdate(fields) }),
+    deploy: (postgresId) => Dokploy.postgres.deployPostgres({ postgresId }),
+    remove: (postgresId) => Dokploy.postgres.deletePostgres({ postgresId }),
+    saveExternalPort: (postgresId, externalPort) =>
+      Dokploy.postgres.savePostgresExternalPort({ postgresId, externalPort }),
+  },
+  mysql: {
+    one: (mysqlId) => Dokploy.mysql.getMysql({ mysqlId }),
+    create: (input) =>
+      Dokploy.mysql.createMysql({
+        ...common(input),
+        databaseName: input.databaseName,
+        databaseUser: input.databaseUser,
+        databaseRootPassword: input.rootPassword,
+      }),
+    update: (mysqlId, fields) => Dokploy.mysql.updateMysql({ mysqlId, ...toUpdate(fields) }),
+    deploy: (mysqlId) => Dokploy.mysql.deployMysql({ mysqlId }),
+    remove: (mysqlId) => Dokploy.mysql.deleteMysql({ mysqlId }),
+    saveExternalPort: (mysqlId, externalPort) =>
+      Dokploy.mysql.saveMysqlExternalPort({ mysqlId, externalPort }),
+  },
+  mariadb: {
+    one: (mariadbId) => Dokploy.mariadb.getMariadb({ mariadbId }),
+    create: (input) =>
+      Dokploy.mariadb.createMariadb({
+        ...common(input),
+        databaseName: input.databaseName,
+        databaseUser: input.databaseUser,
+        databaseRootPassword: input.rootPassword,
+      }),
+    update: (mariadbId, fields) =>
+      Dokploy.mariadb.updateMariadb({ mariadbId, ...toUpdate(fields) }),
+    deploy: (mariadbId) => Dokploy.mariadb.deployMariadb({ mariadbId }),
+    remove: (mariadbId) => Dokploy.mariadb.deleteMariadb({ mariadbId }),
+    saveExternalPort: (mariadbId, externalPort) =>
+      Dokploy.mariadb.saveMariadbExternalPort({ mariadbId, externalPort }),
+  },
+  mongo: {
+    one: (mongoId) => Dokploy.mongo.getMongo({ mongoId }),
+    create: (input) =>
+      Dokploy.mongo.createMongo({ ...common(input), databaseUser: input.databaseUser }),
+    update: (mongoId, fields) => Dokploy.mongo.updateMongo({ mongoId, ...toUpdate(fields) }),
+    deploy: (mongoId) => Dokploy.mongo.deployMongo({ mongoId }),
+    remove: (mongoId) => Dokploy.mongo.deleteMongo({ mongoId }),
+    saveExternalPort: (mongoId, externalPort) =>
+      Dokploy.mongo.saveMongoExternalPort({ mongoId, externalPort }),
+  },
+  redis: {
+    one: (redisId) => Dokploy.redis.getRedis({ redisId }),
+    create: (input) => Dokploy.redis.createRedis(common(input)),
+    update: (redisId, fields) => Dokploy.redis.updateRedis({ redisId, ...toUpdate(fields) }),
+    deploy: (redisId) => Dokploy.redis.deployRedis({ redisId }),
+    remove: (redisId) => Dokploy.redis.deleteRedis({ redisId }),
+    saveExternalPort: (redisId, externalPort) =>
+      Dokploy.redis.saveRedisExternalPort({ redisId, externalPort }),
+  },
+};
+
+// `changePassword` of MySQL and MariaDB takes which account to change; the
+// provider only ever changes the database user's.
+const PASSWORD_CHANGES: Record<
+  PasswordEngine,
+  (id: string, password: Redacted.Redacted<string>) => SdkCall
+> = {
+  postgres: (postgresId, password) =>
+    Dokploy.postgres.changePostgresPassword({ postgresId, password }),
+  mysql: (mysqlId, password) =>
+    Dokploy.mysql.changeMysqlPassword({ mysqlId, password, type: "user" }),
+  mariadb: (mariadbId, password) =>
+    Dokploy.mariadb.changeMariadbPassword({ mariadbId, password, type: "user" }),
+  mongo: (mongoId, password) => Dokploy.mongo.changeMongoPassword({ mongoId, password }),
+};
+
+const DETAILS = {
+  postgres: Detail("postgres", NAMED),
+  mysql: Detail("mysql", ROOT),
+  mariadb: Detail("mariadb", ROOT),
+  mongo: Detail("mongo", {
+    databaseUser: Schema.String,
+    replicaSets: Schema.NullOr(Schema.Boolean),
+  }),
+  redis: Detail("redis", {}),
+} as const;
+
+// A missing id is a 404 "Service not found" from the permission check
+// (`postgres.one.not-found.json`, `postgres.remove.not-found.json`,
+// `mysql.one.mysql-after-remove.json`), or one naming the engine from its
+// finder, such as "Postgres not found" or "MySql not found".
+const missing = (engine: Engine, databaseId: string) =>
+  whenNotFound(
+    new RegExp(`^(Service|${engine}) not found$`, "i"),
+    () => new DatabaseNotFound({ engine, databaseId }),
+  );
+
+/**
+ * Read a database. Its password, root password, env and arguments decode
+ * into `Redacted`; the nested project and environment env are dropped.
+ */
+export const one = (
+  engine: Engine,
+  databaseId: string,
+): Effect.Effect<DatabaseDetail, DatabaseNotFound | ApiError, Dokploy.DokployOpContext> =>
+  PROCEDURES[engine]
+    .one(databaseId)
+    .pipe(query(`${engine}.one`, DETAILS[engine], missing(engine, databaseId)));
+
+/**
+ * Create a database and its data mount row, `<appName>-data`. Dokploy
+ * appends `-` and six characters to `appName` (`postgres.create.named.json`)
+ * and creates no service until the first deploy. `serverId` is never sent,
+ * so the database runs on Dokploy's own server. Sent once.
+ */
+export const create = <E extends Engine>(
+  engine: E,
+  input: CreateInput & Credentials[E],
+): Effect.Effect<DatabaseRow, EnvironmentNotFound | ApiError, Dokploy.DokployOpContext> =>
+  (PROCEDURES[engine] as Procedures<E>).create(input).pipe(
+    mutation(
+      `${engine}.create`,
+      Row(engine),
+      whenNotFound(
+        /^Environment not found$/,
+        () => new EnvironmentNotFound({ environmentId: input.environmentId }),
+      ),
+    ),
+  );
+
+/** Update the given columns. Answers `true` (`postgres.update.labels.json`). */
+export const update = (engine: Engine, databaseId: string, fields: UpdateFields) =>
+  PROCEDURES[engine]
+    .update(databaseId, fields)
+    .pipe(mutation(`${engine}.update`, Schema.Literal(true), missing(engine, databaseId)));
+
+// The router wraps the failure of any deploy step as "Error on deploy
+// <engine>" and the step's error (`services/postgres.ts`, `deployPostgres`).
+// The image pull runs the Docker CLI, whose failures start "Error response
+// from daemon" (`postgres.deploy.bad-image.json`); the service update and
+// create go through the Docker API, whose failures do not. The convergence
+// wait runs last, after the service was updated (`utils/docker/utils.ts`,
+// `waitForSwarmServiceConvergence`).
+const deployStep =
+  (engine: Engine, databaseId: string): ErrorRule<DatabaseDeployStepFailed> =>
+  (failure) => {
+    if (failure._tag !== "InternalServerError") return undefined;
+    const prefix = `Error on deploy ${engine}Error: `;
+    if (!failure.message.startsWith(prefix)) return undefined;
+    const cause = failure.message.slice(prefix.length);
+    if (cause.startsWith("Error response from daemon: ")) {
+      return new DatabaseDeployStepFailed({ engine, databaseId, step: "pull" });
+    }
+    return /^Service \S+ did not converge within \d+ms:/.test(cause)
+      ? new DatabaseDeployStepFailed({ engine, databaseId, step: "convergence" })
+      : undefined;
+  };
+
+/**
+ * Deploy the database: pull its image, then update or create its Swarm
+ * service, then wait up to 45 s for a running task. The request lasts the
+ * whole deploy and leaves no deployment row (`postgres.deploy.cold.json`).
+ * Its answer, the row read before the deploy, is dropped. Sent once.
+ */
+export const deploy = (engine: Engine, databaseId: string) =>
+  PROCEDURES[engine]
+    .deploy(databaseId)
+    .pipe(
+      mutation(
+        `${engine}.deploy`,
+        Schema.Unknown,
+        missing(engine, databaseId),
+        deployStep(engine, databaseId),
+      ),
+      Effect.asVoid,
+    );
+
+/**
+ * Write the external port, `null` to close it, then deploy as {@link deploy}
+ * does, in the same request (`postgres.saveExternalPort.open.json`). A port
+ * another container publishes is refused with 409 before any write
+ * (`postgres.saveExternalPort.conflict.json`). Sent once.
+ */
+export const saveExternalPort = (engine: Engine, databaseId: string, port: number | null) =>
+  PROCEDURES[engine].saveExternalPort(databaseId, port).pipe(
+    mutation(
+      `${engine}.saveExternalPort`,
+      Schema.Unknown,
+      missing(engine, databaseId),
+      deployStep(engine, databaseId),
+      (failure) =>
+        port !== null &&
+        failure._tag === "Conflict" &&
+        /^Port \d+ is already in use by /.test(failure.message)
+          ? new DatabaseExternalPortInUse({ engine, databaseId, port })
+          : undefined,
+    ),
+    Effect.asVoid,
+  );
+
+/**
+ * Change the database user's password inside the running database, then
+ * the row's. The service env keeps the old password until the next deploy
+ * (`postgres.changePassword.running.json`). Redis is left out: its password
+ * is on the service's command line, so only a deploy changes it for good.
+ * Sent once.
+ */
+export const changePassword = (
+  engine: PasswordEngine,
+  databaseId: string,
+  password: Redacted.Redacted<string>,
+) =>
+  PASSWORD_CHANGES[engine](databaseId, password).pipe(
+    mutation(
+      `${engine}.changePassword`,
+      Schema.Literal(true),
+      missing(engine, databaseId),
+      (failure) =>
+        failure._tag === "BadRequest" &&
+        failure.message.startsWith("No running container found for ")
+          ? new DatabaseNotRunning({ engine, databaseId })
+          : undefined,
+      // The command runs inside the transaction that writes the row, so a
+      // 500 leaves the row unchanged; the database may have taken the
+      // password anyway (`postgres.changePassword.unknown-user.json`).
+      (failure) =>
+        failure._tag === "InternalServerError"
+          ? new DatabasePasswordChangeFailed({ engine, databaseId })
+          : undefined,
+    ),
+  );
+
+/**
+ * Remove the database's service and row; its data volume stays. Dokploy
+ * swallows the error of every step and answers the old row
+ * (`postgres.remove.remove.json`), so the answer proves nothing about the
+ * service. Sent once.
+ */
+export const remove = (engine: Engine, databaseId: string) =>
+  PROCEDURES[engine]
+    .remove(databaseId)
+    .pipe(mutation(`${engine}.remove`, Removed(engine), missing(engine, databaseId)));
+
+/** A database as its environment lists it. */
+export interface DatabaseEntry {
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly name: string;
+}
+
+/**
+ * The databases of one engine in an environment, with their `appName`
+ * (see {@link listed}).
+ */
+export const inEnvironment = (
+  environmentId: string,
+  engine: Engine,
+): Effect.Effect<
+  ReadonlyArray<DatabaseEntry>,
+  EnvironmentNotFound | ApiError,
+  Dokploy.DokployOpContext
+> =>
+  listed(
+    environmentId,
+    engine,
+    Schema.Struct({ databaseId: Schema.String, appName: Schema.String, name: Schema.String }).pipe(
+      Schema.encodeKeys({ databaseId: ID_FIELDS[engine] }),
+    ),
+  );

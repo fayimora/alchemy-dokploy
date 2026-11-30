@@ -32,7 +32,7 @@ export const ApplicationRow = Schema.Struct({
 export type ApplicationRow = typeof ApplicationRow.Type;
 
 /** Whether a field Dokploy may leave null or empty holds anything; its value is not kept. */
-const Present = Schema.NullOr(Schema.Unknown).pipe(
+export const Present = Schema.NullOr(Schema.Unknown).pipe(
   Schema.decodeTo(Schema.Boolean, {
     decode: SchemaGetter.transform((value) => value !== null && value !== ""),
     encode: SchemaGetter.transform((present) => (present ? "set" : null)),
@@ -42,8 +42,8 @@ const Present = Schema.NullOr(Schema.Unknown).pipe(
 /** How the live row overrides the Swarm mode Dokploy derives from `replicas`. */
 export type SwarmModeOverride = "replicated" | "global" | "other";
 
-// `modeSwarm` is `null` unless someone set it; only its kind is kept.
-const SwarmMode = Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)).pipe(
+/** `modeSwarm`, `null` unless someone set it; only its kind is kept. */
+export const SwarmMode = Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)).pipe(
   Schema.decodeTo(Schema.NullOr(Schema.Literals(["replicated", "global", "other"])), {
     decode: SchemaGetter.transform((mode): SwarmModeOverride | null => {
       if (mode === null) return null;
@@ -108,7 +108,7 @@ const MountCount = Schema.Array(Schema.Unknown).pipe(
 );
 
 /** A Swarm setting column, in Docker's spelling, or `null` for Dokploy's default. */
-const SwarmColumn = Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown));
+export const SwarmColumn = Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown));
 
 /**
  * An application as `application.one` returns it, with only the fields the

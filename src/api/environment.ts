@@ -174,39 +174,41 @@ export const ApplicationEntry = Schema.Struct({
 });
 export type ApplicationEntry = typeof ApplicationEntry.Type;
 
-// `environment.one` lists applications without `appName`; `project.one`
-// lists them with it (`findProjectById`, `serviceColumns`).
-const ProjectApplications = Schema.Struct({
-  environments: Schema.Array(
-    Schema.Struct({
-      environmentId: Schema.String,
-      applications: Schema.Array(ApplicationEntry),
-    }),
-  ),
-});
-
 /**
- * The applications of an environment with their `appName`. It reads the
- * environment, then its project, which is the only read that lists
- * `appName`; a project that is gone in between means the environment is
- * gone too. For a key that is not an owner or admin, Dokploy leaves out the
- * applications the key cannot see.
+ * One service list of an environment, by the list's name, with each entry's
+ * `appName`. `environment.one` lists services without `appName`;
+ * `project.one` lists them with it (`findProjectById`, `serviceColumns`),
+ * so this reads the environment, then its project. A project that is gone
+ * in between means the environment is gone too. For a key that is not an
+ * owner or admin, Dokploy leaves out the services the key cannot see.
  */
-export const applications = (environmentId: string) =>
+export const listed = <K extends WorkloadList, A>(
+  environmentId: string,
+  list: K,
+  entry: Schema.Decoder<A>,
+) =>
   Effect.gen(function* () {
     const environment = yield* one(environmentId);
     const project = yield* Dokploy.project.getProject({ projectId: environment.projectId }).pipe(
       query(
         "project.one",
-        ProjectApplications,
+        Schema.Struct({
+          environments: Schema.Array(
+            Schema.Struct({ environmentId: Schema.String, [list]: Schema.Array(entry) }),
+          ),
+        }),
         whenNotFound(/^Project not found$/, () => new EnvironmentNotFound({ environmentId })),
       ),
     );
-    const listed = project.environments.find((entry) => entry.environmentId === environmentId);
-    return listed === undefined
+    const found = project.environments.find((item) => item.environmentId === environmentId);
+    return found === undefined
       ? yield* new EnvironmentNotFound({ environmentId })
-      : listed.applications;
+      : (found[list] as ReadonlyArray<A>);
   });
+
+/** The applications of an environment with their `appName` (see {@link listed}). */
+export const applications = (environmentId: string) =>
+  listed(environmentId, "applications", ApplicationEntry);
 
 /** The environments of a project. An unknown project id gives an empty list. */
 export const byProjectId = (projectId: string) =>
