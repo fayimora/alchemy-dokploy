@@ -448,19 +448,46 @@ describe("Application diff", () => {
     }),
   );
 
-  it.effect("replaces a created app moved to another environment, deleting first", () =>
+  it.effect("replaces a created app that is gone, with nothing to delete first", () =>
     Effect.gen(function* () {
-      const plan = yield* diff(output, { ...props, environmentId: "e2" }).pipe(
-        provide(instance(routes())),
-      );
-      expect(plan).toEqual({ action: "replace", deleteFirst: true });
+      const fake = instance({
+        ...routes(),
+        "application.one": notFound("application.one", "Service not found"),
+        "environment.one": ok({
+          environmentId: "e1",
+          name: "production",
+          description: null,
+          projectId: "p1",
+          isDefault: true,
+          env: "",
+        }),
+        "project.one": ok({ environments: [{ environmentId: "e1", applications: [] }] }),
+      });
+      expect(yield* diff(output, props).pipe(provide(fake))).toEqual({ action: "replace" });
     }),
   );
 
   it.effect.each([
-    ["an adopted app", { ...output, adopted: true }, { ...props, environmentId: "e2" }],
-    ["an app named by id", output, { ...props, environmentId: "e2", applicationId: "a1" }],
-  ] as const)("refuses to replace %s moved to another environment", ([, current, news]) =>
+    ["a created app moved to another environment", output, { ...props, environmentId: "e2" }],
+    [
+      "a created app whose environment is not known yet",
+      output,
+      {
+        ...props,
+        environmentId: Effect.succeed("e1"),
+      },
+    ],
+    [
+      "an adopted app moved to another environment",
+      { ...output, adopted: true },
+      { ...props, environmentId: "e2" },
+    ],
+    [
+      "an app named by id moved to another environment",
+      output,
+      { ...props, environmentId: "e2", applicationId: "a1" },
+    ],
+  ] as const)("refuses to replace %s", ([, current, news]) =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(diff(current, news).pipe(provide(instance(routes()))));
       expect(error).toMatchObject({

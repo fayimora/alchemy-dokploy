@@ -95,8 +95,9 @@ export interface ApplicationRolloutProps {
 
 export interface ApplicationProps {
   /**
-   * The environment the application belongs to. Changing it replaces the
-   * application, unless it was adopted or is declared by `applicationId`.
+   * The environment the application belongs to. It cannot change: an
+   * application never moves to another environment, so a deploy that would
+   * move it fails the plan with `ApplicationReplacementRefused`.
    */
   environmentId: string;
   /** Display name. Defaults to the generated `appName` base. Changing it does not restart the app. */
@@ -254,8 +255,8 @@ export type Application = Resource<
  * Destroy deletes an application this stack created, with its ports,
  * domains and Swarm service, only while the label still has the value
  * state recorded. An adopted application is kept: destroy removes only the
- * label. One that was adopted or is declared by `applicationId` is never
- * replaced.
+ * label. An application never moves to another environment, and one that
+ * was adopted or is declared by `applicationId` is never replaced.
  *
  * @example
  * ```typescript
@@ -373,10 +374,11 @@ export class ApplicationIdChanged extends Data.TaggedError("Dokploy.ApplicationI
 }
 
 /**
- * The application was adopted or is declared by `applicationId`, so it
- * never takes part in a replacement, and the deploy would replace it: its
- * `environmentId` changed or is not known yet (`environment`), or it no
- * longer exists (`gone`). Nothing was changed.
+ * The deploy would replace the application, which this resource never
+ * does here: its `environmentId` changed or is not known yet
+ * (`environment`), which no application allows, or it was adopted or is
+ * declared by `applicationId` and no longer exists (`gone`). Nothing was
+ * changed.
  */
 export class ApplicationReplacementRefused extends Data.TaggedError(
   "Dokploy.ApplicationReplacementRefused",
@@ -385,9 +387,9 @@ export class ApplicationReplacementRefused extends Data.TaggedError(
   readonly reason: "environment" | "gone";
 }> {
   override get message() {
-    const why =
-      this.reason === "environment" ? "would move to another environment" : "no longer exists";
-    return `Dokploy application ${this.applicationId} ${why}. It was adopted or is declared by applicationId, so it is never replaced, and nothing was changed. Make the change by hand in Dokploy, or set the props back.`;
+    return this.reason === "environment"
+      ? `Dokploy application ${this.applicationId} would move to another environment, and an application never moves, so nothing was changed. Set environmentId back. To run it in the other environment, declare a new application there under another logical id, deploy, then remove this one.`
+      : `Dokploy application ${this.applicationId} no longer exists. It was adopted or is declared by applicationId, so it is never replaced, and nothing was changed. Make the change by hand in Dokploy, or set the props back.`;
   }
 }
 
@@ -1198,13 +1200,11 @@ export const ApplicationProvider = () =>
       if (typeof applicationId === "string" && applicationId !== output.applicationId) {
         return yield* new ApplicationIdChanged({ from: output.applicationId, to: applicationId });
       }
-      // An application adopted or named by id is not this stack's to replace.
-      const pinned = output.adopted || applicationId !== undefined;
       const refuse = (reason: ApplicationReplacementRefused["reason"]) =>
         new ApplicationReplacementRefused({ applicationId: output.applicationId, reason });
-      // A published port belongs to one service, so the old application
-      // goes before the new one takes its ports.
-      const replace = { action: "replace" as const, deleteFirst: output.ports.length > 0 };
+      // An application never moves to another environment: a replacement
+      // would delete the working one before its replacement could be
+      // checked. One whose environment is not known yet is refused too.
       const environmentId = (news as { readonly environmentId?: unknown }).environmentId;
       if (!isResolved(environmentId) || environmentId !== output.environmentId) {
         if (output.claimed !== true && typeof environmentId === "string") {
@@ -1213,15 +1213,15 @@ export const ApplicationProvider = () =>
             environmentId,
           });
         }
-        if (pinned) return yield* refuse("environment");
-        return replace;
+        return yield* refuse("environment");
       }
       // The application id is stable, so one that is gone is replaced, not
-      // made again by an update. Every diff in this deploy plan gets the
-      // same answer.
+      // made again by an update; there is nothing left to delete first.
+      // Every diff in this deploy plan gets the same answer. An application
+      // adopted or named by id is not this stack's to replace.
       if (!(yield* applicationExists(output.target, output.applicationId, output.environmentId))) {
-        if (pinned) return yield* refuse("gone");
-        return replace;
+        if (output.adopted || applicationId !== undefined) return yield* refuse("gone");
+        return { action: "replace" as const };
       }
       if (output.rolloutPending === true) return { action: "update" as const };
       if (!isResolved(news)) return undefined;
@@ -1385,15 +1385,9 @@ export const ApplicationProvider = () =>
           });
         }
         if (news.environmentId !== output.environmentId) {
-          if (output.adopted || news.applicationId !== undefined) {
-            return yield* new ApplicationReplacementRefused({
-              applicationId: output.applicationId,
-              reason: "environment",
-            });
-          }
-          return yield* new ApplicationNotInEnvironment({
+          return yield* new ApplicationReplacementRefused({
             applicationId: output.applicationId,
-            environmentId: news.environmentId,
+            reason: "environment",
           });
         }
         // A candidate found by id is claimed only while the declaration
