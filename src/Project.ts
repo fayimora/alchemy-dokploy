@@ -5,7 +5,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Config, Data, Effect } from "effect";
+import { Data, Effect } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as TagApi from "./api/tag.ts";
@@ -13,7 +13,7 @@ import * as UserApi from "./api/user.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { droppedEnvKeys, envChange, envRevision, prepareEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
-import { parseInstanceUrl } from "./internal/InstanceUrl.ts";
+import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import {
   decodeMarker,
   encodeMarker,
@@ -335,18 +335,6 @@ export class ProjectDeleteNotPermitted extends Data.TaggedError(
 }> {
   override get message() {
     return `Deleting a Dokploy project needs an owner or admin API key; this key's role is ${this.role}.`;
-  }
-}
-
-export const NUKE_ORIGIN_ENV = "DOKPLOY_NUKE_ORIGIN";
-
-/** An account-wide scan was refused: `DOKPLOY_NUKE_ORIGIN` does not name the target. */
-export class NukeOriginMismatch extends Data.TaggedError("Dokploy.NukeOriginMismatch")<{
-  readonly reason: "unset" | "different";
-}> {
-  override get message() {
-    const why = this.reason === "unset" ? "is not set" : "names another origin";
-    return `${NUKE_ORIGIN_ENV} ${why}. Set it to the origin of DOKPLOY_URL to list projects for deletion.`;
   }
 }
 
@@ -774,15 +762,7 @@ export const ProjectProvider = () =>
      */
     list: Effect.fn(function* () {
       const stamp = yield* (yield* Target).bind();
-      const named = yield* Config.String(NUKE_ORIGIN_ENV).pipe(
-        Config.withDefault(""),
-        Effect.orElseSucceed(() => ""),
-      );
-      if (named.trim() === "") return yield* new NukeOriginMismatch({ reason: "unset" });
-      const parsed = parseInstanceUrl(named);
-      if (!parsed.ok || parsed.origin !== stamp.origin) {
-        return yield* new NukeOriginMismatch({ reason: "different" });
-      }
+      yield* checkNukeOrigin(stamp);
       const projects = yield* ProjectApi.all();
       const owned = projects.flatMap((project) => {
         const markers = projectMarkers(project);

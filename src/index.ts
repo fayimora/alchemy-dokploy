@@ -49,7 +49,6 @@ export {
   EnvironmentNotFound,
 } from "./api/environment.ts";
 export {
-  NukeOriginMismatch,
   ProjectAdoptionWithdrawn,
   ProjectAdoptionWouldDropEnvKeys,
   ProjectDeleteNotPermitted,
@@ -88,5 +87,6 @@ export {
 } from "./ProjectTag.ts";
 export { InvalidEnvKey, UnrepresentableEnvValue } from "./internal/Env.ts";
 export { InvalidCredentials } from "./internal/InstanceUrl.ts";
+export { NukeOriginMismatch } from "./internal/NukeOrigin.ts";
 export { AbsenceNotConfirmed, ObjectGone } from "./internal/Gone.ts";
 export { TargetMismatch, UntestedDokployVersion } from "./internal/Target.ts";
