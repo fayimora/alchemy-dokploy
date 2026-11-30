@@ -16,11 +16,26 @@ export type PgRow = Record<string, any> & {
   databasePassword: string;
 };
 
+/**
+ * A task's state: `running`; `preparing`, a new task Swarm has not started
+ * yet; `stopping`, an old task told to shut down that still runs; or
+ * `shutdown`.
+ */
+export type PgTaskState = "running" | "preparing" | "stopping" | "shutdown";
+
 /** A Swarm service as `docker.getConfig` answers it, with its tasks. */
 export interface PgService {
   inspect: Record<string, any>;
-  tasks: Array<{ taskId: string; forceUpdate: number; image: string; state: string }>;
+  tasks: Array<{ taskId: string; forceUpdate: number; image: string; state: PgTaskState }>;
 }
+
+/** How `docker service ps` lists a task in each state, as Dokploy parses it. */
+const TASK_LINES: Record<PgTaskState, { state: string; currentState: string }> = {
+  running: { state: "Running", currentState: "Running 2 seconds ago" },
+  preparing: { state: "Ready", currentState: "Preparing 1 second ago" },
+  stopping: { state: "Shutdown", currentState: "Running 3 seconds ago" },
+  shutdown: { state: "Shutdown", currentState: "Shutdown 1 second ago" },
+};
 
 /** Answers a request instead of the fake; `real` applies it as the fake would and answers. */
 export type Intercept = (body: any, url: URL, real: () => Reply) => Reply;
@@ -151,7 +166,7 @@ export const fakePostgres = (routes: Record<string, Route> = {}) => {
       taskId: `task${++state.tasks}`,
       forceUpdate,
       image: row.dockerImage,
-      state: "running",
+      state: "running" as PgTaskState,
     };
     services.set(row.appName, { inspect, tasks: [...(existing?.tasks ?? []), task] });
     return ok({ ...row });
@@ -251,9 +266,7 @@ export const fakePostgres = (routes: Record<string, Route> = {}) => {
       ok(
         (services.get(url.searchParams.get("appName") ?? "")?.tasks ?? []).map((task) => ({
           containerId: task.taskId,
-          state: task.state === "running" ? "Running" : "Shutdown",
-          currentState:
-            task.state === "running" ? "Running 2 seconds ago" : "Shutdown 1 second ago",
+          ...TASK_LINES[task.state],
           error: "Error:",
         })),
       ),

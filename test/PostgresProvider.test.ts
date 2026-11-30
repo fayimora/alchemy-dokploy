@@ -235,6 +235,47 @@ describe("Postgres create, update and destroy", () => {
   );
 
   test.provider(
+    "waits out a port deploy that answers before its new task starts",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const db = yield* stack.deploy(declare());
+        // As probed: the answer is the row read before the port was written,
+        // and the service is still updating, with the old task running and
+        // the new one not yet started.
+        once("postgres.saveExternalPort", (_body, _url, real) => {
+          const old = structuredClone(fake.rows.get("pg1")!);
+          real();
+          const service = fake.services.get(db.appName)!;
+          service.inspect.UpdateStatus = { State: "updating" };
+          const [previous, next] = service.tasks.slice(-2);
+          previous!.state = "stopping";
+          next!.state = "preparing";
+          let polls = 0;
+          fake.intercepts["docker.getServiceContainersByAppName"] = (_body, _url, list) => {
+            if (++polls === 3) {
+              delete fake.intercepts["docker.getServiceContainersByAppName"];
+              previous!.state = "shutdown";
+              next!.state = "running";
+              service.inspect.UpdateStatus = { State: "completed" };
+            }
+            return list();
+          };
+          return { status: 200, body: old };
+        });
+        const opened = yield* stack.deploy(declare({ externalPort: 30080 }));
+        expect(fake.intercepts["docker.getServiceContainersByAppName"]).toBeUndefined();
+        expect(opened).toMatchObject({
+          externalPort: 30080,
+          rollout: { externalPort: 30080 },
+          serviceId: serviceOf(db).ID,
+        });
+        expect(fake.writes().filter((write) => write.endsWith("Port"))).toHaveLength(1);
+      }),
+    { timeout: 15_000 },
+  );
+
+  test.provider(
     "clears the pending deploy when a port refused before any write was all that changed",
     (stack) =>
       Effect.gen(function* () {
