@@ -1,5 +1,5 @@
 import { expect } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Redacted } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DockerApi from "../../src/api/docker.ts";
@@ -201,7 +201,11 @@ test.provider(
           reason: "config-changed",
           status: "done",
         });
-        expect((yield* serviceOf(application))?.args).toEqual(["--port", "8080"]);
+        const service = yield* serviceOf(application);
+        expect(service === undefined ? undefined : Redacted.value(service.args)).toEqual([
+          "--port",
+          "8080",
+        ]);
       }),
     ),
   { timeout: 180_000 },

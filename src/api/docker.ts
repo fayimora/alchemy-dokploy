@@ -87,9 +87,10 @@ const ForceUpdate = Schema.optional(Schema.Number).pipe(
   }),
 );
 
-// Inspection holds the env, secrets included, under `ContainerSpec.Env`.
-// The service's is decoded straight into `Redacted`; the task schema never
-// names it, so it is dropped while decoding.
+// Inspection holds the env, secrets included, under `ContainerSpec.Env`,
+// and Redis's password on its command line under `ContainerSpec.Args`.
+// The service's are decoded straight into `Redacted`; the task schema never
+// names them, so they are dropped while decoding.
 
 // Docker leaves out a limit that is not set.
 const Resources = Schema.optional(
@@ -125,7 +126,7 @@ const ServiceInspect = Schema.Struct({
       ContainerSpec: Schema.Struct({
         Image: Schema.String,
         Command: Schema.optional(Schema.Array(Schema.String)),
-        Args: Schema.optional(Schema.Array(Schema.String)),
+        Args: Schema.optional(Schema.RedactedFromValue(Schema.Array(Schema.String))),
         Env: Schema.optional(Schema.RedactedFromValue(Schema.Array(Schema.String))),
         Labels: Schema.optional(Schema.Record(Schema.String, Schema.String)),
         Healthcheck: Setting,
@@ -220,8 +221,8 @@ export interface Service {
   readonly updateState: string | undefined;
   /** The entrypoint's words joined by spaces, as Dokploy stores them, or `null` for the image's. */
   readonly command: string | null;
-  /** The arguments, or `null` for the image's. */
-  readonly args: ReadonlyArray<string> | null;
+  /** The arguments, or none for the image's. They may hold secrets: compare them, never show them. */
+  readonly args: Redacted.Redacted<ReadonlyArray<string>>;
   readonly resources: Limits;
   /** The container env, one `KEY=value` each, sorted. It holds secrets: compare it, never show it. */
   readonly env: Redacted.Redacted<ReadonlyArray<string>>;
@@ -271,10 +272,7 @@ const toService = (inspect: typeof ServiceInspect.Type): Service => {
       ContainerSpec.Command === undefined || ContainerSpec.Command.length === 0
         ? null
         : ContainerSpec.Command.join(" "),
-    args:
-      ContainerSpec.Args === undefined || ContainerSpec.Args.length === 0
-        ? null
-        : ContainerSpec.Args,
+    args: Redacted.make(ContainerSpec.Args === undefined ? [] : Redacted.value(ContainerSpec.Args)),
     resources: {
       memoryLimit: limit(Resources?.Limits?.MemoryBytes),
       memoryReservation: limit(Resources?.Reservations?.MemoryBytes),

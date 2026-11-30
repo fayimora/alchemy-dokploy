@@ -98,7 +98,7 @@ const service = (forceUpdate: number, change: Partial<Service> = {}): Service =>
   replicas: 1,
   updateState: undefined,
   command: null,
-  args: null,
+  args: Redacted.make([]),
   resources: NO_LIMITS,
   env: Redacted.make([]),
   ports: [],
@@ -396,7 +396,7 @@ describe("judge", () => {
   };
   const running = service(0, {
     command: "/whoami",
-    args: ["--port", "80"],
+    args: Redacted.make(["--port", "80"]),
     resources: config.resources,
     env: Redacted.make(["MODE=new", "TOKEN=secret-value"]),
     ports: [
@@ -415,8 +415,8 @@ describe("judge", () => {
   it.each([
     ["another command", { command: "/other" }],
     ["no command", { command: null }],
-    ["other arguments", { args: ["--port", "8080"] }],
-    ["no arguments", { args: null }],
+    ["other arguments", { args: Redacted.make(["--port", "8080"]) }],
+    ["no arguments", { args: Redacted.make([]) }],
     ["another memory limit", { resources: { ...config.resources, memoryLimit: "1" } }],
     ["another CPU limit", { resources: { ...config.resources, cpuLimit: null } }],
     ["a memory reservation", { resources: { ...config.resources, memoryReservation: "1" } }],

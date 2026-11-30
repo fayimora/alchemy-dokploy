@@ -464,11 +464,12 @@ const samePort = (a: PublishedPort, b: PublishedPort) =>
 /**
  * Whether the service runs `config`: the ports it must publish, and none
  * of the removed ones. Dokploy leaves an empty command or argument list out
- * of the spec. The env is compared without being read out anywhere else.
+ * of the spec. The arguments and env are compared without being read out
+ * anywhere else.
  */
 const runsConfig = (service: Service, config: RuntimeConfig) =>
   service.command === (config.command === "" ? null : config.command) &&
-  sameJson(service.args, config.args?.length ? config.args : null) &&
+  sameJson(Redacted.value(service.args), config.args ?? []) &&
   LIMITS.every((key) => service.resources[key] === config.resources[key]) &&
   (config.env === undefined || sameJson(Redacted.value(service.env), Redacted.value(config.env))) &&
   (config.ports === undefined ||

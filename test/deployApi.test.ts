@@ -576,7 +576,7 @@ describe("docker", () => {
         replicas: 1,
         updateState: undefined,
         command: null,
-        args: null,
+        args: expect.anything(),
         resources: {
           memoryLimit: null,
           memoryReservation: null,
@@ -596,6 +596,24 @@ describe("docker", () => {
         },
       });
       expect(Redacted.value(fresh!.env)).toEqual([]);
+      expect(Redacted.value(fresh!.args)).toEqual([]);
+    }),
+  );
+
+  it.effect("reads the arguments into Redacted, since Redis puts its password there", () =>
+    Effect.gen(function* () {
+      const canary = "alchemy-test-args-canary-5d0e";
+      const read = yield* service(
+        named("deploy/docker.getConfig.service-fresh", (body) => {
+          body.Spec.TaskTemplate.ContainerSpec.Args = [
+            "-c",
+            `redis-server --requirepass ${canary}`,
+          ];
+        }),
+      );
+      expect(Redacted.isRedacted(read?.args)).toBe(true);
+      expect(Redacted.value(read!.args)).toEqual(["-c", `redis-server --requirepass ${canary}`]);
+      expect(`${JSON.stringify(read)} ${String(read?.args)}`).not.toContain(canary);
     }),
   );
 
