@@ -1013,11 +1013,15 @@ const claim = Effect.fn(function* (input: Converge) {
   }
 
   const value = workloadMarker(owner, "adopted", live.applicationId);
-  const labels = withMarker(live.labelsSwarm, value);
-  if (labels !== undefined) {
+  const marker = markerLabel(live.labelsSwarm);
+  if (marker !== value) {
     yield* (yield* Target).assertWritable;
-    yield* guardWitness(live.applicationId, markerLabel(live.labelsSwarm));
-    yield* ApplicationApi.update({ applicationId: live.applicationId, labelsSwarm: labels });
+    // Dokploy replaces the whole map, so it is built from the latest read.
+    const fresh = yield* guardWitness(live.applicationId, marker);
+    yield* ApplicationApi.update({
+      applicationId: live.applicationId,
+      labelsSwarm: withMarker(fresh.labelsSwarm, value),
+    });
   }
   // What runs now is the baseline: the claim deploys nothing. The env
   // revision stands for the live env, so it is recorded only when that is
@@ -1097,7 +1101,7 @@ const converge = Effect.fn(function* (input: Converge) {
     ...inputs,
   };
   const imageChange = live.sourceType !== "docker" || live.dockerImage !== desired.image;
-  const labels = withMarker(live.labelsSwarm, expected);
+  const relabel = liveMarker !== expected;
   const wrotePorts = portPlan.update.length + portPlan.create.length + portPlan.remove.length > 0;
   // A managed port the props drop must be gone from the service too, unless
   // a port this resource does not manage holds its key now.
@@ -1131,8 +1135,7 @@ const converge = Effect.fn(function* (input: Converge) {
   // Every write and deploy goes out only while the row still carries it.
   let witness = liveMarker;
   const guard = Effect.suspend(() => guardWitness(applicationId, witness));
-  const writes =
-    labels !== undefined || imageChange || Object.keys(config).length > 0 || wrotePorts;
+  const writes = relabel || imageChange || Object.keys(config).length > 0 || wrotePorts;
   if (writes || deploying > 0) {
     yield* target.assertWritable;
     // Until this reconcile returns, the state row records the marker, and
@@ -1145,9 +1148,13 @@ const converge = Effect.fn(function* (input: Converge) {
     }
     yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
   }
-  if (labels !== undefined) {
-    yield* guard;
-    yield* ApplicationApi.update({ applicationId, labelsSwarm: labels });
+  if (relabel) {
+    // Dokploy replaces the whole map, so it is built from the latest read.
+    const fresh = yield* guard;
+    yield* ApplicationApi.update({
+      applicationId,
+      labelsSwarm: withMarker(fresh.labelsSwarm, expected),
+    });
     witness = expected;
     const labeled = yield* guard;
     book = { ...book, markerValue: expected };

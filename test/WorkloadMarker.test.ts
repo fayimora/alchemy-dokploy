@@ -38,7 +38,7 @@ describe("workload markers", () => {
     const value = workloadMarker(owner, "created", "a1");
     expect(withMarker({ team: "web" }, value)).toEqual({ team: "web", [MARKER_LABEL]: value });
     expect(withMarker(null, value)).toEqual({ [MARKER_LABEL]: value });
-    expect(withMarker({ [MARKER_LABEL]: value }, value)).toBe(undefined);
+    expect(withMarker({ [MARKER_LABEL]: "old" }, value)).toEqual({ [MARKER_LABEL]: value });
   });
 
   it("removes only the marker", () => {

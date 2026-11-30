@@ -46,16 +46,14 @@ export const readMarker = (value: string | undefined, id: string, owner: Owner):
 };
 
 /**
- * The labels with the marker set to `value`, every other key kept, or
- * `undefined` when the marker already has that value. Dokploy replaces the
- * whole map on update, so a label another writer adds between the read and
- * the write is lost.
+ * The labels with the marker set to `value`, every other key kept. Dokploy
+ * replaces the whole map on update, so pass the labels of the latest read:
+ * a label another writer adds after it is lost.
  */
 export const withMarker = (
   labels: Readonly<Record<string, string>> | null,
   value: string,
-): Readonly<Record<string, string>> | undefined =>
-  markerLabel(labels) === value ? undefined : { ...labels, [MARKER_LABEL]: value };
+): Readonly<Record<string, string>> => ({ ...labels, [MARKER_LABEL]: value });
 
 /** The labels without the marker, every other key kept. */
 export const withoutMarker = (

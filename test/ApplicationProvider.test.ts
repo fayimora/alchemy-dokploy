@@ -461,6 +461,41 @@ describe("Application reconcile", () => {
     }),
   );
 
+  it.effect.each([
+    [
+      "the claim of an adoption",
+      candidate,
+      { ...props, applicationId: "a1", ports: undefined },
+      1,
+      adopted,
+    ],
+    ["the first marker of a created app", { ...output, markerValue: undefined }, props, 2, created],
+  ] as const)(
+    "keeps a label added before the guard's read in %s",
+    ([, current, news, firstReads, marker]) =>
+      Effect.gen(function* () {
+        // The reads the reconcile plans from see no sibling; the guard's
+        // does, and every read after the write sees what it wrote.
+        let reads = 0;
+        const fake = instance({
+          ...routes(),
+          "application.one": () => {
+            const sent = fake.bodies["application.update"] as
+              | ReadonlyArray<{ readonly labelsSwarm: unknown }>
+              | undefined;
+            const labels =
+              sent?.at(-1)?.labelsSwarm ??
+              (++reads <= firstReads ? { team: "web" } : { team: "web", extra: "x" });
+            return ok(detail({ labelsSwarm: labels }));
+          },
+        });
+        yield* reconcile(current, news).pipe(provide(fake));
+        expect(fake.bodies["application.update"]).toEqual([
+          { applicationId: "a1", labelsSwarm: { team: "web", extra: "x", [MARKER_LABEL]: marker } },
+        ]);
+      }),
+  );
+
   it.live("records a port move until both deploys succeed", () =>
     Effect.gen(function* () {
       // Someone moved the recorded port in the dashboard; the fingerprint
