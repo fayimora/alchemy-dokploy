@@ -200,18 +200,18 @@ postgres.move	POST	movePostgres	resource-lifecycle	yes	Set target Environment FK
 postgres.rebuild	POST	rebuildPostgres	action	yes	Explicit destructive volume reset and deploy.	missing
 postgres.search	GET	searchPostgres	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
 postgres.readLogs	GET	readPostgresLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
-mysql.create	POST	createMysql	resource-lifecycle	yes	Insert row and mount; separate deploy.	implemented
-mysql.one	GET	getMysql	resource-lifecycle	yes	Read hydrated row by ID.	implemented
+mysql.create	POST	createMysql	resource-lifecycle	yes	Insert row and mount; separate deploy.	tested
+mysql.one	GET	getMysql	resource-lifecycle	yes	Read hydrated row by ID.	tested
 mysql.start	POST	startMysql	action	yes	Scale to 1; returns previous row.	missing
 mysql.stop	POST	stopMysql	action	yes	Scale to 0; returns previous row.	missing
-mysql.saveExternalPort	POST	saveMysqlExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	implemented
+mysql.saveExternalPort	POST	saveMysqlExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	tested
 mysql.deploy	POST	deployMysql	action	yes	Await image pull and Swarm convergence.	implemented
 mysql.changeStatus	POST	changeMysqlStatus	internal	yes	Writes UI status only; does not control service.	missing
 mysql.reload	POST	reloadMysql	action	yes	Scale down and up; not a config deploy.	missing
-mysql.remove	POST	deleteMysql	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	implemented
+mysql.remove	POST	deleteMysql	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	tested
 mysql.saveEnvironment	POST	saveMysqlEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
-mysql.update	POST	updateMysql	resource-lifecycle	yes	Partial row patch; deploy separately.	implemented
-mysql.changePassword	POST	changeMysqlPassword	resource-lifecycle	yes	Mutate running credential and stored password.	implemented
+mysql.update	POST	updateMysql	resource-lifecycle	yes	Partial row patch; deploy separately.	tested
+mysql.changePassword	POST	changeMysqlPassword	resource-lifecycle	yes	Mutate running credential and stored password.	tested
 mysql.move	POST	moveMysql	resource-lifecycle	yes	Set target Environment FK only.	missing
 mysql.rebuild	POST	rebuildMysql	action	yes	Explicit destructive volume reset and deploy.	missing
 mysql.search	GET	searchMysql	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
