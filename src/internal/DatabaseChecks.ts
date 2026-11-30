@@ -1,5 +1,5 @@
 import { Data, Duration, Effect, Redacted } from "effect";
-import type { Credentials, DatabaseDetail, Engine } from "../api/database.ts";
+import type { Credentials, DatabaseDetail, Engine, PasswordEngine } from "../api/database.ts";
 import type * as DockerApi from "../api/docker.ts";
 import { DatabaseServiceUnsupported, unsupportedService } from "./DatabaseDeploy.ts";
 import { DEFAULT_SETTLE, DEFAULT_TIMEOUT, MAX_SETTLE, MAX_TIMEOUT } from "./Deploy.ts";
@@ -108,9 +108,9 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   /**
    * How the password changes: in the running database through
    * `changePassword`, or by writing the row and deploying, for an engine
-   * that reads it only at start.
+   * that reads it only at start. Redis has no `changePassword` that lasts.
    */
-  readonly rotation: "changePassword" | "deploy";
+  readonly rotation: E extends PasswordEngine ? "changePassword" | "deploy" : "deploy";
   /**
    * The env string Dokploy builds for the container before it appends the
    * row's env, from the row's columns. Fixtures: `docker.getConfig.<engine>.json`.

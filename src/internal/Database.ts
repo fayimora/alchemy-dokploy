@@ -885,8 +885,8 @@ type Session = { readonly note: (note: string) => Effect.Effect<void> };
  * The provider of one database engine. The engine's resource file passes
  * it to `Provider.succeed` with its resource.
  */
-export const databaseProvider = <Id extends string, P extends DatabaseProps>(
-  engine: DatabaseEngine<Engine, Id, P>,
+export const databaseProvider = <E extends Engine, Id extends string, P extends DatabaseProps>(
+  engine: DatabaseEngine<E, Id, P>,
 ) => {
   const kind = engine.engine;
   const managedElsewhere = (fqn: string, databaseId: string, stamp: TargetStamp) =>
