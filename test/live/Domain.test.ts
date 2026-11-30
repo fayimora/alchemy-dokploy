@@ -150,6 +150,19 @@ const deployWhoami = (application: ApplicationApi.ApplicationRow) =>
       logicalId: "Web",
       image: WHOAMI,
       replicas: 1,
+      config: {
+        command: null,
+        args: null,
+        resources: {
+          memoryLimit: null,
+          memoryReservation: null,
+          cpuLimit: null,
+          cpuReservation: null,
+        },
+        env: undefined,
+        ports: undefined,
+        removedPorts: [],
+      },
       timeout: "2 minutes",
       settle: "3 seconds",
     });

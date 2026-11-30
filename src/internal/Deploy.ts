@@ -312,8 +312,8 @@ export interface RolloutInput<E = never, R = never> {
   readonly image: string;
   /** At least 1. The service must be in replicated mode. */
   readonly replicas: number;
-  /** The rest of what the service must run; left out, only the image and replicas are checked. */
-  readonly config?: RuntimeConfig;
+  /** The rest of what the service must run. */
+  readonly config: RuntimeConfig;
   /** From our row's first listing until the verdict. */
   readonly timeout?: Duration.Input;
   /** How long the new tasks must stay running and unchanged. */

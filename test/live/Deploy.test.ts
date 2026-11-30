@@ -65,9 +65,10 @@ const withApplication = <A, E, R>(
 const deploy = <E = never, R = never>(
   application: ApplicationApi.ApplicationRow,
   image: string,
-  extra: Pick<RolloutInput<E, R>, "config" | "afterBaseline"> = {},
+  extra: Partial<Pick<RolloutInput<E, R>, "config" | "afterBaseline">> = {},
 ) =>
   Effect.gen(function* () {
+    const live = yield* ApplicationApi.one(application.applicationId);
     const drained = yield* drain(dokployReads, {
       applicationId: application.applicationId,
       queueTimeout: "2 minutes",
@@ -80,6 +81,20 @@ const deploy = <E = never, R = never>(
       replicas: 1,
       timeout: "2 minutes",
       settle: "3 seconds",
+      // What the row holds, which the deploy runs; env and ports are not checked.
+      config: {
+        command: live.command,
+        args: live.args,
+        resources: {
+          memoryLimit: live.memoryLimit,
+          memoryReservation: live.memoryReservation,
+          cpuLimit: live.cpuLimit,
+          cpuReservation: live.cpuReservation,
+        },
+        env: undefined,
+        ports: undefined,
+        removedPorts: [],
+      },
       ...extra,
     });
   }).pipe(withApplicationLock(ORIGIN, application.applicationId));

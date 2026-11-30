@@ -607,6 +607,14 @@ const INPUT: RolloutInput = {
   logicalId: "Web",
   image: IMAGE,
   replicas: 1,
+  config: {
+    command: null,
+    args: null,
+    resources: NO_LIMITS,
+    env: undefined,
+    ports: undefined,
+    removedPorts: [],
+  },
 };
 
 /** Drain, then roll out, with the clock advanced far enough for any verdict. */
