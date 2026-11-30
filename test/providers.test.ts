@@ -66,6 +66,7 @@ const applicationOutput: ApplicationAttributes = {
   replicas: 1,
   resources: { memoryLimit: null, memoryReservation: null, cpuLimit: null, cpuReservation: null },
   swarm: DEFAULT_SWARM,
+  labels: {},
   ports: [],
   target: stamp,
   adopted: false,

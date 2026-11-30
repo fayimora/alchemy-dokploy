@@ -95,6 +95,7 @@ const output: ApplicationAttributes = {
   replicas: 1,
   resources: limits,
   swarm: DEFAULT_SWARM,
+  labels: { team: "web" },
   ports: [{ portId: "p1", published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
   rollout: fingerprintOf(
     { image: "traefik/whoami:v1.10", command: null, args: null, replicas: 1, resources: limits },
@@ -1520,6 +1521,225 @@ describe("Application Swarm settings", () => {
       );
       yield* reconcile(claimed, news).pipe(provide(again));
       expect(written(again.calls)).toEqual({});
+    }),
+  );
+});
+
+/** The state row of `Res` after `run` under the engine's in-flight row for `current`. */
+const stateAfter = (
+  current: ApplicationAttributes,
+  run: ReturnType<typeof reconcile>,
+  fake: ReturnType<typeof instance>,
+) =>
+  Effect.gen(function* () {
+    const result = yield* Effect.result(run);
+    const state = yield* yield* State.State;
+    const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+    return { result, attr: (row as unknown as { readonly attr: ApplicationAttributes }).attr };
+  }).pipe(provide(fake, { Res: engineRow(current) }));
+
+describe("Application labels", () => {
+  const labelled = { team: "web", [MARKER_LABEL]: created };
+
+  it.live(
+    "sets the listed labels, keeps the others and the marker, and checks the containers",
+    () =>
+      Effect.gen(function* () {
+        const fake = gitDokploy({});
+        const news = { ...props, labels: { tier: "1" } };
+        const result = yield* reconcile(
+          { ...output, serviceId: SERVICE_ID },
+          { ...news, ...quickly },
+        ).pipe(provide(fake));
+        expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+        expect(fake.bodies["application.update"]).toEqual([
+          { applicationId: "a1", labelsSwarm: { ...labelled, tier: "1" } },
+        ]);
+        expect(result).toMatchObject({ labels: { team: "web", tier: "1" }, labelKeys: ["tier"] });
+        expect(result.labelsUnsettled).toBe(undefined);
+        expect(yield* diff(result, news).pipe(provide(fake))).toBe(undefined);
+
+        // Containers that miss the label fail the rollout.
+        const unlabelled = gitDokploy({}, {}, undefined, (row) => ({
+          ...row,
+          labelsSwarm: labelled,
+        }));
+        const error = yield* Effect.flip(
+          reconcile({ ...output, serviceId: SERVICE_ID }, { ...news, ...quickly }).pipe(
+            provide(unlabelled),
+          ),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", reason: "config-changed" });
+      }),
+  );
+
+  it.effect.each([
+    ["the same value", "web"],
+    ["another value", "api"],
+  ])("refuses a live label it did not set, with %s, before any write", ([, value]) =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const error = yield* Effect.flip(
+        reconcile(output, { ...props, labels: { team: value } }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationLabelConflict", key: "team" });
+      expect(error.message).not.toContain(value);
+      expect(written(fake.calls)).toEqual({});
+
+      // Adoption records no labels, so it refuses before the marker too.
+      const adopting = instance(routes(detail({ labelsSwarm: { team: "web" } })));
+      const claimed = yield* Effect.flip(
+        reconcile(candidate, {
+          ...props,
+          applicationId: "a1",
+          ports: undefined,
+          labels: { team: value },
+        }).pipe(provide(adopting)),
+      );
+      expect(claimed).toMatchObject({ _tag: "Dokploy.ApplicationLabelConflict", key: "team" });
+      expect(written(adopting.calls)).toEqual({});
+    }),
+  );
+
+  it.live("refuses a label first seen on the guard's read, and records no intent for it", () =>
+    Effect.gen(function* () {
+      // The reads the reconcile plans from do not show the label; the guard's does.
+      let reads = 0;
+      const fake = instance({
+        ...routes(),
+        "application.one": () =>
+          ok(detail({ labelsSwarm: ++reads <= 2 ? labelled : { ...labelled, tier: "1" } })),
+      });
+      const { result, attr } = yield* stateAfter(
+        output,
+        reconcile(output, { ...props, labels: { tier: "1" }, ...quickly }),
+        fake,
+      );
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "Dokploy.ApplicationLabelConflict", key: "tier" },
+      });
+      expect(written(fake.calls)).toEqual({});
+      expect(attr.labelKeys).toBe(undefined);
+    }),
+  );
+
+  it.live("removes a label an interrupted write set once the props drop it", () =>
+    Effect.gen(function* () {
+      // The label write lands, but its answer never arrives.
+      let labels: Record<string, string> = labelled;
+      const first = instance({
+        ...routes(),
+        "application.one": () => ok(detail({ labelsSwarm: labels })),
+        "application.update": () => {
+          labels = (first.bodies["application.update"]!.at(-1) as { labelsSwarm: typeof labels })
+            .labelsSwarm;
+          return refusal("application.update", 400, "unavailable");
+        },
+      });
+      const { attr } = yield* stateAfter(
+        output,
+        reconcile(output, { ...props, labels: { tier: "1" }, ...quickly }),
+        first,
+      );
+      expect(labels).toEqual({ ...labelled, tier: "1" });
+      expect(attr).toMatchObject({ labelKeys: ["tier"], rolloutPending: true });
+
+      // The next declaration lists no labels: the key was recorded, so it goes.
+      const next = gitDokploy({ labelsSwarm: labels });
+      const result = yield* reconcile(
+        { ...attr, serviceId: SERVICE_ID },
+        { ...props, labels: {}, ...quickly },
+      ).pipe(provide(next));
+      expect(next.bodies["application.update"]).toEqual([
+        { applicationId: "a1", labelsSwarm: labelled },
+      ]);
+      expect(written(next.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+      expect(result).toMatchObject({ labels: { team: "web" } });
+      expect(result.labelKeys).toBe(undefined);
+    }),
+  );
+
+  it.live("records a removed key until the rollout shows it gone", () =>
+    Effect.gen(function* () {
+      const managed = { ...output, serviceId: SERVICE_ID, labelKeys: ["tier"] };
+      // The containers keep the label the write removed.
+      const fake = gitDokploy(
+        { labelsSwarm: { ...labelled, tier: "1" } },
+        {},
+        undefined,
+        (row) => ({
+          ...row,
+          labelsSwarm: { ...labelled, tier: "1" },
+        }),
+      );
+      const { result, attr } = yield* stateAfter(
+        managed,
+        reconcile(managed, { ...props, labels: {}, ...quickly }),
+        fake,
+      );
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "Dokploy.DeploymentFailed", reason: "config-changed" },
+      });
+      expect(attr).toMatchObject({ labelKeys: ["tier"], labelsUnsettled: ["tier"] });
+    }),
+  );
+
+  it.live.each([
+    ["a removed key the row holds again", { tier: "1" }, undefined, ["tier"]],
+    ["a removed key the row no longer holds", {}, undefined, undefined],
+  ] as const)(
+    "with labels left out, checks only that %s is gone when it is not there",
+    ([, held, _, keys]) =>
+      Effect.gen(function* () {
+        const settling = {
+          ...output,
+          serviceId: SERVICE_ID,
+          rolloutPending: true,
+          labelKeys: ["tier"],
+          labelsUnsettled: ["tier"],
+        };
+        const fake = gitDokploy({ labelsSwarm: { ...labelled, ...held } });
+        const result = yield* reconcile(settling, { ...props, ...quickly }).pipe(provide(fake));
+        expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+        expect(result.labelKeys).toEqual(keys);
+        expect(result.labelsUnsettled).toBe(undefined);
+
+        // The containers still carry it: only a key the row no longer holds is checked.
+        const stale = gitDokploy(
+          { labelsSwarm: { ...labelled, ...held } },
+          {},
+          undefined,
+          (row) => ({
+            ...row,
+            labelsSwarm: { ...labelled, tier: "1" },
+          }),
+        );
+        const checked = yield* Effect.result(
+          reconcile(settling, { ...props, ...quickly }).pipe(provide(stale)),
+        );
+        expect(checked._tag).toBe(keys === undefined ? "Failure" : "Success");
+      }),
+  );
+
+  it.effect.each([
+    ["a listed label differs in the row", { tier: "2" }, ["tier"], { action: "update" }],
+    ["the row still holds a dropped key", {}, ["tier"], { action: "update" }],
+    ["the row holds the listed labels", { tier: "1" }, ["tier"], undefined],
+  ] as const)("plans accordingly when %s", ([, listed, labelKeys, plan]) =>
+    Effect.gen(function* () {
+      const current: ApplicationAttributes = {
+        ...output,
+        labels: { team: "web", tier: "1" },
+        labelKeys,
+        rollout: {
+          ...output.rollout!,
+          ...(Object.keys(listed).length > 0 && { swarm: { labels: canonical(listed) } }),
+        },
+      };
+      const news = { ...props, labels: listed };
+      expect(yield* diff(current, news).pipe(provide(instance(routes())))).toEqual(plan);
     }),
   );
 });

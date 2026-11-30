@@ -112,6 +112,7 @@ export {
   ApplicationDeleteUnconfirmed,
   ApplicationIdChanged,
   ApplicationInvalidProps,
+  ApplicationLabelConflict,
   ApplicationLiveSettingOverridesProps,
   ApplicationManagedElsewhere,
   ApplicationNotInEnvironment,

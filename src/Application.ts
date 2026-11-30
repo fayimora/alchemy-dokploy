@@ -68,6 +68,7 @@ import {
 import { canonical, samePlacement, type SwarmSettings } from "./internal/Swarm.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import {
+  MARKER_LABEL,
   markerLabel,
   readMarker,
   withMarker,
@@ -289,6 +290,16 @@ export interface ApplicationProps {
   placement?: ApplicationPlacement | null;
   /** How long Swarm waits for a task to stop before it kills it. Default 10 seconds. */
   stopGracePeriod?: Duration.Input | null;
+  /**
+   * The Swarm labels this resource manages, on the containers. Omitted
+   * leaves every label alone; given, the listed labels are set and the ones
+   * this resource set that are no longer listed are removed. A change
+   * deploys. A label this resource did not set is never changed, and one on
+   * a listed key fails with `ApplicationLabelConflict`. Keys starting
+   * `traefik.`, `dokploy.` or `com.docker.`, and `run.alchemy.owner`, are
+   * refused.
+   */
+  labels?: Readonly<Record<string, string>>;
   /** Deadlines of the rollout. They are not part of what is deployed. */
   rollout?: ApplicationRolloutProps;
 }
@@ -357,6 +368,18 @@ export interface ApplicationAttributes {
   resources: ApplicationLimits;
   /** The Swarm settings the application row holds. */
   swarm: ApplicationSwarm;
+  /** The Swarm labels the application row holds, without the ownership label. */
+  labels: Readonly<Record<string, string>>;
+  /**
+   * The label keys this resource manages. While a reconcile that writes
+   * labels is part way through, also the keys it may have set.
+   */
+  labelKeys?: ReadonlyArray<string>;
+  /**
+   * Managed label keys a reconcile removed, until a rollout shows the
+   * containers without them.
+   */
+  labelsUnsettled?: ReadonlyArray<string>;
   /**
    * An opaque, random revision of the env, present while `env` is managed
    * and applied. It changes whenever the env value does. It is not derived
@@ -682,6 +705,19 @@ export class ApplicationSourceChanged extends Data.TaggedError("Dokploy.Applicat
   }
 }
 
+/**
+ * A live label on a key the props list was not set by this resource, so it
+ * is not taken over, even with the same value. Nothing was written.
+ */
+export class ApplicationLabelConflict extends Data.TaggedError("Dokploy.ApplicationLabelConflict")<{
+  readonly applicationId: string;
+  readonly key: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} has a Swarm label ${this.key} this resource did not set, so it was not changed and nothing was written. Remove the label in the dashboard, or drop it from the props.`;
+  }
+}
+
 /** Another resource in this stack records the application, so it was not adopted. Nothing was changed. */
 export class ApplicationManagedElsewhere extends Data.TaggedError(
   "Dokploy.ApplicationManagedElsewhere",
@@ -749,6 +785,8 @@ export interface DesiredApplication {
   readonly ports: ReadonlyArray<DesiredPort> | undefined;
   /** The Swarm settings the props manage, in Dokploy's form. */
   readonly swarm: SwarmSettings;
+  /** `undefined` when the props leave labels alone. */
+  readonly labels: Readonly<Record<string, string>> | undefined;
   readonly queueTimeout: Duration.Duration;
   readonly timeout: Duration.Duration;
   readonly settle: Duration.Duration;
@@ -1073,6 +1111,27 @@ const checkSwarm = Effect.fn(function* (props: ApplicationProps) {
   return settings;
 });
 
+// Dokploy writes its own `dokploy.` labels and Docker its `com.docker.`
+// ones. A `traefik.` label could route a host past `Domain`; Dokploy
+// matches those keys trimmed and lowercased, and so does this check.
+const RESERVED_LABEL = /^(traefik|dokploy|com\.docker)\./;
+
+const checkLabels = Effect.fn(function* (labels: unknown) {
+  if (labels === undefined) return undefined;
+  if (!isObject(labels)) return yield* invalid("labels", "must be an object of strings");
+  for (const [key, value] of Object.entries(labels)) {
+    const normalized = key.trim().toLowerCase();
+    if (normalized === "" || normalized === MARKER_LABEL || RESERVED_LABEL.test(normalized)) {
+      return yield* invalid(
+        `labels.${key}`,
+        "must not be empty, run.alchemy.owner, or start with traefik., dokploy. or com.docker.",
+      );
+    }
+    if (typeof value !== "string") return yield* invalid(`labels.${key}`, "must be a string");
+  }
+  return labels as Readonly<Record<string, string>>;
+});
+
 /**
  * Check the props without any request, and put them in the form Dokploy
  * stores. Fails with {@link ApplicationInvalidProps} naming the field.
@@ -1160,6 +1219,7 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
     resources,
     ports,
     swarm: yield* checkSwarm(props),
+    labels: yield* checkLabels(props.labels),
     queueTimeout: yield* checkDuration(
       "rollout.queueTimeout",
       props.rollout?.queueTimeout,
@@ -1215,19 +1275,32 @@ const SWARM_KEYS = [
 ] as const;
 
 /**
- * The fingerprint's `swarm` component: each setting `swarm` manages, and
- * the last value of each one it leaves out, so leaving a setting out
- * restarts nothing.
+ * The fingerprint's `swarm` component: each setting `swarm` manages and
+ * the managed labels, and the last value of each one the props leave out,
+ * so leaving one out restarts nothing. Labels count only while some are
+ * managed.
  */
 export const swarmComponent = (
   swarm: SwarmSettings,
+  labels: Readonly<Record<string, string>> | undefined,
   previous: Readonly<Record<string, string>> | undefined,
 ): Readonly<Record<string, string>> | undefined => {
+  const values: Record<string, string | undefined> = {
+    ...Object.fromEntries(
+      SWARM_KEYS.map((key) => [
+        key,
+        swarm[key] === undefined ? previous?.[key] : canonical(swarm[key]),
+      ]),
+    ),
+    labels:
+      labels === undefined
+        ? previous?.labels
+        : Object.keys(labels).length > 0
+          ? canonical(labels)
+          : undefined,
+  };
   const component = Object.fromEntries(
-    SWARM_KEYS.flatMap((key) => {
-      const value = swarm[key] === undefined ? previous?.[key] : canonical(swarm[key]);
-      return value === undefined ? [] : [[key, value]];
-    }),
+    Object.entries(values).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]])),
   );
   return Object.keys(component).length > 0 ? component : undefined;
 };
@@ -1387,6 +1460,8 @@ type Bookkeeping = Pick<
   | "neverDeployed"
   | "portsPending"
   | "portsUnsettled"
+  | "labelKeys"
+  | "labelsUnsettled"
   | "markerValue"
   | "target"
   | "adopted"
@@ -1404,6 +1479,8 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   neverDeployed: attributes.neverDeployed,
   portsPending: attributes.portsPending,
   portsUnsettled: attributes.portsUnsettled,
+  labelKeys: attributes.labelKeys,
+  labelsUnsettled: attributes.labelsUnsettled,
   markerValue: attributes.markerValue,
   target: attributes.target,
   adopted: attributes.adopted,
@@ -1428,8 +1505,29 @@ const toAttributes = (
   replicas: live.replicas,
   resources: limitsOf(live),
   swarm: swarmOf(live),
+  labels: withoutMarker(live.labelsSwarm),
   ...book,
 });
+
+/**
+ * Fail with {@link ApplicationLabelConflict} when `live` holds a key
+ * `labels` lists that `managed` does not record.
+ */
+const refuseForeignLabel = (
+  applicationId: string,
+  labels: Readonly<Record<string, string>> | undefined,
+  managed: ReadonlyArray<string>,
+  live: Readonly<Record<string, string>> | null,
+) => {
+  const key = Object.keys(labels ?? {}).find(
+    (key) => live?.[key] !== undefined && !managed.includes(key),
+  );
+  return key === undefined
+    ? Effect.void
+    : Effect.fail(new ApplicationLabelConflict({ applicationId, key }));
+};
+
+const nonEmpty = (keys: ReadonlyArray<string>) => (keys.length > 0 ? keys : undefined);
 
 /** A candidate, adopted or looked up: nothing is managed yet. */
 const unmanaged = (target: TargetStamp, adopted: boolean): Bookkeeping => ({
@@ -1659,6 +1757,8 @@ const claim = Effect.fn(function* (input: Converge) {
   // fail the next deploy. Refuse it now, before the label.
   const ports = planPorts(live.applicationId, input.desired.ports, [], live.ports);
   if (ports instanceof PortConflict) return yield* ports;
+  // Adoption records no labels either.
+  yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], live.labelsSwarm);
   // Another declaration may have claimed the same application in this
   // deploy since the plan offered it to both.
   const holder = yield* finalClaim<ApplicationAttributes>(
@@ -1713,7 +1813,7 @@ const claim = Effect.fn(function* (input: Converge) {
     envRevision ?? "unmanaged",
     [],
     git && gitRollout(git, live.createEnvFile, input.desired.git?.revision ?? null),
-    swarmComponent(managed, undefined),
+    swarmComponent(managed, undefined, undefined),
   );
   return toAttributes(live, {
     envRevision,
@@ -1770,6 +1870,29 @@ const converge = Effect.fn(function* (input: Converge) {
   const unsettled = current.portsUnsettled ?? [];
   const portPlan = planPorts(applicationId, desired.ports, current.ports, live.ports, unsettled);
   if (portPlan instanceof PortConflict) return yield* portPlan;
+  // Labels are owned per key, like ports.
+  const labelKeys = current.labelKeys ?? [];
+  const labelsUnsettled = current.labelsUnsettled ?? [];
+  yield* refuseForeignLabel(applicationId, desired.labels, labelKeys, live.labelsSwarm);
+  // Every label this resource did not set, the listed ones and the marker.
+  const labelled = (labels: Readonly<Record<string, string>> | null) => {
+    if (desired.labels === undefined) return withMarker(labels, expected);
+    const own = new Set([...labelKeys, ...labelsUnsettled]);
+    const kept = Object.entries(labels ?? {}).filter(([key]) => !own.has(key));
+    return withMarker({ ...Object.fromEntries(kept), ...desired.labels }, expected);
+  };
+  const wroteLabels =
+    canonical(withoutMarker(labelled(live.labelsSwarm))) !==
+    canonical(withoutMarker(live.labelsSwarm));
+  // Managed keys the containers must not carry: the ones the props drop,
+  // or, when they leave labels alone, the removed ones the row no longer
+  // holds.
+  const removedLabels =
+    desired.labels === undefined
+      ? labelsUnsettled.filter((key) => live.labelsSwarm?.[key] === undefined)
+      : [...new Set([...labelKeys, ...labelsUnsettled])].filter(
+          (key) => !Object.hasOwn(desired.labels ?? {}, key),
+        );
   const env = yield* prepareEnv(news.env);
   const name = news.name ?? current.name;
   const inputs = {
@@ -1793,7 +1916,7 @@ const converge = Effect.fn(function* (input: Converge) {
       : {}),
     ...inputs,
   };
-  const relabel = liveMarker !== expected;
+  const relabel = liveMarker !== expected || wroteLabels;
   const wrotePorts = portPlan.update.length + portPlan.create.length + portPlan.remove.length > 0;
   // A managed port the props drop must be gone from the service too, unless
   // a port this resource does not manage holds its key now, and so must an
@@ -1814,9 +1937,9 @@ const converge = Effect.fn(function* (input: Converge) {
     envRevision ?? current.rollout?.env ?? "unmanaged",
     desired.ports === undefined ? (current.rollout?.ports ?? []) : portsComponent(desired.ports),
     desired.git && gitRollout(desired.git, envFile, desired.git.revision),
-    swarmComponent(desired.swarm, current.rollout?.swarm),
+    swarmComponent(desired.swarm, desired.labels, current.rollout?.swarm),
   );
-  const wroteInputs = Object.keys(inputs).length > 0;
+  const wroteInputs = Object.keys(inputs).length > 0 || wroteLabels;
   const writes = relabel || Object.keys(config).length > 0 || wrotePorts;
   const rollouts = (serviceExists: boolean) =>
     rolloutCount({
@@ -1868,12 +1991,21 @@ const converge = Effect.fn(function* (input: Converge) {
     yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
   }
   if (relabel) {
-    // Dokploy replaces the whole map, so it is built from the latest read.
+    // Dokploy replaces the whole map, so it is built from the latest read,
+    // which must not hold a listed key this resource did not set either.
     const fresh = yield* guard;
-    yield* ApplicationApi.update({
-      applicationId,
-      labelsSwarm: withMarker(fresh.labelsSwarm, expected),
-    });
+    yield* refuseForeignLabel(applicationId, desired.labels, labelKeys, fresh.labelsSwarm);
+    if (wroteLabels) {
+      // Until a rollout succeeds, state records every key this write may
+      // set and every one it removes.
+      book = {
+        ...book,
+        labelKeys: nonEmpty([...new Set([...labelKeys, ...Object.keys(desired.labels ?? {})])]),
+        labelsUnsettled: nonEmpty(removedLabels),
+      };
+      yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
+    }
+    yield* ApplicationApi.update({ applicationId, labelsSwarm: labelled(fresh.labelsSwarm) });
     witness = expected;
     const labeled = yield* guard;
     book = { ...book, markerValue: expected };
@@ -1957,6 +2089,7 @@ const converge = Effect.fn(function* (input: Converge) {
           ports: desired.ports,
           removedPorts,
           swarm: { settings: desired.swarm, mountCount: live.mountCount },
+          labels: { present: desired.labels ?? {}, absent: removedLabels },
         },
         timeout: desired.timeout,
         settle: desired.settle,
@@ -1986,6 +2119,12 @@ const converge = Effect.fn(function* (input: Converge) {
     rolloutPending: undefined,
     portsPending: undefined,
     portsUnsettled: undefined,
+    labelKeys: nonEmpty(
+      desired.labels === undefined
+        ? labelKeys.filter((key) => !removedLabels.includes(key))
+        : Object.keys(desired.labels),
+    ),
+    labelsUnsettled: undefined,
   });
 });
 
@@ -2180,7 +2319,20 @@ export const ApplicationProvider = () =>
           (key) =>
             desired.swarm[key] !== undefined &&
             canonical(desired.swarm[key]) !== canonical(output.swarm?.[key]),
-        ) || !sameJson(swarmComponent(desired.swarm, output.rollout?.swarm), output.rollout?.swarm);
+        ) ||
+        !sameJson(
+          swarmComponent(desired.swarm, desired.labels, output.rollout?.swarm),
+          output.rollout?.swarm,
+        );
+      // Managed labels changed when the row holds another value of a listed
+      // one, or still holds one the props drop.
+      const labels = desired.labels;
+      const labelsChanged =
+        labels !== undefined &&
+        (Object.entries(labels).some(([key, value]) => output.labels?.[key] !== value) ||
+          (output.labelKeys ?? []).some(
+            (key) => !Object.hasOwn(labels, key) && output.labels?.[key] !== undefined,
+          ));
       const changed =
         (news.name !== undefined && news.name !== output.name) ||
         (news.description !== undefined && news.description !== output.description) ||
@@ -2192,7 +2344,8 @@ export const ApplicationProvider = () =>
         !sameJson(desired.resources, output.resources) ||
         envChanged ||
         portsChanged ||
-        swarmChanged;
+        swarmChanged ||
+        labelsChanged;
       return changed ? { action: "update" as const } : undefined;
     }),
 

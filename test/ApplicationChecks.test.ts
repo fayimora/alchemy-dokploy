@@ -225,6 +225,35 @@ describe("checkProps", () => {
     }),
   );
 
+  it.effect.each([
+    ["labels.traefik.enable", { "traefik.enable": "true" }],
+    [
+      "labels. Traefik.http.routers.x.rule",
+      { " Traefik.http.routers.x.rule": "Host(`a.invalid`)" },
+    ],
+    ["labels.TRAEFIK.ENABLE", { "TRAEFIK.ENABLE": "true" }],
+    ["labels.run.alchemy.owner", { "run.alchemy.owner": "x" }],
+    ["labels.dokploy.application.id", { "dokploy.application.id": "a2" }],
+    ["labels.com.docker.stack.namespace", { "com.docker.stack.namespace": "x" }],
+    ["labels. ", { " ": "x" }],
+    ["labels.tier", { tier: 1 as never }],
+    ["labels", "tier=1" as never],
+  ] as const)("refuses the label %s", ([field, labels]) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(checkProps({ ...props, labels }));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
+    }),
+  );
+
+  it.effect("keeps the labels, and no labels when the props leave them out", () =>
+    Effect.gen(function* () {
+      expect((yield* checkProps(props)).labels).toBe(undefined);
+      expect((yield* checkProps({ ...props, labels: { tier: "1" } })).labels).toEqual({
+        tier: "1",
+      });
+    }),
+  );
+
   it.effect("allows the same port number over two protocols", () =>
     Effect.gen(function* () {
       const desired = yield* checkProps({
