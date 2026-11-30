@@ -146,6 +146,21 @@ export const failure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       : error;
   });
 
+/**
+ * One string field of the client error an `Effect.tryPromise` failed with,
+ * such as its `code`, or `undefined`. Only that field is read, so a failed
+ * assertion prints nothing else of the error.
+ */
+export const clientErrorField = <A, E, R>(effect: Effect.Effect<A, E, R>, field: string) =>
+  Effect.map(failure(effect), (error) => {
+    const cause = error instanceof Cause.UnknownError ? error.cause : undefined;
+    const value =
+      typeof cause === "object" && cause !== null
+        ? (cause as Record<string, unknown>)[field]
+        : undefined;
+    return typeof value === "string" ? value : undefined;
+  });
+
 /** The `_tag` of what an effect failed with (see {@link failure}), or `success`. */
 export const failureTag = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.map(failure(effect), (error) => (error === undefined ? "success" : tagOf(error)));

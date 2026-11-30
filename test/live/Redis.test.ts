@@ -6,6 +6,7 @@ import * as DatabaseApi from "../../src/api/database.ts";
 import { Project } from "../../src/Project.ts";
 import { Redis, type RedisProps } from "../../src/Redis.ts";
 import {
+  clientErrorField,
   failure,
   guardResolvedCredentials,
   liveTest,
@@ -85,7 +86,12 @@ test.provider(
         const rotated = yield* stack.deploy(db({ password: second }));
         expect(rotated.passwordRevision).not.toBe(database.passwordRevision);
         expect(yield* use(second, (redis) => redis.get("note"))).toBe("kept");
-        expect(yield* failure(useOnce(first, (redis) => redis.ping()))).toBeDefined();
+        expect(
+          yield* clientErrorField(
+            useOnce(first, (redis) => redis.ping()),
+            "message",
+          ),
+        ).toMatch(/^WRONGPASS /);
 
         yield* stack.destroy();
         expect(yield* failure(DatabaseApi.one("redis", database.redisId))).toMatchObject({

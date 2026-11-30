@@ -6,6 +6,7 @@ import * as DatabaseApi from "../../src/api/database.ts";
 import { Mongo, type MongoProps } from "../../src/Mongo.ts";
 import { Project } from "../../src/Project.ts";
 import {
+  clientErrorField,
   failure,
   guardResolvedCredentials,
   liveTest,
@@ -82,7 +83,12 @@ test.provider(
               .toArray(),
           ),
         ).toEqual([{ body: "kept" }]);
-        expect(yield* failure(useOnce(first, (mongo) => mongo.command({ ping: 1 })))).toBeDefined();
+        expect(
+          yield* clientErrorField(
+            useOnce(first, (mongo) => mongo.command({ ping: 1 })),
+            "codeName",
+          ),
+        ).toBe("AuthenticationFailed");
 
         yield* stack.destroy();
         expect(yield* failure(DatabaseApi.one("mongo", database.mongoId))).toMatchObject({

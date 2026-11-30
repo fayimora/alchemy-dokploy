@@ -6,6 +6,7 @@ import * as DatabaseApi from "../../src/api/database.ts";
 import { MySQL, type MySQLProps } from "../../src/MySQL.ts";
 import { Project } from "../../src/Project.ts";
 import {
+  clientErrorField,
   failure,
   guardResolvedCredentials,
   liveTest,
@@ -81,7 +82,9 @@ test.provider(
 
         yield* stack.deploy(db({ password: second, rootPassword }));
         expect(yield* query(second, "select body from notes")).toEqual([{ body: "kept" }]);
-        expect(yield* failure(queryOnce(first, "select 1"))).toBeDefined();
+        expect(yield* clientErrorField(queryOnce(first, "select 1"), "code")).toBe(
+          "ER_ACCESS_DENIED_ERROR",
+        );
 
         yield* stack.destroy();
         expect(yield* failure(DatabaseApi.one("mysql", database.mysqlId))).toMatchObject({
