@@ -52,7 +52,8 @@ export type Tag = Resource<"Dokploy.Tag", TagProps, TagAttributes, never, Provid
  * before this stack took it over. Until its first deploy succeeds, an
  * adopted tag is only claimed while the declaration still names it;
  * otherwise the deploy fails with {@link TagAdoptionWithdrawn} and leaves
- * the tag alone.
+ * the tag alone, as it does with {@link TagChangedDuringAdoption} for a tag
+ * renamed in Dokploy meanwhile.
  *
  * A tag removed outside the stack is replaced with a new one on the next
  * deploy, so whatever uses its id is replanned. An adopted tag is never
@@ -112,6 +113,22 @@ export class TagAdoptionWithdrawn extends Data.TaggedError("Dokploy.TagAdoptionW
 }> {
   override get message() {
     return `Adopting Dokploy tag ${this.tagName} (${this.tagId}) never completed, and the declaration no longer names it, so it was not claimed or changed. To finish the adoption, set name to ${this.tagName} again with adopt(true). Otherwise remove the resource from the stack and deploy, which leaves the tag alone, then declare it again.`;
+  }
+}
+
+/**
+ * An adoption by name never completed, and the tag has been renamed in
+ * Dokploy since it was found, so it was left unclaimed and unchanged.
+ */
+export class TagChangedDuringAdoption extends Data.TaggedError("Dokploy.TagChangedDuringAdoption")<{
+  readonly tagId: string;
+  /** The name the candidate was found by. */
+  readonly tagName: string;
+  /** The name the tag has now. */
+  readonly liveName: string;
+}> {
+  override get message() {
+    return `Adopting Dokploy tag ${this.tagName} (${this.tagId}) never completed, and the tag is now named ${this.liveName}, so it was not claimed or changed. Remove the resource from the stack and deploy, which leaves the tag alone, then declare the name you mean to adopt with adopt(true).`;
   }
 }
 
@@ -243,6 +260,15 @@ export const TagProvider = () =>
           object: "tag",
           id: output.tagId,
           replaceable: !output.adopted,
+        });
+      }
+      // A candidate renamed in Dokploy since it was found is no longer the
+      // tag the declaration names either.
+      if (output.claimed !== true && live.name !== output.name) {
+        return yield* new TagChangedDuringAdoption({
+          tagId: output.tagId,
+          tagName: output.name,
+          liveName: live.name,
         });
       }
       const observed = { target: stamp, adopted: output.adopted, claimed: true };

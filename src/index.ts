@@ -4,6 +4,7 @@
 export {
   Tag,
   TagAdoptionWithdrawn,
+  TagChangedDuringAdoption,
   TagRenameUnsupported,
   TagReplacementRefused,
   TagTypeChanged,

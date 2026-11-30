@@ -313,3 +313,40 @@ test.provider("leaves an adopted tag alone once the declaration names another", 
     yield* TagApi.remove(foreign.tagId);
   }),
 );
+
+test.provider("leaves an adopted tag alone once it is renamed in Dokploy", (stack) =>
+  Effect.gen(function* () {
+    const shared = `${TEST_PREFIX}tag-moving`;
+    const moved = `${TEST_PREFIX}tag-moved`;
+    const foreign = yield* TagApi.create({ name: shared, color: "#111111" });
+    yield* stack.deploy(Tag("Team", { name: shared }).pipe(adopt(true)));
+
+    // The checkpoint right before the adoption's reconcile, as above, and
+    // someone renames the tag in the dashboard meanwhile.
+    const state = yield* yield* State.State;
+    const key = stateKey(stack, "Team");
+    const row = yield* state.get(key);
+    if (row === undefined || !("attr" in row) || row.attr === undefined) {
+      return yield* Effect.die("no state row");
+    }
+    const candidate = { ...row.attr, claimed: false };
+    yield* state.set({
+      ...key,
+      value: { ...row, status: "updating", attr: candidate, adopting: true, old: row } as never,
+    });
+    yield* TagApi.update({ tagId: foreign.tagId, name: moved });
+
+    const changed = yield* failure(stack.deploy(Tag("Team", { name: shared, color: "#222222" })));
+    expect(changed).toMatchObject({
+      _tag: "Dokploy.TagChangedDuringAdoption",
+      tagId: foreign.tagId,
+      tagName: shared,
+      liveName: moved,
+    });
+    expect(yield* TagApi.one(foreign.tagId)).toMatchObject({ name: moved, color: "#111111" });
+
+    yield* stack.destroy();
+    expect((yield* TagApi.one(foreign.tagId)).name).toBe(moved);
+    yield* TagApi.remove(foreign.tagId);
+  }),
+);
