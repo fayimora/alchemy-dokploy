@@ -586,6 +586,7 @@ describe("docker", () => {
         env: expect.anything(),
         ports: [{ published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
         labels: { "dokploy.application.id": "a1" },
+        mounts: [],
         settings: {
           healthCheck: undefined,
           restartPolicy: undefined,
@@ -696,6 +697,39 @@ describe("docker", () => {
         service: { id: "mdkuso4hooxvg68c6a66g5chf" },
       });
       expect(fake.calls).toEqual({ "docker.getConfig": 1 });
+    }),
+  );
+
+  it.effect("finds a database's service by its name, with its data mount", () =>
+    Effect.gen(function* () {
+      const appName = "alchemy-test-db-pg-w1theu";
+      const fake = docker({ [appName]: fixtureReply("databases/docker.getConfig.postgres") });
+      const resolved = yield* resolve(fake, {
+        applicationId: "XSizAww1RkDii5qZhvS6b",
+        appName,
+        workload: "postgres",
+      });
+      expect(resolved).toMatchObject({
+        _tag: "Found",
+        service: {
+          id: "r0ws7s58v1pvyo1wwptsrnniw",
+          forceUpdate: 0,
+          image: "postgres:17.5-alpine",
+          replicas: 1,
+          mounts: [
+            { type: "volume", source: `${appName}-data`, target: "/var/lib/postgresql/data" },
+          ],
+          settings: { updateConfig: { Order: "stop-first", FailureAction: "rollback" } },
+        },
+      });
+      const error = yield* Effect.flip(
+        resolve(fake, { applicationId: "someone-else", appName, workload: "postgres" }),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceOwnershipUnclear",
+        workload: "postgres",
+      });
+      expect(error.message).toContain("may not belong to Dokploy postgres someone-else");
     }),
   );
 

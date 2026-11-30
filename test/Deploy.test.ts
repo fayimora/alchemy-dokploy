@@ -103,6 +103,7 @@ const service = (forceUpdate: number, change: Partial<Service> = {}): Service =>
   env: Redacted.make([]),
   ports: [],
   labels: { "dokploy.application.id": APP },
+  mounts: [],
   settings: NO_SETTINGS,
   ...change,
 });

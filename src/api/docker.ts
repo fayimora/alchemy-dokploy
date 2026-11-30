@@ -25,12 +25,21 @@ const UNVERIFIABLE_TAILS: Record<ServiceUnverifiableReason, string> = {
 };
 
 /**
- * The application's Swarm service could neither be found nor shown to be
+ * What owns a Swarm service: an application or a database engine. Dokploy
+ * writes the owner's id to {@link OWNER_LABEL} for every kind.
+ */
+export type Workload = "application" | "postgres" | "mysql" | "mariadb" | "mongo" | "redis";
+
+/**
+ * The workload's Swarm service could neither be found nor shown to be
  * absent, so nothing that depends on it was done.
  */
 export class ServiceUnverifiable extends Data.TaggedError("Dokploy.ServiceUnverifiable")<{
+  /** The id of the workload, whatever its kind. */
   readonly applicationId: string;
   readonly appName: string;
+  /** What owns the service; an application when left out. */
+  readonly workload?: Workload;
   readonly reason: ServiceUnverifiableReason;
   /** What was held back: every write, only the deploy, or the delete. */
   readonly withheld: "writes" | "deploy" | "delete";
@@ -41,26 +50,29 @@ export class ServiceUnverifiable extends Data.TaggedError("Dokploy.ServiceUnveri
       deploy: "The deploy was not sent.",
       delete: "Nothing was deleted.",
     }[this.withheld];
-    return `The Swarm service ${this.appName} of Dokploy application ${this.applicationId} cannot be verified. ${UNVERIFIABLE_TAILS[this.reason]} ${withheld} Run again.`;
+    return `The Swarm service ${this.appName} of Dokploy ${this.workload ?? "application"} ${this.applicationId} cannot be verified. ${UNVERIFIABLE_TAILS[this.reason]} ${withheld} Run again.`;
   }
 }
 
 /**
- * The Swarm service named for the application does not carry the
- * application's id in its `dokploy.application.id` label, so it may belong
- * to something else. Nothing was deployed to it or deleted.
+ * The Swarm service named for the workload does not carry the workload's
+ * id in its `dokploy.application.id` label, so it may belong to something
+ * else. Nothing was deployed to it or deleted.
  */
 export class ServiceOwnershipUnclear extends Data.TaggedError("Dokploy.ServiceOwnershipUnclear")<{
+  /** The id of the workload, whatever its kind. */
   readonly applicationId: string;
   readonly appName: string;
   readonly serviceId: string;
+  /** What owns the service; an application when left out. */
+  readonly workload?: Workload;
 }> {
   override get message() {
-    return `The Swarm service ${this.appName} (${this.serviceId}) does not carry the label ${OWNER_LABEL}=${this.applicationId}, so it may not belong to Dokploy application ${this.applicationId}. Nothing was changed; check the service and remove it by hand if it is left over.`;
+    return `The Swarm service ${this.appName} (${this.serviceId}) does not carry the label ${OWNER_LABEL}=${this.applicationId}, so it may not belong to Dokploy ${this.workload ?? "application"} ${this.applicationId}. Nothing was changed; check the service and remove it by hand if it is left over.`;
   }
 }
 
-/** The container label Dokploy sets to the application id on every service it creates. */
+/** The container label Dokploy sets to the workload's id on every service it creates. */
 export const OWNER_LABEL = "dokploy.application.id";
 
 const refused: ErrorRule<RolloutUnverifiable> = (failure, operation) =>
@@ -129,6 +141,15 @@ const ServiceInspect = Schema.Struct({
         Args: Schema.optional(Schema.RedactedFromValue(Schema.Array(Schema.String))),
         Env: Schema.optional(Schema.RedactedFromValue(Schema.Array(Schema.String))),
         Labels: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+        Mounts: Schema.optional(
+          Schema.Array(
+            Schema.Struct({
+              Type: Schema.String,
+              Source: Schema.optional(Schema.String),
+              Target: Schema.String,
+            }),
+          ),
+        ),
         Healthcheck: Setting,
         HealthCheck: Schema.optional(Schema.Never),
         StopGracePeriod: Schema.optional(Schema.Number),
@@ -197,6 +218,15 @@ export interface PublishedPort {
   readonly publishMode: string;
 }
 
+/** A mount of the service's containers. */
+export interface ServiceMount {
+  /** `volume`, `bind` or `tmpfs`. */
+  readonly type: string;
+  /** The volume name or host path; a tmpfs mount has none. */
+  readonly source: string | undefined;
+  readonly target: string;
+}
+
 /** Swarm settings as Docker reports them; a field Docker leaves out is absent. */
 export interface ServiceSettings {
   readonly healthCheck: Readonly<Record<string, unknown>> | undefined;
@@ -229,6 +259,7 @@ export interface Service {
   readonly ports: ReadonlyArray<PublishedPort>;
   /** The container labels, Dokploy's own included. */
   readonly labels: Readonly<Record<string, string>>;
+  readonly mounts: ReadonlyArray<ServiceMount>;
   readonly settings: ServiceSettings;
 }
 
@@ -289,6 +320,11 @@ const toService = (inspect: typeof ServiceInspect.Type): Service => {
       publishMode: port.PublishMode ?? "ingress",
     })),
     labels: ContainerSpec.Labels ?? {},
+    mounts: (ContainerSpec.Mounts ?? []).map((mount) => ({
+      type: mount.Type,
+      source: mount.Source,
+      target: mount.Target,
+    })),
     settings: {
       healthCheck: ContainerSpec.Healthcheck,
       restartPolicy: TaskTemplate.RestartPolicy,
@@ -447,8 +483,11 @@ export type ServiceResolution =
 
 /** What {@link resolveService} looks for. */
 export interface ServiceQuery {
+  /** The id of the workload, whatever its kind. */
   readonly applicationId: string;
   readonly appName: string;
+  /** What owns the service; an application when left out. */
+  readonly workload?: Workload;
   /** A service id recorded earlier. Only a hint: it is checked like any other. */
   readonly serviceId?: string;
   /**
@@ -459,8 +498,10 @@ export interface ServiceQuery {
 }
 
 /**
- * Find the application's Swarm service by id. Each step stops at the first
- * conclusive answer:
+ * Find the Swarm service of an application or a database by id, the
+ * workload's id standing for the application's throughout. A database's
+ * service runs a registry image, so its name always reads the service.
+ * Each step stops at the first conclusive answer:
  *
  * 1. The recorded id, when given.
  * 2. The app name, which reads the service until a build tags an image
@@ -481,7 +522,7 @@ export interface ServiceQuery {
  */
 export const resolveService = (input: ServiceQuery) =>
   Effect.gen(function* () {
-    const { applicationId, appName } = input;
+    const { applicationId, appName, workload } = input;
     const verified = (asked: string, inspected: Inspected) =>
       inspected.kind === "service" &&
       inspected.name === appName &&
@@ -492,7 +533,12 @@ export const resolveService = (input: ServiceQuery) =>
       service.labels[OWNER_LABEL] === applicationId
         ? Effect.succeed<ServiceResolution>({ _tag: "Found", service })
         : Effect.fail(
-            new ServiceOwnershipUnclear({ applicationId, appName, serviceId: service.id }),
+            new ServiceOwnershipUnclear({
+              applicationId,
+              appName,
+              serviceId: service.id,
+              ...(workload === undefined ? {} : { workload }),
+            }),
           );
 
     if (input.serviceId !== undefined && input.serviceId !== "") {
