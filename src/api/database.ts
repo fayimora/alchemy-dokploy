@@ -78,7 +78,12 @@ export class DatabasePasswordChangeFailed extends Data.TaggedError(
   readonly databaseId: string;
 }> {
   override get message() {
-    return `Dokploy could not change the password of ${this.engine} database ${this.databaseId}. The failure does not prove which password the database accepts now.`;
+    const message = `Dokploy could not change the password of ${this.engine} database ${this.databaseId}. The failure does not prove which password the database accepts now.`;
+    // Mongo's change logs in with the password Dokploy holds, so it fails
+    // whenever an earlier change left the database on the new one.
+    return this.engine === "mongo"
+      ? `${message} Mongo's change logs in with the password Dokploy holds, so it also fails when an earlier change whose answer was lost left the database on the new password, and running again fails the same way. If the database accepts the declared password, store it in Dokploy with mongo.update and databasePassword, then run again.`
+      : message;
   }
 }
 

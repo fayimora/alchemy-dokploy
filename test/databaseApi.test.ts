@@ -568,6 +568,23 @@ describe("changePassword", () => {
     }),
   );
 
+  it.effect("tells a Mongo password change failure apart from a reason to retry", () =>
+    Effect.gen(function* () {
+      const error = yield* failAgainst(
+        "mongo.changePassword",
+        fixture("postgres.changePassword.unknown-user"),
+        DatabaseApi.changePassword("mongo", "mo1", Redacted.make(CANARY)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabasePasswordChangeFailed" });
+      expect(error.message).toContain("logs in with the password Dokploy holds");
+      expect(error.message).not.toContain(CANARY);
+      expect(
+        new DatabaseApi.DatabasePasswordChangeFailed({ engine: "postgres", databaseId: "pg1" })
+          .message,
+      ).not.toContain("logs in");
+    }),
+  );
+
   it.effect("reads no running container as DatabaseNotRunning", () =>
     Effect.gen(function* () {
       const error = yield* failAgainst(

@@ -432,9 +432,15 @@ export class DatabasePasswordUnconfirmed extends Data.TaggedError(
   readonly row: "unchanged" | "other";
 }> {
   override get message() {
-    return this.row === "unchanged"
-      ? `The password change of ${this.engine} database ${this.databaseId} got no answer, and Dokploy still holds the password from before. Run again to change it.`
-      : `The password change of ${this.engine} database ${this.databaseId} got no answer, and Dokploy now holds a password that is neither the old nor the new one. Nothing more was sent; check the database by hand.`;
+    if (this.row === "other") {
+      return `The password change of ${this.engine} database ${this.databaseId} got no answer, and Dokploy now holds a password that is neither the old nor the new one. Nothing more was sent; check the database by hand.`;
+    }
+    const head = `The password change of ${this.engine} database ${this.databaseId} got no answer, and Dokploy still holds the password from before.`;
+    // Mongo's change logs in with the password Dokploy holds, so it fails
+    // once the database took the new one.
+    return this.engine === "mongo"
+      ? `${head} The database may have taken the new one anyway, and a change logs in with the one Dokploy holds, so check which password the database accepts before running again. If it accepts the new one, store it in Dokploy with mongo.update and databasePassword, then run again.`
+      : `${head} Run again to change it.`;
   }
 }
 

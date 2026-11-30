@@ -2,7 +2,10 @@ import { describe, expect, it } from "@effect/vitest";
 import { ResourceContext } from "alchemy/ResourceContext";
 import { Effect, Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "../src/internal/Database.ts";
-import type { DatabaseEngine } from "../src/internal/DatabaseChecks.ts";
+import {
+  DatabasePasswordUnconfirmed,
+  type DatabaseEngine,
+} from "../src/internal/DatabaseChecks.ts";
 import { POSTGRES, type PostgresProps } from "../src/Postgres.ts";
 import { fakePostgres, pgRow } from "./fakePostgres.ts";
 import { noteTaker, provide, stamp } from "./providerHarness.ts";
@@ -149,6 +152,16 @@ describe("the database lifecycle for other engines", () => {
       expect(fake.writes()).toEqual(["postgres.update"]);
     }),
   );
+});
+
+describe("password change messages", () => {
+  it("never tells Mongo to run a password change again blindly", () => {
+    const unconfirmed = (engine: "postgres" | "mongo") =>
+      new DatabasePasswordUnconfirmed({ engine, databaseId: "db1", row: "unchanged" }).message;
+    expect(unconfirmed("postgres")).toContain("Run again to change it.");
+    expect(unconfirmed("mongo")).not.toContain("Run again to change it.");
+    expect(unconfirmed("mongo")).toContain("check which password the database accepts");
+  });
 });
 
 // Checked by the type checker, never run: a descriptor's rotation and
