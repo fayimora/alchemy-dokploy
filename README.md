@@ -2,11 +2,11 @@
 
 A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), built on the `@distilled.cloud/dokploy` SDK.
 
-**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project`, `Dokploy.Environment`, `Dokploy.ProjectTag`, `Dokploy.Application`, `Dokploy.Domain`, `Dokploy.Postgres`, `Dokploy.MySQL` and `Dokploy.MariaDB`. Nothing is published to npm.
+**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project`, `Dokploy.Environment`, `Dokploy.ProjectTag`, `Dokploy.Application`, `Dokploy.Domain`, `Dokploy.Postgres`, `Dokploy.MySQL`, `Dokploy.MariaDB` and `Dokploy.Mongo`. Nothing is published to npm.
 
 ## Package exports
 
-`alchemy-dokploy` exports the nine resources with their props, attributes and lookup types, `providers()`, the `DokployAuth` layer and the error classes a caller can catch or match by tag; `src/index.ts` lists them. `alchemy-dokploy/Contributions` is there for the alchemy CLI, which finds it through `alchemy.contributes` in `package.json`. No other path in the package can be imported.
+`alchemy-dokploy` exports the ten resources with their props, attributes and lookup types, `providers()`, the `DokployAuth` layer and the error classes a caller can catch or match by tag; `src/index.ts` lists them. `alchemy-dokploy/Contributions` is there for the alchemy CLI, which finds it through `alchemy.contributes` in `package.json`. No other path in the package can be imported.
 
 ## Resources
 
@@ -228,6 +228,25 @@ const db = yield* Dokploy.MariaDB("Db", {
 - **Props.** `image` must be `mariadb:<major>.<minor>.<patch>`, with an optional `-<variant>` suffix such as `-noble`, from MariaDB 10.6 on: Dokploy gives the container only the `MARIADB_` settings and changes passwords with the `mariadb` client, which older images may not read or ship. The image is always required. Dokploy's own default, `mariadb:6`, cannot be pulled, and floating tags such as `mariadb:11.4` are refused. `databaseUser` must not be `root`, which the image refuses to create. Env keys that start with `MARIADB_` or `MYSQL_` are refused, since the image reads both.
 - **Image changes.** A release series is the first two numbers of the version, such as `10.11` or `11.4`. The image moves only up within its series and variant; `mariadb:11.8.2` over `mariadb:11.4.5` fails with `DatabaseImageChangeRefused` (reason `series`). A later series upgrades the data directory, which MariaDB cannot take back.
 - **Attributes.** As for Postgres, with `mariadbId` and `port` 3306.
+
+### `Dokploy.Mongo`
+
+A Mongo database that runs the official `mongo` image as one Swarm service, not a replica set, with its data in a Docker volume on `/data/db`. It works as `Dokploy.Postgres` does, except for what follows.
+
+```ts
+const db = yield* Dokploy.Mongo("Db", {
+  environmentId: project.defaultEnvironmentId,
+  image: "mongo:8.0.12",
+  databaseUser: "app",
+  password: yield* Config.Redacted("DB_PASSWORD"),
+});
+```
+
+- **Props.** There is no `databaseName`: `databaseUser` is the root user the image creates in the `admin` database on its first start, and it cannot change (`DatabaseReplacementRefused`). `image` must be `mongo:<major>.<minor>.<patch>`, with an optional `-<variant>` suffix such as `-noble`, from Mongo 6.0 on, since Dokploy changes passwords with `mongosh`. The image is always required: Dokploy's own default, `mongo:15`, cannot be pulled. Env keys that start with `MONGO_INITDB_` are refused.
+- **Image changes.** A release series is the first two numbers of the version, such as `7.0` or `8.0`. The image moves only up within its series and variant; another series fails with `DatabaseImageChangeRefused` (reason `series`), since Mongo moves between them only one feature compatibility step at a time.
+- **Replica sets.** A database with `replicaSets` set fails with `DatabaseUnsupported` (field `replicaSets`) before anything is written, adopted or turned on in the dashboard: its startup script creates the user from the row and carries the password in the container's arguments. The provider never creates one.
+- **Password.** A password change runs through Dokploy's `changePassword`, which logs in as the user with the password Dokploy holds and then stores the new one. When its answer is lost and Dokploy still holds the old password, the database may have taken the new one anyway; sending the change again would then fail to log in. So `DatabasePasswordUnconfirmed` and `DatabasePasswordChangeFailed` tell you to check which password the database accepts first. If it accepts the declared one, store it in Dokploy with `mongo.update` and `databasePassword`, then deploy again. This window is known and tracked.
+- **Attributes.** As for Postgres, with `mongoId`, `port` 27017 and no `databaseName`.
 
 ### Errors
 
