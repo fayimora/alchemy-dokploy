@@ -568,7 +568,11 @@ describe("docker", () => {
 
   it.effect("reads a new service, with ForceUpdate 0 when Docker leaves it out", () =>
     Effect.gen(function* () {
-      const fresh = yield* service(named("deploy/docker.getConfig.service-fresh"));
+      const fresh = yield* service(
+        named("deploy/docker.getConfig.service-fresh", (body) => {
+          delete body.Spec.TaskTemplate.ForceUpdate;
+        }),
+      );
       expect(fresh).toEqual({
         id: "svc-1",
         forceUpdate: 0,

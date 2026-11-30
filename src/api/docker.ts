@@ -92,12 +92,7 @@ const NoObject = Schema.Record(Schema.String, Schema.Never).pipe(
 
 // Docker leaves `ForceUpdate` out while it is 0
 // (`deploy/docker.getConfig.service-fresh.json`).
-const ForceUpdate = Schema.optional(Schema.Number).pipe(
-  Schema.decodeTo(Schema.Number, {
-    decode: SchemaGetter.transform((value) => value ?? 0),
-    encode: SchemaGetter.transform((value) => value),
-  }),
-);
+const ForceUpdate = Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0)));
 
 // Inspection holds the env, secrets included, under `ContainerSpec.Env`,
 // and Redis's password on its command line under `ContainerSpec.Args`.
