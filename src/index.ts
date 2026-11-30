@@ -174,6 +174,7 @@ export {
   type MariaDBProps,
 } from "./MariaDB.ts";
 export { Mongo, type MongoAttributes, type MongoLookup, type MongoProps } from "./Mongo.ts";
+export { Redis, type RedisAttributes, type RedisLookup, type RedisProps } from "./Redis.ts";
 export type { DatabaseRollout } from "./internal/Database.ts";
 export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {

@@ -15,6 +15,7 @@ import { MySQL, MySQLProvider } from "./MySQL.ts";
 import { Postgres, PostgresProvider } from "./Postgres.ts";
 import { Project, ProjectProvider } from "./Project.ts";
 import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
+import { Redis, RedisProvider } from "./Redis.ts";
 import { Tag, TagProvider } from "./Tag.ts";
 
 export class Providers extends Provider.ProviderCollection<Providers>()("Dokploy") {}
@@ -56,6 +57,7 @@ export const providers = () =>
       MySQL,
       MariaDB,
       Mongo,
+      Redis,
     ]),
   ).pipe(
     Layer.provide(
@@ -70,6 +72,7 @@ export const providers = () =>
         MySQLProvider(),
         MariaDBProvider(),
         MongoProvider(),
+        RedisProvider(),
       ),
     ),
     Layer.provideMerge(apiClients()),

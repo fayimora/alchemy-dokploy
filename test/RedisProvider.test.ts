@@ -1,0 +1,237 @@
+import { describe, expect, it } from "@effect/vitest";
+import { adopt } from "alchemy/AdoptPolicy";
+import * as State from "alchemy/State";
+import { Effect, Redacted } from "effect";
+import { databaseProvider } from "../src/internal/Database.ts";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { Redis, REDIS, RedisProvider, type RedisProps } from "../src/Redis.ts";
+import { appliedThenLost, databaseTest } from "./databaseProvider.ts";
+import { databaseRow } from "./fakeDatabase.ts";
+import { provide } from "./providerHarness.ts";
+
+const { fake, test, recorded, once, serviceOf, ownerOf } = databaseTest(
+  "redis",
+  Redis,
+  RedisProvider(),
+);
+
+const PASSWORD = "canarypassword0123456789";
+const NEW_PASSWORD = "rotatedcanary9876543210";
+
+const props = (change: Partial<RedisProps> = {}): RedisProps => ({
+  environmentId: "e1",
+  image: "redis:7.4.2-alpine",
+  password: Redacted.make(PASSWORD),
+  settle: "10 millis",
+  ...change,
+});
+
+const declare = (change: Partial<RedisProps> = {}) => Redis("Db", props(change));
+
+/** No password reaches `text`. */
+const secretFree = (text: string) => {
+  for (const secret of [PASSWORD, NEW_PASSWORD]) expect(text).not.toContain(secret);
+};
+
+/** A Redis made in the dashboard, deployed. */
+const seed = (change: Record<string, unknown> = {}) => {
+  const row = databaseRow("redis", {
+    redisId: "rdx",
+    appName: "legacy-db-abc123",
+    databasePassword: PASSWORD,
+    ...change,
+  });
+  fake.rows.set("rdx", row);
+  fake.deploy(row);
+  return row;
+};
+
+const adopting = () => declare({ redisId: "rdx" }).pipe(adopt(true));
+
+describe("Redis", () => {
+  test.provider("creates, deploys Redis's command line once, and keeps the volume", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const db = yield* stack.deploy(declare());
+      expect(fake.writes()).toEqual([
+        "redis.create",
+        "redis.update",
+        "redis.update",
+        "redis.deploy",
+      ]);
+      const [create] = fake.bodies("redis.create");
+      expect(create).toMatchObject({ dockerImage: "redis:7.4.2-alpine" });
+      expect(create).not.toHaveProperty("databaseUser");
+      const spec = serviceOf(db).Spec.TaskTemplate.ContainerSpec;
+      expect(spec.Command).toEqual(["/bin/sh"]);
+      expect(spec.Mounts[0].Target).toBe("/data");
+      expect(db).toMatchObject({
+        redisId: "rd1",
+        port: 6379,
+        rollout: { image: "redis:7.4.2-alpine", password: db.passwordRevision },
+      });
+      expect(db).not.toHaveProperty("databaseUser");
+      secretFree(JSON.stringify((yield* recorded(stack))!.attr));
+
+      yield* stack.destroy();
+      expect(fake.writes().at(-1)).toBe("redis.remove");
+      expect(fake.sent.some((call) => /volume/i.test(call.procedure))).toBe(false);
+    }),
+  );
+
+  test.provider(
+    "changes the password by writing it and deploying, never by changePassword",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const first = yield* stack.deploy(declare());
+        const before = fake.writes().length;
+        const db = yield* stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) }));
+        expect(fake.writes().slice(before)).toEqual(["redis.update", "redis.deploy"]);
+        expect(fake.bodies("redis.update").at(-1)).toEqual({
+          redisId: "rd1",
+          databasePassword: NEW_PASSWORD,
+        });
+        // The deploy is verified against the new command line.
+        expect(serviceOf(db).Spec.TaskTemplate.ContainerSpec.Args.at(-1)).toContain(NEW_PASSWORD);
+        expect(db.passwordRevision).not.toBe(first.passwordRevision);
+        expect(db.rollout?.password).toBe(db.passwordRevision);
+        secretFree(JSON.stringify((yield* recorded(stack))!.attr));
+        expect(fake.sent.some((call) => call.procedure === "redis.changePassword")).toBe(false);
+      }),
+  );
+
+  test.provider("deploys the new password after its write's answer was lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("redis.update", appliedThenLost, (body) => body.databasePassword !== undefined);
+      const rotated = declare({ password: Redacted.make(NEW_PASSWORD) });
+      yield* Effect.flip(stack.deploy(rotated));
+      expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
+      const before = fake.writes().length;
+      const db = yield* stack.deploy(rotated);
+      expect(fake.writes().slice(before)).toEqual(["redis.deploy"]);
+      expect(serviceOf(db).Spec.TaskTemplate.ContainerSpec.Args.at(-1)).toContain(NEW_PASSWORD);
+    }),
+  );
+
+  test.provider(
+    "refuses stored arguments, even none, and a stored command, with nothing sent",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        seed({ args: [] });
+        const adopted = yield* Effect.flip(stack.deploy(adopting()));
+        expect(adopted).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "args" });
+        expect(fake.writes()).toEqual([]);
+
+        fake.reset();
+        yield* stack.deploy(declare());
+        const before = fake.writes().length;
+        for (const [column, value] of [
+          ["args", []],
+          ["command", "redis-server"],
+        ] as const) {
+          fake.rows.get("rd1")![column] = value;
+          const error = yield* Effect.flip(
+            stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })),
+          );
+          expect(error).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: column });
+          secretFree(String(error.message));
+          fake.rows.get("rd1")![column] = null;
+        }
+        expect(fake.writes().slice(before)).toEqual([]);
+      }),
+  );
+
+  test.provider(
+    "adopts with the running command line as the baseline only when it is the row's",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const row = seed();
+        const db = yield* stack.deploy(adopting());
+        expect(fake.writes()).toEqual(["redis.update"]);
+        expect(db).toMatchObject({
+          markerValue: workloadMarker(ownerOf(stack), "adopted", "rdx"),
+          rollout: { image: "redis:7.4.2-alpine", password: db.passwordRevision },
+        });
+        yield* stack.destroy();
+
+        // The row's password changed in the dashboard without a deploy: Redis
+        // still runs the old one, so nothing runs the row's command line.
+        fake.reset();
+        seed({ databasePassword: "dashboardpassword012345" });
+        fake.rows.get("rdx")!.databasePassword = PASSWORD;
+        const unsettled = yield* stack.deploy(adopting());
+        expect(unsettled.rollout).toBeUndefined();
+        expect(unsettled.passwordRevision).toEqual(expect.any(String));
+        const before = fake.writes().length;
+        yield* stack.deploy(adopting());
+        expect(fake.writes().slice(before)).toEqual(["redis.update", "redis.deploy"]);
+        expect(fake.bodies("redis.update").at(-1)).toEqual({
+          redisId: "rdx",
+          rollbackConfigSwarm: { Parallelism: 1, Order: "stop-first" },
+        });
+        expect(serviceOf(row).Spec.TaskTemplate.ContainerSpec.Args.at(-1)).toContain(PASSWORD);
+      }),
+  );
+
+  for (const [title, image, reason] of [
+    ["another major version", "redis:8.0.2-alpine", "series"],
+    ["another variant", "redis:7.4.7", "variant"],
+    ["a lower version", "redis:7.2.9-alpine", "downgrade"],
+  ] as const) {
+    test.provider(`refuses ${title} before any write`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        const before = fake.writes().length;
+        const error = yield* Effect.flip(stack.deploy(declare({ image })));
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseImageChangeRefused", reason });
+        expect(fake.writes().slice(before)).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("moves up a minor version with one write and one deploy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const before = fake.writes().length;
+      yield* stack.deploy(declare({ image: "redis:7.4.7-alpine" }));
+      expect(fake.writes().slice(before)).toEqual(["redis.update", "redis.deploy"]);
+    }),
+  );
+
+  for (const [title, change, field] of [
+    ["a floating tag", { image: "redis:7.4-alpine" }, "image"],
+    ["a bare major version", { image: "redis:8" }, "image"],
+    ["the password key in the env", { env: { REDIS_PASSWORD: "x" } }, "env.REDIS_PASSWORD"],
+    ["a password with a space", { password: Redacted.make(`${PASSWORD} --dir /tmp`) }, "password"],
+  ] as const) {
+    test.provider(`refuses ${title} before any request`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const error = yield* Effect.flip(stack.deploy(declare(change as Partial<RedisProps>)));
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseInvalidProps", field });
+        secretFree(String(error.message));
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  it.effect("looks a database up without any secret", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.rows.set(
+        "rd1",
+        databaseRow("redis", { redisId: "rd1", appName: "db-x1y2z3", databasePassword: PASSWORD }),
+      );
+      const found = yield* databaseProvider(REDIS).lookup({ redisId: "rd1" }).pipe(provide(fake));
+      expect(found).toMatchObject({ redisId: "rd1", claimed: false });
+      secretFree(JSON.stringify(State.encodeState(found)));
+    }),
+  );
+});

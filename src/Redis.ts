@@ -1,0 +1,80 @@
+import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
+import { Redacted } from "effect";
+import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
+import type { DatabaseEngine, DatabaseProps } from "./internal/DatabaseChecks.ts";
+import type { Providers } from "./Providers.ts";
+
+export interface RedisProps extends DatabaseProps {
+  /**
+   * Adopt an existing Redis database by id. Destroy then keeps it and
+   * removes only its ownership label.
+   */
+  redisId?: string;
+}
+
+export type RedisAttributes = AttributesOf<"redisId">;
+
+/** Find a Redis database this stack does not manage, by id. */
+export type RedisLookup = { readonly redisId: string };
+
+export type Redis = Resource<
+  "Dokploy.Redis",
+  RedisProps,
+  RedisAttributes,
+  never,
+  Providers,
+  RedisLookup
+>;
+
+/**
+ * A Dokploy Redis database, running the official `redis` image as a Swarm
+ * service with its data in a Docker volume.
+ *
+ * It follows the lifecycle of `Dokploy.Postgres`, except that Redis reads
+ * its password from its command line: a password change writes it and
+ * deploys, which restarts Redis. The image may only move up within its
+ * major version and variant; the environment never changes.
+ *
+ * The password is a prop, so it sits in state as one: in plain text unless
+ * the stack encrypts its state.
+ *
+ * @example
+ * ```typescript
+ * import * as Dokploy from "alchemy-dokploy";
+ * import { Redacted } from "effect";
+ *
+ * const cache = yield* Dokploy.Redis("Cache", {
+ *   environmentId: project.defaultEnvironmentId,
+ *   image: "redis:7.4.2-alpine",
+ *   password: Redacted.make(process.env.REDIS_PASSWORD!),
+ * });
+ * ```
+ */
+export const Redis = Resource<Redis>("Dokploy.Redis");
+
+export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
+  engine: "redis",
+  type: "Dokploy.Redis",
+  idField: "redisId",
+  repository: "redis",
+  versionParts: 3,
+  // A later Redis reads the snapshot an earlier one wrote, but not the
+  // other way round, so the version only moves up within a major version.
+  series: ([major]) => String(major),
+  port: 6379,
+  dataTarget: () => "/data",
+  // The key Dokploy gives the container the password under.
+  reservedEnv: /^REDIS_PASSWORD$/,
+  identity: () => ({}),
+  credentials: () => ({}),
+  // Redis takes the password from its command line when it starts.
+  // Dokploy's `changePassword` changes only the running process.
+  rotation: "deploy",
+  // `buildRedis` in Dokploy v0.31.4 (`docker.getConfig.redis.json`).
+  containerEnv: (row) => `REDIS_PASSWORD="${Redacted.value(row.databasePassword)}"`,
+  command: "/bin/sh",
+  args: (row) => ["-c", `redis-server --requirepass ${Redacted.value(row.databasePassword)}`],
+};
+
+export const RedisProvider = () => Provider.succeed(Redis, databaseProvider(REDIS));
