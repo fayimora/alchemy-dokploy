@@ -205,6 +205,7 @@ describe("MySQL", () => {
       "rootPassword",
     ],
     ["a root host in the env", { env: { MYSQL_ROOT_HOST: "localhost" } }, "env.MYSQL_ROOT_HOST"],
+    ["shell options in the env", { env: { SHELLOPTS: "xtrace" } }, "env.SHELLOPTS"],
     ["an option file directory in the env", { env: { MYSQL_HOME: "/etc/alt" } }, "env.MYSQL_HOME"],
   ] as const) {
     test.provider(`refuses ${title} before any request`, (stack) =>

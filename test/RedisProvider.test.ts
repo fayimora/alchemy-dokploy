@@ -256,6 +256,7 @@ describe("Redis", () => {
   for (const [title, change, field] of [
     ["a floating tag", { image: "redis:7.4-alpine" }, "image"],
     ["a bare major version", { image: "redis:8" }, "image"],
+    ["shell options in the env", { env: { SHELLOPTS: "xtrace" } }, "env.SHELLOPTS"],
     // Their shell keeps Redis from its shutdown snapshot.
     ["a Debian image", { image: "redis:7.4.7" }, "image"],
     ["a bookworm image", { image: "redis:7.4.7-bookworm" }, "image"],

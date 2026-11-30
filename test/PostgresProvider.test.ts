@@ -437,6 +437,35 @@ describe("Postgres refusals", () => {
     );
   }
 
+  // The image's entrypoint is a bash script: with any of these it can
+  // trace the passwords it assigns to the container log.
+  for (const key of ["SHELLOPTS", "BASHOPTS", "BASH_ENV", "ENV"]) {
+    test.provider(`refuses ${key} declared, stored or running, before any write`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const declared = yield* Effect.flip(stack.deploy(declare({ env: { [key]: "xtrace" } })));
+        expect(declared).toMatchObject({
+          _tag: "Dokploy.DatabaseInvalidProps",
+          field: `env.${key}`,
+        });
+
+        seed({ env: `${key}=xtrace` });
+        const stored = yield* Effect.flip(
+          stack.deploy(declare({ postgresId: "pgx" }).pipe(adopt(true))),
+        );
+        expect(stored).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "env" });
+
+        // Cleared in the dashboard without a deploy: the service still runs it.
+        fake.reset();
+        const row = seed();
+        serviceOf(row).Spec.TaskTemplate.ContainerSpec.Env.push(`${key}=xtrace`);
+        const running = yield* Effect.flip(stack.deploy(adopting()));
+        expect(running).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: key });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
   test.provider("creates nothing unless Swarm lists exactly one node", (stack) =>
     Effect.gen(function* () {
       fake.reset();

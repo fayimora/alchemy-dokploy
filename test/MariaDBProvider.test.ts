@@ -216,6 +216,7 @@ describe("MariaDB", () => {
       "env.MARIADB_ROOT_HOST",
     ],
     ["a MySQL alias in the env", { env: { MYSQL_ROOT_HOST: "localhost" } }, "env.MYSQL_ROOT_HOST"],
+    ["shell options in the env", { env: { SHELLOPTS: "xtrace" } }, "env.SHELLOPTS"],
     [
       "an option file directory in the env",
       { env: { MARIADB_HOME: "/etc/alt" } },

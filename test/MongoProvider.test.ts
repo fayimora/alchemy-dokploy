@@ -177,6 +177,7 @@ describe("Mongo", () => {
   for (const [title, change, field] of [
     ["a floating tag", { image: "mongo:8.0" }, "image"],
     ["Dokploy's default image", { image: "mongo:15" }, "image"],
+    ["shell options in the env", { env: { SHELLOPTS: "xtrace" } }, "env.SHELLOPTS"],
     ["a version before 6.0", { image: "mongo:5.0.31" }, "image"],
     [
       "an init setting in the env",

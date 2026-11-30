@@ -38,8 +38,8 @@ export interface DatabaseProps {
   externalPort?: number | null;
   /**
    * More env variables for the database's container. Omitted leaves the
-   * live env alone; given, it replaces the whole env. The engine's own keys
-   * and `${{...}}` references are refused.
+   * live env alone; given, it replaces the whole env. The engine's own keys,
+   * shell settings such as `SHELLOPTS` and `${{...}}` references are refused.
    */
   env?: EnvMap;
   /** How long a deploy may take, from just before it is sent. Default 10 minutes, at most 1 hour. */
@@ -502,6 +502,13 @@ const PASSWORD = /^[A-Za-z0-9][A-Za-z0-9_-]{15,127}$/;
 const NAME = /^[a-z_][a-z0-9_]{0,62}$/;
 
 /**
+ * Env keys that set shell options, or name a file the shell runs, when a
+ * shell starts. Each image's entrypoint is a shell script that assigns the
+ * passwords, so tracing turned on this way prints them to the container log.
+ */
+const SHELL_ENV = /^(SHELLOPTS|BASHOPTS|BASH_ENV|ENV)$/;
+
+/**
  * Parse `image` as `<repository>:<version>[-<variant>]`, the version with
  * exactly the engine's number of parts, or `undefined`.
  */
@@ -656,6 +663,12 @@ export const checkProps = Effect.fn(function* <
     if (engine.reservedEnv.test(key)) {
       return yield* invalid(`env.${key}`, "is a key the engine's image reads, which is refused");
     }
+    if (SHELL_ENV.test(key)) {
+      return yield* invalid(
+        `env.${key}`,
+        "is a shell setting the image's entrypoint reads, which could print the passwords to the container log",
+      );
+    }
     if (plain(value).includes("${{")) {
       return yield* invalid(`env.${key}`, "must not hold a ${{...}} reference");
     }
@@ -777,7 +790,9 @@ export const checkRow = Effect.fn(function* (
     const text = live.env === null ? "" : Redacted.value(live.env);
     if (
       text.includes("${{") ||
-      envKeys(Redacted.make(text)).some((key) => engine.reservedEnv.test(key))
+      envKeys(Redacted.make(text)).some(
+        (key) => engine.reservedEnv.test(key) || SHELL_ENV.test(key),
+      )
     ) {
       return yield* new DatabaseUnsupported({ engine: engine.engine, databaseId, field: "env" });
     }
@@ -809,8 +824,8 @@ const dataOverride = (engine: AnyEngine, service: DockerApi.Service, target: str
 /**
  * Fail unless the existing service is one this provider deploys over: one
  * replica, updating stop-first, with only the data volume mounted where
- * the declared image keeps its data, its data directory there, and the
- * placement the row will apply.
+ * the declared image keeps its data, its data directory there, no shell
+ * setting in its env, and the placement the row will apply.
  */
 export const checkService = (
   engine: AnyEngine,
@@ -841,6 +856,14 @@ export const checkService = (
   if (moved !== undefined) {
     return Effect.fail(
       new DatabaseDataOutsideVolume({ engine: engine.engine, databaseId, field: moved }),
+    );
+  }
+  const shell = Redacted.value(service.env)
+    .map((entry) => entry.split("=", 1)[0]!)
+    .find((key) => SHELL_ENV.test(key));
+  if (shell !== undefined) {
+    return Effect.fail(
+      new DatabaseUnsupported({ engine: engine.engine, databaseId, field: shell }),
     );
   }
   if (!SWARM.placement.runs(live.placementSwarm, service.settings.placement, 1)) {
