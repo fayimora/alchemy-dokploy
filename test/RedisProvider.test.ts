@@ -201,10 +201,18 @@ describe("Redis", () => {
       }),
   );
 
-  for (const [title, image, reason] of [
-    ["another major version", "redis:8.0.2-alpine", "series"],
-    ["another variant", "redis:7.4.7", "variant"],
-    ["a lower version", "redis:7.2.9-alpine", "downgrade"],
+  for (const [title, image, refusal] of [
+    [
+      "another major version",
+      "redis:8.0.2-alpine",
+      { _tag: "Dokploy.DatabaseImageChangeRefused", reason: "series" },
+    ],
+    ["a Debian variant", "redis:7.4.7", { _tag: "Dokploy.DatabaseInvalidProps", field: "image" }],
+    [
+      "a lower version",
+      "redis:7.2.9-alpine",
+      { _tag: "Dokploy.DatabaseImageChangeRefused", reason: "downgrade" },
+    ],
   ] as const) {
     test.provider(`refuses ${title} before any write`, (stack) =>
       Effect.gen(function* () {
@@ -212,11 +220,28 @@ describe("Redis", () => {
         yield* stack.deploy(declare());
         const before = fake.writes().length;
         const error = yield* Effect.flip(stack.deploy(declare({ image })));
-        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseImageChangeRefused", reason });
+        expect(error).toMatchObject(refusal);
         expect(fake.writes().slice(before)).toEqual([]);
       }),
     );
   }
+
+  test.provider("refuses to adopt a Debian Redis, whatever image is declared", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      seed({ dockerImage: "redis:7.4.2" });
+      const same = yield* Effect.flip(
+        stack.deploy(declare({ redisId: "rdx", image: "redis:7.4.2" }).pipe(adopt(true))),
+      );
+      expect(same).toMatchObject({ _tag: "Dokploy.DatabaseInvalidProps", field: "image" });
+      const alpine = yield* Effect.flip(stack.deploy(adopting()));
+      expect(alpine).toMatchObject({
+        _tag: "Dokploy.DatabaseImageChangeRefused",
+        reason: "variant",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
 
   test.provider("moves up a minor version with one write and one deploy", (stack) =>
     Effect.gen(function* () {
@@ -231,6 +256,9 @@ describe("Redis", () => {
   for (const [title, change, field] of [
     ["a floating tag", { image: "redis:7.4-alpine" }, "image"],
     ["a bare major version", { image: "redis:8" }, "image"],
+    // Their shell keeps Redis from its shutdown snapshot.
+    ["a Debian image", { image: "redis:7.4.7" }, "image"],
+    ["a bookworm image", { image: "redis:7.4.7-bookworm" }, "image"],
     ["the password key in the env", { env: { REDIS_PASSWORD: "x" } }, "env.REDIS_PASSWORD"],
     ["a password with a space", { password: Redacted.make(`${PASSWORD} --dir /tmp`) }, "password"],
   ] as const) {

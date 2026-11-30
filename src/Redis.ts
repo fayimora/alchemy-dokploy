@@ -33,8 +33,9 @@ export type Redis = Resource<
  *
  * It follows the lifecycle of `Dokploy.Postgres`, except that Redis reads
  * its password from its command line: a password change writes it and
- * deploys, which restarts Redis. The image may only move up within its
- * major version and variant; the environment never changes.
+ * deploys, which restarts Redis. The image must be an `-alpine` one, on
+ * which that restart keeps the latest writes, and may only move up within
+ * its major version; the environment never changes.
  *
  * The password is a prop, so it sits in state as one: in plain text unless
  * the stack encrypts its state.
@@ -62,6 +63,12 @@ export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   // A later Redis reads the snapshot an earlier one wrote, but not the
   // other way round, so the version only moves up within a major version.
   series: ([major]) => String(major),
+  // Dokploy starts Redis under `/bin/sh -c` without `exec`. Debian's shell
+  // stays the parent and takes the stop signal, so Redis is killed without
+  // its shutdown snapshot and a redeploy loses the writes since the last
+  // one. Alpine's shell runs Redis in its place, and the live test proves
+  // a write survives a redeploy there.
+  variants: ["alpine"],
   port: 6379,
   dataTarget: () => "/data",
   // The key Dokploy gives the container the password under.

@@ -86,6 +86,11 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
    * provider does not support.
    */
   readonly series: (version: ReadonlyArray<number>) => string | undefined;
+  /**
+   * The only image variants this provider runs, such as `alpine`, when
+   * not every variant shuts the engine down cleanly under Dokploy.
+   */
+  readonly variants?: ReadonlyArray<string>;
   /** The port the engine listens on in its container. */
   readonly port: number;
   /** Where the image keeps its data, which the data volume must be mounted on. */
@@ -586,6 +591,12 @@ export const checkProps = Effect.fn(function* <
     return yield* invalid(
       "image",
       `names a ${engine.repository} version this provider does not support`,
+    );
+  }
+  if (engine.variants !== undefined && !engine.variants.includes(parsed.variant ?? "")) {
+    return yield* invalid(
+      "image",
+      `must end in ${engine.variants.map((variant) => `-${variant}`).join(" or ")}: on other variants a redeploy may lose the latest writes`,
     );
   }
   if (props.name !== undefined && (typeof props.name !== "string" || props.name.trim() === "")) {

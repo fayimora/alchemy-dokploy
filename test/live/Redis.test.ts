@@ -24,7 +24,7 @@ const password = () =>
   ).join("");
 
 /** The Redis `Db` in the default environment of the stack's project. */
-const db = (change: Pick<RedisProps, "password">) =>
+const db = (change: Pick<RedisProps, "password"> & Partial<Pick<RedisProps, "image">>) =>
   Effect.gen(function* () {
     const project = yield* Project("DbProject", { name: `${TEST_PREFIX}redis-project` });
     return yield* Redis("Db", {
@@ -77,11 +77,10 @@ test.provider(
         created = database;
         expect(database).toMatchObject({ claimed: true, adopted: false, externalPort: PORT });
         expect(yield* use(first, (redis) => redis.info("server"))).toMatch(/redis_version:7\.4\.7/);
-        // Written to disk, so the restart the rotation needs keeps it.
-        yield* use(first, async (redis) => {
-          await redis.set("note", "kept");
-          return redis.sendCommand(["SAVE"]);
-        });
+        // Not saved: only the snapshot Redis writes when it is stopped keeps
+        // it across the restart the rotation needs. On redis:7.4.7, Debian,
+        // the same steps lost it.
+        yield* use(first, (redis) => redis.set("note", "kept"));
 
         const rotated = yield* stack.deploy(db({ password: second }));
         expect(rotated.passwordRevision).not.toBe(database.passwordRevision);
@@ -110,4 +109,14 @@ test.provider(
       );
     }),
   { timeout: 600_000 },
+);
+
+test.provider("refuses a Debian Redis, whose redeploy lost the latest write", (stack) =>
+  Effect.gen(function* () {
+    yield* guardResolvedCredentials;
+    const error = yield* failure(
+      stack.deploy(db({ password: Redacted.make(password()), image: "redis:7.4.7" })),
+    );
+    expect(error).toMatchObject({ _tag: "Dokploy.DatabaseInvalidProps", field: "image" });
+  }),
 );
