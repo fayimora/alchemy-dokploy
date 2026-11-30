@@ -378,6 +378,24 @@ describe("Application adoption", () => {
     }),
   );
 
+  it.effect("leaves an adopted env that differs from the props to the next deploy", () =>
+    Effect.gen(function* () {
+      const live = detail({ labelsSwarm: null, ports: [], env: "MODE=old" });
+      const differs = { ...byId, env: { MODE: "new" } };
+      const fake = instance(routes(live));
+      const claimed = yield* reconcile(candidate, differs).pipe(provide(fake));
+      expect(claimed.envRevision).toBe(undefined);
+      expect(yield* diff(claimed, differs, differs).pipe(provide(fake))).toEqual({
+        action: "update",
+      });
+
+      const same = { ...byId, env: { MODE: "old" } };
+      const kept = yield* reconcile(candidate, same).pipe(provide(instance(routes(live))));
+      expect(kept.envRevision).toEqual(expect.any(String));
+      expect(yield* diff(kept, same, same).pipe(provide(fake))).toBe(undefined);
+    }),
+  );
+
   it.effect("refuses an unsupported app before the marker", () =>
     Effect.gen(function* () {
       const fake = instance(routes(detail({ labelsSwarm: null, serverId: "s1" })));

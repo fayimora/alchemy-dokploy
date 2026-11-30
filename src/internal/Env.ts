@@ -132,3 +132,16 @@ export const droppedEnvKeys = (
   live: Redacted.Redacted<string>,
   env: EnvMap,
 ): ReadonlyArray<string> => envKeys(live).filter((key) => !Object.hasOwn(env, key));
+
+/**
+ * Whether Dokploy's parser reads `live` as exactly the keys and values of
+ * `env`. Values are compared, never kept.
+ */
+export const sameEnv = (live: Redacted.Redacted<string>, env: EnvMap): boolean => {
+  const parsed = parse(Redacted.value(live));
+  const keys = Object.keys(env);
+  return (
+    Object.keys(parsed).length === keys.length &&
+    keys.every((key) => parsed[key] === plainValue(env[key]!))
+  );
+};

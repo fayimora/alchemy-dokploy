@@ -25,7 +25,7 @@ import {
   withApplicationLock,
   type RolloutSucceeded,
 } from "./internal/Deploy.ts";
-import { droppedEnvKeys, envChange, prepareEnv, type EnvMap } from "./internal/Env.ts";
+import { droppedEnvKeys, envChange, prepareEnv, sameEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import {
@@ -984,9 +984,12 @@ const claim = Effect.fn(function* (input: Converge) {
     yield* ApplicationApi.update({ applicationId: live.applicationId, labelsSwarm: labels });
   }
   // What runs now is the baseline: the claim deploys nothing. The env
-  // revision stands for the live env, which the next deploy rewrites, and
-  // so deploys, only where it differs from the props.
-  const envRevision = news.env === undefined ? undefined : yield* randomRevision;
+  // revision stands for the live env, so it is recorded only when that is
+  // the declared env. Otherwise the next deploy writes the env and deploys.
+  const envRevision =
+    news.env !== undefined && sameEnv(live.env ?? Redacted.make(""), news.env)
+      ? yield* randomRevision
+      : undefined;
   const rollout = fingerprintOf(
     {
       image: live.dockerImage ?? "",

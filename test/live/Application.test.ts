@@ -2,6 +2,7 @@ import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import { renamedFrom } from "alchemy/Rename";
 import * as State from "alchemy/State";
+import { parse } from "dotenv";
 import { Effect, Redacted, Schedule } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
@@ -268,6 +269,53 @@ test.provider(
       expect(yield* deploymentCount(applicationId)).toBe(0);
       yield* ApplicationApi.remove(applicationId);
       yield* ApplicationApi.remove(unsupported.applicationId);
+      yield* ProjectApi.remove(projectId);
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
+  "applies a declared env that differs from the adopted one on the next deploy",
+  (stack) =>
+    Effect.gen(function* () {
+      const { projectId, environmentId } = yield* scratchProject("app-env");
+      const { applicationId, appName } = yield* ApplicationApi.create({
+        name: `${TEST_PREFIX}app-env`,
+        appName: `${TEST_PREFIX}app-env`,
+        environmentId,
+      });
+      yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: WHOAMI });
+      yield* ApplicationApi.update({ applicationId, env: Redacted.make("MODE=old") });
+      const props: ApplicationProps = {
+        environmentId,
+        applicationId,
+        source: { type: "docker", image: WHOAMI },
+        env: { MODE: "new" },
+        rollout,
+      };
+      const liveMode = Effect.map(
+        findApplication(applicationId),
+        (live) => parse(Redacted.value(live!.env!)).MODE,
+      );
+
+      // The claim writes only the label; the next deploy applies the env.
+      const adopted = yield* stack.deploy(Application("Adopted", props).pipe(adopt(true)));
+      expect(adopted.envRevision).toBe(undefined);
+      expect(yield* liveMode).toBe("old");
+      expect((yield* stack.plan(Application("Adopted", props))).resources.Adopted?.action).toBe(
+        "update",
+      );
+      const applied = yield* stack.deploy(Application("Adopted", props));
+      expect(applied.envRevision).toEqual(expect.any(String));
+      expect(yield* liveMode).toBe("new");
+      expect(yield* deploymentCount(applicationId)).toBe(1);
+      expect((yield* stack.plan(Application("Adopted", props))).resources.Adopted?.action).toBe(
+        "noop",
+      );
+
+      yield* stack.destroy();
+      yield* ApplicationApi.remove(applicationId);
+      yield* serviceGone(appName);
       yield* ProjectApi.remove(projectId);
     }),
   LIVE_TIMEOUT,

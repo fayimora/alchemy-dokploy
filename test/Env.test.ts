@@ -6,6 +6,7 @@ import {
   envKeys,
   envRevision,
   prepareEnv,
+  sameEnv,
   serializeEnv,
   type EnvMap,
 } from "../src/internal/Env.ts";
@@ -164,6 +165,16 @@ describe("envKeys", () => {
     const found = envKeys(Redacted.make(text));
     expect(found).toEqual(keys);
     expect(found).toEqual(Object.keys(parse(text)).toSorted());
+  });
+});
+
+describe("sameEnv", () => {
+  it("compares the values Dokploy's parser reads, however they are quoted", () => {
+    const live = Redacted.make("A=1\nB='two words'");
+    expect(sameEnv(live, { A: "1", B: Redacted.make("two words") })).toBe(true);
+    expect(sameEnv(live, { A: "1", B: "other" })).toBe(false);
+    expect(sameEnv(live, { A: "1" })).toBe(false);
+    expect(sameEnv(Redacted.make(""), {})).toBe(true);
   });
 });
 
