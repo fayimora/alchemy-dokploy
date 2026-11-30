@@ -308,12 +308,12 @@ const stopFirst = (config: Readonly<Record<string, unknown>> | undefined) =>
   (config?.Order ?? "stop-first") === "stop-first";
 
 /**
- * Whether the service runs `expected`, and updates and rolls back
- * stop-first. A rollback of this deploy follows the rollback order this
- * deploy wrote. Env and arguments are compared without being read out
- * anywhere else.
+ * Whether the service runs the image, replica count, entrypoint, arguments,
+ * env, published ports and data mount of `expected`; the owner label and
+ * the update and rollback orders are not compared. Env and arguments are
+ * compared without being read out anywhere else.
  */
-const runsSpec = (service: Service, expected: ExpectedSpec) =>
+export const runsConfig = (service: Service, expected: Omit<ExpectedSpec, "marker">) =>
   service.image === expected.image &&
   service.replicas === 1 &&
   service.command === expected.command &&
@@ -326,7 +326,15 @@ const runsSpec = (service: Service, expected: ExpectedSpec) =>
       mount.type === "volume" &&
       mount.source === expected.mount.source &&
       mount.target === expected.mount.target,
-  ) &&
+  );
+
+/**
+ * Whether the service runs `expected`, and updates and rolls back
+ * stop-first. A rollback of this deploy follows the rollback order this
+ * deploy wrote.
+ */
+const runsSpec = (service: Service, expected: ExpectedSpec) =>
+  runsConfig(service, expected) &&
   service.labels[MARKER_LABEL] === expected.marker &&
   stopFirst(service.settings.updateConfig) &&
   stopFirst(service.settings.rollbackConfig);
@@ -497,7 +505,7 @@ const classify = <E extends { readonly _tag: string }>(
 // whenever the database sets none, so the deploy that writes stop-first
 // would be refused. The caller checks what the row will write, and the
 // verdict checks what the deploy wrote.
-const unsupported = (service: Service): UnsupportedServiceReason | undefined => {
+export const unsupportedService = (service: Service): UnsupportedServiceReason | undefined => {
   if (service.replicas === 0) return "stopped";
   if (service.replicas !== 1) return "replicas";
   return stopFirst(service.settings.updateConfig) ? undefined : "update-order";
@@ -548,7 +556,7 @@ export const databaseRollout = <E, R, E2 extends { readonly _tag: string }, R2>(
       });
     }
     const service = resolved._tag === "Found" ? resolved.service : undefined;
-    const refusal = service === undefined ? undefined : unsupported(service);
+    const refusal = service === undefined ? undefined : unsupportedService(service);
     if (refusal !== undefined) {
       return yield* new DatabaseServiceUnsupported({ engine, databaseId, reason: refusal });
     }
