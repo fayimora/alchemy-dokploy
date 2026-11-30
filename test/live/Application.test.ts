@@ -107,6 +107,69 @@ const web = (change: Partial<ApplicationProps> = {}) => {
   });
 };
 
+const WHOAMI_GIT = "https://github.com/traefik/whoami.git";
+// A Git build clones and builds on the server, so it takes longer than a pull.
+const buildRollout = { ...rollout, timeout: "8 minutes" } as const;
+
+test.provider(
+  "builds from Git, redeploys on a branch change, builds a static site and switches back",
+  (stack) =>
+    Effect.gen(function* () {
+      const git = (branch: string) =>
+        web({
+          source: { type: "git", url: WHOAMI_GIT, branch, build: { type: "dockerfile" } },
+          rollout: buildRollout,
+        });
+      const built = yield* stack.deploy(git("master"));
+      const { applicationId, appName } = built;
+      expect(built).toMatchObject({
+        source: { type: "git", url: WHOAMI_GIT, branch: "master" },
+        envFile: false,
+        image: null,
+      });
+      expect(built.commit).toMatch(/^[0-9a-f]{40}$/);
+      expect(yield* answers(30080, `Name: ${TEST_PREFIX}web`)).toContain("Hostname");
+      expect(yield* deploymentCount(applicationId)).toBe(1);
+      expect((yield* stack.plan(git("master"))).resources.Web?.action).toBe("noop");
+
+      // A tag is cloned the same way a branch is.
+      const tagged = git("v1.11.0");
+      expect((yield* stack.plan(tagged)).resources.Web?.action).toBe("update");
+      const retagged = yield* stack.deploy(tagged);
+      expect(retagged.source).toMatchObject({ branch: "v1.11.0" });
+      expect(yield* deploymentCount(applicationId)).toBe(2);
+      expect(yield* answers(30080, `Name: ${TEST_PREFIX}web`)).toContain("Hostname");
+
+      const site = yield* stack.deploy(
+        web({
+          source: {
+            type: "git",
+            url: "https://github.com/mdn/beginner-html-site.git",
+            branch: "main",
+            build: { type: "static" },
+          },
+          rollout: buildRollout,
+        }),
+      );
+      expect(site.source).toMatchObject({ type: "git", build: { buildType: "static" } });
+      expect(yield* answers(30080, "Mozilla is cool")).toContain("My test page");
+      expect(yield* deploymentCount(applicationId)).toBe(3);
+
+      const image = yield* stack.deploy(web());
+      expect(image).toMatchObject({ source: { type: "docker" }, image: WHOAMI });
+      expect(image.commit).toBe(undefined);
+      expect((yield* findApplication(applicationId))!.sourceType).toBe("docker");
+      expect(yield* answers(30080, `Name: ${TEST_PREFIX}web`)).toContain("Hostname");
+      expect(yield* deploymentCount(applicationId)).toBe(4);
+
+      yield* stack.destroy();
+      expect(yield* findApplication(applicationId)).toBe(undefined);
+      yield* serviceGone(appName);
+      expect(yield* failureTag(ProjectApi.one(built.projectId))).toBe("Dokploy.ProjectNotFound");
+    }),
+  { timeout: 1_800_000 },
+);
+
 test.provider(
   "deploys, updates in place, moves a port, recovers from a bad image and deletes",
   (stack) =>
