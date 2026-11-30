@@ -461,6 +461,48 @@ describe("Application reconcile", () => {
     }),
   );
 
+  it.live("fails the rollout while the service still publishes a managed port the props drop", () =>
+    Effect.gen(function* () {
+      let deployed = false;
+      const time = "2026-11-30T02:46:27.570Z";
+      const fake = instance({
+        ...routes(),
+        "application.deploy": () => {
+          deployed = true;
+          return ok(true);
+        },
+        "deployment.all": () => {
+          if (!deployed) return ok([]);
+          const [{ title }] = fake.bodies["application.deploy"] as [{ readonly title: string }];
+          const row = { deploymentId: "d2", title, status: "done", errorMessage: null };
+          return ok([{ ...row, createdAt: time, startedAt: time, finishedAt: time }]);
+        },
+        // An endpoint override set in the dashboard keeps publishing the port.
+        "docker.getConfig": () =>
+          ok({
+            Spec: {
+              Name: output.appName,
+              Mode: { Replicated: { Replicas: 1 } },
+              TaskTemplate: {
+                ForceUpdate: deployed ? 1 : 0,
+                ContainerSpec: { Image: "traefik/whoami:v1.10" },
+              },
+              EndpointSpec: {
+                Ports: [{ Protocol: "tcp", TargetPort: 80, PublishedPort: 30080 }],
+              },
+            },
+          }),
+      });
+      const error = yield* Effect.flip(
+        reconcile(output, { ...props, ports: [], rollout: { timeout: "1 second" } }).pipe(
+          provide(fake),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", reason: "config-changed" });
+      expect(written(fake.calls)).toEqual({ "port.delete": 1, "application.deploy": 1 });
+    }),
+  );
+
   it.effect("fails with ApplicationIdChanged when the props name another id", () =>
     Effect.gen(function* () {
       const fake = instance(routes());

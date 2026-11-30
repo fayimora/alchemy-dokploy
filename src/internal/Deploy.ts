@@ -14,6 +14,7 @@ import type {
   TaskSpec,
 } from "../api/docker.ts";
 import type { ApiError, RequestFailed } from "../api/errors.ts";
+import { portKey } from "./Ports.ts";
 
 // A Dokploy deploy is a queued job with no id: `application.deploy` answers
 // before the job starts, the job makes its deployment row when it starts,
@@ -297,6 +298,8 @@ export interface RuntimeConfig {
   readonly env: Redacted.Redacted<ReadonlyArray<string>> | undefined;
   /** Ports the service must publish among others, or `undefined` when none are checked. */
   readonly ports: ReadonlyArray<PublishedPort> | undefined;
+  /** Keys, as `published/protocol`, of managed ports the deploy removed, which it must not publish. */
+  readonly removedPorts: ReadonlyArray<string>;
 }
 
 /** What one rollout must reach. */
@@ -411,9 +414,9 @@ const samePort = (a: PublishedPort, b: PublishedPort) =>
   a.publishMode === b.publishMode;
 
 /**
- * Whether the service runs `config`. Dokploy leaves an empty command or
- * argument list out of the spec. The env is compared without being read
- * out anywhere else.
+ * Whether the service runs `config`: the ports it must publish, and none
+ * of the removed ones. Dokploy leaves an empty command or argument list out
+ * of the spec. The env is compared without being read out anywhere else.
  */
 const runsConfig = (service: Service, config: RuntimeConfig) =>
   service.command === (config.command === "" ? null : config.command) &&
@@ -421,7 +424,8 @@ const runsConfig = (service: Service, config: RuntimeConfig) =>
   LIMITS.every((key) => service.resources[key] === config.resources[key]) &&
   (config.env === undefined || sameJson(Redacted.value(service.env), Redacted.value(config.env))) &&
   (config.ports === undefined ||
-    config.ports.every((port) => service.ports.some((other) => samePort(port, other))));
+    config.ports.every((port) => service.ports.some((other) => samePort(port, other)))) &&
+  !service.ports.some((port) => config.removedPorts.includes(portKey(port)));
 
 /**
  * One step of the waiter: judge a poll's reads against what earlier polls

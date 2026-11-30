@@ -1099,6 +1099,11 @@ const converge = Effect.fn(function* (input: Converge) {
   const imageChange = live.sourceType !== "docker" || live.dockerImage !== desired.image;
   const labels = withMarker(live.labelsSwarm, expected);
   const wrotePorts = portPlan.update.length + portPlan.create.length + portPlan.remove.length > 0;
+  // A managed port the props drop must be gone from the service too, unless
+  // a port this resource does not manage holds its key now.
+  const kept = new Set([...(desired.ports ?? []).map(portKey), ...portPlan.siblings]);
+  const removedPorts =
+    desired.ports === undefined ? [] : current.ports.map(portKey).filter((key) => !kept.has(key));
   const envRevision = yield* nextEnvRevision(env, input.olds, current);
   const fingerprint = fingerprintOf(
     desired,
@@ -1201,6 +1206,7 @@ const converge = Effect.fn(function* (input: Converge) {
           resources: desired.resources,
           env: env === undefined ? undefined : swarmEnv(env.text),
           ports: desired.ports,
+          removedPorts,
         },
         timeout: desired.timeout,
         settle: desired.settle,

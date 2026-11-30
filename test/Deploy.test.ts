@@ -356,6 +356,7 @@ describe("judge", () => {
     resources: { ...NO_LIMITS, memoryLimit: "268435456", cpuLimit: "500000000" },
     env: Redacted.make(["MODE=new", "TOKEN=secret-value"]),
     ports: [{ published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
+    removedPorts: [],
   };
   const running = service(0, {
     command: "/whoami",
@@ -403,6 +404,19 @@ describe("judge", () => {
     const error = errorOf(verdict);
     expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", reason: "config-changed" });
     expect(`${error?.message} ${JSON.stringify(error)}`).not.toContain("secret-value");
+  });
+
+  it("fails a service that still publishes a managed port the deploy removed", () => {
+    const cleared = { ...config, ports: [], removedPorts: ["30080/tcp"] };
+    const verdict = last(
+      judgeAll([observe({ ...healthy(), service: running })], {
+        policy: policy({ config: cleared }),
+      }),
+    );
+    expect(errorOf(verdict)).toMatchObject({
+      _tag: "Dokploy.DeploymentFailed",
+      reason: "config-changed",
+    });
   });
 
   it("leaves the env and ports unchecked when the config does not manage them", () => {

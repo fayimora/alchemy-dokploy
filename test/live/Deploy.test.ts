@@ -156,6 +156,7 @@ test.provider(
               },
               env: undefined,
               ports: undefined,
+              removedPorts: [],
             },
             // A dashboard edit after this deploy wrote its config; the job
             // Dokploy runs reads the row and deploys the edit.
