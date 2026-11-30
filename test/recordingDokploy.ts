@@ -1,0 +1,74 @@
+import { credentials } from "@distilled.cloud/dokploy/Credentials";
+import { Effect, Layer, Redacted } from "effect";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import type { TargetStamp } from "../src/internal/Target.ts";
+import { fixtureReply, type Reply } from "./fakeDokploy.ts";
+
+/** The target the fake instance resolves to. */
+export const stamp: TargetStamp = {
+  origin: "https://dokploy.test",
+  organizationId: "org-1",
+  instanceId: "instance-1",
+};
+
+/** A request the fake received: its procedure and its JSON body, if any. */
+export interface Sent {
+  readonly procedure: string;
+  readonly body: any;
+}
+
+export type Route = Reply | ((body: any) => Reply | Effect.Effect<Reply>);
+
+/**
+ * A fake Dokploy that resolves to {@link stamp} and answers each procedure
+ * from `routes`, recording every request with its body. Nothing leaves the
+ * process.
+ */
+export const recordingDokploy = (routes: Record<string, Route>) => {
+  const sent: Array<Sent> = [];
+  const all: Record<string, Route> = {
+    "user.get": { status: 200, body: { organizationId: "org-1", role: "owner" } },
+    "settings.isCloud": fixtureReply("settings.isCloud"),
+    "settings.getWebServerSettings": { status: 200, body: { id: "instance-1" } },
+    "settings.getDokployVersion": { status: 200, body: "v0.31.4" },
+    ...routes,
+  };
+  const client = HttpClient.make((request, url) =>
+    Effect.gen(function* () {
+      const procedure = url.pathname.replace(/^\/api\//, "");
+      const raw =
+        request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+      const body = raw === "" ? undefined : JSON.parse(raw);
+      sent.push({ procedure, body });
+      const route = all[procedure];
+      const answer =
+        route === undefined
+          ? { status: 404, body: "<html>no such route</html>" }
+          : typeof route === "function"
+            ? route(body)
+            : route;
+      const reply = Effect.isEffect(answer) ? yield* answer : answer;
+      const text = typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
+      const contentType =
+        reply.contentType ?? (typeof reply.body === "string" ? "text/html" : "application/json");
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response(text, { status: reply.status, headers: { "content-type": contentType } }),
+      );
+    }),
+  );
+  const layer = Layer.mergeAll(
+    Layer.succeed(HttpClient.HttpClient, client),
+    credentials({ url: "https://dokploy.test", apiKey: Redacted.make("fake-key") }),
+  );
+  const count = (procedure: string) => sent.filter((call) => call.procedure === procedure).length;
+  const bodies = (procedure: string) =>
+    sent.filter((call) => call.procedure === procedure).map((call) => call.body);
+  /** Requests other than the target checks every hook makes. */
+  const domainCalls = () => sent.filter((call) => /^(domain|application)\./.test(call.procedure));
+  return { layer, sent, count, bodies, domainCalls };
+};
+
+/** A 200 with `body`. */
+export const ok = (body: unknown): Reply => ({ status: 200, body });
