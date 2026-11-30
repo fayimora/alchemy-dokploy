@@ -357,9 +357,11 @@ describe("Application reconcile", () => {
         provide(instance({})),
       );
       const appName = `${base}-abc123`;
-      // The fake never lists a deploy, so a rollout fails at once.
+      // A new image, so every attempt deploys. The fake never lists a
+      // deploy, so a rollout fails at once.
       const quick: ApplicationProps = {
         ...props,
+        source: { type: "docker", image: "traefik/whoami:v1.11" },
         rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
       };
       // The row an interrupted create leaves: no marker recorded, none live.
@@ -427,6 +429,35 @@ describe("Application reconcile", () => {
       expect(found.attr.markerValue).toBe(created);
       yield* destroy(lost.attr).pipe(provide(fake));
       expect(deleted).toBe(true);
+    }),
+  );
+
+  it.live("deploys nothing for a description change, even after an interrupted attempt", () =>
+    Effect.gen(function* () {
+      let refuse = true;
+      const fake = instance({
+        ...routes(),
+        "application.update": () =>
+          refuse ? refusal("application.update", 400, "unavailable") : ok(true),
+      });
+      // Were a rollout due, the fake would fail it at once: it never lists a deploy.
+      const news: ApplicationProps = {
+        ...props,
+        description: "new",
+        rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+      };
+      const attr = yield* Effect.gen(function* () {
+        yield* Effect.flip(reconcile(output, news));
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+        return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+      }).pipe(provide(fake, { Res: engineRow(output) }));
+      expect(attr).toMatchObject({ markerValue: created, rolloutPending: undefined });
+
+      refuse = false;
+      const retried = yield* Effect.result(reconcile(attr, news).pipe(provide(fake)));
+      expect(retried._tag).toBe("Success");
+      expect(written(fake.calls)).toEqual({ "application.update": 2 });
     }),
   );
 

@@ -207,8 +207,8 @@ export interface ApplicationAttributes {
   /** The deployment row of the last successful rollout. */
   deploymentId?: string;
   /**
-   * Set while a reconcile is part way through. The next deploy then
-   * deploys and verifies again, even when nothing else changed.
+   * Set while a reconcile that deploys is part way through. The next
+   * deploy then deploys and verifies again, even when nothing else changed.
    */
   rolloutPending?: boolean;
   /**
@@ -1135,10 +1135,14 @@ const converge = Effect.fn(function* (input: Converge) {
     labels !== undefined || imageChange || Object.keys(config).length > 0 || wrotePorts;
   if (writes || deploying > 0) {
     yield* target.assertWritable;
-    // Until this reconcile returns, the state row says a rollout is due,
-    // so a run that stops part way deploys again next time, twice when
-    // the ports move.
-    book = { ...book, rolloutPending: true, portsPending: deploying === 2 || undefined };
+    // Until this reconcile returns, the state row records the marker, and
+    // when it deploys, that a rollout is due, so a run that stops part way
+    // deploys again next time, twice when the ports move. A reconcile that
+    // writes only the name, description or label deploys nothing, then or
+    // next time.
+    if (deploying > 0) {
+      book = { ...book, rolloutPending: true, portsPending: deploying === 2 || undefined };
+    }
     yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
   }
   if (labels !== undefined) {
