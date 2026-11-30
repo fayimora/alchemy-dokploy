@@ -694,6 +694,7 @@ describe("Compose destroy", () => {
         volumeBackupIds: ["vb1"],
         patchIds: [],
         domainIds: [],
+        nuke: false,
       });
       expect(fake.writes()).not.toContain("compose.delete");
       fake.dependents.schedules.clear();
@@ -956,7 +957,7 @@ describe("Compose hooks", () => {
     }),
   );
 
-  it.effect("deletes a listed Compose under nuke only while it has no domain", () =>
+  it.effect("deletes a listed Compose under nuke only while it has no domain, and says why", () =>
     Effect.gen(function* () {
       fake.reset();
       const output = attributes();
@@ -993,7 +994,12 @@ describe("Compose hooks", () => {
           } as never),
         ).pipe(provide(fake));
       const error = yield* Effect.flip(destroy(output));
-      expect(error).toMatchObject({ _tag: "Dokploy.ComposeHasDependents", domainIds: ["d1"] });
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeHasDependents",
+        domainIds: ["d1"],
+        nuke: true,
+      });
+      expect(error.message).toContain("Destroy that stack with alchemy destroy");
       fake.domains.clear();
       const copied = yield* Effect.flip(destroy({ ...output, markerValue: "alchemy-owner/v1/x" }));
       expect(copied._tag).toBe("Dokploy.ComposeOwnershipChanged");

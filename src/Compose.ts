@@ -365,7 +365,8 @@ export class ComposeConfigChanged extends Data.TaggedError("Dokploy.ComposeConfi
 /**
  * Deleting the Compose would delete rows that go with it and that this
  * resource does not manage: Dokploy deletes them without stopping their
- * jobs. Nothing was deleted.
+ * jobs. Under nuke every domain counts: the marker shows which stack made
+ * the Compose, not that the stack made its domains. Nothing was deleted.
  */
 export class ComposeHasDependents extends Data.TaggedError("Dokploy.ComposeHasDependents")<{
   readonly composeId: string;
@@ -374,6 +375,8 @@ export class ComposeHasDependents extends Data.TaggedError("Dokploy.ComposeHasDe
   readonly volumeBackupIds: ReadonlyArray<string>;
   readonly patchIds: ReadonlyArray<string>;
   readonly domainIds: ReadonlyArray<string>;
+  /** Whether nuke asked for the delete, with no state of the stack that made the Compose. */
+  readonly nuke: boolean;
 }> {
   override get message() {
     const parts = [
@@ -387,7 +390,9 @@ export class ComposeHasDependents extends Data.TaggedError("Dokploy.ComposeHasDe
       .filter(([, ids]) => ids.length > 0)
       .map(([what, ids]) => `${what} ${ids.join(", ")}`)
       .join("; ");
-    return `Dokploy Compose ${this.composeId} has ${listed}, which this resource does not manage, so nothing was deleted. Delete or move them in the dashboard first.`;
+    return this.nuke
+      ? `Dokploy Compose ${this.composeId} has ${listed}, which nuke cannot show the stack that made it also made, so nothing was deleted. Destroy that stack with alchemy destroy, whose state records its domains, or delete or move them in the dashboard first.`
+      : `Dokploy Compose ${this.composeId} has ${listed}, which this resource does not manage, so nothing was deleted. Delete or move them in the dashboard first.`;
   }
 }
 
@@ -1219,6 +1224,7 @@ const checkProjectFiles = Effect.fn(function* (
 const checkDependents = Effect.fn(function* (
   live: ComposeApi.ComposeDetail,
   recorded: Readonly<Record<string, ComposeDomain>>,
+  nuke: boolean,
 ) {
   const { composeId } = live;
   const owned = new Set(Object.values(recorded).map((domain) => domain.domainId));
@@ -1236,7 +1242,7 @@ const checkDependents = Effect.fn(function* (
     domainIds,
   };
   if (Object.values(dependents).some((ids) => ids.length > 0)) {
-    return yield* new ComposeHasDependents({ composeId, ...dependents });
+    return yield* new ComposeHasDependents({ composeId, ...dependents, nuke });
   }
 });
 
@@ -1509,7 +1515,7 @@ export const ComposeProvider = () =>
         if (fresher.composeType !== "docker-compose") {
           return yield* new ComposeUnsupported({ composeId, field: "composeType" });
         }
-        yield* checkDependents(fresher, output.domains);
+        yield* checkDependents(fresher, output.domains, force === true);
         // `docker compose down` acts on every container in the project, so
         // each must be this Compose's, or the project shown empty.
         const containers = yield* projectInventory(dokployComposeReads, {
