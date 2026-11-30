@@ -1,0 +1,331 @@
+import { expect } from "@effect/vitest";
+import { adopt } from "alchemy/AdoptPolicy";
+import { renamedFrom } from "alchemy/Rename";
+import * as State from "alchemy/State";
+import { Effect, Redacted, Schedule } from "effect";
+import * as ApplicationApi from "../../src/api/application.ts";
+import * as DeploymentApi from "../../src/api/deployment.ts";
+import * as DockerApi from "../../src/api/docker.ts";
+import * as EnvironmentApi from "../../src/api/environment.ts";
+import * as PortApi from "../../src/api/port.ts";
+import * as ProjectApi from "../../src/api/project.ts";
+import { Application, Project, Tag, type ApplicationProps } from "../../src/index.ts";
+import { envKeys } from "../../src/internal/Env.ts";
+import { MARKER_LABEL } from "../../src/internal/WorkloadMarker.ts";
+import {
+  failure,
+  failureTag,
+  forgetAttributes,
+  liveTest,
+  stateKey,
+  TEST_PREFIX,
+  type StackName,
+} from "./helpers.ts";
+
+const { test } = liveTest();
+
+// Every deploy here takes a few seconds of Swarm time, so the deadlines are
+// short and the settle interval is the shortest that still proves a stable task.
+const rollout = { queueTimeout: "2 minutes", timeout: "2 minutes", settle: "3 seconds" } as const;
+const WHOAMI = "traefik/whoami:v1.10";
+const LIVE_TIMEOUT = { timeout: 600_000 };
+
+const findApplication = (applicationId: string) =>
+  ApplicationApi.one(applicationId).pipe(
+    Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
+  );
+
+const deploymentCount = (applicationId: string) =>
+  Effect.map(DeploymentApi.all(applicationId), (rows) => rows.length);
+
+/** The body `http://127.0.0.1:<port>/` answers with once it holds `text`, within a minute. */
+const answers = (port: number, text: string) =>
+  Effect.tryPromise(async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/`, {
+      signal: AbortSignal.timeout(2_000),
+    });
+    return response.text();
+  }).pipe(
+    Effect.flatMap((body) => (body.includes(text) ? Effect.succeed(body) : Effect.fail(body))),
+    Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }),
+  );
+
+/** Wait until Swarm has no service named `appName`, within a minute. */
+const serviceGone = (appName: string) =>
+  DockerApi.service(appName).pipe(
+    Effect.flatMap((service) => (service === undefined ? Effect.void : Effect.fail("running"))),
+    Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }),
+  );
+
+/** What the live port rows of an application are, as sorted `id published:target/protocol`. */
+const livePorts = (applicationId: string) =>
+  Effect.map(ApplicationApi.one(applicationId), (live) =>
+    live.ports
+      .map((row) => `${row.portId} ${row.publishedPort}:${row.targetPort}/${row.protocol}`)
+      .toSorted(),
+  );
+
+/** A project and its default environment, made outside the stack. */
+const scratchProject = (suffix: string) =>
+  Effect.map(ProjectApi.create({ name: `${TEST_PREFIX}${suffix}` }), (created) => ({
+    projectId: created.project.projectId,
+    environmentId: created.environment.environmentId,
+  }));
+
+/** The application `Web` in the default environment of the stack's project `WebProject`. */
+const web = (change: Partial<ApplicationProps> = {}) => {
+  const props: Omit<ApplicationProps, "environmentId"> = {
+    name: `${TEST_PREFIX}app-web`,
+    description: "first",
+    source: { type: "docker", image: WHOAMI },
+    env: { WHOAMI_NAME: `${TEST_PREFIX}web`, SECRET: Redacted.make("app-secret") },
+    ports: [{ published: 30080, target: 80 }],
+    rollout,
+    ...change,
+  };
+  return Effect.gen(function* () {
+    const project = yield* Project("WebProject", { name: `${TEST_PREFIX}app-project` });
+    return yield* Application("Web", { ...props, environmentId: project.defaultEnvironmentId });
+  });
+};
+
+test.provider(
+  "deploys, updates in place, moves a port, recovers from a bad image and deletes",
+  (stack) =>
+    Effect.gen(function* () {
+      const created = yield* stack.deploy(web());
+      const { applicationId, appName } = created;
+      expect(created).toMatchObject({ adopted: false, claimed: true, replicas: 1 });
+      expect(created.deploymentId).toEqual(expect.any(String));
+      expect(created.ports).toMatchObject([{ published: 30080, target: 80, protocol: "tcp" }]);
+      expect(JSON.stringify(created)).not.toContain("app-secret");
+      const live = (yield* findApplication(applicationId))!;
+      expect(live.labelsSwarm?.[MARKER_LABEL]).toBe(created.markerValue);
+      expect(live.sourceType).toBe("docker");
+      expect(envKeys(live.env!)).toEqual(["WHOAMI_NAME", "SECRET"].toSorted());
+      expect(yield* answers(30080, `Name: ${TEST_PREFIX}web`)).toContain("Hostname");
+      expect(yield* deploymentCount(applicationId)).toBe(1);
+      const ports = yield* livePorts(applicationId);
+
+      expect((yield* stack.plan(web())).resources.Web?.action).toBe("noop");
+
+      // A description is config: one write, the same port rows, no deploy.
+      const described = web({ description: "second" });
+      expect((yield* stack.plan(described)).resources.Web?.action).toBe("update");
+      const second = yield* stack.deploy(described);
+      expect(second.description).toBe("second");
+      expect(second.ports).toEqual(created.ports);
+      expect(yield* livePorts(applicationId)).toEqual(ports);
+      expect(yield* deploymentCount(applicationId)).toBe(1);
+
+      // Leaving env out stops managing it: nothing written, nothing deployed.
+      const unmanaged = web({ description: "second", env: undefined });
+      const third = yield* stack.deploy(unmanaged);
+      expect(third.envRevision).toBe(undefined);
+      expect(envKeys((yield* findApplication(applicationId))!.env!)).toHaveLength(2);
+      expect(yield* deploymentCount(applicationId)).toBe(1);
+
+      // A moved published port deploys twice, and the new port answers.
+      const moved = web({
+        description: "second",
+        env: undefined,
+        ports: [{ published: 30081, target: 80 }],
+      });
+      expect((yield* stack.plan(moved)).resources.Web?.action).toBe("update");
+      const fourth = yield* stack.deploy(moved);
+      expect(fourth.ports).toMatchObject([{ published: 30081, target: 80 }]);
+      // Another published port is another key: the old row goes and a new one is made.
+      expect(fourth.ports[0]!.portId).not.toBe(created.ports[0]!.portId);
+      expect(yield* deploymentCount(applicationId)).toBe(3);
+      expect(yield* answers(30081, `Name: ${TEST_PREFIX}web`)).toContain("Hostname");
+
+      // A port someone adds on a key the props then declare is never taken over.
+      const foreign = yield* PortApi.create({
+        applicationId,
+        publishedPort: 30080,
+        targetPort: 80,
+        protocol: "tcp",
+        publishMode: "ingress",
+      });
+      const before = yield* livePorts(applicationId);
+      const both = web({
+        description: "third",
+        env: undefined,
+        ports: [
+          { published: 30081, target: 80 },
+          { published: 30080, target: 80 },
+        ],
+      });
+      expect(yield* failure(stack.deploy(both))).toMatchObject({
+        _tag: "Dokploy.PortConflict",
+        portId: foreign.portId,
+        published: 30080,
+      });
+      expect(yield* livePorts(applicationId)).toEqual(before);
+      expect((yield* findApplication(applicationId))!.description).toBe("second");
+      yield* PortApi.remove(foreign.portId);
+
+      // A missing image fails the rollout; the next run deploys again.
+      const broken = web({
+        description: "second",
+        env: undefined,
+        ports: [{ published: 30081, target: 80 }],
+        source: { type: "docker", image: "traefik/whoami:no-such-tag" },
+      });
+      expect(yield* failure(stack.deploy(broken))).toMatchObject({
+        _tag: "Dokploy.DeploymentFailed",
+      });
+      expect(yield* deploymentCount(applicationId)).toBe(4);
+      expect(yield* failureTag(stack.deploy(broken))).toBe("Dokploy.DeploymentFailed");
+      expect(yield* deploymentCount(applicationId)).toBe(5);
+      const restored = yield* stack.deploy(moved);
+      expect(restored.image).toBe(WHOAMI);
+      expect(yield* deploymentCount(applicationId)).toBe(6);
+      expect(yield* answers(30081, `Name: ${TEST_PREFIX}web`)).toContain("Hostname");
+
+      yield* stack.destroy();
+      expect(yield* findApplication(applicationId)).toBe(undefined);
+      yield* serviceGone(appName);
+      expect(yield* failureTag(ProjectApi.one(created.projectId))).toBe("Dokploy.ProjectNotFound");
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
+  "adopts by id with only the marker, refuses a move, and keeps the app on destroy",
+  (stack) =>
+    Effect.gen(function* () {
+      const { projectId, environmentId } = yield* scratchProject("app-adopt");
+      const other = yield* EnvironmentApi.create({ projectId, name: `${TEST_PREFIX}app-other` });
+      const made = yield* ApplicationApi.create({
+        name: `${TEST_PREFIX}app-adopted`,
+        appName: `${TEST_PREFIX}app-adopted`,
+        environmentId,
+      });
+      const { applicationId } = made;
+      yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: WHOAMI });
+      yield* ApplicationApi.update({
+        applicationId,
+        env: Redacted.make("KEEP=1"),
+        labelsSwarm: { team: "web" },
+      });
+      // An app built from another source is refused before anything is written.
+      const unsupported = yield* ApplicationApi.create({
+        name: `${TEST_PREFIX}app-unsupported`,
+        appName: `${TEST_PREFIX}app-unsupported`,
+        environmentId,
+      });
+
+      const props: ApplicationProps = {
+        environmentId,
+        applicationId,
+        name: `${TEST_PREFIX}app-adopted`,
+        source: { type: "docker", image: WHOAMI },
+        env: { KEEP: "1" },
+        rollout,
+      };
+      const adopted = yield* stack.deploy(Application("Adopted", props).pipe(adopt(true)));
+      expect(adopted).toMatchObject({ applicationId, adopted: true, claimed: true, ports: [] });
+      const live = (yield* findApplication(applicationId))!;
+      expect(live.labelsSwarm).toEqual({ team: "web", [MARKER_LABEL]: adopted.markerValue });
+      expect(yield* deploymentCount(applicationId)).toBe(0);
+
+      // A move to another environment is refused, then the old value deploys again.
+      const moved = Application("Adopted", { ...props, environmentId: other.environmentId });
+      expect(yield* failure(stack.deploy(moved))).toMatchObject({
+        _tag: "Dokploy.ApplicationReplacementRefused",
+        reason: "environment",
+      });
+      expect((yield* findApplication(applicationId))!.environmentId).toBe(environmentId);
+      yield* stack.deploy(Application("Adopted", props));
+      expect(yield* deploymentCount(applicationId)).toBe(0);
+
+      const refused = yield* failure(
+        stack.deploy(
+          Application("Unsupported", {
+            ...props,
+            applicationId: unsupported.applicationId,
+            name: `${TEST_PREFIX}app-unsupported`,
+          }).pipe(adopt(true)),
+        ),
+      );
+      expect(refused).toMatchObject({
+        _tag: "Dokploy.ApplicationUnsupported",
+        field: "sourceType",
+      });
+      expect((yield* findApplication(unsupported.applicationId))!.labelsSwarm).toBe(null);
+
+      yield* stack.destroy();
+      const kept = (yield* findApplication(applicationId))!;
+      expect(kept.labelsSwarm).toEqual({ team: "web" });
+      expect(envKeys(kept.env!)).toEqual(["KEEP"]);
+      expect(yield* deploymentCount(applicationId)).toBe(0);
+      yield* ApplicationApi.remove(applicationId);
+      yield* ApplicationApi.remove(unsupported.applicationId);
+      yield* ProjectApi.remove(projectId);
+    }),
+  LIVE_TIMEOUT,
+);
+
+/** Every state row of the stack, as one string. */
+const stateRows = (stack: StackName) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const fqns = (yield* state.list({ stack: stack.name, stage: stack.stage })).toSorted();
+    const rows = yield* Effect.forEach(fqns, (fqn) => state.get(stateKey(stack, fqn)));
+    return JSON.stringify(rows);
+  });
+
+test.provider(
+  "finds a create interrupted before its state, and refuses a rename or a type change",
+  (stack) =>
+    Effect.gen(function* () {
+      const { projectId, environmentId } = yield* scratchProject("app-crashed");
+      const props: ApplicationProps = {
+        environmentId,
+        name: `${TEST_PREFIX}app-crashed`,
+        source: { type: "docker", image: WHOAMI },
+        rollout,
+      };
+      const created = yield* stack.deploy(Application("Crashed", props));
+
+      // The closest the harness gets to a crash between `application.create`
+      // and the state write: the row goes back to creating, with no attributes.
+      yield* forgetAttributes(stack, "Crashed");
+      const recovered = yield* stack.deploy(Application("Crashed", props));
+      expect(recovered.applicationId).toBe(created.applicationId);
+      expect(recovered.markerValue).toBe(created.markerValue);
+      const listed = yield* EnvironmentApi.applications(environmentId);
+      expect(listed.map((entry) => entry.applicationId)).toEqual([created.applicationId]);
+
+      const rows = yield* stateRows(stack);
+      const renamed = Application("Renamed", props).pipe(renamedFrom("Crashed"));
+      expect(yield* failure(stack.plan(renamed))).toMatchObject({
+        _tag: "Dokploy.ApplicationRenameUnsupported",
+        formerFqns: ["Crashed"],
+      });
+      expect(yield* stateRows(stack)).toBe(rows);
+
+      yield* stack.deploy(
+        Effect.gen(function* () {
+          yield* Application("Crashed", props);
+          return yield* Tag("Typed", { name: `${TEST_PREFIX}app-typed` });
+        }),
+      );
+      const retyped = Effect.gen(function* () {
+        yield* Application("Crashed", props);
+        return yield* Application("Typed", props);
+      });
+      expect(yield* failure(stack.plan(retyped))).toMatchObject({
+        _tag: "Dokploy.ApplicationTypeChanged",
+        fqn: "Typed",
+        recordedType: "Dokploy.Tag",
+      });
+
+      yield* stack.destroy();
+      expect(yield* findApplication(created.applicationId)).toBe(undefined);
+      yield* serviceGone(created.appName);
+      yield* ProjectApi.remove(projectId);
+    }),
+  LIVE_TIMEOUT,
+);

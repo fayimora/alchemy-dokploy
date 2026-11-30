@@ -20,7 +20,7 @@ environment.duplicate	POST	duplicateEnvironment	action	yes	Copy metadata and env
 environment.search	GET	searchEnvironment	resource-lifecycle	yes	Paginated summaries. `apps/dokploy/server/api/routers/environment.ts:324`	missing
 application.create	POST	createApplication	resource-lifecycle	yes	Create service row. `apps/dokploy/server/api/routers/application.ts:97`	tested
 application.deployNginxQuickstart	POST	deployApplicationNginxQuickstart	internal	yes	Opinionated onboarding flow; creates and queues sample. `apps/dokploy/server/api/routers/application.ts:157`	missing
-application.one	GET	getApplication	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/application.ts:273`	implemented
+application.one	GET	getApplication	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/application.ts:273`	tested
 application.reload	POST	reloadApplication	action	yes	Reapply Swarm runtime config. `apps/dokploy/server/api/routers/application.ts:330`	missing
 application.delete	POST	deleteApplication	resource-lifecycle	yes	Delete row and attempt runtime cleanup. `apps/dokploy/server/api/routers/application.ts:359`	tested
 application.stop	POST	stopApplication	action	yes	Stop service. `apps/dokploy/server/api/routers/application.ts:424`	missing
@@ -92,9 +92,9 @@ domain.toggleEnable	POST	toggleDomainEnable	resource-lifecycle	yes	Flip enabled;
 domain.one	GET	getDomain	resource-lifecycle	yes	Read route. `apps/dokploy/server/api/routers/domain.ts:260`	missing
 domain.delete	POST	deleteDomain	resource-lifecycle	yes	Delete route. `apps/dokploy/server/api/routers/domain.ts:277`	missing
 domain.validateDomain	POST	validateDomain	action	yes	Resolve DNS/check targets, no write. `apps/dokploy/server/api/routers/domain.ts:311`	missing
-port.create	POST	createPort	resource-lifecycle	yes	Create published port. `apps/dokploy/server/api/routers/port.ts:18`	implemented
+port.create	POST	createPort	resource-lifecycle	yes	Create published port. `apps/dokploy/server/api/routers/port.ts:18`	tested
 port.one	GET	getPort	resource-lifecycle	yes	Read port. `apps/dokploy/server/api/routers/port.ts:41`	missing
-port.delete	POST	deletePort	resource-lifecycle	yes	Delete desired port. `apps/dokploy/server/api/routers/port.ts:60`	implemented
+port.delete	POST	deletePort	resource-lifecycle	yes	Delete desired port. `apps/dokploy/server/api/routers/port.ts:60`	tested
 port.update	POST	updatePort	resource-lifecycle	yes	Set port tuple. `apps/dokploy/server/api/routers/port.ts:87`	implemented
 mounts.create	POST	createMount	resource-lifecycle	yes	Create mount or managed file. `apps/dokploy/server/api/routers/mount.ts:31`	missing
 mounts.remove	POST	deleteMount	resource-lifecycle	yes	Delete mount and managed file if applicable. `apps/dokploy/server/api/routers/mount.ts:53`	missing
