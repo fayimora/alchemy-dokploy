@@ -50,6 +50,7 @@
     "probes:extras": "node probes/application-extras.ts && oxfmt probes/fixtures/extras",
     "probes:service": "node probes/service-identity.ts && oxfmt probes/fixtures/service",
     "probes:databases": "node probes/databases.ts && oxfmt probes/fixtures/databases",
+    "probes:compose": "node probes/compose.ts && oxfmt probes/fixtures/compose",
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:live": "vitest run --project live",

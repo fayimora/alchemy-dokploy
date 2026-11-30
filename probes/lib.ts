@@ -15,17 +15,19 @@ export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
 export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
 
 /**
- * `RESULTS.md` holds the output of five scripts. probes/run.ts writes the
+ * `RESULTS.md` holds the output of six scripts. probes/run.ts writes the
  * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING},
  * probes/application-extras.ts the part from {@link EXTRAS_HEADING},
- * probes/service-identity.ts the part from {@link SERVICE_HEADING} and
- * probes/databases.ts the part from {@link DATABASES_HEADING}; each keeps
- * the others' parts when it rewrites the file.
+ * probes/service-identity.ts the part from {@link SERVICE_HEADING},
+ * probes/databases.ts the part from {@link DATABASES_HEADING} and
+ * probes/compose.ts the part from {@link COMPOSE_HEADING}; each keeps the
+ * others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
 export const EXTRAS_HEADING = "## Application extras probes";
 export const SERVICE_HEADING = "## Service identity probes";
 export const DATABASES_HEADING = "## Database probes";
+export const COMPOSE_HEADING = "## Compose probes";
 
 export interface Results {
   readonly main: string;
@@ -33,6 +35,7 @@ export interface Results {
   readonly extras: string;
   readonly service: string;
   readonly databases: string;
+  readonly compose: string;
 }
 
 const PARTS = [
@@ -40,6 +43,7 @@ const PARTS = [
   ["extras", EXTRAS_HEADING],
   ["service", SERVICE_HEADING],
   ["databases", DATABASES_HEADING],
+  ["compose", COMPOSE_HEADING],
 ] as const;
 
 /** The current `RESULTS.md`, split at the part headings. */
@@ -48,7 +52,7 @@ export const readResults = (): Results => {
   try {
     text = readFileSync(RESULTS_PATH, "utf8");
   } catch {
-    return { main: "", deploy: "", extras: "", service: "", databases: "" };
+    return { main: "", deploy: "", extras: "", service: "", databases: "", compose: "" };
   }
   const starts = PARTS.map(([name, heading]) => {
     const index = text.indexOf(`\n${heading}\n`);
@@ -67,12 +71,20 @@ export const readResults = (): Results => {
     extras: part("extras"),
     service: part("service"),
     databases: part("databases"),
+    compose: part("compose"),
   };
 };
 
 /** Join the parts of `RESULTS.md` in their order, one blank line apart. */
 export const joinResults = (results: Results): string =>
-  [results.main, results.deploy, results.extras, results.service, results.databases]
+  [
+    results.main,
+    results.deploy,
+    results.extras,
+    results.service,
+    results.databases,
+    results.compose,
+  ]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")
     .join("\n\n")
