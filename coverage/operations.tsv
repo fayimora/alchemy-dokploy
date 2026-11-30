@@ -81,16 +81,16 @@ compose.import	POST	importCompose	action	yes	Bulk template configuration into ex
 compose.cancelDeployment	POST	cancelComposeDeployment	action	yes	Cloud-only cancellation. `apps/dokploy/server/api/routers/compose.ts:1116`	missing
 compose.search	GET	searchCompose	resource-lifecycle	yes	Paginated service summaries. `apps/dokploy/server/api/routers/compose.ts:1169`	missing
 compose.readLogs	GET	readComposeLogs	binding	yes	Read live container logs. `apps/dokploy/server/api/routers/compose.ts:1277`	missing
-domain.create	POST	createDomain	resource-lifecycle	yes	Create route. `apps/dokploy/server/api/routers/domain.ts:41`	missing
-domain.byApplicationId	GET	listDomainsByApplicationId	resource-lifecycle	yes	List application routes. `apps/dokploy/server/api/routers/domain.ts:96`	missing
+domain.create	POST	createDomain	resource-lifecycle	yes	Create route. `apps/dokploy/server/api/routers/domain.ts:41`	tested
+domain.byApplicationId	GET	listDomainsByApplicationId	resource-lifecycle	yes	List application routes. `apps/dokploy/server/api/routers/domain.ts:96`	tested
 domain.byComposeId	GET	listDomainsByComposeId	resource-lifecycle	yes	List Compose routes. `apps/dokploy/server/api/routers/domain.ts:104`	missing
 domain.generateDomain	POST	generateDomain	action	yes	Compute host for later create; no write. `apps/dokploy/server/api/routers/domain.ts:112`	missing
 domain.restriction	GET	getDomainRestriction	internal	no	Inspect caller's domain role policy. `apps/dokploy/server/api/routers/domain.ts:127`	missing
 domain.canGenerateTraefikMeDomains	GET	canGenerateTraefikMeDomains	internal	yes	UI availability check returns IP or empty text. `apps/dokploy/server/api/routers/domain.ts:128`	missing
-domain.update	POST	updateDomain	resource-lifecycle	yes	Set routing fields and enabled. `apps/dokploy/server/api/routers/domain.ts:142`	missing
+domain.update	POST	updateDomain	resource-lifecycle	yes	Set routing fields and enabled. `apps/dokploy/server/api/routers/domain.ts:142`	tested
 domain.toggleEnable	POST	toggleDomainEnable	resource-lifecycle	yes	Flip enabled; not retry-safe. `apps/dokploy/server/api/routers/domain.ts:204`	missing
-domain.one	GET	getDomain	resource-lifecycle	yes	Read route. `apps/dokploy/server/api/routers/domain.ts:260`	missing
-domain.delete	POST	deleteDomain	resource-lifecycle	yes	Delete route. `apps/dokploy/server/api/routers/domain.ts:277`	missing
+domain.one	GET	getDomain	resource-lifecycle	yes	Read route. `apps/dokploy/server/api/routers/domain.ts:260`	tested
+domain.delete	POST	deleteDomain	resource-lifecycle	yes	Delete route. `apps/dokploy/server/api/routers/domain.ts:277`	tested
 domain.validateDomain	POST	validateDomain	action	yes	Resolve DNS/check targets, no write. `apps/dokploy/server/api/routers/domain.ts:311`	missing
 port.create	POST	createPort	resource-lifecycle	yes	Create published port. `apps/dokploy/server/api/routers/port.ts:18`	tested
 port.one	GET	getPort	resource-lifecycle	yes	Read port. `apps/dokploy/server/api/routers/port.ts:41`	missing
