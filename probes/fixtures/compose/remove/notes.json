@@ -1,0 +1,38 @@
+{
+  "part": "remove",
+  "date": "2026-11-30",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q8",
+      "claim": "`compose.delete` removes the containers and the project directory, files in a relative bind included, whatever `deleteVolumes` says; `deleteVolumes: true` removes named volumes for `docker-compose` only; `compose.one` then answers 404, and the answer is the deleted row with its `env`.",
+      "verdict": "confirmed",
+      "evidence": "`docker-compose` with `deleteVolumes` false: answered 200 with an object after 0.5 s, the deleted row with keys including `env` (the made-up secret in plain text) and `composeFile` (`remove/compose.delete.dc-keep.json`); containers gone after 0.6 s; `compose.one` then 404 `Service not found` (`remove/compose.one.after-delete-dc-keep.json`); the project directory was gone; named volumes left: `alchemy-test-compose-dc-keep-q7t2ha_data`. `docker-compose` with `deleteVolumes` true: answered 200 with an object after 0.5 s, the deleted row with keys including `env` (the made-up secret in plain text) and `composeFile` (`remove/compose.delete.dc-drop.json`); containers gone after 0.6 s; `compose.one` then 404 `Service not found` (`remove/compose.one.after-delete-dc-drop.json`); the project directory was gone; named volumes left: none. `stack` with `deleteVolumes` false: answered 200 with an object after 0.2 s, the deleted row with keys including `env` (the made-up secret in plain text) and `composeFile` (`remove/compose.delete.stack-keep.json`); containers gone after 0.3 s, `docker stack ps` empty after 5.0 s; `compose.one` then 404 `Service not found` (`remove/compose.one.after-delete-stack-keep.json`); the project directory was gone; named volumes left: `alchemy-test-compose-stack-keep-knh4b5_data`. `stack` with `deleteVolumes` true: answered 200 with an object after 0.2 s, the deleted row with keys including `env` (the made-up secret in plain text) and `composeFile` (`remove/compose.delete.stack-drop.json`); containers gone after 0.3 s, `docker stack ps` empty after 4.9 s; `compose.one` then 404 `Service not found` (`remove/compose.one.after-delete-stack-drop.json`); the project directory was gone; named volumes left: `alchemy-test-compose-stack-drop-w9njeq_data`. From source: both types run `rm -rf /etc/dokploy/compose/<appName>` after `docker compose -p <appName> down [--volumes]` or `docker stack rm <appName>` (which never removes volumes, so `deleteVolumes` does nothing for a stack), and the router then runs `removeComposeDirectory` again; errors in these steps are swallowed, so the answer is the row whatever happened on the server."
+    }
+  ],
+  "sections": [
+    {
+      "name": "The stack type",
+      "items": [
+        {
+          "topic": "What runs",
+          "evidence": "A `stack` deploy (row `running` then `done`) runs Swarm services named `<appName>_<service>`: `docker.getConfig` with `alchemy-test-compose-stack-keep-knh4b5_box` returned the service (`remove/docker.getConfig.stack-service.json`), labels: Compose: none; Dokploy: `dokploy.application`, `dokploy.application.id`, `dokploy.environment`, `dokploy.environment.id`, `dokploy.organization.id`, `dokploy.project`, `dokploy.project.id`, `dokploy.service`; Swarm: `com.docker.stack.image`, `com.docker.stack.namespace`; Traefik: none; own: none, networks `[{\"Target\":\"w2j4xaj05z7zjanyd8r1eu9b9\",\"Aliases\":[\"box\"]}]`. `docker.getConfig` with the bare app name answered 200 with an empty body. `docker.getStackContainersByAppName` (`docker stack ps`) answered 200 with an array of 1: `alchemy-test-compose-stack-keep-knh4b5_box.1` `running` `Running 2 seconds ago` (`remove/docker.getStackContainersByAppName.stack.json`). `docker.getContainersByAppNameMatch` with `appType` `stack` lists running tasks with their container id: `alchemy-test-compose-stack-keep-knh4b5_box.1.ne3gkt27sspbkm63k4t0q13wk` (`remove/docker.getContainersByAppNameMatch.stack.json`). `docker.getServiceContainersByAppName` with the service name lists its tasks like an application's: 200 with an array of 1 (`remove/docker.getServiceContainersByAppName.stack-service.json`). The task's container has labels Compose: none; Dokploy: `dokploy.application`, `dokploy.application.id`, `dokploy.environment`, `dokploy.environment.id`, `dokploy.organization.id`, `dokploy.project`, `dokploy.project.id`, `dokploy.service`; Swarm: `com.docker.stack.namespace`, `com.docker.swarm.node.id`, `com.docker.swarm.service.id`, `com.docker.swarm.service.name`, `com.docker.swarm.task`, `com.docker.swarm.task.id`, `com.docker.swarm.task.name`; Traefik: none; own: none (`remove/docker.getConfig.stack-task.json`). Health reads as for an application: the tasks' desired and current state, and the service's `UpdateStatus`."
+        }
+      ]
+    },
+    {
+      "name": "Removal",
+      "items": [
+        {
+          "topic": "Before the removals",
+          "evidence": "`alchemy-test-compose-dc-keep` (docker-compose): volume file present (`alchemy-test-volume`), bind file present (`alchemy-test-bind`); on the host `/etc/dokploy/compose/<appName>/code/data` held `alchemy-test.txt`; `alchemy-test-compose-dc-drop` (docker-compose): volume file present (`alchemy-test-volume`), bind file present (`alchemy-test-bind`); on the host `/etc/dokploy/compose/<appName>/code/data` held `alchemy-test.txt`; `alchemy-test-compose-stack-keep` (stack): volume file present (`alchemy-test-volume`), bind file present (`alchemy-test-bind`); on the host `/etc/dokploy/compose/<appName>/code` held `.env`, `alchemy-test.txt`, `docker-compose.yml`; `alchemy-test-compose-stack-drop` (stack): volume file present (`alchemy-test-volume`), bind file present (`alchemy-test-bind`); on the host `/etc/dokploy/compose/<appName>/code` held `.env`, `alchemy-test.txt`, `docker-compose.yml`. Named volumes: `alchemy-test-compose-dc-drop-uc7qfa_data`, `alchemy-test-compose-dc-keep-q7t2ha_data`, `alchemy-test-compose-stack-drop-w9njeq_data`, `alchemy-test-compose-stack-keep-knh4b5_data`. The host side is read through a separate Compose service of this probe that mounts `/etc/dokploy/compose` read-only, with `docker.listContainerFiles`."
+        },
+        {
+          "topic": "Volumes kept",
+          "evidence": "This probe then removed the volumes that were kept with `dockerVolume.removeVolume`; left: none."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), 0 of them this probe's, and `tag.all` 0 tag(s) (`remove/project.all.after-cleanup.json`, `remove/tag.all.after-cleanup.json`). The final sweep removed 1 project(s), 1 Compose service(s) and 0 application(s). Containers of this part left: none; volumes named `alchemy-test-compose-*` left: none; networks: none; host schedules: 0."
+}

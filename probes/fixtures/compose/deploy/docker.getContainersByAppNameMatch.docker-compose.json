@@ -1,0 +1,39 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "docker-compose",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": "alchemy-test-compose-main-11naml",
+    "appType": "docker-compose"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 253,
+  "kept": [
+    "$[].containerId",
+    "$[].name",
+    "$[].state",
+    "$[].status",
+    "$[].node",
+    "$[].currentState",
+    "$[].error"
+  ],
+  "sample": [
+    {
+      "containerId": "1232a1870199",
+      "name": "alchemy-test-compose-main-11naml-box-1",
+      "state": "running",
+      "status": "Up 3 seconds (healthy)"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string",
+    "$[].status": "string"
+  }
+}

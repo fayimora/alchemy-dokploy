@@ -1,0 +1,65 @@
+{
+  "operation": "deployment.allByCompose",
+  "variant": "unhealthy-final",
+  "method": "GET",
+  "path": "/api/deployment.allByCompose",
+  "request": {
+    "composeId": "FCJFTj9sVQ1o0bRpBlnTZ"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 678,
+  "kept": [
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].composeId",
+    "$[].applicationId",
+    "$[].scheduleId"
+  ],
+  "sample": [
+    {
+      "deploymentId": "mt0LJeVm6Z2VuoXd8TS6y",
+      "title": "alchemy-test-compose-unhealthy-09a5528b",
+      "description": "alchemy-test-compose-unhealthy-description-4825a68b",
+      "status": "done",
+      "createdAt": "2026-11-30T15:12:39.800Z",
+      "startedAt": "2026-11-30T15:12:39.800Z",
+      "finishedAt": "2026-11-30T15:12:40.229Z",
+      "errorMessage": null,
+      "composeId": "FCJFTj9sVQ1o0bRpBlnTZ",
+      "applicationId": null,
+      "scheduleId": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "string",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null"
+  }
+}

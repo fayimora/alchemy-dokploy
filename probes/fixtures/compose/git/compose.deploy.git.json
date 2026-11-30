@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "git",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "GxcxPY6RWlQH8vxSkMRx0",
+    "title": "alchemy-test-compose-git-ea8da1a1",
+    "description": "alchemy-test-compose-git-description-32297025"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "GxcxPY6RWlQH8vxSkMRx0"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

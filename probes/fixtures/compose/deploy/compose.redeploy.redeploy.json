@@ -1,0 +1,27 @@
+{
+  "operation": "compose.redeploy",
+  "variant": "redeploy",
+  "method": "POST",
+  "path": "/api/compose.redeploy",
+  "request": {
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ",
+    "title": "alchemy-test-compose-redeploy-6ca1a594",
+    "description": "alchemy-test-compose-redeploy-description-dbdbe76c"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 84,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Redeployment queued",
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

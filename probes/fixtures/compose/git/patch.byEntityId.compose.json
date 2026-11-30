@@ -1,0 +1,36 @@
+{
+  "operation": "patch.byEntityId",
+  "variant": "compose",
+  "method": "GET",
+  "path": "/api/patch.byEntityId",
+  "request": {
+    "id": "GxcxPY6RWlQH8vxSkMRx0",
+    "type": "compose"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 413,
+  "kept": ["$[].patchId", "$[].filePath", "$[].type", "$[].enabled"],
+  "sample": [
+    {
+      "patchId": "FpBlrlNCIn3upya7gWUX-",
+      "filePath": "docker-compose.yml",
+      "type": "create",
+      "enabled": true
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].patchId": "string",
+    "$[].type": "string",
+    "$[].filePath": "string",
+    "$[].enabled": "boolean",
+    "$[].content": "string",
+    "$[].createdAt": "string",
+    "$[].updatedAt": "string",
+    "$[].applicationId": "null",
+    "$[].composeId": "string"
+  }
+}

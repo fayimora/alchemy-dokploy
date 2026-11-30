@@ -1,0 +1,34 @@
+{
+  "operation": "compose.getConvertedCompose",
+  "variant": "invalid-yaml",
+  "method": "GET",
+  "path": "/api/compose.getConvertedCompose",
+  "request": {
+    "composeId": "MUqR1Sper_e_w5km8a1XA"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 287,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Flow sequence in block collection must be sufficiently indented and end with a ] at line 3, column 1:\n\n  web: [alchemy-test\n\n^\n",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "compose.getConvertedCompose",
+      "zodError": null
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

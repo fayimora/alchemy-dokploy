@@ -1,0 +1,42 @@
+{
+  "operation": "docker.getStackContainersByAppName",
+  "variant": "stack",
+  "method": "GET",
+  "path": "/api/docker.getStackContainersByAppName",
+  "request": {
+    "appName": "alchemy-test-compose-stack-keep-knh4b5"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 195,
+  "kept": [
+    "$[].containerId",
+    "$[].name",
+    "$[].state",
+    "$[].status",
+    "$[].node",
+    "$[].currentState",
+    "$[].error"
+  ],
+  "sample": [
+    {
+      "containerId": "ne3gkt27sspbkm63k4t0q13wk",
+      "name": "alchemy-test-compose-stack-keep-knh4b5_box.1",
+      "state": "running",
+      "node": "dokploy-test",
+      "currentState": "Running 2 seconds ago",
+      "error": "Error:"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string",
+    "$[].node": "string",
+    "$[].currentState": "string",
+    "$[].error": "string"
+  }
+}

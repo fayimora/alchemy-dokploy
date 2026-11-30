@@ -1,0 +1,42 @@
+{
+  "operation": "compose.loadMountsByService",
+  "method": "GET",
+  "path": "/api/compose.loadMountsByService",
+  "request": {
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ",
+    "serviceName": "box"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 222,
+  "kept": [
+    "$[].Type",
+    "$[].Name",
+    "$[].Destination",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": [
+    {
+      "Type": "volume",
+      "Name": "alchemy-test-compose-main-11naml_data",
+      "Destination": "/vol"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].Type": "string",
+    "$[].Name": "string",
+    "$[].Source": "string",
+    "$[].Destination": "string",
+    "$[].Driver": "string",
+    "$[].Mode": "string",
+    "$[].RW": "boolean",
+    "$[].Propagation": "string"
+  }
+}

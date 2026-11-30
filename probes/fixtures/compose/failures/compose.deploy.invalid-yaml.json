@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "invalid-yaml",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "MUqR1Sper_e_w5km8a1XA",
+    "title": "alchemy-test-compose-invalid-yaml-1501b3ee",
+    "description": "alchemy-test-compose-invalid-yaml-description-9ac6beb0"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "MUqR1Sper_e_w5km8a1XA"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

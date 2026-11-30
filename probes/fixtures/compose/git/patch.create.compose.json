@@ -1,0 +1,37 @@
+{
+  "operation": "patch.create",
+  "variant": "compose",
+  "method": "POST",
+  "path": "/api/patch.create",
+  "request": {
+    "composeId": "GxcxPY6RWlQH8vxSkMRx0",
+    "filePath": "docker-compose.yml",
+    "type": "create",
+    "content": "services:\n  web:\n    image: traefik/whoami:v1.11\n    environment:\n      WHOAMI_NAME: alchemy-test-git\n      ALCHEMY_TEST_SECRET: ${ALCHEMY_TEST_SECRET:-unset}\n"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 411,
+  "kept": ["$.patchId", "$.filePath", "$.type", "$.enabled", "$.composeId", "$.applicationId"],
+  "sample": {
+    "patchId": "FpBlrlNCIn3upya7gWUX-",
+    "filePath": "docker-compose.yml",
+    "type": "create",
+    "enabled": true,
+    "composeId": "GxcxPY6RWlQH8vxSkMRx0",
+    "applicationId": null
+  },
+  "fields": {
+    "$": "object",
+    "$.patchId": "string",
+    "$.type": "string",
+    "$.filePath": "string",
+    "$.enabled": "boolean",
+    "$.content": "string",
+    "$.createdAt": "string",
+    "$.updatedAt": "string",
+    "$.applicationId": "null",
+    "$.composeId": "string"
+  }
+}

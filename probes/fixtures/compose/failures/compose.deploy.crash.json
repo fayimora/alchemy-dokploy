@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "crash",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "Fpn0k6ULPWQldxIXxhL0E",
+    "title": "alchemy-test-compose-crash-75200f19",
+    "description": "alchemy-test-compose-crash-description-25981cf7"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "Fpn0k6ULPWQldxIXxhL0E"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

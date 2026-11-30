@@ -1,0 +1,17 @@
+{
+  "operation": "compose.getConvertedCompose",
+  "method": "GET",
+  "path": "/api/compose.getConvertedCompose",
+  "request": {
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2017,
+  "kept": ["$"],
+  "sample": "services:\n  web:\n    image: traefik/whoami:v1.11\n    environment:\n      WHOAMI_NAME: alchemy-test-a\n      ALCHEMY_TEST_SECRET: ${ALCHEMY_TEST_SECRET:-unset}\n      ALCHEMY_TEST_INLINE: canary-<redacted>\n    labels:\n      alchemy.test.owner: alchemy-test-compose-owner-ccfff043\n      traefik.enable: \"true\"\n      traefik.docker.network: dokploy-network\n      traefik.http.routers.alchemy-test-compose-main-11naml-529-web.rule: Host(`alchemy-test-compose-web-5c03b950.invalid`)\n      traefik.http.routers.alchemy-test-compose-main-11naml-529-web.entrypoints: web\n      traefik.http.services.alchemy-test-compose-main-11naml-529-web.loadbalancer.server.port: \"80\"\n      traefik.http.routers.alchemy-test-compose-main-11naml-529-web.service: alchemy-test-compose-main-11naml-529-web\n      dokploy.organization.id: Q0rhyolKxNbedLPQkai8I\n      dokploy.project.id: KfVU40OugYHZ9iROoPcLD\n      dokploy.project: alchemy-test-compose-deploy\n      dokploy.environment.id: y3vo4RJJy7HbJ1Clfl-4f\n      dokploy.environment: production\n      dokploy.application.id: AQBv5bgUa7S19dOQtlEkQ\n      dokploy.application: alchemy-test-compose-main\n      dokploy.service: web\n    networks:\n      - dokploy-network\n      - default\n  box:\n    image: busybox:1.37\n    command:\n      - sh\n      - -c\n      - trap 'exit 0' TERM; sleep 86400 & wait\n    healthcheck:\n      test:\n        - CMD\n        - \"true\"\n      interval: 2s\n      timeout: 2s\n      retries: 2\n    volumes:\n      - data:/vol\n      - ./data:/data\n    labels:\n      - dokploy.organization.id=Q0rhyolKxNbedLPQkai8I\n      - dokploy.project.id=KfVU40OugYHZ9iROoPcLD\n      - dokploy.project=alchemy-test-compose-deploy\n      - dokploy.environment.id=y3vo4RJJy7HbJ1Clfl-4f\n      - dokploy.environment=production\n      - dokploy.application.id=AQBv5bgUa7S19dOQtlEkQ\n      - dokploy.application=alchemy-test-compose-main\n      - dokploy.service=box\nvolumes:\n  data: {}\nnetworks:\n  dokploy-network:\n    external: true\n",
+  "fields": {
+    "$": "string"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "domain-deleted",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ",
+    "title": "alchemy-test-compose-domain-deleted-287b5fa4",
+    "description": "alchemy-test-compose-domain-deleted-description-5c57e2bc"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

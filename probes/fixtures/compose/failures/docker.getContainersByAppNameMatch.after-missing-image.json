@@ -1,0 +1,39 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "after-missing-image",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": "alchemy-test-compose-fail-xfmyxv",
+    "appType": "docker-compose"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 122,
+  "kept": [
+    "$[].containerId",
+    "$[].name",
+    "$[].state",
+    "$[].status",
+    "$[].node",
+    "$[].currentState",
+    "$[].error"
+  ],
+  "sample": [
+    {
+      "containerId": "432052d1c097",
+      "name": "alchemy-test-compose-fail-xfmyxv-web-1",
+      "state": "running",
+      "status": "Up 7 seconds"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string",
+    "$[].status": "string"
+  }
+}

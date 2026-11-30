@@ -1,0 +1,65 @@
+{
+  "operation": "deployment.allByCompose",
+  "variant": "git-final",
+  "method": "GET",
+  "path": "/api/deployment.allByCompose",
+  "request": {
+    "composeId": "GxcxPY6RWlQH8vxSkMRx0"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1294,
+  "kept": [
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].composeId",
+    "$[].applicationId",
+    "$[].scheduleId"
+  ],
+  "sample": [
+    {
+      "deploymentId": "D7-grLI1MscKFT9pmE6WZ",
+      "title": "Fix release and updates",
+      "description": "Commit: 1ce75d01b6978863647da42557a707a479da3a51",
+      "status": "done",
+      "createdAt": "2026-11-30T15:08:07.840Z",
+      "startedAt": "2026-11-30T15:08:07.840Z",
+      "finishedAt": "2026-11-30T15:08:08.745Z",
+      "errorMessage": null,
+      "composeId": "GxcxPY6RWlQH8vxSkMRx0",
+      "applicationId": null,
+      "scheduleId": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "string",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null"
+  }
+}

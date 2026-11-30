@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "dc-keep",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "b00V0X5wd1W5p_5oyl4N1",
+    "title": "alchemy-test-compose-dc-keep-20d88f38",
+    "description": "alchemy-test-compose-dc-keep-description-e09641f5"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "b00V0X5wd1W5p_5oyl4N1"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

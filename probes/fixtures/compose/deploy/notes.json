@@ -1,0 +1,100 @@
+{
+  "part": "deploy",
+  "date": "2026-11-30",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q1",
+      "claim": "`compose.create` needs only `environmentId` and `name`, returns the whole row with an `appName` built from the one sent plus a random suffix, and accepts `composeFile` at create.",
+      "verdict": "confirmed",
+      "evidence": "With only `environmentId`: 400 `Input validation failed`, failing `name` (`deploy/compose.create.missing-fields.json`). With `environmentId` and `name`: 200 with an object, the whole row, keys `composeId`, `name`, `appName`, `description`, `env`, `composeFile`, `refreshToken`, `sourceType`, `composeType`, `repository`, `owner`, `branch`, `autoDeploy`, `gitlabProjectId`, `gitlabRepository`, `gitlabOwner`, `gitlabBranch`, `gitlabPathNamespace`, `bitbucketRepository`, `bitbucketRepositorySlug`, `bitbucketOwner`, `bitbucketBranch`, `giteaRepository`, `giteaOwner`, `giteaBranch`, `customGitUrl`, `customGitBranch`, `customGitSSHKeyId`, `command`, `createEnvFile`, `enableSubmodules`, `composePath`, `suffix`, `randomize`, `isolatedDeployment`, `isolatedDeploymentsVolume`, `pullImages`, `triggerType`, `composeStatus`, `icon`, `environmentId`, `createdAt`, `watchPaths`, `githubId`, `gitlabId`, `bitbucketId`, `giteaId`, `serverId`, `serviceNetworks` (`deploy/compose.create.defaults.json`); defaults `composeType` `docker-compose`, `sourceType` `github`, `composeStatus` `idle`, `composePath` `./docker-compose.yml`, `createEnvFile` `true`, `composeFile` `\"\"`, and `appName` `compose-input-primary-bandwidth-7852nh` when none is sent. With `appName` `alchemy-test-compose-main` the row got `alchemy-test-compose-main-11naml`. `composeFile`, `description`, `sourceType` `raw` and `composeType` sent at create came back from `compose.one` as sent: file true, description true (`deploy/compose.create.raw.json`, `deploy/compose.one.after-create.json`). `compose.saveEnvironment` answered 200 with `true` (`deploy/compose.saveEnvironment.json`)."
+    },
+    {
+      "id": "Q2",
+      "claim": "`compose.deploy` queues a job and answers at once; the job makes a deployment row with the `title` and `description` sent, `running` then `done`, so the nonce-title correlation in `Deploy.ts` can attribute a Compose deploy once it reads `composeId` jobs and `deployment.allByCompose` rows.",
+      "verdict": "confirmed",
+      "evidence": "`compose.deploy` answered 200 with an object after 0.1 s, body `{\"success\":true,\"message\":\"Deployment queued\",\"composeId\":\"AQBv5bgUa7S19dOQtlEkQ\"}` (`deploy/compose.deploy.first.json`): unlike `application.deploy` it is not empty, and it holds no deployment id. One new row appeared in `deployment.allByCompose` 0.3 s after the request, with title and description as sent: true; it went `running` then `done` and was final after 0.7 s (`deploy/deployment.allByCompose.first-first-sighting.json`, `deploy/deployment.queueList.first-first-sighting.json`, `deploy/deployment.allByCompose.first-final.json`). The queue job's `data` has keys `composeId`, `titleLog`, `type`, `applicationType`, `descriptionLog`, `server`, with `composeId` where an application job has `applicationId`, and `titleLog` holding the title. Two deploys sent back to back: `deployment.queueList` then showed `alchemy-test-compose-back-to-back-b-391098f3`: `active` (`deploy/deployment.queueList.back-to-back.json`); their rows went `done` and `done`, the second first listed 0.3 s after it was sent. `compose.redeploy` with a title answered 200 with an object (`deploy/compose.redeploy.redeploy.json`) and its row kept the title: true (`deploy/deployment.allByCompose.redeploy-first-sighting.json`, `deploy/deployment.queueList.redeploy-first-sighting.json`, `deploy/deployment.allByCompose.redeploy-final.json`). `deployment.all` with the `composeId` as `applicationId` answered 200 with an array of 0 (`deploy/deployment.all.compose-id.json`); `deployment.allByCompose` listed 4 row(s) (`deploy/deployment.allByCompose.after-deploys.json`). First row: server time from `startedAt` to `finishedAt` 0.5 s."
+    },
+    {
+      "id": "Q3",
+      "claim": "A `docker-compose` deploy runs plain containers named `<appName>-<service>-1`, labelled `com.docker.compose.project=<appName>` and with Dokploy's `dokploy.*` labels; `docker.getContainersByAppNameMatch` with `appType: docker-compose` lists them and `compose.loadServices` names the services.",
+      "verdict": "confirmed",
+      "evidence": "`docker.getContainersByAppNameMatch` with `appType` `docker-compose` listed `alchemy-test-compose-main-11naml-box-1` (running, `Up 3 seconds (healthy)`), `alchemy-test-compose-main-11naml-web-1` (running, `Up 3 seconds`) (`deploy/docker.getContainersByAppNameMatch.docker-compose.json`); it runs `docker ps -a` filtered by `com.docker.compose.project`. The web container's labels: Compose: `com.docker.compose.config-hash`, `com.docker.compose.container-number`, `com.docker.compose.depends_on`, `com.docker.compose.image`, `com.docker.compose.oneoff`, `com.docker.compose.project`, `com.docker.compose.project.config_files`, `com.docker.compose.project.environment_file`, `com.docker.compose.project.working_dir`, `com.docker.compose.service`, `com.docker.compose.version`; Dokploy: `dokploy.application`, `dokploy.application.id`, `dokploy.environment`, `dokploy.environment.id`, `dokploy.organization.id`, `dokploy.project`, `dokploy.project.id`, `dokploy.service`; Swarm: none; Traefik: none; own: `alchemy.test.owner`; `dokploy.application.id` is the `composeId` (true) and `dokploy.service` the service name `web` (`deploy/docker.getConfig.web.json`, `deploy/docker.getConfig.box.json`). Networks: web `alchemy-test-compose-main-11naml_default`, box `alchemy-test-compose-main-11naml_default`. Without `appType` it greps `docker ps -a` by name and listed 2 (`deploy/docker.getContainersByAppNameMatch.no-app-type.json`); `docker.getContainersByAppLabel` `standalone` listed 2 (`deploy/docker.getContainersByAppLabel.standalone.json`). `docker.getServiceContainersByAppName` answered 200 with an array of 0: no Swarm service (`deploy/docker.getServiceContainersByAppName.docker-compose.json`). `compose.loadServices` `cache` answered `[\"web\",\"box\"]` (`deploy/compose.loadServices.cache.json`); `compose.loadMountsByService` for `box` answered 200 with an array of 1, the named volumes only: `alchemy-test-compose-main-11naml_data` (`deploy/compose.loadMountsByService.json`). Telling a healthy stack from a failed one is in the failing-deploy part."
+    },
+    {
+      "id": "Q5",
+      "claim": "An update of `composeFile` changes nothing at runtime; the next deploy applies it and recreates only the services whose config changed.",
+      "verdict": "confirmed",
+      "evidence": "`compose.update` with a new `composeFile` answered 200 with an object, the updated row (`deploy/compose.update.json`). Over the next 6 s Traefik answered `200 alchemy-test-a`, and the web container kept its id: true (`deploy/compose.one.after-update.json`). The deploy that followed went `running` then `done` (`deploy/deployment.allByCompose.update-first-sighting.json`, `deploy/deployment.queueList.update-first-sighting.json`, `deploy/deployment.allByCompose.update-final.json`); Traefik answered `404`, `200 alchemy-test-b`, the new name 2.6 s after the deploy was sent. Web got a new container: true; box, whose config did not change, kept its container: true. From source: the deploy runs `docker compose -p <appName> -f docker-compose.yml up -d --build --remove-orphans`, so Compose decides per service from its config hash."
+    },
+    {
+      "id": "Q6",
+      "claim": "A Compose domain is a set of Traefik labels written into the Compose file at deploy: `domain.create`, `domain.update` and `domain.delete` change nothing served until the next deploy.",
+      "verdict": "confirmed",
+      "evidence": "`domain.create` with `composeId`, `serviceName` `web` and `domainType` `compose` answered 200 with an object, the row (`deploy/domain.create.compose.json`); `compose.one` then lists it under `domains` (`deploy/compose.one.with-domain.json`) and `domain.byComposeId` returns it (`deploy/domain.byComposeId.json`). Over the next 5 s Traefik answered `404`, and the running web container had Traefik labels: none. `compose.getConvertedCompose` answered the file Dokploy would write, a YAML string (`deploy/compose.getConvertedCompose.json`): it has `traefik.http.routers.` labels on web: true, `dokploy-network` added to web and declared external: true, `dokploy.*` labels on each service: true. After the next deploy (row `running` then `done`) Traefik answered `404`, `200 alchemy-test-a`, the name first 2.5 s after the deploy was sent; the web container's labels then include `traefik.docker.network`, `traefik.enable`, `traefik.http.routers.alchemy-test-compose-main-11naml-529-web.entrypoints`, `traefik.http.routers.alchemy-test-compose-main-11naml-529-web.rule`, `traefik.http.routers.alchemy-test-compose-main-11naml-529-web.service`, `traefik.http.services.alchemy-test-compose-main-11naml-529-web.loadbalancer.server.port` (`deploy/docker.getConfig.web-with-domain.json`). `domain.update` to a new host answered 200 with an object with `requiresRedeploy` (absent) (`deploy/domain.update.compose.json`); over 4 s the old host answered `200 alchemy-test-b` and the new one `404`. `domain.delete` answered 200 with an object (`deploy/domain.delete.compose.json`); over 4 s the old host still answered `200 alchemy-test-b`. Only the deploy after it (`running` then `done`) took the route away: the old host answered `404` and the moved host 404."
+    },
+    {
+      "id": "Q7",
+      "claim": "A Compose row can carry an ownership marker that round-trips: `description` comes back as sent and an update that omits it keeps it; the row has no labels column, and labels written in the Compose file reach the containers next to Dokploy's.",
+      "verdict": "confirmed",
+      "evidence": "`description` sent at create came back from `compose.one` as sent (`deploy/compose.one.after-create.json`). The `compose.update` that sent only `composeFile` left it as it was: true (`deploy/compose.one.after-update.json`). An update with `description` `\"\"` answered 200 with an object and the row then had `\"\"` (`deploy/compose.one.after-clear.json`). The row has no `labels` field (`deploy/compose.one.after-create.json`). The label `alchemy.test.owner` written in the Compose file was on the web container after each deploy: true, next to `dokploy.application`, `dokploy.application.id`, `dokploy.environment`, `dokploy.environment.id`, `dokploy.organization.id`, `dokploy.project`, `dokploy.project.id`, `dokploy.service`. From source: `updateCompose` writes only the fields sent, and drops `appName`."
+    },
+    {
+      "id": "Q9",
+      "claim": "Compose reads return the service's `env` and its Compose file in plain text.",
+      "verdict": "confirmed",
+      "evidence": "A made-up secret was saved as the service's `env` with `compose.saveEnvironment`, and another written inline in the Compose file. These answered with the `env` secret in plain text: `compose.delete`, `compose.one`, `compose.update`, `docker.getConfig`. These answered with the inline one: `compose.create`, `compose.delete`, `compose.getConvertedCompose`, `compose.one`, `compose.update`, `docker.getConfig`. Reads sent: `compose.one` 200, `compose.getConvertedCompose` 200, `compose.loadServices` 200, `project.one` 200, `project.all` 200, `environment.one` 200, `deployment.allByCompose` 200, `deployment.queueList` 200, `domain.byComposeId` 200, `compose.search` 200. The web container's env holds the `env` value after interpolation: true (`docker.getConfig`). `compose.delete` answered 200 with an object with the deleted row, `env` included: true (`deploy/compose.delete.main.json`); `compose.one` then answered 404 `Service not found` (`deploy/compose.one.after-delete.json`). From source: `env` is an encrypted column, decrypted on every read."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Create and defaults",
+      "items": [
+        {
+          "topic": "A deploy of the defaults",
+          "evidence": "With no `sourceType` the service is a GitHub source with no repository. `compose.deploy` answered 200 with an object (`deploy/compose.deploy.defaults.json`); its row went `error` (`deploy/deployment.allByCompose.defaults-first-sighting.json`, `deploy/deployment.allByCompose.defaults-final.json`); log: `Error: ❌ Github Provider not found`, `Error occurred ❌, check the logs for details.`. `compose.delete` of a service that never ran answered 200 with an object (`deploy/compose.delete.defaults.json`)."
+        },
+        {
+          "topic": "Ids that name nothing",
+          "evidence": "`compose.one` 404 `Service not found` (`deploy/compose.one.not-found.json`); `compose.update` 404 `Service not found` (`deploy/compose.update.not-found.json`); `compose.deploy` 404 `Service not found` (`deploy/compose.deploy.not-found.json`); `compose.delete` 404 `Service not found` (`deploy/compose.delete.not-found.json`); `deployment.allByCompose` 404 `Service not found` (`deploy/deployment.allByCompose.not-found.json`)"
+        }
+      ]
+    },
+    {
+      "name": "Deploys, rows and what runs",
+      "items": [
+        {
+          "topic": "Timing: First deploy",
+          "evidence": "Answer after 0.1 s; row first listed after 0.3 s with status `running`, final (`done`) after 0.7 s; server time from `startedAt` to `finishedAt` 0.5 s; every container running and healthy after 3.8 s."
+        },
+        {
+          "topic": "Health signals",
+          "evidence": "Right after the first row was final, the containers were box: running (starting), web: running; 3.8 s after the deploy was sent they were box: running (healthy), web: running. `docker.getConfig` with a container id returns `docker inspect` of the container: `State.Status`, `State.Health.Status` when the service has a healthcheck, `RestartCount` and `State.ExitCode` (`deploy/docker.getConfig.box.json`)."
+        },
+        {
+          "topic": "A relative bind mount under the code directory",
+          "evidence": "The box service mounts `./data`, which Docker resolves to `/etc/dokploy/compose/alchemy-test-compose-main-11naml/code/data`: Dokploy writes a raw Compose file to `/etc/dokploy/compose/<appName>/code/docker-compose.yml` and runs `docker compose` there. Right after the first deploy, a file written into `/data` through `docker.writeContainerFile` (200 with an empty body) read back present (`alchemy-test-bind`). `compose.loadServices` with `type` `fetch` answered `[\"web\",\"box\"]` (`deploy/compose.loadServices.fetch.json`); the file in `/data` then read missing (500 `cat: can't open '/data/alchemy-test.txt': No such file or directory`), while a file in the named volume read present (`alchemy-test-volume`). Another file written into `/data` after that (200 with an empty body) read missing (500 `cat: can't open '/data/alchemy-test-again.txt': No such file or directory`), and `/data` listed none. After four more deploys, in the same box container (kept: true), the first file read missing (500 `cat: can't open '/data/alchemy-test.txt': No such file or directory`) and the volume's file present (`alchemy-test-volume`). From source: every deploy of a raw source, and `loadServices` with `fetch`, start with `rm -rf <appName>/code` before writing the file again, so whatever a relative bind keeps under `code/` is deleted then, and a container that is not recreated keeps a mount of the deleted directory; `writeContainerFile` runs `docker cp`, which can report success while writing to the host path the container no longer sees."
+        }
+      ]
+    },
+    {
+      "name": "Domains",
+      "items": [
+        {
+          "topic": "What the router labels look like",
+          "evidence": "Dokploy names the router `<appName>-<uniqueConfigKey>-web` and adds `traefik.enable=true` and `traefik.docker.network=dokploy-network`. The labels are part of the service's config, so a domain change recreates the service's container at the next deploy: web got a new container with the domain deploy (true)."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Who sees the secrets",
+          "evidence": "From source: every read above is open to any member who may read the service. The values in fixtures are replaced with `canary-<redacted>`."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), 0 of them this probe's, and `tag.all` 0 tag(s) (`deploy/project.all.after-cleanup.json`, `deploy/tag.all.after-cleanup.json`). The final sweep removed 1 project(s), 0 Compose service(s) and 0 application(s). Containers of this part left: none; volumes named `alchemy-test-compose-*` left: none; networks: none; host schedules: 0."
+}

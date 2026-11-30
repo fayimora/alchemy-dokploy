@@ -1,0 +1,27 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "fresh-missing-image",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": "alchemy-test-compose-fail-fresh-s5ec1m",
+    "appType": "docker-compose"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": [
+    "$[].containerId",
+    "$[].name",
+    "$[].state",
+    "$[].status",
+    "$[].node",
+    "$[].currentState",
+    "$[].error"
+  ],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

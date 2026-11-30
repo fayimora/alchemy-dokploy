@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "dc-drop",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "9WwATDlzq5aBjwKIeZ-wT",
+    "title": "alchemy-test-compose-dc-drop-815a84f8",
+    "description": "alchemy-test-compose-dc-drop-description-f7af0ea3"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "9WwATDlzq5aBjwKIeZ-wT"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

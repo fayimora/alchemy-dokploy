@@ -1,0 +1,48 @@
+{
+  "operation": "domain.byComposeId",
+  "method": "GET",
+  "path": "/api/domain.byComposeId",
+  "request": {
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 611,
+  "kept": ["$[].domainId", "$[].host", "$[].serviceName"],
+  "sample": [
+    {
+      "domainId": "hK6k_nRdgL7jcZpk35GIh",
+      "host": "alchemy-test-compose-web-5c03b950.invalid",
+      "serviceName": "web"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].domainId": "string",
+    "$[].host": "string",
+    "$[].https": "boolean",
+    "$[].port": "number",
+    "$[].customEntrypoint": "null",
+    "$[].path": "string",
+    "$[].serviceName": "string",
+    "$[].domainType": "string",
+    "$[].uniqueConfigKey": "number",
+    "$[].createdAt": "string",
+    "$[].composeId": "string",
+    "$[].customCertResolver": "null",
+    "$[].applicationId": "null",
+    "$[].previewDeploymentId": "null",
+    "$[].certificateType": "string",
+    "$[].internalPath": "string",
+    "$[].stripPath": "boolean",
+    "$[].middlewares": "array (empty)",
+    "$[].forwardAuthEnabled": "boolean",
+    "$[].enabled": "boolean",
+    "$[].compose": "object",
+    "$[].compose.composeId": "string",
+    "$[].compose.appName": "string",
+    "$[].compose.name": "string"
+  }
+}

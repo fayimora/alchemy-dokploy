@@ -1,0 +1,31 @@
+{
+  "part": "failures",
+  "date": "2026-11-30",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q4",
+      "claim": "A deploy with an image tag that does not exist, or with invalid YAML, is accepted like any deploy, its row ends `error`, and the containers of the last good deploy keep running.",
+      "verdict": "confirmed",
+      "evidence": "The good deploy went `running` then `done` and Traefik answered `200 alchemy-test-before`. Then the image became `traefik/whoami:alchemy-test-no-such-tag`: `compose.deploy` answered 200 with an object, the row went `running` then `error` with `errorMessage` `null` (`failures/deployment.allByCompose.missing-image-first-sighting.json`, `failures/deployment.queueList.missing-image-first-sighting.json`, `failures/deployment.allByCompose.missing-image-final.json`); `composeStatus` `error`; log: `Image traefik/whoami:alchemy-test-no-such-tag Error manifest for traefik/whoami:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown`, `Error response from daemon: manifest for traefik/whoami:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown`, `Error: ❌ Docker command failed`, `Error occurred ❌, check the logs for details.`. Traefik answered `200 alchemy-test-before` and the containers were the same: true (`failures/docker.getContainersByAppNameMatch.after-missing-image.json`). Invalid YAML: `compose.update` accepted it with 200 with an object (`failures/compose.update.invalid-yaml.json`), and `compose.getConvertedCompose` then answered 500 `Flow sequence in block collection must be sufficiently indented and end with a ] at line 3, column 1:` (`failures/compose.getConvertedCompose.invalid-yaml.json`); the deploy answered 200 with an object and its row went `error` (`failures/deployment.allByCompose.invalid-yaml-first-sighting.json`, `failures/deployment.allByCompose.invalid-yaml-final.json`); log: `❌ Has occurred an error: Flow sequence in block collection must be sufficiently indented and end with a ] at line 3, column 1:`, `Error occurred ❌, check the logs for details.`. Traefik answered `200 alchemy-test-before`, same containers: true. A service that never ran, with the missing image: row `running` then `error`, containers: no containers (`failures/deployment.allByCompose.fresh-missing-image-first-sighting.json`, `failures/deployment.queueList.fresh-missing-image-first-sighting.json`, `failures/deployment.allByCompose.fresh-missing-image-final.json`, `failures/docker.getContainersByAppNameMatch.fresh-missing-image.json`)."
+    },
+    {
+      "id": "Q3 (health)",
+      "claim": "The deployment row and `composeStatus` tell a running, healthy stack from one whose containers exit or never get healthy.",
+      "verdict": "refuted",
+      "evidence": "A box that exits with code 3 under `restart: unless-stopped`: row `done` (`failures/deployment.allByCompose.crash-first-sighting.json`, `failures/deployment.allByCompose.crash-final.json`), `composeStatus` `done`; until 3.8 s after the deploy was sent the container went `box: running, 3 restart(s)`, `box: restarting, 5 restart(s)`, and `docker.getContainersByAppNameMatch` then gave `status` `Restarting (3) Less than a second ago` (`failures/docker.getConfig.crash.json`; exit code `3`). A box whose healthcheck always fails: row `running` then `done` (`failures/deployment.allByCompose.unhealthy-first-sighting.json`, `failures/deployment.queueList.unhealthy-first-sighting.json`, `failures/deployment.allByCompose.unhealthy-final.json`); the container went `box: running (unhealthy)` (`failures/docker.getConfig.unhealthy.json`). So only the containers tell: `State.Status` `restarting` or `exited` with `RestartCount` and `State.ExitCode`, and `State.Health.Status` `starting` then `unhealthy`; `docker.getContainersByAppNameMatch` gives `state` and a `status` such as `Up 5 seconds (unhealthy)`. From source: the deploy runs `docker compose up -d` without `--wait`, so it ends once the containers are started."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Failing deploys and failing services",
+      "items": [
+        {
+          "topic": "What `compose.deploy` answers",
+          "evidence": "Every failing deploy above answered 200 with an object with the same body as a good one: the failure shows only as the row's `status` `error`, `composeStatus` `error` and the log; `errorMessage` on the two rows was `null` and `null`."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), 0 of them this probe's, and `tag.all` 0 tag(s) (`failures/project.all.after-cleanup.json`, `failures/tag.all.after-cleanup.json`). The final sweep removed 1 project(s), 4 Compose service(s) and 0 application(s). Containers of this part left: none; volumes named `alchemy-test-compose-*` left: none; networks: none; host schedules: 0."
+}

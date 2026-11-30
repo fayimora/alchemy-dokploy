@@ -1,0 +1,177 @@
+{
+  "operation": "docker.getConfig",
+  "variant": "stack-service",
+  "method": "GET",
+  "path": "/api/docker.getConfig",
+  "request": {
+    "containerId": "alchemy-test-compose-stack-keep-knh4b5_box"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 3083,
+  "kept": [
+    "$.ID",
+    "$.Spec.Name",
+    "$.Spec.Mode",
+    "$.Spec.TaskTemplate.ContainerSpec.Image",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts",
+    "$.Spec.TaskTemplate.Networks",
+    "$.UpdateStatus.State",
+    "$.Spec.Labels[\"com.docker.stack.image\"]",
+    "$.Spec.Labels[\"com.docker.stack.namespace\"]",
+    "$.Spec.Labels[\"dokploy.application\"]",
+    "$.Spec.Labels[\"dokploy.application.id\"]",
+    "$.Spec.Labels[\"dokploy.environment\"]",
+    "$.Spec.Labels[\"dokploy.environment.id\"]",
+    "$.Spec.Labels[\"dokploy.organization.id\"]",
+    "$.Spec.Labels[\"dokploy.project\"]",
+    "$.Spec.Labels[\"dokploy.project.id\"]",
+    "$.Spec.Labels[\"dokploy.service\"]"
+  ],
+  "sample": {
+    "ID": "n1gav3ch8divw7rkx480quul4",
+    "Spec": {
+      "Name": "alchemy-test-compose-stack-keep-knh4b5_box",
+      "Mode": {
+        "Replicated": {
+          "Replicas": 1
+        }
+      },
+      "TaskTemplate": {
+        "ContainerSpec": {
+          "Image": "busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "alchemy-test-compose-stack-keep-knh4b5_data",
+              "Target": "/vol",
+              "VolumeOptions": {
+                "Labels": {
+                  "com.docker.stack.namespace": "alchemy-test-compose-stack-keep-knh4b5"
+                }
+              }
+            },
+            {
+              "Type": "bind",
+              "Source": "/etc/dokploy/compose/alchemy-test-compose-stack-keep-knh4b5/code",
+              "Target": "/project"
+            }
+          ]
+        },
+        "Networks": [
+          {
+            "Target": "w2j4xaj05z7zjanyd8r1eu9b9",
+            "Aliases": ["box"]
+          }
+        ]
+      },
+      "Labels": {
+        "com.docker.stack.image": "busybox:1.37",
+        "com.docker.stack.namespace": "alchemy-test-compose-stack-keep-knh4b5",
+        "dokploy.application": "alchemy-test-compose-stack-keep",
+        "dokploy.application.id": "tNIDiKcJrxIfPWJGLZR6Z",
+        "dokploy.environment": "production",
+        "dokploy.environment.id": "iUjUYvH59AEAemPG55xrS",
+        "dokploy.organization.id": "Q0rhyolKxNbedLPQkai8I",
+        "dokploy.project": "alchemy-test-compose-remove",
+        "dokploy.project.id": "hzALR1z-pk0u3p0a_Fg_A",
+        "dokploy.service": "box"
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.ID": "string",
+    "$.Version": "object",
+    "$.Version.Index": "number",
+    "$.CreatedAt": "string",
+    "$.UpdatedAt": "string",
+    "$.Spec": "object",
+    "$.Spec.Name": "string",
+    "$.Spec.Labels": "object",
+    "$.Spec.Labels.com.docker.stack.image": "string",
+    "$.Spec.Labels.com.docker.stack.namespace": "string",
+    "$.Spec.Labels.dokploy.application": "string",
+    "$.Spec.Labels.dokploy.application.id": "string",
+    "$.Spec.Labels.dokploy.environment": "string",
+    "$.Spec.Labels.dokploy.environment.id": "string",
+    "$.Spec.Labels.dokploy.organization.id": "string",
+    "$.Spec.Labels.dokploy.project": "string",
+    "$.Spec.Labels.dokploy.project.id": "string",
+    "$.Spec.Labels.dokploy.service": "string",
+    "$.Spec.TaskTemplate": "object",
+    "$.Spec.TaskTemplate.ContainerSpec": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Image": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.com.docker.stack.namespace": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.application": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.application.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.environment": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.environment.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.organization.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.project": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.project.id": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Labels.dokploy.service": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Args": "array",
+    "$.Spec.TaskTemplate.ContainerSpec.Args[]": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Env": "array",
+    "$.Spec.TaskTemplate.ContainerSpec.Env[]": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Privileges": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Privileges.CredentialSpec": "null",
+    "$.Spec.TaskTemplate.ContainerSpec.Privileges.SELinuxContext": "null",
+    "$.Spec.TaskTemplate.ContainerSpec.Privileges.NoNewPrivileges": "boolean",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts": "array",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[]": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].Type": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].Source": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].Target": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].VolumeOptions": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].VolumeOptions.Labels": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].VolumeOptions.Labels.com.docker.stack.namespace": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.StopGracePeriod": "number",
+    "$.Spec.TaskTemplate.ContainerSpec.DNSConfig": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Isolation": "string",
+    "$.Spec.TaskTemplate.Resources": "object",
+    "$.Spec.TaskTemplate.RestartPolicy": "object",
+    "$.Spec.TaskTemplate.RestartPolicy.Condition": "string",
+    "$.Spec.TaskTemplate.RestartPolicy.Delay": "number",
+    "$.Spec.TaskTemplate.RestartPolicy.MaxAttempts": "number",
+    "$.Spec.TaskTemplate.Placement": "object",
+    "$.Spec.TaskTemplate.Placement.Platforms": "array",
+    "$.Spec.TaskTemplate.Placement.Platforms[]": "object",
+    "$.Spec.TaskTemplate.Placement.Platforms[].Architecture": "string",
+    "$.Spec.TaskTemplate.Placement.Platforms[].OS": "string",
+    "$.Spec.TaskTemplate.Networks": "array",
+    "$.Spec.TaskTemplate.Networks[]": "object",
+    "$.Spec.TaskTemplate.Networks[].Target": "string",
+    "$.Spec.TaskTemplate.Networks[].Aliases": "array",
+    "$.Spec.TaskTemplate.Networks[].Aliases[]": "string",
+    "$.Spec.TaskTemplate.ForceUpdate": "number",
+    "$.Spec.TaskTemplate.Runtime": "string",
+    "$.Spec.Mode": "object",
+    "$.Spec.Mode.Replicated": "object",
+    "$.Spec.Mode.Replicated.Replicas": "number",
+    "$.Spec.UpdateConfig": "object",
+    "$.Spec.UpdateConfig.Parallelism": "number",
+    "$.Spec.UpdateConfig.FailureAction": "string",
+    "$.Spec.UpdateConfig.Monitor": "number",
+    "$.Spec.UpdateConfig.MaxFailureRatio": "number",
+    "$.Spec.UpdateConfig.Order": "string",
+    "$.Spec.RollbackConfig": "object",
+    "$.Spec.RollbackConfig.Parallelism": "number",
+    "$.Spec.RollbackConfig.FailureAction": "string",
+    "$.Spec.RollbackConfig.Monitor": "number",
+    "$.Spec.RollbackConfig.MaxFailureRatio": "number",
+    "$.Spec.RollbackConfig.Order": "string",
+    "$.Spec.EndpointSpec": "object",
+    "$.Spec.EndpointSpec.Mode": "string",
+    "$.Endpoint": "object",
+    "$.Endpoint.Spec": "object",
+    "$.Endpoint.Spec.Mode": "string",
+    "$.Endpoint.VirtualIPs": "array",
+    "$.Endpoint.VirtualIPs[]": "object",
+    "$.Endpoint.VirtualIPs[].NetworkID": "string",
+    "$.Endpoint.VirtualIPs[].Addr": "string"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "update",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ",
+    "title": "alchemy-test-compose-update-5c702cb7",
+    "description": "alchemy-test-compose-update-description-a3318cd0"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

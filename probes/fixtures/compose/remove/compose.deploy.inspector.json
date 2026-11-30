@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "inspector",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "YAHZXYAlsgWIUBJPHIOCL",
+    "title": "alchemy-test-compose-inspector-d96a9af5",
+    "description": "alchemy-test-compose-inspector-description-7da886a5"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "YAHZXYAlsgWIUBJPHIOCL"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

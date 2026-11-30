@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "back-to-back-a",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ",
+    "title": "alchemy-test-compose-back-to-back-a-1430b2e4",
+    "description": "alchemy-test-compose-back-to-back-a-description-9cc644ee"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "AQBv5bgUa7S19dOQtlEkQ"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}

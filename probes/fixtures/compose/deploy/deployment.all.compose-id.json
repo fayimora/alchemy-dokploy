@@ -1,0 +1,18 @@
+{
+  "operation": "deployment.all",
+  "variant": "compose-id",
+  "method": "GET",
+  "path": "/api/deployment.all",
+  "request": {
+    "applicationId": "AQBv5bgUa7S19dOQtlEkQ"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

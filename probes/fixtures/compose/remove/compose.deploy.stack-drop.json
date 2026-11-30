@@ -1,0 +1,27 @@
+{
+  "operation": "compose.deploy",
+  "variant": "stack-drop",
+  "method": "POST",
+  "path": "/api/compose.deploy",
+  "request": {
+    "composeId": "1e2G0rW9RF_oRzmAvgytB",
+    "title": "alchemy-test-compose-stack-drop-3fef68ed",
+    "description": "alchemy-test-compose-stack-drop-description-fd8853d4"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 82,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true,
+    "message": "Deployment queued",
+    "composeId": "1e2G0rW9RF_oRzmAvgytB"
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean",
+    "$.message": "string",
+    "$.composeId": "string"
+  }
+}
