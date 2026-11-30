@@ -1,6 +1,6 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
-import { Cause, Effect, Exit, Layer, Logger, Redacted, References, Tracer } from "effect";
+import { Effect, Layer, Logger, Redacted, References } from "effect";
 import * as DockerApi from "../src/api/docker.ts";
 import * as EnvironmentApi from "../src/api/environment.ts";
 import { RequestFailed } from "../src/api/errors.ts";
@@ -17,6 +17,7 @@ import {
   type ApiCall,
   type Reply,
 } from "./fakeDokploy.ts";
+import { exported, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
 describe("decoding", () => {
   it.effect("keeps only the fields the provider reads", () =>
@@ -412,15 +413,6 @@ describe("error text", () => {
   );
 });
 
-/** The debug layer of the `@distilled.cloud/core` copy the SDK uses, which logs each call. */
-const telemetryDebug = Effect.promise(async () => {
-  const coreDir = new URL("../../core/", import.meta.resolve("@distilled.cloud/dokploy"));
-  const module = (await import(new URL("lib/telemetry-debug.js", coreDir).href)) as {
-    readonly TelemetryDebug: { readonly layer: Layer.Layer<never> };
-  };
-  return module.TelemetryDebug.layer;
-});
-
 const projectReply = (change: (body: any) => void = () => {}): Reply => {
   const body: any = {
     projectId: "p",
@@ -479,34 +471,6 @@ describe("logging", () => {
     }),
   );
 });
-
-/** A tracer that keeps every span it records, as an exporter would receive them. */
-const recordingTracer = () => {
-  const spans: Array<Tracer.NativeSpan> = [];
-  const tracer = Tracer.make({
-    span: (options) => {
-      const span = new Tracer.NativeSpan(options);
-      spans.push(span);
-      return span;
-    },
-  });
-  return { tracer, spans };
-};
-
-/** Everything an exporter would send for a span: name, attributes, events and how it ended. */
-const exported = (span: Tracer.NativeSpan): string => {
-  const ended =
-    span.status._tag === "Ended" && Exit.isFailure(span.status.exit)
-      ? Cause.pretty(span.status.exit.cause)
-      : "";
-  const attributes = JSON.stringify([...span.attributes], (_, value: unknown) =>
-    typeof value === "bigint" ? String(value) : value,
-  );
-  const events = JSON.stringify(span.events, (_, value: unknown) =>
-    typeof value === "bigint" ? String(value) : value,
-  );
-  return `${span.name} ${attributes} ${events} ${ended}`;
-};
 
 describe("tracing", () => {
   it.effect("exports no span that holds Dokploy's failure text", () =>
