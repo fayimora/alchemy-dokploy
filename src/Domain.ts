@@ -1,0 +1,681 @@
+import { Unowned } from "alchemy/AdoptPolicy";
+import { isResolved } from "alchemy/Diff";
+import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
+import type { ResourceState } from "alchemy/State";
+import { Data, Effect, Semaphore } from "effect";
+import * as DomainApi from "./api/domain.ts";
+import { keptOnDestroy } from "./internal/Adoption.ts";
+import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import {
+  duringReplacement,
+  refuseTypeChange,
+  stateRow,
+  stateRows,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
+import { compareTargets, Target, type TargetStamp } from "./internal/Target.ts";
+import type { Providers } from "./Providers.ts";
+
+export interface DomainProps {
+  /**
+   * The application Traefik routes the host to. Changing it replaces the
+   * domain: the old one is deleted before the new one is made, so two
+   * applications never hold the same route. A domain that was adopted or is
+   * declared by `domainId` is never replaced.
+   */
+  applicationId: string;
+  /**
+   * The host name, for example `app.example.com`. It is stored lowercase,
+   * without a trailing dot. Letters, digits, hyphens and dots only.
+   */
+  host: string;
+  /** The path prefix to route. Default `/`; a leading `/` is added when missing. */
+  path?: string;
+  /** The container port Traefik forwards to, from 1 to 65535. */
+  port: number;
+  /** Serve over HTTPS too, and redirect HTTP to it. Default `false`. */
+  https?: boolean;
+  /**
+   * Default `none`. `letsencrypt` needs `https: true`, and `https: true`
+   * needs `letsencrypt`.
+   */
+  certificateType?: "none" | "letsencrypt";
+  /**
+   * The id of an existing domain of `applicationId` to adopt. Needs
+   * `adopt(true)` on the declaration. The first deploy changes nothing;
+   * later deploys apply the other props. Cannot change once deployed.
+   */
+  domainId?: string;
+}
+
+export interface DomainAttributes {
+  domainId: string;
+  applicationId: string;
+  host: string;
+  /** The path prefix; `/` routes every path. */
+  path: string;
+  /** `null` only on an adopted row that has none. */
+  port: number | null;
+  https: boolean;
+  certificateType: DomainApi.CertificateType;
+  /** The Dokploy instance and organization the domain lives in. */
+  target: TargetStamp;
+  /** Whether this stack adopted an existing domain rather than creating it. */
+  adopted: boolean;
+  /**
+   * Whether the claim is complete. A domain found for adoption is only a
+   * candidate until its first deploy succeeds, and destroy never deletes a
+   * candidate.
+   */
+  claimed: boolean;
+}
+
+/** Find a domain this stack does not manage, by id. */
+export type DomainLookup = { readonly domainId: string };
+
+export type Domain = Resource<
+  "Dokploy.Domain",
+  DomainProps,
+  DomainAttributes,
+  never,
+  Providers,
+  DomainLookup
+>;
+
+/**
+ * A host, and optionally a path prefix, that Traefik routes to a Dokploy
+ * application. Dokploy writes the route as soon as the domain is created
+ * or changed, so the application is not redeployed.
+ *
+ * Domains have no place for an ownership marker, so ownership is the id in
+ * state. A domain is never taken over without `adopt(true)` and its
+ * `domainId`. Before it makes or changes a route, the provider reads the
+ * application's other domains and fails with {@link DomainConflict} when one
+ * already has the same host and path, compared lowercase and without a
+ * trailing dot; deploys in one process do this one at a time per
+ * application. Routes of other applications are not checked: two
+ * applications with the same host and path both get a Traefik router.
+ *
+ * A create interrupted before its state was saved leaves a domain this
+ * resource cannot prove it made, so the next deploy fails with
+ * {@link DomainConflict} naming it. Delete it in the dashboard, or adopt it
+ * by `domainId`, and deploy again.
+ *
+ * Only `host`, `path`, `port`, `https` and `certificateType` are managed.
+ * Settings made in the dashboard, such as `stripPath` or a disabled
+ * domain, are left alone.
+ *
+ * An adopted domain is never deleted, and it is never replaced, nor is one
+ * declared by `domainId`: the deploy fails with
+ * {@link DomainReplacementRefused} instead. The logical id cannot be renamed
+ * with `renamedFrom`: the plan fails with {@link DomainRenameUnsupported}
+ * and nothing changes.
+ *
+ * @example
+ * ```typescript
+ * import * as Dokploy from "alchemy-dokploy";
+ *
+ * yield* Dokploy.Domain("Web", {
+ *   applicationId: app.applicationId,
+ *   host: "app.example.com",
+ *   port: 80,
+ *   https: true,
+ *   certificateType: "letsencrypt",
+ * });
+ *
+ * // Take over a domain made in the dashboard.
+ * yield* Dokploy.Domain("Legacy", {
+ *   applicationId: app.applicationId,
+ *   domainId: "Xyz123",
+ *   host: "legacy.example.com",
+ *   port: 80,
+ * }).pipe(adopt(true));
+ * ```
+ */
+export const Domain = Resource<Domain>("Dokploy.Domain");
+
+/** The domain props are not valid. Nothing was sent to Dokploy. */
+export class InvalidDomainProps extends Data.TaggedError("Dokploy.InvalidDomainProps")<{
+  readonly field: "host" | "path" | "port" | "https" | "certificateType";
+  /** Why, written by the provider. */
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The Dokploy domain ${this.field} ${this.reason}`;
+  }
+}
+
+/**
+ * Another domain of the application already routes the same host and path,
+ * so Traefik would get two routers for one rule. Nothing was changed.
+ */
+export class DomainConflict extends Data.TaggedError("Dokploy.DomainConflict")<{
+  readonly applicationId: string;
+  /** The domain that already holds the route. */
+  readonly domainId: string;
+  readonly host: string;
+  readonly path: string;
+}> {
+  override get message() {
+    return `Dokploy domain ${this.domainId} of application ${this.applicationId} already routes ${this.host}${this.path === "/" ? "" : this.path}, so nothing was changed. If a deploy of this resource was interrupted, it may have made that domain. Delete it in the dashboard and deploy again, or declare it with domainId ${this.domainId} and adopt(true), which keeps it on destroy.`;
+  }
+}
+
+/** The domain is not a domain of the application the declaration names. */
+export class DomainNotInApplication extends Data.TaggedError("Dokploy.DomainNotInApplication")<{
+  readonly domainId: string;
+  /** The application declared, or `undefined` when only an application's domain will do. */
+  readonly applicationId?: string;
+}> {
+  override get message() {
+    return this.applicationId === undefined
+      ? `Dokploy domain ${this.domainId} is not an application's domain.`
+      : `Dokploy domain ${this.domainId} is not a domain of application ${this.applicationId}.`;
+  }
+}
+
+/**
+ * An adoption by id never completed, and the declaration no longer names
+ * the domain, so the candidate was left unclaimed.
+ */
+export class DomainAdoptionWithdrawn extends Data.TaggedError("Dokploy.DomainAdoptionWithdrawn")<{
+  readonly domainId: string;
+}> {
+  override get message() {
+    return `Adopting Dokploy domain ${this.domainId} never completed, and the declaration no longer names it by domainId, so it was not claimed. To finish the adoption, set domainId to ${this.domainId} again with adopt(true). Otherwise remove the resource from the stack and deploy, which leaves the domain alone, then declare it again.`;
+  }
+}
+
+/**
+ * Another resource in this stack and stage records the domain, even one
+ * this deploy deletes, so it was not adopted. Nothing was changed.
+ */
+export class DomainManagedElsewhere extends Data.TaggedError("Dokploy.DomainManagedElsewhere")<{
+  readonly domainId: string;
+  /** The fqn of the resource that records it. */
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `Dokploy domain ${this.domainId} is already managed by ${this.fqn} in this stack, so it was not adopted and nothing was changed. Keep it declared as ${this.fqn}: a logical id cannot move, and removing that declaration deletes a domain the stack created.`;
+  }
+}
+
+/** The `domainId` prop changed after the domain was deployed. */
+export class DomainIdChanged extends Data.TaggedError("Dokploy.DomainIdChanged")<{
+  readonly from: string;
+  readonly to: string;
+}> {
+  override get message() {
+    return `This resource manages Dokploy domain ${this.from}; it cannot switch to ${this.to}. Declare the other domain under a new logical id.`;
+  }
+}
+
+/**
+ * The domain was adopted or is declared by `domainId`, so it never takes
+ * part in a replacement, and the deploy would replace it: `applicationId`
+ * changed or is not known yet (`application`), the domain no longer exists
+ * (`gone`), or a replacement of this resource has not finished
+ * (`replacing`). Nothing was changed.
+ */
+export class DomainReplacementRefused extends Data.TaggedError("Dokploy.DomainReplacementRefused")<{
+  readonly domainId: string;
+  readonly reason: "application" | "gone" | "replacing";
+}> {
+  override get message() {
+    const why = {
+      application: "would move to another application",
+      gone: "no longer exists",
+      replacing: "would be taken over by an unfinished replacement",
+    }[this.reason];
+    return `Dokploy domain ${this.domainId} ${why}. It was adopted or is declared by domainId, so it is never replaced, and nothing was changed. Make the change by hand in Dokploy, then declare the domain by domainId under a new logical id, or set the props back.`;
+  }
+}
+
+/** The state at this logical id records another resource type. Nothing was changed. */
+export class DomainTypeChanged extends Data.TaggedError("Dokploy.DomainTypeChanged")<{
+  readonly fqn: string;
+  readonly recordedType: string;
+}> {
+  override get message() {
+    return typeChangedMessage("domain", this.fqn, this.recordedType);
+  }
+}
+
+/**
+ * The declaration claims former logical ids with `renamedFrom`, and a
+ * Dokploy domain cannot move to another logical id. Refused before the
+ * engine moves any state, so nothing was changed.
+ */
+export class DomainRenameUnsupported extends Data.TaggedError("Dokploy.DomainRenameUnsupported")<{
+  readonly fqn: string;
+  /** The former fqns `renamedFrom` claims. */
+  readonly formerFqns: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return renameUnsupportedMessage("domain", this.fqn, this.formerFqns);
+  }
+}
+
+// Dokploy's own host rule (`VALID_HOSTNAME_REGEX`, Dokploy v0.31.4): RFC 1123
+// labels of letters, digits and hyphens, no underscores.
+const HOST =
+  /^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
+
+// Dokploy's path rule. The path goes into the Traefik rule unescaped.
+const PATH = /^(\/[^`\s$]*)?$/;
+
+/** A host as Traefik matches it: lowercase, without a trailing dot. */
+export const canonicalHost = (host: string): string => host.toLowerCase().replace(/\.$/, "");
+
+/** A path prefix starting with `/`; none, or an empty one, is `/`. */
+export const canonicalPath = (path: string | null | undefined): string =>
+  path === null || path === undefined || path === ""
+    ? "/"
+    : path.startsWith("/")
+      ? path
+      : `/${path}`;
+
+const invalid = (field: InvalidDomainProps["field"], reason: string) =>
+  Effect.fail(new InvalidDomainProps({ field, reason }));
+
+/**
+ * The routing fields the props ask for, in canonical form, or
+ * {@link InvalidDomainProps} for the first prop Dokploy would refuse or
+ * this provider does not support.
+ */
+export const desiredDomain = (
+  props: Pick<DomainProps, "host" | "path" | "port" | "https" | "certificateType">,
+): Effect.Effect<DomainApi.DomainTuple, InvalidDomainProps> => {
+  const host = typeof props.host === "string" ? canonicalHost(props.host) : "";
+  if (!HOST.test(host)) {
+    return invalid(
+      "host",
+      "must be a host name of letters, digits, hyphens and dots, such as app.example.com, with no spaces or underscores.",
+    );
+  }
+  const path = canonicalPath(props.path);
+  if (!PATH.test(path)) {
+    return invalid("path", "must not contain spaces, backticks or $.");
+  }
+  if (!Number.isInteger(props.port) || props.port < 1 || props.port > 65535) {
+    return invalid("port", "must be a whole number from 1 to 65535.");
+  }
+  const https = props.https ?? false;
+  const certificateType = props.certificateType ?? "none";
+  if (certificateType !== "none" && certificateType !== "letsencrypt") {
+    return invalid("certificateType", "must be none or letsencrypt.");
+  }
+  if (https && certificateType === "none") {
+    return invalid("certificateType", "must be letsencrypt when https is true.");
+  }
+  if (!https && certificateType === "letsencrypt") {
+    return invalid("https", "must be true when certificateType is letsencrypt.");
+  }
+  return Effect.succeed({ host, path, port: props.port, https, certificateType });
+};
+
+/**
+ * The first of `routes`, other than `ownId`, that routes the same host and
+ * path as `route`, compared in canonical form, or `undefined`.
+ */
+export const findConflict = (
+  routes: ReadonlyArray<DomainApi.DomainRoute>,
+  route: { readonly host: string; readonly path: string },
+  ownId?: string,
+): DomainApi.DomainRoute | undefined =>
+  routes.find(
+    (other) =>
+      other.domainId !== ownId &&
+      canonicalHost(other.host) === canonicalHost(route.host) &&
+      canonicalPath(other.path) === canonicalPath(route.path),
+  );
+
+const sameTuple = (live: DomainApi.DomainRow, desired: DomainApi.DomainTuple) =>
+  live.host === desired.host &&
+  canonicalPath(live.path) === desired.path &&
+  live.port === desired.port &&
+  live.https === desired.https &&
+  live.certificateType === desired.certificateType;
+
+const conflictWith = (
+  applicationId: string,
+  desired: DomainApi.DomainTuple,
+  conflict: DomainApi.DomainRoute,
+) =>
+  new DomainConflict({
+    applicationId,
+    domainId: conflict.domainId,
+    host: desired.host,
+    path: desired.path,
+  });
+
+const routeLocks = new Map<string, Semaphore.Semaphore>();
+
+/**
+ * Run `self` holding the in-process lock for the routes of one
+ * application, so that two domains of it never both pass the conflict
+ * check before either is written. Deploys in other processes are not
+ * locked out.
+ */
+const withRouteLock =
+  (origin: string, applicationId: string) =>
+  <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.suspend(() => {
+      const key = JSON.stringify([origin, applicationId]);
+      let lock = routeLocks.get(key);
+      if (lock === undefined) {
+        lock = Semaphore.makeUnsafe(1);
+        routeLocks.set(key, lock);
+      }
+      return lock.withPermits(1)(self);
+    });
+
+const findDomain = (domainId: string) =>
+  DomainApi.one(domainId).pipe(Effect.catchTag("Dokploy.DomainNotFound", () => Effect.undefined));
+
+const toAttributes = (
+  live: DomainApi.DomainRow,
+  observed: {
+    readonly applicationId: string;
+    readonly target: TargetStamp;
+    readonly adopted: boolean;
+    readonly claimed: boolean;
+  },
+): DomainAttributes => ({
+  domainId: live.domainId,
+  applicationId: observed.applicationId,
+  host: live.host,
+  path: canonicalPath(live.path),
+  port: live.port,
+  https: live.https,
+  certificateType: live.certificateType,
+  target: observed.target,
+  adopted: observed.adopted,
+  claimed: observed.claimed,
+});
+
+/**
+ * Whether the domain exists, with a reported absence confirmed by the
+ * application's domain list. A missing application has none: its domains
+ * went with it.
+ */
+const domainExists = (output: DomainAttributes) =>
+  confirmedExists(
+    "domain",
+    output.target,
+    output.domainId,
+    Effect.map(findDomain(output.domainId), (live) => live !== undefined),
+    DomainApi.byApplicationId(output.applicationId).pipe(
+      Effect.map((routes) => routes.some((route) => route.domainId === output.domainId)),
+      Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
+    ),
+  );
+
+/**
+ * The fqn of another resource in this stack and stage that records the
+ * domain on this target, in any generation it still replaces, or
+ * `undefined`. A row this deploy deletes counts: deleting it deletes the
+ * domain.
+ */
+const managedElsewhere = Effect.fn(function* (fqn: string, domainId: string, stamp: TargetStamp) {
+  for (const other of yield* stateRows("Dokploy.Domain")) {
+    let generation: ResourceState | undefined = other.fqn === fqn ? undefined : other;
+    while (generation !== undefined) {
+      const attr = generation.attr as DomainAttributes | undefined;
+      if (attr?.domainId === domainId && compareTargets(stamp, attr.target) === undefined) {
+        return other.fqn;
+      }
+      generation =
+        generation.status === "replacing" || generation.status === "replaced"
+          ? generation.old
+          : undefined;
+    }
+  }
+  return undefined;
+});
+
+/**
+ * Why a reconcile with no output may not create a domain the props name by
+ * id: the domain is missing, belongs to another application, or a
+ * replacement read it and left it alone.
+ */
+const refuseNamedCreate = Effect.fn(function* (domainId: string, applicationId: string) {
+  const live = yield* findDomain(domainId);
+  if (live === undefined) return yield* new DomainApi.DomainNotFound({ domainId });
+  if (live.applicationId !== applicationId) {
+    return yield* new DomainNotInApplication({ domainId, applicationId });
+  }
+  return yield* new DomainReplacementRefused({ domainId, reason: "replacing" });
+});
+
+export const DomainProvider = () =>
+  Provider.succeed(Domain, {
+    // Physical ids only: the engine finds a lookup of a managed resource by
+    // comparing each one with ===, which an object read back from state fails.
+    stables: ["domainId", "applicationId"],
+
+    diff: Effect.fn(function* ({ fqn, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new DomainRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, "Dokploy.Domain", DomainTypeChanged);
+      if (output === undefined) return undefined;
+      yield* (yield* Target).bind(output.target);
+      const domainId = (news as { readonly domainId?: unknown }).domainId;
+      // A domain adopted or named by id is not this stack's to replace.
+      const pinned = output.adopted || domainId !== undefined;
+      const refuse = (reason: DomainReplacementRefused["reason"]) =>
+        new DomainReplacementRefused({ domainId: output.domainId, reason });
+      // A string is a resolved id; an unresolved one is checked in reconcile.
+      if (typeof domainId === "string" && domainId !== output.domainId) {
+        return yield* new DomainIdChanged({ from: output.domainId, to: domainId });
+      }
+      // An application id that is not known yet comes from an application
+      // being replaced.
+      const applicationId = (news as { readonly applicationId?: unknown }).applicationId;
+      if (!isResolved(applicationId) || applicationId !== output.applicationId) {
+        // A candidate found by id on another application was never this stack's.
+        if (output.claimed !== true && typeof applicationId === "string") {
+          return yield* new DomainNotInApplication({ domainId: output.domainId, applicationId });
+        }
+        if (pinned) return yield* refuse("application");
+        // A domain cannot move to another application in place. The old one
+        // goes first, so the route never has two routers, one per
+        // application.
+        return { action: "replace" as const, deleteFirst: true };
+      }
+      // The domain id is stable, so a domain that is gone is replaced, not
+      // recreated by an update. Every diff in this deploy plan gets the
+      // same answer.
+      if (!(yield* domainExists(output))) {
+        if (pinned) return yield* refuse("gone");
+        return { action: "replace" as const };
+      }
+      if (!isResolved(news)) return undefined;
+      const desired = yield* desiredDomain(news);
+      // Compare with what the last reconcile observed: an adoption records
+      // the live domain.
+      const changed =
+        desired.host !== output.host ||
+        desired.path !== output.path ||
+        desired.port !== output.port ||
+        desired.https !== output.https ||
+        desired.certificateType !== output.certificateType;
+      return changed ? { action: "update" as const } : undefined;
+    }),
+
+    read: Effect.fn(function* ({ fqn, olds, output, previous }) {
+      yield* refuseRename(fqn, (formerFqns) => new DomainRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, "Dokploy.Domain", DomainTypeChanged);
+      const target = yield* Target;
+      // A replacement reads its new identity with the generation it replaces.
+      if (previous !== undefined) yield* target.bind(previous.target);
+      const stamp = yield* target.bind(output?.target);
+      if (output !== undefined) {
+        const live = yield* findDomain(output.domainId);
+        if (live === undefined) return undefined;
+        return toAttributes(live, output);
+      }
+      // A domain has no marker, so nothing proves who made a domain the
+      // state does not record, even one with these exact props: an
+      // interrupted create of this resource looks the same as a domain
+      // someone added in the dashboard. Reconcile then reports it as a
+      // conflict. Only a domain named by id is offered for adoption.
+      if (olds?.domainId === undefined) return undefined;
+      // A replacement never takes over an existing domain; its reconcile
+      // then fails on the id instead.
+      if (yield* duringReplacement(fqn, "Dokploy.Domain", previous)) return undefined;
+      const owner = yield* managedElsewhere(fqn, olds.domainId, stamp);
+      if (owner !== undefined) {
+        return yield* new DomainManagedElsewhere({ domainId: olds.domainId, fqn: owner });
+      }
+      const recorded = (yield* stateRow(fqn, "Dokploy.Domain")) !== undefined;
+      const live = yield* findDomain(olds.domainId);
+      // A fresh declaration cannot create a domain it names by id, so a
+      // missing one, or one of another application, fails the deploy plan
+      // before anything is applied. For an attempt the state records, as a
+      // destroy recovers it, there is just nothing to act on.
+      if (live === undefined) {
+        if (recorded) return undefined;
+        return yield* new DomainApi.DomainNotFound({ domainId: olds.domainId });
+      }
+      if (live.applicationId !== olds.applicationId) {
+        if (recorded) return undefined;
+        return yield* new DomainNotInApplication({
+          domainId: olds.domainId,
+          applicationId: olds.applicationId,
+        });
+      }
+      // Only a candidate: reconcile claims it without a write, and destroy
+      // never acts on a candidate.
+      return Unowned(
+        toAttributes(live, {
+          applicationId: olds.applicationId,
+          target: stamp,
+          adopted: true,
+          claimed: false,
+        }),
+      );
+    }),
+
+    lookup: Effect.fn(function* ({ domainId }) {
+      const stamp = yield* (yield* Target).bind();
+      const live = yield* findDomain(domainId);
+      if (live === undefined) return undefined;
+      if (live.applicationId === null) return yield* new DomainNotInApplication({ domainId });
+      return toAttributes(live, {
+        applicationId: live.applicationId,
+        target: stamp,
+        adopted: false,
+        claimed: false,
+      });
+    }),
+
+    /**
+     * Always empty: a domain has no place for an ownership marker, so an
+     * account-wide scan cannot tell this provider's domains from anyone
+     * else's. Account-wide scans cannot find domains.
+     */
+    list: () => Effect.succeed([]),
+
+    // Domains go before the applications that hold them.
+    nuke: { dependsOn: ["Dokploy.Application"] },
+
+    reconcile: Effect.fn(function* ({ fqn, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new DomainRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, "Dokploy.Domain", DomainTypeChanged);
+      const target = yield* Target;
+      const stamp = yield* target.bind(output?.target);
+      const desired = yield* desiredDomain(news);
+      const { applicationId } = news;
+      // The ids cannot change in place. Checked against the resolved props
+      // before anything is read or written.
+      if (output !== undefined) {
+        if (news.domainId !== undefined && news.domainId !== output.domainId) {
+          return yield* new DomainIdChanged({ from: output.domainId, to: news.domainId });
+        }
+        if (applicationId !== output.applicationId) {
+          return yield* new DomainNotInApplication({ domainId: output.domainId, applicationId });
+        }
+        // A candidate found by id is claimed only while the declaration
+        // still names it. The engine does not pass the adoption policy to
+        // reconcile, so naming the id is all that can be checked.
+        if (output.claimed !== true && output.adopted && news.domainId === undefined) {
+          return yield* new DomainAdoptionWithdrawn({ domainId: output.domainId });
+        }
+      }
+      const observed = { applicationId, target: stamp, claimed: true };
+
+      return yield* withRouteLock(
+        stamp.origin,
+        applicationId,
+      )(
+        Effect.gen(function* () {
+          if (output === undefined) {
+            if (news.domainId !== undefined) {
+              return yield* refuseNamedCreate(news.domainId, applicationId);
+            }
+            const conflict = findConflict(yield* DomainApi.byApplicationId(applicationId), desired);
+            if (conflict !== undefined) {
+              return yield* conflictWith(applicationId, desired, conflict);
+            }
+            yield* target.assertWritable;
+            const created = yield* DomainApi.create({ applicationId, ...desired });
+            return toAttributes(created, { ...observed, adopted: false });
+          }
+
+          const live = yield* findDomain(output.domainId);
+          if (live === undefined) {
+            return yield* new ObjectGone({
+              object: "domain",
+              id: output.domainId,
+              replaceable: !output.adopted && news.domainId === undefined,
+            });
+          }
+          if (live.applicationId !== applicationId) {
+            return yield* new DomainNotInApplication({ domainId: live.domainId, applicationId });
+          }
+          // The first reconcile of an adoption changes nothing; a retry
+          // does the same, and so does any state without `claimed: true`.
+          // Later deploys apply the props, because `diff` compares them with
+          // what this reconcile records.
+          if (output.claimed !== true || sameTuple(live, desired)) {
+            return toAttributes(live, { ...observed, adopted: output.adopted });
+          }
+          const conflict = findConflict(
+            yield* DomainApi.byApplicationId(applicationId),
+            desired,
+            live.domainId,
+          );
+          if (conflict !== undefined) {
+            return yield* conflictWith(applicationId, desired, conflict);
+          }
+          yield* target.assertWritable;
+          const updated = yield* DomainApi.update({ domainId: live.domainId, ...desired });
+          return toAttributes(updated, { ...observed, adopted: output.adopted });
+        }),
+      );
+    }),
+
+    delete: Effect.fn(function* ({ fqn, output, session }) {
+      yield* refuseTypeChange(fqn, "Dokploy.Domain", DomainTypeChanged);
+      const target = yield* Target;
+      yield* target.bind(output.target);
+      const kept = keptOnDestroy(output);
+      if (kept === "unclaimed") {
+        yield* session.note(`Left domain ${output.host} alone: its adoption never completed.`);
+        return;
+      }
+      if (kept === "adopted") {
+        yield* session.note(`Kept adopted domain ${output.host}.`);
+        return;
+      }
+      yield* target.assertDeletable;
+      // The target matched, and Dokploy looks a domain up on the whole
+      // instance, so "not found" means it is gone, as when its application
+      // was deleted first and took its domains with it.
+      yield* DomainApi.remove(output.domainId).pipe(
+        Effect.catchTag("Dokploy.DomainNotFound", () => Effect.void),
+      );
+    }),
+  });
