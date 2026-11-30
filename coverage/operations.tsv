@@ -216,18 +216,18 @@ mysql.move	POST	moveMysql	resource-lifecycle	yes	Set target Environment FK only.
 mysql.rebuild	POST	rebuildMysql	action	yes	Explicit destructive volume reset and deploy.	missing
 mysql.search	GET	searchMysql	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
 mysql.readLogs	GET	readMysqlLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
-mariadb.create	POST	createMariadb	resource-lifecycle	yes	Insert row and mount; separate deploy.	implemented
-mariadb.one	GET	getMariadb	resource-lifecycle	yes	Read hydrated row by ID.	implemented
+mariadb.create	POST	createMariadb	resource-lifecycle	yes	Insert row and mount; separate deploy.	tested
+mariadb.one	GET	getMariadb	resource-lifecycle	yes	Read hydrated row by ID.	tested
 mariadb.start	POST	startMariadb	action	yes	Scale to 1; returns previous row.	missing
 mariadb.stop	POST	stopMariadb	action	yes	Scale to 0; returns previous row.	missing
-mariadb.saveExternalPort	POST	saveMariadbExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	implemented
+mariadb.saveExternalPort	POST	saveMariadbExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	tested
 mariadb.deploy	POST	deployMariadb	action	yes	Await image pull and Swarm convergence.	implemented
 mariadb.changeStatus	POST	changeMariadbStatus	internal	yes	Writes UI status only; does not control service.	missing
-mariadb.remove	POST	deleteMariadb	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	implemented
+mariadb.remove	POST	deleteMariadb	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	tested
 mariadb.saveEnvironment	POST	saveMariadbEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
 mariadb.reload	POST	reloadMariadb	action	yes	Scale down and up; not a config deploy.	missing
-mariadb.update	POST	updateMariadb	resource-lifecycle	yes	Partial row patch; deploy separately.	implemented
-mariadb.changePassword	POST	changeMariadbPassword	resource-lifecycle	yes	Mutate running credential and stored password.	implemented
+mariadb.update	POST	updateMariadb	resource-lifecycle	yes	Partial row patch; deploy separately.	tested
+mariadb.changePassword	POST	changeMariadbPassword	resource-lifecycle	yes	Mutate running credential and stored password.	tested
 mariadb.move	POST	moveMariadb	resource-lifecycle	yes	Set target Environment FK only.	missing
 mariadb.rebuild	POST	rebuildMariadb	action	yes	Explicit destructive volume reset and deploy.	missing
 mariadb.search	GET	searchMariadb	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
