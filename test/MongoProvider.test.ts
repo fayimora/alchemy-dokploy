@@ -1,9 +1,15 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as State from "alchemy/State";
 import { Effect, Redacted } from "effect";
 import { databaseProvider } from "../src/internal/Database.ts";
-import { Mongo, MONGO, MongoProvider, type MongoProps } from "../src/Mongo.ts";
+import {
+  Mongo,
+  MONGO,
+  MongoProvider,
+  type MongoAttributes,
+  type MongoProps,
+} from "../src/Mongo.ts";
 import { appliedThenLost, databaseTest, lostBefore } from "./databaseProvider.ts";
 import { databaseRow } from "./fakeDatabase.ts";
 import { provide } from "./providerHarness.ts";
@@ -50,6 +56,7 @@ describe("Mongo", () => {
         expect(serviceOf(db).Spec.TaskTemplate.ContainerSpec.Mounts[0].Target).toBe("/data/db");
         expect(db).toMatchObject({ mongoId: "mo1", port: 27017, databaseUser: "app" });
         expect(db).not.toHaveProperty("databaseName");
+        expectTypeOf<MongoAttributes>().not.toHaveProperty("databaseName");
         secretFree(JSON.stringify((yield* recorded(stack))!.attr));
 
         yield* stack.destroy();

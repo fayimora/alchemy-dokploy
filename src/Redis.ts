@@ -13,7 +13,8 @@ export interface RedisProps extends DatabaseProps {
   redisId?: string;
 }
 
-export type RedisAttributes = AttributesOf<"redisId">;
+/** As for Postgres, without `databaseName` or `databaseUser`: Redis's row has neither. */
+export type RedisAttributes = Omit<AttributesOf<"redisId">, "databaseName" | "databaseUser">;
 
 /** Find a Redis database this stack does not manage, by id. */
 export type RedisLookup = { readonly redisId: string };

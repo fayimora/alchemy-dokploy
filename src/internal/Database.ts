@@ -904,7 +904,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
 
   return {
     // Physical ids only, as for every resource here.
-    stables: [engine.idField, "appName"] as Array<Extract<keyof AttributesOf<Id>, string>>,
+    stables: [engine.idField, "appName"] as Array<Id | "appName">,
 
     diff: Effect.fn(function* (input: {
       readonly fqn: string;

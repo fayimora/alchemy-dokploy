@@ -1,10 +1,16 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as State from "alchemy/State";
 import { Effect, Redacted } from "effect";
 import { databaseProvider } from "../src/internal/Database.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
-import { Redis, REDIS, RedisProvider, type RedisProps } from "../src/Redis.ts";
+import {
+  Redis,
+  REDIS,
+  RedisProvider,
+  type RedisAttributes,
+  type RedisProps,
+} from "../src/Redis.ts";
 import { appliedThenLost, databaseTest } from "./databaseProvider.ts";
 import { databaseRow } from "./fakeDatabase.ts";
 import { provide } from "./providerHarness.ts";
@@ -71,6 +77,8 @@ describe("Redis", () => {
         rollout: { image: "redis:7.4.2-alpine", password: db.passwordRevision },
       });
       expect(db).not.toHaveProperty("databaseUser");
+      expectTypeOf<RedisAttributes>().not.toHaveProperty("databaseName");
+      expectTypeOf<RedisAttributes>().not.toHaveProperty("databaseUser");
       secretFree(JSON.stringify((yield* recorded(stack))!.attr));
 
       yield* stack.destroy();

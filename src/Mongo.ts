@@ -18,7 +18,8 @@ export interface MongoProps extends DatabaseProps {
   mongoId?: string;
 }
 
-export type MongoAttributes = AttributesOf<"mongoId">;
+/** As for Postgres, without `databaseName`: Mongo's row has none. */
+export type MongoAttributes = Omit<AttributesOf<"mongoId">, "databaseName">;
 
 /** Find a Mongo database this stack does not manage, by id. */
 export type MongoLookup = { readonly mongoId: string };
