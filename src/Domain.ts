@@ -359,6 +359,14 @@ const sameTuple = (live: DomainApi.DomainRow, desired: DomainApi.DomainTuple) =>
   live.https === desired.https &&
   live.certificateType === desired.certificateType;
 
+/** Whether the attributes a reconcile returned record `desired`. */
+const acknowledged = (output: DomainAttributes, desired: DomainApi.DomainTuple) =>
+  output.host === desired.host &&
+  output.path === desired.path &&
+  output.port === desired.port &&
+  output.https === desired.https &&
+  output.certificateType === desired.certificateType;
+
 const conflictWith = (
   applicationId: string,
   desired: DomainApi.DomainTuple,
@@ -680,8 +688,14 @@ export const DomainProvider = () =>
           // The first reconcile of an adoption changes nothing; a retry
           // does the same, and so does any state without `claimed: true`.
           // Later deploys apply the props, because `diff` compares them with
-          // what this reconcile records.
-          if (output.claimed !== true || sameTuple(live, desired)) {
+          // what this reconcile records. A row that already has the props is
+          // sent again unless state acknowledges them: Dokploy saves the
+          // row before it writes the Traefik route, so a failed update can
+          // leave the row changed and the route not.
+          if (
+            output.claimed !== true ||
+            (sameTuple(live, desired) && acknowledged(output, desired))
+          ) {
             return toAttributes(live, { ...observed, adopted: output.adopted });
           }
           const conflict = findConflict(

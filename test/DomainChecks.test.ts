@@ -355,6 +355,20 @@ describe("Domain update", () => {
     }),
   );
 
+  it.effect("sends the update again when the row has the props but state does not", () =>
+    Effect.gen(function* () {
+      // A first update that changed the row, then failed writing the route.
+      const fake = instance({
+        "domain.one": ok(row({ port: 8080 })),
+        "domain.byApplicationId": ok([{ domainId: "d1", host: props.host, path: "/" }]),
+        "domain.update": (body) => ok(row(body)),
+      });
+      const updated = yield* reconcile({ ...props, port: 8080 }, output).pipe(provide(fake));
+      expect(updated).toMatchObject({ domainId: "d1", port: 8080 });
+      expect(fake.bodies("domain.update")).toMatchObject([{ domainId: "d1", port: 8080 }]);
+    }),
+  );
+
   it.effect("fails with DomainConflict, and writes nothing, onto another row's route", () =>
     Effect.gen(function* () {
       const fake = instance({
