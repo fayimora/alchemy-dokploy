@@ -587,6 +587,44 @@ describe("containers", () => {
     }),
   );
 
+  it.effect(
+    "lists every container through a name match on any name, Dokploy's own among them",
+    () =>
+      Effect.gen(function* () {
+        const urls: Array<URL> = [];
+        const listed = yield* Effect.provide(
+          DockerApi.serverContainers(),
+          fakeDokploy({
+            "docker.getContainersByAppNameMatch": (url) => {
+              urls.push(url);
+              return fixtureReply(
+                "compose/absence/docker.getContainersByAppNameMatch.all-absence-failed",
+              );
+            },
+          }).layer,
+        );
+        expect(Object.fromEntries(urls[0]!.searchParams)).toEqual({ appName: "." });
+        expect(listed).toEqual([
+          {
+            containerId: "d8d15747e5f7",
+            name: "dokploy.1.j8jyg0gkp3iihy5moszg1kqc8",
+            state: "running",
+          },
+        ]);
+        expect(listed.every(DockerApi.isDokployContainer)).toBe(true);
+        for (const name of [
+          "dokploy-traefik",
+          "dokploy-postgres.1.vp794zj2ya2m08z0asw2eeoqh",
+          "dokploy.1.short",
+          "alchemy-test-compose-absence-wajnpx-web-1",
+        ]) {
+          expect(DockerApi.isDokployContainer({ containerId: "x", name, state: "running" })).toBe(
+            false,
+          );
+        }
+      }),
+  );
+
   it.effect("inspects a container, keeping only the labels a rollout reads", () =>
     Effect.gen(function* () {
       const web = yield* against(

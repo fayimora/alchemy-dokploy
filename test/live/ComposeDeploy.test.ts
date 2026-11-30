@@ -91,6 +91,44 @@ const traefikGet = (host: string) =>
       }),
   );
 
+/** A function that writes a file rendered with `revisions` to the Compose, deploys it and verifies. */
+const deployer =
+  ({ composeId, appName }: ComposeApi.CreatedCompose, routes: ReadonlyArray<ComposeRoute>) =>
+  (text: string, revisions: Readonly<Record<string, string>>, neverDeployed: boolean) =>
+    Effect.gen(function* () {
+      const marker = workloadMarker(
+        { stack: TEST_PREFIX, stage: "live", logicalId: "Stack" },
+        "created",
+        composeId,
+      );
+      const model = yield* parseComposeFile(text);
+      const drained = yield* drainCompose(dokployComposeReads, {
+        composeId,
+        queueTimeout: Duration.minutes(2),
+      });
+      yield* ComposeApi.update({
+        composeId,
+        sourceType: "raw",
+        composeType: "docker-compose",
+        autoDeploy: false,
+        composeFile: renderComposeFile(model, { marker, revisions }),
+      });
+      return yield* rolloutCompose(dokployComposeReads, drained, {
+        composeId,
+        appName,
+        marker,
+        logicalId: "Stack",
+        services: model.services.map((service) => ({
+          ...service,
+          revision: revisions[service.name]!,
+        })),
+        routes,
+        neverDeployed,
+        timeout: Duration.minutes(3),
+        settle: Duration.seconds(3),
+      });
+    }).pipe(withComposeLock(ORIGIN, composeId));
+
 /**
  * Make a project with one empty raw Compose, run `body` on it, and delete
  * both whatever happens.
@@ -123,11 +161,6 @@ test.provider(
   () =>
     withCompose(({ composeId, appName }) =>
       Effect.gen(function* () {
-        const marker = workloadMarker(
-          { stack: TEST_PREFIX, stage: "live", logicalId: "Stack" },
-          "created",
-          composeId,
-        );
         const host = `${TEST_PREFIX}${randomUUID().slice(0, 8)}.invalid`;
         const domain = yield* DomainApi.createForCompose({
           composeId,
@@ -148,40 +181,7 @@ test.provider(
           certificateType: "none",
         };
 
-        /** Write `text` rendered with `revisions`, deploy it and verify. */
-        const deploy = (
-          text: string,
-          revisions: Readonly<Record<string, string>>,
-          neverDeployed: boolean,
-        ) =>
-          Effect.gen(function* () {
-            const model = yield* parseComposeFile(text);
-            const drained = yield* drainCompose(dokployComposeReads, {
-              composeId,
-              queueTimeout: Duration.minutes(2),
-            });
-            yield* ComposeApi.update({
-              composeId,
-              sourceType: "raw",
-              composeType: "docker-compose",
-              autoDeploy: false,
-              composeFile: renderComposeFile(model, { marker, revisions }),
-            });
-            return yield* rolloutCompose(dokployComposeReads, drained, {
-              composeId,
-              appName,
-              marker,
-              logicalId: "Stack",
-              services: model.services.map((service) => ({
-                ...service,
-                revision: revisions[service.name]!,
-              })),
-              routes: [route],
-              neverDeployed,
-              timeout: Duration.minutes(3),
-              settle: Duration.seconds(3),
-            });
-          }).pipe(withComposeLock(ORIGIN, composeId));
+        const deploy = deployer({ composeId, appName }, [route]);
 
         const revisions = { web: newRevision(), box: newRevision() };
         const result = yield* deploy(file(SLEEP, "unless-stopped"), revisions, true);
@@ -211,6 +211,34 @@ test.provider(
           service: "box",
           exitCode: 3,
         });
+      }),
+    ),
+  { timeout: 600_000 },
+);
+
+test.provider(
+  "deploys again after a first deploy failed on a missing image",
+  () =>
+    withCompose((compose) =>
+      Effect.gen(function* () {
+        const deploy = deployer(compose, []);
+        const good = file(SLEEP, "unless-stopped");
+        const missing = good.replace(
+          "traefik/whoami:v1.11",
+          "traefik/whoami:alchemy-test-no-such-tag",
+        );
+        const error = yield* failure(
+          deploy(missing, { web: newRevision(), box: newRevision() }, true),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ComposeDeploymentFailed",
+          status: "error",
+          reason: "deployment-error",
+        });
+        // The first send is recorded, so only the listing of every container shows the project empty.
+        const result = yield* deploy(good, { web: newRevision(), box: newRevision() }, false);
+        expect(result.containers.web).toHaveLength(1);
+        expect(result.containers.box).toHaveLength(1);
       }),
     ),
   { timeout: 600_000 },

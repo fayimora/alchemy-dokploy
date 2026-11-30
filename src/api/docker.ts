@@ -456,6 +456,33 @@ export const projectContainers = (appName: string) =>
     Effect.map((lines): ReadonlyArray<ProjectContainer> => lines ?? []),
   );
 
+/**
+ * Every container on the server, Dokploy's own included, as `docker ps -a`
+ * lists it. `docker.getContainers` leaves out every name that holds
+ * `dokploy`, so this asks `docker.getContainersByAppNameMatch` without an
+ * app type: Dokploy pipes the listing through `grep '^.*Name: <appName>'`,
+ * a regular expression, and the app name `.` matches every line. Dokploy
+ * answers `[]` when `grep` matches nothing and on any error, so only a
+ * listing that holds {@link isDokployContainer} shows that Docker was read
+ * (`compose/absence/docker.getContainersByAppNameMatch.all-absence-failed.json`).
+ */
+export const serverContainers = () =>
+  Dokploy.docker.getDockerContainersByAppNameMatch({ appName: "." }).pipe(
+    query(
+      "docker.getContainersByAppNameMatch",
+      Schema.Union([Schema.Array(ContainerLine), NoObject]),
+      refused,
+    ),
+    Effect.map((lines): ReadonlyArray<ProjectContainer> => lines ?? []),
+  );
+
+/**
+ * Whether a listed container is Dokploy's own: the task container of its
+ * Swarm service `dokploy`, which Docker names `dokploy.<slot>.<task id>`.
+ */
+export const isDokployContainer = (container: ProjectContainer) =>
+  /^dokploy\.\d+\.[a-z0-9]{25}$/.test(container.name);
+
 /** A mount of a container. */
 export interface ContainerMount {
   /** `volume`, `bind` or `tmpfs`. */

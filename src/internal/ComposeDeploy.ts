@@ -6,6 +6,7 @@ import * as DeploymentApi from "../api/deployment.ts";
 import type { DeploymentRow, DeploymentStatus, QueueJob } from "../api/deployment.ts";
 import * as DockerApi from "../api/docker.ts";
 import {
+  isDokployContainer,
   OWNER_LABEL,
   type Container,
   type ProjectContainer,
@@ -47,8 +48,8 @@ import { MARKER_LABEL } from "./WorkloadMarker.ts";
 // app name, Dokploy's owner label with the Compose id, and the provider's
 // marker: the three together. Anything else in the project is foreign, and
 // `--remove-orphans` would act on it. Dokploy answers an empty container
-// list on any Docker error, so an empty list never shows the project is
-// empty.
+// list on any Docker error, so an empty list alone never shows the project
+// is empty.
 
 const PROJECT_LABEL = "com.docker.compose.project";
 const SERVICE_LABEL = "com.docker.compose.service";
@@ -198,7 +199,7 @@ const UNVERIFIABLE_TAILS: Record<ContainersUnverifiableReason, string> = {
   foreign:
     "Containers in the project do not carry this Compose's project, owner and marker labels together, and Docker Compose would stop or remove them.",
   "absence-unproven":
-    "Dokploy listed no container, and it answers an empty list on any Docker error, so the project is not shown to be empty.",
+    "Dokploy listed no container in the project. It answers an empty list on any Docker error, and its listing of every container either lacked Dokploy's own, which shows Docker was read, or held a container named after the project, so the project is not shown to be empty.",
   unreadable: "Dokploy listed containers it could then not inspect.",
 };
 
@@ -229,6 +230,8 @@ export interface ComposeReads<E = never, R = never> {
   readonly queue: () => Effect.Effect<ReadonlyArray<QueueJob>, E, R>;
   /** The containers labelled with the project; empty on any Docker error. */
   readonly containers: (appName: string) => Effect.Effect<ReadonlyArray<ProjectContainer>, E, R>;
+  /** Every container on the server, Dokploy's own included; empty on any Docker error. */
+  readonly serverContainers: () => Effect.Effect<ReadonlyArray<ProjectContainer>, E, R>;
   /** One container, or `undefined` when Docker has none by that id. */
   readonly inspect: (
     containerId: string,
@@ -253,6 +256,7 @@ export const dokployComposeReads: ComposeReads<ComposeReadError, DokployOpContex
   rows: DeploymentApi.allByCompose,
   queue: DeploymentApi.queue,
   containers: DockerApi.projectContainers,
+  serverContainers: DockerApi.serverContainers,
   inspect: DockerApi.projectContainer,
   send: (input) =>
     ComposeApi.deploy(input).pipe(
@@ -356,11 +360,13 @@ const readInventory = <E, R>(reads: ComposeReads<E, R>, appName: string) =>
 
 /**
  * Every container of the project, each shown to be this Compose's, one-off
- * containers included. An empty listing counts as an empty project only
- * when `neverDeployed` says the provider created the Compose and never
- * sent it a deploy. Otherwise it fails with
- * {@link ComposeContainersUnverifiable}, as it does for a foreign
- * container or one listed and then not found.
+ * containers included. An empty listing counts as an empty project when
+ * `neverDeployed` says the provider created the Compose and never sent it
+ * a deploy, or when the listing of every container on the server, read
+ * next, holds Dokploy's own container, which shows Docker was read, and
+ * none named `<appName>-...`, as Compose names the project's containers.
+ * Otherwise it fails with {@link ComposeContainersUnverifiable}, as it
+ * does for a foreign container or one listed and then not found.
  */
 export const projectInventory = <E, R>(
   reads: ComposeReads<E, R>,
@@ -380,7 +386,14 @@ export const projectInventory = <E, R>(
       });
     const inventory = yield* readInventory(reads, input.appName);
     if (inventory._tag === "Empty") {
-      return input.neverDeployed ? [] : yield* refuse("absence-unproven", []);
+      if (input.neverDeployed) return [];
+      const everything = yield* reads.serverContainers();
+      const named = everything.filter((line) => line.name.startsWith(`${input.appName}-`));
+      if (everything.some(isDokployContainer) && named.length === 0) return [];
+      return yield* refuse(
+        "absence-unproven",
+        named.map((line) => short(line.containerId)),
+      );
     }
     if (inventory._tag === "Unreadable") return yield* refuse("unreadable", inventory.containerIds);
     const foreign = inventory.containers.filter((container) => !isOwnContainer(input, container));
@@ -745,7 +758,8 @@ export interface ComposeRolloutInput<E = never, R = never> extends ComposeIdenti
   readonly routes: ReadonlyArray<ComposeRoute>;
   /**
    * The provider's own record says it created the Compose and has not yet
-   * sent it a deploy, so an empty container list may show an empty project.
+   * sent it a deploy, so an empty container list shows an empty project
+   * without the listing of every container.
    */
   readonly neverDeployed?: boolean;
   /** From our row's first listing until the verdict. */

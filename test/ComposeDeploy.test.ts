@@ -587,6 +587,8 @@ interface Frame {
   readonly jobs?: ReadonlyArray<QueueJob>;
   /** The project's containers; `undefined` in the map means listed but not found. */
   readonly containers?: ReadonlyArray<Container | { readonly id: string; readonly missing: true }>;
+  /** Every container on the server. */
+  readonly server?: ReadonlyArray<ProjectContainer>;
 }
 
 const line = (id: string): ProjectContainer => ({
@@ -615,6 +617,7 @@ const scripted = (world: (title: string | undefined, sentAt: number | undefined)
     queue: () => Effect.map(frame("queue"), (f) => f.jobs ?? []),
     containers: () =>
       Effect.map(frame("containers"), (f) => (f.containers ?? []).map((item) => line(item.id))),
+    serverContainers: () => Effect.map(frame("server"), (f) => f.server ?? []),
     inspect: (containerId) =>
       Effect.map(frame("inspect"), (f) => {
         const found = (f.containers ?? []).find((item) => item.id.startsWith(containerId));
@@ -671,19 +674,71 @@ const deployWorld =
     return { rows: [row("d1", status, title)], containers: status === "done" ? after : before };
   };
 
+/** Every container on the server as the Compose probe listed it after a failed first deploy. */
+const serverAfterFailure = against(
+  "docker.getContainersByAppNameMatch",
+  fixtureReply("compose/absence/docker.getContainersByAppNameMatch.all-absence-failed"),
+  DockerApi.serverContainers(),
+);
+
 describe("projectInventory", () => {
-  it.effect("takes an empty listing as an empty project only for a Compose never deployed", () =>
+  it.effect("takes an empty listing as an empty project for a Compose never deployed", () =>
     Effect.gen(function* () {
-      const { reads } = scripted(() => ({}));
+      const { reads, calls } = scripted(() => ({}));
       const input = { ...identity(MAIN), withheld: "delete" as const };
       expect(yield* projectInventory(reads, { ...input, neverDeployed: true })).toEqual([]);
+      expect(calls).not.toContain("server");
       const error = yield* Effect.flip(projectInventory(reads, { ...input, neverDeployed: false }));
       expect(error).toMatchObject({
         _tag: "Dokploy.ComposeContainersUnverifiable",
         reason: "absence-unproven",
         withheld: "delete",
+        containerIds: [],
       });
       expect(error.message).toContain("Nothing was deleted.");
+    }),
+  );
+
+  it.effect(
+    "takes an empty listing as an empty project when every container's listing holds Dokploy's own and none of the project's",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* serverAfterFailure;
+        const input = { ...identity(MAIN), neverDeployed: false, withheld: "deploy" as const };
+        expect(yield* projectInventory(scripted(() => ({ server })).reads, input)).toEqual([]);
+        // Docker is not shown to be read without Dokploy's own container.
+        const others = [
+          { containerId: "0123456789ab", name: "dokploy-traefik", state: "running" },
+          { containerId: "abcdef012345", name: "other-app-web-1", state: "running" },
+        ];
+        for (const listed of [[], others]) {
+          const error = yield* Effect.flip(
+            projectInventory(scripted(() => ({ server: listed })).reads, input),
+          );
+          expect(error).toMatchObject({ reason: "absence-unproven", containerIds: [] });
+        }
+      }),
+  );
+
+  it.effect("refuses an empty project listing when a container is named after the project", () =>
+    Effect.gen(function* () {
+      // The listing after the probe's corrected deploy holds its project's web container.
+      const after = yield* against(
+        "docker.getContainersByAppNameMatch",
+        fixtureReply("compose/absence/docker.getContainersByAppNameMatch.all-absence-retry"),
+        DockerApi.serverContainers(),
+      );
+      const server = [...(yield* serverAfterFailure), ...after];
+      const error = yield* Effect.flip(
+        projectInventory(scripted(() => ({ server })).reads, {
+          composeId: "compose-1",
+          appName: "alchemy-test-compose-absence-wajnpx",
+          marker: MARKER,
+          neverDeployed: false,
+          withheld: "deploy",
+        }),
+      );
+      expect(error).toMatchObject({ reason: "absence-unproven", containerIds: ["d7d06147e93a"] });
     }),
   );
 
@@ -741,6 +796,38 @@ describe("rolloutCompose", () => {
       const script = scripted(deployWorld([], []));
       expect(failureOf(yield* run(script.reads))).toMatchObject({ reason: "absence-unproven" });
       expect(script.sends).toHaveLength(0);
+    }),
+  );
+
+  it.effect("retries a first deploy that failed and left no container", () =>
+    Effect.gen(function* () {
+      const server = yield* serverAfterFailure;
+      const failed = scripted((title, sent) => ({
+        ...deployWorld([], [], "error")(title, sent),
+        server,
+      }));
+      expect(failureOf(yield* run(failed.reads, { neverDeployed: true }))).toMatchObject({
+        _tag: "Dokploy.ComposeDeploymentFailed",
+        reason: "deployment-error",
+      });
+      // The provider has recorded a send, so the retry proves the project empty.
+      const running = [yield* web(), yield* box()];
+      const retry = scripted((title, sent) => ({
+        ...deployWorld([], running)(title, sent),
+        server,
+      }));
+      const exit = yield* run(retry.reads, { neverDeployed: false });
+      expect(exit).toMatchObject({ _tag: "Success", value: { deploymentId: "d1" } });
+      expect(retry.sends).toHaveLength(1);
+      expect(retry.calls.slice(0, 7)).toEqual([
+        "rows",
+        "queue",
+        "rows",
+        "queue",
+        "containers",
+        "server",
+        "send",
+      ]);
     }),
   );
 
