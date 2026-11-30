@@ -153,6 +153,20 @@ describe("Compose create, update and destroy", () => {
     }),
   );
 
+  test.provider(
+    "follows a deploy through the waiting and running states of the queue",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.state.queued = true;
+        const web = yield* stack.deploy(declare());
+        expect(web.deploymentId).toBe("dep1");
+        const steps = fake.answered.filter((step, index, all) => step !== all[index - 1]);
+        expect(steps).toEqual(["job waiting", "row running", "job active", "row done"]);
+      }),
+    { timeout: 15_000 },
+  );
+
   test.provider("recreates only the service whose config changed", (stack) =>
     Effect.gen(function* () {
       fake.reset();
