@@ -745,6 +745,34 @@ describe("Postgres adoption", () => {
     }),
   );
 
+  for (const [title, unsettle] of [
+    [
+      "a paused update",
+      (service: { inspect: any }) => (service.inspect.UpdateStatus = { State: "paused" }),
+    ],
+    [
+      "no running task",
+      (service: { tasks: Array<{ state: string }> }) => {
+        for (const task of service.tasks) task.state = "shutdown";
+      },
+    ],
+  ] as const) {
+    test.provider(`records no baseline for a matching spec with ${title}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const row = seed();
+        unsettle(fake.services.get(row.appName)!);
+        const db = yield* stack.deploy(adopting());
+        expect(db.rollout).toBeUndefined();
+        expect(fake.writes()).toEqual(["postgres.update"]);
+        const before = fake.writes().length;
+        const repaired = yield* stack.deploy(adopting());
+        expect(fake.writes().slice(before)).toEqual(["postgres.update", "postgres.deploy"]);
+        expect(repaired.rollout).toMatchObject({ image: "postgres:17.5-alpine" });
+      }),
+    );
+  }
+
   for (const [title, change, service, expected] of [
     [
       "another user",

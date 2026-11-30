@@ -53,6 +53,7 @@ import {
   type DatabaseRolloutSucceeded,
   type ExpectedSpec,
 } from "./DatabaseDeploy.ts";
+import { isOwnImage } from "./Deploy.ts";
 import { envKeys, prepareEnv, sameEnv, swarmEnv, type EnvMap } from "./Env.ts";
 import { confirmedExists, existsNow, ObjectGone } from "./Gone.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
@@ -445,6 +446,27 @@ interface Converge<Id extends string, P extends DatabaseProps> {
   readonly session: { readonly note: (note: string) => Effect.Effect<void> };
 }
 
+/**
+ * Whether the service's last update settled and a task of its current
+ * generation and image runs. Only then does its spec say what runs: a
+ * paused or unfinished update leaves a spec no task may run.
+ */
+const runsCurrentGeneration = Effect.fn(function* (appName: string, service: DockerApi.Service) {
+  if (service.updateState !== undefined && service.updateState !== "completed") return false;
+  for (const task of yield* DockerApi.tasks(appName)) {
+    if (task.desired !== "running" || task.state !== "running") continue;
+    const spec = yield* DockerApi.taskSpec(task.taskId);
+    if (
+      spec?.serviceId === service.id &&
+      spec.forceUpdate === service.forceUpdate &&
+      isOwnImage(spec.image, service.image)
+    ) {
+      return true;
+    }
+  }
+  return false;
+});
+
 /** The first reconcile of an adoption: checks, then the label and nothing else. */
 const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   input: Converge<Id, P>,
@@ -510,7 +532,8 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   }
   // The claim deploys nothing and changes no password. A revision stands
   // for a value only when the row holds it; what runs counts as deployed
-  // only when the service runs what a deploy of the row would.
+  // only when the service runs what a deploy of the row would, and a task
+  // of it runs. Otherwise the next reconcile deploys and verifies it.
   const envRevision =
     news.env !== undefined && sameEnv(row.env ?? Redacted.make(""), news.env)
       ? yield* randomRevision
@@ -520,7 +543,8 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
     : undefined;
   const runs =
     service !== undefined &&
-    runsConfig(service, expectedSpec(engine, row, desired, row.externalPort, value));
+    runsConfig(service, expectedSpec(engine, row, desired, row.externalPort, value)) &&
+    (yield* runsCurrentGeneration(row.appName, service));
   return toAttributes(engine, row, {
     envRevision,
     passwordRevision,
