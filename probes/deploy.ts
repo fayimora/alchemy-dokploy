@@ -26,6 +26,7 @@ import {
   RESULTS_PATH,
   asArray,
   field,
+  joinResults,
   makeCanary,
   makeClient,
   readResults,
@@ -1565,9 +1566,8 @@ const writeResults = (final: {
     `After the run, \`project.all\` returned ${final.projects} project(s) and \`tag.all\` returned ${final.tags} tag(s) (\`project.all.after-cleanup.json\`, \`tag.all.after-cleanup.json\`), and ${final.servicesLeft} of the probe's Swarm services still had tasks. The final sweep for \`${PREFIX}\` leftovers removed ${final.swept.projects} project(s), ${final.swept.applications} application(s) and ${final.swept.tags} tag(s).`,
     "",
   ];
-  const { main } = readResults();
-  const top = main === "" || main.endsWith("\n\n") ? main : `${main.trimEnd()}\n\n`;
-  writeSafe(RESULTS_PATH, safeText(`${top}${lines.join("\n")}`, "RESULTS.md"));
+  const text = joinResults({ ...readResults(), deploy: lines.join("\n") });
+  writeSafe(RESULTS_PATH, safeText(text, "RESULTS.md"));
 };
 
 const main = async (): Promise<number> => {

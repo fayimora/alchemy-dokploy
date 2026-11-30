@@ -24,6 +24,7 @@ import {
   fieldTypes,
   jsonEqual,
   makeCanary,
+  joinResults,
   makeClient,
   readResults,
   safeText,
@@ -786,8 +787,7 @@ const writeResults = (
     `After the run, \`project.all\` returned ${final.projects} project(s) and \`tag.all\` returned ${final.tags} tag(s) (\`project.all.after-cleanup.json\`, \`tag.all.after-cleanup.json\`). The final sweep for \`${PREFIX}\` leftovers removed ${final.swept.projects} project(s) and ${final.swept.tags} tag(s).`,
     "",
   ];
-  const { deploy } = readResults();
-  const text = deploy === "" ? lines.join("\n") : `${lines.join("\n")}\n${deploy}`;
+  const text = joinResults({ ...readResults(), main: lines.join("\n") });
   writeSafe(RESULTS_PATH, safeText(text, "RESULTS.md"));
 };
 

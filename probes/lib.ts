@@ -15,25 +15,48 @@ export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
 export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
 
 /**
- * `RESULTS.md` holds the output of two scripts. probes/run.ts writes the top
- * and probes/deploy.ts writes everything from this heading on; each keeps the
- * other's part when it rewrites the file.
+ * `RESULTS.md` holds the output of three scripts. probes/run.ts writes the
+ * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING} and
+ * probes/application-extras.ts the part from {@link EXTRAS_HEADING}; each
+ * keeps the others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
+export const EXTRAS_HEADING = "## Application extras probes";
 
-/** The current `RESULTS.md`, split at {@link DEPLOY_HEADING}. */
-export const readResults = (): { readonly main: string; readonly deploy: string } => {
+export interface Results {
+  readonly main: string;
+  readonly deploy: string;
+  readonly extras: string;
+}
+
+/** The current `RESULTS.md`, split at {@link DEPLOY_HEADING} and {@link EXTRAS_HEADING}. */
+export const readResults = (): Results => {
   let text: string;
   try {
     text = readFileSync(RESULTS_PATH, "utf8");
   } catch {
-    return { main: "", deploy: "" };
+    return { main: "", deploy: "", extras: "" };
   }
-  const index = text.indexOf(`\n${DEPLOY_HEADING}\n`);
-  return index === -1
-    ? { main: text, deploy: "" }
-    : { main: text.slice(0, index + 1), deploy: text.slice(index + 1) };
+  const cut = (heading: string): number => {
+    const index = text.indexOf(`\n${heading}\n`);
+    return index === -1 ? text.length : index + 1;
+  };
+  const deployAt = cut(DEPLOY_HEADING);
+  const extrasAt = cut(EXTRAS_HEADING);
+  return {
+    main: text.slice(0, Math.min(deployAt, extrasAt)),
+    deploy: deployAt < text.length ? text.slice(deployAt, Math.max(extrasAt, deployAt)) : "",
+    extras: extrasAt < text.length ? text.slice(extrasAt) : "",
+  };
 };
+
+/** Join the parts of `RESULTS.md` in their order, one blank line apart. */
+export const joinResults = (results: Results): string =>
+  [results.main, results.deploy, results.extras]
+    .map((part) => part.trimEnd())
+    .filter((part) => part !== "")
+    .join("\n\n")
+    .concat("\n");
 
 /** Every name the probes create starts with this, so a later run can sweep leftovers. */
 export const PREFIX = "probe-";
@@ -144,32 +167,38 @@ export interface Client {
     input?: Record<string, unknown>,
     options?: { readonly apiKey?: string },
   ) => Promise<Exchange>;
+  /**
+   * POST a multipart form. `request` is what the fixture records in place of
+   * the form, so file contents stay out of it.
+   */
+  readonly upload: (
+    operation: string,
+    form: FormData,
+    request: Record<string, unknown>,
+  ) => Promise<Exchange>;
 }
 
 export const makeClient = (origin: string, apiKey: string): Client => {
   registerSecret(apiKey);
-  const call: Client["call"] = async (method, operation, input = {}, options = {}) => {
+  const send = async (
+    method: Method,
+    operation: string,
+    request: Record<string, unknown>,
+    init: { readonly query?: string; readonly body?: string | FormData; readonly apiKey?: string },
+  ): Promise<Exchange> => {
     const path = `/api/${operation}`;
-    let url = `${origin}${path}`;
+    const url = `${origin}${path}${init.query === undefined || init.query === "" ? "" : `?${init.query}`}`;
     const headers: Record<string, string> = {
       accept: "application/json",
-      "x-api-key": options.apiKey ?? apiKey,
+      "x-api-key": init.apiKey ?? apiKey,
     };
-    let body: string | undefined;
-    if (method === "GET") {
-      const query = new URLSearchParams();
-      for (const [name, value] of Object.entries(input)) query.append(name, String(value));
-      const text = query.toString();
-      if (text !== "") url = `${url}?${text}`;
-    } else {
-      headers["content-type"] = "application/json";
-      body = JSON.stringify(input);
-    }
+    // `fetch` sets the multipart boundary itself.
+    if (typeof init.body === "string") headers["content-type"] = "application/json";
     // `fetch` keeps `x-api-key` on a redirect to another origin, so none is followed.
     const response = await fetch(url, {
       method,
       headers,
-      body,
+      body: init.body,
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
     });
@@ -188,7 +217,7 @@ export const makeClient = (origin: string, apiKey: string): Client => {
       operation,
       method,
       path,
-      request: input,
+      request,
       status: response.status,
       contentType: response.headers.get("content-type"),
       bodyBytes: bytes.byteLength,
@@ -196,7 +225,17 @@ export const makeClient = (origin: string, apiKey: string): Client => {
       body: parsed,
     };
   };
-  return { call };
+  const call: Client["call"] = (method, operation, input = {}, options = {}) => {
+    if (method === "GET") {
+      const query = new URLSearchParams();
+      for (const [name, value] of Object.entries(input)) query.append(name, String(value));
+      return send(method, operation, input, { query: query.toString(), apiKey: options.apiKey });
+    }
+    return send(method, operation, input, { body: JSON.stringify(input), apiKey: options.apiKey });
+  };
+  const upload: Client["upload"] = (operation, form, request) =>
+    send("POST", operation, request, { body: form });
+  return { call, upload };
 };
 
 const typeOf = (value: unknown): string => {
