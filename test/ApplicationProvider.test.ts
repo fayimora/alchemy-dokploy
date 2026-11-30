@@ -1686,7 +1686,7 @@ describe("Application labels", () => {
     }),
   );
 
-  it.live("removes a label an interrupted write set once the props drop it", () =>
+  it.live("refuses to change or remove a label an interrupted write may have set", () =>
     Effect.gen(function* () {
       // The label write lands, but its answer never arrives.
       let labels: Record<string, string> = labelled;
@@ -1705,19 +1705,82 @@ describe("Application labels", () => {
         first,
       );
       expect(labels).toEqual({ ...labelled, tier: "1" });
-      expect(attr).toMatchObject({ labelKeys: ["tier"], rolloutPending: true });
+      expect(attr).toMatchObject({ labelsPending: ["tier"], rolloutPending: true });
+      expect(attr.labelKeys).toBe(undefined);
 
-      // The next declaration lists no labels: the key was recorded, so it goes.
-      const next = gitDokploy({ labelsSwarm: labels });
-      const result = yield* reconcile(
+      // Nothing shows who set it, so it is neither removed nor taken over.
+      for (const listed of [{}, { tier: "1" }] as ReadonlyArray<Record<string, string>>) {
+        const next = gitDokploy({ labelsSwarm: labels });
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...attr, serviceId: SERVICE_ID },
+            { ...props, labels: listed, ...quickly },
+          ).pipe(provide(next)),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.ApplicationLabelConflict", key: "tier" });
+        expect(written(next.calls)).toEqual({});
+      }
+
+      // Left alone, it stays pending.
+      const omitted = gitDokploy({ labelsSwarm: labels });
+      const kept = yield* reconcile(
         { ...attr, serviceId: SERVICE_ID },
-        { ...props, labels: {}, ...quickly },
-      ).pipe(provide(next));
-      expect(next.bodies["application.update"]).toEqual([
-        { applicationId: "a1", labelsSwarm: labelled },
-      ]);
-      expect(written(next.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
-      expect(result.labels).toEqual({});
+        { ...props, ...quickly },
+      ).pipe(provide(omitted));
+      expect(kept).toMatchObject({ labelsPending: ["tier"], labels: {} });
+      expect(kept.labelKeys).toBe(undefined);
+    }),
+  );
+
+  it.live("manages a label once a read shows the write set it, before the rollout ends", () =>
+    Effect.gen(function* () {
+      // The containers miss the label, so the rollout fails after the write.
+      const fake = gitDokploy({}, {}, undefined, (row) => ({ ...row, labelsSwarm: labelled }));
+      const current = { ...output, serviceId: SERVICE_ID };
+      const { result, attr } = yield* stateAfter(
+        current,
+        reconcile(current, { ...props, labels: { tier: "1" }, ...quickly }),
+        fake,
+      );
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "Dokploy.DeploymentFailed", reason: "config-changed" },
+      });
+      expect(attr).toMatchObject({ labelKeys: ["tier"], labels: { tier: "1" } });
+      expect(attr.labelsPending).toBe(undefined);
+    }),
+  );
+
+  it.live("drops a pending label the write never set, and leaves a later one alone", () =>
+    Effect.gen(function* () {
+      // The deploy stops after it records the key and before the write lands.
+      const first = instance({
+        ...routes(),
+        "application.update": refusal("application.update", 400, "unavailable"),
+      });
+      const { attr } = yield* stateAfter(
+        output,
+        reconcile(output, { ...props, labels: { tier: "1" }, ...quickly }),
+        first,
+      );
+      expect(attr).toMatchObject({ labelsPending: ["tier"], rolloutPending: true });
+
+      // The retry leaves labels out, and the row never got the key.
+      const retry = gitDokploy({});
+      const retried = yield* reconcile(
+        { ...attr, serviceId: SERVICE_ID },
+        { ...props, ...quickly },
+      ).pipe(provide(retry));
+      expect(retried.labelKeys).toBe(undefined);
+      expect(retried.labelsPending).toBe(undefined);
+
+      // A label someone then adds on that key is theirs.
+      const dashboard = gitDokploy({ labelsSwarm: { ...labelled, tier: "theirs" } });
+      const result = yield* reconcile(retried, { ...props, labels: {}, ...quickly }).pipe(
+        provide(dashboard),
+      );
+      expect(written(dashboard.calls)).toEqual({});
+      expect(dashboard.bodies["application.update"]).toBe(undefined);
       expect(result.labelKeys).toBe(undefined);
     }),
   );

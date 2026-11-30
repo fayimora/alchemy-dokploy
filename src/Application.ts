@@ -386,10 +386,17 @@ export interface ApplicationAttributes {
   /** The labels in `labelKeys`, as the application row holds them. The others are never recorded. */
   labels: Readonly<Record<string, string>>;
   /**
-   * The label keys this resource manages. While a reconcile that writes
-   * labels is part way through, also the keys it may have set.
+   * The label keys this resource manages: the ones a read showed it set,
+   * including those a reconcile part way through removes.
    */
   labelKeys?: ReadonlyArray<string>;
+  /**
+   * Listed label keys a reconcile was about to set, until a read shows the
+   * row carries them. They are not managed: one the row does not hold is
+   * dropped, and one it holds may be someone else's, so it is never
+   * changed or removed.
+   */
+  labelsPending?: ReadonlyArray<string>;
   /**
    * Managed label keys a reconcile removed, until a rollout shows the
    * containers without them.
@@ -727,14 +734,16 @@ export class ApplicationSourceChanged extends Data.TaggedError("Dokploy.Applicat
 
 /**
  * A live label on a key the props list was not set by this resource, so it
- * is not taken over, even with the same value. Nothing was written.
+ * is not taken over, even with the same value; or one on a key an
+ * interrupted reconcile was about to set, which the props now change or
+ * drop. Nothing was written.
  */
 export class ApplicationLabelConflict extends Data.TaggedError("Dokploy.ApplicationLabelConflict")<{
   readonly applicationId: string;
   readonly key: string;
 }> {
   override get message() {
-    return `Dokploy application ${this.applicationId} has a Swarm label ${this.key} this resource did not set, so it was not changed and nothing was written. Remove the label in the dashboard, or drop it from the props.`;
+    return `Dokploy application ${this.applicationId} has a Swarm label ${this.key} this resource did not set, or cannot show it set, so it was not changed and nothing was written. Remove the label in the dashboard, or, when the props list it, drop it from them.`;
   }
 }
 
@@ -1484,6 +1493,7 @@ type Bookkeeping = Pick<
   | "portsPending"
   | "portsUnsettled"
   | "labelKeys"
+  | "labelsPending"
   | "labelsUnsettled"
   | "markerValue"
   | "target"
@@ -1503,6 +1513,7 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   portsPending: attributes.portsPending,
   portsUnsettled: attributes.portsUnsettled,
   labelKeys: attributes.labelKeys,
+  labelsPending: attributes.labelsPending,
   labelsUnsettled: attributes.labelsUnsettled,
   markerValue: attributes.markerValue,
   target: attributes.target,
@@ -1913,6 +1924,17 @@ const converge = Effect.fn(function* (input: Converge) {
   const labelKeys = current.labelKeys ?? [];
   const labelsUnsettled = current.labelsUnsettled ?? [];
   yield* refuseForeignLabel(applicationId, desired.labels, labelKeys, live.labelsSwarm);
+  // A key an interrupted reconcile was about to set is not managed. The
+  // row holding it does not show who set it, so it is never changed or
+  // removed, and is kept recorded while labels are left alone; one the row
+  // does not hold is dropped.
+  const occupied = (current.labelsPending ?? []).filter(
+    (key) => live.labelsSwarm?.[key] !== undefined,
+  );
+  if (desired.labels !== undefined && occupied.length > 0) {
+    return yield* new ApplicationLabelConflict({ applicationId, key: occupied[0]! });
+  }
+  const labelsPending = desired.labels === undefined ? occupied : [];
   // Every label this resource did not set, the listed ones and the marker.
   const labelled = (labels: Readonly<Record<string, string>> | null) => {
     if (desired.labels === undefined) return withMarker(labels, expected);
@@ -2050,12 +2072,13 @@ const converge = Effect.fn(function* (input: Converge) {
     // which must not hold a listed key this resource did not set either.
     const fresh = yield* guard;
     yield* refuseForeignLabel(applicationId, desired.labels, labelKeys, fresh.labelsSwarm);
+    // Until a read shows the row carries them, the keys this write adds are
+    // only pending; until a rollout succeeds, the removed ones stay managed.
+    const adding = Object.keys(desired.labels ?? {}).filter((key) => !labelKeys.includes(key));
     if (wroteLabels) {
-      // Until a rollout succeeds, state records every key this write may
-      // set and every one it removes.
       book = {
         ...book,
-        labelKeys: nonEmpty([...new Set([...labelKeys, ...Object.keys(desired.labels ?? {})])]),
+        labelsPending: nonEmpty([...new Set([...labelsPending, ...adding])]),
         labelsUnsettled: nonEmpty(removedLabels),
       };
       yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
@@ -2063,7 +2086,13 @@ const converge = Effect.fn(function* (input: Converge) {
     yield* ApplicationApi.update({ applicationId, labelsSwarm: labelled(fresh.labelsSwarm) });
     witness = expected;
     const labeled = yield* guard;
-    book = { ...book, markerValue: expected };
+    const set = adding.filter((key) => labeled.labelsSwarm?.[key] === desired.labels?.[key]);
+    book = {
+      ...book,
+      markerValue: expected,
+      labelKeys: nonEmpty([...labelKeys, ...set]),
+      labelsPending: nonEmpty((book.labelsPending ?? []).filter((key) => !set.includes(key))),
+    };
     yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(labeled, book));
   }
   // One write holds the source, the build, the env-file setting and the
@@ -2179,6 +2208,7 @@ const converge = Effect.fn(function* (input: Converge) {
         ? labelKeys.filter((key) => !removedLabels.includes(key))
         : Object.keys(desired.labels),
     ),
+    labelsPending: nonEmpty(labelsPending),
     labelsUnsettled: undefined,
   });
 });
