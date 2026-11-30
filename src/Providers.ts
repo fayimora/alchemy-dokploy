@@ -4,6 +4,7 @@ import * as Provider from "alchemy/Provider";
 import { Layer } from "effect";
 import { Application, ApplicationProvider } from "./Application.ts";
 import { DokployAuth } from "./AuthProvider.ts";
+import { Compose, ComposeProvider } from "./Compose.ts";
 import { fromAuthProvider } from "./Credentials.ts";
 import { Domain, DomainProvider } from "./Domain.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
@@ -58,6 +59,7 @@ export const providers = () =>
       MariaDB,
       Mongo,
       Redis,
+      Compose,
     ]),
   ).pipe(
     Layer.provide(
@@ -73,6 +75,7 @@ export const providers = () =>
         MariaDBProvider(),
         MongoProvider(),
         RedisProvider(),
+        ComposeProvider(),
       ),
     ),
     Layer.provideMerge(apiClients()),

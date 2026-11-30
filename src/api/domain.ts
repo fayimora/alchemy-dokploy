@@ -1,5 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Data, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import { ApplicationNotFound, missingApplication } from "./application.ts";
 import { ComposeNotFound, missingCompose } from "./compose.ts";
 import { mutation, query, whenBadRequest, whenNotFound, type ErrorRule } from "./operation.ts";
@@ -181,6 +181,21 @@ export const update = (input: DomainTuple & { readonly domainId: string }) =>
   Dokploy.domain
     .updateDomain(input)
     .pipe(mutation("domain.update", DomainRow, missing(input.domainId), forbidden(input.host)));
+
+/**
+ * Replace a Compose domain's routing fields and service, and enable it.
+ * The labels change only at the next deploy. The answer is the whole row,
+ * of which nothing is kept.
+ */
+export const updateForCompose = (
+  input: DomainTuple & { readonly domainId: string; readonly serviceName: string },
+) =>
+  Dokploy.domain
+    .updateDomain({ ...input, enabled: true })
+    .pipe(
+      mutation("domain.update", Schema.Unknown, missing(input.domainId), forbidden(input.host)),
+      Effect.asVoid,
+    );
 
 /** Delete a domain and its Traefik router. Answers with the deleted row. */
 export const remove = (domainId: string) =>

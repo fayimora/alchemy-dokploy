@@ -10,7 +10,14 @@ import type { TargetStamp } from "./Target.ts";
  * old id.
  */
 export class ObjectGone extends Data.TaggedError("Dokploy.ObjectGone")<{
-  readonly object: "tag" | "project" | "environment" | "application" | "domain" | Engine;
+  readonly object:
+    | "tag"
+    | "project"
+    | "environment"
+    | "application"
+    | "domain"
+    | "compose"
+    | Engine;
   readonly id: string;
   /**
    * Whether a new object may take its place; not when it was adopted or the

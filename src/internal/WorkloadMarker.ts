@@ -3,7 +3,10 @@ import { decodeMarker, encodeMarker, isOwner, type Owner } from "./ProjectMarker
 /**
  * Ownership markers for workloads such as applications. A workload carries
  * its marker in a Swarm label, which Dokploy stores in `labelsSwarm` and
- * hands to the containers at the next deploy. The value has the same
+ * hands to the containers at the next deploy. A Compose holds it in its
+ * row's `description`, and its rendered file gives it to every service as
+ * the same label. The functions take the value from wherever the caller
+ * reads it. The value has the same
  * encoding as a project marker tag's name, with the workload's own id in
  * place of the project id:
  *

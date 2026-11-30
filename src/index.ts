@@ -176,6 +176,15 @@ export {
 export { Mongo, type MongoAttributes, type MongoLookup, type MongoProps } from "./Mongo.ts";
 export { Redis, type RedisAttributes, type RedisLookup, type RedisProps } from "./Redis.ts";
 export type { DatabaseRollout } from "./internal/Database.ts";
+export {
+  Compose,
+  type ComposeAttributes,
+  type ComposeDomain,
+  type ComposeDomainProps,
+  type ComposeLookup,
+  type ComposeProps,
+  type ComposeRolloutProps,
+} from "./Compose.ts";
 export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {
   DatabaseAdoptionWithdrawn,
@@ -216,3 +225,27 @@ export {
   DatabasePasswordChangeFailed,
   DatabaseDeployStepFailed,
 } from "./api/database.ts";
+export {
+  ComposeConfigChanged,
+  ComposeDeleteUnconfirmed,
+  ComposeHasDependents,
+  ComposeInvalidProps,
+  ComposeOwnershipAmbiguous,
+  ComposeOwnershipChanged,
+  ComposeProjectFilesAtRisk,
+  ComposeRenameUnsupported,
+  ComposeReplacementRefused,
+  ComposeSingleNodeRequired,
+  ComposeTypeChanged,
+  ComposeUnmanagedDomain,
+  ComposeUnsupported,
+} from "./Compose.ts";
+export { ComposeNotFound } from "./api/compose.ts";
+export { ComposeFileInvalid } from "./internal/ComposeFile.ts";
+export {
+  ComposeContainersUnverifiable,
+  ComposeDeploymentAmbiguous,
+  ComposeDeploymentFailed,
+  ComposeDeploymentLost,
+  ComposeDeploymentTimedOut,
+} from "./internal/ComposeDeploy.ts";

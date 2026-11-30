@@ -1,0 +1,1464 @@
+import { isResolved } from "alchemy/Diff";
+import { createPhysicalName } from "alchemy/PhysicalName";
+import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import { Data, Duration, Effect, Redacted } from "effect";
+import * as ComposeApi from "./api/compose.ts";
+import * as DockerApi from "./api/docker.ts";
+import * as DomainApi from "./api/domain.ts";
+import * as EnvironmentApi from "./api/environment.ts";
+import * as ProjectApi from "./api/project.ts";
+import { desiredDomain } from "./Domain.ts";
+import {
+  dokployComposeReads,
+  drainCompose,
+  projectInventory,
+  rolloutCompose,
+  withComposeLock,
+  type ComposeRoute,
+} from "./internal/ComposeDeploy.ts";
+import {
+  nextRevisions,
+  parseComposeFile,
+  parseRenderedFile,
+  renderComposeFile,
+  type ComposeModel,
+} from "./internal/ComposeFile.ts";
+import {
+  checkDuration,
+  DEFAULT_QUEUE_TIMEOUT,
+  DEFAULT_SETTLE,
+  DEFAULT_TIMEOUT,
+} from "./internal/DeployQueue.ts";
+import { prepareEnv, type EnvMap, type PreparedEnv } from "./internal/Env.ts";
+import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
+import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
+import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
+import { Target, type TargetStamp } from "./internal/Target.ts";
+import { workloadMarker } from "./internal/WorkloadMarker.ts";
+import type { Providers } from "./Providers.ts";
+
+const TYPE = "Dokploy.Compose";
+
+/** Where Dokploy writes the file, and so the `.env` next to it; the default of a new Compose. */
+const COMPOSE_PATH = "./docker-compose.yml";
+
+/** Where Dokploy keeps every Compose project's files: `<root>/<appName>/`. */
+const PROJECTS_ROOT = "/etc/dokploy/compose";
+
+/** A route Traefik serves to one service of the file. Its key in `domains` names it. */
+export interface ComposeDomainProps {
+  /** The service of the file the route goes to. */
+  service: string;
+  host: string;
+  /** A path prefix. Default `/`. */
+  path?: string;
+  /** The port the service listens on in its container. */
+  port: number;
+  /** Default `false`. */
+  https?: boolean;
+  /** `letsencrypt` with `https`, else `none`, the default. */
+  certificateType?: "none" | "letsencrypt";
+}
+
+/** How long a rollout may take. Each is positive; `settle` is at most 5 minutes, the others 1 hour. */
+export interface ComposeRolloutProps {
+  /** From the start of the wait for earlier deploys until this deploy's row is listed. Default 5 minutes. */
+  queueTimeout?: Duration.Input;
+  /** From this deploy's row until every service runs this deploy's containers, stable. Default 10 minutes. */
+  timeout?: Duration.Input;
+  /** How long the containers must stay running and unchanged. Default 10 seconds. */
+  settle?: Duration.Input;
+}
+
+export interface ComposeProps {
+  /**
+   * The environment the Compose belongs to. It cannot change: a Compose
+   * never moves to another environment (`ComposeReplacementRefused`).
+   */
+  environmentId: string;
+  /** Display name. Defaults to the generated `appName` base. Changing it restarts nothing. */
+  name?: string;
+  /**
+   * The Compose file. Every service must keep running: one that exits,
+   * such as a migration, fails the rollout. Bind mounts need an absolute
+   * host path outside Dokploy's project directories. Props sit in state,
+   * so keep secrets in `env` and reference them as `${VAR}`.
+   */
+  composeFile: string | Redacted.Redacted<string>;
+  /**
+   * The variables Dokploy writes to the project's `.env`, where `${VAR}` in
+   * the file reads them. Omitted leaves the live env alone; given, it
+   * replaces the whole env. A value holding `${` is refused. Any change
+   * recreates every service.
+   */
+  env?: EnvMap;
+  /** Traefik routes to services of the file, by a stable key. */
+  domains?: Readonly<Record<string, ComposeDomainProps>>;
+  /**
+   * Services that run to completion. Not supported: any service given
+   * fails with `ComposeInvalidProps` before anything is written.
+   */
+  runOnce?: ReadonlyArray<string>;
+  /** Deadlines of the rollout. They are not part of what is deployed. */
+  rollout?: ComposeRolloutProps;
+}
+
+/** A domain row this resource made and manages, with the route it holds. */
+export interface ComposeDomain extends DomainApi.DomainTuple {
+  readonly domainId: string;
+  /** Dokploy names the domain's Traefik routers `<appName>-<uniqueConfigKey>-<entrypoint>`. */
+  readonly uniqueConfigKey: number;
+  readonly service: string;
+}
+
+export interface ComposeAttributes {
+  composeId: string;
+  /** Dokploy's name for the project: the generated base plus six characters. */
+  appName: string;
+  name: string;
+  environmentId: string;
+  /** The Dokploy instance and organization the Compose lives in. */
+  target: TargetStamp;
+  /**
+   * The exact ownership marker the row's `description` holds. Destroy and
+   * every write go ahead only while it still does.
+   */
+  markerValue?: string;
+  /** The services of the file the last successful deploy ran. */
+  services: ReadonlyArray<string>;
+  /**
+   * The named volumes the file declares that Docker Compose makes, by
+   * Docker name. Destroy keeps them.
+   */
+  volumes: ReadonlyArray<string>;
+  /**
+   * The revision label of each service the last successful rollout
+   * verified: a random token, never derived from the file or env.
+   */
+  revisions: Readonly<Record<string, string>>;
+  /**
+   * The revisions a rollout that has not succeeded wrote, kept apart from
+   * `revisions` so that a retry of the same file expects the same labels.
+   */
+  pendingRevisions?: Readonly<Record<string, string>>;
+  /** The domain rows this resource made, by key. */
+  domains: Readonly<Record<string, ComposeDomain>>;
+  /** The deployment row of the last successful rollout. */
+  deploymentId?: string;
+  /** The full ids of each service's containers the last successful rollout verified. */
+  containers?: Readonly<Record<string, ReadonlyArray<string>>>;
+  /** Set while a reconcile that deploys is part way through; the next one deploys again. */
+  rolloutPending?: boolean;
+  /**
+   * Set from the create until the first deploy is sent: this resource made
+   * the Compose and never deployed it, so it has no containers.
+   */
+  neverDeployed?: true;
+}
+
+/** Find a Compose this stack does not manage, by id. */
+export type ComposeLookup = { readonly composeId: string };
+
+export type Compose = Resource<
+  "Dokploy.Compose",
+  ComposeProps,
+  ComposeAttributes,
+  never,
+  Providers,
+  ComposeLookup
+>;
+
+/**
+ * A Dokploy Compose service that runs a raw `docker-compose` file on the
+ * Dokploy server, with the Traefik domains it manages.
+ *
+ * A deploy writes the file with two labels on every service, the
+ * ownership marker and a revision, then the env and the domains, then
+ * deploys and waits until every service runs exactly its containers of
+ * this deploy, healthy and stable. A failure is a typed
+ * `ComposeDeploymentFailed`, `ComposeDeploymentAmbiguous`,
+ * `ComposeDeploymentTimedOut` or `ComposeDeploymentLost`, and the next
+ * deploy deploys again.
+ *
+ * Ownership is the row's `description`, which holds the marker. Destroy
+ * deletes the Compose, its containers and its project directory, and keeps
+ * its named volumes. Existing Compose services cannot be adopted.
+ *
+ * @example
+ * ```typescript
+ * import * as Dokploy from "alchemy-dokploy";
+ *
+ * const stack = yield* Dokploy.Compose("Web", {
+ *   environmentId: project.defaultEnvironmentId,
+ *   composeFile: `services:\n  web:\n    image: traefik/whoami:v1.11\n`,
+ *   domains: { web: { service: "web", host: "web.example.com", port: 80 } },
+ * });
+ * ```
+ */
+export const Compose = Resource<Compose>(TYPE);
+
+/** A prop is invalid or not supported. Nothing was sent. */
+export class ComposeInvalidProps extends Data.TaggedError("Dokploy.ComposeInvalidProps")<{
+  readonly field: string;
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The ${this.field} prop of a Dokploy Compose ${this.reason} Nothing was written.`;
+  }
+}
+
+/** The live Compose uses something this provider does not manage, or the props ask for one. Nothing was written. */
+export class ComposeUnsupported extends Data.TaggedError("Dokploy.ComposeUnsupported")<{
+  /** `undefined` for a Compose this resource has not created. */
+  readonly composeId: string | undefined;
+  readonly field:
+    | "adoption"
+    | "serverId"
+    | "composeType"
+    | "sourceType"
+    | "command"
+    | "randomize"
+    | "isolatedDeployment"
+    | "serviceNetworks"
+    | "mounts"
+    | "composePath"
+    | "createEnvFile";
+}> {
+  override get message() {
+    if (this.field === "adoption") {
+      return `Adopting an existing Dokploy Compose${this.composeId === undefined ? "" : ` (${this.composeId})`} is not supported, so nothing was written. Remove composeId to create a new one.`;
+    }
+    const what = {
+      serverId: "runs on a remote server",
+      composeType: "is not a docker-compose project",
+      sourceType: "does not take its file from the row (raw)",
+      command: "runs a custom docker compose command",
+      randomize: "randomizes its service names",
+      isolatedDeployment: "deploys in an isolated network",
+      serviceNetworks: "adds networks to its services at deploy",
+      mounts: "has file mounts, which Dokploy writes into the project directory",
+      composePath: "keeps its file at another path than ./docker-compose.yml",
+      createEnvFile: "does not write its env to a .env file, and the props leave the env alone",
+    }[this.field];
+    return `Dokploy Compose ${this.composeId} ${what}, which this provider does not support, so nothing was written.`;
+  }
+}
+
+/**
+ * The provider reads the Compose's containers on the panel's own Docker,
+ * so it runs Compose only on a Swarm of exactly one node. Nothing was
+ * written.
+ */
+export class ComposeSingleNodeRequired extends Data.TaggedError(
+  "Dokploy.ComposeSingleNodeRequired",
+)<{
+  /** `undefined` before the Compose is created. */
+  readonly composeId: string | undefined;
+  /** How many nodes Swarm lists, or `undefined` when the list could not be read. */
+  readonly nodes: number | undefined;
+}> {
+  override get message() {
+    const found =
+      this.nodes === undefined
+        ? "the Swarm node list could not be read"
+        : `Swarm lists ${this.nodes} nodes`;
+    const withheld =
+      this.composeId === undefined
+        ? "no Compose was created"
+        : `nothing was written to Dokploy Compose ${this.composeId}`;
+    return `This provider checks a Compose's containers on the Dokploy server's own Docker, so it runs Compose only on a Swarm of exactly one node. Here ${found}, so ${withheld}.`;
+  }
+}
+
+/** More than one Compose could be the one an interrupted create made, so none is claimed. */
+export class ComposeOwnershipAmbiguous extends Data.TaggedError(
+  "Dokploy.ComposeOwnershipAmbiguous",
+)<{
+  readonly composeIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Several Dokploy Compose services could belong to this resource: ${this.composeIds.join(", ")}. Delete the extra ones in the dashboard and deploy again.`;
+  }
+}
+
+/**
+ * The row no longer has the description, environment or organization
+ * state recorded, so it is not shown to be this resource's. Nothing was
+ * changed.
+ */
+export class ComposeOwnershipChanged extends Data.TaggedError("Dokploy.ComposeOwnershipChanged")<{
+  readonly composeId: string;
+  readonly reason: "description" | "environment" | "organization";
+}> {
+  override get message() {
+    const what = {
+      description: "its description no longer holds this resource's marker",
+      environment: "it is in another environment",
+      organization: "it is in another organization",
+    }[this.reason];
+    return `Dokploy Compose ${this.composeId} is not shown to be this resource's: ${what}. Nothing was changed. Check it in the dashboard.`;
+  }
+}
+
+/**
+ * The deploy would replace the Compose, which this resource refuses: its
+ * `environmentId` changed or is not known yet (`environment`), or it is
+ * gone and its file declares named volumes, which a replacement would make
+ * new and empty under another project name (`gone-with-volumes`). Nothing
+ * was changed.
+ */
+export class ComposeReplacementRefused extends Data.TaggedError(
+  "Dokploy.ComposeReplacementRefused",
+)<{
+  readonly composeId: string;
+  readonly reason: "environment" | "gone-with-volumes";
+}> {
+  override get message() {
+    return this.reason === "environment"
+      ? `Dokploy Compose ${this.composeId} would move to another environment, and a Compose never moves, so nothing was changed. Set environmentId back. To run it there, declare a new Compose under another logical id, deploy, then remove this one.`
+      : `Dokploy Compose ${this.composeId} no longer exists, and its file declares named volumes. A new Compose would get a new project name and so new, empty volumes while the old ones stay, so it was not replaced. Remove the resource from the stack, or move the data and declare it under a new logical id.`;
+  }
+}
+
+/**
+ * The Compose has domain rows this resource does not record. A deploy
+ * would publish them, so nothing was written.
+ */
+export class ComposeUnmanagedDomain extends Data.TaggedError("Dokploy.ComposeUnmanagedDomain")<{
+  readonly composeId: string;
+  readonly domainIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Dokploy Compose ${this.composeId} has domains this resource did not make or cannot show it made: ${this.domainIds.join(", ")}. A deploy would publish them, so nothing was written. If a deploy of this resource was interrupted, it may have made them. Delete them in the dashboard and deploy again.`;
+  }
+}
+
+/**
+ * The row or its domains no longer hold what this deploy wrote. Nothing
+ * is repaired: the next deploy writes them again and deploys.
+ */
+export class ComposeConfigChanged extends Data.TaggedError("Dokploy.ComposeConfigChanged")<{
+  readonly composeId: string;
+  /** `send` when the deploy was not sent, `success` when it ran but may have run something else. */
+  readonly at: "send" | "success";
+}> {
+  override get message() {
+    const tail =
+      this.at === "send"
+        ? "so the deploy was not sent"
+        : "while the deploy ran, so what runs may be another writer's";
+    return `The file, env, settings or domains of Dokploy Compose ${this.composeId} changed after this deploy wrote them, ${tail}. The next deploy writes them again and deploys.`;
+  }
+}
+
+/**
+ * Deleting the Compose would delete rows that go with it and that this
+ * resource does not manage: Dokploy deletes them without stopping their
+ * jobs. Nothing was deleted.
+ */
+export class ComposeHasDependents extends Data.TaggedError("Dokploy.ComposeHasDependents")<{
+  readonly composeId: string;
+  readonly scheduleIds: ReadonlyArray<string>;
+  readonly backupIds: ReadonlyArray<string>;
+  readonly volumeBackupIds: ReadonlyArray<string>;
+  readonly patchIds: ReadonlyArray<string>;
+  readonly domainIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    const parts = [
+      ["schedules", this.scheduleIds],
+      ["backups", this.backupIds],
+      ["volume backups", this.volumeBackupIds],
+      ["patches", this.patchIds],
+      ["domains", this.domainIds],
+    ] as const;
+    const listed = parts
+      .filter(([, ids]) => ids.length > 0)
+      .map(([what, ids]) => `${what} ${ids.join(", ")}`)
+      .join("; ");
+    return `Dokploy Compose ${this.composeId} has ${listed}, which this resource does not manage, so nothing was deleted. Delete or move them in the dashboard first.`;
+  }
+}
+
+/**
+ * Deleting the Compose removes its project directory, and something may
+ * keep data there. Nothing was deleted.
+ */
+export class ComposeProjectFilesAtRisk extends Data.TaggedError(
+  "Dokploy.ComposeProjectFilesAtRisk",
+)<{
+  readonly composeId: string;
+  /**
+   * `file`: the live file is not one this provider writes, so its mounts
+   * cannot be worked out. `mounts`: the row has file mounts. `bind`: a
+   * container binds a path in the project directory.
+   */
+  readonly reason: "file" | "mounts" | "bind";
+  /** Short ids of the containers that bind a path there. */
+  readonly containerIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    const what = {
+      file: "its file was changed outside this provider, so what it mounts cannot be worked out",
+      mounts: "it has file mounts, which Dokploy keeps there",
+      bind: `containers bind paths there: ${this.containerIds.join(", ")}`,
+    }[this.reason];
+    return `Deleting Dokploy Compose ${this.composeId} removes its project directory under ${PROJECTS_ROOT}, and ${what}. Nothing was deleted. Move the data out and set the file back, then destroy again.`;
+  }
+}
+
+/** Dokploy answered the delete, but the Compose is still there. */
+export class ComposeDeleteUnconfirmed extends Data.TaggedError("Dokploy.ComposeDeleteUnconfirmed")<{
+  readonly composeId: string;
+}> {
+  override get message() {
+    return `Dokploy accepted the delete of Compose ${this.composeId}, but still lists it. Run the destroy again.`;
+  }
+}
+
+/** The state at this logical id records another resource type. Nothing was changed. */
+export class ComposeTypeChanged extends Data.TaggedError("Dokploy.ComposeTypeChanged")<{
+  readonly fqn: string;
+  readonly recordedType: string;
+}> {
+  override get message() {
+    return typeChangedMessage("Compose", this.fqn, this.recordedType);
+  }
+}
+
+/** The declaration claims former logical ids with `renamedFrom`. Nothing was changed. */
+export class ComposeRenameUnsupported extends Data.TaggedError("Dokploy.ComposeRenameUnsupported")<{
+  readonly fqn: string;
+  readonly formerFqns: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return renameUnsupportedMessage("Compose", this.fqn, this.formerFqns);
+  }
+}
+
+/** A declared domain: its route and the service it goes to. */
+export interface DesiredDomain extends DomainApi.DomainTuple {
+  readonly service: string;
+}
+
+/** The props, checked and in the form Dokploy stores them. */
+export interface DesiredCompose {
+  readonly model: ComposeModel;
+  readonly env: PreparedEnv | undefined;
+  readonly domains: Readonly<Record<string, DesiredDomain>>;
+  readonly queueTimeout: Duration.Duration;
+  readonly timeout: Duration.Duration;
+  readonly settle: Duration.Duration;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const invalid = (field: string, reason: string) => new ComposeInvalidProps({ field, reason });
+
+const plain = (value: string | Redacted.Redacted<string>) =>
+  Redacted.isRedacted(value) ? Redacted.value(value) : value;
+
+/**
+ * Check the props before any request: the file by {@link parseComposeFile},
+ * the env, the domains and the rollout bounds. Fails with the first
+ * refusal, which names a field and never a value.
+ */
+export const checkProps = Effect.fn(function* (props: ComposeProps) {
+  if ((props as { readonly composeId?: unknown }).composeId !== undefined) {
+    const composeId = (props as { readonly composeId?: unknown }).composeId;
+    return yield* new ComposeUnsupported({
+      composeId: typeof composeId === "string" ? composeId : undefined,
+      field: "adoption",
+    });
+  }
+  if (props.name !== undefined && (typeof props.name !== "string" || props.name.trim() === "")) {
+    return yield* invalid("name", "must be a non-empty string.");
+  }
+  if (props.runOnce !== undefined && props.runOnce.length > 0) {
+    return yield* invalid(
+      "runOnce",
+      "is not supported: the rollout verifies only services that keep running.",
+    );
+  }
+  const model = yield* parseComposeFile(props.composeFile);
+  for (const [key, value] of Object.entries(props.env ?? {})) {
+    // Dokploy expands references in the env when it writes `.env`.
+    if (plain(value).includes("${")) {
+      return yield* invalid(`env.${key}`, "must not hold ${...}: Dokploy expands it.");
+    }
+  }
+  const env = yield* prepareEnv(props.env);
+  const services = new Set(model.services.map((service) => service.name));
+  const domains: Record<string, DesiredDomain> = {};
+  for (const [key, domain] of Object.entries(props.domains ?? {})) {
+    const field = `domains.${key}`;
+    if (!isRecord(domain) || typeof domain.service !== "string" || !services.has(domain.service)) {
+      return yield* invalid(`${field}.service`, "must name a service of the file.");
+    }
+    const tuple = yield* desiredDomain(domain).pipe(
+      Effect.mapError((error) => invalid(`${field}.${error.field}`, error.reason)),
+    );
+    const other = Object.entries(domains).find(
+      ([, taken]) => taken.host === tuple.host && taken.path === tuple.path,
+    );
+    if (other !== undefined) {
+      return yield* invalid(field, `routes the same host and path as domains.${other[0]}.`);
+    }
+    domains[key] = { ...tuple, service: domain.service };
+  }
+  const durations = {} as Record<"queueTimeout" | "timeout" | "settle", Duration.Duration>;
+  for (const [field, fallback] of [
+    ["queueTimeout", DEFAULT_QUEUE_TIMEOUT],
+    ["timeout", DEFAULT_TIMEOUT],
+    ["settle", DEFAULT_SETTLE],
+  ] as const) {
+    const duration = checkDuration(field, props.rollout?.[field], fallback);
+    if (duration === undefined) {
+      return yield* invalid(
+        `rollout.${field}`,
+        `must be a positive duration of at most ${field === "settle" ? "5 minutes" : "1 hour"}.`,
+      );
+    }
+    durations[field] = duration;
+  }
+  return { model, env, domains, ...durations } satisfies DesiredCompose;
+});
+
+/** The Docker names of the named volumes the file makes, external ones left out. */
+export const volumeNames = (model: ComposeModel, appName: string): ReadonlyArray<string> => {
+  const volumes = Redacted.value(model.document).volumes;
+  if (!isRecord(volumes)) return [];
+  return Object.entries(volumes).flatMap(([key, volume]) => {
+    if (isRecord(volume) && volume.external === true) return [];
+    return [
+      isRecord(volume) && typeof volume.name === "string" ? volume.name : `${appName}_${key}`,
+    ];
+  });
+};
+
+/**
+ * Fail unless the row is one this provider can deploy: on the Dokploy
+ * server itself, a raw `docker-compose` project with Dokploy's own
+ * command, names, networks and file path, and no file mounts. With
+ * `envManaged`, a `.env` that is off is turned on by the env write;
+ * otherwise it must be on.
+ */
+export const checkRow = (
+  live: ComposeApi.ComposeDetail,
+  envManaged: boolean,
+): Effect.Effect<void, ComposeUnsupported> => {
+  const field = refusedField(live, envManaged);
+  return field === undefined
+    ? Effect.void
+    : Effect.fail(new ComposeUnsupported({ composeId: live.composeId, field }));
+};
+
+const refusedField = (
+  live: ComposeApi.ComposeDetail,
+  envManaged: boolean,
+): ComposeUnsupported["field"] | undefined => {
+  if (live.serverId !== null) return "serverId";
+  if (live.composeType !== "docker-compose") return "composeType";
+  if (live.sourceType !== "raw") return "sourceType";
+  if (live.command !== "") return "command";
+  if (live.randomize) return "randomize";
+  if (live.isolatedDeployment) return "isolatedDeployment";
+  if (live.serviceNetworkCount > 0) return "serviceNetworks";
+  if (live.mountCount > 0) return "mounts";
+  if (live.composePath !== COMPOSE_PATH) return "composePath";
+  if (!envManaged && !live.createEnvFile) return "createEnvFile";
+  return undefined;
+};
+
+/** Fail unless the row is in the target's organization and the recorded environment. */
+const checkPlacement = (
+  live: ComposeApi.ComposeDetail,
+  environmentId: string,
+  stamp: TargetStamp,
+) => {
+  if (live.environment.project.organizationId !== stamp.organizationId) {
+    return Effect.fail(
+      new ComposeOwnershipChanged({ composeId: live.composeId, reason: "organization" }),
+    );
+  }
+  if (live.environmentId !== environmentId) {
+    return Effect.fail(
+      new ComposeOwnershipChanged({ composeId: live.composeId, reason: "environment" }),
+    );
+  }
+  return Effect.void;
+};
+
+/** What a deploy must find on the row and its domains right before the send and before success. */
+export interface Intent {
+  readonly marker: string;
+  readonly environmentId: string;
+  readonly stamp: TargetStamp;
+  readonly file: Redacted.Redacted<string>;
+  readonly env: Redacted.Redacted<string> | undefined;
+  readonly domains: Readonly<Record<string, ComposeDomain>>;
+}
+
+const sameText = (a: Redacted.Redacted<string> | null, b: Redacted.Redacted<string>) =>
+  Redacted.value(a ?? Redacted.make("")) === Redacted.value(b);
+
+const sameRoute = (a: DesiredDomain, b: DesiredDomain) =>
+  a.service === b.service &&
+  a.host === b.host &&
+  a.path === b.path &&
+  a.port === b.port &&
+  a.https === b.https &&
+  a.certificateType === b.certificateType;
+
+/** Whether a live domain row routes `domain`'s tuple to its service, enabled. */
+const holds = (row: DomainApi.ComposeDomainRow, domain: DesiredDomain) =>
+  row.enabled &&
+  sameRoute(
+    {
+      service: row.serviceName,
+      host: row.host,
+      path: row.path ?? "/",
+      port: row.port ?? 0,
+      https: row.https,
+      certificateType: row.certificateType as DesiredDomain["certificateType"],
+    },
+    domain,
+  );
+
+/** Whether the rows are exactly `domains`, each holding its route. */
+export const sameDomainRows = (
+  rows: ReadonlyArray<DomainApi.ComposeDomainRow>,
+  domains: Readonly<Record<string, ComposeDomain>>,
+) => {
+  const recorded = Object.values(domains);
+  return (
+    rows.length === recorded.length &&
+    recorded.every((domain) =>
+      rows.some(
+        (row) =>
+          row.domainId === domain.domainId &&
+          row.uniqueConfigKey === domain.uniqueConfigKey &&
+          holds(row, domain),
+      ),
+    )
+  );
+};
+
+/**
+ * Fail unless the row and its domains hold exactly what this deploy wrote:
+ * the marker, environment and organization ({@link ComposeOwnershipChanged}),
+ * then the rendered file, the env and its `.env` setting, the settings
+ * {@link checkRow} reads, no deploy on push and the domain rows
+ * ({@link ComposeConfigChanged}).
+ */
+export const checkIntent = (
+  live: ComposeApi.ComposeDetail,
+  rows: ReadonlyArray<DomainApi.ComposeDomainRow>,
+  intent: Intent,
+  at: ComposeConfigChanged["at"],
+) =>
+  Effect.gen(function* () {
+    if (live.description !== intent.marker) {
+      return yield* new ComposeOwnershipChanged({
+        composeId: live.composeId,
+        reason: "description",
+      });
+    }
+    yield* checkPlacement(live, intent.environmentId, intent.stamp);
+    const holdsIntent =
+      refusedField(live, false) === undefined &&
+      live.autoDeploy === false &&
+      sameText(live.composeFile, intent.file) &&
+      (intent.env === undefined || sameText(live.env, intent.env)) &&
+      sameDomainRows(rows, intent.domains);
+    if (!holdsIntent) return yield* new ComposeConfigChanged({ composeId: live.composeId, at });
+  });
+
+/** The domain writes a converge makes, all worked out before the first. */
+export interface DomainPlan {
+  /** Recorded rows the props drop, which still exist. */
+  readonly remove: ReadonlyArray<ComposeDomain>;
+  /** Recorded rows that must route another tuple or service, or be enabled again. */
+  readonly update: ReadonlyArray<readonly [string, ComposeDomain]>;
+  readonly create: ReadonlyArray<readonly [string, DesiredDomain]>;
+  /** Recorded rows that already hold their route. */
+  readonly keep: Readonly<Record<string, ComposeDomain>>;
+}
+
+/**
+ * Plan the domain writes, or fail with {@link ComposeUnmanagedDomain} when
+ * the Compose has a row state does not record: a deploy would publish it.
+ * A recorded row that is gone is made again.
+ */
+export const planDomains = (
+  composeId: string,
+  declared: Readonly<Record<string, DesiredDomain>>,
+  recorded: Readonly<Record<string, ComposeDomain>>,
+  rows: ReadonlyArray<DomainApi.ComposeDomainRow>,
+): Effect.Effect<DomainPlan, ComposeUnmanagedDomain> => {
+  const ids = new Set(Object.values(recorded).map((domain) => domain.domainId));
+  const unmanaged = rows.filter((row) => !ids.has(row.domainId)).map((row) => row.domainId);
+  if (unmanaged.length > 0) {
+    return Effect.fail(new ComposeUnmanagedDomain({ composeId, domainIds: unmanaged }));
+  }
+  const remove: Array<ComposeDomain> = [];
+  const update: Array<readonly [string, ComposeDomain]> = [];
+  const create: Array<readonly [string, DesiredDomain]> = [];
+  const keep: Record<string, ComposeDomain> = {};
+  for (const [key, domain] of Object.entries(recorded)) {
+    const row = rows.find((item) => item.domainId === domain.domainId);
+    const wanted = declared[key];
+    if (wanted === undefined) {
+      if (row !== undefined) remove.push(domain);
+    } else if (row === undefined) {
+      create.push([key, wanted]);
+    } else {
+      const next = { ...wanted, domainId: row.domainId, uniqueConfigKey: row.uniqueConfigKey };
+      if (holds(row, wanted)) keep[key] = next;
+      else update.push([key, next]);
+    }
+  }
+  for (const [key, wanted] of Object.entries(declared)) {
+    if (recorded[key] === undefined) create.push([key, wanted]);
+  }
+  return Effect.succeed({ remove, update, create, keep });
+};
+
+const routesOf = (domains: Readonly<Record<string, ComposeDomain>>): ReadonlyArray<ComposeRoute> =>
+  Object.values(domains).map((domain) => ({
+    service: domain.service,
+    uniqueConfigKey: domain.uniqueConfigKey,
+    host: domain.host,
+    path: domain.path,
+    port: domain.port,
+    https: domain.https,
+    certificateType: domain.certificateType,
+  }));
+
+const sameRecord = (a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>) =>
+  Object.keys(a).length === Object.keys(b).length &&
+  Object.entries(a).every(([key, value]) => b[key] === value);
+
+const hasRevisions = (model: ComposeModel, revisions: Readonly<Record<string, string>>) =>
+  model.services.every((service) => revisions[service.name] !== undefined);
+
+/** The env text the props last applied differs from the declared one, or there was none. */
+const envChanged = Effect.fn(function* (
+  env: PreparedEnv | undefined,
+  olds: ComposeProps | undefined,
+) {
+  if (env === undefined) return false;
+  const previous = olds?.env === undefined ? undefined : yield* prepareEnv(olds.env);
+  return previous === undefined || Redacted.value(previous.text) !== Redacted.value(env.text);
+});
+
+/** The model of the file the last successful reconcile applied, if it still parses. */
+const previousModel = (olds: ComposeProps | undefined) =>
+  olds === undefined
+    ? Effect.undefined
+    : parseComposeFile(olds.composeFile).pipe(Effect.orElseSucceed(() => undefined));
+
+const currentOwner = Effect.fn(function* (logicalId: string) {
+  const stack = yield* Stack;
+  const stage = yield* Stage;
+  return { stack: stack.name, stage, logicalId } satisfies Owner;
+});
+
+/**
+ * The `appName` this resource sends to `compose.create`. Dokploy adds `-`
+ * and six characters.
+ */
+const appNameBase = Effect.fn(function* (id: string, instanceId: string) {
+  const name = yield* createPhysicalName({ id, instanceId, lowercase: true, maxLength: 48 });
+  return name.replaceAll(/[^a-z0-9-]/g, "-");
+});
+
+/** Whether `appName` is `base` with the six characters Dokploy appends. */
+const matchesBase = (appName: string, base: string) =>
+  appName.length === base.length + 7 &&
+  appName.startsWith(`${base}-`) &&
+  /^[a-z0-9]{6}$/.test(appName.slice(base.length + 1));
+
+const findCompose = (composeId: string) =>
+  ComposeApi.one(composeId).pipe(
+    Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.undefined),
+  );
+
+const environmentComposes = (environmentId: string) =>
+  EnvironmentApi.composes(environmentId).pipe(
+    Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
+  );
+
+const readLive = (composeId: string) =>
+  Effect.flatMap(findCompose(composeId), (live) =>
+    live === undefined
+      ? Effect.fail(new ObjectGone({ object: "compose", id: composeId, replaceable: true }))
+      : Effect.succeed(live),
+  );
+
+/** Fail unless Swarm lists exactly one node, the one whose Docker the provider reads. */
+const checkSingleNode = Effect.fn(function* (composeId: string | undefined) {
+  const nodes = yield* DockerApi.nodes();
+  if (nodes?.length !== 1) {
+    return yield* new ComposeSingleNodeRequired({ composeId, nodes: nodes?.length });
+  }
+});
+
+/** The attributes of a Compose this resource made and has not deployed or verified yet. */
+const fresh = (
+  entry: { readonly composeId: string; readonly appName: string; readonly name: string },
+  environmentId: string,
+  stamp: TargetStamp,
+): ComposeAttributes => ({
+  composeId: entry.composeId,
+  appName: entry.appName,
+  name: entry.name,
+  environmentId,
+  target: stamp,
+  services: [],
+  volumes: [],
+  revisions: {},
+  domains: {},
+  rolloutPending: true,
+});
+
+/**
+ * The Compose an interrupted create of this resource made: in the
+ * environment, with the intended name, an `appName` that is this
+ * resource's base plus Dokploy's six characters, and a description that
+ * is empty or exactly this resource's marker.
+ */
+const findInterrupted = Effect.fn(function* (input: {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly environmentId: unknown;
+  readonly name: string | undefined;
+  readonly owner: Owner;
+  readonly stamp: TargetStamp;
+}) {
+  if (typeof input.environmentId !== "string") return undefined;
+  const base = yield* appNameBase(input.id, input.instanceId);
+  const name = input.name ?? base;
+  const owned = (yield* environmentComposes(input.environmentId)).filter(
+    (entry) =>
+      entry.name === name &&
+      matchesBase(entry.appName, base) &&
+      (entry.description === null ||
+        entry.description === "" ||
+        entry.description === workloadMarker(input.owner, "created", entry.composeId)),
+  );
+  if (owned.length > 1) {
+    return yield* new ComposeOwnershipAmbiguous({
+      composeIds: owned.map((entry) => entry.composeId),
+    });
+  }
+  const [entry] = owned;
+  if (entry === undefined) return undefined;
+  const marked = entry.description !== null && entry.description !== "";
+  return {
+    ...fresh(entry, input.environmentId, input.stamp),
+    ...(marked ? { markerValue: entry.description! } : {}),
+  } satisfies ComposeAttributes;
+});
+
+interface Converge {
+  readonly fqn: string;
+  readonly instanceId: string;
+  readonly news: ComposeProps;
+  readonly olds: ComposeProps | undefined;
+  readonly current: ComposeAttributes;
+  readonly desired: DesiredCompose;
+  readonly owner: Owner;
+  readonly stamp: TargetStamp;
+}
+
+/**
+ * Bring the Compose to the props under its lock: drain earlier deploys,
+ * check the row, plan every write, write the file, env and domains, then
+ * deploy and verify.
+ */
+const converge = Effect.fn(function* (input: Converge) {
+  const { current, desired, news, owner, stamp } = input;
+  const { composeId } = current;
+  const target = yield* Target;
+  const checkpoint = (book: ComposeAttributes) =>
+    checkpointAttributes(input.fqn, TYPE, input.instanceId, book);
+
+  yield* readLive(composeId);
+  // Earlier deploys finish before anything is written, so none of them
+  // reads a half-written file or passes for this deploy.
+  const drained = yield* drainCompose(dokployComposeReads, {
+    composeId,
+    queueTimeout: desired.queueTimeout,
+  });
+  const live = yield* readLive(composeId);
+  yield* checkPlacement(live, news.environmentId, stamp);
+  yield* checkRow(live, desired.env !== undefined);
+
+  // The description is the ownership witness. Only a Compose this resource
+  // just created, or found after an interrupted create, has no recorded
+  // value; its description is then empty or already this resource's.
+  const expected = workloadMarker(owner, "created", composeId);
+  const witnessed =
+    current.markerValue === undefined
+      ? live.description === null || live.description === "" || live.description === expected
+      : current.markerValue === expected && live.description === expected;
+  if (!witnessed) {
+    return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
+  }
+
+  // Everything is planned before the first write.
+  const rows = yield* DomainApi.byComposeId(composeId);
+  const plan = yield* planDomains(composeId, desired.domains, current.domains, rows);
+  const env = desired.env;
+  const writesEnv = env !== undefined && (!sameText(live.env, env.text) || !live.createEnvFile);
+  const pending = current.pendingRevisions;
+  // An unfinished rollout's revisions stand while the row holds exactly the
+  // file they were rendered into for this declaration, and the env stays.
+  const resumes =
+    pending !== undefined &&
+    !writesEnv &&
+    hasRevisions(desired.model, pending) &&
+    sameText(
+      live.composeFile,
+      renderComposeFile(desired.model, { marker: expected, revisions: pending }),
+    );
+  // Any env change gives every service a new revision: which services read
+  // which variable cannot be told.
+  const rotateAll = writesEnv || (yield* envChanged(env, input.olds));
+  const revisions = resumes
+    ? pending
+    : nextRevisions({
+        previous: yield* previousModel(input.olds),
+        next: desired.model,
+        revisions: current.revisions,
+        ...(rotateAll ? { rotate: "all" as const } : {}),
+      });
+  const file = renderComposeFile(desired.model, { marker: expected, revisions });
+  const name = news.name ?? current.name;
+  const writesFile = !sameText(live.composeFile, file);
+  const writesDomains = plan.remove.length + plan.update.length + plan.create.length > 0;
+  const deploying =
+    current.rolloutPending === true ||
+    writesFile ||
+    writesEnv ||
+    writesDomains ||
+    !sameRecord(revisions, current.revisions);
+  const update = {
+    ...(live.description === expected ? {} : { description: expected }),
+    ...(live.name === name ? {} : { name }),
+    ...(writesFile ? { composeFile: file } : {}),
+    ...(live.autoDeploy === false ? {} : { autoDeploy: false }),
+  };
+  const writes = Object.keys(update).length > 0 || writesEnv || writesDomains;
+  const services = desired.model.services.map((service) => service.name);
+  // State records the marker the row holds now; a new one only once the
+  // row is seen to hold it.
+  let book: ComposeAttributes = {
+    ...current,
+    name: live.name,
+    markerValue: live.description === expected ? expected : undefined,
+  };
+  if (!writes && !deploying) return book;
+
+  yield* checkSingleNode(composeId);
+  yield* target.assertWritable;
+  const identity = { composeId, appName: live.appName, marker: expected };
+  // Every container in the project must be this Compose's, or shown
+  // absent, before anything is written.
+  if (deploying) {
+    yield* projectInventory(dokployComposeReads, {
+      ...identity,
+      neverDeployed: current.neverDeployed === true,
+      withheld: "deploy",
+    });
+    book = { ...book, rolloutPending: true, pendingRevisions: revisions };
+    yield* checkpoint(book);
+  }
+
+  // Every write goes out only while the row still holds the witness.
+  let witness = live.description ?? "";
+  const guard = Effect.suspend(() =>
+    Effect.flatMap(readLive(composeId), (row) =>
+      (row.description ?? "") === witness
+        ? Effect.succeed(row)
+        : Effect.fail(new ComposeOwnershipChanged({ composeId, reason: "description" })),
+    ),
+  );
+  if (Object.keys(update).length > 0) {
+    yield* guard;
+    yield* ComposeApi.update({ composeId, ...update });
+    witness = expected;
+    yield* guard;
+    book = { ...book, name, markerValue: expected };
+    yield* checkpoint(book);
+  }
+  if (writesEnv && env !== undefined) {
+    yield* guard;
+    yield* ComposeApi.saveEnvironment({ composeId, env: env.text, createEnvFile: true });
+  }
+
+  let domains: Record<string, ComposeDomain> = { ...current.domains };
+  const record = (next: Record<string, ComposeDomain>) => {
+    domains = next;
+    book = { ...book, domains };
+    return checkpoint(book);
+  };
+  for (const domain of plan.remove) {
+    yield* guard;
+    yield* DomainApi.remove(domain.domainId).pipe(
+      Effect.catchTag("Dokploy.DomainNotFound", () => Effect.void),
+    );
+    yield* record(
+      Object.fromEntries(
+        Object.entries(domains).filter(([, item]) => item.domainId !== domain.domainId),
+      ),
+    );
+  }
+  for (const [key, domain] of plan.update) {
+    yield* guard;
+    yield* DomainApi.updateForCompose({ ...domain, serviceName: domain.service });
+    yield* record({ ...domains, [key]: domain });
+  }
+  for (const [key, domain] of plan.create) {
+    yield* guard;
+    const row = yield* DomainApi.createForCompose({
+      ...domain,
+      composeId,
+      serviceName: domain.service,
+    });
+    yield* record({
+      ...domains,
+      [key]: { ...domain, domainId: row.domainId, uniqueConfigKey: row.uniqueConfigKey },
+    });
+  }
+  // Keys the props dropped whose row was already gone.
+  yield* record(
+    Object.fromEntries(
+      Object.entries(domains).filter(([key]) => desired.domains[key] !== undefined),
+    ),
+  );
+
+  const volumes = volumeNames(desired.model, live.appName);
+  if (!deploying) return { ...book, services, volumes };
+
+  const intent: Intent = {
+    marker: expected,
+    environmentId: news.environmentId,
+    stamp,
+    file,
+    env: env?.text,
+    domains,
+  };
+  const checkNow = (at: ComposeConfigChanged["at"]) =>
+    Effect.gen(function* () {
+      const row = yield* readLive(composeId);
+      const domainRows = yield* DomainApi.byComposeId(composeId);
+      yield* checkIntent(row, domainRows, intent, at);
+    });
+  // Once the deploy is about to be sent, state no longer says there was none.
+  const sending =
+    book.neverDeployed === true
+      ? Effect.suspend(() => {
+          book = { ...book, neverDeployed: undefined };
+          return checkpoint(book);
+        })
+      : Effect.void;
+  const deployed = yield* rolloutCompose(dokployComposeReads, drained, {
+    ...identity,
+    logicalId: input.fqn,
+    services: desired.model.services.map((service) => ({
+      name: service.name,
+      replicas: service.replicas,
+      revision: revisions[service.name]!,
+    })),
+    routes: routesOf(domains),
+    neverDeployed: book.neverDeployed === true,
+    timeout: desired.timeout,
+    settle: desired.settle,
+    afterBaseline: Effect.andThen(checkNow("send"), sending),
+  });
+  yield* checkNow("success");
+  return {
+    ...book,
+    services,
+    volumes,
+    revisions,
+    pendingRevisions: undefined,
+    rolloutPending: undefined,
+    neverDeployed: undefined,
+    deploymentId: deployed.deploymentId,
+    containers: deployed.containers,
+  } satisfies ComposeAttributes;
+});
+
+/** How many seconds destroy waits for a deleted Compose's containers to go. */
+const CONTAINERS_GONE_WITHIN = 30;
+
+/** Wait until the project lists no container, or note that some may be left. */
+const awaitContainersGone = Effect.fn(function* (
+  appName: string,
+  session: { readonly note: (note: string) => Effect.Effect<void> },
+) {
+  for (let second = 0; second < CONTAINERS_GONE_WITHIN; second++) {
+    const listed = yield* DockerApi.projectContainers(appName).pipe(
+      Effect.catchTag("Dokploy.RolloutUnverifiable", () => Effect.succeed(undefined)),
+    );
+    if (listed === undefined) break;
+    if (listed.length === 0) return;
+    yield* Effect.sleep(Duration.seconds(1));
+  }
+  yield* session.note(`Compose project ${appName} may still have containers.`);
+});
+
+const isWithin = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
+
+/**
+ * Fail unless deleting the project directory loses nothing this provider
+ * did not write there: the live file must be one it could have written
+ * (or empty, before the first write), the row must have no file mounts,
+ * and no container may bind a path in the directory.
+ */
+const checkProjectFiles = Effect.fn(function* (
+  live: ComposeApi.ComposeDetail,
+  containers: ReadonlyArray<DockerApi.Container>,
+) {
+  const refuse = (
+    reason: ComposeProjectFilesAtRisk["reason"],
+    containerIds: ReadonlyArray<string> = [],
+  ) => new ComposeProjectFilesAtRisk({ composeId: live.composeId, reason, containerIds });
+  if (live.mountCount > 0) return yield* refuse("mounts");
+  if (Redacted.value(live.composeFile) !== "") {
+    const parsed = yield* Effect.result(parseRenderedFile(live.composeFile));
+    if (parsed._tag === "Failure") return yield* refuse("file");
+  }
+  const root = `${PROJECTS_ROOT}/${live.appName}`;
+  const binding = containers.filter((container) =>
+    container.mounts.some(
+      (mount) =>
+        mount.type === "bind" && mount.source !== undefined && isWithin(mount.source, root),
+    ),
+  );
+  if (binding.length > 0) {
+    return yield* refuse(
+      "bind",
+      binding.map((container) => container.id.slice(0, 12)),
+    );
+  }
+});
+
+/**
+ * Fail with {@link ComposeHasDependents} when the Compose has rows that go
+ * with its delete and this resource does not manage: schedules, backups,
+ * volume backups, patches, or domains state does not record.
+ */
+const checkDependents = Effect.fn(function* (
+  live: ComposeApi.ComposeDetail,
+  recorded: Readonly<Record<string, ComposeDomain>>,
+) {
+  const { composeId } = live;
+  const owned = new Set(Object.values(recorded).map((domain) => domain.domainId));
+  const scheduleIds = yield* ComposeApi.scheduleIds(composeId);
+  const volumeBackupIds = yield* ComposeApi.volumeBackupIds(composeId);
+  const patchIds = yield* ComposeApi.patchIds(composeId);
+  const domainIds = (yield* DomainApi.byComposeId(composeId))
+    .map((row) => row.domainId)
+    .filter((domainId) => !owned.has(domainId));
+  const dependents = {
+    scheduleIds,
+    backupIds: live.backupIds,
+    volumeBackupIds,
+    patchIds,
+    domainIds,
+  };
+  if (Object.values(dependents).some((ids) => ids.length > 0)) {
+    return yield* new ComposeHasDependents({ composeId, ...dependents });
+  }
+});
+
+/** Whether the Compose exists, with a reported absence confirmed by its environment's list. */
+const composeExists = (target: TargetStamp, composeId: string, environmentId: string) =>
+  confirmedExists(
+    "compose",
+    target,
+    composeId,
+    Effect.map(findCompose(composeId), (live) => live !== undefined),
+    Effect.map(environmentComposes(environmentId), (entries) =>
+      entries.some((entry) => entry.composeId === composeId),
+    ),
+  );
+
+/** Whether the live row and domains differ from what the props would write. */
+const drifted = Effect.fn(function* (
+  output: ComposeAttributes,
+  olds: ComposeProps | undefined,
+  news: ComposeProps,
+  desired: DesiredCompose,
+) {
+  const live = yield* findCompose(output.composeId);
+  if (live === undefined || output.markerValue === undefined) return true;
+  if (!hasRevisions(desired.model, output.revisions)) return true;
+  const file = renderComposeFile(desired.model, {
+    marker: output.markerValue,
+    revisions: output.revisions,
+  });
+  const env = desired.env;
+  if (
+    live.description !== output.markerValue ||
+    live.name !== (news.name ?? output.name) ||
+    live.autoDeploy !== false ||
+    refusedField(live, false) !== undefined ||
+    !sameText(live.composeFile, file) ||
+    (env !== undefined && !sameText(live.env, env.text)) ||
+    (yield* envChanged(env, olds))
+  ) {
+    return true;
+  }
+  const declared = Object.entries(desired.domains);
+  const sameKeys =
+    declared.length === Object.keys(output.domains).length &&
+    declared.every(([key, domain]) => {
+      const recorded = output.domains[key];
+      return recorded !== undefined && sameRoute(recorded, domain);
+    });
+  if (!sameKeys) return true;
+  return !sameDomainRows(yield* DomainApi.byComposeId(output.composeId), output.domains);
+});
+
+export const ComposeProvider = () =>
+  Provider.succeed(Compose, {
+    // Physical ids only: the engine finds a lookup of a managed resource by
+    // comparing each one with ===.
+    stables: ["composeId", "appName"],
+
+    diff: Effect.fn(function* ({ fqn, olds, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new ComposeRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, TYPE, ComposeTypeChanged);
+      if (output === undefined) return undefined;
+      yield* (yield* Target).bind(output.target);
+      // A Compose never moves to another environment: a replacement would
+      // delete the running one before the new one could be checked.
+      const environmentId = (news as { readonly environmentId?: unknown }).environmentId;
+      if (!isResolved(environmentId) || environmentId !== output.environmentId) {
+        return yield* new ComposeReplacementRefused({
+          composeId: output.composeId,
+          reason: "environment",
+        });
+      }
+      if (!(yield* composeExists(output.target, output.composeId, output.environmentId))) {
+        // A new Compose gets a new project name, so new, empty volumes.
+        const declared = isResolved(news)
+          ? volumeNames((yield* checkProps(news)).model, output.appName)
+          : [];
+        if (output.volumes.length > 0 || declared.length > 0) {
+          return yield* new ComposeReplacementRefused({
+            composeId: output.composeId,
+            reason: "gone-with-volumes",
+          });
+        }
+        return { action: "replace" as const };
+      }
+      if (output.rolloutPending === true) return { action: "update" as const };
+      if (!isResolved(news)) return undefined;
+      const desired = yield* checkProps(news);
+      return (yield* drifted(output, olds, news, desired))
+        ? { action: "update" as const }
+        : undefined;
+    }),
+
+    read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {
+      yield* refuseRename(fqn, (formerFqns) => new ComposeRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, TYPE, ComposeTypeChanged);
+      const target = yield* Target;
+      // A replacement reads its new identity with the generation it replaces.
+      if (previous !== undefined) yield* target.bind(previous.target);
+      const stamp = yield* target.bind(output?.target);
+      if (output !== undefined) {
+        const live = yield* findCompose(output.composeId);
+        return live === undefined ? undefined : { ...output, name: live.name };
+      }
+      if (olds === undefined) return undefined;
+      const composeId = (olds as { readonly composeId?: unknown }).composeId;
+      if (composeId !== undefined) {
+        return yield* new ComposeUnsupported({
+          composeId: typeof composeId === "string" ? composeId : undefined,
+          field: "adoption",
+        });
+      }
+      return yield* findInterrupted({
+        id,
+        instanceId,
+        environmentId: olds.environmentId,
+        name: olds.name,
+        owner: yield* currentOwner(fqn),
+        stamp,
+      });
+    }),
+
+    lookup: Effect.fn(function* ({ composeId }) {
+      const stamp = yield* (yield* Target).bind();
+      const live = yield* findCompose(composeId);
+      if (live === undefined) return undefined;
+      if (live.environment.project.organizationId !== stamp.organizationId) {
+        return yield* new ComposeOwnershipChanged({ composeId, reason: "organization" });
+      }
+      return { ...fresh(live, live.environmentId, stamp), rolloutPending: undefined };
+    }),
+
+    /**
+     * Every Compose an Alchemy stack created on the target, from any stack
+     * and stage: those whose description is a `created` marker naming the
+     * Compose's own id. Refuses unless `DOKPLOY_NUKE_ORIGIN` is the origin
+     * of the target.
+     */
+    list: Effect.fn(function* () {
+      const stamp = yield* (yield* Target).bind();
+      yield* checkNukeOrigin(stamp);
+      const environments = (yield* ProjectApi.all()).flatMap((project) => project.environments);
+      const listed = yield* Effect.forEach(environments, (environment) =>
+        Effect.map(environmentComposes(environment.environmentId), (entries) =>
+          entries.map((entry) => ({ entry, environmentId: environment.environmentId })),
+        ),
+      );
+      return listed.flat().flatMap(({ entry, environmentId }) => {
+        const marker = entry.description === null ? undefined : decodeMarker(entry.description);
+        if (marker?.origin !== "created" || marker.projectId !== entry.composeId) return [];
+        return [
+          {
+            ...fresh(entry, environmentId, stamp),
+            rolloutPending: undefined,
+            markerValue: entry.description!,
+          },
+        ];
+      });
+    }),
+
+    // Compose services go before the environments and projects that hold them.
+    nuke: { dependsOn: ["Dokploy.Project", "Dokploy.Environment"] },
+
+    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, olds, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new ComposeRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, TYPE, ComposeTypeChanged);
+      const target = yield* Target;
+      const stamp = yield* target.bind(output?.target);
+      const desired = yield* checkProps(news);
+      if (output !== undefined && news.environmentId !== output.environmentId) {
+        return yield* new ComposeReplacementRefused({
+          composeId: output.composeId,
+          reason: "environment",
+        });
+      }
+      const owner = yield* currentOwner(fqn);
+      // Props that were unresolved during the plan skip `read`, so the
+      // lookup for an interrupted create runs here too.
+      let current =
+        output ??
+        (yield* findInterrupted({
+          id,
+          instanceId,
+          environmentId: news.environmentId,
+          name: news.name,
+          owner,
+          stamp,
+        }));
+      if (current === undefined) {
+        yield* checkSingleNode(undefined);
+        const base = yield* appNameBase(id, instanceId);
+        yield* target.assertWritable;
+        const created = yield* ComposeApi.create({
+          name: news.name ?? base,
+          appName: base,
+          environmentId: news.environmentId,
+        });
+        current = {
+          ...fresh({ ...created, name: news.name ?? base }, news.environmentId, stamp),
+          neverDeployed: true,
+        };
+        yield* checkpointAttributes(fqn, TYPE, instanceId, current);
+      }
+      const input: Converge = { fqn, instanceId, news, olds, current, desired, owner, stamp };
+      return yield* converge(input).pipe(withComposeLock(stamp.origin, current.composeId));
+    }),
+
+    delete: Effect.fn(function* ({ id, fqn, instanceId, output, session, force }) {
+      yield* refuseTypeChange(fqn, TYPE, ComposeTypeChanged);
+      const target = yield* Target;
+      yield* target.bind(output.target);
+      const { composeId } = output;
+      yield* Effect.gen(function* () {
+        const live = yield* findCompose(composeId);
+        if (live === undefined) {
+          // Dokploy deletes the row before it takes the project down, so a
+          // delete that stopped part way may have left containers.
+          yield* awaitContainersGone(output.appName, session);
+          return;
+        }
+        if (force === true) {
+          // Nuke passes what `list` saw: a created marker naming this id.
+          const listed =
+            output.markerValue === undefined ? undefined : decodeMarker(output.markerValue);
+          if (
+            listed?.origin !== "created" ||
+            listed.projectId !== composeId ||
+            live.description !== output.markerValue
+          ) {
+            return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
+          }
+        } else if (output.markerValue !== undefined || (live.description ?? "") !== "") {
+          const expected = workloadMarker(yield* currentOwner(fqn), "created", composeId);
+          if (
+            (output.markerValue !== undefined && output.markerValue !== expected) ||
+            live.description !== expected
+          ) {
+            return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
+          }
+        } else if (!matchesBase(live.appName, yield* appNameBase(id, instanceId))) {
+          // A create interrupted before its marker leaves no witness but the
+          // generated name.
+          return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
+        }
+        yield* checkSingleNode(composeId);
+        yield* target.assertDeletable;
+        // A deploy still queued or running would bring the project up again
+        // after the delete, so it finishes first.
+        yield* drainCompose(dokployComposeReads, { composeId });
+        const fresher = yield* findCompose(composeId);
+        if (fresher === undefined) {
+          yield* awaitContainersGone(output.appName, session);
+          return;
+        }
+        if (fresher.description !== live.description) {
+          return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
+        }
+        yield* checkDependents(fresher, output.domains);
+        // `docker compose down` acts on every container in the project, so
+        // each must be this Compose's, or the project shown empty.
+        const containers = yield* projectInventory(dokployComposeReads, {
+          composeId,
+          appName: fresher.appName,
+          marker: fresher.description ?? "",
+          neverDeployed: output.neverDeployed === true,
+          withheld: "delete",
+        });
+        yield* checkProjectFiles(fresher, containers);
+        yield* ComposeApi.remove(composeId).pipe(
+          Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.void),
+        );
+        if ((yield* findCompose(composeId)) !== undefined) {
+          return yield* new ComposeDeleteUnconfirmed({ composeId });
+        }
+        yield* awaitContainersGone(fresher.appName, session);
+        if (output.volumes.length > 0) {
+          yield* session.note(
+            `Kept the volumes of Compose ${output.name}: ${output.volumes.join(", ")}. Remove them by hand when the data is no longer needed.`,
+          );
+        }
+      }).pipe(withComposeLock(output.target.origin, composeId));
+    }),
+  });
