@@ -257,6 +257,8 @@ export interface UpdateFields {
   readonly labelsSwarm?: Readonly<Record<string, string>> | null;
   readonly env?: Redacted.Redacted<string> | null;
   readonly password?: Redacted.Redacted<string>;
+  /** `null` makes Dokploy write its own rollback config, whose order is start-first. */
+  readonly rollbackConfigSwarm?: { readonly Parallelism: number; readonly Order: string } | null;
 }
 
 const toUpdate = ({ env, password, labelsSwarm, ...fields }: UpdateFields) => ({

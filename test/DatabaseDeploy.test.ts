@@ -488,10 +488,6 @@ describe("databaseRollout", () => {
       "update-order",
       { settings: { ...service(3).settings, updateConfig: { Order: "start-first" } } },
     ],
-    [
-      "rollback-order",
-      { settings: { ...service(3).settings, rollbackConfig: { Order: "start-first" } } },
-    ],
   ] as const)("refuses a %s service before sending anything", ([reason, change]) =>
     Effect.gen(function* () {
       const { reads, send, sends } = scripted(() => ({ service: service(3, change) }));
@@ -501,6 +497,29 @@ describe("databaseRollout", () => {
       });
       expect(sends()).toBe(0);
     }),
+  );
+
+  it.effect(
+    "deploys over the start-first rollback Dokploy writes by default, which the deploy replaces",
+    () =>
+      Effect.gen(function* () {
+        const warm = warmWorld();
+        const dokployDefault = { Parallelism: 1, Order: "start-first" };
+        const { reads, send, sends } = scripted((sent) => {
+          const frame = warm(sent);
+          return sent === undefined && frame.service !== undefined && frame.service !== "absent"
+            ? {
+                ...frame,
+                service: {
+                  ...frame.service,
+                  settings: { ...frame.service.settings, rollbackConfig: dokployDefault },
+                },
+              }
+            : frame;
+        });
+        expect(Exit.isSuccess(yield* run(reads, send))).toBe(true);
+        expect(sends()).toBe(1);
+      }),
   );
 
   it.effect("sends nothing while the service can be neither found nor shown absent", () =>
@@ -593,6 +612,24 @@ describe("the expected spec", () => {
     ["port", { ports: [{ published: 30081, target: 6379, protocol: "tcp", publishMode: "host" }] }],
     ["the data mount", { mounts: [{ type: "volume", source: "other-data", target: "/data" }] }],
     ["the owner label", { labels: { [DockerApi.OWNER_LABEL]: DB, [MARKER_LABEL]: "someone" } }],
+    [
+      "update order",
+      {
+        settings: {
+          ...service(4).settings,
+          updateConfig: { Parallelism: 1, Order: "start-first" },
+        },
+      },
+    ],
+    [
+      "rollback order",
+      {
+        settings: {
+          ...service(4).settings,
+          rollbackConfig: { Parallelism: 1, Order: "start-first" },
+        },
+      },
+    ],
   ] as const)("fails a service with another %s as config-changed", ([, change]) =>
     Effect.gen(function* () {
       const { reads, send } = scripted(world(change));

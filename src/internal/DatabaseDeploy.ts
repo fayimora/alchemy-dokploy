@@ -58,7 +58,7 @@ const FAILURE_TAILS: Record<DatabaseFailureReason, (failures: number) => string>
   "rolled-back": () => "Swarm rolled the update back to the previous version.",
   "update-paused": () => "Swarm paused the update.",
   "config-changed": () =>
-    "The service runs another image, replica count, command, arguments, env, published ports, data mount or owner label than this deploy expected, so the config changed after it was written.",
+    "The service runs another image, replica count, command, arguments, env, published ports, data mount, owner label or update or rollback order than this deploy expected, so the config changed after it was written. A rollback order other than stop-first, which Dokploy writes when the database sets none, could run two copies of the database on one data volume.",
   "crash-loop": (failures) => `The new version failed ${failures} times.`,
 };
 
@@ -124,7 +124,7 @@ export class DatabaseDeployTimedOut extends Data.TaggedError("Dokploy.DatabaseDe
   }
 }
 
-export type UnsupportedServiceReason = "stopped" | "replicas" | "update-order" | "rollback-order";
+export type UnsupportedServiceReason = "stopped" | "replicas" | "update-order";
 
 const UNSUPPORTED_TAILS: Record<UnsupportedServiceReason, string> = {
   stopped: "It is stopped, and a deploy would start it. Start it in the dashboard, or leave it.",
@@ -132,8 +132,6 @@ const UNSUPPORTED_TAILS: Record<UnsupportedServiceReason, string> = {
     "It does not run exactly one replica in replicated mode, and two copies of a database must never share its data.",
   "update-order":
     "Its update order is not stop-first, so an update would run two copies of the database on one data volume.",
-  "rollback-order":
-    "Its rollback order is not stop-first, so a rollback would run two copies of the database on one data volume.",
 };
 
 /** The database's Swarm service is in a state this provider does not deploy over. Nothing was sent. */
@@ -305,7 +303,16 @@ export type DatabaseVerdict =
 const proceed = (memory: DatabaseMemory): DatabaseVerdict => ({ _tag: "Continue", memory });
 const fail = (error: DatabaseRolloutFailure): DatabaseVerdict => ({ _tag: "Failed", error });
 
-/** Whether the service runs `expected`. Env and arguments are compared without being read out anywhere else. */
+// Docker's own order, when the spec sets none, is stop-first.
+const stopFirst = (config: Readonly<Record<string, unknown>> | undefined) =>
+  (config?.Order ?? "stop-first") === "stop-first";
+
+/**
+ * Whether the service runs `expected`, and updates and rolls back
+ * stop-first. A rollback of this deploy follows the rollback order this
+ * deploy wrote. Env and arguments are compared without being read out
+ * anywhere else.
+ */
 const runsSpec = (service: Service, expected: ExpectedSpec) =>
   service.image === expected.image &&
   service.replicas === 1 &&
@@ -320,7 +327,9 @@ const runsSpec = (service: Service, expected: ExpectedSpec) =>
       mount.source === expected.mount.source &&
       mount.target === expected.mount.target,
   ) &&
-  service.labels[MARKER_LABEL] === expected.marker;
+  service.labels[MARKER_LABEL] === expected.marker &&
+  stopFirst(service.settings.updateConfig) &&
+  stopFirst(service.settings.rollbackConfig);
 
 /**
  * One step of the waiter: judge a poll's reads against what earlier polls
@@ -484,16 +493,14 @@ const classify = <E extends { readonly _tag: string }>(
     : { _tag: "Outcome", outcome: "unknown" };
 };
 
+// The rollback order is not checked here: Dokploy writes start-first
+// whenever the database sets none, so the deploy that writes stop-first
+// would be refused. The caller checks what the row will write, and the
+// verdict checks what the deploy wrote.
 const unsupported = (service: Service): UnsupportedServiceReason | undefined => {
   if (service.replicas === 0) return "stopped";
   if (service.replicas !== 1) return "replicas";
-  // Docker's own order, when the spec sets none, is stop-first.
-  if ((service.settings.updateConfig?.Order ?? "stop-first") !== "stop-first") {
-    return "update-order";
-  }
-  return (service.settings.rollbackConfig?.Order ?? "stop-first") === "stop-first"
-    ? undefined
-    : "rollback-order";
+  return stopFirst(service.settings.updateConfig) ? undefined : "update-order";
 };
 
 /**
@@ -502,9 +509,11 @@ const unsupported = (service: Service): UnsupportedServiceReason | undefined => 
  * once and never again: a deadline fails with
  * {@link DatabaseDeployTimedOut} and leaves the next run to deploy. A
  * service that can be neither found nor shown absent fails with
- * {@link ServiceUnverifiable}, and a stopped one, or one whose update or
- * rollback is not stop-first, with {@link DatabaseServiceUnsupported};
- * nothing is sent either way. Dokploy's refusal fails with the send's own
+ * {@link ServiceUnverifiable}, and a stopped one, or one whose update is
+ * not stop-first, with {@link DatabaseServiceUnsupported}; nothing is sent
+ * either way. The caller checks, before the send, that the row's
+ * `rollbackConfigSwarm` orders stop-first: Dokploy writes start-first when
+ * it is `null`. Dokploy's refusal fails with the send's own
  * error.
  */
 export const databaseRollout = <E, R, E2 extends { readonly _tag: string }, R2>(

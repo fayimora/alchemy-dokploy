@@ -394,10 +394,21 @@ describe("update", () => {
       ]);
       const cleared = yield* sending(
         { "postgres.update": fixture("postgres.update.labels") },
-        DatabaseApi.update("postgres", "p1", { description: null, env: null, labelsSwarm: null }),
+        DatabaseApi.update("postgres", "p1", {
+          description: null,
+          env: null,
+          labelsSwarm: null,
+          rollbackConfigSwarm: { Parallelism: 1, Order: "stop-first" },
+        }),
       );
       expect(cleared.bodies["postgres.update"]).toEqual([
-        { postgresId: "p1", description: null, env: null, labelsSwarm: null },
+        {
+          postgresId: "p1",
+          description: null,
+          env: null,
+          labelsSwarm: null,
+          rollbackConfigSwarm: { Parallelism: 1, Order: "stop-first" },
+        },
       ]);
     }),
   );
