@@ -921,11 +921,32 @@ describe("Application delete", () => {
     }),
   );
 
-  it.effect("does nothing for a candidate whose adoption never completed", () =>
+  it.effect.each([
+    ["no label", { team: "web" }],
+    [
+      "another owner's label",
+      { [MARKER_LABEL]: workloadMarker({ ...owner, stage: "prod" }, "adopted", "a1") },
+    ],
+    ["this resource's created marker", { [MARKER_LABEL]: created }],
+    ["the marker for another id", { [MARKER_LABEL]: workloadMarker(owner, "adopted", "a0") }],
+  ] as const)("leaves a candidate with %s untouched", ([, labels]) =>
     Effect.gen(function* () {
-      const fake = instance(routes());
+      const fake = instance(routes(detail({ labelsSwarm: labels })));
       yield* destroy(candidate).pipe(provide(fake));
-      expect(fake.calls["application.one"]).toBe(undefined);
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("removes only the label an interrupted adoption of a candidate wrote", () =>
+    Effect.gen(function* () {
+      const fake = instance(
+        routes(detail({ labelsSwarm: { team: "web", [MARKER_LABEL]: adopted } })),
+      );
+      yield* destroy(candidate).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", labelsSwarm: { team: "web" } },
+      ]);
     }),
   );
 

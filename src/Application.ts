@@ -228,8 +228,8 @@ export interface ApplicationAttributes {
   adopted: boolean;
   /**
    * Whether the claim is complete. An application found for adoption is
-   * only a candidate until its first deploy writes the label, and destroy
-   * never acts on a candidate.
+   * only a candidate until its first deploy writes the label. Destroy
+   * keeps a candidate and removes only a label its interrupted claim wrote.
    */
   claimed: boolean;
 }
@@ -1535,13 +1535,27 @@ export const ApplicationProvider = () =>
       yield* target.bind(output.target);
       yield* releaseClaim(TYPE, fqn, output.target, output.applicationId);
       const kept = keptOnDestroy(output);
-      if (kept === "unclaimed") {
-        yield* session.note(`Left application ${output.name} alone: its adoption never completed.`);
-        return;
-      }
       yield* Effect.gen(function* () {
         const live = yield* findApplication(output.applicationId);
         if (live === undefined) return;
+        if (kept === "unclaimed") {
+          // An adoption interrupted after its label write leaves the label
+          // with no state to prove it. Only that exact label goes, and the
+          // application stays.
+          const owner = yield* currentOwner(fqn);
+          const left = workloadMarker(owner, "adopted", live.applicationId);
+          if (markerLabel(live.labelsSwarm) === left) {
+            yield* target.assertDeletable;
+            yield* ApplicationApi.update({
+              applicationId: live.applicationId,
+              labelsSwarm: withoutMarker(live.labelsSwarm),
+            });
+          }
+          yield* session.note(
+            `Left application ${output.name} alone: its adoption never completed.`,
+          );
+          return;
+        }
         if (kept === "adopted") {
           // Only the label goes, and only while it is the one this
           // resource wrote.
