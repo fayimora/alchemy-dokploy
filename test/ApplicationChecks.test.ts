@@ -218,6 +218,31 @@ describe("checkProps", () => {
     ["placement.platforms", { placement: { platforms: [{ architecture: "arm64" } as never] } }],
     ["placement.maxReplicas", { placement: { maxReplicas: -1 } }],
     ["stopGracePeriod", { stopGracePeriod: "Infinity" as never }],
+    // A misspelled field would be dropped and its Docker default written.
+    ["healthCheck.command", { healthCheck: { test: ["NONE"], command: "x" } as never }],
+    [
+      "restartPolicy.maxAttempt",
+      { restartPolicy: { condition: "on-failure", maxAttempt: 3 } as never },
+    ],
+    [
+      "updateConfig.monitr",
+      { updateConfig: { parallelism: 1, order: "stop-first", monitr: 1 } as never },
+    ],
+    [
+      "rollbackConfig.failure_action",
+      { rollbackConfig: { parallelism: 1, order: "stop-first", failure_action: "pause" } as never },
+    ],
+    ["placement.constraint", { placement: { constraint: ["node.role==manager"] } as never }],
+    [
+      "placement.preferences.Spread",
+      { placement: { preferences: [{ spread: "node.labels.zone", Spread: "x" }] } as never },
+    ],
+    [
+      "placement.platforms.variant",
+      {
+        placement: { platforms: [{ architecture: "arm64", os: "linux", variant: "v8" }] } as never,
+      },
+    ],
   ] as const)("refuses an invalid Swarm setting %s", ([field, change]) =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(checkProps({ ...props, ...change }));

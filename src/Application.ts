@@ -1006,6 +1006,18 @@ const isText = (value: unknown): value is string =>
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/**
+ * Fail on a key of `value` that `keys` does not name. A setting is
+ * projected onto its known fields, so a misspelled one would otherwise be
+ * dropped and Docker's default written in its place.
+ */
+const knownFields = (field: string, value: object, keys: ReadonlyArray<string>) => {
+  const unknown = Object.keys(value).find((key) => !keys.includes(key));
+  return unknown === undefined
+    ? Effect.void
+    : Effect.fail(invalid(`${field}.${unknown}`, "is not a known field"));
+};
+
 /** The fields that are not `undefined`, as Dokploy stores a Swarm setting. */
 const columnOf = (fields: Record<string, unknown>) =>
   Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
@@ -1023,6 +1035,13 @@ const isCanonicalTest = (test: unknown) => {
 };
 
 const checkHealthCheck = Effect.fn(function* (check: ApplicationHealthCheck) {
+  yield* knownFields("healthCheck", check, [
+    "test",
+    "interval",
+    "timeout",
+    "startPeriod",
+    "retries",
+  ]);
   if (!isCanonicalTest(check.test)) {
     return yield* invalid(
       "healthCheck.test",
@@ -1039,6 +1058,7 @@ const checkHealthCheck = Effect.fn(function* (check: ApplicationHealthCheck) {
 });
 
 const checkRestartPolicy = Effect.fn(function* (policy: ApplicationRestartPolicy) {
+  yield* knownFields("restartPolicy", policy, ["condition", "delay", "maxAttempts", "window"]);
   return columnOf({
     Condition: yield* oneOf("restartPolicy.condition", policy.condition, [
       "none",
@@ -1055,6 +1075,14 @@ const checkUpdateConfig = Effect.fn(function* (
   field: "updateConfig" | "rollbackConfig",
   config: ApplicationUpdateConfig | ApplicationRollbackConfig,
 ) {
+  yield* knownFields(field, config, [
+    "parallelism",
+    "order",
+    "delay",
+    "failureAction",
+    "monitor",
+    "maxFailureRatio",
+  ]);
   const ratio = config.maxFailureRatio;
   if (ratio !== undefined && !(typeof ratio === "number" && ratio >= 0 && ratio <= 1)) {
     return yield* invalid(`${field}.maxFailureRatio`, "must be a number from 0 to 1");
@@ -1075,6 +1103,12 @@ const checkUpdateConfig = Effect.fn(function* (
 });
 
 const checkPlacementSetting = Effect.fn(function* (placement: ApplicationPlacement) {
+  yield* knownFields("placement", placement, [
+    "constraints",
+    "preferences",
+    "maxReplicas",
+    "platforms",
+  ]);
   const { constraints, preferences, platforms } = placement;
   if (constraints !== undefined && !(Array.isArray(constraints) && constraints.every(isText))) {
     return yield* invalid("placement.constraints", "must be a list of constraints");
@@ -1093,6 +1127,11 @@ const checkPlacementSetting = Effect.fn(function* (placement: ApplicationPlaceme
     )
   ) {
     return yield* invalid("placement.platforms", "must be a list of { architecture, os } objects");
+  }
+  for (const item of preferences ?? [])
+    yield* knownFields("placement.preferences", item, ["spread"]);
+  for (const item of platforms ?? []) {
+    yield* knownFields("placement.platforms", item, ["architecture", "os"]);
   }
   return columnOf({
     Constraints: constraints && [...constraints],
