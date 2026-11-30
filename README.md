@@ -2,11 +2,11 @@
 
 A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), built on the `@distilled.cloud/dokploy` SDK.
 
-**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project`, `Dokploy.Environment`, `Dokploy.ProjectTag`, `Dokploy.Application`, `Dokploy.Domain`, `Dokploy.Postgres` and `Dokploy.MySQL`. Nothing is published to npm.
+**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project`, `Dokploy.Environment`, `Dokploy.ProjectTag`, `Dokploy.Application`, `Dokploy.Domain`, `Dokploy.Postgres`, `Dokploy.MySQL` and `Dokploy.MariaDB`. Nothing is published to npm.
 
 ## Package exports
 
-`alchemy-dokploy` exports the eight resources with their props, attributes and lookup types, `providers()`, the `DokployAuth` layer and the error classes a caller can catch or match by tag; `src/index.ts` lists them. `alchemy-dokploy/Contributions` is there for the alchemy CLI, which finds it through `alchemy.contributes` in `package.json`. No other path in the package can be imported.
+`alchemy-dokploy` exports the nine resources with their props, attributes and lookup types, `providers()`, the `DokployAuth` layer and the error classes a caller can catch or match by tag; `src/index.ts` lists them. `alchemy-dokploy/Contributions` is there for the alchemy CLI, which finds it through `alchemy.contributes` in `package.json`. No other path in the package can be imported.
 
 ## Resources
 
@@ -209,6 +209,25 @@ const db = yield* Dokploy.MySQL("Db", {
 - **Password.** A password change runs through Dokploy's `changePassword` for the user, never root: Dokploy runs `ALTER USER` as root with the row's root password. It does not need the user's old password, so the next deploy can send it again after a lost answer.
 - **Startup.** MySQL's first start initializes the data directory and can take 15 seconds or more after the task runs. A verified deploy does not mean the server accepts connections yet.
 - **Attributes.** As for Postgres, with `mysqlId` and `port` 3306. Neither password reaches attributes, a lookup or an error.
+
+### `Dokploy.MariaDB`
+
+A MariaDB database that runs the official `mariadb` image, with its data in a Docker volume on `/var/lib/mysql`. It works as `Dokploy.MySQL` does, `rootPassword` and the password change included, except for what follows.
+
+```ts
+const db = yield* Dokploy.MariaDB("Db", {
+  environmentId: project.defaultEnvironmentId,
+  image: "mariadb:11.4.5",
+  databaseName: "app",
+  databaseUser: "app",
+  password: yield* Config.Redacted("DB_PASSWORD"),
+  rootPassword: yield* Config.Redacted("DB_ROOT_PASSWORD"),
+});
+```
+
+- **Props.** `image` must be `mariadb:<major>.<minor>.<patch>`, with an optional `-<variant>` suffix such as `-noble`, from MariaDB 10.6 on: Dokploy gives the container only the `MARIADB_` settings and changes passwords with the `mariadb` client, which older images may not read or ship. The image is always required. Dokploy's own default, `mariadb:6`, cannot be pulled, and floating tags such as `mariadb:11.4` are refused. `databaseUser` must not be `root`, which the image refuses to create. Env keys that start with `MARIADB_` or `MYSQL_` are refused, since the image reads both.
+- **Image changes.** A release series is the first two numbers of the version, such as `10.11` or `11.4`. The image moves only up within its series and variant; `mariadb:11.8.2` over `mariadb:11.4.5` fails with `DatabaseImageChangeRefused` (reason `series`). A later series upgrades the data directory, which MariaDB cannot take back.
+- **Attributes.** As for Postgres, with `mariadbId` and `port` 3306.
 
 ### Errors
 
