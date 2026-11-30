@@ -698,6 +698,40 @@ describe("Compose destroy", () => {
       }),
   );
 
+  for (const [title, change, expected] of [
+    [
+      "a stack",
+      { composeType: "stack" },
+      { _tag: "Dokploy.ComposeUnsupported", field: "composeType" },
+    ],
+    [
+      "bound to a remote server",
+      { serverId: "srv1" },
+      { _tag: "Dokploy.ComposeUnsupported", field: "serverId" },
+    ],
+    [
+      "part of another environment",
+      { environmentId: "e2" },
+      { _tag: "Dokploy.ComposeOwnershipChanged", reason: "environment" },
+    ],
+  ] as const) {
+    test.provider(`deletes nothing that became ${title} while earlier deploys drained`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        const row = fake.rows.get("cmp1")!;
+        const kept = Object.fromEntries(Object.keys(change).map((key) => [key, row[key]]));
+        onCall("deployment.queueList", 1, () => Object.assign(row, change));
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject(expected);
+        expect(fake.writes()).not.toContain("compose.delete");
+        delete fake.intercepts["deployment.queueList"];
+        Object.assign(row, kept);
+        yield* stack.destroy();
+      }),
+    );
+  }
+
   test.provider("deletes nothing whose description no longer is this resource's marker", (stack) =>
     Effect.gen(function* () {
       fake.reset();

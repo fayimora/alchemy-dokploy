@@ -212,7 +212,7 @@ export class ComposeInvalidProps extends Data.TaggedError("Dokploy.ComposeInvali
   }
 }
 
-/** The live Compose uses something this provider does not manage, or the props ask for one. Nothing was written. */
+/** The live Compose uses something this provider does not manage, or the props ask for one. Nothing was written or deleted. */
 export class ComposeUnsupported extends Data.TaggedError("Dokploy.ComposeUnsupported")<{
   /** `undefined` for a Compose this resource has not created. */
   readonly composeId: string | undefined;
@@ -245,7 +245,7 @@ export class ComposeUnsupported extends Data.TaggedError("Dokploy.ComposeUnsuppo
       composePath: "keeps its file at another path than ./docker-compose.yml",
       createEnvFile: "does not write its env to a .env file, and the props leave the env alone",
     }[this.field];
-    return `Dokploy Compose ${this.composeId} ${what}, which this provider does not support, so nothing was written.`;
+    return `Dokploy Compose ${this.composeId} ${what}, which this provider does not support, so nothing was written or deleted.`;
   }
 }
 
@@ -1469,6 +1469,15 @@ export const ComposeProvider = () =>
         }
         if (fresher.description !== live.description) {
           return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
+        }
+        // Dokploy takes down what the row describes: a stack, or a project
+        // on another server, is not the one whose containers are read here.
+        yield* checkPlacement(fresher, output.environmentId, output.target);
+        if (fresher.serverId !== null) {
+          return yield* new ComposeUnsupported({ composeId, field: "serverId" });
+        }
+        if (fresher.composeType !== "docker-compose") {
+          return yield* new ComposeUnsupported({ composeId, field: "composeType" });
         }
         yield* checkDependents(fresher, output.domains);
         // `docker compose down` acts on every container in the project, so
