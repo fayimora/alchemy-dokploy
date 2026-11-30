@@ -25,7 +25,14 @@ import {
   withApplicationLock,
   type RolloutSucceeded,
 } from "./internal/Deploy.ts";
-import { droppedEnvKeys, envChange, prepareEnv, sameEnv, type EnvMap } from "./internal/Env.ts";
+import {
+  droppedEnvKeys,
+  envChange,
+  prepareEnv,
+  sameEnv,
+  swarmEnv,
+  type EnvMap,
+} from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import {
@@ -1140,6 +1147,13 @@ const converge = Effect.fn(function* (input: Converge) {
         logicalId: input.fqn,
         image: desired.image,
         replicas: desired.replicas,
+        config: {
+          command: desired.command,
+          args: desired.args,
+          resources: desired.resources,
+          env: env === undefined ? undefined : swarmEnv(env.text),
+          ports: desired.ports,
+        },
         timeout: desired.timeout,
         settle: desired.settle,
       });

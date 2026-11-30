@@ -3,7 +3,13 @@ import { Effect } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DockerApi from "../../src/api/docker.ts";
 import * as ProjectApi from "../../src/api/project.ts";
-import { drain, dokployReads, rollout, withApplicationLock } from "../../src/internal/Deploy.ts";
+import {
+  drain,
+  dokployReads,
+  rollout,
+  withApplicationLock,
+  type RolloutInput,
+} from "../../src/internal/Deploy.ts";
 import { apiClients } from "../../src/Providers.ts";
 import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 
@@ -55,7 +61,11 @@ const withApplication = <A, E, R>(
     }).pipe(Effect.ensuring(ProjectApi.remove(project.projectId).pipe(Effect.orDie)));
   });
 
-const deploy = (application: ApplicationApi.ApplicationRow, image: string) =>
+const deploy = <E = never, R = never>(
+  application: ApplicationApi.ApplicationRow,
+  image: string,
+  extra: Pick<RolloutInput<E, R>, "config" | "afterBaseline"> = {},
+) =>
   Effect.gen(function* () {
     const drained = yield* drain(dokployReads, {
       applicationId: application.applicationId,
@@ -69,6 +79,7 @@ const deploy = (application: ApplicationApi.ApplicationRow, image: string) =>
       replicas: 1,
       timeout: "2 minutes",
       settle: "3 seconds",
+      ...extra,
     });
   }).pipe(withApplicationLock(ORIGIN, application.applicationId));
 
@@ -120,6 +131,44 @@ test.provider(
           status: "done",
           exitCode: 1,
         });
+      }),
+    ),
+  { timeout: 180_000 },
+);
+
+test.provider(
+  "fails a deploy that runs arguments written after the config as a config change",
+  () =>
+    withApplication("args", "traefik/whoami:v1.10", {}, (application) =>
+      Effect.gen(function* () {
+        const { applicationId } = application;
+        const error = yield* failure(
+          deploy(application, "traefik/whoami:v1.10", {
+            config: {
+              command: null,
+              args: null,
+              resources: {
+                memoryLimit: null,
+                memoryReservation: null,
+                cpuLimit: null,
+                cpuReservation: null,
+              },
+              env: undefined,
+              ports: undefined,
+            },
+            // A dashboard edit after this deploy wrote its config; the job
+            // Dokploy runs reads the row and deploys the edit.
+            afterBaseline: Effect.asVoid(
+              ApplicationApi.update({ applicationId, args: ["--port", "8080"] }),
+            ),
+          }),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DeploymentFailed",
+          reason: "config-changed",
+          status: "done",
+        });
+        expect((yield* DockerApi.service(application.appName))?.args).toEqual(["--port", "8080"]);
       }),
     ),
   { timeout: 180_000 },

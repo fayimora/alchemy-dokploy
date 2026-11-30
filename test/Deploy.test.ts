@@ -18,6 +18,7 @@ import {
   type Observation,
   type Policy,
   type RolloutInput,
+  type RuntimeConfig,
   type Verdict,
 } from "../src/internal/Deploy.ts";
 import { against, failAgainst, fixtureReply } from "./fakeDokploy.ts";
@@ -54,11 +55,23 @@ const job = (id: string, title: string, state = "waiting"): QueueJob => ({
   data: { applicationId: APP, titleLog: title },
 });
 
+const NO_LIMITS = {
+  memoryLimit: null,
+  memoryReservation: null,
+  cpuLimit: null,
+  cpuReservation: null,
+};
+
 const service = (forceUpdate: number, change: Partial<Service> = {}): Service => ({
   forceUpdate,
   image: IMAGE,
   replicas: 1,
   updateState: undefined,
+  command: null,
+  args: null,
+  resources: NO_LIMITS,
+  env: Redacted.make([]),
+  ports: [],
   ...change,
 });
 
@@ -327,14 +340,78 @@ describe("judge", () => {
     ["another replica count", { service: service(0, { replicas: 2 }) }],
     ["global mode", { service: service(0, { replicas: undefined }) }],
     ["another image on a running task", { specs: [spec("t1", 0, STARTED + 500, "busybox:1.37")] }],
-  ] as const)("reports %s as a config change", (_, change) => {
+  ] as const)("fails %s as a config change", (_, change) => {
     const verdict = last(judgeAll([observe({ ...healthy(), ...change })]));
     expect(errorOf(verdict)).toMatchObject({
-      _tag: "Dokploy.DeploymentAmbiguous",
-      cause: "config-changed",
+      _tag: "Dokploy.DeploymentFailed",
+      reason: "config-changed",
       deploymentId: "d1",
-      ownStatus: "done",
+      status: "done",
     });
+  });
+
+  const config: RuntimeConfig = {
+    command: "/whoami",
+    args: ["--port", "80"],
+    resources: { ...NO_LIMITS, memoryLimit: "268435456", cpuLimit: "500000000" },
+    env: Redacted.make(["MODE=new", "TOKEN=secret-value"]),
+    ports: [{ published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
+  };
+  const running = service(0, {
+    command: "/whoami",
+    args: ["--port", "80"],
+    resources: config.resources,
+    env: Redacted.make(["MODE=new", "TOKEN=secret-value"]),
+    ports: [
+      { published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" },
+      { published: 30090, target: 90, protocol: "tcp", publishMode: "ingress" },
+    ],
+  });
+
+  it("succeeds when the service runs the config, among ports it does not manage", () => {
+    const verdicts = judgeAll(repeat(11, observe({ ...healthy(), service: running })), {
+      policy: policy({ config }),
+    });
+    expect(last(verdicts)._tag).toBe("Succeeded");
+  });
+
+  it.each([
+    ["another command", { command: "/other" }],
+    ["no command", { command: null }],
+    ["other arguments", { args: ["--port", "8080"] }],
+    ["no arguments", { args: null }],
+    ["another memory limit", { resources: { ...config.resources, memoryLimit: "1" } }],
+    ["another CPU limit", { resources: { ...config.resources, cpuLimit: null } }],
+    ["a memory reservation", { resources: { ...config.resources, memoryReservation: "1" } }],
+    ["a CPU reservation", { resources: { ...config.resources, cpuReservation: "1" } }],
+    ["another env value", { env: Redacted.make(["MODE=old", "TOKEN=secret-value"]) }],
+    ["another env key", { env: Redacted.make(["MODE=new", "OTHER=secret-value"]) }],
+    [
+      "another published port",
+      { ports: [{ published: 30081, target: 80, protocol: "tcp", publishMode: "ingress" }] },
+    ],
+    [
+      "another target port",
+      { ports: [{ published: 30080, target: 8080, protocol: "tcp", publishMode: "ingress" }] },
+    ],
+  ] as const)("fails a service with %s as a config change", (_, change) => {
+    const verdict = last(
+      judgeAll([observe({ ...healthy(), service: { ...running, ...change } })], {
+        policy: policy({ config }),
+      }),
+    );
+    const error = errorOf(verdict);
+    expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", reason: "config-changed" });
+    expect(`${error?.message} ${JSON.stringify(error)}`).not.toContain("secret-value");
+  });
+
+  it("leaves the env and ports unchecked when the config does not manage them", () => {
+    const loose = { ...config, env: undefined, ports: undefined };
+    const other = { ...running, env: Redacted.make(["MODE=old"]), ports: [] };
+    const verdicts = judgeAll(repeat(11, observe({ ...healthy(), service: other })), {
+      policy: policy({ config: loose }),
+    });
+    expect(last(verdicts)._tag).toBe("Succeeded");
   });
 
   it("reports a service updated past our deploy as a competing deploy", () => {

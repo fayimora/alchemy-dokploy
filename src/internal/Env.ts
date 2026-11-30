@@ -145,3 +145,16 @@ export const sameEnv = (live: Redacted.Redacted<string>, env: EnvMap): boolean =
     keys.every((key) => parsed[key] === plainValue(env[key]!))
   );
 };
+
+/**
+ * The env as Dokploy hands it to Swarm: `KEY=value` for each variable
+ * Dokploy's parser reads in the stored string, sorted, redacted.
+ */
+export const swarmEnv = (
+  env: Redacted.Redacted<string>,
+): Redacted.Redacted<ReadonlyArray<string>> =>
+  Redacted.make(
+    Object.entries(parse(Redacted.value(env)))
+      .map(([key, value]) => `${key}=${value}`)
+      .toSorted(),
+  );

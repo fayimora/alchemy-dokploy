@@ -1,5 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Data, Effect, Schema, SchemaGetter } from "effect";
+import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { Timestamp } from "./deployment.ts";
 import { UnexpectedResponse } from "./errors.ts";
 import { query, type ErrorRule } from "./operation.ts";
@@ -41,12 +41,24 @@ const ForceUpdate = Schema.optional(Schema.Number).pipe(
 );
 
 // Inspection holds the env, secrets included, under `ContainerSpec.Env`.
-// These schemas never name it, so it is dropped while decoding.
+// The service's is decoded straight into `Redacted`; the task schema never
+// names it, so it is dropped while decoding.
+
+// Docker leaves out a limit that is not set.
+const Resources = Schema.optional(
+  Schema.Struct({
+    NanoCPUs: Schema.optional(Schema.Number),
+    MemoryBytes: Schema.optional(Schema.Number),
+  }),
+);
 
 /**
  * `docker inspect` of a Swarm service. Fixtures:
  * `deploy/docker.getConfig.service-fresh.json`, `service-update.json`,
- * `service-rollback-first.json`, `service-rollback.json`.
+ * `service-rollback-first.json`, `service-rollback.json`. The fixtures
+ * record the shape of the env and limits but keep no values; Dokploy writes
+ * `ContainerSpec.Command`, `Args` and `Env` and `TaskTemplate.Resources`
+ * in `mechanizeDockerContainer` (v0.31.4).
  */
 const ServiceInspect = Schema.Struct({
   Spec: Schema.Struct({
@@ -56,8 +68,28 @@ const ServiceInspect = Schema.Struct({
     }),
     TaskTemplate: Schema.Struct({
       ForceUpdate,
-      ContainerSpec: Schema.Struct({ Image: Schema.String }),
+      ContainerSpec: Schema.Struct({
+        Image: Schema.String,
+        Command: Schema.optional(Schema.Array(Schema.String)),
+        Args: Schema.optional(Schema.Array(Schema.String)),
+        Env: Schema.optional(Schema.RedactedFromValue(Schema.Array(Schema.String))),
+      }),
+      Resources: Schema.optional(Schema.Struct({ Limits: Resources, Reservations: Resources })),
     }),
+    EndpointSpec: Schema.optional(
+      Schema.Struct({
+        Ports: Schema.optional(
+          Schema.Array(
+            Schema.Struct({
+              Protocol: Schema.optional(Schema.String),
+              TargetPort: Schema.optional(Schema.Number),
+              PublishedPort: Schema.optional(Schema.Number),
+              PublishMode: Schema.optional(Schema.String),
+            }),
+          ),
+        ),
+      }),
+    ),
   }),
   UpdateStatus: Schema.optional(Schema.Struct({ State: Schema.String })),
 });
@@ -85,6 +117,22 @@ const TaskLine = Schema.Struct({
   error: Schema.String,
 });
 
+/** Swarm limits as Dokploy stores them: decimal bytes and NanoCPUs, or `null` when unset. */
+export interface Limits {
+  readonly memoryLimit: string | null;
+  readonly memoryReservation: string | null;
+  readonly cpuLimit: string | null;
+  readonly cpuReservation: string | null;
+}
+
+/** A port the service publishes. */
+export interface PublishedPort {
+  readonly published: number;
+  readonly target: number;
+  readonly protocol: string;
+  readonly publishMode: string;
+}
+
 /** A Swarm service as the waiter reads it. */
 export interface Service {
   /** `Spec.TaskTemplate.ForceUpdate`. Dokploy raises it by one on every deploy. */
@@ -94,6 +142,14 @@ export interface Service {
   readonly replicas: number | undefined;
   /** `UpdateStatus.State`, or `undefined` before the service's first update. */
   readonly updateState: string | undefined;
+  /** The entrypoint's words joined by spaces, as Dokploy stores them, or `null` for the image's. */
+  readonly command: string | null;
+  /** The arguments, or `null` for the image's. */
+  readonly args: ReadonlyArray<string> | null;
+  readonly resources: Limits;
+  /** The container env, one `KEY=value` each, sorted. It holds secrets: compare it, never show it. */
+  readonly env: Redacted.Redacted<ReadonlyArray<string>>;
+  readonly ports: ReadonlyArray<PublishedPort>;
 }
 
 /** A task's spec. It never changes for a task id. */
@@ -120,6 +176,43 @@ export interface Task {
 
 const unexpected = (operation: string, path: string) =>
   Effect.fail(new UnexpectedResponse({ operation, path }));
+
+const limit = (value: number | undefined) =>
+  value === undefined || value === 0 ? null : String(value);
+
+const toService = (inspect: typeof ServiceInspect.Type): Service => {
+  const { TaskTemplate, Mode, EndpointSpec } = inspect.Spec;
+  const { ContainerSpec, Resources } = TaskTemplate;
+  return {
+    forceUpdate: TaskTemplate.ForceUpdate,
+    image: ContainerSpec.Image,
+    replicas: Mode.Replicated?.Replicas,
+    updateState: inspect.UpdateStatus?.State,
+    command:
+      ContainerSpec.Command === undefined || ContainerSpec.Command.length === 0
+        ? null
+        : ContainerSpec.Command.join(" "),
+    args:
+      ContainerSpec.Args === undefined || ContainerSpec.Args.length === 0
+        ? null
+        : ContainerSpec.Args,
+    resources: {
+      memoryLimit: limit(Resources?.Limits?.MemoryBytes),
+      memoryReservation: limit(Resources?.Reservations?.MemoryBytes),
+      cpuLimit: limit(Resources?.Limits?.NanoCPUs),
+      cpuReservation: limit(Resources?.Reservations?.NanoCPUs),
+    },
+    env: Redacted.make(
+      ContainerSpec.Env === undefined ? [] : Redacted.value(ContainerSpec.Env).toSorted(),
+    ),
+    ports: (EndpointSpec?.Ports ?? []).map((port) => ({
+      published: port.PublishedPort ?? 0,
+      target: port.TargetPort ?? 0,
+      protocol: port.Protocol ?? "tcp",
+      publishMode: port.PublishMode ?? "ingress",
+    })),
+  };
+};
 
 // Dokploy trims each line before it strips `Error: `, so the last task's
 // empty error arrives as `Error:`.
@@ -148,12 +241,7 @@ export const service = (appName: string) =>
         ? Effect.succeed(undefined)
         : inspect.Spec.Name !== appName
           ? unexpected("docker.getConfig", "$.Spec.Name")
-          : Effect.succeed<Service>({
-              forceUpdate: inspect.Spec.TaskTemplate.ForceUpdate,
-              image: inspect.Spec.TaskTemplate.ContainerSpec.Image,
-              replicas: inspect.Spec.Mode.Replicated?.Replicas,
-              updateState: inspect.UpdateStatus?.State,
-            }),
+          : Effect.succeed(toService(inspect)),
     ),
   );
 

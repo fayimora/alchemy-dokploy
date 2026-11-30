@@ -7,6 +7,7 @@ import {
   envRevision,
   prepareEnv,
   sameEnv,
+  swarmEnv,
   serializeEnv,
   type EnvMap,
 } from "../src/internal/Env.ts";
@@ -175,6 +176,13 @@ describe("sameEnv", () => {
     expect(sameEnv(live, { A: "1", B: "other" })).toBe(false);
     expect(sameEnv(live, { A: "1" })).toBe(false);
     expect(sameEnv(Redacted.make(""), {})).toBe(true);
+  });
+});
+
+describe("swarmEnv", () => {
+  it("lists the variables as Dokploy hands them to Swarm, sorted", () => {
+    const text = Effect.runSync(serializeEnv({ B: "two words", A: "x=1" }));
+    expect(Redacted.value(swarmEnv(text))).toEqual(["A=x=1", "B=two words"]);
   });
 });
 

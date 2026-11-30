@@ -290,6 +290,9 @@ test.provider(
         environmentId,
         applicationId,
         source: { type: "docker", image: WHOAMI },
+        command: ["/whoami"],
+        args: ["--port", "80"],
+        resources: { memoryLimitBytes: 268_435_456, cpuReservation: 0.25 },
         env: { MODE: "new" },
         rollout,
       };

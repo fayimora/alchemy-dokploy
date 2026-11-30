@@ -393,7 +393,18 @@ describe("docker", () => {
         image: "traefik/whoami:v1.10",
         replicas: 1,
         updateState: undefined,
+        command: null,
+        args: null,
+        resources: {
+          memoryLimit: null,
+          memoryReservation: null,
+          cpuLimit: null,
+          cpuReservation: null,
+        },
+        env: expect.anything(),
+        ports: [{ published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
       });
+      expect(Redacted.value(fresh!.env)).toEqual([]);
     }),
   );
 

@@ -1,11 +1,18 @@
 import type { DokployOpContext } from "@distilled.cloud/dokploy";
-import { Clock, Data, Duration, Effect, Semaphore } from "effect";
+import { Clock, Data, Duration, Effect, Redacted, Semaphore } from "effect";
 import * as ApplicationApi from "../api/application.ts";
 import type { ApplicationNotFound } from "../api/application.ts";
 import * as DeploymentApi from "../api/deployment.ts";
 import type { DeploymentRow, DeploymentStatus, QueueJob } from "../api/deployment.ts";
 import * as DockerApi from "../api/docker.ts";
-import type { RolloutUnverifiable, Service, Task, TaskSpec } from "../api/docker.ts";
+import type {
+  Limits,
+  PublishedPort,
+  RolloutUnverifiable,
+  Service,
+  Task,
+  TaskSpec,
+} from "../api/docker.ts";
 import type { ApiError, RequestFailed } from "../api/errors.ts";
 
 // A Dokploy deploy is a queued job with no id: `application.deploy` answers
@@ -36,7 +43,8 @@ export type FailureReason =
   | "deployment-cancelled"
   | "crash-loop"
   | "rolled-back"
-  | "update-paused";
+  | "update-paused"
+  | "config-changed";
 
 const FAILURE_TAILS: Record<FailureReason, (exits: number) => string> = {
   "deployment-error": () =>
@@ -45,6 +53,8 @@ const FAILURE_TAILS: Record<FailureReason, (exits: number) => string> = {
   "crash-loop": (exits) => `The new version failed ${exits} times.`,
   "rolled-back": () => "Swarm rolled the update back to the previous version.",
   "update-paused": () => "Swarm paused the update.",
+  "config-changed": () =>
+    "The service runs another image, command, arguments, replica count, limits, env or published ports than this deploy wrote, so the config changed after it was written.",
 };
 
 /**
@@ -68,15 +78,13 @@ export class DeploymentFailed extends Data.TaggedError("Dokploy.DeploymentFailed
   }
 }
 
-export type AmbiguousCause = "competing-deploy" | "duplicate-title" | "config-changed";
+export type AmbiguousCause = "competing-deploy" | "duplicate-title";
 
 const AMBIGUOUS_TAILS: Record<AmbiguousCause, string> = {
   "competing-deploy":
     "Another deploy of the application ran or was queued while this one ran, so what runs may be another writer's config.",
   "duplicate-title":
     "Two deployments carry this deploy's title, so neither can be told to be ours.",
-  "config-changed":
-    "The service runs another image, replica count or mode than this deploy asked for, so the config changed after it was written.",
 };
 
 /** The deploy finished, but what runs cannot be told to be this deploy's result. */
@@ -277,6 +285,20 @@ export const drain = <E, R>(
     }
   });
 
+/**
+ * What the service must run besides the image and replicas, in the form
+ * Dokploy stores and Swarm shows it.
+ */
+export interface RuntimeConfig {
+  readonly command: string | null;
+  readonly args: ReadonlyArray<string> | null;
+  readonly resources: Limits;
+  /** The env as Swarm holds it, or `undefined` when it is not checked. */
+  readonly env: Redacted.Redacted<ReadonlyArray<string>> | undefined;
+  /** Ports the service must publish among others, or `undefined` when none are checked. */
+  readonly ports: ReadonlyArray<PublishedPort> | undefined;
+}
+
 /** What one rollout must reach. */
 export interface RolloutInput<E = never, R = never> {
   readonly applicationId: string;
@@ -287,6 +309,8 @@ export interface RolloutInput<E = never, R = never> {
   readonly image: string;
   /** At least 1. The service must be in replicated mode. */
   readonly replicas: number;
+  /** The rest of what the service must run; left out, only the image and replicas are checked. */
+  readonly config?: RuntimeConfig;
   /** From our row's first listing until the verdict. */
   readonly timeout?: Duration.Input;
   /** How long the new tasks must stay running and unchanged. */
@@ -325,6 +349,7 @@ export interface Policy {
   readonly title: string;
   readonly image: string;
   readonly replicas: number;
+  readonly config?: RuntimeConfig;
   readonly baseline: Baseline;
   /** When the drain began, by the monotonic clock. */
   readonly drainStartedAt: bigint;
@@ -375,6 +400,29 @@ const union = (known: ReadonlyArray<string>, seen: ReadonlyArray<string>) =>
 const isOwnImage = (image: string, wanted: string) =>
   image === wanted || image.startsWith(`${wanted}@sha256:`);
 
+const LIMITS = ["memoryLimit", "memoryReservation", "cpuLimit", "cpuReservation"] as const;
+
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const samePort = (a: PublishedPort, b: PublishedPort) =>
+  a.published === b.published &&
+  a.target === b.target &&
+  a.protocol === b.protocol &&
+  a.publishMode === b.publishMode;
+
+/**
+ * Whether the service runs `config`. Dokploy leaves an empty command or
+ * argument list out of the spec. The env is compared without being read
+ * out anywhere else.
+ */
+const runsConfig = (service: Service, config: RuntimeConfig) =>
+  service.command === (config.command === "" ? null : config.command) &&
+  sameJson(service.args, config.args?.length ? config.args : null) &&
+  LIMITS.every((key) => service.resources[key] === config.resources[key]) &&
+  (config.env === undefined || sameJson(Redacted.value(service.env), Redacted.value(config.env))) &&
+  (config.ports === undefined ||
+    config.ports.every((port) => service.ports.some((other) => samePort(port, other))));
+
 /**
  * One step of the waiter: judge a poll's reads against what earlier polls
  * saw. Pure: `now` is the monotonic clock in nanoseconds.
@@ -388,10 +436,12 @@ const isOwnImage = (image: string, wanted: string) =>
  *   more apart overall, means Dokploy dropped the job.
  * - Once our row is `done`, the service must carry the next `ForceUpdate`
  *   after the baseline, our image and replicated mode with our replicas,
- *   and its update must not be in progress, paused or rolled back. Exactly
- *   `replicas` tasks of that spec, created after our row started, must be
- *   running, and every task of that spec must keep its id and state for
- *   the settle interval. A read with no service or no tasks never counts.
+ *   and its update must not be in progress, paused or rolled back. A
+ *   service that runs another image or config than the policy's means the
+ *   config changed after it was written. Exactly `replicas` tasks of that
+ *   spec, created after our row started, must be running, and every task
+ *   of that spec must keep its id and state for the settle interval. A
+ *   read with no service or no tasks never counts.
  */
 export const judge = (
   observation: Observation,
@@ -494,8 +544,12 @@ export const judge = (
   }
   if (service.forceUpdate > expected) return ambiguous("competing-deploy", own);
   if (service.updateState === "paused") return failed("update-paused");
-  if (service.image !== policy.image || service.replicas !== policy.replicas) {
-    return ambiguous("config-changed", own);
+  if (
+    service.image !== policy.image ||
+    service.replicas !== policy.replicas ||
+    (policy.config !== undefined && !runsConfig(service, policy.config))
+  ) {
+    return failed("config-changed");
   }
 
   const startedAt = own.startedAt ?? own.createdAt;
@@ -521,7 +575,7 @@ export const judge = (
   if (
     running.some((task) => !isOwnImage(observation.specs.get(task.taskId)!.image, policy.image))
   ) {
-    return ambiguous("config-changed", own);
+    return failed("config-changed");
   }
   const updating = service.updateState !== undefined && service.updateState !== "completed";
   if (running.length !== policy.replicas || updating) return unsettled;
@@ -595,6 +649,7 @@ export const rollout = <E, R, E2 = never, R2 = never>(
       title,
       image: input.image,
       replicas: input.replicas,
+      config: input.config,
       baseline,
       drainStartedAt: drained.startedAt,
       queueTimeout: drained.queueTimeout,
