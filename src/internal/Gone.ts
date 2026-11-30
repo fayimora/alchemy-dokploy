@@ -1,5 +1,6 @@
 import { cached } from "alchemy/Artifacts";
 import { Data, Effect } from "effect";
+import type { Engine } from "../api/database.ts";
 import type { TargetStamp } from "./Target.ts";
 
 /**
@@ -9,7 +10,7 @@ import type { TargetStamp } from "./Target.ts";
  * old id.
  */
 export class ObjectGone extends Data.TaggedError("Dokploy.ObjectGone")<{
-  readonly object: "tag" | "project" | "environment" | "application" | "domain";
+  readonly object: "tag" | "project" | "environment" | "application" | "domain" | Engine;
   readonly id: string;
   /**
    * Whether a new object may take its place; not when it was adopted or the
@@ -40,21 +41,13 @@ export class AbsenceNotConfirmed extends Data.TaggedError("Dokploy.AbsenceNotCon
 }
 
 /**
- * Whether a stored object on `target` exists. A direct read that finds it
+ * Whether a stored object exists, read now. A direct read that finds it
  * settles it; one that reports it gone is checked against a listing, which
- * has no 404 to misread, and the two must agree.
- *
- * The answer is kept in the resource's artifacts, which the engine keeps
- * for one deploy plan and the apply that follows it. It calls `diff` more
- * than once for a resource in one deploy plan, and every call must get the
- * same answer: a tag seen once as present and once as gone could get a
- * no-op for a link to its old id and a replacement for the tag itself. The
- * next deploy plan starts with fresh artifacts and reads again. A failed
- * check is not kept.
+ * has no 404 to misread, and the two must agree. Nothing is kept, so a
+ * read after a removal sees the removal.
  */
-export const confirmedExists = <E1, R1, E2, R2>(
+export const existsNow = <E1, R1, E2, R2>(
   object: ObjectGone["object"],
-  target: TargetStamp,
   id: string,
   found: Effect.Effect<boolean, E1, R1>,
   listed: Effect.Effect<boolean, E2, R2>,
@@ -65,7 +58,29 @@ export const confirmedExists = <E1, R1, E2, R2>(
       : Effect.flatMap(listed, (still) =>
           still ? Effect.fail(new AbsenceNotConfirmed({ object, id })) : Effect.succeed(false),
         ),
-  ).pipe(
+  );
+
+/**
+ * Whether a stored object on `target` exists, as {@link existsNow} reads
+ * it, for planning.
+ *
+ * The answer is kept in the resource's artifacts, which the engine keeps
+ * for one deploy plan and the apply that follows it. It calls `diff` more
+ * than once for a resource in one deploy plan, and every call must get the
+ * same answer: a tag seen once as present and once as gone could get a
+ * no-op for a link to its old id and a replacement for the tag itself. The
+ * next deploy plan starts with fresh artifacts and reads again. A failed
+ * check is not kept. A cached answer from before a removal says nothing
+ * about after it: read that with {@link existsNow}.
+ */
+export const confirmedExists = <E1, R1, E2, R2>(
+  object: ObjectGone["object"],
+  target: TargetStamp,
+  id: string,
+  found: Effect.Effect<boolean, E1, R1>,
+  listed: Effect.Effect<boolean, E2, R2>,
+) =>
+  existsNow(object, id, found, listed).pipe(
     cached(
       JSON.stringify([
         "exists",
