@@ -49,7 +49,7 @@ describe("checkProps", () => {
   );
 
   it.effect.each([
-    ["source.type", { source: { type: "git", image: "x" } as never }],
+    ["source.type", { source: { type: "zip", image: "x" } as never }],
     ["source.image", { source: { type: "docker", image: "two words" } as const }],
     ["name", { name: " " }],
     ["command", { command: ["echo hello"] }],
@@ -80,6 +80,76 @@ describe("checkProps", () => {
     }),
   );
 
+  it.effect.each([
+    [{ type: "dockerfile" }, { buildType: "dockerfile", dockerfile: "Dockerfile" }],
+    [
+      { type: "dockerfile", dockerfile: "docker/Dockerfile", context: "docker", target: "prod" },
+      {
+        buildType: "dockerfile",
+        dockerfile: "docker/Dockerfile",
+        dockerContextPath: "docker",
+        dockerBuildStage: "prod",
+      },
+    ],
+    [
+      { type: "nixpacks", publishDirectory: "dist" },
+      { buildType: "nixpacks", publishDirectory: "dist" },
+    ],
+    [{ type: "railpack" }, { buildType: "railpack", railpackVersion: "0.15.4" }],
+    [{ type: "heroku" }, { buildType: "heroku_buildpacks", herokuVersion: "24" }],
+    [{ type: "paketo" }, { buildType: "paketo_buildpacks" }],
+    [
+      { type: "static", spa: true },
+      { buildType: "static", isStaticSpa: true },
+    ],
+  ] as const)("stores the build %o as Dokploy does", ([build, stored]) =>
+    Effect.gen(function* () {
+      const desired = yield* checkProps({
+        ...props,
+        source: { type: "git", url: "https://github.com/a/b.git", branch: "main", build },
+      });
+      expect(desired.image).toBe("");
+      expect(desired.git).toMatchObject({
+        url: "https://github.com/a/b.git",
+        branch: "main",
+        buildPath: "/",
+        submodules: false,
+        revision: null,
+        build: stored,
+      });
+    }),
+  );
+
+  const git = { type: "git", url: "https://github.com/a/b.git", branch: "main" } as const;
+  it.effect.each([
+    ["source.url", { ...git, url: "http://github.com/a/b.git" }],
+    ["source.url", { ...git, url: "https://user:token@github.com/a/b.git" }],
+    ["source.url", { ...git, url: "git@github.com:a/b.git" }],
+    ["source.branch", { ...git, branch: "main; rm -rf /" }],
+    ["source.buildPath", { ...git, buildPath: "../etc" }],
+    ["source.buildPath", { ...git, buildPath: "-x" }],
+    ["source.build.type", { ...git, build: { type: "buildpacks" } }],
+    ["source.build.dockerfile", { ...git, build: { type: "dockerfile", dockerfile: "a/../b" } }],
+    ["source.build.target", { ...git, build: { type: "dockerfile", target: "-x" } }],
+    ["source.build.version", { ...git, build: { type: "railpack", version: "1 2" } }],
+  ] as const)("refuses an invalid %s", ([field, source]) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(checkProps({ ...props, source: source as never }));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
+    }),
+  );
+
+  it.effect.each([{ type: "static" }, { type: "nixpacks", publishDirectory: "dist" }] as const)(
+    "refuses envFile true for a build that publishes the checkout: %o",
+    (build) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          checkProps({ ...props, envFile: true, source: { ...git, build } }),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field: "envFile" });
+      }),
+  );
+
   it.effect("allows the same port number over two protocols", () =>
     Effect.gen(function* () {
       const desired = yield* checkProps({
@@ -104,6 +174,12 @@ const supported = {
   username: "",
   registryUrl: "",
   hasPassword: false,
+  customGitUrl: null,
+  customGitSSHKeyId: null,
+  registryId: null,
+  buildRegistryId: null,
+  rollbackRegistryId: null,
+  buildServerId: null,
 } as const;
 
 describe("checkSupported", () => {
@@ -122,13 +198,20 @@ describe("checkSupported", () => {
 
   it.effect.each([
     ["serverId", { serverId: "s1" }],
-    ["sourceType", { sourceType: "git" }],
+    ["sourceType", { sourceType: "gitlab" }],
     ["modeSwarm", { modeSwarm: "global" }],
     ["modeSwarm", { modeSwarm: "other" }],
     ["endpointSpecSwarm", { hasEndpointSpec: true }],
     ["registry", { username: "me" }],
     ["registry", { registryUrl: "ghcr.io" }],
     ["registry", { hasPassword: true }],
+    ["registry", { registryId: "r1" }],
+    ["registry", { buildRegistryId: "r1" }],
+    ["registry", { rollbackRegistryId: "r1" }],
+    ["customGitUrl", { sourceType: "git", customGitUrl: { _tag: "Rejected" } }],
+    ["customGitUrl", { sourceType: "git", customGitUrl: null }],
+    ["customGitSSHKeyId", { customGitSSHKeyId: "k1" }],
+    ["buildServerId", { buildServerId: "b1" }],
   ] as const)("refuses an app whose %s this provider does not manage", ([field, change]) =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(checkSupported({ ...supported, ...change }, true));

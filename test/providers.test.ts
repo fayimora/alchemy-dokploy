@@ -59,6 +59,8 @@ const applicationOutput: ApplicationAttributes = {
   environmentId: "e1",
   projectId: "p1",
   image: "traefik/whoami:v1.10",
+  source: { type: "docker" },
+  envFile: false,
   command: null,
   args: null,
   replicas: 1,

@@ -29,6 +29,8 @@ export { ProjectTag, type ProjectTagAttributes, type ProjectTagProps } from "./P
 export {
   Application,
   type ApplicationAttributes,
+  type ApplicationBuildProps,
+  type ApplicationGitSource,
   type ApplicationLimits,
   type ApplicationLookup,
   type ApplicationPort,
@@ -36,6 +38,7 @@ export {
   type ApplicationProps,
   type ApplicationResources,
   type ApplicationRolloutProps,
+  type ApplicationSourceProps,
   type RolloutFingerprint,
 } from "./Application.ts";
 export type { EnvMap } from "./internal/Env.ts";
@@ -112,6 +115,8 @@ export {
   ApplicationOwnershipChanged,
   ApplicationRenameUnsupported,
   ApplicationReplacementRefused,
+  ApplicationSingleNodeRequired,
+  ApplicationSourceChanged,
   ApplicationTypeChanged,
   ApplicationUnsupported,
 } from "./Application.ts";

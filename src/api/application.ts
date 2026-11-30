@@ -226,21 +226,20 @@ export const one = (applicationId: string) =>
 
 type UpdateRequest = Dokploy.application.UpdateApplicationRequest;
 
-/** The source, build and Swarm columns `application.update` also takes. */
+/**
+ * The source, build and Swarm columns `application.update` also takes.
+ * `dockerImage` with `sourceType: "docker"` is what `saveDockerProvider`
+ * writes for a public image.
+ */
 export interface UpdateBuild {
   readonly sourceType?: "docker" | "git";
   readonly customGitUrl?: string | null;
   readonly customGitBranch?: string | null;
   readonly customGitBuildPath?: string | null;
   readonly enableSubmodules?: boolean;
-  readonly buildType?:
-    | "dockerfile"
-    | "heroku_buildpacks"
-    | "paketo_buildpacks"
-    | "nixpacks"
-    | "static"
-    | "railpack";
-  readonly dockerfile?: string;
+  readonly dockerImage?: string;
+  readonly buildType?: string;
+  readonly dockerfile?: string | null;
   readonly dockerContextPath?: string | null;
   readonly dockerBuildStage?: string | null;
   readonly herokuVersion?: string | null;

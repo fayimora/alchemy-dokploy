@@ -57,6 +57,8 @@ const detail = (change: Record<string, unknown> = {}) => ({
   serverId: null,
   ports: [port],
   ...DOCKER_APP_COLUMNS,
+  // This resource made the app, and turned the env file off.
+  createEnvFile: false,
   ...change,
 });
 
@@ -79,6 +81,8 @@ const output: ApplicationAttributes = {
   environmentId: "e1",
   projectId: "p1",
   image: "traefik/whoami:v1.10",
+  source: { type: "docker" },
+  envFile: false,
   command: null,
   args: null,
   replicas: 1,
@@ -320,7 +324,7 @@ describe("Application reconcile", () => {
 
   it.effect.each([
     ["serverId", { serverId: "s1" }],
-    ["sourceType", { sourceType: "git" }],
+    ["sourceType", { sourceType: "gitlab" }],
     ["modeSwarm", { modeSwarm: { Global: {} } }],
     ["endpointSpecSwarm", { endpointSpecSwarm: { Mode: "vip" } }],
     ["registry", { username: "me" }],
@@ -530,7 +534,7 @@ describe("Application reconcile", () => {
       const fake = instance({
         ...routes(),
         "application.one": () => ok(detail({ labelsSwarm: { [MARKER_LABEL]: label } })),
-        "application.saveDockerProvider": () => {
+        "application.update": () => {
           label = `${created}-changed`;
           return ok(true);
         },
@@ -543,7 +547,7 @@ describe("Application reconcile", () => {
         }).pipe(provide(fake)),
       );
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
-      expect(written(fake.calls)).toEqual({ "application.saveDockerProvider": 1 });
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
     }),
   );
 
@@ -960,6 +964,348 @@ const candidate: ApplicationAttributes = {
   adopted: true,
   claimed: false,
 };
+
+const GIT_URL = "https://github.com/traefik/whoami.git";
+const BUILT = `${output.appName}:latest`;
+
+/** The live columns of {@link GIT_URL} on `master`, built with its Dockerfile, env file off. */
+const gitColumns = {
+  sourceType: "git",
+  dockerImage: null,
+  customGitUrl: GIT_URL,
+  customGitBranch: "master",
+  customGitBuildPath: "/",
+  enableSubmodules: false,
+  buildType: "dockerfile",
+  dockerfile: "Dockerfile",
+  dockerContextPath: null,
+  dockerBuildStage: null,
+  herokuVersion: null,
+  railpackVersion: null,
+  publishDirectory: null,
+  isStaticSpa: false,
+  createEnvFile: false,
+};
+
+const gitProps: ApplicationProps = {
+  ...props,
+  source: { type: "git", url: GIT_URL, branch: "master", build: { type: "dockerfile" } },
+};
+
+/** What state records for `a1` after a deploy of {@link gitProps} at `commit`. */
+const gitOutput: ApplicationAttributes = {
+  ...output,
+  image: null,
+  source: {
+    type: "git",
+    url: GIT_URL,
+    branch: "master",
+    buildPath: "/",
+    submodules: false,
+    build: {
+      buildType: "dockerfile",
+      dockerfile: "Dockerfile",
+      dockerContextPath: null,
+      dockerBuildStage: null,
+      herokuVersion: null,
+      railpackVersion: null,
+      publishDirectory: null,
+      isStaticSpa: false,
+    },
+  },
+  serviceId: SERVICE_ID,
+  rollout: {
+    ...output.rollout!,
+    image: "",
+    source: {
+      url: GIT_URL,
+      branch: "master",
+      buildPath: "/",
+      submodules: false,
+      build: {
+        buildType: "dockerfile",
+        dockerfile: "Dockerfile",
+        dockerContextPath: null,
+        dockerBuildStage: null,
+        herokuVersion: null,
+        railpackVersion: null,
+        publishDirectory: null,
+        isStaticSpa: false,
+      },
+      envFile: false,
+      revision: null,
+    },
+  },
+};
+
+/**
+ * A one-node Dokploy whose `a1` row takes every `application.update`, and
+ * whose `n`th deploy runs the row's image, or builds {@link BUILT} at
+ * {@link commitOf} `n` for a Git source. `onSend` runs as each
+ * deploy is sent.
+ */
+const gitDokploy = (
+  start: Record<string, unknown>,
+  extra: Record<string, Route> = {},
+  onSend: (row: Record<string, unknown>) => Record<string, unknown> = (row) => row,
+) => {
+  let row: Record<string, unknown> = detail(start);
+  let deploys = 0;
+  const image = () => (row.sourceType === "docker" ? String(row.dockerImage) : BUILT);
+  const time = "2026-11-30T02:46:27.570Z";
+  const later = "2026-11-30T02:46:28.570Z";
+  const fake = instance({
+    ...routes(),
+    "application.one": () => ok(row),
+    "application.update": () => {
+      const sent = fake.bodies["application.update"]!;
+      const { applicationId: _, ...columns } = sent[sent.length - 1] as Record<string, unknown>;
+      row = { ...row, ...columns };
+      return ok(true);
+    },
+    "application.deploy": () => {
+      deploys++;
+      row = onSend(row);
+      return ok(true);
+    },
+    "swarm.getNodes": ok([{ ID: "n1", Status: "Ready", Availability: "Active" }]),
+    "patch.byEntityId": ok([]),
+    "deployment.all": () => {
+      const sent = (fake.bodies["application.deploy"] ?? []) as ReadonlyArray<{
+        readonly title: string;
+      }>;
+      return ok(
+        sent.map(({ title }, index) => ({
+          deploymentId: `d${index + 2}`,
+          title,
+          description: `Commit: ${commitOf(index + 1)}`,
+          status: "done",
+          errorMessage: null,
+          createdAt: time,
+          startedAt: time,
+          finishedAt: time,
+        })),
+      );
+    },
+    "docker.getServiceContainersByAppName": () =>
+      ok(
+        deploys === 0
+          ? []
+          : [
+              {
+                containerId: `t${deploys}`,
+                state: "Running",
+                currentState: "Running 1 second ago",
+                error: "",
+              },
+            ],
+      ),
+    "docker.getConfig": (url) => {
+      const asked = url.searchParams.get("containerId") ?? "";
+      if (asked.startsWith("t")) {
+        return ok({
+          ServiceID: SERVICE_ID,
+          CreatedAt: later,
+          Spec: { ForceUpdate: deploys, ContainerSpec: { Image: image() } },
+        });
+      }
+      if (asked !== SERVICE_ID) return ok({ RepoTags: [BUILT] });
+      const service = swarmService(deploys, [{ PublishedPort: 30080 }]);
+      const template = service.Spec.TaskTemplate;
+      return ok({
+        ...service,
+        Spec: {
+          ...service.Spec,
+          TaskTemplate: {
+            ...template,
+            ContainerSpec: { ...template.ContainerSpec, Image: image() },
+          },
+        },
+      });
+    },
+    ...extra,
+  });
+  return fake;
+};
+
+/** The full hash Dokploy records for the `n`th build. */
+const commitOf = (n: number) => `${n}`.padStart(40, "c");
+
+const quickly = { rollout: { timeout: "10 seconds", settle: "1 millis" } } as const;
+
+describe("Application Git source", () => {
+  it.live("writes a Git source, its build and the env-file setting in one update", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({});
+      const result = yield* reconcile(
+        { ...output, serviceId: SERVICE_ID },
+        {
+          ...gitProps,
+          source: {
+            type: "git",
+            url: GIT_URL,
+            branch: "master",
+            buildPath: "/app",
+            build: { type: "dockerfile", dockerfile: "build/Dockerfile", target: "prod" },
+          },
+          ...quickly,
+        },
+      ).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+      expect(fake.bodies["application.update"]).toEqual([
+        {
+          applicationId: "a1",
+          sourceType: "git",
+          customGitUrl: GIT_URL,
+          customGitBranch: "master",
+          customGitBuildPath: "/app",
+          enableSubmodules: false,
+          buildType: "dockerfile",
+          dockerfile: "build/Dockerfile",
+          dockerContextPath: null,
+          dockerBuildStage: "prod",
+          herokuVersion: null,
+          railpackVersion: null,
+          publishDirectory: null,
+          isStaticSpa: false,
+          createEnvFile: false,
+        },
+      ]);
+      expect(result).toMatchObject({
+        source: { type: "git", url: GIT_URL, buildPath: "/app" },
+        commit: commitOf(1),
+        deploymentId: "d2",
+      });
+    }),
+  );
+
+  it.live("deploys again, writing nothing, when only the revision changes", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy(gitColumns);
+      const result = yield* reconcile(gitOutput, {
+        ...gitProps,
+        source: { ...(gitProps.source as object), revision: "2" } as ApplicationProps["source"],
+        ...quickly,
+      }).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+      expect(result.rollout?.source?.revision).toBe("2");
+    }),
+  );
+
+  it.live("turns the env file off on a Docker image with no deploy", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ createEnvFile: true })));
+      yield* reconcile(output, props).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", createEnvFile: false },
+      ]);
+    }),
+  );
+
+  it.live("switches back to a Docker image in one update and clears the commit", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy(gitColumns);
+      const result = yield* reconcile(
+        { ...gitOutput, commit: commitOf(9) },
+        { ...props, ...quickly },
+      ).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", sourceType: "docker", dockerImage: "traefik/whoami:v1.10" },
+      ]);
+      expect(result).toMatchObject({ source: { type: "docker" }, image: "traefik/whoami:v1.10" });
+      expect(result.commit).toBe(undefined);
+    }),
+  );
+
+  it.live("plans nothing, and deploys nothing, when the Git source is unchanged", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy(gitColumns);
+      expect(yield* diff(gitOutput, gitProps).pipe(provide(fake))).toBe(undefined);
+      yield* reconcile(gitOutput, gitProps).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each([
+    ["the revision", { revision: "2" }],
+    ["the branch", { branch: "feat-bench" }],
+    ["the build type", { build: { type: "railpack" } }],
+  ] as const)("plans an update when %s changes", ([, change]) =>
+    Effect.gen(function* () {
+      const news = { ...gitProps, source: { ...gitProps.source, ...change } } as ApplicationProps;
+      const plan = yield* diff(gitOutput, news).pipe(provide(gitDokploy(gitColumns)));
+      expect(plan).toEqual({ action: "update" });
+    }),
+  );
+
+  it.live.each([
+    [
+      "Swarm lists two nodes",
+      {
+        "swarm.getNodes": ok([
+          { ID: "n1", Status: "Ready", Availability: "Active" },
+          { ID: "n2", Status: "Ready", Availability: "Active" },
+        ]),
+      },
+      "Dokploy.ApplicationSingleNodeRequired",
+    ],
+    [
+      "a patch is enabled",
+      { "patch.byEntityId": ok([{ patchId: "x", enabled: true }]) },
+      "Dokploy.ApplicationUnsupported",
+    ],
+  ] as const)("writes nothing when %s", ([, extra, tag]) =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({}, extra as Record<string, Route>);
+      const error = yield* Effect.flip(
+        reconcile({ ...output, serviceId: SERVICE_ID }, { ...gitProps, ...quickly }).pipe(
+          provide(fake),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: tag });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.live("refuses an adopted app whose env file a static build would publish", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({ ...gitColumns, createEnvFile: true });
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...gitOutput, adopted: true },
+          {
+            ...gitProps,
+            source: { type: "git", url: GIT_URL, branch: "master", build: { type: "static" } },
+            ...quickly,
+          },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationUnsupported",
+        field: "createEnvFile",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.live("fails when the branch changes while the deploy runs", () =>
+    Effect.gen(function* () {
+      // Someone else moves the branch as the build starts.
+      const fake = gitDokploy(gitColumns, {}, (row) => ({ ...row, customGitBranch: "feat-bench" }));
+      const error = yield* Effect.flip(
+        reconcile(gitOutput, {
+          ...gitProps,
+          source: { ...(gitProps.source as object), revision: "2" } as ApplicationProps["source"],
+          ...quickly,
+        }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationSourceChanged", at: "success" });
+      expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+    }),
+  );
+});
 
 describe("Application adoption", () => {
   const unmarked = detail({ labelsSwarm: { team: "web" }, ports: [] });
@@ -1431,6 +1777,22 @@ describe("Application read", () => {
     Effect.gen(function* () {
       const found = yield* read({ ...props, applicationId: "a1" });
       expect(found).toMatchObject({ applicationId: "a1", claimed: true, markerValue: created });
+    }),
+  );
+
+  it.effect("offers no app whose Git URL it does not accept, and names only the field", () =>
+    Effect.gen(function* () {
+      const url = "https://user:secret@github.com/a/b.git";
+      const live = detail({ labelsSwarm: null, sourceType: "git", customGitUrl: url });
+      const error = yield* Effect.flip(
+        read({ ...props, applicationId: "a1" }, {}, instance(routes(live))),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationUnsupported",
+        field: "customGitUrl",
+      });
+      expect(JSON.stringify(error)).not.toContain("secret");
+      expect(error.message).not.toContain("secret");
     }),
   );
 

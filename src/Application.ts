@@ -9,6 +9,7 @@ import { Data, Duration, Effect, Redacted } from "effect";
 import * as ApplicationApi from "./api/application.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
+import * as PatchApi from "./api/patch.ts";
 import * as PortApi from "./api/port.ts";
 import * as ProjectApi from "./api/project.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
@@ -46,6 +47,17 @@ import {
 } from "./internal/Ports.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import {
+  gitRollout,
+  liveGit,
+  liveSource,
+  publishesCheckout,
+  sourceOf,
+  type ApplicationBuild,
+  type ApplicationSource,
+  type GitRollout,
+  type GitSource,
+} from "./internal/Source.ts";
 import {
   checkpointAttributes,
   duringReplacement,
@@ -99,6 +111,66 @@ export interface ApplicationRolloutProps {
   settle?: Duration.Input;
 }
 
+/**
+ * How Dokploy builds a Git source. Each builder receives the application's
+ * env; see the README for how.
+ */
+export type ApplicationBuildProps =
+  | {
+      type: "dockerfile";
+      /** The Dockerfile's path in the build path. Default `Dockerfile`. */
+      dockerfile?: string;
+      /** The build context. Default the Dockerfile's directory. */
+      context?: string;
+      /** The stage to build. Default the last one. */
+      target?: string;
+    }
+  | {
+      type: "nixpacks";
+      /** A directory of the build to serve with nginx, as a static build serves it. */
+      publishDirectory?: string;
+    }
+  | {
+      type: "railpack";
+      /** Default `0.15.4`. */
+      version?: string;
+    }
+  | {
+      type: "heroku";
+      /** The `heroku/builder` tag. Default `24`. */
+      version?: string;
+    }
+  | { type: "paketo" }
+  | {
+      type: "static";
+      /** The directory to serve with nginx. Default the whole build path. */
+      publishDirectory?: string;
+      /** Serve `index.html` for every path that is no file. Default `false`. */
+      spa?: boolean;
+    };
+
+/** A public Git repository Dokploy clones and builds on its own server. */
+export interface ApplicationGitSource {
+  type: "git";
+  /** An `https` URL with no user info, query or fragment: credentials never belong in it. */
+  url: string;
+  /** The branch, or tag, to clone. Every deploy builds its newest commit. */
+  branch: string;
+  /** The directory in the repository to build. Default `/`. */
+  buildPath?: string;
+  /** Clone submodules too. Default `false`. */
+  submodules?: boolean;
+  build: ApplicationBuildProps;
+  /**
+   * Opaque. Changing it deploys again with nothing else changed, which
+   * builds the branch's newest commit.
+   */
+  revision?: string;
+}
+
+/** A public Docker image, or a public Git repository Dokploy builds. */
+export type ApplicationSourceProps = { type: "docker"; image: string } | ApplicationGitSource;
+
 export interface ApplicationProps {
   /**
    * The environment the application belongs to. It cannot change: an
@@ -116,8 +188,19 @@ export interface ApplicationProps {
    * other props. Cannot change once deployed.
    */
   applicationId?: string;
-  /** A public Docker image. Private registries are not supported. */
-  source: { type: "docker"; image: string };
+  /**
+   * A public Docker image, or a public Git repository Dokploy builds.
+   * Private registries and Git providers are not supported.
+   */
+  source: ApplicationSourceProps;
+  /**
+   * Whether a Dockerfile build writes the env to a `.env` file next to the
+   * Dockerfile, where `COPY . .` puts it in the image. For an application
+   * this resource creates, omitted means `false`; for an adopted one, the
+   * live value stays. A static build, and Nixpacks with `publishDirectory`,
+   * need it `false`. Changing it on a Docker image restarts nothing.
+   */
+  envFile?: boolean;
   /**
    * The application's env variables. Omitted leaves the live env alone;
    * given, it replaces the whole env. `${{...}}` references are refused.
@@ -179,6 +262,8 @@ export interface RolloutFingerprint {
   readonly env: string;
   /** The managed ports, as sorted `published:target/protocol/mode`. */
   readonly ports: ReadonlyArray<string>;
+  /** What a Git source built, absent for a Docker image. */
+  readonly source?: GitRollout;
 }
 
 export interface ApplicationAttributes {
@@ -191,6 +276,10 @@ export interface ApplicationAttributes {
   projectId: string;
   /** The image the application row holds. */
   image: string | null;
+  /** The source the application row holds. */
+  source: ApplicationSource;
+  /** Whether a Dockerfile build writes the env to a `.env` file. */
+  envFile: boolean;
   command: string | null;
   args: ReadonlyArray<string> | null;
   replicas: number;
@@ -207,6 +296,11 @@ export interface ApplicationAttributes {
   rollout?: RolloutFingerprint;
   /** The deployment row of the last successful rollout. */
   deploymentId?: string;
+  /**
+   * The commit the last successful rollout of a Git source checked out,
+   * when Dokploy recorded it on the deployment by then.
+   */
+  commit?: string;
   /**
    * The full id of the Swarm service the last successful rollout ran on.
    * Only a hint for finding the service: it is checked every time.
@@ -441,17 +535,74 @@ export class ApplicationLiveSettingOverridesProps extends Data.TaggedError(
 /** The live application uses something this provider does not manage. Nothing was written. */
 export class ApplicationUnsupported extends Data.TaggedError("Dokploy.ApplicationUnsupported")<{
   readonly applicationId: string;
-  readonly field: "serverId" | "sourceType" | "modeSwarm" | "endpointSpecSwarm" | "registry";
+  readonly field:
+    | "serverId"
+    | "sourceType"
+    | "modeSwarm"
+    | "endpointSpecSwarm"
+    | "registry"
+    | "customGitUrl"
+    | "customGitSSHKeyId"
+    | "buildServerId"
+    | "createEnvFile"
+    | "patches";
 }> {
   override get message() {
     const what = {
       serverId: "runs on a remote server",
-      sourceType: "is not built from a Docker image",
+      sourceType: "is not built from a Docker image or a public Git URL",
       modeSwarm: "is not in replicated mode",
       endpointSpecSwarm: "sets endpointSpecSwarm, which overrides its ports",
-      registry: "pulls with registry credentials",
+      registry: "uses registry credentials or a registry",
+      customGitUrl:
+        "has a Git URL that is not https with a host and no user info, query or fragment",
+      customGitSSHKeyId: "clones with an SSH key",
+      buildServerId: "builds on a build server",
+      createEnvFile:
+        "writes its env to a .env file in a build that publishes the checkout (set envFile to false)",
+      patches: "has enabled patches, which change the checkout before the build",
     }[this.field];
     return `Dokploy application ${this.applicationId} ${what}, which this provider does not support, so nothing was written.`;
+  }
+}
+
+/**
+ * A Git build leaves its image only on the node that built it, and no
+ * registry is allowed, so a Git source needs a Swarm of exactly one node.
+ * Nothing was written.
+ */
+export class ApplicationSingleNodeRequired extends Data.TaggedError(
+  "Dokploy.ApplicationSingleNodeRequired",
+)<{
+  readonly applicationId: string;
+  /** How many nodes Swarm lists, or `undefined` when the list could not be read. */
+  readonly nodes: number | undefined;
+}> {
+  override get message() {
+    const found =
+      this.nodes === undefined
+        ? "The Swarm node list could not be read"
+        : `Swarm lists ${this.nodes} nodes`;
+    return `Dokploy application ${this.applicationId} builds from Git, and its image stays on the node that built it, so it deploys only to a Swarm of exactly one node. ${found}, so nothing was written.`;
+  }
+}
+
+/**
+ * The source, the build settings or the env-file setting of the
+ * application no longer is what this deploy wrote, or a patch was
+ * enabled. The next deploy writes them again and deploys.
+ */
+export class ApplicationSourceChanged extends Data.TaggedError("Dokploy.ApplicationSourceChanged")<{
+  readonly applicationId: string;
+  /** `send` when the deploy was not sent, `success` when it ran but may have built something else. */
+  readonly at: "send" | "success";
+}> {
+  override get message() {
+    const tail =
+      this.at === "send"
+        ? "so the deploy was not sent"
+        : "while the deploy ran, so what runs may be built from something else";
+    return `The source, build settings, env-file setting or patches of Dokploy application ${this.applicationId} changed after this deploy wrote them, ${tail}. The next deploy writes them again and deploys.`;
   }
 }
 
@@ -501,9 +652,19 @@ export class ApplicationRenameUnsupported extends Data.TaggedError(
   }
 }
 
+/** A Git source, checked and in the form Dokploy stores it. */
+export interface DesiredGit extends GitSource {
+  readonly revision: string | null;
+}
+
 /** The props, checked and in the form Dokploy stores them. */
 export interface DesiredApplication {
+  /** The Docker image, or `""` for a Git source. */
   readonly image: string;
+  /** The Git source, or `undefined` for a Docker image. */
+  readonly git: DesiredGit | undefined;
+  /** `undefined` when the props leave the env-file setting to the default. */
+  readonly envFile: boolean | undefined;
   readonly command: string | null;
   readonly args: ReadonlyArray<string> | null;
   readonly replicas: number;
@@ -553,17 +714,150 @@ const nanoCpus = (field: string, cores: number | undefined) => {
 const plain = (value: string | Redacted.Redacted<string>) =>
   Redacted.isRedacted(value) ? Redacted.value(value) : value;
 
+// Dokploy's own rules for these fields (v0.31.4): `application.update`
+// takes them as plain strings and checks them only at build time.
+const BRANCH = /^[a-zA-Z0-9._\-/#]+$/;
+const BUILD_PATH = /^[a-zA-Z0-9._@+/][a-zA-Z0-9._@+/-]*$/;
+const BUILD_TOKEN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+/** A path Dokploy builds from: letters, digits and `. _ - @ + /`, with no `..` part. */
+const buildPath = (field: string, value: unknown) => {
+  if (value === undefined) return Effect.succeed(null);
+  return typeof value === "string" && BUILD_PATH.test(value) && !value.split("/").includes("..")
+    ? Effect.succeed(value)
+    : Effect.fail(
+        invalid(field, "must be a path of letters, digits and . _ - @ + /, with no .. part"),
+      );
+};
+
+/** A word Dokploy passes to a builder: letters, digits and `. _ -`. */
+const buildToken = (field: string, value: unknown) => {
+  if (value === undefined) return Effect.succeed(null);
+  return typeof value === "string" && BUILD_TOKEN.test(value)
+    ? Effect.succeed(value)
+    : Effect.fail(
+        invalid(
+          field,
+          "must be letters, digits, dots, underscores and hyphens, from a letter or digit",
+        ),
+      );
+};
+
+/** A build type's settings as Dokploy stores them, with the row's defaults. */
+const checkBuild = Effect.fn(function* (build: ApplicationBuildProps | undefined) {
+  const unused = {
+    dockerfile: "Dockerfile",
+    dockerContextPath: null,
+    dockerBuildStage: null,
+    herokuVersion: null,
+    railpackVersion: null,
+    publishDirectory: null,
+    isStaticSpa: false,
+  };
+  switch (build?.type) {
+    case "dockerfile":
+      return {
+        ...unused,
+        buildType: "dockerfile",
+        dockerfile: (yield* buildPath("source.build.dockerfile", build.dockerfile)) ?? "Dockerfile",
+        dockerContextPath: yield* buildPath("source.build.context", build.context),
+        dockerBuildStage: yield* buildToken("source.build.target", build.target),
+      } satisfies ApplicationBuild;
+    case "nixpacks":
+      return {
+        ...unused,
+        buildType: "nixpacks",
+        publishDirectory: yield* buildPath("source.build.publishDirectory", build.publishDirectory),
+      } satisfies ApplicationBuild;
+    case "railpack":
+      return {
+        ...unused,
+        buildType: "railpack",
+        railpackVersion: (yield* buildToken("source.build.version", build.version)) ?? "0.15.4",
+      } satisfies ApplicationBuild;
+    case "heroku":
+      return {
+        ...unused,
+        buildType: "heroku_buildpacks",
+        herokuVersion: (yield* buildToken("source.build.version", build.version)) ?? "24",
+      } satisfies ApplicationBuild;
+    case "paketo":
+      return { ...unused, buildType: "paketo_buildpacks" } satisfies ApplicationBuild;
+    case "static":
+      if (build.spa !== undefined && typeof build.spa !== "boolean") {
+        return yield* invalid("source.build.spa", "must be a boolean");
+      }
+      return {
+        ...unused,
+        buildType: "static",
+        publishDirectory: yield* buildPath("source.build.publishDirectory", build.publishDirectory),
+        isStaticSpa: build.spa ?? false,
+      } satisfies ApplicationBuild;
+    default:
+      return yield* invalid(
+        "source.build.type",
+        "must be dockerfile, nixpacks, railpack, heroku, paketo or static",
+      );
+  }
+});
+
+/** A Git source as Dokploy stores it. */
+type GitInput = Omit<Partial<ApplicationGitSource>, "type">;
+
+const checkGit = Effect.fn(function* (source: GitInput) {
+  if (typeof source.url !== "string" || !ApplicationApi.isAcceptedGitUrl(source.url)) {
+    return yield* invalid(
+      "source.url",
+      "must be an https URL with a host and no user info, query, fragment or whitespace",
+    );
+  }
+  if (typeof source.branch !== "string" || !BRANCH.test(source.branch)) {
+    return yield* invalid("source.branch", "must be a branch of letters, digits and . _ - / #");
+  }
+  if (source.submodules !== undefined && typeof source.submodules !== "boolean") {
+    return yield* invalid("source.submodules", "must be a boolean");
+  }
+  if (source.revision !== undefined && typeof source.revision !== "string") {
+    return yield* invalid("source.revision", "must be a string");
+  }
+  return {
+    url: source.url,
+    branch: source.branch,
+    buildPath: (yield* buildPath("source.buildPath", source.buildPath)) ?? "/",
+    submodules: source.submodules ?? false,
+    build: yield* checkBuild(source.build),
+    revision: source.revision ?? null,
+  } satisfies DesiredGit;
+});
+
 /**
  * Check the props without any request, and put them in the form Dokploy
  * stores. Fails with {@link ApplicationInvalidProps} naming the field.
  */
 export const checkProps = Effect.fn(function* (props: ApplicationProps) {
-  const source = props.source as { readonly type?: unknown; readonly image?: unknown } | undefined;
-  if (source?.type !== "docker") {
-    return yield* invalid("source.type", "must be docker; other sources are not supported");
+  const source = props.source as
+    | ({ readonly type?: unknown; readonly image?: unknown } & GitInput)
+    | undefined;
+  let image = "";
+  let git: DesiredGit | undefined;
+  if (source?.type === "docker") {
+    if (typeof source.image !== "string" || source.image === "" || /\s/.test(source.image)) {
+      return yield* invalid("source.image", "must be an image name with no whitespace");
+    }
+    image = source.image;
+  } else if (source?.type === "git") {
+    git = yield* checkGit(source);
+  } else {
+    return yield* invalid("source.type", "must be docker or git");
   }
-  if (typeof source.image !== "string" || source.image === "" || /\s/.test(source.image)) {
-    return yield* invalid("source.image", "must be an image name with no whitespace");
+  if (props.envFile !== undefined && typeof props.envFile !== "boolean") {
+    return yield* invalid("envFile", "must be a boolean");
+  }
+  if (git !== undefined && publishesCheckout(git.build) && props.envFile === true) {
+    return yield* invalid(
+      "envFile",
+      "must be false for a static build or a Nixpacks build with publishDirectory, which can publish the .env file",
+    );
   }
   if (props.name !== undefined && props.name.trim() === "") {
     return yield* invalid("name", "must not be empty");
@@ -614,7 +908,9 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
     }
   }
   return {
-    image: source.image,
+    image,
+    git,
+    envFile: props.envFile,
     command: props.command === undefined ? null : props.command.join(" "),
     args: props.args === undefined ? null : [...props.args],
     replicas,
@@ -643,11 +939,15 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
 
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The fingerprint of what a rollout of `desired` deploys, given its env and ports components. */
+/**
+ * The fingerprint of what a rollout of `desired` deploys, given its env and
+ * ports components, and what a Git source builds.
+ */
 export const fingerprintOf = (
   desired: Pick<DesiredApplication, "image" | "command" | "args" | "replicas" | "resources">,
   env: string,
   ports: ReadonlyArray<string>,
+  source?: GitRollout,
 ): RolloutFingerprint => ({
   image: desired.image,
   command: desired.command,
@@ -656,6 +956,7 @@ export const fingerprintOf = (
   resources: desired.resources,
   env,
   ports,
+  ...(source === undefined ? {} : { source }),
 });
 
 /** Whether two fingerprints name the same rollout, component by component. */
@@ -666,7 +967,8 @@ export const sameFingerprint = (a: RolloutFingerprint, b: RolloutFingerprint) =>
   a.replicas === b.replicas &&
   sameJson(a.resources, b.resources) &&
   a.env === b.env &&
-  sameJson(a.ports, b.ports);
+  sameJson(a.ports, b.ports) &&
+  sameJson(a.source, b.source);
 
 /**
  * How many deploys a reconcile sends: none when what it would deploy is
@@ -777,6 +1079,7 @@ type Bookkeeping = Pick<
   | "ports"
   | "rollout"
   | "deploymentId"
+  | "commit"
   | "serviceId"
   | "rolloutPending"
   | "neverDeployed"
@@ -793,6 +1096,7 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   ports: attributes.ports,
   rollout: attributes.rollout,
   deploymentId: attributes.deploymentId,
+  commit: attributes.commit,
   serviceId: attributes.serviceId,
   rolloutPending: attributes.rolloutPending,
   neverDeployed: attributes.neverDeployed,
@@ -815,6 +1119,8 @@ const toAttributes = (
   environmentId: live.environmentId,
   projectId: live.environment.projectId,
   image: live.dockerImage,
+  source: liveSource(live),
+  envFile: live.createEnvFile,
   command: live.command,
   args: live.args,
   replicas: live.replicas,
@@ -849,10 +1155,11 @@ const checkPlacement = (
 
 /**
  * Fail unless this provider can manage the live application: on the
- * Dokploy server itself, from a Docker image without registry credentials,
- * in replicated mode derived from `replicas`, and with the port rows in
- * effect. `unconfigured` allows the source Dokploy gives a new application,
- * for one this resource created before it set the image.
+ * Dokploy server itself, from a Docker image or a public Git URL it
+ * accepts, with no registry, registry credentials, SSH key or build
+ * server, in replicated mode derived from `replicas`, and with the port
+ * rows in effect. `unconfigured` allows the source Dokploy gives a new
+ * application, for one this resource created before it set the source.
  */
 export const checkSupported = (
   live: Pick<
@@ -866,6 +1173,12 @@ export const checkSupported = (
     | "username"
     | "registryUrl"
     | "hasPassword"
+    | "customGitUrl"
+    | "customGitSSHKeyId"
+    | "registryId"
+    | "buildRegistryId"
+    | "rollbackRegistryId"
+    | "buildServerId"
   >,
   unconfigured: boolean,
 ): Effect.Effect<void, ApplicationUnsupported | ApplicationLiveSettingOverridesProps> => {
@@ -874,10 +1187,30 @@ export const checkSupported = (
     Effect.fail(new ApplicationUnsupported({ applicationId, field }));
   if (live.serverId !== null) return unsupported("serverId");
   const fresh = unconfigured && live.sourceType === "github" && live.dockerImage === null;
-  if (live.sourceType !== "docker" && !fresh) return unsupported("sourceType");
+  if (live.sourceType !== "docker" && live.sourceType !== "git" && !fresh) {
+    return unsupported("sourceType");
+  }
+  // A URL the provider does not accept may hold a credential: only the
+  // field is named, and the text was dropped when the row was read.
+  if (
+    live.customGitUrl?._tag === "Rejected" ||
+    (live.sourceType === "git" && live.customGitUrl === null)
+  ) {
+    return unsupported("customGitUrl");
+  }
+  if (live.customGitSSHKeyId !== null) return unsupported("customGitSSHKeyId");
+  if (live.buildServerId !== null) return unsupported("buildServerId");
   if (live.modeSwarm !== null && live.modeSwarm !== "replicated") return unsupported("modeSwarm");
   if (live.hasEndpointSpec) return unsupported("endpointSpecSwarm");
-  if ((live.username ?? "") !== "" || (live.registryUrl ?? "") !== "" || live.hasPassword) {
+  // Any registry makes a build push its image, a rollback registry included.
+  if (
+    (live.username ?? "") !== "" ||
+    (live.registryUrl ?? "") !== "" ||
+    live.hasPassword ||
+    live.registryId !== null ||
+    live.buildRegistryId !== null ||
+    live.rollbackRegistryId !== null
+  ) {
     return unsupported("registry");
   }
   if (live.modeSwarm === "replicated") {
@@ -1057,9 +1390,11 @@ const claim = Effect.fn(function* (input: Converge) {
     news.env !== undefined && sameEnv(live.env ?? Redacted.make(""), news.env)
       ? yield* randomRevision
       : undefined;
+  // A Git source counts as built at the declared revision.
+  const git = liveGit(live);
   const rollout = fingerprintOf(
     {
-      image: live.dockerImage ?? "",
+      image: live.sourceType === "docker" ? (live.dockerImage ?? "") : "",
       command: live.command,
       args: live.args,
       replicas: live.replicas,
@@ -1067,6 +1402,7 @@ const claim = Effect.fn(function* (input: Converge) {
     },
     envRevision ?? "unmanaged",
     [],
+    git && gitRollout(git, live.createEnvFile, input.desired.git?.revision ?? null),
   );
   return toAttributes(live, {
     envRevision,
@@ -1091,6 +1427,8 @@ const converge = Effect.fn(function* (input: Converge) {
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
   yield* checkSupported(live, !current.adopted && current.rollout === undefined);
+  const envFile = desired.envFile ?? (current.adopted ? live.createEnvFile : false);
+  if (desired.git !== undefined) yield* checkGitTarget(applicationId, desired.git, envFile);
 
   // The label is the ownership witness, checked again on every write.
   const liveMarker = markerLabel(live.labelsSwarm);
@@ -1120,15 +1458,20 @@ const converge = Effect.fn(function* (input: Converge) {
     ...(sameJson(live.args, desired.args) ? {} : { args: desired.args }),
     ...(live.replicas === desired.replicas ? {} : { replicas: desired.replicas }),
     ...changedLimits(limitsOf(live), desired.resources),
+    ...sourceChange(live, desired, envFile),
   };
   const config = {
     ...(live.name === name ? {} : { name }),
     ...(news.description === undefined || news.description === live.description
       ? {}
       : { description: news.description }),
+    // A Docker image is not built, so the env-file setting is not part of
+    // what it runs.
+    ...(desired.git === undefined && live.createEnvFile !== envFile
+      ? { createEnvFile: envFile }
+      : {}),
     ...inputs,
   };
-  const imageChange = live.sourceType !== "docker" || live.dockerImage !== desired.image;
   const relabel = liveMarker !== expected;
   const wrotePorts = portPlan.update.length + portPlan.create.length + portPlan.remove.length > 0;
   // A managed port the props drop must be gone from the service too, unless
@@ -1149,9 +1492,10 @@ const converge = Effect.fn(function* (input: Converge) {
     desired,
     envRevision ?? current.rollout?.env ?? "unmanaged",
     desired.ports === undefined ? (current.rollout?.ports ?? []) : portsComponent(desired.ports),
+    desired.git && gitRollout(desired.git, envFile, desired.git.revision),
   );
-  const wroteInputs = imageChange || Object.keys(inputs).length > 0;
-  const writes = relabel || imageChange || Object.keys(config).length > 0 || wrotePorts;
+  const wroteInputs = Object.keys(inputs).length > 0;
+  const writes = relabel || Object.keys(config).length > 0 || wrotePorts;
   const rollouts = (serviceExists: boolean) =>
     rolloutCount({
       desired: fingerprint,
@@ -1213,10 +1557,8 @@ const converge = Effect.fn(function* (input: Converge) {
     book = { ...book, markerValue: expected };
     yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(labeled, book));
   }
-  if (imageChange) {
-    yield* guard;
-    yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: desired.image });
-  }
+  // One write holds the source, the build, the env-file setting and the
+  // rest of the config, so no deploy ever builds or runs half of them.
   if (Object.keys(config).length > 0) {
     yield* guard;
     yield* ApplicationApi.update({ applicationId, ...config });
@@ -1282,7 +1624,8 @@ const converge = Effect.fn(function* (input: Converge) {
         serviceId: deployed?.serviceId ?? service?.id,
         neverDeployed: book.neverDeployed === true,
         logicalId: input.fqn,
-        image: desired.image,
+        // Every build tags this image.
+        image: desired.git === undefined ? desired.image : `${live.appName}:latest`,
         replicas: desired.replicas,
         config: {
           command: desired.command,
@@ -1294,8 +1637,12 @@ const converge = Effect.fn(function* (input: Converge) {
         },
         timeout: desired.timeout,
         settle: desired.settle,
-        afterBaseline: Effect.andThen(guard, sending),
+        afterBaseline: Effect.andThen(
+          Effect.flatMap(guard, (fresh) => checkBuilt(fresh, desired, envFile, "send")),
+          sending,
+        ),
       });
+      yield* Effect.flatMap(guard, (fresh) => checkBuilt(fresh, desired, envFile, "success"));
     }
   }
 
@@ -1307,10 +1654,90 @@ const converge = Effect.fn(function* (input: Converge) {
     rollout: deployed === undefined ? current.rollout : fingerprint,
     deploymentId: deployed?.deploymentId ?? current.deploymentId,
     serviceId: deployed?.serviceId ?? current.serviceId,
+    commit:
+      desired.git === undefined
+        ? undefined
+        : deployed === undefined
+          ? current.commit
+          : deployed.commit,
     rolloutPending: undefined,
     portsPending: undefined,
     portsUnsettled: undefined,
   });
+});
+
+/**
+ * The source, build and env-file columns to write so that the row holds
+ * what `desired` names, or none when it already does. A Git source is
+ * written whole, with the env-file setting, so the row never holds a
+ * buildable source with another one.
+ */
+const sourceChange = (
+  live: ApplicationApi.ApplicationDetail,
+  desired: DesiredApplication,
+  envFile: boolean,
+): ApplicationApi.UpdateBuild => {
+  const { git } = desired;
+  if (git === undefined) {
+    return live.sourceType === "docker" && live.dockerImage === desired.image
+      ? {}
+      : { sourceType: "docker", dockerImage: desired.image };
+  }
+  if (sameJson(liveSource(live), sourceOf(git)) && live.createEnvFile === envFile) return {};
+  return {
+    sourceType: "git",
+    customGitUrl: git.url,
+    customGitBranch: git.branch,
+    customGitBuildPath: git.buildPath,
+    enableSubmodules: git.submodules,
+    ...git.build,
+    createEnvFile: envFile,
+  };
+};
+
+/**
+ * Fail before anything is written unless a Git source can be built and
+ * deployed here: the env file off when the build publishes the checkout,
+ * a Swarm of exactly one node, since the image stays where it was built,
+ * and no enabled patch, since one changes the checkout before the build.
+ */
+const checkGitTarget = Effect.fn(function* (
+  applicationId: string,
+  git: DesiredGit,
+  envFile: boolean,
+) {
+  if (envFile && publishesCheckout(git.build)) {
+    return yield* new ApplicationUnsupported({ applicationId, field: "createEnvFile" });
+  }
+  const nodes = yield* DockerApi.nodes();
+  if (nodes?.length !== 1) {
+    return yield* new ApplicationSingleNodeRequired({ applicationId, nodes: nodes?.length });
+  }
+  if ((yield* PatchApi.enabledCount(applicationId)) > 0) {
+    return yield* new ApplicationUnsupported({ applicationId, field: "patches" });
+  }
+});
+
+/**
+ * Fail with {@link ApplicationSourceChanged} unless the row still holds the
+ * source, build and env-file setting this deploy wrote, with nothing this
+ * provider refuses and, for a Git source, no enabled patch. Run on the
+ * read right before the deploy is sent and again before it counts as done.
+ */
+const checkBuilt = Effect.fn(function* (
+  live: ApplicationApi.ApplicationDetail,
+  desired: DesiredApplication,
+  envFile: boolean,
+  at: ApplicationSourceChanged["at"],
+) {
+  const refused = (yield* Effect.result(checkSupported(live, false)))._tag === "Failure";
+  const changed =
+    refused ||
+    Object.keys(sourceChange(live, desired, envFile)).length > 0 ||
+    (desired.git !== undefined && (yield* PatchApi.enabledCount(live.applicationId)) > 0);
+  if (changed) {
+    return yield* new ApplicationSourceChanged({ applicationId: live.applicationId, at });
+  }
 });
 
 /**
@@ -1414,10 +1841,20 @@ export const ApplicationProvider = () =>
           portsComponent(desired.ports),
           portsComponent(output.ports.map(({ portId: _, ...port }) => port)),
         );
+      const envFile = desired.envFile ?? (output.adopted ? output.envFile : false);
+      const sourceChanged =
+        desired.git === undefined
+          ? desired.image !== output.image || !sameJson(output.source, { type: "docker" })
+          : !sameJson(output.source, sourceOf(desired.git)) ||
+            !sameJson(
+              output.rollout?.source,
+              gitRollout(desired.git, envFile, desired.git.revision),
+            );
       const changed =
         (news.name !== undefined && news.name !== output.name) ||
         (news.description !== undefined && news.description !== output.description) ||
-        desired.image !== output.image ||
+        sourceChanged ||
+        output.envFile !== envFile ||
         desired.command !== output.command ||
         !sameJson(desired.args, output.args) ||
         desired.replicas !== output.replicas ||
@@ -1481,8 +1918,10 @@ export const ApplicationProvider = () =>
             claimed: true,
           });
         }
-        // Anything else is a candidate. Reconcile refuses another
-        // organization, environment or owner before it writes anything.
+        // Anything else is a candidate, unless this provider cannot manage
+        // it. Reconcile refuses another organization, environment or owner
+        // before it writes anything.
+        yield* checkSupported(live, false);
         return Unowned(toAttributes(live, unmanaged(stamp, true)));
       }
 
