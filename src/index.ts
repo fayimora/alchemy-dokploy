@@ -166,6 +166,7 @@ export {
   type PostgresLookup,
   type PostgresProps,
 } from "./Postgres.ts";
+export { MySQL, type MySQLAttributes, type MySQLLookup, type MySQLProps } from "./MySQL.ts";
 export type { DatabaseRollout } from "./internal/Database.ts";
 export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {

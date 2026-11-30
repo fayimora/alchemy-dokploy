@@ -9,6 +9,7 @@ import { Domain, DomainProvider } from "./Domain.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
 import { Target } from "./internal/Target.ts";
 import { transport } from "./internal/Transport.ts";
+import { MySQL, MySQLProvider } from "./MySQL.ts";
 import { Postgres, PostgresProvider } from "./Postgres.ts";
 import { Project, ProjectProvider } from "./Project.ts";
 import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
@@ -42,7 +43,16 @@ export type ProviderRequirements = Layer.Services<ReturnType<typeof providers>>;
 export const providers = () =>
   Layer.effect(
     Providers,
-    Provider.collection([Tag, Project, ProjectTag, Environment, Application, Domain, Postgres]),
+    Provider.collection([
+      Tag,
+      Project,
+      ProjectTag,
+      Environment,
+      Application,
+      Domain,
+      Postgres,
+      MySQL,
+    ]),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -53,6 +63,7 @@ export const providers = () =>
         ApplicationProvider(),
         DomainProvider(),
         PostgresProvider(),
+        MySQLProvider(),
       ),
     ),
     Layer.provideMerge(apiClients()),
