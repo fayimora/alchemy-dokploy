@@ -412,7 +412,7 @@ export class DatabaseConfigChanged extends Data.TaggedError("Dokploy.DatabaseCon
   readonly databaseId: string;
 }> {
   override get message() {
-    return `The image, env or update and rollback order of ${this.engine} database ${this.databaseId} changed after this run wrote them, so nothing was deployed. Run again.`;
+    return `The image, env, external port or update and rollback order of ${this.engine} database ${this.databaseId} changed after this run wrote them, so nothing was deployed. Run again.`;
   }
 }
 

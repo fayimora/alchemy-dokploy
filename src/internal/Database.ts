@@ -652,14 +652,12 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   yield* checkAdmission(engine, live, service, desired, news.env, recordedImage(current));
   // A plain deploy publishes the stored port without Dokploy's check that
   // it is free, so it never goes out while the service does not publish it.
-  const serving = service?.ports.find((item) => item.target === engine.port)?.published ?? null;
-  if (deploying && !writesPort && live.externalPort !== null && serving !== live.externalPort) {
-    return yield* new DatabasePortUnpublished({
-      engine: kind,
-      databaseId,
-      port: live.externalPort,
-    });
-  }
+  const checkPublished = (stored: number | null, found: DockerApi.Service | undefined) =>
+    stored !== null &&
+    (found?.ports.find((item) => item.target === engine.port)?.published ?? null) !== stored
+      ? Effect.fail(new DatabasePortUnpublished({ engine: kind, databaseId, port: stored }))
+      : Effect.void;
+  if (deploying && !writesPort) yield* checkPublished(live.externalPort, service);
   // An adopted env is written whole, so a key added in Dokploy after the
   // claim, which neither these props nor the last ones name, is not
   // dropped. Checked here, before anything is written, and again on the
@@ -719,12 +717,14 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     yield* checkAdmission(engine, fresh, serviceNow, desired, news.env, recordedImage(current));
     if (
       fresh.dockerImage !== desired.image ||
+      (!writesPort && fresh.externalPort !== port) ||
       (news.env !== undefined && !sameEnv(fresh.env ?? Redacted.make(""), news.env)) ||
       (engine.rotation === "deploy" && !sameSecret(fresh.databasePassword, desired.password)) ||
       !isStopFirst(fresh.rollbackConfigSwarm)
     ) {
       return yield* new DatabaseConfigChanged({ engine: kind, databaseId });
     }
+    if (!writesPort) yield* checkPublished(port, serviceNow);
     // Once the deploy is sent, state no longer says there was none.
     const sent =
       book.neverDeployed === true

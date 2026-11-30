@@ -250,6 +250,53 @@ describe("Postgres create, update and destroy", () => {
       }),
   );
 
+  test.provider("deploys no port stored after this run's writes", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const deploys = () =>
+        fake.writes().filter((write) => write === "postgres.deploy" || write.endsWith("Port"));
+      const sent = deploys().length;
+      // The upgrade plans a plain deploy; the row then gains a port.
+      once(
+        "postgres.update",
+        (_body, _url, real) => {
+          const reply = real();
+          fake.rows.get("pg1")!.externalPort = 30080;
+          return reply;
+        },
+        configWrite,
+      );
+      const stored = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect(stored).toMatchObject({ _tag: "Dokploy.DatabaseConfigChanged" });
+      expect(deploys()).toHaveLength(sent);
+    }),
+  );
+
+  test.provider("deploys no port the service stops publishing before the send", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const deploys = () =>
+        fake.writes().filter((write) => write === "postgres.deploy" || write.endsWith("Port"));
+      const db = yield* stack.deploy(declare({ externalPort: 30080 }));
+      const published = deploys().length;
+      once(
+        "postgres.update",
+        (_body, _url, real) => {
+          const reply = real();
+          serviceOf(db).Spec.EndpointSpec.Ports = [];
+          return reply;
+        },
+        configWrite,
+      );
+      const dropped = yield* Effect.flip(
+        stack.deploy(declare({ externalPort: 30080, image: "postgres:17.6-alpine" })),
+      );
+      expect(dropped).toMatchObject({ _tag: "Dokploy.DatabasePortUnpublished", port: 30080 });
+      expect(deploys()).toHaveLength(published);
+    }),
+  );
+
   test.provider("refuses a deploy while the stored port is not published", (stack) =>
     Effect.gen(function* () {
       fake.reset();
