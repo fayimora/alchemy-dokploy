@@ -2,11 +2,11 @@
 
 A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), built on the `@distilled.cloud/dokploy` SDK.
 
-**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project`, `Dokploy.Environment`, `Dokploy.ProjectTag`, `Dokploy.Application`, `Dokploy.Domain`, `Dokploy.Postgres`, `Dokploy.MySQL`, `Dokploy.MariaDB` and `Dokploy.Mongo`. Nothing is published to npm.
+**Status: early.** The resources are `Dokploy.Tag`, `Dokploy.Project`, `Dokploy.Environment`, `Dokploy.ProjectTag`, `Dokploy.Application`, `Dokploy.Domain`, `Dokploy.Postgres`, `Dokploy.MySQL`, `Dokploy.MariaDB`, `Dokploy.Mongo` and `Dokploy.Redis`. Nothing is published to npm.
 
 ## Package exports
 
-`alchemy-dokploy` exports the ten resources with their props, attributes and lookup types, `providers()`, the `DokployAuth` layer and the error classes a caller can catch or match by tag; `src/index.ts` lists them. `alchemy-dokploy/Contributions` is there for the alchemy CLI, which finds it through `alchemy.contributes` in `package.json`. No other path in the package can be imported.
+`alchemy-dokploy` exports the eleven resources with their props, attributes and lookup types, `providers()`, the `DokployAuth` layer and the error classes a caller can catch or match by tag; `src/index.ts` lists them. `alchemy-dokploy/Contributions` is there for the alchemy CLI, which finds it through `alchemy.contributes` in `package.json`. No other path in the package can be imported.
 
 ## Resources
 
@@ -247,6 +247,24 @@ const db = yield* Dokploy.Mongo("Db", {
 - **Replica sets.** A database with `replicaSets` set fails with `DatabaseUnsupported` (field `replicaSets`) before anything is written, adopted or turned on in the dashboard: its startup script creates the user from the row and carries the password in the container's arguments. The provider never creates one.
 - **Password.** A password change runs through Dokploy's `changePassword`, which logs in as the user with the password Dokploy holds and then stores the new one. When its answer is lost and Dokploy still holds the old password, the database may have taken the new one anyway; sending the change again would then fail to log in. So `DatabasePasswordUnconfirmed` and `DatabasePasswordChangeFailed` tell you to check which password the database accepts first. If it accepts the declared one, store it in Dokploy with `mongo.update` and `databasePassword`, then deploy again. This window is known and tracked.
 - **Attributes.** As for Postgres, with `mongoId`, `port` 27017 and no `databaseName`.
+
+### `Dokploy.Redis`
+
+A Redis database that runs the official `redis` image as a Swarm service, with its data in a Docker volume on `/data`. It works as `Dokploy.Postgres` does, except for what follows.
+
+```ts
+const cache = yield* Dokploy.Redis("Cache", {
+  environmentId: project.defaultEnvironmentId,
+  image: "redis:7.4.7-alpine",
+  password: yield* Config.Redacted("REDIS_PASSWORD"),
+});
+```
+
+- **Props.** There is no `databaseName` or `databaseUser`: clients log in as the default user with `password`. `image` must be `redis:<major>.<minor>.<patch>`, with an optional `-<variant>` suffix such as `-alpine`. The env key `REDIS_PASSWORD` is refused, since Dokploy sets it.
+- **Image changes.** A release series is the major version. The image moves only up within its major version and variant; `redis:8.0.2-alpine` over `redis:7.4.7-alpine` fails with `DatabaseImageChangeRefused` (reason `series`), since an older Redis may not read the snapshot a newer one wrote.
+- **Password.** Dokploy starts Redis with `/bin/sh -c "redis-server --requirepass <password>"`, so Redis reads the password only when it starts. A password change writes it to the row and deploys, which restarts Redis stop-first; Redis is down for the restart. Dokploy's `changePassword` for Redis changes only the running process, so the provider never sends it. When the answer to the write is lost, the next deploy deploys the password the row holds. The password is in the service's arguments, so anyone who can inspect the Swarm service can read it; the provider keeps those arguments redacted in its own reads, errors and logs.
+- **Command line.** Any stored `command` or `args` on the row, even an empty argument list, replaces Dokploy's command line, and fails with `DatabaseUnsupported` (field `command` or `args`) before anything is written. The running service must run Dokploy's command line exactly, with any password in it, since the next deploy might not: other arguments, such as `--dir` or `--dbfilename`, could keep the data off the volume, and fail with `DatabaseDataOutsideVolume` (field `args`) before anything is written. A password that the row no longer holds is accepted there, so a database whose password changed in the dashboard without a deploy can be adopted, and its next deploy restarts it with the row's password.
+- **Attributes.** As for Postgres, with `redisId`, `port` 6379 and no `databaseName` or `databaseUser`.
 
 ### Errors
 
