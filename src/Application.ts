@@ -1514,6 +1514,9 @@ export const ApplicationProvider = () =>
           yield* session.note(`Kept adopted application ${output.name} and removed its label.`);
           return;
         }
+        // The label this resource must find on the row, or `undefined` for
+        // a create interrupted before its label.
+        let witness: string | undefined;
         if (force === true) {
           // Nuke passes what `list` saw: a created marker naming this id.
           const listed =
@@ -1522,6 +1525,7 @@ export const ApplicationProvider = () =>
             return yield* new ApplicationOwnershipChanged({ applicationId: live.applicationId });
           }
           yield* checkWitness(live, output.markerValue);
+          witness = output.markerValue;
         } else if (
           output.markerValue !== undefined ||
           markerLabel(live.labelsSwarm) !== undefined
@@ -1532,12 +1536,22 @@ export const ApplicationProvider = () =>
             return yield* new ApplicationOwnershipChanged({ applicationId: live.applicationId });
           }
           yield* checkWitness(live, expected);
+          witness = expected;
         } else if (!matchesBase(live.appName, yield* appNameBase(id, instanceId))) {
           // A create interrupted before its label leaves no witness but the
           // generated name.
           return yield* new ApplicationOwnershipChanged({ applicationId: live.applicationId });
         }
         yield* target.assertDeletable;
+        // A deploy still queued or running would recreate the service after
+        // the delete, so it finishes first. A drain that times out leaves
+        // the application and its service.
+        const present = yield* drain(dokployReads, { applicationId: live.applicationId }).pipe(
+          Effect.andThen(guardWitness(live.applicationId, witness)),
+          Effect.as(true),
+          Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
+        );
+        if (!present) return;
         yield* ApplicationApi.remove(live.applicationId).pipe(
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
         );

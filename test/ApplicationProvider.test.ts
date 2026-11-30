@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ResourceContext } from "alchemy/ResourceContext";
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import type { Application, ApplicationAttributes, ApplicationProps } from "../src/Application.ts";
 import { appNameBase, fingerprintOf } from "../src/Application.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -593,6 +594,56 @@ describe("Application delete", () => {
       });
       yield* destroy(output).pipe(provide(fake));
       expect(written(fake.calls)).toEqual({ "application.delete": 1 });
+    }),
+  );
+
+  it.effect(
+    "waits for a queued deploy before it deletes, and keeps the app when it does not end",
+    () =>
+      Effect.gen(function* () {
+        const job = { id: "j1", state: "waiting", data: { applicationId: "a1" } };
+        let polls = 0;
+        let deleted = false;
+        const fake = instance({
+          ...routes(),
+          "application.one": () =>
+            deleted ? notFound("application.one", "Service not found") : ok(detail()),
+          // The job runs for two polls, then the queue is empty.
+          "deployment.queueList": () => ok(++polls <= 2 ? [job] : []),
+          "application.delete": () => {
+            deleted = true;
+            return ok({ applicationId: "a1", name: "web" });
+          },
+        });
+        const drained = yield* Effect.forkChild(destroy(output).pipe(provide(fake)));
+        yield* TestClock.adjust("1 minute");
+        yield* Fiber.join(drained);
+        expect(polls).toBe(3);
+        expect(written(fake.calls)).toEqual({ "application.delete": 1 });
+
+        const stuck = instance({ ...routes(), "deployment.queueList": ok([job]) });
+        const waiting = yield* Effect.forkChild(Effect.flip(destroy(output).pipe(provide(stuck))));
+        yield* TestClock.adjust("6 minutes");
+        expect(yield* Fiber.join(waiting)).toMatchObject({
+          _tag: "Dokploy.DeploymentTimedOut",
+          phase: "draining",
+        });
+        expect(written(stuck.calls)).toEqual({});
+      }),
+  );
+
+  it.effect("deletes nothing when the label changes while a deploy drains", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const fake = instance({
+        ...routes(),
+        // The first read finds the label; the read after the drain does not.
+        "application.one": () =>
+          ok(detail(++reads === 1 ? {} : { labelsSwarm: { [MARKER_LABEL]: `${created}-x` } })),
+      });
+      const error = yield* Effect.flip(destroy(output).pipe(provide(fake)));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
+      expect(written(fake.calls)).toEqual({});
     }),
   );
 

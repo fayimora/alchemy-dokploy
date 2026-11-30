@@ -242,6 +242,29 @@ test.provider(
 );
 
 test.provider(
+  "waits on destroy for a deploy sent outside the stack",
+  (stack) =>
+    Effect.gen(function* () {
+      const created = yield* stack.deploy(web({ env: undefined, ports: [] }));
+      const { applicationId, appName } = created;
+      yield* ApplicationApi.deploy({
+        applicationId,
+        title: `${TEST_PREFIX}outside`,
+        description: "a deploy from the dashboard",
+      });
+      yield* stack.destroy();
+      // The deploy ended before the delete, so nothing can bring the service back.
+      const jobs = yield* DeploymentApi.queue();
+      expect(jobs.filter((job) => job.data.applicationId === applicationId)).toEqual([]);
+      expect(yield* findApplication(applicationId)).toBe(undefined);
+      yield* serviceGone(appName);
+      yield* Effect.sleep("5 seconds");
+      expect(yield* DockerApi.service(appName)).toBe(undefined);
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
   "adopts by id with only the marker, refuses a move, and keeps the app on destroy",
   (stack) =>
     Effect.gen(function* () {
