@@ -9,7 +9,13 @@ import * as DockerApi from "../../src/api/docker.ts";
 import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as PortApi from "../../src/api/port.ts";
 import * as ProjectApi from "../../src/api/project.ts";
-import { Application, Project, Tag, type ApplicationProps } from "../../src/index.ts";
+import {
+  Application,
+  Project,
+  Tag,
+  type ApplicationAttributes,
+  type ApplicationProps,
+} from "../../src/index.ts";
 import { envKeys } from "../../src/internal/Env.ts";
 import { MARKER_LABEL } from "../../src/internal/WorkloadMarker.ts";
 import {
@@ -262,6 +268,53 @@ test.provider(
       expect(yield* deploymentCount(applicationId)).toBe(0);
       yield* ApplicationApi.remove(applicationId);
       yield* ApplicationApi.remove(unsupported.applicationId);
+      yield* ProjectApi.remove(projectId);
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
+  "claims an application for only one of two declarations that adopt it in one deploy",
+  (stack) =>
+    Effect.gen(function* () {
+      const { projectId, environmentId } = yield* scratchProject("app-twins");
+      const { applicationId } = yield* ApplicationApi.create({
+        name: `${TEST_PREFIX}app-twins`,
+        appName: `${TEST_PREFIX}app-twins`,
+        environmentId,
+      });
+      yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: WHOAMI });
+      const props: ApplicationProps = {
+        environmentId,
+        applicationId,
+        source: { type: "docker", image: WHOAMI },
+        rollout,
+      };
+      const twins = Effect.gen(function* () {
+        yield* Application("First", props).pipe(adopt(true));
+        yield* Application("Second", props).pipe(adopt(true));
+      });
+      // The second claim finds the first one's label, or its reservation.
+      expect([
+        "Dokploy.ApplicationOwnedElsewhere",
+        "Dokploy.ApplicationManagedElsewhere",
+      ]).toContain(yield* failureTag(stack.deploy(twins)));
+      const state = yield* yield* State.State;
+      const attrs = yield* Effect.forEach(["First", "Second"], (fqn) =>
+        Effect.map(
+          state.get(stateKey(stack, fqn)),
+          (row) => (row as { readonly attr?: ApplicationAttributes } | undefined)?.attr,
+        ),
+      );
+      const claimed = attrs.filter((attr) => attr?.claimed === true);
+      expect(claimed).toHaveLength(1);
+      const live = (yield* findApplication(applicationId))!;
+      expect(live.labelsSwarm?.[MARKER_LABEL]).toBe(claimed[0]!.markerValue);
+      expect(yield* deploymentCount(applicationId)).toBe(0);
+
+      yield* stack.destroy();
+      expect((yield* findApplication(applicationId))!.labelsSwarm?.[MARKER_LABEL]).toBe(undefined);
+      yield* ApplicationApi.remove(applicationId);
       yield* ProjectApi.remove(projectId);
     }),
   LIVE_TIMEOUT,

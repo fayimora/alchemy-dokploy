@@ -5,7 +5,6 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import type { ResourceState } from "alchemy/State";
 import { Data, Duration, Effect, Redacted } from "effect";
 import * as ApplicationApi from "./api/application.ts";
 import * as DockerApi from "./api/docker.ts";
@@ -13,6 +12,7 @@ import * as EnvironmentApi from "./api/environment.ts";
 import * as PortApi from "./api/port.ts";
 import * as ProjectApi from "./api/project.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
+import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
 import {
   DEFAULT_QUEUE_TIMEOUT,
   DEFAULT_SETTLE,
@@ -44,10 +44,9 @@ import {
   duringReplacement,
   refuseTypeChange,
   stateRow,
-  stateRows,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
-import { compareTargets, Target, type TargetStamp } from "./internal/Target.ts";
+import { Target, type TargetStamp } from "./internal/Target.ts";
 import {
   markerLabel,
   readMarker,
@@ -888,29 +887,13 @@ const findInterrupted = Effect.fn(function* (input: {
  * The fqn of another resource in this stack and stage that records the
  * application on this target, in any generation it still replaces.
  */
-const managedElsewhere = Effect.fn(function* (
-  fqn: string,
-  applicationId: string,
-  stamp: TargetStamp,
-) {
-  for (const other of yield* stateRows(TYPE)) {
-    let generation: ResourceState | undefined = other.fqn === fqn ? undefined : other;
-    while (generation !== undefined) {
-      const attr = generation.attr as ApplicationAttributes | undefined;
-      if (
-        attr?.applicationId === applicationId &&
-        compareTargets(stamp, attr.target) === undefined
-      ) {
-        return other.fqn;
-      }
-      generation =
-        generation.status === "replacing" || generation.status === "replaced"
-          ? generation.old
-          : undefined;
-    }
-  }
-  return undefined;
-});
+const managedElsewhere = (fqn: string, applicationId: string, stamp: TargetStamp) =>
+  recordedElsewhere<ApplicationAttributes>(
+    TYPE,
+    fqn,
+    stamp,
+    (attr) => attr.applicationId === applicationId,
+  );
 
 /** The env revision to record: the last one while the env value is the same as last time, else a new one. */
 const nextEnvRevision = Effect.fn(function* (
@@ -978,6 +961,21 @@ const claim = Effect.fn(function* (input: Converge) {
   // fail the next deploy. Refuse it now, before the label.
   const ports = planPorts(live.applicationId, input.desired.ports, [], live.ports);
   if (ports instanceof PortConflict) return yield* ports;
+  // Another declaration may have claimed the same application in this
+  // deploy since the plan offered it to both.
+  const holder = yield* finalClaim<ApplicationAttributes>(
+    TYPE,
+    input.fqn,
+    stamp,
+    live.applicationId,
+    (attr) => attr.applicationId,
+  );
+  if (holder !== undefined) {
+    return yield* new ApplicationManagedElsewhere({
+      applicationId: live.applicationId,
+      fqn: holder,
+    });
+  }
 
   const value = workloadMarker(owner, "adopted", live.applicationId);
   const labels = withMarker(live.labelsSwarm, value);
@@ -1451,6 +1449,7 @@ export const ApplicationProvider = () =>
       yield* refuseTypeChange(fqn, TYPE, ApplicationTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
+      yield* releaseClaim(TYPE, fqn, output.target, output.applicationId);
       const kept = keptOnDestroy(output);
       if (kept === "unclaimed") {
         yield* session.note(`Left application ${output.name} alone: its adoption never completed.`);

@@ -4,6 +4,7 @@ import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as Provider from "alchemy/Provider";
 import { renamedFrom } from "alchemy/Rename";
+import * as State from "alchemy/State";
 import { Effect, Layer, Redacted } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
@@ -20,6 +21,7 @@ import {
   forgetAttributes,
   guardResolvedCredentials,
   liveTest,
+  stateKey,
   TEST_PREFIX,
 } from "./helpers.ts";
 
@@ -321,6 +323,46 @@ test.provider("adopts a domain by id without a write, and keeps it on destroy", 
       yield* DomainApi.remove(made.domainId);
     }),
   ),
+);
+
+test.provider(
+  "claims a domain for only one of two declarations that adopt it in one deploy",
+  (stack) =>
+    withApplications("twins", { count: 1, deploy: false }, ([application]) =>
+      Effect.gen(function* () {
+        const applicationId = application!.applicationId;
+        const host = testHost();
+        const made = yield* DomainApi.create({
+          applicationId,
+          host,
+          path: "/",
+          port: 80,
+          https: false,
+          certificateType: "none",
+        });
+        const props = { applicationId, domainId: made.domainId, host, port: 80 };
+        const twins = Effect.gen(function* () {
+          yield* Domain("First", props).pipe(adopt(true));
+          yield* Domain("Second", props).pipe(adopt(true));
+        });
+        expect(yield* failure(stack.deploy(twins))).toMatchObject({
+          _tag: "Dokploy.DomainManagedElsewhere",
+          domainId: made.domainId,
+        });
+        const state = yield* yield* State.State;
+        const claimed = yield* Effect.forEach(["First", "Second"], (fqn) =>
+          Effect.map(
+            state.get(stateKey(stack, fqn)),
+            (row) => (row as { readonly attr?: { readonly claimed?: boolean } } | undefined)?.attr,
+          ),
+        );
+        expect(claimed.filter((attr) => attr?.claimed === true)).toHaveLength(1);
+
+        yield* stack.destroy();
+        expect(yield* domainIds(applicationId)).toEqual([made.domainId]);
+        yield* DomainApi.remove(made.domainId);
+      }),
+    ),
 );
 
 test.provider("moves a domain to another application by deleting it first", (stack) =>

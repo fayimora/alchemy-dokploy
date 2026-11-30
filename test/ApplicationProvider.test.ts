@@ -402,6 +402,36 @@ describe("Application adoption", () => {
     }),
   );
 
+  it.effect("claims an application for only one of two declarations in one deploy", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ applicationId: "a5", labelsSwarm: null, ports: [] })));
+      const claim = (fqn: string) =>
+        Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+          provider.reconcile({
+            id: fqn,
+            fqn,
+            instanceId: "instance",
+            news: { ...byId, applicationId: "a5" },
+            olds: undefined,
+            output: { ...candidate, applicationId: "a5" },
+            session: noteTaker().session,
+            bindings: [],
+          }),
+        );
+      const results = yield* Effect.all(
+        [Effect.result(claim("One")), Effect.result(claim("Two"))],
+        {
+          concurrency: 2,
+        },
+      ).pipe(provide(fake));
+      expect(results.filter((result) => result._tag === "Success")).toHaveLength(1);
+      expect(results.filter((result) => result._tag === "Failure")).toMatchObject([
+        { failure: { _tag: "Dokploy.ApplicationManagedElsewhere", applicationId: "a5" } },
+      ]);
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+    }),
+  );
+
   it.effect("refuses a candidate the props no longer name", () =>
     Effect.gen(function* () {
       const fake = instance(routes(unmarked));

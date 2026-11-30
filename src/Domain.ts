@@ -2,20 +2,19 @@ import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import type { ResourceState } from "alchemy/State";
 import { Data, Effect, Semaphore } from "effect";
 import * as DomainApi from "./api/domain.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
+import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   duringReplacement,
   refuseTypeChange,
   stateRow,
-  stateRows,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
-import { compareTargets, Target, type TargetStamp } from "./internal/Target.ts";
+import { Target, type TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
 export interface DomainProps {
@@ -447,22 +446,13 @@ const domainExists = (output: DomainAttributes) =>
  * `undefined`. A row this deploy deletes counts: deleting it deletes the
  * domain.
  */
-const managedElsewhere = Effect.fn(function* (fqn: string, domainId: string, stamp: TargetStamp) {
-  for (const other of yield* stateRows("Dokploy.Domain")) {
-    let generation: ResourceState | undefined = other.fqn === fqn ? undefined : other;
-    while (generation !== undefined) {
-      const attr = generation.attr as DomainAttributes | undefined;
-      if (attr?.domainId === domainId && compareTargets(stamp, attr.target) === undefined) {
-        return other.fqn;
-      }
-      generation =
-        generation.status === "replacing" || generation.status === "replaced"
-          ? generation.old
-          : undefined;
-    }
-  }
-  return undefined;
-});
+const managedElsewhere = (fqn: string, domainId: string, stamp: TargetStamp) =>
+  recordedElsewhere<DomainAttributes>(
+    "Dokploy.Domain",
+    fqn,
+    stamp,
+    (attr) => attr.domainId === domainId,
+  );
 
 /**
  * Why a reconcile with no output may not create a domain the props name by
@@ -692,10 +682,22 @@ export const DomainProvider = () =>
           // sent again unless state acknowledges them: Dokploy saves the
           // row before it writes the Traefik route, so a failed update can
           // leave the row changed and the route not.
-          if (
-            output.claimed !== true ||
-            (sameTuple(live, desired) && acknowledged(output, desired))
-          ) {
+          if (output.claimed !== true) {
+            // Another declaration may have claimed the same domain in this
+            // deploy since the plan offered it to both.
+            const holder = yield* finalClaim<DomainAttributes>(
+              "Dokploy.Domain",
+              fqn,
+              stamp,
+              live.domainId,
+              (attr) => attr.domainId,
+            );
+            if (holder !== undefined) {
+              return yield* new DomainManagedElsewhere({ domainId: live.domainId, fqn: holder });
+            }
+            return toAttributes(live, { ...observed, adopted: output.adopted });
+          }
+          if (sameTuple(live, desired) && acknowledged(output, desired)) {
             return toAttributes(live, { ...observed, adopted: output.adopted });
           }
           const conflict = findConflict(
@@ -717,6 +719,7 @@ export const DomainProvider = () =>
       yield* refuseTypeChange(fqn, "Dokploy.Domain", DomainTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
+      yield* releaseClaim("Dokploy.Domain", fqn, output.target, output.domainId);
       const kept = keptOnDestroy(output);
       if (kept === "unclaimed") {
         yield* session.note(`Left domain ${output.host} alone: its adoption never completed.`);

@@ -680,6 +680,56 @@ describe("Domain adoption", () => {
     }),
   );
 
+  it.effect("claims a domain for only one of two declarations in one deploy", () =>
+    Effect.gen(function* () {
+      const fake = instance({ "domain.one": ok(row({ domainId: "d5" })) });
+      const candidate = { ...output, domainId: "d5", adopted: true, claimed: false };
+      const claim = (fqn: string) =>
+        Effect.flatMap(provider, (domain) =>
+          domain.reconcile(hookArgs({ ...pinned, domainId: "d5" }, candidate, { id: fqn, fqn })),
+        );
+      const results = yield* Effect.all(
+        [Effect.result(claim("One")), Effect.result(claim("Two"))],
+        {
+          concurrency: 2,
+        },
+      ).pipe(provide(fake));
+      expect(results.filter((result) => result._tag === "Success")).toHaveLength(1);
+      expect(results.filter((result) => result._tag === "Failure")).toMatchObject([
+        { failure: { _tag: "Dokploy.DomainManagedElsewhere", domainId: "d5" } },
+      ]);
+      expect(fake.count("domain.update")).toBe(0);
+    }),
+  );
+
+  it.effect("refuses a claim another resource's state records, but not its candidate", () =>
+    Effect.gen(function* () {
+      const fake = instance({ "domain.one": ok(row({ domainId: "d6" })) });
+      const candidate = { ...output, domainId: "d6", adopted: true, claimed: false };
+      const other = (status: string, claimed: boolean) => ({
+        Other: {
+          ...attemptRow("Dokploy.Domain"),
+          fqn: "Other",
+          status,
+          attr: { ...candidate, claimed },
+        },
+      });
+      const news = { ...pinned, domainId: "d6" };
+      expect(
+        yield* reconcile(news, candidate).pipe(provide(fake, other("updating", false))),
+      ).toMatchObject({ domainId: "d6", claimed: true });
+      yield* destroy({ ...candidate, claimed: true }).pipe(provide(fake));
+      const error = yield* Effect.flip(
+        reconcile(news, candidate).pipe(provide(fake, other("updated", true))),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainManagedElsewhere",
+        domainId: "d6",
+        fqn: "Other",
+      });
+    }),
+  );
+
   it.effect("does not claim a candidate once the declaration drops its id", () =>
     Effect.gen(function* () {
       const fake = instance({ "domain.one": ok(row()) });
