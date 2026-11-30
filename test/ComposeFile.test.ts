@@ -125,6 +125,11 @@ describe("parseComposeFile refuses", () => {
       { reason: "profiles", service: "web" },
     ],
     [
+      "build in any service",
+      `services:\n  web:\n    image: a\n  app:\n    image: b\n    build: .\n`,
+      { reason: "build", service: "app", line: 6, column: 12 },
+    ],
+    [
       "container_name",
       `services:\n  web:\n    image: a\n    container_name: ${CANARY}\n`,
       { reason: "container-name", service: "web", line: 4, column: 21 },

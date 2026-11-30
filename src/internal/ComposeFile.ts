@@ -50,6 +50,7 @@ export type ComposeFileRefusal =
   | "include"
   | "extends"
   | "profiles"
+  | "build"
   | "container-name"
   | "replicas"
   | "labels"
@@ -75,6 +76,8 @@ const REASONS: Record<ComposeFileRefusal, string> = {
   include: "include is not supported: the file is the whole project",
   extends: "extends is not supported; write the service out",
   profiles: "profiles are not supported: every service must run",
+  build:
+    "build is not supported: Dokploy writes the generated .env into the project, so a build whose context copies it bakes the env into the image; use a prebuilt image",
   "container-name":
     "container_name is not supported: Compose must name the containers after the project, so a container left of it can be found",
   replicas:
@@ -274,6 +277,7 @@ const composeRefusal = (
     if (!isRecord(service)) return refuse("service", at());
     if ("extends" in service) return refuse("extends", at("extends"));
     if ("profiles" in service) return refuse("profiles", at("profiles"));
+    if ("build" in service) return refuse("build", at("build"));
     if ("container_name" in service) return refuse("container-name", at("container_name"));
     if (replicaCount(service) === undefined) return refuse("replicas", at());
     const keys = labelKeys(service.labels);
