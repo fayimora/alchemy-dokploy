@@ -470,9 +470,12 @@ export interface ServiceQuery {
  * Each step counts only an inspection of a service named `appName` whose
  * full `ID` is, or starts with, the id asked for. A service found must carry
  * the application id in its {@link OWNER_LABEL} label, or the resolution
- * fails with {@link ServiceOwnershipUnclear}. Absence is concluded only for
- * an application the provider created and never deployed, whose name
- * inspects as nothing and which has no task; every other miss is
+ * fails with {@link ServiceOwnershipUnclear}. Absence is concluded only
+ * when the name inspects as nothing and no task is listed, and either the
+ * provider created the application and never deployed it, or the listing
+ * worked, which its entry for Dokploy's own service `dokploy` shows, and
+ * has no entry for the name. The listing drops every name that starts
+ * `dokploy-`, so such a name is never absent. Every other miss is
  * `Unverifiable`.
  */
 export const resolveService = (input: ServiceQuery) =>
@@ -510,12 +513,22 @@ export const resolveService = (input: ServiceQuery) =>
       return { _tag: "Absent" } satisfies ServiceResolution;
     }
 
-    const named = (yield* listServices()).filter((line) => line.Name === appName);
+    const listing = yield* listServices();
+    const named = listing.filter((line) => line.Name === appName);
     if (named.length === 1) {
       const short = named[0]!.ID;
       const service = verified(short, yield* inspect(short));
       if (service !== undefined) return yield* found(service);
       return { _tag: "Unverifiable", reason: "id-mismatch" } satisfies ServiceResolution;
+    }
+    if (
+      named.length === 0 &&
+      byName.kind === "nothing" &&
+      listed.length === 0 &&
+      !appName.startsWith("dokploy-") &&
+      listing.some((line) => line.Name === "dokploy")
+    ) {
+      return { _tag: "Absent" } satisfies ServiceResolution;
     }
     return { _tag: "Unverifiable", reason: "absence-unproven" } satisfies ServiceResolution;
   });

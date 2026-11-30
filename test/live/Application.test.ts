@@ -45,23 +45,6 @@ const findApplication = (applicationId: string) =>
 const deploymentCount = (applicationId: string) =>
   Effect.map(DeploymentApi.all(applicationId), (rows) => rows.length);
 
-/** Deploy outside the stack, as from the dashboard, and wait for the row to finish. */
-const deployOutside = (applicationId: string) =>
-  Effect.andThen(
-    ApplicationApi.deploy({
-      applicationId,
-      title: `${TEST_PREFIX}outside`,
-      description: "a deploy from the dashboard",
-    }),
-    DeploymentApi.all(applicationId).pipe(
-      Effect.map((rows) => rows.find((row) => row.title === `${TEST_PREFIX}outside`)),
-      Effect.flatMap((row) =>
-        row !== undefined && row.status === "done" ? Effect.void : Effect.fail("unfinished"),
-      ),
-      Effect.retry({ schedule: Schedule.spaced("1 second"), times: 120 }),
-    ),
-  );
-
 /** The body `http://127.0.0.1:<port>/` answers with once it holds `text`, within a minute. */
 const answers = (port: number, text: string) =>
   Effect.tryPromise(async () => {
@@ -437,8 +420,7 @@ test.provider(
       });
       yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: WHOAMI });
       yield* ApplicationApi.update({ applicationId, env: Redacted.make("MODE=old") });
-      // Only a deploy proves the service exists, so the adopted app has run once.
-      yield* deployOutside(applicationId);
+      // Never deployed: the service listing shows there is no service yet.
       const props: ApplicationProps = {
         environmentId,
         applicationId,
@@ -464,7 +446,7 @@ test.provider(
       const applied = yield* stack.deploy(Application("Adopted", props));
       expect(applied.envRevision).toEqual(expect.any(String));
       expect(yield* liveMode).toBe("new");
-      expect(yield* deploymentCount(applicationId)).toBe(2);
+      expect(yield* deploymentCount(applicationId)).toBe(1);
       expect((yield* stack.plan(Application("Adopted", props))).resources.Adopted?.action).toBe(
         "noop",
       );

@@ -409,10 +409,11 @@ describe("Application reconcile", () => {
         return (row as unknown as { readonly attr: ApplicationAttributes }).attr;
       }).pipe(provide(fake, { Res: engineRow(fresh) }));
       expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
-      // Once a deploy is sent, a missing service no longer reads as absent.
+      // Once a deploy is sent, a missing service no longer reads as absent
+      // unless a listing that worked leaves it out.
       expect(attr.neverDeployed).toBeUndefined();
 
-      const unknown = instance(nothing);
+      const unknown = instance({ ...nothing, "swarm.getNodeApps": ok([]) });
       const error = yield* Effect.flip(
         reconcile({ ...fresh, neverDeployed: undefined }, quick).pipe(provide(unknown)),
       );

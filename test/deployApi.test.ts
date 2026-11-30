@@ -740,8 +740,24 @@ describe("docker", () => {
     }),
   );
 
-  it.effect("never reads a name missing from the listing as absent", () =>
+  it.effect("reads a name missing from a listing that holds Dokploy's own service as absent", () =>
     Effect.gen(function* () {
+      const healthy = {
+        "swarm.getNodeApps": fixtureReply("service/swarm.getNodeApps.before-deploy"),
+      };
+      expect(yield* resolve(docker({}, healthy))).toEqual({ _tag: "Absent" });
+      // The name must still inspect as nothing and list no task.
+      expect(yield* resolve(docker({ [GIT_APP]: image }, healthy))).toMatchObject({
+        _tag: "Unverifiable",
+      });
+      const tasked = docker({}, { ...healthy, "docker.getServiceContainersByAppName": gitTasks });
+      expect(yield* resolve(tasked)).toMatchObject({ _tag: "Unverifiable" });
+    }),
+  );
+
+  it.effect("never reads a name missing from a listing that may not have worked as absent", () =>
+    Effect.gen(function* () {
+      // Empty, or without Dokploy's own service.
       const listed = fixtureReply("service/swarm.getNodeApps.after-delete");
       for (const routes of [{}, { "swarm.getNodeApps": listed }] as ReadonlyArray<
         Record<string, Reply>
@@ -751,6 +767,14 @@ describe("docker", () => {
           reason: "absence-unproven",
         });
       }
+      // The listing leaves out every name that starts `dokploy-`.
+      const healthy = {
+        "swarm.getNodeApps": fixtureReply("service/swarm.getNodeApps.before-deploy"),
+      };
+      expect(yield* resolve(docker({}, healthy), { appName: "dokploy-app-abc123" })).toEqual({
+        _tag: "Unverifiable",
+        reason: "absence-unproven",
+      });
     }),
   );
 
