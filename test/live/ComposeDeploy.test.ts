@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { expect } from "@effect/vitest";
 import { Duration, Effect } from "effect";
+import * as HttpClient from "effect/http/HttpClient";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DomainApi from "../../src/api/domain.ts";
 import * as ProjectApi from "../../src/api/project.ts";
@@ -19,7 +20,13 @@ import {
 } from "../../src/internal/ComposeFile.ts";
 import { workloadMarker } from "../../src/internal/WorkloadMarker.ts";
 import { apiClients } from "../../src/Providers.ts";
-import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
+import {
+  failure,
+  guardResolvedCredentials,
+  liveTest,
+  removeLeftovers,
+  TEST_PREFIX,
+} from "./helpers.ts";
 
 const { test } = liveTest({ providers: apiClients() });
 
@@ -207,4 +214,44 @@ test.provider(
       }),
     ),
   { timeout: 600_000 },
+);
+
+test.provider("removes a left-over Compose through its own delete before its project", () =>
+  Effect.gen(function* () {
+    yield* guardResolvedCredentials;
+    const { project, environment } = yield* ProjectApi.create({ name: NAME });
+    const { composeId } = yield* ComposeApi.create({
+      name: NAME,
+      appName: NAME,
+      environmentId: environment.environmentId,
+    });
+    // The procedure and JSON body of every request the cleanup sends.
+    const sent: Array<{ readonly procedure: string; readonly body: any }> = [];
+    yield* removeLeftovers.pipe(
+      Effect.updateService(HttpClient.HttpClient, (client) =>
+        HttpClient.tapRequest(client, (request) =>
+          Effect.sync(() => {
+            const raw =
+              request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+            sent.push({
+              procedure: new URL(request.url).pathname.replace(/^\/api\//, ""),
+              body: raw === "" ? undefined : JSON.parse(raw),
+            });
+          }),
+        ),
+      ),
+      Effect.ensuring(
+        ProjectApi.remove(project.projectId).pipe(
+          Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.void),
+          Effect.orDie,
+        ),
+      ),
+    );
+    const at = (procedure: string, field: string, id: string) =>
+      sent.findIndex((item) => item.procedure === procedure && item.body?.[field] === id);
+    const deleted = at("compose.delete", "composeId", composeId);
+    expect(deleted).toBeGreaterThanOrEqual(0);
+    expect(sent[deleted]!.body).toEqual({ composeId, deleteVolumes: false });
+    expect(deleted).toBeLessThan(at("project.remove", "projectId", project.projectId));
+  }),
 );

@@ -5,6 +5,7 @@ import { DestroyError } from "alchemy/Apply";
 import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Redacted, Schedule } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
+import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as ProjectApi from "../../src/api/project.ts";
@@ -53,8 +54,8 @@ const removeTag = (tagId: string) =>
 
 /**
  * Remove every tag and project whose name starts with {@link TEST_PREFIX},
- * with the applications and databases in those projects, after checking
- * the target, and the ownership markers of those projects. A
+ * with the applications, databases and Compose services in those projects,
+ * after checking the target, and the ownership markers of those projects. A
  * marker whose project no longer exists marks nothing, so it goes too.
  * {@link liveTest} runs it before and after each live file's tests.
  */
@@ -91,6 +92,20 @@ export const removeLeftovers = Effect.gen(function* () {
   yield* Effect.forEach(databases, (database) =>
     removeDatabase(database.engine, database.databaseId, database.appName),
   );
+  // A project's removal drops its Compose rows without taking their
+  // containers down, so each Compose goes first, its volumes kept.
+  const composes = yield* Effect.forEach(
+    projects.flatMap((project) => project.environments),
+    (environment) =>
+      EnvironmentApi.composes(environment.environmentId).pipe(
+        Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
+      ),
+  ).pipe(Effect.map((lists) => lists.flat()));
+  yield* Effect.forEach(composes, (compose) =>
+    ComposeApi.remove(compose.composeId).pipe(
+      Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.void),
+    ),
+  );
   yield* Effect.forEach(projects, (project) =>
     ProjectApi.remove(project.projectId).pipe(
       Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.void),
@@ -108,6 +123,7 @@ export const removeLeftovers = Effect.gen(function* () {
     projects: projects.length,
     applications: applications.length,
     databases: databases.length,
+    composes: composes.length,
   };
 });
 
