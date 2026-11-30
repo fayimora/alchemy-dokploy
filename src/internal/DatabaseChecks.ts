@@ -861,3 +861,26 @@ export const checkEnvKeysNamed = (
         new DatabaseAdoptionWouldDropEnvKeys({ engine, databaseId: row.databaseId, keys }),
       );
 };
+
+/**
+ * The column fixed at the first start that the declaration would change,
+ * or `undefined`: the database name and user against what the database
+ * has, and the root password, which is never recorded, against the last
+ * props applied.
+ */
+export const identityChange = (
+  engine: AnyEngine,
+  desired: DesiredDatabase,
+  recorded: { readonly databaseName?: string; readonly databaseUser?: string },
+  olds: DatabaseProps | undefined,
+): IdentityField | undefined => {
+  for (const field of ["databaseName", "databaseUser"] as const) {
+    if (field in desired.identity && desired.identity[field] !== recorded[field]) return field;
+  }
+  const previous = olds === undefined ? undefined : engine.identity(olds).rootPassword;
+  return "rootPassword" in desired.identity &&
+    previous !== undefined &&
+    plain(previous) !== plain(desired.identity.rootPassword!)
+    ? "rootPassword"
+    : undefined;
+};

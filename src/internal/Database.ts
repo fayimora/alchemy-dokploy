@@ -11,6 +11,7 @@ import { appNameBase, matchesBase } from "../Application.ts";
 import { keptOnDestroy } from "./Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./Claim.ts";
 import {
+  identityChange,
   checkAdmission,
   checkEnvKeysNamed,
   checkProps,
@@ -949,19 +950,8 @@ export const databaseProvider = <Id extends string, P extends DatabaseProps>(
       }
       const desired = yield* checkProps(engine, news);
       if (output.claimed === true) {
-        for (const field of ["databaseName", "databaseUser"] as const) {
-          if (field in desired.identity && desired.identity[field] !== output[field]) {
-            return yield* refuse(field);
-          }
-        }
-        const previous = olds === undefined ? undefined : engine.identity(olds).rootPassword;
-        if (
-          "rootPassword" in desired.identity &&
-          previous !== undefined &&
-          plain(previous) !== plain(desired.identity.rootPassword!)
-        ) {
-          return yield* refuse("rootPassword");
-        }
+        const changed = identityChange(engine, desired, output, olds);
+        if (changed !== undefined) return yield* refuse(changed);
         // Without a verified deploy, only the service shows what runs: a
         // failed pull leaves the row naming an image that never ran. The
         // reconcile reads the service and decides.
@@ -1127,16 +1117,14 @@ export const databaseProvider = <Id extends string, P extends DatabaseProps>(
             reason: "environment",
           });
         }
-        if (output.claimed === true) {
-          for (const field of ["databaseName", "databaseUser"] as const) {
-            if (field in desired.identity && desired.identity[field] !== output[field]) {
-              return yield* new DatabaseReplacementRefused({
-                engine: kind,
-                databaseId,
-                reason: field,
-              });
-            }
-          }
+        const changed =
+          output.claimed === true ? identityChange(engine, desired, output, olds) : undefined;
+        if (changed !== undefined) {
+          return yield* new DatabaseReplacementRefused({
+            engine: kind,
+            databaseId,
+            reason: changed,
+          });
         }
         if (output.claimed !== true && output.adopted && named === undefined) {
           return yield* new DatabaseAdoptionWithdrawn({ engine: kind, databaseId });
