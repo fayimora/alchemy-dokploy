@@ -1,0 +1,23 @@
+{
+  "operation": "application.readAppMonitoring",
+  "variant": "healthy",
+  "method": "GET",
+  "path": "/api/application.readAppMonitoring",
+  "request": {
+    "appName": "alchemy-test-whoami-g81wvf"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 56,
+  "kept": [],
+  "sample": null,
+  "fields": {
+    "$": "object",
+    "$.cpu": "array (empty)",
+    "$.memory": "array (empty)",
+    "$.disk": "array (empty)",
+    "$.network": "array (empty)",
+    "$.block": "array (empty)"
+  }
+}

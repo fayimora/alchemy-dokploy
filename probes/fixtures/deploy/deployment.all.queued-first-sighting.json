@@ -1,0 +1,59 @@
+{
+  "operation": "deployment.all",
+  "variant": "queued-first-sighting",
+  "method": "GET",
+  "path": "/api/deployment.all",
+  "request": {
+    "applicationId": "P0NM9DiGxFvBlAOG4Yfo1"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1786,
+  "kept": [
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage"
+  ],
+  "sample": [
+    {
+      "deploymentId": "gYehkezdQ7VPnbeVKEq2b",
+      "title": "alchemy-test-first",
+      "description": "",
+      "status": "running",
+      "createdAt": "2026-11-30T01:31:25.054Z",
+      "startedAt": "2026-11-30T01:31:25.054Z",
+      "finishedAt": null,
+      "errorMessage": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "string",
+    "$[].composeId": "null",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "null",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null"
+  }
+}

@@ -7,7 +7,7 @@
  * named `probe-*`, deploys nothing, and removes everything it made, including
  * leftovers from a run that crashed.
  */
-import { rmSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { assertTestTarget } from "../test/guard.ts";
 import {
@@ -18,12 +18,14 @@ import {
   type Method,
   PREFIX,
   PROBES_DIR,
+  RESULTS_PATH,
   asArray,
   field,
   fieldTypes,
   jsonEqual,
   makeCanary,
   makeClient,
+  readResults,
   safeText,
   scanForSecrets,
   stringField,
@@ -784,12 +786,18 @@ const writeResults = (
     `After the run, \`project.all\` returned ${final.projects} project(s) and \`tag.all\` returned ${final.tags} tag(s) (\`project.all.after-cleanup.json\`, \`tag.all.after-cleanup.json\`). The final sweep for \`${PREFIX}\` leftovers removed ${final.swept.projects} project(s) and ${final.swept.tags} tag(s).`,
     "",
   ];
-  writeSafe(join(PROBES_DIR, "RESULTS.md"), safeText(lines.join("\n"), "RESULTS.md"));
+  const { deploy } = readResults();
+  const text = deploy === "" ? lines.join("\n") : `${lines.join("\n")}\n${deploy}`;
+  writeSafe(RESULTS_PATH, safeText(text, "RESULTS.md"));
 };
 
 const main = async (): Promise<number> => {
   // Start from an empty fixture folder, so a fixture that is no longer written does not linger.
-  rmSync(FIXTURES_DIR, { recursive: true, force: true });
+  // Subfolders belong to other probe scripts, such as probes/deploy.ts.
+  mkdirSync(FIXTURES_DIR, { recursive: true });
+  for (const entry of readdirSync(FIXTURES_DIR, { withFileTypes: true })) {
+    if (entry.isFile()) rmSync(join(FIXTURES_DIR, entry.name));
+  }
   const leftovers = await sweep();
   if (leftovers.projects + leftovers.tags > 0) {
     console.log(

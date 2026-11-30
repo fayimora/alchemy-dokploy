@@ -12,6 +12,28 @@ import { fileURLToPath } from "node:url";
 
 export const PROBES_DIR = dirname(fileURLToPath(import.meta.url));
 export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
+export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
+
+/**
+ * `RESULTS.md` holds the output of two scripts. probes/run.ts writes the top
+ * and probes/deploy.ts writes everything from this heading on; each keeps the
+ * other's part when it rewrites the file.
+ */
+export const DEPLOY_HEADING = "## Deploy probes";
+
+/** The current `RESULTS.md`, split at {@link DEPLOY_HEADING}. */
+export const readResults = (): { readonly main: string; readonly deploy: string } => {
+  let text: string;
+  try {
+    text = readFileSync(RESULTS_PATH, "utf8");
+  } catch {
+    return { main: "", deploy: "" };
+  }
+  const index = text.indexOf(`\n${DEPLOY_HEADING}\n`);
+  return index === -1
+    ? { main: text, deploy: "" }
+    : { main: text.slice(0, index + 1), deploy: text.slice(index + 1) };
+};
 
 /** Every name the probes create starts with this, so a later run can sweep leftovers. */
 export const PREFIX = "probe-";
@@ -260,11 +282,12 @@ export const pick = (value: unknown, keep: ReadonlyArray<string>): unknown => {
 export const fixtureName = (operation: string, variant?: string): string =>
   variant === undefined ? `${operation}.json` : `${operation}.${variant}.json`;
 
-/** Write `probes/fixtures/<operation>[.<variant>].json` and return its file name. */
+/** Write `<dir>/<operation>[.<variant>].json`, by default under `probes/fixtures/`, and return its file name. */
 export const writeFixture = (
   exchange: Exchange,
   keep: ReadonlyArray<string>,
   variant?: string,
+  dir: string = FIXTURES_DIR,
 ): string => {
   const name = fixtureName(exchange.operation, variant);
   const fixture = {
@@ -281,7 +304,7 @@ export const writeFixture = (
     sample: exchange.body === undefined ? null : (pick(exchange.body, keep) ?? null),
     fields: fieldTypes(exchange.body),
   };
-  writeSafe(join(FIXTURES_DIR, name), `${JSON.stringify(fixture, null, 2)}\n`);
+  writeSafe(join(dir, name), `${JSON.stringify(fixture, null, 2)}\n`);
   return name;
 };
 

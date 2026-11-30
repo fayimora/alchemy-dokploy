@@ -1,0 +1,18 @@
+{
+  "operation": "application.readAppMonitoring",
+  "variant": "exit",
+  "method": "GET",
+  "path": "/api/application.readAppMonitoring",
+  "request": {
+    "appName": "alchemy-test-exit-50yobw"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": [],
+  "sample": null,
+  "fields": {
+    "$": "null"
+  }
+}

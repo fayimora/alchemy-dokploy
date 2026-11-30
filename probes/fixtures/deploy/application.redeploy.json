@@ -1,0 +1,16 @@
+{
+  "operation": "application.redeploy",
+  "method": "POST",
+  "path": "/api/application.redeploy",
+  "request": {
+    "applicationId": "P0NM9DiGxFvBlAOG4Yfo1",
+    "title": "alchemy-test-redeploy-21de6de1"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$"],
+  "sample": null,
+  "fields": {}
+}

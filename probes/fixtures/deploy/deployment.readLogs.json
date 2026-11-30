@@ -1,0 +1,17 @@
+{
+  "operation": "deployment.readLogs",
+  "method": "GET",
+  "path": "/api/deployment.readLogs",
+  "request": {
+    "deploymentId": "gYehkezdQ7VPnbeVKEq2b"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 290,
+  "kept": [],
+  "sample": null,
+  "fields": {
+    "$": "string"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "operation": "deployment.all",
+  "variant": "before-deploy",
+  "method": "GET",
+  "path": "/api/deployment.all",
+  "request": {
+    "applicationId": "P0NM9DiGxFvBlAOG4Yfo1"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": [
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage"
+  ],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

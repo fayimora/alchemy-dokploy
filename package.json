@@ -46,6 +46,7 @@
     "infra:tunnel": "infra/tunnel.sh",
     "bootstrap": "node test/bootstrap.ts",
     "probes": "node probes/run.ts && oxfmt probes/fixtures",
+    "probes:deploy": "node probes/deploy.ts && oxfmt probes/fixtures/deploy",
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:live": "vitest run --project live",

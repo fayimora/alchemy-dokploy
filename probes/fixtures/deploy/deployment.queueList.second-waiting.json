@@ -1,0 +1,39 @@
+{
+  "operation": "deployment.queueList",
+  "variant": "second-waiting",
+  "method": "GET",
+  "path": "/api/deployment.queueList",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 851,
+  "kept": ["$[].state", "$[].data.titleLog", "$[].data.type"],
+  "sample": [
+    {
+      "state": "waiting",
+      "data": {
+        "titleLog": "alchemy-test-second",
+        "type": "deploy"
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].id": "string",
+    "$[].name": "string",
+    "$[].data": "object",
+    "$[].data.applicationId": "string",
+    "$[].data.titleLog": "string",
+    "$[].data.descriptionLog": "string",
+    "$[].data.type": "string",
+    "$[].data.applicationType": "string",
+    "$[].data.server": "boolean",
+    "$[].timestamp": "number",
+    "$[].state": "string",
+    "$[].servicePath": "object",
+    "$[].servicePath.href": "string",
+    "$[].servicePath.label": "string"
+  }
+}

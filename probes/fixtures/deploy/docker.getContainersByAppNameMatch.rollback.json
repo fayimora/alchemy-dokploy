@@ -1,0 +1,29 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "rollback",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": "alchemy-test-whoami-g81wvf"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 735,
+  "kept": ["$[].name", "$[].state", "$[].status"],
+  "sample": [
+    {
+      "name": "alchemy-test-whoami-g81wvf.1.jl81zz4bfd75n2306iqjwmzkh",
+      "state": "running",
+      "status": "Up 25 seconds"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string",
+    "$[].status": "string"
+  }
+}
