@@ -166,7 +166,8 @@ export {
   type PostgresLookup,
   type PostgresProps,
 } from "./Postgres.ts";
-export type { DatabaseProps, DatabaseRollout } from "./internal/Database.ts";
+export type { DatabaseRollout } from "./internal/Database.ts";
+export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {
   DatabaseAdoptionWithdrawn,
   DatabaseAdoptionWouldDropEnvKeys,
@@ -191,7 +192,7 @@ export {
   DatabaseSingleNodeRequired,
   DatabaseTypeChanged,
   DatabaseUnsupported,
-} from "./internal/Database.ts";
+} from "./internal/DatabaseChecks.ts";
 export {
   DatabaseDeployFailed,
   DatabaseDeployAmbiguous,

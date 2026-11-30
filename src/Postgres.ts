@@ -1,12 +1,8 @@
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
-import {
-  databaseProvider,
-  type AttributesOf,
-  type DatabaseEngine,
-  type DatabaseProps,
-} from "./internal/Database.ts";
+import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
+import type { DatabaseEngine, DatabaseProps } from "./internal/DatabaseChecks.ts";
 import type { Providers } from "./Providers.ts";
 
 export interface PostgresProps extends DatabaseProps {
