@@ -184,17 +184,17 @@ docker.readContainerFile	GET	readDockerContainerFile	binding	yes	Read runtime fi
 docker.writeContainerFile	POST	writeDockerContainerFile	binding	yes	Write runtime file. `apps/dokploy/server/api/routers/docker.ts:407`	missing
 docker.deleteContainerFile	POST	deleteDockerContainerFile	binding	yes	Delete runtime file. `apps/dokploy/server/api/routers/docker.ts:441`	missing
 docker.getEvents	GET	getDockerEvents	internal	yes	Docker diagnostics stream snapshot. `apps/dokploy/server/api/routers/docker.ts:472`	missing
-postgres.create	POST	createPostgres	resource-lifecycle	yes	Insert row and mount; separate deploy.	implemented
-postgres.one	GET	getPostgres	resource-lifecycle	yes	Read hydrated row by ID.	implemented
+postgres.create	POST	createPostgres	resource-lifecycle	yes	Insert row and mount; separate deploy.	tested
+postgres.one	GET	getPostgres	resource-lifecycle	yes	Read hydrated row by ID.	tested
 postgres.start	POST	startPostgres	action	yes	Scale to 1; returns previous row.	missing
 postgres.stop	POST	stopPostgres	action	yes	Scale to 0; returns previous row.	missing
-postgres.saveExternalPort	POST	savePostgresExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	implemented
-postgres.deploy	POST	deployPostgres	action	yes	Await image pull and Swarm convergence.	implemented
+postgres.saveExternalPort	POST	savePostgresExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	tested
+postgres.deploy	POST	deployPostgres	action	yes	Await image pull and Swarm convergence.	tested
 postgres.changeStatus	POST	changePostgresStatus	internal	yes	Writes UI status only; does not control service.	missing
-postgres.remove	POST	deletePostgres	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	implemented
+postgres.remove	POST	deletePostgres	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	tested
 postgres.saveEnvironment	POST	savePostgresEnvironment	resource-lifecycle	yes	Replace stored env; deploy separately.	missing
 postgres.reload	POST	reloadPostgres	action	yes	Scale down and up; not a config deploy.	missing
-postgres.update	POST	updatePostgres	resource-lifecycle	yes	Partial row patch; deploy separately.	implemented
+postgres.update	POST	updatePostgres	resource-lifecycle	yes	Partial row patch; deploy separately.	tested
 postgres.changePassword	POST	changePostgresPassword	resource-lifecycle	yes	Mutate running credential and stored password.	implemented
 postgres.move	POST	movePostgres	resource-lifecycle	yes	Set target Environment FK only.	missing
 postgres.rebuild	POST	rebuildPostgres	action	yes	Explicit destructive volume reset and deploy.	missing
