@@ -18,7 +18,8 @@ export interface Sent {
   readonly body: any;
 }
 
-export type Route = Reply | ((body: any) => Reply | Effect.Effect<Reply>);
+/** A fixed answer, or one made from the JSON body of a mutation or the URL of a query. */
+export type Route = Reply | ((body: any, url: URL) => Reply | Effect.Effect<Reply>);
 
 /**
  * A fake Dokploy that resolves to {@link stamp} and answers each procedure
@@ -46,7 +47,7 @@ export const recordingDokploy = (routes: Record<string, Route>) => {
         route === undefined
           ? { status: 404, body: "<html>no such route</html>" }
           : typeof route === "function"
-            ? route(body)
+            ? route(body, url)
             : route;
       const reply = Effect.isEffect(answer) ? yield* answer : answer;
       const text = typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);

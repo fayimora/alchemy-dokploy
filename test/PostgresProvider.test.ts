@@ -1,0 +1,1055 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Test from "@alchemy.run/test/Vitest";
+import { describe, expect, it } from "@effect/vitest";
+import { adopt } from "alchemy/AdoptPolicy";
+import * as Provider from "alchemy/Provider";
+import * as State from "alchemy/State";
+import { Cause, ConfigProvider, Effect, Fiber, Layer, Redacted } from "effect";
+import { TestClock } from "effect/testing";
+import { Target } from "../src/internal/Target.ts";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import {
+  Postgres,
+  PostgresProvider,
+  type PostgresAttributes,
+  type PostgresProps,
+} from "../src/Postgres.ts";
+import { Providers } from "../src/Providers.ts";
+import { fakePostgres, lost, pgRow, type Intercept, type PgRow } from "./fakePostgres.ts";
+import { noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
+
+// The Postgres provider driven by the Alchemy engine, against a fake
+// Dokploy that keeps rows and services in memory. Each deploy waits one
+// poll of the waiter, about a second.
+
+const fake = fakePostgres();
+
+const { test } = Test.make({
+  providers: Layer.effect(Providers, Provider.collection([Postgres])).pipe(
+    Layer.provide(PostgresProvider()),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(fake.layer),
+  ) as never,
+});
+
+const PASSWORD = "canarypassword0123456789";
+const NEW_PASSWORD = "rotatedcanary9876543210";
+const ENV_CANARY = "envcanary-5d1c";
+
+const props = (change: Partial<PostgresProps> = {}): PostgresProps => ({
+  environmentId: "e1",
+  image: "postgres:17.5-alpine",
+  databaseName: "app",
+  databaseUser: "app",
+  password: Redacted.make(PASSWORD),
+  settle: "10 millis",
+  ...change,
+});
+
+const declare = (change: Partial<PostgresProps> = {}) => Postgres("Db", props(change));
+
+type Row = { readonly status: string; readonly attr: PostgresAttributes; readonly props: unknown };
+
+/** The state row of `Db`. */
+const recorded = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Db" })) as unknown as
+      | Row
+      | undefined;
+  });
+
+const ownerOf = (stack: ScratchStack) => ({
+  stack: stack.name,
+  stage: stack.stage,
+  logicalId: "Db",
+});
+
+/** Answer the next request to `procedure` that `when` accepts with `answer`. */
+const once = (procedure: string, answer: Intercept, when: (body: any) => boolean = () => true) => {
+  fake.intercepts[procedure] = (body, url, real) => {
+    if (!when(body)) return real();
+    delete fake.intercepts[procedure];
+    return answer(body, url, real);
+  };
+};
+
+/** Dokploy applied the request, and its answer was lost. */
+const appliedThenLost: Intercept = (_body, _url, real) => {
+  real();
+  return lost;
+};
+
+/** The request was lost before Dokploy saw it. */
+const lostBefore: Intercept = () => lost;
+
+const labelWrite = (body: any) => body.labelsSwarm !== undefined;
+const configWrite = (body: any) => body.labelsSwarm === undefined;
+
+/** A database made in the dashboard, with a sibling label and an env, and its running service. */
+const seed = (change: Partial<PgRow> = {}, deployed = true) => {
+  const row = pgRow({
+    postgresId: "pgx",
+    appName: "legacy-db-abc123",
+    name: "legacy",
+    databasePassword: PASSWORD,
+    labelsSwarm: { team: "data" },
+    env: `TZ=${ENV_CANARY}`,
+    ...change,
+  });
+  fake.rows.set(row.postgresId, row);
+  if (deployed) fake.deploy(row);
+  return row;
+};
+
+const adopting = (change: Partial<PostgresProps> = {}) =>
+  declare({ postgresId: "pgx", env: { TZ: ENV_CANARY }, ...change }).pipe(adopt(true));
+
+/** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
+
+const serviceOf = (row: { readonly appName: string }) => fake.services.get(row.appName)!.inspect;
+
+describe("Postgres create, update and destroy", () => {
+  test.provider("creates, labels, writes the rollback order and deploys once", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const db = yield* stack.deploy(declare());
+      expect(fake.writes()).toEqual([
+        "postgres.create",
+        "postgres.update",
+        "postgres.update",
+        "postgres.deploy",
+      ]);
+      const [create] = fake.bodies("postgres.create");
+      expect(create).not.toHaveProperty("serverId");
+      expect(create).toMatchObject({ databaseName: "app", databaseUser: "app" });
+      const [label, config] = fake.bodies("postgres.update");
+      const marker = workloadMarker(ownerOf(stack), "created", "pg1");
+      expect(label).toEqual({ postgresId: "pg1", labelsSwarm: { "run.alchemy.owner": marker } });
+      expect(config).toEqual({
+        postgresId: "pg1",
+        rollbackConfigSwarm: { Parallelism: 1, Order: "stop-first" },
+      });
+      expect(serviceOf(db).Spec.RollbackConfig).toEqual({ Parallelism: 1, Order: "stop-first" });
+      expect(db).toMatchObject({
+        postgresId: "pg1",
+        host: db.appName,
+        port: 5432,
+        dataVolume: `${db.appName}-data`,
+        markerValue: marker,
+        adopted: false,
+        claimed: true,
+        rollout: { image: "postgres:17.5-alpine", env: "unmanaged", externalPort: null },
+      });
+      expect(db.rolloutPending).toBeUndefined();
+      expect(db.neverDeployed).toBeUndefined();
+
+      yield* stack.deploy(declare());
+      expect(fake.writes()).toHaveLength(4);
+    }),
+  );
+
+  test.provider("keeps the data volume on destroy and removes the service", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const db = yield* stack.deploy(declare());
+      yield* stack.destroy();
+      expect(fake.writes().at(-1)).toBe("postgres.remove");
+      expect(fake.rows.size).toBe(0);
+      expect(fake.services.has(db.appName)).toBe(false);
+      // No Dokploy call removes a volume: only the row and its service go.
+      expect(fake.sent.some((call) => /volume/i.test(call.procedure))).toBe(false);
+    }),
+  );
+
+  test.provider("changes a description without a deploy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const before = fake.writes().length;
+      yield* stack.deploy(declare({ description: "orders" }));
+      expect(fake.writes().slice(before)).toEqual(["postgres.update"]);
+      expect(fake.bodies("postgres.update").at(-1)).toEqual({
+        postgresId: "pg1",
+        description: "orders",
+      });
+    }),
+  );
+
+  test.provider("upgrades the minor version with one write and one deploy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const before = fake.writes().length;
+      const db = yield* stack.deploy(declare({ image: "postgres:17.6-alpine" }));
+      expect(fake.writes().slice(before)).toEqual(["postgres.update", "postgres.deploy"]);
+      expect(fake.bodies("postgres.update").at(-1)).toEqual({
+        postgresId: "pg1",
+        dockerImage: "postgres:17.6-alpine",
+      });
+      expect(db.rollout?.image).toBe("postgres:17.6-alpine");
+    }),
+  );
+
+  test.provider("writes the env, deploys it, and records only a revision", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const db = yield* stack.deploy(declare({ env: { TZ: Redacted.make(ENV_CANARY) } }));
+      expect(fake.rows.get("pg1")!.env).toContain(ENV_CANARY);
+      expect(Redacted.isRedacted(fake.bodies("postgres.update").at(-1).env)).toBe(false);
+      expect(db.envRevision).toEqual(expect.any(String));
+      expect(db.rollout?.env).toBe(db.envRevision);
+      const row = yield* recorded(stack);
+      expect(JSON.stringify(row!.attr)).not.toContain(ENV_CANARY);
+      expect(JSON.stringify(row!.attr)).not.toContain(PASSWORD);
+    }),
+  );
+
+  test.provider("opens, keeps and closes the external port through saveExternalPort", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare({ externalPort: 30080 }));
+      expect(fake.writes()).not.toContain("postgres.deploy");
+      expect(fake.bodies("postgres.saveExternalPort")).toEqual([
+        { postgresId: "pg1", externalPort: 30080 },
+      ]);
+      const before = fake.writes().length;
+      // The port the database already publishes is never sent again.
+      yield* stack.deploy(declare({ externalPort: 30080, image: "postgres:17.6-alpine" }));
+      expect(fake.writes().slice(before)).toEqual(["postgres.update", "postgres.deploy"]);
+      const db = yield* stack.deploy(
+        declare({ externalPort: null, image: "postgres:17.6-alpine" }),
+      );
+      expect(fake.bodies("postgres.saveExternalPort").at(-1)).toEqual({
+        postgresId: "pg1",
+        externalPort: null,
+      });
+      expect(db.externalPort).toBeNull();
+      expect(serviceOf(db).Spec.EndpointSpec.Ports).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "clears the pending deploy when a port refused before any write was all that changed",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        fake.usedPorts.add(30081);
+        const error = yield* Effect.flip(stack.deploy(declare({ externalPort: 30081 })));
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseExternalPortInUse", port: 30081 });
+        expect((yield* recorded(stack))!.attr.rolloutPending).toBeUndefined();
+        const before = fake.writes().length;
+        yield* stack.deploy(declare());
+        expect(fake.writes().slice(before)).toEqual([]);
+      }),
+  );
+
+  test.provider("refuses a deploy while the stored port is not published", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.rows.get("pg1")!.externalPort = 30080;
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabasePortUnpublished", port: 30080 });
+      expect(fake.writes().slice(before)).toEqual([]);
+    }),
+  );
+});
+
+describe("Postgres refusals", () => {
+  for (const [title, change, expected] of [
+    ["a new major version", { image: "postgres:18.1-alpine" }, { reason: "major" }],
+    ["another variant", { image: "postgres:17.6" }, { reason: "variant" }],
+    ["a lower version", { image: "postgres:17.4-alpine" }, { reason: "downgrade" }],
+  ] as const) {
+    test.provider(`refuses ${title} before any write`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        const before = fake.writes().length;
+        const error = yield* Effect.flip(stack.deploy(declare(change)));
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseImageChangeRefused", ...expected });
+        expect(fake.writes().slice(before)).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("refuses a new major version before the first deploy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("postgres.deploy", lostBefore);
+      yield* Effect.flip(stack.deploy(declare({ timeout: "1 second" })));
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(stack.deploy(declare({ image: "postgres:18.1-alpine" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseImageChangeRefused", reason: "major" });
+      expect(fake.writes().slice(before)).toEqual([]);
+    }),
+  );
+
+  for (const [field, change] of [
+    ["databaseName", { databaseName: "other" }],
+    ["databaseUser", { databaseUser: "other" }],
+    ["environment", { environmentId: "e2" }],
+  ] as const) {
+    test.provider(`refuses a change of ${field} and keeps the database`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        const before = fake.writes().length;
+        const error = yield* Effect.flip(stack.deploy(declare(change)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseReplacementRefused",
+          databaseId: "pg1",
+          reason: field,
+        });
+        expect(fake.writes().slice(before)).toEqual([]);
+        expect(fake.rows.has("pg1")).toBe(true);
+      }),
+    );
+  }
+
+  for (const [title, change, field] of [
+    ["a floating tag", { image: "postgres:17" }, "image"],
+    ["another repository", { image: "docker.io/library/postgres:17.5" }, "image"],
+    ["a short password", { password: Redacted.make("short") }, "password"],
+    ["a password with a quote", { password: Redacted.make(`a"${PASSWORD}`) }, "password"],
+    ["an uppercase database name", { databaseName: "App" }, "databaseName"],
+    ["a port out of range", { externalPort: 70000 }, "externalPort"],
+    ["PGDATA in the env", { env: { PGDATA: "/tmp" } }, "env.PGDATA"],
+    [
+      "an auth override in the env",
+      { env: { POSTGRES_HOST_AUTH_METHOD: "trust" } },
+      "env.POSTGRES_HOST_AUTH_METHOD",
+    ],
+    ["a reference in the env", { env: { URL: "${{project.URL}}" } }, "env.URL"],
+  ] as const) {
+    test.provider(`refuses ${title} before any request`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const error = yield* Effect.flip(stack.deploy(declare(change as Partial<PostgresProps>)));
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseInvalidProps", field });
+        expect(String(error.message)).not.toContain(PASSWORD);
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("creates nothing unless Swarm lists exactly one node", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.state.nodes = 2;
+      const two = yield* Effect.flip(stack.deploy(declare()));
+      expect(two).toMatchObject({ _tag: "Dokploy.DatabaseSingleNodeRequired", nodes: 2 });
+      fake.state.nodes = undefined;
+      const unread = yield* Effect.flip(stack.deploy(declare()));
+      expect(unread).toMatchObject({
+        _tag: "Dokploy.DatabaseSingleNodeRequired",
+        nodes: undefined,
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a database whose data mount is gone, with nothing deployed", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("postgres.create", (_body, _url, real) => {
+        const reply = real();
+        fake.rows.get("pg1")!.mounts = [];
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseIncomplete", databaseId: "pg1" });
+      expect(fake.writes()).toEqual(["postgres.create"]);
+    }),
+  );
+
+  test.provider("refuses a service mounted or placed otherwise than Dokploy will apply", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const db = yield* stack.deploy(declare());
+      const service = serviceOf(db);
+      service.Spec.TaskTemplate.ContainerSpec.Mounts[0].Target = "/var/lib/postgresql/17/docker";
+      const before = fake.writes().length;
+      const mounts = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect(mounts).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "mounts" });
+      service.Spec.TaskTemplate.ContainerSpec.Mounts[0].Target = "/var/lib/postgresql/data";
+      service.Spec.TaskTemplate.Placement = { Constraints: ["node.labels.db==true"] };
+      const placed = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect(placed).toMatchObject({
+        _tag: "Dokploy.DatabaseUnsupported",
+        field: "placementSwarm",
+      });
+      expect(fake.writes().slice(before)).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "refuses a start-first rollback column, and a deploy whose row lost the stop-first one",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        fake.rows.get("pg1")!.rollbackConfigSwarm = { Parallelism: 1, Order: "start-first" };
+        const before = fake.writes().length;
+        const refused = yield* Effect.flip(
+          stack.deploy(declare({ image: "postgres:17.6-alpine" })),
+        );
+        expect(refused).toMatchObject({
+          _tag: "Dokploy.DatabaseUnsupported",
+          field: "rollbackConfigSwarm",
+        });
+        expect(fake.writes().slice(before)).toEqual([]);
+
+        // Dokploy writes start-first for a null column, so a row that drops
+        // the stop-first one after this run wrote it is not deployed.
+        fake.rows.get("pg1")!.rollbackConfigSwarm = null;
+        once(
+          "postgres.update",
+          (body, _url, real) => {
+            real();
+            fake.rows.get("pg1")!.rollbackConfigSwarm = null;
+            return { status: 200, body: true };
+          },
+          (body) => body.rollbackConfigSwarm !== undefined,
+        );
+        const changed = yield* Effect.flip(
+          stack.deploy(declare({ image: "postgres:17.6-alpine" })),
+        );
+        expect(changed).toMatchObject({ _tag: "Dokploy.DatabaseConfigChanged" });
+        expect(fake.writes().filter((write) => write === "postgres.deploy")).toHaveLength(1);
+      }),
+  );
+});
+
+describe("Postgres password", () => {
+  test.provider("changes the password in the running database, after any deploy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const before = fake.writes().length;
+      const db = yield* stack.deploy(
+        declare({ password: Redacted.make(NEW_PASSWORD), image: "postgres:17.6-alpine" }),
+      );
+      expect(fake.writes().slice(before)).toEqual([
+        "postgres.update",
+        "postgres.deploy",
+        "postgres.changePassword",
+      ]);
+      expect(fake.rows.get("pg1")!.databasePassword).toBe(NEW_PASSWORD);
+      expect(db.passwordRevision).toEqual(expect.any(String));
+      const row = yield* recorded(stack);
+      expect(JSON.stringify(row!.attr)).not.toContain(NEW_PASSWORD);
+    }),
+  );
+
+  test.provider("decides a lost password change from the row", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const rotated = declare({ password: Redacted.make(NEW_PASSWORD) });
+
+      once("postgres.changePassword", lostBefore);
+      const unchanged = yield* Effect.flip(stack.deploy(rotated));
+      expect(unchanged).toMatchObject({
+        _tag: "Dokploy.DatabasePasswordUnconfirmed",
+        row: "unchanged",
+      });
+      expect(String(unchanged.message)).not.toContain(NEW_PASSWORD);
+
+      once("postgres.changePassword", (_body, _url, real) => {
+        real();
+        fake.rows.get("pg1")!.databasePassword = "somebodyelse0123456789";
+        return lost;
+      });
+      const other = yield* Effect.flip(stack.deploy(rotated));
+      expect(other).toMatchObject({ _tag: "Dokploy.DatabasePasswordUnconfirmed", row: "other" });
+
+      once("postgres.changePassword", appliedThenLost);
+      const db = yield* stack.deploy(rotated);
+      expect(fake.rows.get("pg1")!.databasePassword).toBe(NEW_PASSWORD);
+      expect(db.passwordRevision).toEqual(expect.any(String));
+      const before = fake.writes().length;
+      yield* stack.deploy(rotated);
+      expect(fake.writes().slice(before)).toEqual([]);
+    }),
+  );
+
+  test.provider("changes no password once the row names another user", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.rows.get("pg1")!.databaseUser = "intruder";
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseIdentityMismatch",
+        field: "databaseUser",
+      });
+      expect(fake.writes()).not.toContain("postgres.changePassword");
+    }),
+  );
+});
+
+describe("Postgres interruptions", () => {
+  test.provider("finds a database whose create answer was lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("postgres.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      expect((yield* recorded(stack))?.attr).toBeUndefined();
+      const db = yield* stack.deploy(declare());
+      expect(db.postgresId).toBe("pg1");
+      expect(fake.writes().filter((write) => write === "postgres.create")).toHaveLength(1);
+      expect(fake.rows.size).toBe(1);
+    }),
+  );
+
+  test.provider("does not claim a row with the same name and another app name base", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("postgres.create", (body, url, real) => {
+        real();
+        const row = fake.rows.get("pg1")!;
+        row.appName = `other-base-${fake.state.suffix}`;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      const db = yield* stack.deploy(declare());
+      expect(db.postgresId).toBe("pg2");
+    }),
+  );
+
+  for (const applied of [true, false]) {
+    test.provider(
+      `recovers a label write ${applied ? "applied" : "not applied"} before its answer was lost`,
+      (stack) =>
+        Effect.gen(function* () {
+          fake.reset();
+          once("postgres.update", applied ? appliedThenLost : lostBefore, labelWrite);
+          yield* Effect.flip(stack.deploy(declare()));
+          const checkpoint = (yield* recorded(stack))!.attr;
+          // The checkpoint keeps the witness observed before the write.
+          expect(checkpoint).toMatchObject({ postgresId: "pg1", rolloutPending: true });
+          expect(checkpoint.markerValue).toBeUndefined();
+          const db = yield* stack.deploy(declare());
+          const marker = workloadMarker(ownerOf(stack), "created", "pg1");
+          expect(db.markerValue).toBe(marker);
+          expect(fake.rows.get("pg1")!.labelsSwarm).toEqual({ "run.alchemy.owner": marker });
+          expect(fake.writes().filter((write) => write === "postgres.deploy")).toHaveLength(1);
+        }),
+    );
+
+    test.provider(
+      `destroys after a label write ${applied ? "applied" : "not applied"} before its answer was lost`,
+      (stack) =>
+        Effect.gen(function* () {
+          fake.reset();
+          once("postgres.update", applied ? appliedThenLost : lostBefore, labelWrite);
+          yield* Effect.flip(stack.deploy(declare()));
+          yield* stack.destroy();
+          expect(fake.writes().at(-1)).toBe("postgres.remove");
+          expect(fake.rows.size).toBe(0);
+        }),
+    );
+  }
+
+  test.provider("deploys again after a lost config write", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("postgres.update", appliedThenLost, configWrite);
+      yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
+      const before = fake.writes().length;
+      const db = yield* stack.deploy(declare({ image: "postgres:17.6-alpine" }));
+      expect(fake.writes().slice(before)).toEqual(["postgres.deploy"]);
+      expect(db.rollout?.image).toBe("postgres:17.6-alpine");
+      expect(db.rolloutPending).toBeUndefined();
+    }),
+  );
+
+  test.provider("deploys again after a deploy whose answer was lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("postgres.deploy", appliedThenLost);
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseDeployAmbiguous",
+        cause: "outcome-unknown",
+      });
+      const checkpoint = (yield* recorded(stack))!.attr;
+      expect(checkpoint).toMatchObject({ rolloutPending: true, serviceId: undefined });
+      expect(checkpoint.neverDeployed).toBeUndefined();
+      const before = fake.writes().length;
+      const db = yield* stack.deploy(declare());
+      expect(fake.writes().slice(before)).toEqual(["postgres.deploy"]);
+      expect(db.serviceId).toBe(serviceOf(db).ID);
+    }),
+  );
+
+  test.provider("sends nothing more once the label changes after the first write", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once(
+        "postgres.update",
+        (_body, _url, real) => {
+          real();
+          fake.rows.get("pg1")!.labelsSwarm = { "run.alchemy.owner": "someone-else" };
+          return { status: 200, body: true };
+        },
+        labelWrite,
+      );
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseOwnershipChanged", databaseId: "pg1" });
+      expect(fake.writes()).toEqual(["postgres.create", "postgres.update"]);
+    }),
+  );
+});
+
+describe("Postgres adoption", () => {
+  test.provider("adopts by id with only the marker, and keeps the database on destroy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const row = seed();
+      const forceUpdate = serviceOf(row).Spec.TaskTemplate.ForceUpdate;
+      const db = yield* stack.deploy(adopting());
+      const marker = workloadMarker(ownerOf(stack), "adopted", "pgx");
+      expect(fake.writes()).toEqual(["postgres.update"]);
+      expect(fake.bodies("postgres.update")).toEqual([
+        { postgresId: "pgx", labelsSwarm: { team: "data", "run.alchemy.owner": marker } },
+      ]);
+      expect(serviceOf(row).Spec.TaskTemplate.ForceUpdate).toBe(forceUpdate);
+      expect(db).toMatchObject({ adopted: true, claimed: true, markerValue: marker });
+      // The service runs what a deploy of the row would, so it is the baseline.
+      expect(db.rollout).toMatchObject({ image: "postgres:17.5-alpine", env: db.envRevision });
+      expect(JSON.stringify((yield* recorded(stack))!.attr)).not.toContain(ENV_CANARY);
+
+      yield* stack.deploy(adopting());
+      expect(fake.writes()).toHaveLength(1);
+
+      yield* stack.destroy();
+      expect(fake.rows.get("pgx")!.labelsSwarm).toEqual({ team: "data" });
+      expect(fake.writes()).not.toContain("postgres.remove");
+    }),
+  );
+
+  test.provider("records no baseline for a service that runs something else", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const row = seed();
+      serviceOf(row).Spec.TaskTemplate.ContainerSpec.Env.push("EXTRA=1");
+      const db = yield* stack.deploy(adopting());
+      expect(db.rollout).toBeUndefined();
+      // The next run deploys the row, writing the stop-first rollback first.
+      const before = fake.writes().length;
+      yield* stack.deploy(adopting());
+      expect(fake.writes().slice(before)).toEqual(["postgres.update", "postgres.deploy"]);
+    }),
+  );
+
+  for (const [title, change, service, expected] of [
+    [
+      "another user",
+      { databaseUser: "other" },
+      undefined,
+      { _tag: "Dokploy.DatabaseIdentityMismatch", field: "databaseUser" },
+    ],
+    [
+      "a foreign marker",
+      { labelsSwarm: { "run.alchemy.owner": "alchemy-owner/v1/created/other/prod/Db/pgx" } },
+      undefined,
+      { _tag: "Dokploy.DatabaseOwnedElsewhere", owner: "other/prod/Db" },
+    ],
+    [
+      "an env key the props lack",
+      { env: `TZ=${ENV_CANARY}\nLANG=C` },
+      undefined,
+      { _tag: "Dokploy.DatabaseAdoptionWouldDropEnvKeys", keys: ["LANG"] },
+    ],
+    [
+      "a row on another server",
+      { serverId: "remote" },
+      undefined,
+      { _tag: "Dokploy.DatabaseUnsupported", field: "serverId" },
+    ],
+    [
+      "a data directory the image does not use",
+      {
+        mounts: [
+          { mountId: "m", type: "volume", volumeName: "legacy-db-abc123-data", mountPath: "/data" },
+        ],
+      },
+      undefined,
+      { _tag: "Dokploy.DatabaseUnsupported", field: "mounts" },
+    ],
+    [
+      "a stopped service",
+      {},
+      (inspect: any) => (inspect.Spec.Mode.Replicated.Replicas = 0),
+      { _tag: "Dokploy.DatabaseServiceUnsupported", reason: "stopped" },
+    ],
+    [
+      "a service mounted elsewhere",
+      {},
+      (inspect: any) => (inspect.Spec.TaskTemplate.ContainerSpec.Mounts[0].Target = "/srv"),
+      { _tag: "Dokploy.DatabaseUnsupported", field: "mounts" },
+    ],
+  ] as const) {
+    test.provider(`refuses to adopt ${title} before any write`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const row = seed(change as Partial<PgRow>);
+        if (service !== undefined) service(serviceOf(row));
+        const error = yield* Effect.flip(stack.deploy(adopting()));
+        expect(error).toMatchObject(expected);
+        expect(String(error.message)).not.toContain(ENV_CANARY);
+        expect(String(error.message)).not.toContain(PASSWORD);
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider(
+    "refuses to adopt a newer image than the service runs, and one Swarm of two nodes",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const row = seed();
+        serviceOf(row).Spec.TaskTemplate.ContainerSpec.Image = "postgres:17.7-alpine";
+        const image = yield* Effect.flip(stack.deploy(adopting()));
+        expect(image).toMatchObject({
+          _tag: "Dokploy.DatabaseImageChangeRefused",
+          reason: "downgrade",
+        });
+        fake.state.nodes = 2;
+        const nodes = yield* Effect.flip(stack.deploy(adopting({ image: "postgres:17.7-alpine" })));
+        expect(nodes).toMatchObject({
+          _tag: "Dokploy.DatabaseSingleNodeRequired",
+          databaseId: "pgx",
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
+  test.provider(
+    "keeps a key added in the dashboard after the claim when the env is written",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        seed();
+        yield* stack.deploy(adopting());
+        fake.rows.get("pgx")!.env = `TZ=${ENV_CANARY}\nLANG=C`;
+        const before = fake.writes().length;
+        const error = yield* Effect.flip(stack.deploy(adopting({ env: { TZ: "UTC" } })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseAdoptionWouldDropEnvKeys",
+          keys: ["LANG"],
+        });
+        expect(fake.writes().slice(before)).toEqual([]);
+      }),
+  );
+
+  test.provider("records no password revision until the row holds the declared password", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      seed({ databasePassword: "dashboardpassword012345" });
+      const db = yield* stack.deploy(adopting());
+      expect(db.passwordRevision).toBeUndefined();
+      expect(fake.writes()).toEqual(["postgres.update"]);
+      const rotated = yield* stack.deploy(adopting());
+      expect(fake.writes()).toEqual(["postgres.update", "postgres.changePassword"]);
+      expect(fake.rows.get("pgx")!.databasePassword).toBe(PASSWORD);
+      expect(rotated.passwordRevision).toEqual(expect.any(String));
+    }),
+  );
+
+  test.provider("removes only the exact marker an interrupted claim left", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      seed();
+      once("postgres.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(adopting()));
+      expect((yield* recorded(stack))!.attr.claimed).toBe(false);
+      yield* stack.destroy();
+      expect(fake.rows.get("pgx")!.labelsSwarm).toEqual({ team: "data" });
+      expect(fake.writes()).not.toContain("postgres.remove");
+    }),
+  );
+});
+
+describe("Postgres destroy", () => {
+  test.provider("decides a lost remove from a fresh read", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("postgres.remove", lostBefore);
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseDeleteUnconfirmed", databaseId: "pg1" });
+      expect((yield* recorded(stack))?.attr.postgresId).toBe("pg1");
+      once("postgres.remove", appliedThenLost);
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider("reports a remove Dokploy refused", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("postgres.remove", () => ({
+        status: 400,
+        body: {
+          message: "refused",
+          code: "BAD_REQUEST",
+          data: { code: "BAD_REQUEST", httpStatus: 400, path: "postgres.remove" },
+        },
+      }));
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect(fake.rows.has("pg1")).toBe(true);
+    }),
+  );
+
+  test.provider(
+    "sends no remove while the service can be neither found nor shown absent",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        fake.intercepts["docker.getConfig"] = () => ({ status: 200, body: {} });
+        fake.intercepts["docker.getServiceContainersByAppName"] = () => ({ status: 200, body: [] });
+        fake.intercepts["swarm.getNodeApps"] = () => ({ status: 200, body: [] });
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject({ _tag: "Dokploy.ServiceUnverifiable", withheld: "delete" });
+        expect(fake.writes()).not.toContain("postgres.remove");
+      }),
+  );
+
+  test.provider("deletes nothing whose label no longer names this resource", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.rows.get("pg1")!.labelsSwarm = { "run.alchemy.owner": "someone-else" };
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseOwnershipChanged" });
+      expect(fake.rows.has("pg1")).toBe(true);
+    }),
+  );
+});
+
+// Hooks called directly, for what the engine's own runs cannot show in a
+// unit test: the nuke listing, lookup and a minute-long wait.
+
+const attributes = (change: Partial<PostgresAttributes> = {}): PostgresAttributes => ({
+  postgresId: "pg1",
+  appName: "db-x1y2z3",
+  name: "db",
+  description: null,
+  environmentId: "e1",
+  projectId: "p1",
+  image: "postgres:17.5-alpine",
+  databaseName: "app",
+  databaseUser: "app",
+  externalPort: null,
+  host: "db-x1y2z3",
+  port: 5432,
+  dataVolume: "db-x1y2z3-data",
+  markerValue: workloadMarker(
+    { stack: "test-stack", stage: "test", logicalId: "Res" },
+    "created",
+    "pg1",
+  ),
+  target: stamp,
+  adopted: false,
+  claimed: true,
+  ...change,
+});
+
+const hooks = providerOf<Postgres>("Dokploy.Postgres");
+
+describe("Postgres hooks", () => {
+  it.effect("lists only databases a stack created, and only for the nuke origin", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const created = attributes();
+      fake.rows.set(
+        "pg1",
+        pgRow({
+          postgresId: "pg1",
+          appName: "db-x1y2z3",
+          databasePassword: PASSWORD,
+          labelsSwarm: { "run.alchemy.owner": created.markerValue! },
+        }),
+      );
+      fake.rows.set(
+        "pg2",
+        pgRow({
+          postgresId: "pg2",
+          appName: "kept-x1y2z3",
+          databasePassword: PASSWORD,
+          labelsSwarm: {
+            "run.alchemy.owner": workloadMarker(
+              { stack: "s", stage: "t", logicalId: "Db" },
+              "adopted",
+              "pg2",
+            ),
+          },
+        }),
+      );
+      fake.rows.set(
+        "pg3",
+        pgRow({
+          postgresId: "pg3",
+          appName: "copy-x1y2z3",
+          databasePassword: PASSWORD,
+          labelsSwarm: { "run.alchemy.owner": created.markerValue! },
+        }),
+      );
+      const refused = yield* Effect.flip(
+        Effect.flatMap(hooks, (provider) => provider.list!()).pipe(provide(fake)),
+      );
+      expect(refused._tag).toBe("Dokploy.NukeOriginMismatch");
+      const listed = yield* Effect.flatMap(hooks, (provider) => provider.list!()).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+        ),
+        provide(fake),
+      );
+      expect(listed.map((item) => item.postgresId)).toEqual(["pg1"]);
+      expect(JSON.stringify(State.encodeState(listed))).not.toContain(PASSWORD);
+    }),
+  );
+
+  it.effect("deletes a listed database under nuke only while its label is the listed one", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const output = attributes();
+      fake.rows.set(
+        "pg1",
+        pgRow({
+          postgresId: "pg1",
+          appName: output.appName,
+          databasePassword: PASSWORD,
+          labelsSwarm: { "run.alchemy.owner": "changed" },
+        }),
+      );
+      const destroy = (attr: PostgresAttributes) =>
+        Effect.flatMap(hooks, (provider) =>
+          provider.delete({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            output: attr,
+            session: noteTaker().session,
+            force: true,
+            bindings: [],
+          } as never),
+        ).pipe(provide(fake));
+      const error = yield* Effect.flip(destroy(output));
+      expect(error._tag).toBe("Dokploy.DatabaseOwnershipChanged");
+      fake.rows.get("pg1")!.labelsSwarm = { "run.alchemy.owner": output.markerValue! };
+      yield* destroy(output);
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
+
+  it.effect("looks a database up without any secret", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.rows.set(
+        "pg1",
+        pgRow({
+          postgresId: "pg1",
+          appName: "db-x1y2z3",
+          databasePassword: PASSWORD,
+          env: `SECRET=${ENV_CANARY}`,
+        }),
+      );
+      const found = yield* Effect.flatMap(hooks, (provider) =>
+        provider.lookup!({ postgresId: "pg1" }),
+      ).pipe(provide(fake));
+      expect(found).toMatchObject({ postgresId: "pg1", adopted: false, claimed: false });
+      const text = JSON.stringify(State.encodeState(found));
+      expect(text).not.toContain(PASSWORD);
+      expect(text).not.toContain(ENV_CANARY);
+      const gone = yield* Effect.flatMap(hooks, (provider) =>
+        provider.lookup!({ postgresId: "nope" }),
+      ).pipe(provide(fake));
+      expect(gone).toBeUndefined();
+    }),
+  );
+
+  it.effect("names a service the remove left behind, by id and name", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const output = attributes();
+      const row = pgRow({
+        postgresId: "pg1",
+        appName: output.appName,
+        databasePassword: PASSWORD,
+        labelsSwarm: { "run.alchemy.owner": output.markerValue! },
+      });
+      fake.rows.set("pg1", row);
+      fake.deploy(row);
+      // Dokploy swallows a failed service removal and removes the row anyway.
+      once("postgres.remove", () => {
+        fake.rows.delete("pg1");
+        return { status: 200, body: { ...row } };
+      });
+      const fiber = yield* Effect.flatMap(hooks, (provider) =>
+        provider.delete({
+          id: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          output,
+          session: noteTaker().session,
+          bindings: [],
+        } as never),
+      ).pipe(provide(fake), Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("61 seconds");
+      const error = yield* Fiber.join(fiber);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseServiceLeft",
+        appName: output.appName,
+        serviceId: serviceOf(row).ID,
+      });
+      expect(String(error.message)).toContain(`docker service rm ${output.appName}`);
+
+      // The row is gone, so the next destroy finds the service by its stored name and id.
+      const again = yield* Effect.flatMap(hooks, (provider) =>
+        provider.delete({
+          id: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          output: { ...output, serviceId: serviceOf(row).ID },
+          session: noteTaker().session,
+          bindings: [],
+        } as never),
+      ).pipe(provide(fake), Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("61 seconds");
+      expect((yield* Fiber.join(again))._tag).toBe("Dokploy.DatabaseServiceLeft");
+      fake.services.clear();
+      yield* Effect.flatMap(hooks, (provider) =>
+        provider.delete({
+          id: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          output,
+          session: noteTaker().session,
+          bindings: [],
+        } as never),
+      ).pipe(provide(fake));
+    }),
+  );
+});

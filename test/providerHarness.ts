@@ -14,6 +14,7 @@ import { ConfigProvider, Effect, Layer } from "effect";
 import { Application, ApplicationProvider } from "../src/Application.ts";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
 import { Target, type TargetStamp } from "../src/internal/Target.ts";
+import { Postgres, PostgresProvider } from "../src/Postgres.ts";
 import { Project, ProjectProvider } from "../src/Project.ts";
 import { ProjectTag, ProjectTagProvider } from "../src/ProjectTag.ts";
 import { Providers } from "../src/Providers.ts";
@@ -43,7 +44,7 @@ export const instance = (routes: Record<string, Reply | ((url: URL) => Reply)>) 
 export const providersLayer = () =>
   Layer.effect(
     Providers,
-    Provider.collection([Tag, Project, ProjectTag, Environment, Application]),
+    Provider.collection([Tag, Project, ProjectTag, Environment, Application, Postgres]),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -52,6 +53,7 @@ export const providersLayer = () =>
         ProjectTagProvider(),
         EnvironmentProvider(),
         ApplicationProvider(),
+        PostgresProvider(),
       ),
     ),
     Layer.provideMerge(Target.layer),
@@ -73,7 +75,11 @@ export type Rows = Record<string, unknown>;
 export type Declarations = Record<string, Partial<ResourceLike>>;
 
 export const provide =
-  (fake: ReturnType<typeof instance>, rows: Rows = {}, resources: Declarations = {}) =>
+  (
+    fake: Pick<ReturnType<typeof instance>, "layer">,
+    rows: Rows = {},
+    resources: Declarations = {},
+  ) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
       inPlan,
