@@ -497,6 +497,7 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
 
   const value = workloadMarker(owner, "adopted", databaseId);
   const marker = markerLabel(live.labelsSwarm);
+  let row = live;
   if (marker !== value) {
     yield* (yield* Target).assertWritable;
     // Dokploy replaces the whole map, so it is built from the latest read.
@@ -504,28 +505,30 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
     yield* DatabaseApi.update(engine.engine, databaseId, {
       labelsSwarm: withMarker(fresh.labelsSwarm, value),
     });
+    // The claim is complete only once a read shows the marker.
+    row = yield* guardWitness(engine.engine, databaseId, value);
   }
   // The claim deploys nothing and changes no password. A revision stands
   // for a value only when the row holds it; what runs counts as deployed
   // only when the service runs what a deploy of the row would.
   const envRevision =
-    news.env !== undefined && sameEnv(live.env ?? Redacted.make(""), news.env)
+    news.env !== undefined && sameEnv(row.env ?? Redacted.make(""), news.env)
       ? yield* randomRevision
       : undefined;
-  const passwordRevision = sameSecret(live.databasePassword, desired.password)
+  const passwordRevision = sameSecret(row.databasePassword, desired.password)
     ? yield* randomRevision
     : undefined;
   const runs =
     service !== undefined &&
-    runsConfig(service, expectedSpec(engine, live, desired, live.externalPort, value));
-  return toAttributes(engine, live, {
+    runsConfig(service, expectedSpec(engine, row, desired, row.externalPort, value));
+  return toAttributes(engine, row, {
     envRevision,
     passwordRevision,
     rollout: runs
       ? {
-          image: live.dockerImage,
+          image: row.dockerImage,
           env: envRevision ?? "unmanaged",
-          externalPort: live.externalPort,
+          externalPort: row.externalPort,
           ...(engine.rotation === "deploy" ? { password: passwordRevision ?? "unmanaged" } : {}),
         }
       : undefined,

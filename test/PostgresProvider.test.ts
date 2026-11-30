@@ -901,6 +901,23 @@ describe("Postgres adoption", () => {
     }),
   );
 
+  test.provider("completes no claim whose marker a read does not show", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      seed();
+      once("postgres.update", (_body, _url, real) => {
+        const reply = real();
+        const foreign = workloadMarker({ ...ownerOf(stack), stage: "other" }, "adopted", "pgx");
+        fake.rows.get("pgx")!.labelsSwarm = { team: "data", "run.alchemy.owner": foreign };
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(adopting()));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseOwnershipChanged", databaseId: "pgx" });
+      expect((yield* recorded(stack))?.attr.claimed).not.toBe(true);
+      expect(fake.writes()).toEqual(["postgres.update"]);
+    }),
+  );
+
   test.provider("removes only the exact marker an interrupted claim left", (stack) =>
     Effect.gen(function* () {
       fake.reset();
