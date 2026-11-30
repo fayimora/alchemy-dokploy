@@ -305,6 +305,29 @@ describe("Application reconcile", () => {
     }),
   );
 
+  it.effect("sends nothing more once the label changes after the first write", () =>
+    Effect.gen(function* () {
+      let label = created;
+      const fake = instance({
+        ...routes(),
+        "application.one": () => ok(detail({ labelsSwarm: { [MARKER_LABEL]: label } })),
+        "application.saveDockerProvider": () => {
+          label = `${created}-changed`;
+          return ok(true);
+        },
+      });
+      const error = yield* Effect.flip(
+        reconcile(output, {
+          ...props,
+          description: "new",
+          source: { type: "docker", image: "traefik/whoami:v1.11" },
+        }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged" });
+      expect(written(fake.calls)).toEqual({ "application.saveDockerProvider": 1 });
+    }),
+  );
+
   it.effect("fails with ApplicationIdChanged when the props name another id", () =>
     Effect.gen(function* () {
       const fake = instance(routes());

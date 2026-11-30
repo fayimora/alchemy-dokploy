@@ -929,6 +929,19 @@ interface Converge {
   readonly session: { readonly note: (note: string) => Effect.Effect<void> };
 }
 
+/**
+ * Read the application again and fail, before anything more is sent,
+ * unless its label is exactly `witness`, or still absent when that is
+ * `undefined`.
+ */
+const guardWitness = Effect.fn(function* (applicationId: string, witness: string | undefined) {
+  const live = yield* ApplicationApi.one(applicationId);
+  if (markerLabel(live.labelsSwarm) !== witness) {
+    return yield* new ApplicationOwnershipChanged({ applicationId });
+  }
+  return live;
+});
+
 const readLive = (current: ApplicationAttributes, news: ApplicationProps) =>
   Effect.flatMap(findApplication(current.applicationId), (live) =>
     live === undefined
@@ -988,6 +1001,7 @@ const claim = Effect.fn(function* (input: Converge) {
   const labels = withMarker(live.labelsSwarm, value);
   if (labels !== undefined) {
     yield* (yield* Target).assertWritable;
+    yield* guardWitness(live.applicationId, markerLabel(live.labelsSwarm));
     yield* ApplicationApi.update({ applicationId: live.applicationId, labelsSwarm: labels });
   }
   // What runs now is the baseline: the claim deploys nothing. The env
@@ -1089,6 +1103,10 @@ const converge = Effect.fn(function* (input: Converge) {
   });
 
   let book: Bookkeeping = { ...bookkeeping(current), markerValue: expected };
+  // Every write and deploy goes out only while the row still carries the
+  // marker it carried when read.
+  let witness = liveMarker;
+  const guard = Effect.suspend(() => guardWitness(applicationId, witness));
   const writes =
     labels !== undefined || imageChange || Object.keys(config).length > 0 || wrotePorts;
   if (writes || deploying > 0) {
@@ -1099,27 +1117,34 @@ const converge = Effect.fn(function* (input: Converge) {
     yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, toAttributes(live, book));
   }
   if (labels !== undefined) {
+    yield* guard;
     yield* ApplicationApi.update({ applicationId, labelsSwarm: labels });
+    witness = expected;
   }
   if (imageChange) {
+    yield* guard;
     yield* ApplicationApi.saveDockerProvider({ applicationId, dockerImage: desired.image });
   }
   if (Object.keys(config).length > 0) {
+    yield* guard;
     yield* ApplicationApi.update({ applicationId, ...config });
   }
 
   let ports: ReadonlyArray<ManagedPort> = current.ports;
   if (desired.ports !== undefined) {
     for (const portId of portPlan.remove) {
+      yield* guard;
       yield* PortApi.remove(portId).pipe(
         Effect.catchTag("Dokploy.PortNotFound", () => Effect.void),
       );
     }
     for (const port of portPlan.update) {
+      yield* guard;
       yield* PortApi.update({ portId: port.portId, ...toTuple(port) });
     }
     ports = [...portPlan.keep, ...portPlan.update];
     for (const port of portPlan.create) {
+      yield* guard;
       const row = yield* PortApi.create({ applicationId, ...toTuple(port) });
       ports = [...ports, { ...port, portId: row.portId }];
       book = { ...book, ports };
@@ -1156,6 +1181,7 @@ const converge = Effect.fn(function* (input: Converge) {
         },
         timeout: desired.timeout,
         settle: desired.settle,
+        afterBaseline: Effect.asVoid(guard),
       });
     }
   }

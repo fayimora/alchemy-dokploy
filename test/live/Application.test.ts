@@ -199,6 +199,49 @@ test.provider(
 );
 
 test.provider(
+  "sends no second port deploy once the label changes after the first",
+  (stack) =>
+    Effect.gen(function* () {
+      const app = (published: number) =>
+        web({ env: undefined, ports: [{ published, target: 80 }] });
+      const created = yield* stack.deploy(app(30085));
+      const { applicationId } = created;
+      expect(yield* deploymentCount(applicationId)).toBe(1);
+
+      // Once the first deploy of the port move is done, the label changes
+      // while the waiter settles; the second deploy is never sent.
+      const changed = `${created.markerValue}-changed`;
+      const relabel = Effect.gen(function* () {
+        while (true) {
+          const rows = yield* DeploymentApi.all(applicationId);
+          if (rows.length === 2 && rows[0]!.status === "done") break;
+          yield* Effect.sleep("200 millis");
+        }
+        const live = (yield* findApplication(applicationId))!;
+        yield* ApplicationApi.update({
+          applicationId,
+          labelsSwarm: { ...live.labelsSwarm, [MARKER_LABEL]: changed },
+        });
+      });
+      const [error] = yield* Effect.all([failure(stack.deploy(app(30086))), relabel], {
+        concurrency: 2,
+      });
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnershipChanged", applicationId });
+      expect(yield* deploymentCount(applicationId)).toBe(2);
+
+      const live = (yield* findApplication(applicationId))!;
+      yield* ApplicationApi.update({
+        applicationId,
+        labelsSwarm: { ...live.labelsSwarm, [MARKER_LABEL]: created.markerValue! },
+      });
+      yield* stack.destroy();
+      expect(yield* findApplication(applicationId)).toBe(undefined);
+      yield* serviceGone(created.appName);
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
   "adopts by id with only the marker, refuses a move, and keeps the app on destroy",
   (stack) =>
     Effect.gen(function* () {
