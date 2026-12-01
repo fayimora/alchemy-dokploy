@@ -52,6 +52,7 @@
     "probes:databases": "node probes/databases.ts && oxfmt probes/fixtures/databases",
     "probes:compose": "node probes/compose.ts && oxfmt probes/fixtures/compose",
     "probes:backups": "node probes/backups.ts && oxfmt probes/fixtures/backups",
+    "probes:deps-b": "node probes/deps-b.ts && oxfmt probes/fixtures/deps-b",
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:live": "vitest run --project live",

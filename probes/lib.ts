@@ -15,13 +15,14 @@ export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
 export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
 
 /**
- * `RESULTS.md` holds the output of seven scripts. probes/run.ts writes the
+ * `RESULTS.md` holds the output of eight scripts. probes/run.ts writes the
  * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING},
  * probes/application-extras.ts the part from {@link EXTRAS_HEADING},
  * probes/service-identity.ts the part from {@link SERVICE_HEADING},
  * probes/databases.ts the part from {@link DATABASES_HEADING},
- * probes/compose.ts the part from {@link COMPOSE_HEADING} and
- * probes/backups.ts the part from {@link BACKUPS_HEADING}; each keeps the
+ * probes/compose.ts the part from {@link COMPOSE_HEADING},
+ * probes/backups.ts the part from {@link BACKUPS_HEADING} and
+ * probes/deps-b.ts the part from {@link DEPS_B_HEADING}; each keeps the
  * others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
@@ -30,6 +31,7 @@ export const SERVICE_HEADING = "## Service identity probes";
 export const DATABASES_HEADING = "## Database probes";
 export const COMPOSE_HEADING = "## Compose probes";
 export const BACKUPS_HEADING = "## Backup probes";
+export const DEPS_B_HEADING = "## Notification and Git provider probes";
 
 export interface Results {
   readonly main: string;
@@ -39,6 +41,7 @@ export interface Results {
   readonly databases: string;
   readonly compose: string;
   readonly backups: string;
+  readonly depsB: string;
 }
 
 const PARTS = [
@@ -48,6 +51,7 @@ const PARTS = [
   ["databases", DATABASES_HEADING],
   ["compose", COMPOSE_HEADING],
   ["backups", BACKUPS_HEADING],
+  ["depsB", DEPS_B_HEADING],
 ] as const;
 
 /** The current `RESULTS.md`, split at the part headings. */
@@ -64,6 +68,7 @@ export const readResults = (): Results => {
       databases: "",
       compose: "",
       backups: "",
+      depsB: "",
     };
   }
   const starts = PARTS.map(([name, heading]) => {
@@ -85,6 +90,7 @@ export const readResults = (): Results => {
     databases: part("databases"),
     compose: part("compose"),
     backups: part("backups"),
+    depsB: part("depsB"),
   };
 };
 
@@ -98,6 +104,7 @@ export const joinResults = (results: Results): string =>
     results.databases,
     results.compose,
     results.backups,
+    results.depsB,
   ]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")
