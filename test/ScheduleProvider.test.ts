@@ -426,7 +426,41 @@ describe("Schedule workload changes", () => {
     }),
   );
 
-  test.provider("refuses a retained move known only at apply while the old one runs", (stack) =>
+  test.provider(
+    "refuses at plan a move that adds retain(), so dropping it deletes the job",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        const error = yield* Effect.flip(
+          stack.deploy(
+            declare({ workload: { composeId: "cmp2", service: "box" } }).pipe(
+              RemovalPolicy.retain(),
+            ),
+          ),
+        );
+        expect(error).toMatchObject({ reason: "retained", id: "sch1" });
+        expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+        expect(yield* recorded(stack)).toMatchObject({ status: "created" });
+        yield* stack.deploy(Effect.void);
+        expect(fake.schedules.size).toBe(0);
+        expect(fake.jobs.size).toBe(0);
+      }),
+  );
+
+  test.provider("updates a retained schedule that stays in its workload", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare().pipe(RemovalPolicy.retain()));
+      const job = yield* stack.deploy(
+        declare({ command: "echo changed" }).pipe(RemovalPolicy.retain()),
+      );
+      expect(job).toMatchObject({ scheduleId: "sch1", command: "echo changed" });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update", "schedule.update"]);
+    }),
+  );
+
+  test.provider("refuses at plan a retained move whose workload is known only at apply", (stack) =>
     Effect.gen(function* () {
       reset();
       const declared = (command: string, moved: boolean) =>
@@ -442,24 +476,27 @@ describe("Schedule workload changes", () => {
           ).pipe(RemovalPolicy.retain());
         });
       const job = yield* stack.deploy(declared("echo one", false));
+      const before = fake.writes();
       const error = yield* Effect.flip(stack.deploy(declared("echo two", true)));
       expect(error).toMatchObject({ reason: "retained", id: job.scheduleId });
-      expect(fake.writes().filter((write) => write === "schedule.create")).toHaveLength(2);
+      expect(fake.writes()).toEqual(before);
       expect(fake.jobs.size).toBe(2);
     }),
   );
 
-  test.provider("moves a retained schedule that is disabled", (stack) =>
+  test.provider("refuses to move a retained schedule even when it is disabled", (stack) =>
     Effect.gen(function* () {
       reset();
       yield* stack.deploy(declare({ enabled: false }).pipe(RemovalPolicy.retain()));
-      const job = yield* stack.deploy(
-        declare({ enabled: false, workload: { composeId: "cmp2", service: "box" } }).pipe(
-          RemovalPolicy.retain(),
+      const error = yield* Effect.flip(
+        stack.deploy(
+          declare({ enabled: false, workload: { composeId: "cmp2", service: "box" } }).pipe(
+            RemovalPolicy.retain(),
+          ),
         ),
       );
-      expect(job.scheduleId).toBe("sch2");
-      expect([...fake.schedules.keys()]).toEqual(["sch1", "sch2"]);
+      expect(error).toMatchObject({ reason: "retained", id: "sch1" });
+      expect([...fake.schedules.keys()]).toEqual(["sch1"]);
     }),
   );
 

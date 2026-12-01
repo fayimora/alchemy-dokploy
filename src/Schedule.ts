@@ -145,8 +145,7 @@ export class ScheduleInvalidProps extends Data.TaggedError("Dokploy.ScheduleInva
  * The props ask for something this provider does not do: adopt an
  * existing schedule, run on a remote server or in a workload no Alchemy
  * stack manages, move a schedule to another workload in place, or replace
- * one while the schedule it replaces, kept by `RemovalPolicy.retain()`,
- * is still enabled. Nothing was written.
+ * one that `RemovalPolicy.retain()` keeps. Nothing was written.
  */
 export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsupported")<{
   readonly reason: "adoption" | "remote-server" | "unmanaged" | "move" | "retained";
@@ -164,7 +163,7 @@ export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsup
       return `Dokploy workload ${this.id} holds no ownership marker of an Alchemy stack, so no schedule was written for it. A schedule runs only in an application or Compose an Alchemy stack manages.`;
     }
     if (this.reason === "retained") {
-      return `Dokploy schedule ${this.id}, which this one replaces, is still there and enabled, as RemovalPolicy.retain() keeps it, so no replacement was written: both would run. Deploy without retain() so it is deleted first, or disable or delete it in the dashboard, then deploy again.`;
+      return `Dokploy schedule ${this.id} is kept by RemovalPolicy.retain(), so no schedule replacing it in another workload was written: both would run. Deploy without retain() so the old one is deleted first, then add retain() back.`;
     }
     return `Dokploy schedule ${this.id} would move to another workload in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
   }
@@ -636,9 +635,17 @@ export const ScheduleProvider = () =>
         workload: isResolved(workload) ? workload : { applicationId: "unknown" },
       };
       const desired = isResolved(known) ? yield* checkProps(known as ScheduleProps) : undefined;
-      if (!isResolved(workload)) return replace;
-      const declared = desired?.workload ?? (yield* checkWorkload(workload));
-      if (!sameWorkload(declared, recorded.workload)) {
+      const declared = isResolved(workload)
+        ? (desired?.workload ?? (yield* checkWorkload(workload)))
+        : undefined;
+      if (declared === undefined || !sameWorkload(declared, recorded.workload)) {
+        // The engine records the declared policy on the replacement before
+        // reconcile runs, and a retained old schedule is never deleted, so a
+        // move that might happen is refused before any write.
+        if ((yield* Stack).resources[fqn]?.RemovalPolicy === "retain") {
+          return yield* new ScheduleUnsupported({ reason: "retained", id: recorded.scheduleId });
+        }
+        if (declared === undefined) return replace;
         yield* checkTarget(declared);
         return replace;
       }
