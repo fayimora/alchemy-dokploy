@@ -296,6 +296,25 @@ export class VolumeBackupNotMounted extends Data.TaggedError("Dokploy.VolumeBack
 }
 
 /**
+ * The Compose file now gives the volume another Docker name than the one
+ * the volume backup was made for, which it keeps. Nothing was written.
+ */
+export class VolumeBackupVolumeRenamed extends Data.TaggedError(
+  "Dokploy.VolumeBackupVolumeRenamed",
+)<{
+  readonly composeId: string;
+  readonly volume: string;
+  /** The Docker name state records. */
+  readonly volumeName: string;
+  /** The Docker name the file gives the volume now. */
+  readonly declaredName: string;
+}> {
+  override get message() {
+    return `No Dokploy volume backup was written: the file of Compose ${this.composeId} now gives volume ${this.volume} the Docker name ${this.declaredName}, and this volume backup was made for ${this.volumeName}, the name it keeps. Set enabled: false or remove it, which this check does not block, and declare a new volume backup, under another logical id, for the new volume.`;
+  }
+}
+
+/**
  * Another backup the organization holds writes to the same storage, in a
  * folder that equals, contains or sits inside this volume backup's, so its
  * retention, now or once someone turns it on, could delete this volume
@@ -775,7 +794,8 @@ interface Admitted {
  * {@link checkDestination}. To enable the volume backup, or to make it, the
  * Compose must take its file from its row, the file must declare the
  * volume and the service mount it, under the Docker name state records, if
- * any, and the service's running containers must mount that Docker volume
+ * any ({@link VolumeBackupVolumeRenamed}), and the service's running
+ * containers must mount that Docker volume
  * where the file says ({@link checkMount}). A recorded volume backup can be
  * disabled whatever the Compose now holds.
  */
@@ -819,15 +839,15 @@ const admit = Effect.fn(function* (
         reason: declared.reason,
       });
     }
-    const mounted = volumeName ?? declared.volumeName;
-    if (declared.volumeName !== mounted) {
-      return yield* new VolumeBackupNotMounted({
+    if (volumeName !== undefined && declared.volumeName !== volumeName) {
+      return yield* new VolumeBackupVolumeRenamed({
         composeId,
-        service: desired.service,
-        volumeName: mounted,
+        volume: desired.volume,
+        volumeName,
+        declaredName: declared.volumeName,
       });
     }
-    volumeName = mounted;
+    volumeName = declared.volumeName;
     if (desired.enabled) {
       yield* checkMount(
         composeIdentity(compose),

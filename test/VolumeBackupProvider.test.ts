@@ -910,6 +910,33 @@ describe("VolumeBackup refusals before any write", () => {
       }),
   );
 
+  test.provider(
+    "refuses a deploy with nothing to change once the file gives the volume another name",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        // Another stack moves `data` to a new Docker name and keeps the old
+        // one mounted, under another key, to migrate it.
+        fake.rows.get("cmp1")!.composeFile = FILE.replace(
+          "      - data:/data\n",
+          "      - data:/data\n      - legacy:/legacy\n",
+        ).replace("  data: {}", `  data:\n    name: ${APP}_v2\n  legacy:\n    name: ${APP}_data`);
+        fake.rollOut("cmp1");
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupVolumeRenamed",
+          composeId: "cmp1",
+          volume: "data",
+          volumeName: `${APP}_data`,
+          declaredName: `${APP}_v2`,
+        });
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        const disabled = yield* stack.deploy(declare({ enabled: false }));
+        expect(disabled).toMatchObject({ enabled: false, volumeName: `${APP}_data` });
+      }),
+  );
+
   /** Compose `cmp1`, its volume `data` named `name` in its file, freshly deployed. */
   const named = (name: string) => {
     fake.containers.clear();

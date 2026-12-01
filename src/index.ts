@@ -243,6 +243,7 @@ export {
   VolumeBackupRepairNeedsDeploy,
   VolumeBackupTypeChanged,
   VolumeBackupUnsupported,
+  VolumeBackupVolumeRenamed,
   VolumeBackupVolumeUndeclared,
   VolumeBackupWriteNotApplied,
   type VolumeBackupAttributes,
