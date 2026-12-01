@@ -605,7 +605,7 @@ const admit = Effect.fn(function* (desired: DesiredBackup, stamp: TargetStamp) {
  * to the same bucket in a folder that overlaps the one a backup of the
  * database `appName` with `prefix` writes to, read fresh.
  */
-const checkFolder = Effect.fn(function* (
+export const checkFolder = Effect.fn(function* (
   storage: Storage,
   appName: string,
   prefix: string,
@@ -706,6 +706,9 @@ const converge = Effect.fn(function* (input: {
   if (changed !== undefined)
     return yield* new BackupOwnershipChanged({ backupId, reason: changed });
   const write = writeOf(desired, admitted.databaseName, current.prefix, expected);
+  // Read again right before the write that enables the job: a backup made
+  // since the last read could share the folder.
+  yield* checkFolder(admitted.storage, admitted.databaseAppName, current.prefix, backupId);
   yield* target.assertWritable;
   yield* BackupApi.update(backupId, databaseOf(current.database).engine, write);
   // Dokploy keeps its jobs in its own process, so this verifies the
@@ -776,7 +779,17 @@ export const BackupProvider = () =>
       if (!(yield* backupExists(recorded))) return replace;
       if (!isResolved(news)) return undefined;
       const desired = yield* checkProps(news as BackupProps);
-      return (yield* drifted(recorded, desired)) ? { action: "update" as const } : undefined;
+      if (yield* drifted(recorded, desired)) return { action: "update" as const };
+      // Nothing to write, but a backup made since the last deploy could
+      // share the folder.
+      const destination = yield* DestinationApi.one(desired.destinationId);
+      yield* checkFolder(
+        storageOf(destination),
+        recorded.databaseAppName,
+        recorded.prefix,
+        recorded.backupId,
+      );
+      return undefined;
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
@@ -881,8 +894,8 @@ export const BackupProvider = () =>
       // was sent with.
       const prefix =
         current?.prefix ?? recorded?.prefix ?? (yield* createPhysicalName({ id, instanceId }));
-      yield* checkFolder(admitted.storage, admitted.databaseAppName, prefix, current?.backupId);
       if (current === undefined) {
+        yield* checkFolder(admitted.storage, admitted.databaseAppName, prefix, undefined);
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = recorded?.attempt ?? randomUUID().replaceAll("-", "");

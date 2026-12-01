@@ -6,9 +6,11 @@ import {
   BackupOwnershipChanged,
   BackupUnsupported,
   checkDestination,
+  checkFolder,
   databaseOf,
   type BackupAttributes,
 } from "./Backup.ts";
+import { storageOf } from "./internal/BackupFolder.ts";
 import { Target } from "./internal/Target.ts";
 import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
 
@@ -39,7 +41,8 @@ export interface BackupRun {
 /**
  * Fail unless the live row is the one `backup` describes: it holds the
  * exact marker, dumps the same database to the same folder, and keeps
- * every file, and its destination passes `checkDestination`.
+ * every file. Its destination must pass `checkDestination`, and no other
+ * backup may write to a folder that overlaps its own.
  */
 const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
   yield* (yield* Target).bind(backup.target);
@@ -58,7 +61,10 @@ const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
   if (live.keepLatestCount !== null) {
     return yield* new BackupUnsupported({ reason: "retention", id: backupId });
   }
-  yield* checkDestination(yield* DestinationApi.one(live.destinationId));
+  const destination = yield* DestinationApi.one(live.destinationId);
+  yield* checkDestination(destination);
+  const appName = live[engine]?.appName ?? backup.databaseAppName;
+  yield* checkFolder(storageOf(destination), appName, live.prefix, backupId);
   return engine;
 });
 

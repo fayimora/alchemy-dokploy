@@ -717,6 +717,40 @@ describe("Backup refusals before any write", () => {
     }),
   );
 
+  test.provider(
+    "refuses a deploy with nothing to change once a backup shares the folder",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        fake.addBackup("theirs", "postgres", "pg1", { prefix: "/" });
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
+        expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+        // Destroy stays open.
+        yield* stack.destroy();
+        expect([...fake.backups.keys()]).toEqual(["theirs"]);
+      }),
+  );
+
+  test.provider(
+    "leaves the backup disabled when a backup sharing the folder comes first",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        once("backup.create", (_body, _url, real) => {
+          const reply = real();
+          fake.addBackup("theirs", "postgres", "pg1", { prefix: "/" });
+          return reply;
+        });
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
+        expect(fake.writes()).toEqual(["backup.create"]);
+        expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+        expect(fake.jobs.has("bk1")).toBe(false);
+      }),
+  );
+
   test.provider("allows the same folder name in another bucket", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -977,6 +1011,21 @@ describe("Backup actions", () => {
         expect(String(error.message)).not.toContain(CANARY);
       }
       expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+    }),
+  );
+
+  test.provider("runs and lists nothing once another backup shares the folder", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      fake.addBackup("theirs", "postgres", "pg1", { prefix: "/", enabled: false });
+      for (const action of [runBackup(backup), listBackupFiles(backup)]) {
+        const error = yield* Effect.flip(act(action as Effect.Effect<unknown, any, any>));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
+      }
+      const sent = fake.sent.map((call) => call.procedure);
+      expect(sent).not.toContain("backup.manualBackupPostgres");
+      expect(sent).not.toContain("backup.listBackupFilesByBackupId");
     }),
   );
 
