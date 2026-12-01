@@ -310,6 +310,17 @@ describe("parseComposeFile accepts", () => {
     }),
   );
 
+  it.effect("an external network named after a Dokploy network, which services join", () =>
+    Effect.sync(() => {
+      const model = parsed(
+        `services:\n  web:\n    image: a\n    networks:\n      shared:\n        aliases: [api]\nnetworks:\n  shared:\n    external: true\n    name: alchemy-test-shared-0a1b2c3d\n`,
+      );
+      expect(document(model).networks).toEqual({
+        shared: { external: true, name: "alchemy-test-shared-0a1b2c3d" },
+      });
+    }),
+  );
+
   it.effect("values with explicit core tags, and a file that is a Redacted string", () =>
     Effect.gen(function* () {
       const model = yield* parseComposeFile(
