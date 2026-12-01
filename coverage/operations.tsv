@@ -126,11 +126,11 @@ previewDeployment.delete	POST	deletePreviewDeployment	action	yes	Tear down previ
 previewDeployment.redeploy	POST	redeployPreviewDeployment	action	yes	Rebuild preview. `apps/dokploy/server/api/routers/preview-deployment.ts:61`	missing
 rollback.delete	POST	deleteRollback	internal	yes	Discard rollback history/image, no desired state. `apps/dokploy/server/api/routers/rollbacks.ts:13`	missing
 rollback.rollback	POST	runRollback	action	yes	Restore saved runtime spec. `apps/dokploy/server/api/routers/rollbacks.ts:42`	missing
-schedule.create	POST	createSchedule	resource-lifecycle	yes	Create and register schedule. `apps/dokploy/server/api/routers/schedule.ts:32`	missing
-schedule.update	POST	updateSchedule	resource-lifecycle	yes	Update and re-register schedule. `apps/dokploy/server/api/routers/schedule.ts:88`	missing
-schedule.delete	POST	deleteSchedule	resource-lifecycle	yes	Delete and unregister schedule. `apps/dokploy/server/api/routers/schedule.ts:164`	missing
+schedule.create	POST	createSchedule	resource-lifecycle	yes	Create and register schedule. `apps/dokploy/server/api/routers/schedule.ts:32`	tested
+schedule.update	POST	updateSchedule	resource-lifecycle	yes	Update and re-register schedule. `apps/dokploy/server/api/routers/schedule.ts:88`	tested
+schedule.delete	POST	deleteSchedule	resource-lifecycle	yes	Delete and unregister schedule. `apps/dokploy/server/api/routers/schedule.ts:164`	tested
 schedule.list	GET	listSchedules	resource-lifecycle	yes	Enumerate by target type. `apps/dokploy/server/api/routers/schedule.ts:203`	tested
-schedule.one	GET	getSchedule	resource-lifecycle	yes	Read schedule. `apps/dokploy/server/api/routers/schedule.ts:286`	missing
+schedule.one	GET	getSchedule	resource-lifecycle	yes	Read schedule. `apps/dokploy/server/api/routers/schedule.ts:286`	tested
 schedule.runManually	POST	runScheduleManually	binding	yes	Run scheduled command now. `apps/dokploy/server/api/routers/schedule.ts:318`	missing
 patch.create	POST	createPatch	resource-lifecycle	yes	Create file patch. `apps/dokploy/server/api/routers/patch.ts:53`	missing
 patch.one	GET	getPatch	resource-lifecycle	yes	Read patch row. `apps/dokploy/server/api/routers/patch.ts:77`	missing
