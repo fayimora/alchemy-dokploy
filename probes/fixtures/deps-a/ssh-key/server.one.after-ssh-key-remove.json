@@ -4,15 +4,15 @@
   "method": "GET",
   "path": "/api/server.one",
   "request": {
-    "serverId": "vx5OUj1taezGJWbkg_abx"
+    "serverId": "D6Z-M_mFDT35Jt9eTVyxp"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 711,
+  "bodyBytes": 712,
   "kept": ["$.serverId", "$.name", "$.sshKeyId", "$.sshKey"],
   "sample": {
-    "serverId": "vx5OUj1taezGJWbkg_abx",
+    "serverId": "D6Z-M_mFDT35Jt9eTVyxp",
     "name": "alchemy-test-deps-a-ssh-server",
     "sshKeyId": null,
     "sshKey": null

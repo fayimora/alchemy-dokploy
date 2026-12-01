@@ -1,0 +1,20 @@
+{
+  "operation": "registry.testRegistry",
+  "method": "POST",
+  "path": "/api/registry.testRegistry",
+  "request": {
+    "username": "alchemy-test-user",
+    "password": "canary-<redacted>",
+    "registryUrl": "127.0.0.1:30081",
+    "registryType": "cloud"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "operation": "registry.create",
+  "variant": "no-image-prefix",
+  "method": "POST",
+  "path": "/api/registry.create",
+  "request": {
+    "registryName": "alchemy-test-deps-a-registry-21349133",
+    "username": "alchemy-test-user",
+    "password": "canary-<redacted>",
+    "registryUrl": "127.0.0.1:30081",
+    "registryType": "cloud"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 400,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.registryId",
+    "$.registryName",
+    "$.imagePrefix",
+    "$.username",
+    "$.password",
+    "$.registryUrl",
+    "$.registryType",
+    "$.createdAt",
+    "$.organizationId"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "registry.create",
+      "zodError": {
+        "fieldErrors": {
+          "imagePrefix": ["Invalid input: expected nonoptional, received undefined"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.imagePrefix": "array",
+    "$.data.zodError.fieldErrors.imagePrefix[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].expected": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

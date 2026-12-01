@@ -1,0 +1,61 @@
+{
+  "operation": "domain.create",
+  "variant": "https-none",
+  "method": "POST",
+  "path": "/api/domain.create",
+  "request": {
+    "host": "alchemy-test-deps-a-cert-fdab8548.invalid",
+    "applicationId": "07qrymmEnwcOGA0pT59uK",
+    "port": 80,
+    "path": "/",
+    "https": true,
+    "certificateType": "none",
+    "domainType": "application"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 484,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.domainId",
+    "$.host",
+    "$.https",
+    "$.certificateType",
+    "$.customCertResolver"
+  ],
+  "sample": {
+    "domainId": "9_YvFE5xsIiOkdBkDSVyt",
+    "host": "alchemy-test-deps-a-cert-fdab8548.invalid",
+    "https": true,
+    "certificateType": "none",
+    "customCertResolver": null
+  },
+  "fields": {
+    "$": "object",
+    "$.domainId": "string",
+    "$.host": "string",
+    "$.https": "boolean",
+    "$.port": "number",
+    "$.customEntrypoint": "null",
+    "$.path": "string",
+    "$.serviceName": "null",
+    "$.domainType": "string",
+    "$.uniqueConfigKey": "number",
+    "$.createdAt": "string",
+    "$.composeId": "null",
+    "$.customCertResolver": "null",
+    "$.applicationId": "string",
+    "$.previewDeploymentId": "null",
+    "$.certificateType": "string",
+    "$.internalPath": "string",
+    "$.stripPath": "boolean",
+    "$.middlewares": "array (empty)",
+    "$.forwardAuthEnabled": "boolean",
+    "$.enabled": "boolean"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "operation": "certificates.all",
+  "method": "GET",
+  "path": "/api/certificates.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1162,
+  "kept": [
+    "$[].certificateId",
+    "$[].name",
+    "$[].certificatePath",
+    "$[].autoRenew",
+    "$[].serverId",
+    "$[].server"
+  ],
+  "sample": [
+    {
+      "certificateId": "nrlLhU83QFYtmr0z_DB4f",
+      "name": "alchemy-test-deps-a-cert-2f8e6463",
+      "certificatePath": "certificate-synthesize-open-source-circuit-zjcfxx",
+      "autoRenew": false,
+      "serverId": null,
+      "server": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].certificateId": "string",
+    "$[].name": "string",
+    "$[].certificateData": "string",
+    "$[].privateKey": "string",
+    "$[].certificatePath": "string",
+    "$[].autoRenew": "boolean",
+    "$[].organizationId": "string",
+    "$[].serverId": "null",
+    "$[].server": "null"
+  }
+}

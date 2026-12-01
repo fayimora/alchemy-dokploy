@@ -1,0 +1,15 @@
+{
+  "operation": "server.count",
+  "method": "GET",
+  "path": "/api/server.count",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": 1,
+  "fields": {
+    "$": "number"
+  }
+}

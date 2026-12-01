@@ -4,13 +4,13 @@
   "method": "POST",
   "path": "/api/application.saveGitProvider",
   "request": {
-    "applicationId": "8caolK92IPw2Eq7R3i_Wl",
+    "applicationId": "gBiX4jjSPXy1by4eWlKHC",
     "customGitUrl": "git@alchemy-test-deps-a-git.invalid:alchemy-test/repo.git",
     "customGitBranch": "main",
     "customGitBuildPath": "/",
     "watchPaths": [],
     "enableSubmodules": false,
-    "customGitSSHKeyId": "8eY6Rz_uP0swKXCVsY4Nw"
+    "customGitSSHKeyId": "KOZ5W1C7ACV4K-GtmOU8q"
   },
   "status": 200,
   "contentType": "application/json",

@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/sshKey.update",
   "request": {
-    "sshKeyId": "8eY6Rz_uP0swKXCVsY4Nw",
+    "sshKeyId": "KOZ5W1C7ACV4K-GtmOU8q",
     "privateKey": "<private key PEM>"
   },
   "status": 400,

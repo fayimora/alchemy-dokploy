@@ -1,0 +1,49 @@
+{
+  "operation": "registry.one",
+  "method": "GET",
+  "path": "/api/registry.one",
+  "request": {
+    "registryId": "zpw4KJw5WKIw-xSQnWkbS"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 278,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.registryId",
+    "$.registryName",
+    "$.imagePrefix",
+    "$.username",
+    "$.password",
+    "$.registryUrl",
+    "$.registryType",
+    "$.createdAt",
+    "$.organizationId"
+  ],
+  "sample": {
+    "registryId": "zpw4KJw5WKIw-xSQnWkbS",
+    "registryName": "alchemy-test-deps-a-registry-094b6c44",
+    "imagePrefix": null,
+    "username": "alchemy-test-user",
+    "registryUrl": "127.0.0.1:30081",
+    "registryType": "cloud",
+    "createdAt": "2026-12-01T19:05:18.980Z",
+    "organizationId": "Q0rhyolKxNbedLPQkai8I"
+  },
+  "fields": {
+    "$": "object",
+    "$.registryId": "string",
+    "$.registryName": "string",
+    "$.imagePrefix": "null",
+    "$.username": "string",
+    "$.registryUrl": "string",
+    "$.createdAt": "string",
+    "$.registryType": "string",
+    "$.organizationId": "string"
+  }
+}

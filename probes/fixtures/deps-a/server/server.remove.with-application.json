@@ -1,0 +1,60 @@
+{
+  "operation": "server.remove",
+  "variant": "with-application",
+  "method": "POST",
+  "path": "/api/server.remove",
+  "request": {
+    "serverId": "VDVuQeK9YCNZul1AErlLB"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 173,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.serverId",
+    "$.name",
+    "$.description",
+    "$.ipAddress",
+    "$.port",
+    "$.username",
+    "$.appName",
+    "$.enableDockerCleanup",
+    "$.buildsConcurrency",
+    "$.serverStatus",
+    "$.serverType",
+    "$.command",
+    "$.sshKeyId",
+    "$.telemetryProviderIds",
+    "$.organizationId",
+    "$.createdAt",
+    "$.sshKey.sshKeyId",
+    "$.sshKey.name",
+    "$.sshKey.privateKey",
+    "$.deployments",
+    "$.vectorAgentRemovalWarning"
+  ],
+  "sample": {
+    "message": "Server has active services, please delete them first",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "server.remove"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

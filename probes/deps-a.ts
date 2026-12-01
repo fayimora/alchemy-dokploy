@@ -556,11 +556,31 @@ const imageLines = (log: ReadonlyArray<string>, count = 4): ReadonlyArray<string
 const deployedText = (deployed: Deployed): string =>
   `went \`${deployed.status}\` in ${seconds(deployed.ms)}, log: ${list(imageLines(deployed.log).map(code))}`;
 
-/** The image a Swarm service runs, without its digest. */
+/**
+ * The image a Swarm service's running task uses, without its digest, read
+ * until a task runs. `docker.getConfig` is `docker inspect` by name, which
+ * finds a local image named like the service before the service, so the task
+ * is inspected by its id.
+ */
 const serviceImage = async (appName: string): Promise<string | undefined> => {
-  const config = await call("GET", "docker.getConfig", { containerId: appName });
-  const image = field(config.body, "Spec", "TaskTemplate", "ContainerSpec", "Image");
-  return typeof image === "string" ? (image.split("@")[0] ?? image) : undefined;
+  const read = await pollUntil({
+    read: async () => {
+      const tasks = asArray(
+        (await call("GET", "docker.getServiceContainersByAppName", { appName })).body,
+      );
+      const id = field(
+        tasks.find((task) => field(task, "state") === "running"),
+        "containerId",
+      );
+      if (typeof id !== "string") return undefined;
+      const config = await call("GET", "docker.getConfig", { containerId: id });
+      return field(config.body, "Spec", "ContainerSpec", "Image");
+    },
+    done: (image) => typeof image === "string",
+    since: Date.now(),
+    timeoutMs: 30_000,
+  });
+  return typeof read.last === "string" ? (read.last.split("@")[0] ?? read.last) : undefined;
 };
 
 /** GET through Traefik's web entry point with a Host header; redirects are not followed. */
@@ -814,7 +834,10 @@ const CHECKER = [
   "            for root, dirs, files in os.walk('/certs'):",
   "                for name in files:",
   "                    path = os.path.join(root, name)",
-  "                    body.append({'path': os.path.relpath(path, '/certs'), 'size': os.path.getsize(path)})",
+  "                    item = {'path': os.path.relpath(path, '/certs'), 'size': os.path.getsize(path)}",
+  "                    if name.endswith('.crt'):",
+  "                        item['sha256'] = hashlib.sha256(open(path, 'rb').read()).hexdigest()",
+  "                    body.append(item)",
   "        elif url.path == '/tls':",
   "            sni = parse_qs(url.query)['sni'][0]",
   "            context = ssl.create_default_context()",
@@ -871,16 +894,29 @@ const checker = async (path: string): Promise<unknown> => {
 interface CertFile {
   readonly path: string;
   readonly size: number;
+  /** For `.crt` files only: a certificate is public. */
+  readonly sha256: string | undefined;
 }
 
 const certFiles = async (): Promise<ReadonlyArray<CertFile>> =>
   asArray(await checker("/files"))
-    .map((item) => ({ path: String(field(item, "path")), size: Number(field(item, "size")) }))
+    .map((item) => {
+      const sha256 = field(item, "sha256");
+      return {
+        path: String(field(item, "path")),
+        size: Number(field(item, "size")),
+        sha256: typeof sha256 === "string" ? sha256 : undefined,
+      };
+    })
     .toSorted((left, right) => left.path.localeCompare(right.path));
 
-const presented = async (
-  sni: string,
-): Promise<{ sha256?: string; status?: string; error?: string }> => {
+interface Presented {
+  readonly sha256?: string;
+  readonly status?: string;
+  readonly error?: string;
+}
+
+const presented = async (sni: string): Promise<Presented> => {
   const body = await checker(`/tls?sni=${encodeURIComponent(sni)}`);
   const pick = (name: string) => {
     const value = field(body, name);
@@ -899,7 +935,28 @@ interface Swept {
   registries: number;
   sshKeys: number;
   projects: number;
+  images: number;
 }
+
+/** A local image tag this script made: a build named with the prefix, or anything pulled from or pushed to the registry fixture. */
+const madeImage = (item: unknown): boolean => {
+  const repository = String(field(item, "Repository"));
+  return repository.includes(PREFIX) || repository.startsWith(`${REGISTRY_URL}/`);
+};
+
+/** Untag the local images this script made; a tag still used by a container stays. */
+const removeOwnImages = async (): Promise<number> => {
+  let removed = 0;
+  for (const item of asArray((await call("GET", "dockerImage.getImages")).body).filter(madeImage)) {
+    const answer = await call("POST", "dockerImage.removeImage", {
+      repository: field(item, "Repository"),
+      tag: field(item, "Tag"),
+      id: field(item, "ID"),
+    });
+    if (answer.status === 200) removed++;
+  }
+  return removed;
+};
 
 /** Ids of the rows in a list answer that this script made or that carry its prefix. */
 const sweepIds = async (
@@ -929,6 +986,7 @@ const sweep = async (): Promise<Swept> => {
     registries: 0,
     sshKeys: 0,
     projects: 0,
+    images: 0,
   };
   const apps = new Set(trackedApps);
   const composes = new Set(trackedComposes);
@@ -981,6 +1039,7 @@ const sweep = async (): Promise<Swept> => {
   for (const projectId of projects) {
     if ((await call("POST", "project.remove", { projectId })).status === 200) swept.projects++;
   }
+  swept.images = await removeOwnImages();
   trackedApps.clear();
   trackedComposes.clear();
   trackedServers.clear();
@@ -1009,6 +1068,9 @@ const leftovers = async (): Promise<{
     fixture(filtered, [`$[].${name}`], "after-cleanup");
     counts[operation] = asArray(filtered.body).length;
   }
+  counts["dockerImage.getImages"] = asArray(
+    (await call("GET", "dockerImage.getImages")).body,
+  ).filter(madeImage).length;
   const published: Array<number> = [];
   for (const port of [CHECK_PORT, REGISTRY_PORT]) {
     if (!(await portClosed(port))) published.push(port);
@@ -1134,7 +1196,7 @@ const sshKeyPart = async (environmentId: string): Promise<void> => {
       field(listed, "publicKey") === main.key.publicLine
         ? "confirmed"
         : "partly",
-    evidence: `With no fields: ${answer(empty)}, failing ${failedFields(empty)} (${fx(emptyFixture)}). With \`name\`, \`description\`, \`privateKey\` (PKCS#1 RSA) and \`publicKey\` but no \`organizationId\`: ${answer(created.exchange)} (${fx(createdFixture)}), failing ${failedFields(created.exchange)}; ${withOrgText}. With an \`organizationId\` that does not exist: ${answer(otherOrg.exchange)} (${fx(otherOrgFixture)}); its row is listed: ${yesNo(otherListed !== undefined)}, with \`organizationId\` the key's own: ${yesNo(field(otherListed, "organizationId") === record.organizationId)}. A \`ssh-dss\` public key: ${answer(badPublic)}, failing ${failedFields(badPublic)} (${fx(badPublicFixture)}). \`sshKey.all\` lists the row with keys ${keysOf(listed)} (${fx(allFixture)}); \`description\` came back ${code(field(listed, "description"))}, \`publicKey\` equal to the one sent: ${yesNo(field(listed, "publicKey") === main.key.publicLine)}, \`lastUsedAt\` ${code(field(listed, "lastUsedAt"))}. \`sshKey.one\`: keys ${keysOf(one.body)} (${fx(oneFixture)}). \`sshKey.allForApps\`: keys ${keysOf(asArray(forApps.body)[0])} (${fx(forAppsFixture)}). \`sshKey.generate\`: ${generated.join("; ")}; a generated ed25519 pair given to \`sshKey.create\`: ${generatedCreate}. Names are not unique: nothing refused a second key; \`sshKey.all\` is ordered newest first.`,
+    evidence: `With no fields: ${answer(empty)}, failing ${failedFields(empty)} (${fx(emptyFixture)}). With \`name\`, \`description\`, \`privateKey\` (PKCS#1 RSA) and \`publicKey\` but no \`organizationId\`: ${answer(created.exchange)} (${fx(createdFixture)}), failing ${failedFields(created.exchange)}; ${withOrgText}. With an \`organizationId\` that does not exist: ${answer(otherOrg.exchange)} (${fx(otherOrgFixture)}); its row is listed: ${yesNo(otherListed !== undefined)}, with the caller's \`organizationId\` instead of the one sent: ${yesNo(field(otherListed, "organizationId") === record.organizationId)}. A \`ssh-dss\` public key: ${answer(badPublic)}, failing ${failedFields(badPublic)} (${fx(badPublicFixture)}). \`sshKey.all\` lists the row with keys ${keysOf(listed)} (${fx(allFixture)}); \`description\` came back ${code(field(listed, "description"))}, \`publicKey\` equal to the one sent: ${yesNo(field(listed, "publicKey") === main.key.publicLine)}, \`lastUsedAt\` ${code(field(listed, "lastUsedAt"))}. \`sshKey.one\`: keys ${keysOf(one.body)} (${fx(oneFixture)}). \`sshKey.allForApps\`: keys ${keysOf(asArray(forApps.body)[0])} (${fx(forAppsFixture)}). \`sshKey.generate\`: ${generated.join("; ")}; a generated ed25519 pair given to \`sshKey.create\`: ${generatedCreate}. Names are not unique: nothing refused a second key; \`sshKey.all\` is ordered newest first.`,
   });
 
   // Q2: reads.
@@ -1352,10 +1414,16 @@ const registryPart = async (environmentId: string): Promise<void> => {
   const badId = field(createBadListed, "registryId");
   if (typeof badId === "string") trackedRegistries.add(badId);
   const noPrefixInput = registryInput(registry.password);
-  let created = await call("POST", "registry.create", noPrefixInput);
-  const noPrefixFixture = fixture(created, REGISTRY_KEEP, "no-image-prefix");
-  const noPrefixStatus = created.status;
-  if (created.status !== 200) {
+  const noPrefix = await call("POST", "registry.create", noPrefixInput);
+  const noPrefixFixture = fixture(
+    noPrefix,
+    [...VALIDATION_KEEP, ...REGISTRY_KEEP],
+    "no-image-prefix",
+  );
+  let created = noPrefix;
+  if (noPrefix.status === 200) {
+    trackedRegistries.add(stringField(noPrefix.body, "registryId"));
+  } else {
     created = ok(
       await call(
         "POST",
@@ -1389,7 +1457,7 @@ const registryPart = async (environmentId: string): Promise<void> => {
       testBad.status === 400
         ? "confirmed"
         : "partly",
-    evidence: `The fixture is ${code(REGISTRY_IMAGE)} with htpasswd basic auth for \`${REGISTRY_USER}\` (written by ${code(HTPASSWD_IMAGE)} before the registry starts), published on ${REGISTRY_PORT}, and seeded by the probe with ${code(`${SEED_REPO}:${WHOAMI_TAG}`)} for amd64 and arm64 (${fx(seededFixture)}). \`registry.testRegistry\` with a wrong password: ${answer(testBad)} (${fx(testBadFixture)}); with the right one: ${answer(testGood)} (${fx(testGoodFixture)}). \`registry.create\` with a wrong password: ${answer(createBad)} (${fx(createBadFixture)}); a row by that name listed afterwards: ${yesNo(createBadListed !== undefined)}. Without \`imagePrefix\`: ${noPrefixStatus === 200 ? "accepted" : `${answer(withBody(created, undefined))} failing ${failedFields(withBody(created, undefined))}`} (${fx(noPrefixFixture)}). The row: ${answer(created)}, keys ${keysOf(created.body)}, the password in it: ${yesNo(holds(created.body, registry.password))} (${fx(createdFixture)}). \`registry.one\`: keys ${keysOf(one.body)}, password: ${yesNo(holds(one.body, registry.password))} (${fx(oneFixture)}). \`registry.all\`: password: ${yesNo(holds(all.body, registry.password))} (${fx(allFixture)}). \`registry.testRegistryById\`: ${answer(byId)} (${fx(byIdFixture)}); with no id: ${answer(byIdEmpty)} (${fx(byIdEmptyFixture)}).`,
+    evidence: `The fixture is ${code(REGISTRY_IMAGE)} with htpasswd basic auth for \`${REGISTRY_USER}\` (written by ${code(HTPASSWD_IMAGE)} before the registry starts), published on ${REGISTRY_PORT}, and seeded by the probe with ${code(`${SEED_REPO}:${WHOAMI_TAG}`)} for amd64 and arm64 (${fx(seededFixture)}). \`registry.testRegistry\` with a wrong password: ${answer(testBad)} (${fx(testBadFixture)}); with the right one: ${answer(testGood)} (${fx(testGoodFixture)}). \`registry.create\` with a wrong password: ${answer(createBad)} (${fx(createBadFixture)}); a row by that name listed afterwards: ${yesNo(createBadListed !== undefined)}. Without \`imagePrefix\`: ${noPrefix.status === 200 ? "accepted" : `${answer(noPrefix)}, failing ${failedFields(noPrefix)}`} (${fx(noPrefixFixture)}). The row: ${answer(created)}, keys ${keysOf(created.body)}, the password in it: ${yesNo(holds(created.body, registry.password))} (${fx(createdFixture)}). \`registry.one\`: keys ${keysOf(one.body)}, password: ${yesNo(holds(one.body, registry.password))} (${fx(oneFixture)}). \`registry.all\`: password: ${yesNo(holds(all.body, registry.password))} (${fx(allFixture)}). \`registry.testRegistryById\`: ${answer(byId)} (${fx(byIdFixture)}); with no id: ${answer(byIdEmpty)} (${fx(byIdEmptyFixture)}).`,
   });
 
   // Q6: update.
@@ -1515,6 +1583,11 @@ const registryPart = async (environmentId: string): Promise<void> => {
   ok(await call("POST", "application.update", { applicationId: build.id, registryId }));
   const built = await deployApp(build, 600_000);
   const builtImage = await serviceImage(build.appName);
+  const builtConfig = await call("GET", "docker.getConfig", { containerId: build.appName });
+  const builtConfigFixture = fixture(builtConfig, [...ERROR_KEEP, "$.RepoTags"], "built-image");
+  const builtTags = asArray(field(builtConfig.body, "RepoTags"))
+    .map(String)
+    .filter((tag) => tag.includes(build.appName));
   const afterBuild = await catalog(registry);
   const afterBuildFixture = catalogFixture(afterBuild, "after-build");
   const newRepos = (
@@ -1570,7 +1643,7 @@ const registryPart = async (environmentId: string): Promise<void> => {
       newRepos(afterDockerPush, afterBuild).length > 0
         ? "confirmed"
         : "partly",
-    evidence: `One application deploys ${code(PRIVATE_IMAGE.replace(HOST, "<host>"))}, the same row redeployed after each change. No credentials, before any login: ${deployedText(control)}. After \`registry.testRegistry\` with the right password, still no credentials: ${deployedText(afterTest)}. After a second registry row with the same URL was removed (${answer(twinRemoved)}, ${fx(twinRemovedFixture)}), which runs \`docker logout\`: ${deployedText(afterLogout)}. With \`registryId\` only (\`application.update\` ${answer(setRegistry)}): ${deployedText(withRegistryId)}; \`application.one\` shows \`registry\` keys ${keysOf(field(pullerOne.body, "registry"))} (${fx(pullerOneFixture)}). With its own \`username\`, a wrong \`password\` and \`registryUrl\`: ${deployedText(ownWrong)}. With the right password: ${deployedText(own)}; the service runs ${code(ownImage?.replace(HOST, "<host>"))}; \`application.one\` returns the application's own password in plain text: ${yesNo(holds(ownOne.body, registry.password))} (${fx(ownOneFixture)}). Push, Docker source: ${code(WHOAMI)} with \`registryId\` ${deployedText(pushedDocker)}; the service runs ${code(pushDockerImage)}; new repositories: ${list(newRepos(seeded, afterDockerPush).map(code))} (${fx(afterDockerPushFixture)}). Push, built: a \`static\` build of ${code(STATIC_URL)} with \`registryId\` ${deployedText(built)}; the service runs ${code(builtImage?.replace(HOST, "<host>"))}; new repositories: ${list(newRepos(afterDockerPush, afterBuild).map(code))} (${fx(afterBuildFixture)}). Last, the first application without credentials once more, after the registry was removed: ${deployedText(finalControl)}.`,
+    evidence: `One application deploys ${code(PRIVATE_IMAGE.replace(HOST, "<host>"))}, the same row redeployed after each change. No credentials, before any login: ${deployedText(control)}. After \`registry.testRegistry\` with the right password, still no credentials: ${deployedText(afterTest)}. After a second registry row with the same URL was removed (${answer(twinRemoved)}, ${fx(twinRemovedFixture)}), which runs \`docker logout\`: ${deployedText(afterLogout)}. With \`registryId\` only (\`application.update\` ${answer(setRegistry)}): ${deployedText(withRegistryId)}; \`application.one\` shows \`registry\` keys ${keysOf(field(pullerOne.body, "registry"))} (${fx(pullerOneFixture)}). With its own \`username\`, a wrong \`password\` and \`registryUrl\`: ${deployedText(ownWrong)}. With the right password: ${deployedText(own)}; the service runs ${code(ownImage?.replace(HOST, "<host>"))}; \`application.one\` returns the application's own password in plain text: ${yesNo(holds(ownOne.body, registry.password))} (${fx(ownOneFixture)}). Push, Docker source: ${code(WHOAMI)} with \`registryId\` ${deployedText(pushedDocker)}; the service runs ${code(pushDockerImage)}; new repositories: ${list(newRepos(seeded, afterDockerPush).map(code))} (${fx(afterDockerPushFixture)}). Push, built: a \`static\` build of ${code(STATIC_URL)} with \`registryId\` ${deployedText(built)}; the service runs ${code(builtImage?.replace(HOST, "<host>"))}; \`docker inspect\` by the application's name finds the built image, tagged for this application ${list(builtTags.map((tag) => code(tag.replace(HOST, "<host>"))))} (${fx(builtConfigFixture)}); new repositories: ${list(newRepos(afterDockerPush, afterBuild).map(code))} (${fx(afterBuildFixture)}). Last, the first application without credentials once more, after the registry was removed: ${deployedText(finalControl)}.`,
   });
   note(
     SECTION,
@@ -1597,19 +1670,20 @@ const CERT_KEEP = [
   "$.serverId",
 ] as const;
 
-/** Wait until Traefik presents the certificate with this SHA-256 for a name. */
+/** Wait until what Traefik presents for a name passes a test. */
 const waitPresented = async (
   sni: string,
-  sha256: string | undefined,
+  done: (value: Presented) => boolean,
   since: number,
-): Promise<{ ms: number | undefined; last: string | undefined }> => {
+  timeoutMs: number,
+): Promise<{ ms: number | undefined; last: Presented }> => {
   const waited = await pollUntil({
     read: () => presented(sni),
-    done: (value) => value.sha256 === sha256,
+    done,
     since,
-    timeoutMs: 90_000,
+    timeoutMs,
   });
-  return { ms: waited.ms, last: waited.last.sha256 ?? waited.last.error };
+  return { ms: waited.ms, last: waited.last };
 };
 
 const fileList = (files: ReadonlyArray<CertFile>, path: string | undefined): string =>
@@ -1627,6 +1701,8 @@ const certificatePart = async (environmentId: string): Promise<void> => {
   const stranger = `${PREFIX}stranger-${suffix()}.invalid`;
   const first = selfSigned(host);
   const second = selfSigned(host);
+  const strangerPair = selfSigned(stranger);
+  watchKey("stranger certificate private key", strangerPair.privatePem);
   watchKey("certificate private key", first.privatePem);
   watchKey("replacement certificate private key", second.privatePem);
   const checkerCompose = await createCompose(environmentId, "tls-check", checkerFile());
@@ -1662,10 +1738,12 @@ const certificatePart = async (environmentId: string): Promise<void> => {
     autoRenew: false,
   };
   const sent = Date.now();
-  let created = await call("POST", "certificates.create", input);
-  const noOrgFixture = fixture(created, CERT_KEEP, "no-organization");
-  const noOrgStatus = created.status;
-  if (created.status !== 200) {
+  const noOrg = await call("POST", "certificates.create", input);
+  const noOrgFixture = fixture(noOrg, [...VALIDATION_KEEP, ...CERT_KEEP], "no-organization");
+  let created = noOrg;
+  if (noOrg.status === 200) {
+    trackedCertificates.add(stringField(noOrg.body, "certificateId"));
+  } else {
     created = await call("POST", "certificates.create", {
       ...input,
       organizationId: record.organizationId,
@@ -1688,7 +1766,28 @@ const certificatePart = async (environmentId: string): Promise<void> => {
     "$[].server",
   ]);
   const files = await certFiles();
-  const servedFirst = await waitPresented(host, first.sha256, sent);
+  const seen = (value: Presented): string => {
+    if (value.error !== undefined) return `an error, ${code(value.error)}`;
+    if (value.sha256 === first.sha256) return "the first pair";
+    if (value.sha256 === second.sha256) return "the second pair";
+    if (value.sha256 === strangerPair.sha256) return "the router-less name's certificate";
+    return "a certificate this probe did not upload";
+  };
+  const is =
+    (sha256: string) =>
+    (value: Presented): boolean =>
+      value.sha256 === sha256;
+  // Traefik makes a new default certificate at each reload, so a fallback is
+  // any certificate that is not one of ours.
+  const notOurs = (value: Presented): boolean =>
+    value.sha256 !== undefined &&
+    ![first, second, strangerPair].some((pair) => pair.sha256 === value.sha256);
+  const waited = (served: { ms: number | undefined; last: Presented }, timeoutMs: number) =>
+    served.ms === undefined
+      ? `not within ${seconds(timeoutMs)}: it kept presenting ${seen(served.last)}`
+      : `after ${seconds(served.ms)}`;
+  const fileOnlyMs = 30_000;
+  const servedFirst = await waitPresented(host, is(first.sha256), sent, fileOnlyMs);
   const strangerSeen = await presented(stranger);
   const app = await createApp(environmentId, "cert-app");
   ok(await saveDocker(app, WHOAMI));
@@ -1714,8 +1813,6 @@ const certificatePart = async (environmentId: string): Promise<void> => {
     timeoutMs: 60_000,
   });
   const plain = await traefikGet(host);
-  ok(await call("POST", "application.delete", { applicationId: app.id }, LONG));
-  trackedApps.delete(app.id);
 
   // Q8: update and remove.
   const renamed = await call("POST", "certificates.update", {
@@ -1731,13 +1828,62 @@ const certificatePart = async (environmentId: string): Promise<void> => {
     privateKey: second.privatePem,
   });
   const replacedFixture = fixture(replaced, CERT_KEEP, "new-pair");
-  const servedSecond = await waitPresented(host, second.sha256, replacedAt);
+  const filesAfterReplace = await certFiles();
+  const chain = (list: ReadonlyArray<CertFile>) =>
+    list.find((file) => file.path === `${certificatePath}/chain.crt`)?.sha256;
+  const routedMs = 30_000;
+  const servedSecond = await waitPresented(host, is(second.sha256), replacedAt, routedMs);
+  // A certificate for a name no router matches, then a write directly in
+  // the dynamic directory: `domain.update` rewrites the application's file.
+  const strangerCreated = ok(
+    await call("POST", "certificates.create", {
+      name: `${name}-stranger`,
+      certificateData: strangerPair.certificatePem,
+      privateKey: strangerPair.privatePem,
+      autoRenew: false,
+      organizationId: record.organizationId,
+    }),
+  );
+  const strangerId = stringField(strangerCreated.body, "certificateId");
+  trackedCertificates.add(strangerId);
+  const strangerBefore = await waitPresented(
+    stranger,
+    is(strangerPair.sha256),
+    Date.now(),
+    routedMs,
+  );
+  const domainId = stringField(domain.body, "domainId");
+  const domainInput = {
+    domainId,
+    host,
+    port: 80,
+    path: "/",
+    https: true,
+    certificateType: "none",
+    domainType: "application",
+  };
+  const touched = await call("POST", "domain.update", domainInput);
+  const touchedFixture = fixture(touched, ERROR_KEEP, "rewrite");
+  const servedSecondReloaded = await waitPresented(host, is(second.sha256), Date.now(), routedMs);
+  const strangerReloaded = await waitPresented(
+    stranger,
+    is(strangerPair.sha256),
+    Date.now(),
+    routedMs,
+  );
   const removedAt = Date.now();
   const removed = await call("POST", "certificates.remove", { certificateId });
   const removedFixture = fixture(removed, ["$", ...ERROR_KEEP]);
   if (removed.status === 200) trackedCertificates.delete(certificateId);
   const filesAfterRemove = await certFiles();
-  const servedAfter = await waitPresented(host, fallback.sha256, removedAt);
+  const servedAfter = await waitPresented(host, notOurs, removedAt, routedMs);
+  ok(await call("POST", "domain.update", domainInput));
+  const servedAfterReloaded = await waitPresented(host, notOurs, Date.now(), routedMs);
+  const unknownAfter = await presented(`${PREFIX}unknown-${suffix()}.invalid`);
+  const defaultAfter =
+    unknownAfter.sha256 !== undefined && servedAfterReloaded.last.sha256 === unknownAfter.sha256;
+  ok(await call("POST", "application.delete", { applicationId: app.id }, LONG));
+  trackedApps.delete(app.id);
   const gone = await call("GET", "certificates.one", { certificateId });
   const goneFixture = fixture(gone, ERROR_KEEP, "after-remove");
   const missingRemove = await call("POST", "certificates.remove", { certificateId: MISSING_ID });
@@ -1747,23 +1893,30 @@ const certificatePart = async (environmentId: string): Promise<void> => {
   rows.push({
     id: "Q8",
     claim:
-      "`certificates.create` answers the row, private key included, and writes `chain.crt`, `privkey.key` and `certificate.yml` under Traefik's dynamic directory, which Traefik serves by SNI; `certificates.one` and `certificates.all` return the private key in plain text; `certificates.update` rewrites the files when the pair changes; `certificates.remove` answers `true` and deletes the files.",
+      "`certificates.create` answers the row, private key included, and writes `chain.crt`, `privkey.key` and `certificate.yml` under `certificates/<certificatePath>/` in Traefik's dynamic directory; `certificates.one` and `certificates.all` return the private key in plain text; `certificates.update` with a new pair rewrites the files and `certificates.remove` answers `true` and deletes them; Traefik applies none of these until a file directly in the dynamic directory changes (a domain write does), and then serves a loaded certificate by SNI whether or not a router matches its name.",
     verdict:
       holds(created.body, watched.get("certificate private key")) &&
       oneHolds &&
       allHolds &&
-      servedFirst.ms !== undefined &&
-      servedSecond.ms !== undefined &&
       removed.body === true &&
-      servedAfter.ms !== undefined
+      servedFirst.ms === undefined &&
+      routed.last.sha256 === first.sha256 &&
+      chain(filesAfterReplace) !== chain(files) &&
+      servedSecond.ms === undefined &&
+      strangerBefore.ms === undefined &&
+      servedSecondReloaded.ms !== undefined &&
+      strangerReloaded.ms !== undefined &&
+      servedAfter.ms === undefined &&
+      servedAfterReloaded.ms !== undefined &&
+      defaultAfter
         ? "confirmed"
         : "partly",
-    evidence: `With no fields: ${answer(empty)}, failing ${failedFields(empty)} (${fx(emptyFixture)}). Without \`organizationId\`: ${noOrgStatus === 200 ? "accepted" : `refused, failing ${failedFields(withBody(created, undefined))}`} (${fx(noOrgFixture)}). The answer: ${answer(created)}, keys ${keysOf(created.body)}, the private key in it: ${yesNo(holds(created.body, watched.get("certificate private key")))}, \`certificatePath\` ${code(certificatePath.replace(/-[a-z0-9]{6}$/, "-<random>"))} (${fx(createdFixture)}). \`certificates.one\` holds the private key: ${yesNo(oneHolds)} (${fx(oneFixture)}); \`certificates.all\`: ${yesNo(allHolds)}, with \`server\` ${code(field(findBy(all.body, "certificateId", certificateId), "server"))} (${fx(allFixture)}). Files under \`/etc/dokploy/traefik/dynamic/certificates/\` right after the answer: ${fileList(files, certificatePath)}. Traefik presented the new certificate for its name after ${seconds(servedFirst.ms)} (before: Traefik's default certificate, the same one it presents for an unknown name: ${yesNo(strangerSeen.sha256 === fallback.sha256)}). A whoami application (${code(deployed.status)}) with an HTTPS domain on that name and \`certificateType\` \`none\` (${answer(domain)}, ${fx(domainFixture)}) answered ${code(routed.last.status)} over TLS through Traefik with the certificate ${routed.last.sha256 === first.sha256 ? "uploaded" : "not uploaded"}, after ${seconds(routed.ms)}; plain HTTP on the web entry point answered ${plain.status} to ${code(plain.location?.replace(host, "<host>"))}. \`certificates.update\` with \`name\` only: ${answer(renamed)}, keys ${keysOf(renamed.body)} (${fx(renamedFixture)}); files unchanged: ${yesNo(JSON.stringify(filesAfterRename) === JSON.stringify(files))}. With a new pair: ${answer(replaced)} (${fx(replacedFixture)}); Traefik presented the new certificate after ${seconds(servedSecond.ms)}. \`certificates.remove\`: ${answer(removed)} (${fx(removedFixture)}); files left for it: ${fileList(filesAfterRemove, certificatePath)}; Traefik fell back to its default certificate after ${seconds(servedAfter.ms)}; \`certificates.one\` then ${answer(gone)} (${fx(goneFixture)}). An id that does not exist: ${answer(missingRemove)} (${fx(missingRemoveFixture)}).`,
+    evidence: `With no fields: ${answer(empty)}, failing ${failedFields(empty)} (${fx(emptyFixture)}). Without \`organizationId\`: ${noOrg.status === 200 ? "accepted" : `${answer(noOrg)}, failing ${failedFields(noOrg)}`} (${fx(noOrgFixture)}). The answer: ${answer(created)}, keys ${keysOf(created.body)}, the private key in it: ${yesNo(holds(created.body, watched.get("certificate private key")))}, \`certificatePath\` ${code(certificatePath.replace(/-[a-z0-9]{6}$/, "-<random>"))} (${fx(createdFixture)}). \`certificates.one\` holds the private key: ${yesNo(oneHolds)} (${fx(oneFixture)}); \`certificates.all\`: ${yesNo(allHolds)}, with \`server\` ${code(field(findBy(all.body, "certificateId", certificateId), "server"))} (${fx(allFixture)}). Files under \`/etc/dokploy/traefik/dynamic/certificates/\` right after the answer: ${fileList(files, certificatePath)}. With no router for the name yet, Traefik presented the new certificate ${waited(servedFirst, fileOnlyMs)} (before: Traefik's default certificate, the same one it presents for an unknown name: ${yesNo(strangerSeen.sha256 === fallback.sha256)}). A whoami application (${code(deployed.status)}) with an HTTPS domain on that name and \`certificateType\` \`none\` (${answer(domain)}, ${fx(domainFixture)}) answered ${code(routed.last.status)} over TLS through Traefik with the certificate ${routed.last.sha256 === first.sha256 ? "uploaded" : "not uploaded"}, after ${seconds(routed.ms)}; plain HTTP on the web entry point answered ${plain.status} to ${code(plain.location?.replace(host, "<host>"))}. \`certificates.update\` with \`name\` only: ${answer(renamed)}, keys ${keysOf(renamed.body)} (${fx(renamedFixture)}); files unchanged: ${yesNo(JSON.stringify(filesAfterRename) === JSON.stringify(files))}. With a new pair: ${answer(replaced)} (${fx(replacedFixture)}); \`chain.crt\` rewritten: ${yesNo(chain(filesAfterReplace) !== undefined && chain(filesAfterReplace) !== chain(files))}; with the application's router still in place, Traefik presented the second pair ${waited(servedSecond, routedMs)}. A second certificate for a name no router matches, created then: Traefik presented it ${waited(strangerBefore, routedMs)}. Then \`domain.update\` with the same values (${answer(touched)}, ${fx(touchedFixture)}), which rewrites the application's file directly in the dynamic directory: Traefik presented the second pair ${waited(servedSecondReloaded, routedMs)}, and the router-less name's certificate ${waited(strangerReloaded, routedMs)}. \`certificates.remove\`: ${answer(removed)} (${fx(removedFixture)}); files left for it: ${fileList(filesAfterRemove, certificatePath)}; Traefik, router still in place, stopped presenting it ${waited(servedAfter, routedMs)}, and after another \`domain.update\` ${waited(servedAfterReloaded, routedMs)}, presenting the same certificate as a name nothing was uploaded for (Traefik's default, made anew at each reload): ${yesNo(defaultAfter)}; \`certificates.one\` then ${answer(gone)} (${fx(goneFixture)}). An id that does not exist: ${answer(missingRemove)} (${fx(missingRemoveFixture)}).`,
   });
   note(
     SECTION,
     "How Traefik gets the certificate",
-    "From source: Dokploy writes `certificate.yml` with `tls.certificates[{certFile, keyFile}]` next to the PEM files in `/etc/dokploy/traefik/dynamic/certificates/<certificatePath>/`; Traefik's file provider watches `/etc/dokploy/traefik/dynamic` and adds the pair to its default store, where it is chosen by SNI for any router, whatever the domain's `certificateType`. A domain never names a certificate. The private key column is stored as sent, not encrypted. With `serverId`, the files are written over SSH on that server instead.",
+    "From source: Dokploy writes `certificate.yml` with `tls.certificates[{certFile, keyFile}]` next to the PEM files in `/etc/dokploy/traefik/dynamic/certificates/<certificatePath>/`; Traefik's file provider watches `/etc/dokploy/traefik/dynamic` and adds the pair to its default store, where it is chosen by SNI whatever the domain's `certificateType`. Q8 shows the watch reacts only to files directly in that directory: a certificate written, replaced or deleted under `certificates/` takes effect at the next write there, such as a domain change, so a provider that changes a certificate should not expect Traefik to follow on its own. A domain never names a certificate. The private key column is stored as sent, not encrypted. With `serverId`, the files are written over SSH on that server instead.",
   );
 };
 
@@ -1809,7 +1962,7 @@ const serverInput = (sshKeyId: string | null, extra: Record<string, unknown> = {
 
 const serverPart = async (environmentId: string): Promise<void> => {
   const SECTION = "Servers";
-  const key = await createSshKey("server-key");
+  const key = await createSshKey("server-key", { organizationId: record.organizationId });
   if (key.id === undefined) throw new Error("the server's SSH key was not created.");
   const keyKind = "ssh private key (server-key)";
 
@@ -2003,21 +2156,21 @@ const sdkRow = (notes: ReadonlyArray<Notes>): Row => {
   const defined = sdkOperations();
   const used = [...new Set(notes.flatMap((item) => item.operations))].toSorted();
   const missing = used.filter((operation) => !defined.has(operation));
-  const mismatches = [
-    `\`sshKey.create\` declares \`organizationId\` required (${code(sdkRequest("ssh_key.ts", "CreateSshKey"))}); Dokploy's input schema requires it too but the router replaces it with the key's organization (Q1)`,
-    `\`certificates.create\` declares \`organizationId\` required and offers \`certificateId\` (${code(sdkRequest("certificates.ts", "CreateCertificate"))}); see Q8 for what Dokploy requires`,
-    `\`registry.create\` declares \`imagePrefix: string | null\` required (${code(sdkRequest("registry.ts", "CreateRegistry"))}); see Q5`,
-    `\`registry.update\` offers \`organizationId\` and \`createdAt\`, which Dokploy's schema omits, and \`registry.testRegistryById\` makes \`registryId\` optional`,
-    `\`server.create\` declares \`description\`, \`sshKeyId\` and \`serverType\` required (${code(sdkRequest("server.ts", "CreateServer"))}); see Q9`,
-    `\`server.update\` declares every field but \`enableDockerCleanup\` and \`command\` required, which matches Dokploy, but leaves out that an omitted \`enableDockerCleanup\` is written as \`true\` (Q9)`,
+  const requestNotes = [
+    `\`sshKey.create\` requires \`organizationId\` (${code(sdkRequest("ssh_key.ts", "CreateSshKey"))}), as Dokploy's schema does, though Dokploy stores the caller's organization whatever is sent (Q1)`,
+    `\`certificates.create\` requires \`organizationId\` and offers \`certificateId\` (${code(sdkRequest("certificates.ts", "CreateCertificate"))}); Dokploy refuses a create without \`organizationId\` (Q8)`,
+    `\`registry.create\` requires \`imagePrefix\`, nullable (${code(sdkRequest("registry.ts", "CreateRegistry"))}); Dokploy refuses a create without it (Q5)`,
+    "from source, `registry.update` offers `organizationId` and `createdAt`, which Dokploy's schema omits, and `registry.testRegistryById` makes `registryId` optional, which Dokploy answers with a 400 (Q5)",
+    `\`server.create\` requires \`description\`, \`sshKeyId\` and \`serverType\` (${code(sdkRequest("server.ts", "CreateServer"))}), as Dokploy does (Q9)`,
+    "`server.update` requires every field but `enableDockerCleanup` and `command`, as Dokploy does, and does not say that an omitted `enableDockerCleanup` is written as `true` (Q9)",
     "every response is typed `unknown`, so none of the secrets above (`sshKey.one`'s `privateKey`, `registry.all`'s `password`, `certificates.one`'s `privateKey`, an application's `password`) is marked sensitive for the SDK's debug log",
   ];
   return {
     id: "Q10",
     claim:
-      "The published SDK has every operation these probes call except `server.setupLog`, and types some requests differently from what Dokploy accepts.",
+      "The published SDK has every operation these probes call except `server.setupLog`; its create requests require the same fields Dokploy does, and every response is typed `unknown`.",
     verdict: missing.length === 1 && missing[0] === "server.setupLog" ? "confirmed" : "partly",
-    evidence: `\`@distilled.cloud/dokploy\` defines ${defined.size} operations. Of the ${used.length} the parts called, it lacks ${list(missing.map(code))}. From source it also lacks \`server.generateConnectCommand\`, \`server.connectStatus\` and \`server.connectFailure\` (the connect-token flow), and \`server.setupWithLogs\` is a subscription. Request types: ${mismatches.join("; ")}.`,
+    evidence: `\`@distilled.cloud/dokploy\` defines ${defined.size} operations. Of the ${used.length} the parts called, it lacks ${list(missing.map(code))}. From source it also lacks \`server.generateConnectCommand\`, \`server.connectStatus\` and \`server.connectFailure\` (the connect-token flow), and \`server.setupWithLogs\` is a subscription. Request types, checked against the live answers: ${requestNotes.join("; ")}.`,
   };
 };
 
@@ -2108,7 +2261,7 @@ const runPart = async (part: Part): Promise<boolean> => {
   const counts = Object.entries(left.counts)
     .map(([operation, count]) => `\`${operation}\` ${count}`)
     .join(", ");
-  const cleanup = `Rows named \`${PREFIX}*\` left: ${counts} (\`${part}/*.after-cleanup.json\`). The final sweep removed ${final.services} service(s), ${final.servers} server(s), ${final.certificates} certificate(s), ${final.registries} registr(ies), ${final.sshKeys} SSH key(s) and ${final.projects} project(s). Test ports still answering: ${list(left.published.map(String))}.`;
+  const cleanup = `Rows named \`${PREFIX}*\` left: ${counts} (\`${part}/*.after-cleanup.json\`). The final sweep removed ${final.services} service(s), ${final.servers} server(s), ${final.certificates} certificate(s), ${final.registries} registr(ies), ${final.sshKeys} SSH key(s), ${final.projects} project(s) and ${final.images} local image tag(s). Test ports still answering: ${list(left.published.map(String))}.`;
   const dirty =
     Object.values(left.counts).reduce((sum, count) => sum + count, 0) + left.published.length > 0;
   console.log(`deps-a probes: ${part}: ${printable(cleanup)}`);

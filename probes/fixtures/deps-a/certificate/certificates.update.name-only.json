@@ -1,0 +1,46 @@
+{
+  "operation": "certificates.update",
+  "variant": "name-only",
+  "method": "POST",
+  "path": "/api/certificates.update",
+  "request": {
+    "certificateId": "nrlLhU83QFYtmr0z_DB4f",
+    "name": "alchemy-test-deps-a-cert-2f8e6463-renamed"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1154,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.certificateId",
+    "$.name",
+    "$.certificatePath",
+    "$.autoRenew",
+    "$.organizationId",
+    "$.serverId"
+  ],
+  "sample": {
+    "certificateId": "nrlLhU83QFYtmr0z_DB4f",
+    "name": "alchemy-test-deps-a-cert-2f8e6463-renamed",
+    "certificatePath": "certificate-synthesize-open-source-circuit-zjcfxx",
+    "autoRenew": false,
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "serverId": null
+  },
+  "fields": {
+    "$": "object",
+    "$.certificateId": "string",
+    "$.name": "string",
+    "$.certificateData": "string",
+    "$.privateKey": "string",
+    "$.certificatePath": "string",
+    "$.autoRenew": "boolean",
+    "$.organizationId": "string",
+    "$.serverId": "null"
+  }
+}

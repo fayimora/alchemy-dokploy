@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.one",
   "request": {
-    "applicationId": "8caolK92IPw2Eq7R3i_Wl"
+    "applicationId": "gBiX4jjSPXy1by4eWlKHC"
   },
   "status": 200,
   "contentType": "application/json",
@@ -12,7 +12,7 @@
   "bodyBytes": 3073,
   "kept": ["$.applicationId", "$.sourceType", "$.customGitUrl", "$.customGitSSHKeyId"],
   "sample": {
-    "applicationId": "8caolK92IPw2Eq7R3i_Wl",
+    "applicationId": "gBiX4jjSPXy1by4eWlKHC",
     "sourceType": "git",
     "customGitUrl": "git@alchemy-test-deps-a-git.invalid:alchemy-test/repo.git",
     "customGitSSHKeyId": null

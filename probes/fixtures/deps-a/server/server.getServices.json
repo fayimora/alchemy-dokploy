@@ -1,0 +1,37 @@
+{
+  "operation": "server.getServices",
+  "method": "GET",
+  "path": "/api/server.getServices",
+  "request": {
+    "serverId": "VDVuQeK9YCNZul1AErlLB"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 294,
+  "kept": [
+    "$[].type",
+    "$[].name",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": [
+    {
+      "type": "application",
+      "name": "alchemy-test-deps-a-on-server"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].id": "string",
+    "$[].type": "string",
+    "$[].name": "string",
+    "$[].projectId": "string",
+    "$[].environmentId": "string",
+    "$[].url": "string"
+  }
+}

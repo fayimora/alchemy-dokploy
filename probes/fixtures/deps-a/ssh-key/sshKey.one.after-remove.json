@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/sshKey.one",
   "request": {
-    "sshKeyId": "8eY6Rz_uP0swKXCVsY4Nw"
+    "sshKeyId": "KOZ5W1C7ACV4K-GtmOU8q"
   },
   "status": 404,
   "contentType": "application/json",

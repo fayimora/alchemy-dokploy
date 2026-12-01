@@ -1,0 +1,17 @@
+{
+  "operation": "registry.testRegistryById",
+  "method": "POST",
+  "path": "/api/registry.testRegistryById",
+  "request": {
+    "registryId": "zpw4KJw5WKIw-xSQnWkbS"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

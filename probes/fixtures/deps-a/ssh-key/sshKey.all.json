@@ -10,10 +10,10 @@
   "kept": ["$[].sshKeyId", "$[].name", "$[].description", "$[].createdAt", "$[].lastUsedAt"],
   "sample": [
     {
-      "sshKeyId": "ugMHkxg7Xye9s3E9fWwp2",
-      "name": "alchemy-test-deps-a-key-other-org-ca913bdd",
+      "sshKeyId": "4NI2lWvMZsv9ml-mn2vWJ",
+      "name": "alchemy-test-deps-a-key-other-org-d16f8d3b",
       "description": "alchemy-test-deps-a-marker-key-other-org",
-      "createdAt": "2026-12-01T18:33:51.832Z",
+      "createdAt": "2026-12-01T19:05:02.144Z",
       "lastUsedAt": null
     }
   ],

@@ -1,0 +1,52 @@
+{
+  "operation": "registry.remove",
+  "variant": "twin",
+  "method": "POST",
+  "path": "/api/registry.remove",
+  "request": {
+    "registryId": "Er5-dZk8o0RmChigyh_F7"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 315,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.registryId",
+    "$.registryName",
+    "$.imagePrefix",
+    "$.username",
+    "$.password",
+    "$.registryUrl",
+    "$.registryType",
+    "$.createdAt",
+    "$.organizationId"
+  ],
+  "sample": {
+    "registryId": "Er5-dZk8o0RmChigyh_F7",
+    "registryName": "alchemy-test-deps-a-registry-538a38c9",
+    "imagePrefix": null,
+    "username": "alchemy-test-user",
+    "password": "canary-<redacted>",
+    "registryUrl": "127.0.0.1:30081",
+    "registryType": "cloud",
+    "createdAt": "2026-12-01T19:05:20.262Z",
+    "organizationId": "Q0rhyolKxNbedLPQkai8I"
+  },
+  "fields": {
+    "$": "object",
+    "$.registryId": "string",
+    "$.registryName": "string",
+    "$.imagePrefix": "null",
+    "$.username": "string",
+    "$.password": "string",
+    "$.registryUrl": "string",
+    "$.createdAt": "string",
+    "$.registryType": "string",
+    "$.organizationId": "string"
+  }
+}

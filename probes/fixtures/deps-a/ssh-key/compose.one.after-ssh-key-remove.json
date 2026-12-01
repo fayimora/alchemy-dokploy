@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/compose.one",
   "request": {
-    "composeId": "aRt7EYnR3c_yizaY3YRDy"
+    "composeId": "8Bmc9rvm2ByRYU7V-ekIA"
   },
   "status": 200,
   "contentType": "application/json",
@@ -12,7 +12,7 @@
   "bodyBytes": 1808,
   "kept": ["$.composeId", "$.sourceType", "$.customGitUrl", "$.customGitSSHKeyId"],
   "sample": {
-    "composeId": "aRt7EYnR3c_yizaY3YRDy",
+    "composeId": "8Bmc9rvm2ByRYU7V-ekIA",
     "sourceType": "git",
     "customGitUrl": "git@alchemy-test-deps-a-git.invalid:alchemy-test/repo.git",
     "customGitSSHKeyId": null

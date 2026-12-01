@@ -1,0 +1,17 @@
+{
+  "operation": "certificates.remove",
+  "method": "POST",
+  "path": "/api/certificates.remove",
+  "request": {
+    "certificateId": "nrlLhU83QFYtmr0z_DB4f"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

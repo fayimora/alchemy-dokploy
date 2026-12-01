@@ -5,7 +5,7 @@
   "path": "/api/sshKey.update",
   "request": {
     "sshKeyId": "alchemy-test-deps-a-missing-id",
-    "name": "alchemy-test-deps-a-renamed-4e4ac39a"
+    "name": "alchemy-test-deps-a-renamed-dc87585a"
   },
   "status": 400,
   "contentType": "application/json",

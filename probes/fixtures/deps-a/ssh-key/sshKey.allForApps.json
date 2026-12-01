@@ -10,8 +10,8 @@
   "kept": ["$[].sshKeyId", "$[].name"],
   "sample": [
     {
-      "sshKeyId": "ugMHkxg7Xye9s3E9fWwp2",
-      "name": "alchemy-test-deps-a-key-other-org-ca913bdd"
+      "sshKeyId": "4NI2lWvMZsv9ml-mn2vWJ",
+      "name": "alchemy-test-deps-a-key-other-org-d16f8d3b"
     }
   ],
   "fields": {

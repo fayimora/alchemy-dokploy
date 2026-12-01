@@ -3,7 +3,7 @@
   "method": "GET",
   "path": "/api/sshKey.one",
   "request": {
-    "sshKeyId": "8eY6Rz_uP0swKXCVsY4Nw"
+    "sshKeyId": "KOZ5W1C7ACV4K-GtmOU8q"
   },
   "status": 200,
   "contentType": "application/json",
@@ -23,10 +23,10 @@
     "$.organizationId"
   ],
   "sample": {
-    "sshKeyId": "8eY6Rz_uP0swKXCVsY4Nw",
-    "name": "alchemy-test-deps-a-key-org-29215b76",
+    "sshKeyId": "KOZ5W1C7ACV4K-GtmOU8q",
+    "name": "alchemy-test-deps-a-key-org-7684ef8b",
     "description": "alchemy-test-deps-a-marker-key-org",
-    "createdAt": "2026-12-01T18:33:51.641Z",
+    "createdAt": "2026-12-01T19:05:01.932Z",
     "lastUsedAt": null,
     "organizationId": "Q0rhyolKxNbedLPQkai8I"
   },

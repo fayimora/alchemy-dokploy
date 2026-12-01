@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/sshKey.create",
   "request": {
-    "name": "alchemy-test-deps-a-key-other-org-ca913bdd",
+    "name": "alchemy-test-deps-a-key-other-org-d16f8d3b",
     "description": "alchemy-test-deps-a-marker-key-other-org",
     "privateKey": "<private key PEM>",
     "publicKey": "<public key>",

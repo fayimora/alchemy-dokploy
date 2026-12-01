@@ -1,0 +1,61 @@
+{
+  "part": "server",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q9",
+      "claim": "`server.create` registers a server without contacting it and answers the row; no read returns the SSH private key; `server.update` is a full write; `server.remove` refuses while a service is on the server; `server.validate` fails with the SSH error for an unreachable host and `server.setupLog` answers null before any setup.",
+      "verdict": "confirmed",
+      "evidence": "Create. With no fields: 400 `Input validation failed`, failing `name`, `description`, `ipAddress`, `port`, `username`, `sshKeyId`, `serverType` (`server/server.create.missing-fields.json`). Without `description`, `serverType` and `enableDockerCleanup`: 400 `Input validation failed`, failing `description`, `serverType` (`server/server.create.minimal.json`). With all of them, host `192.0.2.10`: 200 with an object, keys `serverId`, `name`, `description`, `ipAddress`, `port`, `username`, `appName`, `enableDockerCleanup`, `telemetryProviderIds`, `buildsConcurrency`, `createdAt`, `organizationId`, `serverStatus`, `serverType`, `command`, `sshKeyId`, `metricsConfig`, `serverStatus` `active` (`server/server.create.json`). Reads. `server.one`: `sshKey` keys `sshKeyId`, `privateKey`, `publicKey`, `name`, `description`, `createdAt`, `lastUsedAt`, `organizationId` with `privateKey` `\"\"`, `deployments` `[]`, key held: no (`server/server.one.json`); `server.all`: `totalSum` `0`, key held: no (`server/server.all.json`); `server.withSSHKey` 200 with an array of 1, key held: no (`server/server.withSSHKey.json`); `server.buildServers` 200 with an array of 0, key held: no (`server/server.buildServers.json`); `server.count` 200 with `1`, key held: no (`server/server.count.json`). Update. With `name` only: 400 `Input validation failed`, failing `description`, `ipAddress`, `port`, `username`, `sshKeyId`, `serverType` (`server/server.update.name-only.json`). A full update without `enableDockerCleanup` on a server created with it false: 200 with an object (`server/server.update.cleanup-omitted.json`), read back `true`; set false again: 200 with an object. `command` set (200 with an object) read back `echo alchemy-test`; then a full update without `command` (200 with an object) read back `echo alchemy-test`. Unreachable hosts. `server.validate` on `192.0.2.10`: 400 `SSH connection error: Timed out while waiting for handshake` after 20.1 s (`server/server.validate.unreachable.json`); `server.security`: 400 `SSH connection error: Timed out while waiting for handshake` after 20.1 s (`server/server.security.unreachable.json`); `server.setupLog`: 200 with `null`, body `null` (`server/server.setupLog.never-set-up.json`); for an id that does not exist 404 `Server not found` (`server/server.setupLog.not-found.json`), and `server.validate` 400 `Server not found`. A server on `127.0.0.1:1` without an SSH key: `server.validate` 400 `No SSH Key found` after 0.1 s (`server/server.validate.no-ssh-key.json`); with one: 400 `SSH connection error: connect ECONNREFUSED 127.0.0.1:1` after 0.1 s (`server/server.validate.connection-refused.json`). Remove. With an application on it (`server.getServices` 200 with an array of 1, `server/server.getServices.json`; `totalSum` `1`): 400 `Server has active services, please delete them first` (`server/server.remove.with-application.json`). `application.delete` of that application, whose clean-up runs over SSH and fails: 200 with an object after 0.1 s. Then `server.remove`: 200 with an object after 0.1 s, keys `serverId`, `name`, `description`, `ipAddress`, `port`, `username`, `appName`, `enableDockerCleanup`, `telemetryProviderIds`, `buildsConcurrency`, `createdAt`, `organizationId`, `serverStatus`, `serverType`, `command`, `sshKeyId`, `metricsConfig`, `deployments`, `sshKey`, `vectorAgentRemovalWarning` (`server/server.remove.after-application-delete.json`). The first server, with nothing on it: 200 with an object after 40.1 s, `vectorAgentRemovalWarning` `Timed out while waiting for handshake`, key held: no (`server/server.remove.json`); `server.one` then 404 `Server not found` (`server/server.one.after-remove.json`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Servers",
+      "items": [
+        {
+          "topic": "What server.create does besides the row",
+          "evidence": "From source: with `enableDockerCleanup` true (the default when it is left out), create and update register a daily Docker clean-up job in the Dokploy process for that server; update with false cancels it, and `server.remove` does not, so a removed server's job stays registered until Dokploy restarts and fails at each run. `server.remove` also tries to remove a Vector agent over SSH when the server has an SSH key and reports a failure in `vectorAgentRemovalWarning` instead of refusing, and deletes the server's deployment rows and logs."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Watched values seen in answers (`server`)",
+          "evidence": "ssh private key (server-key): `sshKey.remove`"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "application.create",
+    "application.delete",
+    "certificates.all",
+    "dockerImage.getImages",
+    "project.all",
+    "project.create",
+    "project.one",
+    "project.remove",
+    "registry.all",
+    "server.all",
+    "server.buildServers",
+    "server.count",
+    "server.create",
+    "server.getServices",
+    "server.one",
+    "server.remove",
+    "server.security",
+    "server.setupLog",
+    "server.update",
+    "server.validate",
+    "server.withSSHKey",
+    "sshKey.all",
+    "sshKey.create",
+    "sshKey.remove",
+    "tag.all"
+  ],
+  "cleanup": "Rows named `alchemy-test-deps-a-*` left: `project.all` 0, `tag.all` 0, `sshKey.all` 0, `registry.all` 0, `certificates.all` 0, `server.all` 0, `dockerImage.getImages` 0 (`server/*.after-cleanup.json`). The final sweep removed 0 service(s), 0 server(s), 0 certificate(s), 0 registr(ies), 1 SSH key(s), 1 project(s) and 0 local image tag(s). Test ports still answering: none."
+}

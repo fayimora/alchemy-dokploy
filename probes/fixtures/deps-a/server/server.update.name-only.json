@@ -1,0 +1,72 @@
+{
+  "operation": "server.update",
+  "variant": "name-only",
+  "method": "POST",
+  "path": "/api/server.update",
+  "request": {
+    "serverId": "c1GndPtxvJVqODY4uF1Ml",
+    "name": "alchemy-test-deps-a-renamed"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1406,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "server.update",
+      "zodError": {
+        "fieldErrors": {
+          "description": ["Invalid input: expected nonoptional, received undefined"],
+          "ipAddress": ["Invalid input: expected string, received undefined"],
+          "port": ["Invalid input: expected number, received undefined"],
+          "username": ["Invalid input: expected nonoptional, received undefined"],
+          "sshKeyId": ["Invalid input: expected nonoptional, received undefined"],
+          "serverType": ["Invalid input: expected nonoptional, received undefined"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.description": "array",
+    "$.data.zodError.fieldErrors.description[]": "string",
+    "$.data.zodError.fieldErrors.ipAddress": "array",
+    "$.data.zodError.fieldErrors.ipAddress[]": "string",
+    "$.data.zodError.fieldErrors.port": "array",
+    "$.data.zodError.fieldErrors.port[]": "string",
+    "$.data.zodError.fieldErrors.username": "array",
+    "$.data.zodError.fieldErrors.username[]": "string",
+    "$.data.zodError.fieldErrors.sshKeyId": "array",
+    "$.data.zodError.fieldErrors.sshKeyId[]": "string",
+    "$.data.zodError.fieldErrors.serverType": "array",
+    "$.data.zodError.fieldErrors.serverType[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].expected": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

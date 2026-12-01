@@ -1,0 +1,62 @@
+{
+  "part": "certificate",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q8",
+      "claim": "`certificates.create` answers the row, private key included, and writes `chain.crt`, `privkey.key` and `certificate.yml` under `certificates/<certificatePath>/` in Traefik's dynamic directory; `certificates.one` and `certificates.all` return the private key in plain text; `certificates.update` with a new pair rewrites the files and `certificates.remove` answers `true` and deletes them; Traefik applies none of these until a file directly in the dynamic directory changes (a domain write does), and then serves a loaded certificate by SNI whether or not a router matches its name.",
+      "verdict": "confirmed",
+      "evidence": "With no fields: 400 `Input validation failed`, failing `name`, `certificateData`, `privateKey`, `organizationId` (`certificate/certificates.create.missing-fields.json`). Without `organizationId`: 400 `Input validation failed`, failing `organizationId` (`certificate/certificates.create.no-organization.json`). The answer: 200 with an object, keys `certificateId`, `name`, `certificateData`, `privateKey`, `certificatePath`, `autoRenew`, `organizationId`, `serverId`, the private key in it: yes, `certificatePath` `certificate-synthesize-open-source-circuit-<random>` (`certificate/certificates.create.json`). `certificates.one` holds the private key: yes (`certificate/certificates.one.json`); `certificates.all`: yes, with `server` `null` (`certificate/certificates.all.json`). Files under `/etc/dokploy/traefik/dynamic/certificates/` right after the answer: `<certificatePath>/certificate.yml (258 B)`, `<certificatePath>/chain.crt (623 B)`, `<certificatePath>/privkey.key (241 B)`. With no router for the name yet, Traefik presented the new certificate not within 30.0 s: it kept presenting a certificate this probe did not upload (before: Traefik's default certificate, the same one it presents for an unknown name: yes). A whoami application (`done`) with an HTTPS domain on that name and `certificateType` `none` (200 with an object, `certificate/domain.create.https-none.json`) answered `HTTP/1.1 200 OK` over TLS through Traefik with the certificate uploaded, after 8.4 s; plain HTTP on the web entry point answered 301 to `https://<host>/`. `certificates.update` with `name` only: 200 with an object, keys `certificateId`, `name`, `certificateData`, `privateKey`, `certificatePath`, `autoRenew`, `organizationId`, `serverId` (`certificate/certificates.update.name-only.json`); files unchanged: yes. With a new pair: 200 with an object (`certificate/certificates.update.new-pair.json`); `chain.crt` rewritten: yes; with the application's router still in place, Traefik presented the second pair not within 30.0 s: it kept presenting the first pair. A second certificate for a name no router matches, created then: Traefik presented it not within 30.0 s: it kept presenting a certificate this probe did not upload. Then `domain.update` with the same values (200 with an object, `certificate/domain.update.rewrite.json`), which rewrites the application's file directly in the dynamic directory: Traefik presented the second pair after 1.3 s, and the router-less name's certificate after 0.2 s. `certificates.remove`: 200 with `true` (`certificate/certificates.remove.json`); files left for it: none; Traefik, router still in place, stopped presenting it not within 30.0 s: it kept presenting the second pair, and after another `domain.update` after 1.3 s, presenting the same certificate as a name nothing was uploaded for (Traefik's default, made anew at each reload): yes; `certificates.one` then 404 `Certificate not found` (`certificate/certificates.one.after-remove.json`). An id that does not exist: 404 `Certificate not found` (`certificate/certificates.remove.not-found.json`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Certificates",
+      "items": [
+        {
+          "topic": "How Traefik gets the certificate",
+          "evidence": "From source: Dokploy writes `certificate.yml` with `tls.certificates[{certFile, keyFile}]` next to the PEM files in `/etc/dokploy/traefik/dynamic/certificates/<certificatePath>/`; Traefik's file provider watches `/etc/dokploy/traefik/dynamic` and adds the pair to its default store, where it is chosen by SNI whatever the domain's `certificateType`. Q8 shows the watch reacts only to files directly in that directory: a certificate written, replaced or deleted under `certificates/` takes effect at the next write there, such as a domain change, so a provider that changes a certificate should not expect Traefik to follow on its own. A domain never names a certificate. The private key column is stored as sent, not encrypted. With `serverId`, the files are written over SSH on that server instead."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Watched values seen in answers (`certificate`)",
+          "evidence": "certificate private key: `certificates.create`, `certificates.one`, `certificates.all`, `certificates.update`; replacement certificate private key: `certificates.update`; stranger certificate private key: `certificates.create`, `certificates.all`"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "application.create",
+    "application.delete",
+    "application.deploy",
+    "application.saveDockerProvider",
+    "certificates.all",
+    "certificates.create",
+    "certificates.one",
+    "certificates.remove",
+    "certificates.update",
+    "compose.create",
+    "compose.delete",
+    "compose.deploy",
+    "deployment.all",
+    "deployment.allByCompose",
+    "deployment.readLogs",
+    "dockerImage.getImages",
+    "domain.create",
+    "domain.update",
+    "project.all",
+    "project.create",
+    "project.one",
+    "project.remove",
+    "registry.all",
+    "server.all",
+    "sshKey.all",
+    "tag.all"
+  ],
+  "cleanup": "Rows named `alchemy-test-deps-a-*` left: `project.all` 0, `tag.all` 0, `sshKey.all` 0, `registry.all` 0, `certificates.all` 0, `server.all` 0, `dockerImage.getImages` 0 (`certificate/*.after-cleanup.json`). The final sweep removed 1 service(s), 0 server(s), 1 certificate(s), 0 registr(ies), 0 SSH key(s), 1 project(s) and 0 local image tag(s). Test ports still answering: none."
+}

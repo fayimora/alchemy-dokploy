@@ -4,8 +4,8 @@
   "method": "POST",
   "path": "/api/sshKey.update",
   "request": {
-    "sshKeyId": "8eY6Rz_uP0swKXCVsY4Nw",
-    "lastUsedAt": "2026-12-01T18:33:55.189Z"
+    "sshKeyId": "KOZ5W1C7ACV4K-GtmOU8q",
+    "lastUsedAt": "2026-12-01T19:05:04.670Z"
   },
   "status": 200,
   "contentType": "application/json",
@@ -25,11 +25,11 @@
     "$.organizationId"
   ],
   "sample": {
-    "sshKeyId": "8eY6Rz_uP0swKXCVsY4Nw",
-    "name": "alchemy-test-deps-a-renamed-4e4ac39a",
+    "sshKeyId": "KOZ5W1C7ACV4K-GtmOU8q",
+    "name": "alchemy-test-deps-a-renamed-dc87585a",
     "description": "alchemy-test-deps-a-marker-key-org",
-    "createdAt": "2026-12-01T18:33:51.641Z",
-    "lastUsedAt": "2026-12-01T18:33:55.189Z",
+    "createdAt": "2026-12-01T19:05:01.932Z",
+    "lastUsedAt": "2026-12-01T19:05:04.670Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I"
   },
   "fields": {

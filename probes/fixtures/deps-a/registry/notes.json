@@ -1,0 +1,85 @@
+{
+  "part": "registry",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q5",
+      "claim": "`registry.create` logs in to the registry and answers the new row, password included; a failed login creates no row; `registry.one` leaves the password out and `registry.all` returns it in plain text; `registry.testRegistry` answers `true` or a 400.",
+      "verdict": "confirmed",
+      "evidence": "The fixture is `registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373` with htpasswd basic auth for `alchemy-test-user` (written by `httpd:2.4-alpine` before the registry starts), published on 30081, and seeded by the probe with `alchemy-test-seed/whoami:v1.11` for amd64 and arm64 (`registry/registry.catalog.seeded.json`). `registry.testRegistry` with a wrong password: 400 `Command failed with code 1. Stderr: Error response from daemon: login attempt to http://127.0.0.1:30081/v2/ failed with status: 401 Unauthorized` (`registry/registry.testRegistry.bad-password.json`); with the right one: 200 with `true` (`registry/registry.testRegistry.json`). `registry.create` with a wrong password: 400 `Command failed with code 1. Stderr: Error response from daemon: login attempt to http://127.0.0.1:30081/v2/ failed with status: 401 Unauthorized` (`registry/registry.create.bad-password.json`); a row by that name listed afterwards: no. Without `imagePrefix`: 400 `Input validation failed`, failing `imagePrefix` (`registry/registry.create.no-image-prefix.json`). The row: 200 with an object, keys `registryId`, `registryName`, `imagePrefix`, `username`, `password`, `registryUrl`, `createdAt`, `registryType`, `organizationId`, the password in it: yes (`registry/registry.create.json`). `registry.one`: keys `registryId`, `registryName`, `imagePrefix`, `username`, `registryUrl`, `createdAt`, `registryType`, `organizationId`, password: no (`registry/registry.one.json`). `registry.all`: password: yes (`registry/registry.all.json`). `registry.testRegistryById`: 200 with `true` (`registry/registry.testRegistryById.json`); with no id: 400 `Registry not found` (`registry/registry.testRegistryById.no-id.json`)."
+    },
+    {
+      "id": "Q6",
+      "claim": "`registry.update` is a partial write that answers `true` and logs in again with the stored row; `registry.remove` does not refuse a registry in use: it answers the deleted row and sets each application's `registryId` to null.",
+      "verdict": "confirmed",
+      "evidence": "With `registryName` only: 200 with `true` (`registry/registry.update.name-only.json`); the row kept `username`, `registryUrl` and the password: yes. With a wrong `password`: 400 `Command failed with code 1. Stderr: Error response from daemon: login attempt to http://127.0.0.1:30081/v2/ failed with status: 401 Unauthorized` (`registry/registry.update.bad-password.json`), yet `registry.all` then held the wrong password: yes, so the row is written before the login that fails. Restored: 200 with `true`. `registryType` `selfHosted`: 400 `Input validation failed`, failing `registryType` (`registry/registry.update.self-hosted.json`). An id that does not exist: 404 `Registry not found` (`registry/registry.update.not-found.json`). `registry.remove` of a registry that two applications reference (one Docker source, one built): 200 with an object, keys `registryId`, `registryName`, `imagePrefix`, `username`, `password`, `registryUrl`, `createdAt`, `registryType`, `organizationId`, the password in it: yes (`registry/registry.remove.in-use.json`); `registry.one` then 404 `Registry not found` (`registry/registry.one.after-remove.json`); the built application's `registryId` `null` (`registry/application.one.after-registry-remove.json`), the Docker-source one's `null`. An id that does not exist: 404 `Registry not found` (`registry/registry.remove.not-found.json`)."
+    },
+    {
+      "id": "Q7",
+      "claim": "A Docker-source application pulls a private image with its own `username`, `password` and `registryUrl`, not with `registryId`; `registryId` is where a built image is pushed, and a Docker-source application with `registryId` pushes its pulled image there too.",
+      "verdict": "confirmed",
+      "evidence": "One application deploys `<host>:30081/alchemy-test-seed/whoami:v1.11`, the same row redeployed after each change. No credentials, before any login: went `error` in 0.3 s, log: `Pulling 127.0.0.1:30081/alchemy-test-seed/whoami:v1.11`, `Error response from daemon: Head \"http://127.0.0.1:30081/v2/alchemy-test-seed/whoami/manifests/v1.11\": no basic auth credentials`, `❌ Pulling image failed`, `Error occurred ❌, check the logs for details.`. After `registry.testRegistry` with the right password, still no credentials: went `done` in 1.9 s, log: `Pulling 127.0.0.1:30081/alchemy-test-seed/whoami:v1.11`, `v1.11: Pulling from alchemy-test-seed/whoami`, `✅ Pulling image completed.`. After a second registry row with the same URL was removed (200 with an object, `registry/registry.remove.twin.json`), which runs `docker logout`: went `error` in 0.3 s, log: `Pulling 127.0.0.1:30081/alchemy-test-seed/whoami:v1.11`, `Error response from daemon: Head \"http://127.0.0.1:30081/v2/alchemy-test-seed/whoami/manifests/v1.11\": no basic auth credentials`, `❌ Pulling image failed`, `Error occurred ❌, check the logs for details.`. With `registryId` only (`application.update` 200 with `true`): went `error` in 0.3 s, log: `Pulling 127.0.0.1:30081/alchemy-test-seed/whoami:v1.11`, `Error response from daemon: Head \"http://127.0.0.1:30081/v2/alchemy-test-seed/whoami/manifests/v1.11\": no basic auth credentials`, `❌ Pulling image failed`, `Error occurred ❌, check the logs for details.`; `application.one` shows `registry` keys `registryId`, `registryName`, `imagePrefix`, `username`, `registryUrl`, `createdAt`, `registryType`, `organizationId` (`registry/application.one.with-registry-id.json`). With its own `username`, a wrong `password` and `registryUrl`: went `error` in 0.3 s, log: `Pulling 127.0.0.1:30081/alchemy-test-seed/whoami:v1.11`, `Error response from daemon: login attempt to http://127.0.0.1:30081/v2/ failed with status: 401 Unauthorized`, `❌ Login failed`, `Error occurred ❌, check the logs for details.`. With the right password: went `done` in 1.9 s, log: `https://docs.docker.com/go/credential-store/`, `Login Succeeded`, `v1.11: Pulling from alchemy-test-seed/whoami`, `✅ Pulling image completed.`; the service runs `<host>:30081/alchemy-test-seed/whoami:v1.11`; `application.one` returns the application's own password in plain text: yes (`registry/application.one.own-credentials.json`). Push, Docker source: `traefik/whoami:v1.11` with `registryId` went `done` in 1.8 s, log: `<id>: Pushed`, `<id>: Pushed`, `<id>: Pushed`, `✅ Image Pushed`; the service runs `traefik/whoami:v1.11`; new repositories: `alchemy-test-user/whoami` (`registry/registry.catalog.after-docker-source.json`). Push, built: a `static` build of `https://github.com/mdn/beginner-html-site.git` with `registryId` went `done` in 6.7 s, log: `<id>: Pushed`, `<id>: Pushed`, `<id>: Pushed`, `✅ Image Pushed`; the service runs `<host>:30081/alchemy-test-user/alchemy-test-deps-a-push-build-nai9ks:latest`; `docker inspect` by the application's name finds the built image, tagged for this application `<host>:30081/alchemy-test-user/alchemy-test-deps-a-push-build-nai9ks:latest`, `alchemy-test-deps-a-push-build-nai9ks:latest` (`registry/docker.getConfig.built-image.json`); new repositories: `alchemy-test-user/alchemy-test-deps-a-push-build-nai9ks` (`registry/registry.catalog.after-build.json`). Last, the first application without credentials once more, after the registry was removed: went `error` in 0.3 s, log: `Pulling 127.0.0.1:30081/alchemy-test-seed/whoami:v1.11`, `Error response from daemon: Head \"http://127.0.0.1:30081/v2/alchemy-test-seed/whoami/manifests/v1.11\": no basic auth credentials`, `❌ Pulling image failed`, `Error occurred ❌, check the logs for details.`."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Registries",
+      "items": [
+        {
+          "topic": "Docker logins are kept in Dokploy's own Docker client",
+          "evidence": "Every login (`registry.create`, `registry.update`, `registry.testRegistry`, `registry.testRegistryById`, a deploy with the application's own credentials, a push to a registry) runs `docker login` in the Dokploy container, which stores the credentials for the registry host in its Docker client config. Every later pull on that server, by any application, uses them. `registry.remove` runs `docker logout <registryUrl>`, which also drops the login of any other registry row or application with the same host. The deploys above show it: no credentials failed before any login (`error`), succeeded after `testRegistry` (`done`), failed after a logout (`error`), and failed again at the end (`error`)."
+        },
+        {
+          "topic": "Image names",
+          "evidence": "From source and the catalog above: a push goes to `<registryUrl>/<imagePrefix or username, lowercased>/<last path segment of the image>`. A Docker-source application keeps running the image it pulled; a built application runs the pushed name, and Dokploy gives the Swarm service the registry's credentials. `buildRegistryId` and `rollbackRegistryId` are separate settings with the same push."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Watched values seen in answers (`registry`)",
+          "evidence": "registry-password: `compose.create`, `registry.create`, `registry.all`, `registry.remove`, `application.one`, `compose.delete`; wrong registry password: `registry.all`"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "application.create",
+    "application.delete",
+    "application.deploy",
+    "application.one",
+    "application.saveBuildType",
+    "application.saveDockerProvider",
+    "application.saveGitProvider",
+    "application.update",
+    "certificates.all",
+    "compose.create",
+    "compose.delete",
+    "compose.deploy",
+    "deployment.all",
+    "deployment.allByCompose",
+    "deployment.readLogs",
+    "docker.getConfig",
+    "docker.getServiceContainersByAppName",
+    "dockerImage.getImages",
+    "dockerImage.removeImage",
+    "project.all",
+    "project.create",
+    "project.one",
+    "project.remove",
+    "registry.all",
+    "registry.create",
+    "registry.one",
+    "registry.remove",
+    "registry.testRegistry",
+    "registry.testRegistryById",
+    "registry.update",
+    "server.all",
+    "sshKey.all",
+    "tag.all"
+  ],
+  "cleanup": "Rows named `alchemy-test-deps-a-*` left: `project.all` 0, `tag.all` 0, `sshKey.all` 0, `registry.all` 0, `certificates.all` 0, `server.all` 0, `dockerImage.getImages` 0 (`registry/*.after-cleanup.json`). The final sweep removed 4 service(s), 0 server(s), 0 certificate(s), 0 registr(ies), 0 SSH key(s), 1 project(s) and 4 local image tag(s). Test ports still answering: none."
+}

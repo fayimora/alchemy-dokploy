@@ -1,0 +1,87 @@
+{
+  "operation": "server.all",
+  "method": "GET",
+  "path": "/api/server.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 735,
+  "kept": [
+    "$[].serverId",
+    "$[].name",
+    "$[].ipAddress",
+    "$[].sshKeyId",
+    "$[].totalSum",
+    "$[].metricsConfig"
+  ],
+  "sample": [
+    {
+      "serverId": "c1GndPtxvJVqODY4uF1Ml",
+      "name": "alchemy-test-deps-a-server-fade648a",
+      "ipAddress": "192.0.2.10",
+      "sshKeyId": "zMDbQIPcAWKHW2iaxTR9r",
+      "totalSum": 0,
+      "metricsConfig": {
+        "server": {
+          "port": 4500,
+          "type": "Remote",
+          "token": "",
+          "cronJob": "",
+          "thresholds": {
+            "cpu": 0,
+            "memory": 0
+          },
+          "refreshRate": 60,
+          "urlCallback": "",
+          "retentionDays": 2
+        },
+        "containers": {
+          "services": {
+            "exclude": [],
+            "include": []
+          },
+          "refreshRate": 60
+        }
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].serverId": "string",
+    "$[].name": "string",
+    "$[].description": "string",
+    "$[].ipAddress": "string",
+    "$[].port": "number",
+    "$[].username": "string",
+    "$[].appName": "string",
+    "$[].enableDockerCleanup": "boolean",
+    "$[].telemetryProviderIds": "array (empty)",
+    "$[].buildsConcurrency": "number",
+    "$[].createdAt": "string",
+    "$[].organizationId": "string",
+    "$[].serverStatus": "string",
+    "$[].serverType": "string",
+    "$[].command": "string",
+    "$[].sshKeyId": "string",
+    "$[].metricsConfig": "object",
+    "$[].metricsConfig.server": "object",
+    "$[].metricsConfig.server.port": "number",
+    "$[].metricsConfig.server.type": "string",
+    "$[].metricsConfig.server.token": "string",
+    "$[].metricsConfig.server.cronJob": "string",
+    "$[].metricsConfig.server.thresholds": "object",
+    "$[].metricsConfig.server.thresholds.cpu": "number",
+    "$[].metricsConfig.server.thresholds.memory": "number",
+    "$[].metricsConfig.server.refreshRate": "number",
+    "$[].metricsConfig.server.urlCallback": "string",
+    "$[].metricsConfig.server.retentionDays": "number",
+    "$[].metricsConfig.containers": "object",
+    "$[].metricsConfig.containers.services": "object",
+    "$[].metricsConfig.containers.services.exclude": "array (empty)",
+    "$[].metricsConfig.containers.services.include": "array (empty)",
+    "$[].metricsConfig.containers.refreshRate": "number",
+    "$[].totalSum": "number"
+  }
+}
