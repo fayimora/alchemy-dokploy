@@ -1,5 +1,6 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
+import { Endpoint } from "./destination.ts";
 import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
 
 // `backup.one` returns the database row whole, its password and MySQL's
@@ -107,6 +108,8 @@ export const BackupRow = Schema.Struct({
   mongo: ServiceRef,
   libsql: ServiceRef,
   compose: ServiceRef,
+  /** The storage the backup writes to; Dokploy nests the destination without its keys. */
+  destination: Schema.Struct({ endpoint: Endpoint, bucket: Schema.String }),
 }).pipe(Schema.encodeKeys({ hasMetadata: "metadata" }));
 export type BackupRow = typeof BackupRow.Type;
 

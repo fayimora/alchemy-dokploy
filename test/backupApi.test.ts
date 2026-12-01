@@ -7,7 +7,8 @@ import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./te
 // Fixtures are under `probes/fixtures/backups/`. They keep only some fields
 // of the nested rows, so `full` adds the rest as the fixtures record them by
 // type, with a canary wherever Dokploy sends a secret: the database's
-// passwords and env, and a Compose database's credentials in `metadata`.
+// passwords and env, a Compose database's credentials in `metadata`, and the
+// destination's flags and endpoint user info.
 
 const CANARY = "alchemy-test-backup-canary-93be";
 
@@ -33,7 +34,11 @@ const full = (reply: Reply, change: (body: any) => void = () => {}): Reply => {
       });
     }
   }
-  body.destination = { ...body.destination, additionalFlags: [`--token=${CANARY}`] };
+  body.destination = {
+    ...body.destination,
+    endpoint: `http://user:${CANARY}@Minio.invalid:9000/`,
+    additionalFlags: [`--token=${CANARY}`],
+  };
   change(body);
   return { ...reply, body };
 };
@@ -61,6 +66,10 @@ describe("backup reads", () => {
         hasMetadata: false,
         postgres: { appName: "alchemy-test-backup-pg-zhpalj", serverId: null },
         mysql: null,
+        destination: {
+          endpoint: "http://minio.invalid:9000",
+          bucket: "alchemy-test-backup-bucket",
+        },
       });
       expect(JSON.stringify(read)).not.toContain("canary");
     }),

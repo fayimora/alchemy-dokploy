@@ -54,7 +54,8 @@ export const storageEndpoint = (endpoint: string): string | undefined => {
   return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
 };
 
-const Endpoint = Schema.String.check(
+/** An endpoint as {@link storageEndpoint} writes it; one that is not a URL fails to decode. */
+export const Endpoint = Schema.String.check(
   Schema.makeFilter((text) => storageEndpoint(text) !== undefined),
 ).pipe(
   Schema.decodeTo(Schema.String, {
