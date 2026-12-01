@@ -580,6 +580,42 @@ describe("VolumeBackup drift repair", () => {
       inPlan,
     );
 
+  for (const [title, change, fields] of [
+    ["turnOff", { turnOff: true }, ["turnOff"]],
+    ["a retention count", { keepLatestCount: 2 }, ["keepLatestCount"]],
+    ["another service type", { serviceType: "application" }, ["serviceType"]],
+    ["another service", { serviceName: "other" }, ["target"]],
+    ["another folder", { prefix: "elsewhere" }, ["target"]],
+  ] as const) {
+    test.provider(`fails on a volume backup given ${title} in the dashboard`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        const before = (yield* recorded(stack))!.attr;
+        Object.assign(fake.volumeBackups.get("vb1")!, change);
+        const error: any = yield* Effect.flip(repair(stack));
+        expect(error._tag).toBe("DriftResourceError");
+        expect(error.cause).toMatchObject({
+          _tag: "Dokploy.VolumeBackupDrifted",
+          volumeBackupId: "vb1",
+          fields,
+        });
+        expect(String(error.cause.message)).toContain("Run a deploy");
+        expect((yield* recorded(stack))!.attr).toEqual(before);
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+      }),
+    );
+  }
+
+  test.provider("reads a volume backup as it is while nothing unsafe changed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      yield* repair(stack);
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+    }),
+  );
+
   test.provider("creates nothing it cannot record, so a deploy makes one volume backup", (stack) =>
     Effect.gen(function* () {
       reset();

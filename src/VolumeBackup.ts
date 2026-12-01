@@ -385,6 +385,21 @@ export class VolumeBackupDisableUnconfirmed extends Data.TaggedError(
   }
 }
 
+/**
+ * Drift repair read a volume backup whose live row no longer holds what
+ * every write fixes, or reads another target: its runs could stop the
+ * service, delete tars, or read another volume. Nothing was changed, and
+ * state keeps what it recorded.
+ */
+export class VolumeBackupDrifted extends Data.TaggedError("Dokploy.VolumeBackupDrifted")<{
+  readonly volumeBackupId: string;
+  readonly fields: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Dokploy volume backup ${this.volumeBackupId} no longer holds the ${this.fields.join(", ")} this stack wrote, so its runs may not be safe. Nothing was changed. Run a deploy: it writes them back, or refuses a volume backup that is no longer this resource's.`;
+  }
+}
+
 /** Dokploy answered the delete, but the volume backup is still there. */
 export class VolumeBackupDeleteUnconfirmed extends Data.TaggedError(
   "Dokploy.VolumeBackupDeleteUnconfirmed",
@@ -1053,7 +1068,27 @@ export const VolumeBackupProvider = () =>
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         if (recorded.volumeBackupId === undefined) return output;
-        return (yield* volumeBackupExists(recorded)) ? recorded : undefined;
+        if (!(yield* volumeBackupExists(recorded))) return undefined;
+        // Drift repair leaves a row it reads as unchanged alone, so a
+        // dashboard change that makes the runs unsafe fails here. Only once
+        // the marker is recorded: before that, the deploy that resumes the
+        // create writes every field anyway.
+        const live = yield* findVolumeBackup(recorded.volumeBackupId);
+        if (recorded.markerValue !== undefined && live !== undefined) {
+          const fields = [
+            ...(live.turnOff ? ["turnOff"] : []),
+            ...(live.keepLatestCount === null ? [] : ["keepLatestCount"]),
+            ...(live.serviceType === "compose" ? [] : ["serviceType"]),
+            ...(targetChange(live, recorded) === undefined ? [] : ["target"]),
+          ];
+          if (fields.length > 0) {
+            return yield* new VolumeBackupDrifted({
+              volumeBackupId: recorded.volumeBackupId,
+              fields,
+            });
+          }
+        }
+        return recorded;
       }
       const volumeBackupId = (olds as { readonly volumeBackupId?: unknown } | undefined)
         ?.volumeBackupId;

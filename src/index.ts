@@ -233,6 +233,7 @@ export {
   VolumeBackupCreateUnconfirmed,
   VolumeBackupDeleteUnconfirmed,
   VolumeBackupDisableUnconfirmed,
+  VolumeBackupDrifted,
   VolumeBackupFolderAtRisk,
   VolumeBackupInvalidProps,
   VolumeBackupNotMounted,
