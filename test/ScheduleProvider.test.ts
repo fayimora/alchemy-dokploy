@@ -683,6 +683,14 @@ describe("Schedule refusals before any write", () => {
     }),
   );
 
+  it.effect("reads a short cron as its last fields", () =>
+    Effect.gen(function* () {
+      expect(yield* checkProps(props({ cron: "* *" }))).toMatchObject({ cron: "* *" });
+      const error = yield* Effect.flip(checkProps(props({ cron: "0 3" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleInvalidProps", field: "cron" });
+    }),
+  );
+
   it.effect("reads the cron in the declared time zone", () =>
     Effect.gen(function* () {
       const desired = yield* checkProps(props({ cron: "@daily", timezone: "Asia/Tokyo" }));
