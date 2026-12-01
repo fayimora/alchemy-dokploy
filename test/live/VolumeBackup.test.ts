@@ -80,13 +80,22 @@ interface Leftovers {
   minio?: string;
 }
 
+/** Whether a read shows the volume backup gone. */
+const isGone = (volumeBackupId: string) =>
+  VolumeBackupApi.one(volumeBackupId).pipe(
+    Effect.as(false),
+    Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.succeed(true)),
+  );
+
 /**
- * Disable a volume backup the test made and, once a read shows it disabled,
- * delete it. Dokploy's delete leaves an enabled volume backup's job running,
- * so a row whose disable is not confirmed is left, with a warning.
+ * Disable a volume backup the test made and, once the disable succeeded
+ * and a read shows it disabled, delete it. Dokploy's delete leaves an
+ * enabled volume backup's job running, so a row whose disable is not
+ * confirmed is left, with a warning. Answers whether a read shows it gone.
  */
 const removeVolumeBackup = (volumeBackupId: string) =>
   Effect.gen(function* () {
+    if (yield* isGone(volumeBackupId)) return true;
     const row = yield* VolumeBackupApi.one(volumeBackupId);
     yield* VolumeBackupApi.update(volumeBackupId, {
       name: row.name,
@@ -96,22 +105,32 @@ const removeVolumeBackup = (volumeBackupId: string) =>
       cronExpression: row.cronExpression,
       destinationId: row.destinationId,
       enabled: false,
-    }).pipe(Effect.ignore);
+    });
     if ((yield* VolumeBackupApi.one(volumeBackupId)).enabled !== false) {
-      return yield* Effect.logWarning(
-        `left volume backup ${volumeBackupId}: disable not confirmed`,
-      );
+      yield* Effect.logWarning(`left volume backup ${volumeBackupId}: disable not confirmed`);
+      return false;
     }
     yield* VolumeBackupApi.remove(volumeBackupId);
-  }).pipe(Effect.ignore);
+    return yield* isGone(volumeBackupId);
+  }).pipe(
+    Effect.tapError((error) =>
+      Effect.logWarning(`left volume backup ${volumeBackupId}: ${error._tag}`),
+    ),
+    Effect.orElseSucceed(() => false),
+  );
 
 const removeLeft = (left: Leftovers) =>
   Effect.gen(function* () {
+    let removed = true;
     for (const volumeBackupId of left.volumeBackupIds) {
-      yield* removeVolumeBackup(volumeBackupId);
+      if (!(yield* removeVolumeBackup(volumeBackupId))) removed = false;
     }
-    if (left.destinationId !== undefined) {
+    // Deleting the destination deletes its volume backups without
+    // cancelling their jobs, so it stays while one may be left.
+    if (left.destinationId !== undefined && removed) {
       yield* DestinationApi.remove(left.destinationId).pipe(Effect.ignore);
+    } else if (left.destinationId !== undefined) {
+      yield* Effect.logWarning(`left destination ${left.destinationId}: a volume backup is left`);
     }
     for (const volume of [
       left.box && `${left.box.appName}_data`,
