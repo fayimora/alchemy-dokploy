@@ -56,7 +56,7 @@ export interface FakeContainer {
   health: string | undefined;
   restartCount: number;
   labels: Record<string, string>;
-  mounts: Array<{ Type: string; Source?: string; Destination: string }>;
+  mounts: Array<{ Type: string; Source?: string; Name?: string; Destination: string }>;
   /** What the container was made from: its service node, the env and its routes. */
   config: unknown;
 }
@@ -343,11 +343,18 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
         exitCode: state.crash ? 3 : 0,
         health: node.healthcheck === undefined ? undefined : "healthy",
         restartCount: 0,
-        mounts: (node.volumes ?? []).map((entry: string) => {
-          const [source, destination] = entry.split(":");
-          return source!.startsWith("/")
-            ? { Type: "bind", Source: source, Destination: destination! }
-            : { Type: "volume", Destination: destination! };
+        mounts: (node.volumes ?? []).map((entry: any) => {
+          const [source, destination] =
+            typeof entry === "string" ? entry.split(":") : [entry.source, entry.target];
+          if (source!.startsWith("/")) {
+            return { Type: "bind", Source: source, Destination: destination! };
+          }
+          // Compose names a named volume `<project>_<key>`, or as the file says.
+          const declared = file?.volumes?.[source!];
+          const name = declared?.external
+            ? (declared.name ?? source)
+            : (declared?.name ?? `${row.appName}_${source}`);
+          return { Type: "volume", Name: name, Destination: destination! };
         }),
         labels: {
           ...labels,

@@ -11,7 +11,7 @@ import * as State from "alchemy/State";
 import { Cause, ConfigProvider, Effect, Layer, Logger, References } from "effect";
 import { Compose, ComposeProvider } from "../src/Compose.ts";
 import { Target } from "../src/internal/Target.ts";
-import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import {
   VolumeBackup,
@@ -60,7 +60,8 @@ const props = (change: Partial<VolumeBackupProps> = {}): VolumeBackupProps =>
   ({
     composeId: "cmp1",
     service: "box",
-    volume: `${APP}_data`,
+    volume: "data",
+    deploymentId: undefined,
     destinationId: "dest1",
     schedule: "0 3 * * *",
     ...change,
@@ -172,7 +173,8 @@ describe("VolumeBackup create, update and destroy", () => {
         composeId: "cmp1",
         composeAppName: APP,
         service: "box",
-        volume: `${APP}_data`,
+        volume: "data",
+        volumeName: `${APP}_data`,
         destinationId: "dest1",
         prefix: expect.stringMatching(/^[a-z0-9-]+$/),
         schedule: "0 3 * * *",
@@ -280,8 +282,8 @@ describe("VolumeBackup create, update and destroy", () => {
   test.provider("reads a volume declared in the long syntax", (stack) =>
     Effect.gen(function* () {
       reset();
-      const backup = yield* stack.deploy(declare({ volume: `${APP}_long` }));
-      expect(backup.volume).toBe(`${APP}_long`);
+      const backup = yield* stack.deploy(declare({ volume: "long" }));
+      expect(backup).toMatchObject({ volume: "long", volumeName: `${APP}_long` });
     }),
   );
 
@@ -297,27 +299,64 @@ describe("VolumeBackup create, update and destroy", () => {
     }),
   );
 
-  test.provider("follows an output reference to its Compose, and goes before it", (stack) =>
+  test.provider("applies after each rollout of its Compose, and goes before it", (stack) =>
     Effect.gen(function* () {
       fake.reset();
       fake.addDestination("dest1");
-      const declared = Effect.gen(function* () {
-        const app = yield* Compose("App", {
-          environmentId: "e1",
-          composeFile:
-            "services:\n  box:\n    image: busybox:1.37\n    volumes:\n      - data:/data\nvolumes:\n  data: {}\n",
-          rollout: { settle: "10 millis" },
+      /** A file whose service `box` mounts `mounted`, declaring it and `declared`. */
+      const file = (mounted: string, declared = mounted) =>
+        [
+          "services:",
+          "  box:",
+          "    image: busybox:1.37",
+          "    volumes:",
+          `      - ${mounted}:/data`,
+          "volumes:",
+          ...new Set([mounted, declared]).values().map((key) => `  ${key}: {}`),
+          "",
+        ].join("\n");
+      const declared = (composeFile: string, volume: string, enabled = true) =>
+        Effect.gen(function* () {
+          const app = yield* Compose("App", {
+            environmentId: "e1",
+            composeFile,
+            rollout: { settle: "10 millis" },
+          });
+          return yield* VolumeBackup("Uploads", {
+            composeId: app.composeId,
+            service: "box",
+            volume,
+            deploymentId: app.deploymentId,
+            destinationId: "dest1",
+            schedule: "0 3 * * *",
+            enabled,
+          });
         });
-        return yield* VolumeBackup("Uploads", {
-          composeId: app.composeId,
-          service: "box",
-          volume: Output.interpolate`${app.appName}_data`,
-          destinationId: "dest1",
-          schedule: "0 3 * * *",
-        });
+      const backup = yield* stack.deploy(declared(file("data"), "data"));
+      const app = backup.composeAppName;
+      expect(backup).toMatchObject({
+        composeId: "cmp1",
+        volume: "data",
+        volumeName: `${app}_data`,
       });
-      const backup = yield* stack.deploy(declared);
-      expect(backup).toMatchObject({ composeId: "cmp1", volume: `${backup.composeAppName}_data` });
+      // A new volume and its backup in one deploy: the backup reads the
+      // containers the rollout started.
+      const moved = yield* stack.deploy(declared(file("fresh"), "fresh"));
+      expect(moved).toMatchObject({ volumeBackupId: "vb2", volumeName: `${app}_fresh` });
+      // A rollout that leaves the backup's props alone and its volume
+      // unmounted fails the backup, after the rollout.
+      const error = yield* Effect.flip(stack.deploy(declared(file("other", "fresh"), "fresh")));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupVolumeUndeclared",
+        reason: "mount",
+      });
+      expect(fake.project({ appName: app }).map((container) => container.mounts)).toEqual([
+        [{ Type: "volume", Name: `${app}_other`, Destination: "/data" }],
+      ]);
+      // Disabling stays open.
+      const disabled = yield* stack.deploy(declared(file("other", "fresh"), "fresh", false));
+      expect(disabled).toMatchObject({ volumeBackupId: "vb2", enabled: false });
+      expect(fake.jobs.size).toBe(0);
       yield* stack.destroy();
       const sent = fake.sent.map((call) => call.procedure);
       expect(sent.indexOf("volumeBackups.delete")).toBeGreaterThan(-1);
@@ -338,7 +377,8 @@ describe("VolumeBackup interruptions", () => {
         target: stamp,
         composeId: "cmp1",
         service: "box",
-        volume: `${APP}_data`,
+        volume: "data",
+        volumeName: `${APP}_data`,
       });
       expect(attr.volumeBackupId).toBeUndefined();
       const backup = yield* stack.deploy(declare());
@@ -522,7 +562,7 @@ describe("VolumeBackup target changes", () => {
     Effect.gen(function* () {
       reset();
       const old = yield* stack.deploy(declare());
-      const moved = yield* stack.deploy(declare({ volume: `${APP}_long` }));
+      const moved = yield* stack.deploy(declare({ volume: "long" }));
       expect(fake.writes()).toEqual([
         "volumeBackups.create",
         "volumeBackups.update",
@@ -531,7 +571,7 @@ describe("VolumeBackup target changes", () => {
         "volumeBackups.update",
         "volumeBackups.delete",
       ]);
-      expect(moved).toMatchObject({ volumeBackupId: "vb2", volume: `${APP}_long` });
+      expect(moved).toMatchObject({ volumeBackupId: "vb2", volume: "long" });
       expect(moved.prefix).not.toBe(old.prefix);
       expect([...fake.volumeBackups.keys()]).toEqual(["vb2"]);
       expect([...fake.jobs]).toEqual(["vb2"]);
@@ -543,9 +583,7 @@ describe("VolumeBackup target changes", () => {
       reset();
       yield* stack.deploy(declare().pipe(RemovalPolicy.retain()));
       const error = yield* Effect.flip(
-        stack.deploy(
-          declare({ service: "other", volume: `${APP}_spare` }).pipe(RemovalPolicy.retain()),
-        ),
+        stack.deploy(declare({ service: "other", volume: "spare" }).pipe(RemovalPolicy.retain())),
       );
       expect(error).toMatchObject({
         _tag: "Dokploy.VolumeBackupUnsupported",
@@ -554,7 +592,7 @@ describe("VolumeBackup target changes", () => {
       });
       expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
       // A move without retain() replaces it.
-      const backup = yield* stack.deploy(declare({ service: "other", volume: `${APP}_spare` }));
+      const backup = yield* stack.deploy(declare({ service: "other", volume: "spare" }));
       expect([...fake.volumeBackups.keys()]).toEqual([backup.volumeBackupId]);
     }),
   );
@@ -566,9 +604,9 @@ describe("VolumeBackup target changes", () => {
         Effect.gen(function* () {
           const upstream = yield* VolumeBackup(
             "Upstream",
-            props({ service: "other", volume: `${APP}_spare`, schedule }),
+            props({ service: "other", volume: "spare", schedule }),
           );
-          const volume = moved ? Output.map(upstream.schedule, () => `${APP}_long`) : `${APP}_data`;
+          const volume = moved ? Output.map(upstream.schedule, () => "long") : "data";
           return yield* declare({ volume } as never).pipe(RemovalPolicy.retain());
         });
       yield* stack.deploy(declared("0 3 * * *", false));
@@ -582,7 +620,7 @@ describe("VolumeBackup target changes", () => {
   test.provider("creates nothing under retain() while an old generation is still there", (stack) =>
     Effect.gen(function* () {
       reset();
-      const moved = { volume: `${APP}_long` };
+      const moved = { volume: "long" };
       yield* stack.deploy(declare());
       // The replacement is made, and the delete of the old one fails.
       once("volumeBackups.delete", () => lost);
@@ -665,9 +703,9 @@ describe("VolumeBackup refusals before any write", () => {
 
   for (const [title, change, reason] of [
     ["a service the file does not have", { service: "web" }, "service"],
-    ["a volume the file does not declare", { volume: `${APP}_nope` }, "volume"],
+    ["a volume the file does not declare", { volume: "nope" }, "volume"],
     ["an external volume", { volume: "ext" }, "external"],
-    ["a volume the service does not mount", { volume: `${APP}_spare` }, "mount"],
+    ["a volume the service does not mount", { volume: "spare" }, "mount"],
   ] as const) {
     test.provider(`refuses ${title}`, (stack) =>
       Effect.gen(function* () {
@@ -683,6 +721,89 @@ describe("VolumeBackup refusals before any write", () => {
       }),
     );
   }
+
+  /** The containers of `cmp1`'s service `box`. */
+  const boxes = () => fake.project({ appName: APP }).filter((item) => item.service === "box");
+
+  for (const [title, change] of [
+    [
+      "stopped",
+      () => {
+        for (const box of boxes()) box.status = "exited";
+      },
+    ],
+    [
+      "running only as a one-off",
+      () => {
+        for (const box of boxes()) box.labels["com.docker.compose.oneoff"] = "True";
+      },
+    ],
+    [
+      "running only without the Compose's marker",
+      () => {
+        for (const box of boxes()) delete box.labels[MARKER_LABEL];
+      },
+    ],
+    [
+      "mounting another Docker volume of the same key",
+      () => {
+        for (const box of boxes()) box.mounts[0]!.Name = "elsewhere_data";
+      },
+    ],
+    [
+      "running one container that mounts it and one that does not",
+      () => {
+        const [box] = boxes();
+        fake.containers.set("c-extra", {
+          ...structuredClone(box!),
+          id: "c-extra".padEnd(64, "0"),
+          mounts: [],
+        });
+      },
+    ],
+  ] as const) {
+    test.provider(`refuses to enable a volume backup of a service ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        change();
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupNotMounted",
+          composeId: "cmp1",
+          service: "box",
+          volumeName: `${APP}_data`,
+        });
+        expect(fake.writes()).toEqual([]);
+        // A disabled one is made.
+        const disabled = yield* stack.deploy(declare({ enabled: false }));
+        expect(disabled.enabled).toBe(false);
+      }),
+    );
+  }
+
+  test.provider(
+    "refuses a deploy with nothing to change once the service mounts another volume",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        for (const box of boxes()) box.mounts[0]!.Name = `${APP}_data2`;
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupNotMounted",
+          volumeName: `${APP}_data`,
+        });
+        expect(String(error.message)).toContain("enabled: false");
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        // Disable and destroy stay open, also once the file drops the volume.
+        fake.rows.get("cmp1")!.composeFile = FILE.replace("      - data:/data\n", "");
+        const disabled = yield* stack.deploy(declare({ enabled: false }));
+        expect(disabled).toMatchObject({ enabled: false, volumeName: `${APP}_data` });
+        expect(fake.jobs.size).toBe(0);
+        yield* stack.destroy();
+        expect(fake.volumeBackups.size).toBe(0);
+      }),
+  );
 
   test.provider("refuses a Compose whose file cannot be read", (stack) =>
     Effect.gen(function* () {
@@ -920,9 +1041,7 @@ describe("VolumeBackup secrets", () => {
             ),
           );
         // Refused before the create, so it replaces nothing.
-        const undeclared = yield* telemetry(
-          Effect.flip(stack.deploy(declare({ volume: `${APP}_nope` }))),
-        );
+        const undeclared = yield* telemetry(Effect.flip(stack.deploy(declare({ volume: "nope" }))));
         expect(undeclared._tag).toBe("Dokploy.VolumeBackupVolumeUndeclared");
         once("volumeBackups.update", () => lost);
         const lostError = yield* telemetry(Effect.flip(stack.deploy(declare())));
@@ -1001,7 +1120,8 @@ describe("VolumeBackup hooks", () => {
         composeId: "cmp2",
         composeAppName: appNameOf("cmp2"),
         service: "box",
-        volume: `${appNameOf("cmp2")}_data`,
+        volume: "data",
+        volumeName: `${appNameOf("cmp2")}_data`,
       });
       // Nuke deletes what it listed while the row still holds that marker
       // and reads the same volume into the same folder.

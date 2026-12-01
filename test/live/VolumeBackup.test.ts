@@ -1,6 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
-import * as Output from "alchemy/Output";
 import { Effect, Schedule } from "effect";
 import * as DestinationApi from "../../src/api/destination.ts";
 import * as VolumeBackupApi from "../../src/api/volumeBackup.ts";
@@ -150,7 +149,7 @@ test.provider(
       const withBackup = (
         external: string,
         destinationId: string,
-        volume: (appName: string) => string,
+        volume: string,
         enabled = true,
       ) =>
         Effect.gen(function* () {
@@ -158,7 +157,8 @@ test.provider(
           const backup = yield* VolumeBackup("Data", {
             composeId: box.composeId,
             service: "box",
-            volume: Output.map(box.appName, volume),
+            volume,
+            deploymentId: box.deploymentId,
             destinationId: Destination.lookup({ destinationId }).destinationId,
             schedule: "* * * * *",
             enabled,
@@ -177,14 +177,14 @@ test.provider(
         // A volume the file does not declare, or declares external, is
         // refused before any write.
         const undeclared = yield* failure(
-          stack.deploy(withBackup(external, destinationId, (appName) => `${appName}_nope`)),
+          stack.deploy(withBackup(external, destinationId, "nope")),
         );
         expect(undeclared).toMatchObject({
           _tag: "Dokploy.VolumeBackupVolumeUndeclared",
           reason: "volume",
         });
         const outside = yield* failure(
-          stack.deploy(withBackup(external, destinationId, () => external)),
+          stack.deploy(withBackup(external, destinationId, "outside")),
         );
         expect(outside).toMatchObject({
           _tag: "Dokploy.VolumeBackupVolumeUndeclared",
@@ -194,7 +194,7 @@ test.provider(
 
         // On `* * * * *` a tar of the volume, holding the known file,
         // reaches the folder.
-        const data = (appName: string) => `${appName}_data`;
+        const data = "data";
         const { backup } = yield* stack.deploy(withBackup(external, destinationId, data));
         expect(yield* VolumeBackupApi.one(backup.volumeBackupId)).toMatchObject({
           name: backup.markerValue,

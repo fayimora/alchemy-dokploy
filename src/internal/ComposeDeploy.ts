@@ -52,8 +52,8 @@ import { MARKER_LABEL } from "./WorkloadMarker.ts";
 // is empty.
 
 export const PROJECT_LABEL = "com.docker.compose.project";
-const SERVICE_LABEL = "com.docker.compose.service";
-const ONEOFF_LABEL = "com.docker.compose.oneoff";
+export const SERVICE_LABEL = "com.docker.compose.service";
+export const ONEOFF_LABEL = "com.docker.compose.oneoff";
 
 const short = (containerId: string) => containerId.slice(0, 12);
 

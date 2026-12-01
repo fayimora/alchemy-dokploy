@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { composeRow, fakeCompose, lost, type Intercept } from "./fakeCompose.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { ok } from "./recordingDokploy.ts";
@@ -286,6 +286,19 @@ export const fakeVolumeBackup = () => {
     });
   };
 
+  /**
+   * Run the Compose's file as its deploy would, each container labelled
+   * with the marker the row's description holds, as the provider's
+   * rendered file labels them.
+   */
+  const rollOut = (composeId: string) => {
+    const row = compose.rows.get(composeId)!;
+    compose.up(row, "Deploy");
+    for (const container of compose.project(row)) {
+      if (row.description !== null) container.labels[MARKER_LABEL] = row.description;
+    }
+  };
+
   /** A deployed Compose with {@link FILE}, local and managed by another stack unless `change` says otherwise. */
   const addCompose = (composeId: string, change: Record<string, unknown> = {}) => {
     compose.rows.set(
@@ -298,6 +311,7 @@ export const fakeVolumeBackup = () => {
         ...change,
       }),
     );
+    rollOut(composeId);
   };
 
   /** A volume backup made in the dashboard, on volume `data` of Compose `composeId`. */
@@ -348,6 +362,7 @@ export const fakeVolumeBackup = () => {
     writes,
     addDestination,
     addCompose,
+    rollOut,
     addVolumeBackup,
     reset,
   };

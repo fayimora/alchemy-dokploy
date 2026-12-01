@@ -235,6 +235,7 @@ export {
   VolumeBackupDisableUnconfirmed,
   VolumeBackupFolderAtRisk,
   VolumeBackupInvalidProps,
+  VolumeBackupNotMounted,
   VolumeBackupOwnershipAmbiguous,
   VolumeBackupOwnershipChanged,
   VolumeBackupRenameUnsupported,

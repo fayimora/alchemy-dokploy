@@ -8,10 +8,17 @@ import { Stage } from "alchemy/Stage";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as ComposeApi from "./api/compose.ts";
 import * as DestinationApi from "./api/destination.ts";
+import * as DockerApi from "./api/docker.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
 import { folderOf, overlap, storageOf, type Storage } from "./internal/BackupFolder.ts";
 import { readInventory } from "./internal/BackupInventory.ts";
+import {
+  isOwnContainer,
+  ONEOFF_LABEL,
+  SERVICE_LABEL,
+  type ComposeIdentity,
+} from "./internal/ComposeDeploy.ts";
 import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
 import { backupRun } from "./internal/Cron.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
@@ -36,11 +43,18 @@ export interface VolumeBackupProps {
   /** The service of the Compose file that mounts the volume. */
   service: string;
   /**
-   * The Docker name of a named volume the Compose file declares, not
-   * external, and that `service` mounts: `<compose appName>_<key>`, or the
-   * volume's `name` when the file gives one.
+   * The key of a named volume in the Compose file's top-level `volumes`,
+   * not external, that `service` mounts, such as `uploads`. The provider
+   * works out the Docker name Compose gives it.
    */
   volume: string;
+  /**
+   * The Compose's `deploymentId`, which changes with each rollout. It is
+   * not sent anywhere: it makes the volume backup apply after the Compose
+   * rolls out, so that the mount check reads the containers that rollout
+   * started. `undefined` for a Compose another stack deploys.
+   */
+  deploymentId: string | undefined;
   /**
    * The S3 destination the tars go to, for example from
    * `Dokploy.Destination.lookup`. One with extra rclone flags, or with user
@@ -66,11 +80,14 @@ export interface VolumeBackupAttributes {
   /** The Compose's `appName`. */
   composeAppName: string;
   service: string;
+  /** The volume's key in the Compose file. */
   volume: string;
+  /** The volume's Docker name: `<composeAppName>_<key>`, or the `name` the file gives it. */
+  volumeName: string;
   destinationId: string;
   /**
    * The folder the tars go to, generated once per generation. Each tar is
-   * `<composeAppName>_<service>/<prefix>/<volume>-<time>.tar`.
+   * `<composeAppName>_<service>/<prefix>/<volumeName>-<time>.tar`.
    */
   prefix: string;
   schedule: string;
@@ -98,6 +115,7 @@ interface VolumeBackupAttempt {
   readonly composeId: string;
   readonly service: string;
   readonly volume: string;
+  readonly volumeName: string;
   readonly prefix: string;
   readonly volumeBackupId?: undefined;
   readonly markerValue?: undefined;
@@ -133,7 +151,8 @@ export type VolumeBackup = Resource<
  * yield* Dokploy.VolumeBackup("Uploads", {
  *   composeId: app.composeId,
  *   service: "web",
- *   volume: Output.interpolate`${app.appName}_uploads`,
+ *   volume: "uploads",
+ *   deploymentId: app.deploymentId,
  *   destinationId: Dokploy.Destination.lookup({ destinationId: "Abc123" }).destinationId,
  *   schedule: "0 3 * * *",
  * });
@@ -220,7 +239,7 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
  * - `file`: Dokploy holds no file for the Compose, or one that does not
  *   parse.
  * - `service`: the file has no such service.
- * - `volume`: the file declares no named volume of that Docker name.
+ * - `volume`: the file's top-level `volumes` has no such key.
  * - `external`: the volume is external, so Compose does not make it.
  * - `mount`: the service does not mount it.
  */
@@ -240,7 +259,24 @@ export class VolumeBackupVolumeUndeclared extends Data.TaggedError(
       external: `volume ${this.volume} is external, so the Compose does not make it`,
       mount: `service ${this.service} does not mount volume ${this.volume}`,
     }[this.reason];
-    return `No Dokploy volume backup was written: ${why}. A volume backup reads only a named volume the service mounts and the file declares.`;
+    return `No Dokploy volume backup was written: ${why}. A volume backup reads only a named volume the service mounts and the file declares. Change the file, or remove the volume backup; one already made can also be set to enabled: false.`;
+  }
+}
+
+/**
+ * No running container of the service, from the Compose's own rollout and
+ * not a one-off, mounts the volume's Docker name, or one that does not
+ * mount it runs beside one that does. A run would tar a volume the
+ * service does not use, or make an empty one. Nothing was written: an
+ * enabled volume backup is neither made nor kept as it is.
+ */
+export class VolumeBackupNotMounted extends Data.TaggedError("Dokploy.VolumeBackupNotMounted")<{
+  readonly composeId: string;
+  readonly service: string;
+  readonly volumeName: string;
+}> {
+  override get message() {
+    return `No running container of service ${this.service} of Dokploy Compose ${this.composeId} mounts Docker volume ${this.volumeName}, so nothing was written: a run would tar a volume the service does not use. Remove the volume backup or set enabled: false, which this check does not block, or deploy the Compose so that the service mounts the volume again.`;
   }
 }
 
@@ -409,7 +445,15 @@ interface VolumeTarget {
   readonly volume: string;
 }
 
-const PROPS = new Set(["composeId", "service", "volume", "destinationId", "schedule", "enabled"]);
+const PROPS = new Set([
+  "composeId",
+  "service",
+  "volume",
+  "deploymentId",
+  "destinationId",
+  "schedule",
+  "enabled",
+]);
 
 // Dokploy's patterns for `serviceName` and `volumeName`.
 const SERVICE_NAME = /^[a-zA-Z0-9._-]+$/;
@@ -437,7 +481,7 @@ const checkTarget = Effect.fn(function* (props: {
     return yield* invalid("service", "must be a Compose service name.");
   }
   if (typeof props.volume !== "string" || !VOLUME_NAME.test(props.volume)) {
-    return yield* invalid("volume", "must be a Docker volume name.");
+    return yield* invalid("volume", "must be a key of the Compose file's volumes.");
   }
   return {
     composeId: props.composeId,
@@ -462,6 +506,9 @@ export const checkProps = Effect.fn(function* (props: VolumeBackupProps) {
     if (!PROPS.has(key)) return yield* invalid(key, "is not offered.");
   }
   const target = yield* checkTarget(props);
+  if (props.deploymentId !== undefined && !isText(props.deploymentId)) {
+    return yield* invalid("deploymentId", "must be the Compose's deploymentId.");
+  }
   if (!isText(props.destinationId)) {
     return yield* invalid("destinationId", "must be a non-empty string.");
   }
@@ -494,11 +541,12 @@ const attemptName = (token: string) => `alchemy-create-attempt/v1/${token}`;
 /** The full write that gives the row the declared settings and `name`. */
 const writeOf = (
   desired: DesiredVolumeBackup,
+  volumeName: string,
   prefix: string,
   name: string,
 ): VolumeBackupApi.VolumeBackupWrite => ({
   name,
-  volumeName: desired.volume,
+  volumeName,
   prefix,
   serviceName: desired.service,
   cronExpression: desired.schedule,
@@ -542,7 +590,7 @@ const targetChange = (row: VolumeBackupApi.VolumeBackupRow, recorded: Recorded) 
     row.composeId !== recorded.composeId ||
     SERVICE_IDS.some((field) => row[field] !== null) ||
     row.serviceName !== recorded.service ||
-    row.volumeName !== recorded.volume
+    row.volumeName !== recorded.volumeName
   ) {
     return "target" as const;
   }
@@ -592,11 +640,9 @@ const witnessed = (name: string, recorded: Recorded, expected: string) =>
     : name === expected ||
       (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
 
-/** The Docker name of the file's top-level volume `key`, as Compose names it. */
-const dockerName = (appName: string, key: string, volume: unknown) => {
-  if (isRecord(volume) && typeof volume.name === "string") return volume.name;
-  return isRecord(volume) && volume.external ? key : `${appName}_${key}`;
-};
+/** The Docker name Compose gives the file's top-level volume `key`, which is not external. */
+const dockerName = (appName: string, key: string, volume: unknown) =>
+  isRecord(volume) && typeof volume.name === "string" ? volume.name : `${appName}_${key}`;
 
 /** Whether a service's `volumes` entry mounts the file's named volume `key`. */
 const mounts = (entry: unknown, key: string) =>
@@ -605,27 +651,77 @@ const mounts = (entry: unknown, key: string) =>
     : isRecord(entry) && entry.type === "volume" && entry.source === key;
 
 /**
- * Why `volume` is not a named volume that `service` mounts and the file
- * declares, made by Compose, or `undefined` when it is.
+ * The Docker name of the named volume `target.volume` that `service`
+ * mounts and the file declares, made by Compose, or why there is none.
  */
-export const undeclared = (model: ComposeModel, appName: string, target: VolumeTarget) => {
+export const declaredVolume = (
+  model: ComposeModel,
+  appName: string,
+  target: VolumeTarget,
+):
+  | { readonly volumeName: string }
+  | { readonly reason: VolumeBackupVolumeUndeclared["reason"] } => {
   const file = Redacted.value(model.document);
   const service = isRecord(file.services) ? file.services[target.service] : undefined;
-  if (!isRecord(service)) return "service" as const;
-  const declared = isRecord(file.volumes) ? Object.entries(file.volumes) : [];
-  const found = declared.find(
-    ([key, volume]) => dockerName(appName, key, volume) === target.volume,
-  );
-  if (found === undefined) return "volume" as const;
-  const [key, volume] = found;
-  if (isRecord(volume) && volume.external) return "external" as const;
+  if (!isRecord(service)) return { reason: "service" };
+  const volumes = isRecord(file.volumes) ? file.volumes : {};
+  if (!Object.hasOwn(volumes, target.volume)) return { reason: "volume" };
+  const volume = volumes[target.volume];
+  if (isRecord(volume) && volume.external) return { reason: "external" };
   const entries = Array.isArray(service.volumes) ? service.volumes : [];
-  return entries.some((entry) => mounts(entry, key)) ? undefined : ("mount" as const);
+  if (!entries.some((entry) => mounts(entry, target.volume))) return { reason: "mount" };
+  return { volumeName: dockerName(appName, target.volume, volume) };
 };
 
-/** What the volume backup writes to, read before any write: the Compose and the destination. */
+/**
+ * Fail unless a running container of `service` that the Compose's own
+ * rollout started, not a one-off, mounts the Docker volume `volumeName`,
+ * and every such container does. The project's containers are listed with
+ * `docker.getContainersByAppNameMatch` and each is read with
+ * `docker.getConfig`, Docker's inspection of it.
+ */
+const checkMount = Effect.fn(function* (
+  identity: ComposeIdentity,
+  service: string,
+  volumeName: string,
+) {
+  const listed = yield* DockerApi.projectContainers(identity.appName);
+  const inspected = yield* Effect.forEach(listed, (line) =>
+    DockerApi.projectContainer(line.containerId, identity.appName),
+  );
+  const serving = inspected.filter(
+    (container): container is DockerApi.Container =>
+      container !== undefined &&
+      isOwnContainer(identity, container) &&
+      container.status === "running" &&
+      container.labels[SERVICE_LABEL] === service &&
+      container.labels[ONEOFF_LABEL] !== "True",
+  );
+  const mounted = (container: DockerApi.Container) =>
+    container.mounts.some((mount) => mount.type === "volume" && mount.name === volumeName);
+  if (serving.length === 0 || !serving.every(mounted)) {
+    return yield* new VolumeBackupNotMounted({
+      composeId: identity.composeId,
+      service,
+      volumeName,
+    });
+  }
+});
+
+/** Who the Compose's containers belong to, as its row says now. */
+const composeIdentity = (compose: ComposeApi.ComposeDetail): ComposeIdentity => ({
+  composeId: compose.composeId,
+  appName: compose.appName,
+  marker: compose.description ?? "",
+});
+
+/**
+ * What the volume backup reads and writes to, read before any write: the
+ * Compose, the volume's Docker name and the destination.
+ */
 interface Admitted {
   readonly composeAppName: string;
+  readonly volumeName: string;
   readonly storage: Storage;
 }
 
@@ -647,11 +743,18 @@ const checkDestination = (destination: DestinationApi.DestinationRow) => {
 /**
  * Fail unless the target is self-hosted, the Compose is a `docker-compose`
  * file on the Dokploy server itself that holds the ownership marker of an
- * Alchemy stack, any stack, for its own id, its file declares the volume
- * and the service mounts it, and the destination passes
- * {@link checkDestination}.
+ * Alchemy stack, any stack, for its own id, and the destination passes
+ * {@link checkDestination}. To enable the volume backup, or to make it, its
+ * file must also declare the volume and the service mount it, under the
+ * Docker name state records, if any, and the service's running containers
+ * must mount that Docker volume ({@link checkMount}). A recorded volume
+ * backup can be disabled whatever the Compose now holds.
  */
-const admit = Effect.fn(function* (desired: DesiredVolumeBackup, stamp: TargetStamp) {
+const admit = Effect.fn(function* (
+  desired: DesiredVolumeBackup,
+  stamp: TargetStamp,
+  recorded: Recorded | undefined,
+) {
   if (stamp.instanceId === undefined) {
     return yield* new VolumeBackupUnsupported({ reason: "cloud", id: undefined });
   }
@@ -667,21 +770,41 @@ const admit = Effect.fn(function* (desired: DesiredVolumeBackup, stamp: TargetSt
   if (marker?.projectId !== composeId) {
     return yield* new VolumeBackupUnsupported({ reason: "unmanaged", id: composeId });
   }
-  const model = yield* parseRenderedFile(compose.composeFile).pipe(
-    Effect.catchTag("Dokploy.ComposeFileInvalid", () => Effect.undefined),
-  );
-  const reason = model === undefined ? "file" : undeclared(model, compose.appName, desired);
-  if (reason !== undefined) {
-    return yield* new VolumeBackupVolumeUndeclared({
-      composeId,
-      service: desired.service,
-      volume: desired.volume,
-      reason,
-    });
+  let volumeName = recorded?.volumeName;
+  if (desired.enabled || volumeName === undefined) {
+    const model = yield* parseRenderedFile(compose.composeFile).pipe(
+      Effect.catchTag("Dokploy.ComposeFileInvalid", () => Effect.undefined),
+    );
+    const declared =
+      model === undefined
+        ? ({ reason: "file" } as const)
+        : declaredVolume(model, compose.appName, desired);
+    if ("reason" in declared) {
+      return yield* new VolumeBackupVolumeUndeclared({
+        composeId,
+        service: desired.service,
+        volume: desired.volume,
+        reason: declared.reason,
+      });
+    }
+    const mounted = volumeName ?? declared.volumeName;
+    if (declared.volumeName !== mounted) {
+      return yield* new VolumeBackupNotMounted({
+        composeId,
+        service: desired.service,
+        volumeName: mounted,
+      });
+    }
+    volumeName = mounted;
   }
+  if (desired.enabled) yield* checkMount(composeIdentity(compose), desired.service, volumeName);
   const destination = yield* DestinationApi.one(desired.destinationId);
   yield* checkDestination(destination);
-  return { composeAppName: compose.appName, storage: storageOf(destination) } satisfies Admitted;
+  return {
+    composeAppName: compose.appName,
+    volumeName,
+    storage: storageOf(destination),
+  } satisfies Admitted;
 });
 
 /**
@@ -737,20 +860,25 @@ const retainedGeneration = Effect.fn(function* (fqn: string) {
 const listedAttributes = (
   row: VolumeBackupApi.ListedVolumeBackup,
   target: TargetStamp,
-): VolumeBackupAttributes => ({
-  volumeBackupId: row.volumeBackupId,
-  appName: row.appName,
-  composeId: row.composeId ?? "",
-  composeAppName: row.compose?.appName ?? "",
-  service: row.serviceName ?? "",
-  volume: row.volumeName,
-  destinationId: row.destinationId,
-  prefix: row.prefix,
-  schedule: row.cronExpression,
-  enabled: row.enabled === true,
-  target,
-  markerValue: row.name,
-});
+): VolumeBackupAttributes => {
+  const composeAppName = row.compose?.appName ?? "";
+  const scope = `${composeAppName}_`;
+  return {
+    volumeBackupId: row.volumeBackupId,
+    appName: row.appName,
+    composeId: row.composeId ?? "",
+    composeAppName,
+    service: row.serviceName ?? "",
+    volume: row.volumeName.startsWith(scope) ? row.volumeName.slice(scope.length) : row.volumeName,
+    volumeName: row.volumeName,
+    destinationId: row.destinationId,
+    prefix: row.prefix,
+    schedule: row.cronExpression,
+    enabled: row.enabled === true,
+    target,
+    markerValue: row.name,
+  };
+};
 
 /** Whether the volume backup exists, with a reported absence confirmed by its Compose's list. */
 const volumeBackupExists = (output: VolumeBackupAttributes) =>
@@ -794,7 +922,7 @@ const converge = Effect.fn(function* (input: {
   if (changed !== undefined) {
     return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
   }
-  const write = writeOf(desired, current.prefix, expected);
+  const write = writeOf(desired, current.volumeName, current.prefix, expected);
   // Read again right before the write that enables the job: a backup made
   // since the last read could share the folder.
   yield* checkFolder(
@@ -825,6 +953,7 @@ const converge = Effect.fn(function* (input: {
     composeAppName: admitted.composeAppName,
     service: current.service,
     volume: current.volume,
+    volumeName: current.volumeName,
     destinationId: desired.destinationId,
     prefix: current.prefix,
     schedule: desired.schedule,
@@ -838,7 +967,7 @@ const converge = Effect.fn(function* (input: {
 const drifted = Effect.fn(function* (output: VolumeBackupAttributes, desired: DesiredVolumeBackup) {
   const live = yield* findVolumeBackup(output.volumeBackupId);
   if (live === undefined || output.markerValue === undefined) return true;
-  const write = writeOf(desired, output.prefix, output.markerValue);
+  const write = writeOf(desired, output.volumeName, output.prefix, output.markerValue);
   return targetChange(live, output) !== undefined || unapplied(live, write).length > 0;
 });
 
@@ -893,6 +1022,12 @@ export const VolumeBackupProvider = () =>
         recorded.prefix,
         recorded.volumeBackupId,
       );
+      // Nor does a rollout of the Compose that leaves this backup as it
+      // is: the service must still mount the volume.
+      if (desired.enabled) {
+        const compose = yield* ComposeApi.one(recorded.composeId);
+        yield* checkMount(composeIdentity(compose), recorded.service, recorded.volumeName);
+      }
       return undefined;
     }),
 
@@ -968,7 +1103,7 @@ export const VolumeBackupProvider = () =>
       if (retained !== undefined) {
         return yield* new VolumeBackupUnsupported({ reason: "retained", id: retained });
       }
-      const admitted = yield* admit(desired, stamp);
+      const admitted = yield* admit(desired, stamp, recorded);
       const attributesOf = (
         volumeBackupId: string,
         appName: string,
@@ -982,6 +1117,7 @@ export const VolumeBackupProvider = () =>
           composeAppName: admitted.composeAppName,
           service: desired.service,
           volume: desired.volume,
+          volumeName: admitted.volumeName,
           destinationId: desired.destinationId,
           prefix,
           schedule: desired.schedule,
@@ -1022,6 +1158,7 @@ export const VolumeBackupProvider = () =>
           composeId: desired.composeId,
           service: desired.service,
           volume: desired.volume,
+          volumeName: admitted.volumeName,
           prefix,
         };
         const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
@@ -1031,7 +1168,7 @@ export const VolumeBackupProvider = () =>
         // answer is lost leaves no job running.
         const sent = yield* Effect.result(
           VolumeBackupApi.create(desired.composeId, {
-            ...writeOf(desired, prefix, attemptName(token)),
+            ...writeOf(desired, admitted.volumeName, prefix, attemptName(token)),
             enabled: false,
           }),
         );
