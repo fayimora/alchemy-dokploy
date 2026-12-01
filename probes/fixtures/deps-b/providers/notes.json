@@ -1,0 +1,114 @@
+{
+  "part": "providers",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q5",
+      "claim": "`gitlab.create`, `bitbucket.create` and `gitea.create` accept made-up values; GitLab and Bitbucket answer nothing, so the row is recovered by name from `gitProvider.getAll`; fields round-trip; reads return the secrets.",
+      "verdict": "confirmed",
+      "evidence": "`gitlab.create` 200 with an empty body; `bitbucket.create` 200 with an empty body; `gitea.create` 200 with an object with keys `giteaId`, `clientId`, `giteaUrl`, its `giteaId` the one `gitProvider.getAll` lists (`providers/gitlab.create.gitlab.json`, `providers/bitbucket.create.bitbucket.json`, `providers/gitea.create.gitea.json`). Each new row is found in `gitProvider.getAll` by `name`, which lives on the shared `git_provider` row with `providerType`, `userId`, `organizationId` and `sharedWithOrganization`; the typed row hangs under its type's key, cut down to gitlab: `gitlabId`, `applicationId`, `gitlabUrl`, `isConfigured`; bitbucket: `bitbucketId`, `bitbucketUsername`, `isConfigured`, `isDeprecated`; gitea: `giteaId`, `giteaUrl`, `clientId`, `isConfigured` (`providers/gitProvider.getAll.json`). The typed reads (`providers/gitlab.one.created.json`, `providers/bitbucket.one.created.json`, `providers/gitea.one.created.json`) return every field as sent, with the shared row under `gitProvider`. An `accessToken` sent with `gitlab.create` was dropped: the row's `accessToken` and `refreshToken` stay null until the OAuth callback fills them. `gitea.create` takes `accessToken`, `refreshToken` and `expiresAt` directly; an `expiresAt` of `4102444800` (2100) answered 400 `Error creating this Gitea provider` (`providers/gitea.create.expires-after-2038.json`), and `2000000000` (2033) was stored, because `expires_at` is a 32-bit column. Lists for pickers: `gitlab.gitlabProviders` 200 with an array of 0, ours left out, keys none (`providers/gitlab.gitlabProviders.json`); `bitbucket.bitbucketProviders` 200 with an array of 1, ours included, keys `bitbucketId`, `gitProvider` (`providers/bitbucket.bitbucketProviders.json`); `gitea.giteaProviders` 200 with an array of 1, ours included, keys `giteaId`, `gitProvider` (`providers/gitea.giteaProviders.json`); `github.githubProviders` 200 with an array of 0, keys none (`providers/github.githubProviders.json`). `gitea.getGiteaUrl` answered 200 with `\"https://gitea.alchemy-test-depb.invalid\"` (`providers/gitea.getGiteaUrl.json`). Secrets came back in plain text from: gitlab-secret in `gitlab.one`; bitbucket-app-password in `bitbucket.one`; bitbucket-api-token in `bitbucket.one`; gitea-client-secret in `gitea.one`; gitea-access-token in `gitea.one`; gitea-refresh-token in `gitea.one`; `gitProvider.getAll` returned none of them."
+    },
+    {
+      "id": "Q6",
+      "claim": "Provider updates are partial; `gitProvider.remove` deletes the shared row and its typed row goes with it by cascade, and nothing removes a typed row alone.",
+      "verdict": "confirmed",
+      "evidence": "`gitlab.update` with only its required fields (`gitlabId`, `gitProviderId`, `name`, `gitlabUrl`) answered 200 with an empty body; the rename reached the shared row and every omitted field kept its value; with a `gitProviderId` that names nothing it answered 200 with an empty body and the row's `gitProviderId` stayed the same, `gitlabUrl` `https://gitlab-moved.alchemy-test-depb.invalid`: the input's `gitProviderId` is ignored; every field: 200 with an empty body, all as sent; `bitbucket.update` with `name` only answered 500 `No values to set`, name then unchanged; with `name` and `bitbucketUsername` it answered 200 with an object, the updated Bitbucket row with its secrets (holds the app password: yes), and every omitted field kept its value; `gitea.update` with only its required fields answered 200 with an object, and every omitted field kept its value (`providers/gitlab.update.required-only.json`, `providers/gitlab.one.after-required-only.json`, `providers/gitlab.update.other-git-provider-id.json`, `providers/gitlab.update.full.json`, `providers/bitbucket.update.name-only.json`, `providers/bitbucket.update.partial.json`, `providers/gitea.update.required-only.json`). Test calls: `gitlab.testConnection` 400 `fetch failed` (`providers/gitlab.testConnection.unreachable.json`); `gitea.testConnection` 400 `fetch failed` (`providers/gitea.testConnection.unreachable.json`). `gitProvider.toggleShare` answered 200 with an object, the shared row with `sharedWithOrganization` `true` (`providers/gitProvider.toggleShare.json`). `gitProvider.remove`: gitlab: 200 with an object with keys `gitProviderId`, `name`, `providerType`, `createdAt`, `organizationId`, `userId`, `sharedWithOrganization`, then `gitlab.one` 404 `Gitlab Provider not found`; bitbucket: 200 with an object with keys `gitProviderId`, `name`, `providerType`, `createdAt`, `organizationId`, `userId`, `sharedWithOrganization`, then `bitbucket.one` 404 `Bitbucket Provider not found`; gitea: 200 with an object with keys `gitProviderId`, `name`, `providerType`, `createdAt`, `organizationId`, `userId`, `sharedWithOrganization`, then `gitea.one` 404 `Gitea Provider not found` (`providers/gitProvider.remove.gitlab.json`, `providers/gitlab.one.after-remove.gitlab.json`, `providers/gitProvider.remove.bitbucket.json`, `providers/bitbucket.one.after-remove.bitbucket.json`, `providers/gitProvider.remove.gitea.json`, `providers/gitea.one.after-remove.gitea.json`). A missing id: `gitProvider.remove` 400 `Git Provider not found` (`providers/gitProvider.remove.not-found.json`), `gitlab.one` 404 `Gitlab Provider not found`, `bitbucket.one` 404 `Bitbucket Provider not found`, `gitea.one` 404 `Gitea Provider not found`. From source: the typed tables reference `git_provider` with `onDelete: cascade`, and none of the four typed routers has a remove."
+    },
+    {
+      "id": "Q7",
+      "claim": "A GitHub connection cannot be created through the API; it can only be looked up and renamed, and its secrets are readable once it exists.",
+      "verdict": "confirmed",
+      "evidence": "`github.create` answered 404 `Not found`: there is no such procedure. With an id that names nothing: `github.one` 404 `Github Provider not found`, `github.update` 404 `Github Provider not found`, `github.testConnection` 400 `Github Provider not found` (`providers/github.one.not-found.json`, `providers/github.update.not-found.json`, `providers/github.testConnection.not-found.json`, `providers/github.create.no-such-operation.json`). From source: the only way a GitHub row is made is the GitHub App manifest flow, `GET /api/providers/github/setup?code=…&state=gh_init`, which exchanges the code with GitHub (`POST /app-manifests/{code}/conversions`) and stores the app's id, client id and secret, webhook secret and private key; the installation id arrives later on the same route with `state=gh_setup:<githubId>`. The route accepts an API key, but the code must come from GitHub, so a provider can only look a connection up. `github.update` requires `githubId`, `gitProviderId`, `name` and `githubAppName` and changes the shared row's `name` and the GitHub row's `githubAppName`. `github.one` returns `githubClientSecret`, `githubPrivateKey` and `githubWebhookSecret` to the connection's owner and to the organization's owners and admins (other members get them as null), and `gitProvider.getAll` cuts the row down to `githubId`, `githubAppName`, `githubAppId`, `githubInstallationId`, `githubUrl` and `isConfigured`. Not checked live: no GitHub account was used."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`providers`)",
+          "evidence": "gitlab-secret: `gitlab.one`; bitbucket-app-password: `bitbucket.one`, `bitbucket.update`; bitbucket-api-token: `bitbucket.one`, `bitbucket.update`; gitea-client-secret: `gitea.one`; gitea-access-token: `gitea.one`; gitea-refresh-token: `gitea.one`"
+        }
+      ]
+    }
+  ],
+  "observed": [
+    {
+      "operation": "gitea.create",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "bitbucket.update",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    },
+    {
+      "operation": "gitlab.testConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "gitea.testConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "gitlab.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "bitbucket.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "gitea.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "gitProvider.remove",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "gitlab.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "bitbucket.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "gitea.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "github.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "github.update",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "github.testConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "github.create",
+      "status": 404,
+      "code": "NOT_FOUND"
+    }
+  ],
+  "cleanup": "`project.all` returned 0, `tag.all` 0, `notification.all` 0, `gitProvider.getAll` 0 and `destination.all` 0 row(s) named `alchemy-test-depb-*` (`providers/project.all.after-cleanup.json`, `providers/tag.all.after-cleanup.json`, `providers/notification.all.after-cleanup.json`, `providers/gitProvider.getAll.after-cleanup.json`, `providers/destination.all.after-cleanup.json`). The final sweep removed 0 notification(s), 0 Git provider(s), 0 service(s), 0 destination(s) and 1 project(s). Volumes named `alchemy-test-depb-*` left: none; ports still answering: none."
+}

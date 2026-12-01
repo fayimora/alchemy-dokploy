@@ -1,0 +1,32 @@
+{
+  "operation": "bitbucket.bitbucketProviders",
+  "method": "GET",
+  "path": "/api/bitbucket.bitbucketProviders",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 325,
+  "kept": ["$[].bitbucketId", "$[].gitlabUrl", "$[].githubUrl", "$[].gitProvider.name"],
+  "sample": [
+    {
+      "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7",
+      "gitProvider": {
+        "name": "alchemy-test-depb-bitbucket-fd363a9a"
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].bitbucketId": "string",
+    "$[].gitProvider": "object",
+    "$[].gitProvider.gitProviderId": "string",
+    "$[].gitProvider.name": "string",
+    "$[].gitProvider.providerType": "string",
+    "$[].gitProvider.createdAt": "string",
+    "$[].gitProvider.organizationId": "string",
+    "$[].gitProvider.userId": "string",
+    "$[].gitProvider.sharedWithOrganization": "boolean"
+  }
+}

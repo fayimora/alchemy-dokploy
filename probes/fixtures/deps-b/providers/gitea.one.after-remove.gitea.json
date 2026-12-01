@@ -1,0 +1,33 @@
+{
+  "operation": "gitea.one",
+  "variant": "after-remove.gitea",
+  "method": "GET",
+  "path": "/api/gitea.one",
+  "request": {
+    "giteaId": "eeg8BqaBG-zxb0tlMR36L"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 137,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Gitea Provider not found",
+    "code": "NOT_FOUND",
+    "data": {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "path": "gitea.one"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

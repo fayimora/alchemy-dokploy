@@ -1,0 +1,70 @@
+{
+  "operation": "bitbucket.one",
+  "variant": "created",
+  "method": "GET",
+  "path": "/api/bitbucket.one",
+  "request": {
+    "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 563,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.bitbucketId",
+    "$.bitbucketUsername",
+    "$.bitbucketEmail",
+    "$.appPassword",
+    "$.apiToken",
+    "$.bitbucketWorkspaceName",
+    "$.gitProviderId",
+    "$.gitProvider.gitProviderId",
+    "$.gitProvider.name",
+    "$.gitProvider.providerType",
+    "$.gitProvider.userId",
+    "$.gitProvider.organizationId",
+    "$.gitProvider.sharedWithOrganization",
+    "$.gitProvider.createdAt"
+  ],
+  "sample": {
+    "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7",
+    "bitbucketUsername": "alchemy-test",
+    "bitbucketEmail": "alchemy-test@example.invalid",
+    "appPassword": "canary-<redacted>",
+    "apiToken": "canary-<redacted>",
+    "bitbucketWorkspaceName": "alchemy-test",
+    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1",
+    "gitProvider": {
+      "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1",
+      "name": "alchemy-test-depb-bitbucket-fd363a9a",
+      "providerType": "bitbucket",
+      "userId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
+      "organizationId": "Q0rhyolKxNbedLPQkai8I",
+      "sharedWithOrganization": false,
+      "createdAt": "2026-12-01T18:38:34.116Z"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.bitbucketId": "string",
+    "$.bitbucketUsername": "string",
+    "$.bitbucketEmail": "string",
+    "$.appPassword": "string",
+    "$.apiToken": "string",
+    "$.bitbucketWorkspaceName": "string",
+    "$.gitProviderId": "string",
+    "$.gitProvider": "object",
+    "$.gitProvider.gitProviderId": "string",
+    "$.gitProvider.name": "string",
+    "$.gitProvider.providerType": "string",
+    "$.gitProvider.createdAt": "string",
+    "$.gitProvider.organizationId": "string",
+    "$.gitProvider.userId": "string",
+    "$.gitProvider.sharedWithOrganization": "boolean"
+  }
+}

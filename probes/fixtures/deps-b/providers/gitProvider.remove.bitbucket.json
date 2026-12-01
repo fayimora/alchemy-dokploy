@@ -1,0 +1,38 @@
+{
+  "operation": "gitProvider.remove",
+  "variant": "bitbucket",
+  "method": "POST",
+  "path": "/api/gitProvider.remove",
+  "request": {
+    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 277,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.gitProviderId",
+    "$.name",
+    "$.providerType"
+  ],
+  "sample": {
+    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1",
+    "name": "alchemy-test-depb-bitbucket-fd363a9a-renamed",
+    "providerType": "bitbucket"
+  },
+  "fields": {
+    "$": "object",
+    "$.gitProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.userId": "string",
+    "$.sharedWithOrganization": "boolean"
+  }
+}

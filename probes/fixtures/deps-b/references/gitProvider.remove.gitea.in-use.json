@@ -1,0 +1,36 @@
+{
+  "operation": "gitProvider.remove",
+  "variant": "gitea.in-use",
+  "method": "POST",
+  "path": "/api/gitProvider.remove",
+  "request": {
+    "gitProviderId": "H8EalAPWvAVUu_FHUSMWW"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 265,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.gitProviderId",
+    "$.providerType"
+  ],
+  "sample": {
+    "gitProviderId": "H8EalAPWvAVUu_FHUSMWW",
+    "providerType": "gitea"
+  },
+  "fields": {
+    "$": "object",
+    "$.gitProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.userId": "string",
+    "$.sharedWithOrganization": "boolean"
+  }
+}

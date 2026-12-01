@@ -1,0 +1,43 @@
+{
+  "operation": "gitea.create",
+  "variant": "gitea",
+  "method": "POST",
+  "path": "/api/gitea.create",
+  "request": {
+    "name": "alchemy-test-depb-gitea-2048c3b7",
+    "giteaUrl": "https://gitea.alchemy-test-depb.invalid",
+    "giteaInternalUrl": null,
+    "redirectUri": "https://dokploy.alchemy-test-depb.invalid/api/providers/gitea/callback",
+    "clientId": "alchemy-test-client-id",
+    "clientSecret": "canary-<redacted>",
+    "accessToken": "canary-<redacted>",
+    "refreshToken": "canary-<redacted>",
+    "expiresAt": 2000000000,
+    "scopes": "repo"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 124,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.giteaId",
+    "$.clientId",
+    "$.giteaUrl"
+  ],
+  "sample": {
+    "giteaId": "eeg8BqaBG-zxb0tlMR36L",
+    "clientId": "alchemy-test-client-id",
+    "giteaUrl": "https://gitea.alchemy-test-depb.invalid"
+  },
+  "fields": {
+    "$": "object",
+    "$.giteaId": "string",
+    "$.clientId": "string",
+    "$.giteaUrl": "string"
+  }
+}

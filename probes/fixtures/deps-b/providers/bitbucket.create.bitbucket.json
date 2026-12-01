@@ -1,0 +1,22 @@
+{
+  "operation": "bitbucket.create",
+  "variant": "bitbucket",
+  "method": "POST",
+  "path": "/api/bitbucket.create",
+  "request": {
+    "name": "alchemy-test-depb-bitbucket-fd363a9a",
+    "authId": "alchemy-test-auth-id",
+    "bitbucketUsername": "alchemy-test",
+    "bitbucketEmail": "alchemy-test@example.invalid",
+    "appPassword": "canary-<redacted>",
+    "apiToken": "canary-<redacted>",
+    "bitbucketWorkspaceName": "alchemy-test"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

@@ -1,0 +1,15 @@
+{
+  "operation": "gitlab.gitlabProviders",
+  "method": "GET",
+  "path": "/api/gitlab.gitlabProviders",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$[].gitlabId", "$[].gitlabUrl", "$[].githubUrl", "$[].gitProvider.name"],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

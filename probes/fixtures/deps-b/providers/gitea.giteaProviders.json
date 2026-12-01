@@ -1,0 +1,32 @@
+{
+  "operation": "gitea.giteaProviders",
+  "method": "GET",
+  "path": "/api/gitea.giteaProviders",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 313,
+  "kept": ["$[].giteaId", "$[].gitlabUrl", "$[].githubUrl", "$[].gitProvider.name"],
+  "sample": [
+    {
+      "giteaId": "eeg8BqaBG-zxb0tlMR36L",
+      "gitProvider": {
+        "name": "alchemy-test-depb-gitea-2048c3b7"
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].giteaId": "string",
+    "$[].gitProvider": "object",
+    "$[].gitProvider.gitProviderId": "string",
+    "$[].gitProvider.name": "string",
+    "$[].gitProvider.providerType": "string",
+    "$[].gitProvider.createdAt": "string",
+    "$[].gitProvider.organizationId": "string",
+    "$[].gitProvider.userId": "string",
+    "$[].gitProvider.sharedWithOrganization": "boolean"
+  }
+}

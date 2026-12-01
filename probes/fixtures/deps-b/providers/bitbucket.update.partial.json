@@ -1,0 +1,49 @@
+{
+  "operation": "bitbucket.update",
+  "variant": "partial",
+  "method": "POST",
+  "path": "/api/bitbucket.update",
+  "request": {
+    "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7",
+    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1",
+    "name": "alchemy-test-depb-bitbucket-fd363a9a-renamed",
+    "bitbucketUsername": "alchemy-test-changed"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 287,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.bitbucketId",
+    "$.bitbucketUsername",
+    "$.bitbucketEmail",
+    "$.appPassword",
+    "$.apiToken",
+    "$.bitbucketWorkspaceName",
+    "$.gitProviderId"
+  ],
+  "sample": {
+    "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7",
+    "bitbucketUsername": "alchemy-test-changed",
+    "bitbucketEmail": "alchemy-test@example.invalid",
+    "appPassword": "canary-<redacted>",
+    "apiToken": "canary-<redacted>",
+    "bitbucketWorkspaceName": "alchemy-test",
+    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1"
+  },
+  "fields": {
+    "$": "object",
+    "$.bitbucketId": "string",
+    "$.bitbucketUsername": "string",
+    "$.bitbucketEmail": "string",
+    "$.appPassword": "string",
+    "$.apiToken": "string",
+    "$.bitbucketWorkspaceName": "string",
+    "$.gitProviderId": "string"
+  }
+}

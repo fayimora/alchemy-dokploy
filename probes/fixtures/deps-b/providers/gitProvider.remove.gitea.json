@@ -1,0 +1,38 @@
+{
+  "operation": "gitProvider.remove",
+  "variant": "gitea",
+  "method": "POST",
+  "path": "/api/gitProvider.remove",
+  "request": {
+    "gitProviderId": "6oSaALh3_RC-IFBekkT2O"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 269,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.gitProviderId",
+    "$.name",
+    "$.providerType"
+  ],
+  "sample": {
+    "gitProviderId": "6oSaALh3_RC-IFBekkT2O",
+    "name": "alchemy-test-depb-gitea-2048c3b7-renamed",
+    "providerType": "gitea"
+  },
+  "fields": {
+    "$": "object",
+    "$.gitProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.userId": "string",
+    "$.sharedWithOrganization": "boolean"
+  }
+}

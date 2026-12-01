@@ -1,0 +1,25 @@
+{
+  "operation": "gitlab.update",
+  "variant": "full",
+  "method": "POST",
+  "path": "/api/gitlab.update",
+  "request": {
+    "name": "alchemy-test-depb-gitlab-7989fb1b-full",
+    "authId": "alchemy-test-auth-id",
+    "gitlabUrl": "https://gitlab.alchemy-test-depb.invalid",
+    "gitlabInternalUrl": null,
+    "applicationId": "alchemy-test-oauth-application",
+    "secret": "canary-<redacted>",
+    "redirectUri": "https://dokploy.alchemy-test-depb.invalid/api/providers/gitlab/callback",
+    "groupName": "alchemy-test-group",
+    "gitlabId": "Td09XrPcq4xP4peBMxYsa",
+    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

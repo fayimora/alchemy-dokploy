@@ -1,0 +1,24 @@
+{
+  "operation": "gitea.update",
+  "variant": "required-only",
+  "method": "POST",
+  "path": "/api/gitea.update",
+  "request": {
+    "giteaId": "eeg8BqaBG-zxb0tlMR36L",
+    "gitProviderId": "6oSaALh3_RC-IFBekkT2O",
+    "name": "alchemy-test-depb-gitea-2048c3b7-renamed",
+    "giteaUrl": "https://gitea.alchemy-test-depb.invalid"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 16,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean"
+  }
+}

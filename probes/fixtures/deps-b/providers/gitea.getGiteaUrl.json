@@ -1,0 +1,17 @@
+{
+  "operation": "gitea.getGiteaUrl",
+  "method": "GET",
+  "path": "/api/gitea.getGiteaUrl",
+  "request": {
+    "giteaId": "eeg8BqaBG-zxb0tlMR36L"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 41,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": "https://gitea.alchemy-test-depb.invalid",
+  "fields": {
+    "$": "string"
+  }
+}

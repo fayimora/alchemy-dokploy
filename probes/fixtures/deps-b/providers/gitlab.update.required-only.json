@@ -1,0 +1,19 @@
+{
+  "operation": "gitlab.update",
+  "variant": "required-only",
+  "method": "POST",
+  "path": "/api/gitlab.update",
+  "request": {
+    "gitlabId": "Td09XrPcq4xP4peBMxYsa",
+    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR",
+    "name": "alchemy-test-depb-gitlab-7989fb1b-renamed",
+    "gitlabUrl": "https://gitlab.alchemy-test-depb.invalid"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

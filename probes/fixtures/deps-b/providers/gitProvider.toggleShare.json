@@ -1,0 +1,38 @@
+{
+  "operation": "gitProvider.toggleShare",
+  "method": "POST",
+  "path": "/api/gitProvider.toggleShare",
+  "request": {
+    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR",
+    "sharedWithOrganization": true
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 267,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.gitProviderId",
+    "$.name",
+    "$.sharedWithOrganization"
+  ],
+  "sample": {
+    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR",
+    "name": "alchemy-test-depb-gitlab-7989fb1b-full",
+    "sharedWithOrganization": true
+  },
+  "fields": {
+    "$": "object",
+    "$.gitProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.userId": "string",
+    "$.sharedWithOrganization": "boolean"
+  }
+}

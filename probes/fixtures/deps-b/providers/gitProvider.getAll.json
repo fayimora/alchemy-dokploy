@@ -1,0 +1,65 @@
+{
+  "operation": "gitProvider.getAll",
+  "method": "GET",
+  "path": "/api/gitProvider.getAll",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1425,
+  "kept": [
+    "$[].gitProviderId",
+    "$[].name",
+    "$[].providerType",
+    "$[].createdAt",
+    "$[].organizationId",
+    "$[].userId",
+    "$[].sharedWithOrganization",
+    "$[].isOwner",
+    "$[].gitlab",
+    "$[].bitbucket",
+    "$[].gitea",
+    "$[].github"
+  ],
+  "sample": [
+    {
+      "gitProviderId": "6oSaALh3_RC-IFBekkT2O",
+      "name": "alchemy-test-depb-gitea-2048c3b7",
+      "providerType": "gitea",
+      "createdAt": "2026-12-01T18:38:34.552Z",
+      "organizationId": "Q0rhyolKxNbedLPQkai8I",
+      "userId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
+      "sharedWithOrganization": false,
+      "isOwner": true,
+      "gitlab": null,
+      "bitbucket": null,
+      "gitea": {
+        "giteaId": "eeg8BqaBG-zxb0tlMR36L",
+        "giteaUrl": "https://gitea.alchemy-test-depb.invalid",
+        "clientId": "alchemy-test-client-id",
+        "isConfigured": true
+      },
+      "github": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].gitProviderId": "string",
+    "$[].name": "string",
+    "$[].providerType": "string",
+    "$[].createdAt": "string",
+    "$[].organizationId": "string",
+    "$[].userId": "string",
+    "$[].sharedWithOrganization": "boolean",
+    "$[].gitlab": "null",
+    "$[].bitbucket": "null",
+    "$[].github": "null",
+    "$[].gitea": "object",
+    "$[].gitea.giteaId": "string",
+    "$[].gitea.giteaUrl": "string",
+    "$[].gitea.clientId": "string",
+    "$[].gitea.isConfigured": "boolean",
+    "$[].isOwner": "boolean"
+  }
+}

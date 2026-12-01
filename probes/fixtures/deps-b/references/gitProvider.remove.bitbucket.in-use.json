@@ -1,0 +1,36 @@
+{
+  "operation": "gitProvider.remove",
+  "variant": "bitbucket.in-use",
+  "method": "POST",
+  "path": "/api/gitProvider.remove",
+  "request": {
+    "gitProviderId": "aqrGDPFpivv2dtHWN9yLj"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 273,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.gitProviderId",
+    "$.providerType"
+  ],
+  "sample": {
+    "gitProviderId": "aqrGDPFpivv2dtHWN9yLj",
+    "providerType": "bitbucket"
+  },
+  "fields": {
+    "$": "object",
+    "$.gitProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.userId": "string",
+    "$.sharedWithOrganization": "boolean"
+  }
+}

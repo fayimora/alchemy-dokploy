@@ -1,0 +1,36 @@
+{
+  "operation": "gitProvider.remove",
+  "variant": "gitlab.in-use",
+  "method": "POST",
+  "path": "/api/gitProvider.remove",
+  "request": {
+    "gitProviderId": "X5dq-6cx9QwB0LqOgLnhp"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 267,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.gitProviderId",
+    "$.providerType"
+  ],
+  "sample": {
+    "gitProviderId": "X5dq-6cx9QwB0LqOgLnhp",
+    "providerType": "gitlab"
+  },
+  "fields": {
+    "$": "object",
+    "$.gitProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.createdAt": "string",
+    "$.organizationId": "string",
+    "$.userId": "string",
+    "$.sharedWithOrganization": "boolean"
+  }
+}
