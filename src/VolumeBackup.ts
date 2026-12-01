@@ -918,8 +918,11 @@ const volumeBackupExists = (output: VolumeBackupAttributes) =>
 
 /**
  * Bring the volume backup to the props: read it, check the witness, the
- * target and the folder, then, unless the row already holds them, write
- * the whole volume backup with the marker in `name`, and read it back.
+ * target and the folder, then write the whole volume backup with the
+ * marker in `name`, and read it back. Every reconcile writes, also when the
+ * row already holds every field: Dokploy saves the row before it
+ * schedules the job, so a matching row does not show that an interrupted
+ * write scheduled it.
  */
 const converge = Effect.fn(function* (input: {
   readonly current: VolumeBackupAttributes;
@@ -956,20 +959,17 @@ const converge = Effect.fn(function* (input: {
     current.prefix,
     volumeBackupId,
   );
-  if (unapplied(live, write).length > 0) {
-    yield* target.assertWritable;
-    yield* VolumeBackupApi.update(volumeBackupId, write);
-    // Dokploy keeps its jobs in its own process, so this verifies the
-    // configuration, not a registered job.
-    const written = yield* readLive;
-    const moved = targetChange(written, current);
-    if (moved !== undefined) {
-      return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: moved });
-    }
-    const fields = unapplied(written, write);
-    if (fields.length > 0)
-      return yield* new VolumeBackupWriteNotApplied({ volumeBackupId, fields });
+  yield* target.assertWritable;
+  yield* VolumeBackupApi.update(volumeBackupId, write);
+  // Dokploy keeps its jobs in its own process, so this verifies the
+  // configuration, not a registered job.
+  const written = yield* readLive;
+  const moved = targetChange(written, current);
+  if (moved !== undefined) {
+    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: moved });
   }
+  const fields = unapplied(written, write);
+  if (fields.length > 0) return yield* new VolumeBackupWriteNotApplied({ volumeBackupId, fields });
   return {
     volumeBackupId,
     appName: live.appName,

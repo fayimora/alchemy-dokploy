@@ -486,6 +486,30 @@ describe("VolumeBackup interruptions", () => {
     }),
   );
 
+  test.provider(
+    "writes again a volume backup saved enabled before its job was scheduled",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.volumeBackupState.stopBeforeJob = true;
+        yield* Effect.flip(stack.deploy(declare()));
+        expect(fake.volumeBackups.get("vb1")).toMatchObject({
+          enabled: true,
+          name: markerOf(stack),
+        });
+        expect(fake.jobs.size).toBe(0);
+        yield* stack.deploy(declare());
+        expect([...fake.jobs]).toEqual(["vb1"]);
+        // The same after an update that stopped there.
+        fake.volumeBackupState.stopBeforeJob = true;
+        yield* Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" })));
+        expect(fake.volumeBackups.get("vb1")).toMatchObject({ cronExpression: "0 4 * * *" });
+        expect(fake.jobs.size).toBe(0);
+        yield* stack.deploy(declare({ schedule: "0 4 * * *" }));
+        expect([...fake.jobs]).toEqual(["vb1"]);
+      }),
+  );
+
   test.provider("finishes a volume backup whose marker write answer was lost", (stack) =>
     Effect.gen(function* () {
       reset();

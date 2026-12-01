@@ -108,7 +108,17 @@ export const fakeVolumeBackup = () => {
   const webServerBackups: Array<Record<string, unknown>> = [];
   /** The ids of the volume backups Dokploy holds a job for. */
   const jobs = new Set<string>();
-  const state = { ids: 0, role: "owner", cloud: false };
+  const state = {
+    ids: 0,
+    role: "owner",
+    cloud: false,
+    /**
+     * Whether the next update stops once it has saved the row and
+     * cancelled the job, before it schedules the job again, and its answer
+     * is lost.
+     */
+    stopBeforeJob: false,
+  };
 
   /** The row, unless it or its Compose is gone; a gone Compose took it with it. */
   const live = (volumeBackupId: string) => {
@@ -215,7 +225,13 @@ export const fakeVolumeBackup = () => {
         );
       }
       const { volumeBackupId: _, ...fields } = body;
+      // Dokploy saves the row, then cancels the job and schedules it again.
       Object.assign(row, fields);
+      if (state.stopBeforeJob) {
+        state.stopBeforeJob = false;
+        jobs.delete(row.volumeBackupId);
+        return lost;
+      }
       register(row);
       return ok({ ...row });
     },
@@ -348,7 +364,7 @@ export const fakeVolumeBackup = () => {
     destinations.clear();
     jobs.clear();
     webServerBackups.length = 0;
-    Object.assign(state, { ids: 0, role: "owner", cloud: false });
+    Object.assign(state, { ids: 0, role: "owner", cloud: false, stopBeforeJob: false });
   };
 
   return {
