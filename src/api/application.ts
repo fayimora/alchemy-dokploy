@@ -181,6 +181,38 @@ export const ApplicationDetail = Schema.Struct({
 );
 export type ApplicationDetail = typeof ApplicationDetail.Type;
 
+/** A domain of a service, as `application.one` and `compose.one` nest it, narrowed. */
+export const DomainRef = Schema.Struct({
+  domainId: Schema.String,
+  host: Schema.String,
+  https: Schema.Boolean,
+  certificateType: Schema.String,
+});
+export type DomainRef = typeof DomainRef.Type;
+
+/**
+ * The columns of an application that name other rows, and its domains.
+ * Fixtures: `deps-b/references/application.one.gitea.before.json`,
+ * `deps-a/ssh-key/application.one.after-ssh-key-remove.json`,
+ * `deps-a/registry/application.one.with-registry-id.json`.
+ */
+export const ApplicationReferences = Schema.Struct({
+  applicationId: Schema.String,
+  sourceType: Schema.String,
+  customGitSSHKeyId: Schema.NullOr(Schema.String),
+  registryId: Schema.NullOr(Schema.String),
+  buildRegistryId: Schema.NullOr(Schema.String),
+  rollbackRegistryId: Schema.NullOr(Schema.String),
+  gitlabId: Schema.NullOr(Schema.String),
+  bitbucketId: Schema.NullOr(Schema.String),
+  giteaId: Schema.NullOr(Schema.String),
+  githubId: Schema.NullOr(Schema.String),
+  serverId: Schema.NullOr(Schema.String),
+  buildServerId: Schema.NullOr(Schema.String),
+  domains: Schema.Array(DomainRef),
+});
+export type ApplicationReferences = typeof ApplicationReferences.Type;
+
 /** What `application.delete` returns, narrowed. Fixture: `application.delete.json`. */
 export const DeletedApplication = Schema.Struct({
   applicationId: Schema.String,
@@ -223,6 +255,12 @@ export const one = (applicationId: string) =>
   Dokploy.application
     .getApplication({ applicationId })
     .pipe(query("application.one", ApplicationDetail, missingApplication(applicationId)));
+
+/** What an application uses: keys, registries, Git connections, servers, and its domains. */
+export const referencesOf = (applicationId: string) =>
+  Dokploy.application
+    .getApplication({ applicationId })
+    .pipe(query("application.one", ApplicationReferences, missingApplication(applicationId)));
 
 type UpdateRequest = Dokploy.application.UpdateApplicationRequest;
 

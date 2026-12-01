@@ -1,5 +1,6 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
+import { DomainRef } from "./application.ts";
 import { BackupEntry } from "./database.ts";
 import { EnvironmentNotFound } from "./environment.ts";
 import { IdsOf, mutation, query, whenNotFound } from "./operation.ts";
@@ -210,6 +211,30 @@ export const backupsOf = (composeId: string) =>
       missingCompose(composeId),
     ),
   );
+
+/**
+ * The columns of a Compose service that name other rows, and its domains.
+ * Fixtures: `deps-b/references/compose.one.gitea.before.json`,
+ * `deps-a/ssh-key/compose.one.after-ssh-key-remove.json`.
+ */
+export const ComposeReferences = Schema.Struct({
+  composeId: Schema.String,
+  sourceType: Schema.String,
+  customGitSSHKeyId: Schema.NullOr(Schema.String),
+  gitlabId: Schema.NullOr(Schema.String),
+  bitbucketId: Schema.NullOr(Schema.String),
+  giteaId: Schema.NullOr(Schema.String),
+  githubId: Schema.NullOr(Schema.String),
+  serverId: Schema.NullOr(Schema.String),
+  domains: Schema.Array(DomainRef),
+});
+export type ComposeReferences = typeof ComposeReferences.Type;
+
+/** What a Compose service uses: keys, Git connections, servers, and its domains. */
+export const referencesOf = (composeId: string) =>
+  Dokploy.compose
+    .getCompose({ composeId })
+    .pipe(query("compose.one", ComposeReferences, missingCompose(composeId)));
 
 // The rows that go with a Compose service when it is deleted, by id only:
 // a schedule row holds its command and nests the service's env, a volume

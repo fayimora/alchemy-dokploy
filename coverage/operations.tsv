@@ -335,7 +335,7 @@ server.setupLog	GET	setupServerLog	action	no	Read setup status and log (`apps/do
 server.one	GET	getServer	resource-lifecycle	yes	Read redacted host (`apps/dokploy/server/api/routers/server.ts:222`).	missing
 server.getDefaultCommand	GET	getServerDefaultCommand	internal	yes	Setup script preview (`apps/dokploy/server/api/routers/server.ts:243`).	missing
 server.getServices	GET	getServerServices	internal	yes	Inventory services; deletion preflight (`apps/dokploy/server/api/routers/server.ts:250`).	missing
-server.all	GET	listServers	resource-lifecycle	yes	List visible hosts (`apps/dokploy/server/api/routers/server.ts:285`).	missing
+server.all	GET	listServers	resource-lifecycle	yes	List visible hosts (`apps/dokploy/server/api/routers/server.ts:285`).	implemented
 server.allForPermissions	GET	listServersForPermissions	internal	yes	Licensed permission picker (`apps/dokploy/server/api/routers/server.ts:307`).	missing
 server.count	GET	countServers	internal	yes	Host count for UI (`apps/dokploy/server/api/routers/server.ts:330`).	missing
 server.withSSHKey	GET	getServerWithSSHKey	internal	yes	Connection-target selector (`apps/dokploy/server/api/routers/server.ts:342`).	missing
