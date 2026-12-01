@@ -43,7 +43,7 @@ import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./in
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
-import { declaredVolume } from "./VolumeBackup.ts";
+import { mountedVolumeNames } from "./VolumeBackup.ts";
 
 const TYPE = "Dokploy.Compose";
 
@@ -1303,23 +1303,18 @@ const checkDependents = Effect.fn(function* (
 });
 
 /**
- * Fail with {@link ComposeVolumeBackupsAtRisk} unless `model` gives the
- * volume each enabled volume backup of the Compose tars the same Docker
- * name, under some key that the volume backup's service mounts.
+ * Fail with {@link ComposeVolumeBackupsAtRisk} unless, in `model`, the
+ * service of each enabled volume backup of the Compose, made by this
+ * provider or in the dashboard, still mounts the Docker volume it tars,
+ * whatever kind of volume that is.
  */
 const checkVolumeBackups = Effect.fn(function* (
   composeId: string,
   appName: string,
   model: ComposeModel,
 ) {
-  const volumes = Redacted.value(model.document).volumes;
-  const keys = isRecord(volumes) ? Object.keys(volumes) : [];
   const kept = (row: VolumeBackupApi.ListedVolumeBackup) =>
-    keys.some((volume) => {
-      const service = row.serviceName ?? "";
-      const declared = declaredVolume(model, appName, { composeId, service, volume });
-      return "volumeName" in declared && declared.volumeName === row.volumeName;
-    });
+    mountedVolumeNames(model, appName, row.serviceName ?? "").includes(row.volumeName);
   const volumeBackupIds = (yield* VolumeBackupApi.list("compose", composeId))
     .filter((row) => row.enabled === true && !kept(row))
     .map((row) => row.volumeBackupId);

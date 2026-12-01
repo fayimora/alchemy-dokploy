@@ -386,6 +386,41 @@ describe("VolumeBackup create, update and destroy", () => {
       expect(sent.indexOf("volumeBackups.delete")).toBeLessThan(sent.indexOf("compose.delete"));
     }),
   );
+
+  test.provider(
+    "rolls out a file whose service keeps the external volume a dashboard backup tars",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addDestination("dest1");
+        const file = (image: string, mounted: boolean) =>
+          [
+            "services:",
+            "  box:",
+            `    image: ${image}`,
+            ...(mounted ? ["    volumes:", "      - ext:/ext"] : []),
+            "volumes:",
+            "  ext:",
+            "    external: true",
+            "    name: alchemy-test-shared",
+            "",
+          ].join("\n");
+        const declared = (composeFile: string) =>
+          Compose("App", { environmentId: "e1", composeFile, rollout: { settle: "10 millis" } });
+        const app = yield* stack.deploy(declared(file("busybox:1.37", true)));
+        fake.addVolumeBackup("dash1", app.composeId, { volumeName: "alchemy-test-shared" });
+        yield* stack.deploy(declared(file("busybox:1.36", true)));
+        expect(fake.rows.get(app.composeId)!.composeFile).toContain("busybox:1.36");
+        const refused = yield* Effect.flip(stack.deploy(declared(file("busybox:1.36", false))));
+        expect(refused).toMatchObject({
+          _tag: "Dokploy.ComposeVolumeBackupsAtRisk",
+          volumeBackupIds: ["dash1"],
+        });
+        expect(fake.rows.get(app.composeId)!.composeFile).toContain("- ext:/ext");
+        fake.volumeBackups.delete("dash1");
+        yield* stack.destroy();
+      }),
+  );
 });
 
 describe("VolumeBackup interruptions", () => {

@@ -684,9 +684,17 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
   return found[0];
 });
 
-/** The Docker name Compose gives the file's top-level volume `key`, which is not external. */
-const dockerName = (appName: string, key: string, volume: unknown) =>
-  isRecord(volume) && typeof volume.name === "string" ? volume.name : `${appName}_${key}`;
+/**
+ * The Docker name Compose gives the file's top-level volume `key`: its
+ * `name`, else `key` itself when it is external, else scoped to the project.
+ */
+const dockerName = (appName: string, key: string, volume: unknown) => {
+  if (!isRecord(volume)) return `${appName}_${key}`;
+  if (typeof volume.name === "string") return volume.name;
+  if (!volume.external) return `${appName}_${key}`;
+  const legacy = isRecord(volume.external) ? volume.external.name : undefined;
+  return typeof legacy === "string" ? legacy : key;
+};
 
 /** Where a service's `volumes` entry mounts the file's named volume `key`, if it does. */
 const mountPoint = (entry: unknown, key: string) => {
@@ -730,6 +738,24 @@ export const declaredVolume = (
   // files that give the same one share the volume.
   if (!volumeName.startsWith(`${appName}_`)) return { reason: "outside" };
   return { volumeName, mountPoints };
+};
+
+/**
+ * The Docker names of the file's top-level volumes, external ones
+ * included, that `service` mounts.
+ */
+export const mountedVolumeNames = (
+  model: ComposeModel,
+  appName: string,
+  service: string,
+): ReadonlyArray<string> => {
+  const file = Redacted.value(model.document);
+  const node = isRecord(file.services) ? file.services[service] : undefined;
+  const entries: Array<unknown> = isRecord(node) && Array.isArray(node.volumes) ? node.volumes : [];
+  const volumes = isRecord(file.volumes) ? file.volumes : {};
+  return Object.entries(volumes)
+    .filter(([key]) => entries.some((entry) => mountPoint(entry, key) !== undefined))
+    .map(([key, volume]) => dockerName(appName, key, volume));
 };
 
 /**
