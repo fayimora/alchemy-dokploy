@@ -438,6 +438,19 @@ describe("Schedule workload changes", () => {
       expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
     }),
   );
+  test.provider("fails a write after which the row runs in another workload", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("schedule.update", (_body, _url, real) => {
+        const reply = real();
+        fake.schedules.get("sch1")!.serviceName = "web";
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ command: "echo next" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleOwnershipChanged", reason: "workload" });
+    }),
+  );
 });
 
 describe("Schedule refusals before any write", () => {
@@ -579,6 +592,19 @@ describe("Schedule destroy", () => {
     }),
   );
 
+  test.provider("deletes nothing moved to another workload", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.schedules.get("sch1")!.composeId = "cmp2";
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleOwnershipChanged", reason: "workload" });
+      expect(fake.schedules.size).toBe(1);
+      fake.schedules.get("sch1")!.composeId = "cmp1";
+      yield* stack.destroy();
+    }),
+  );
+
   test.provider("fails when the schedule is still there after the delete", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -714,19 +740,27 @@ describe("Schedule hooks", () => {
       expect(listed.map((item: ScheduleAttributes) => item.scheduleId)).toEqual(["sch1"]);
       expect(listed[0]).toMatchObject({ workload: { composeId: "cmp1", service: "box" } });
       expect(JSON.stringify(listed)).not.toContain(ENV_CANARY);
-      // Nuke deletes what it listed while the row still holds that marker.
-      yield* Effect.flatMap(hooks, (provider) =>
-        provider.delete({
-          id: "Nightly",
-          fqn: "Nightly",
-          instanceId: "i",
-          olds: {} as never,
-          output: listed[0]!,
-          session: {} as never,
-          bindings: [],
-          force: true,
-        } as never),
-      ).pipe(provide);
+      // Nuke deletes what it listed while the row still holds that marker
+      // and runs in the same workload.
+      const nuke = (output: ScheduleAttributes) =>
+        Effect.flatMap(hooks, (provider) =>
+          provider.delete({
+            id: "Nightly",
+            fqn: "Nightly",
+            instanceId: "i",
+            olds: {} as never,
+            output,
+            session: {} as never,
+            bindings: [],
+            force: true,
+          } as never),
+        ).pipe(provide);
+      const moved = yield* Effect.flip(
+        nuke({ ...listed[0]!, workload: { composeId: "cmp1", service: "web" } }),
+      );
+      expect(moved).toMatchObject({ _tag: "Dokploy.ScheduleOwnershipChanged", reason: "workload" });
+      expect(fake.schedules.has("sch1")).toBe(true);
+      yield* nuke(listed[0]!);
       expect([...fake.schedules.keys()]).toEqual(["sch2", "sch3", "sch4"]);
     }),
   );

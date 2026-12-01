@@ -537,7 +537,11 @@ const converge = Effect.fn(function* (input: {
     yield* ScheduleApi.update({ scheduleId, ...write });
     // The row is the only thing to read: Dokploy keeps its jobs in its own
     // process. So this verifies the configuration, not a registered job.
-    const fields = unapplied(yield* readLive, write);
+    const written = yield* readLive;
+    if (!runsIn(written, current.workload)) {
+      return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "workload" });
+    }
+    const fields = unapplied(written, write);
     if (fields.length > 0) return yield* new ScheduleWriteNotApplied({ scheduleId, fields });
   }
   return {
@@ -746,6 +750,9 @@ export const ScheduleProvider = () =>
         if (!witnessed(live.description, recorded, expected)) {
           return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "description" });
         }
+      }
+      if (!runsIn(live, recorded.workload)) {
+        return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "workload" });
       }
       yield* target.assertDeletable;
       yield* ScheduleApi.remove(scheduleId).pipe(
