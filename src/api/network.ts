@@ -1,0 +1,131 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { Data, Schema } from "effect";
+import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
+
+/** No network row with this id exists in the caller's organization. */
+export class NetworkNotFound extends Data.TaggedError("Dokploy.NetworkNotFound")<{
+  readonly networkId: string;
+}> {
+  override get message() {
+    return `Dokploy has no network ${this.networkId}.`;
+  }
+}
+
+/** Docker on the Dokploy server already has a network with this name. Nothing was created. */
+export class NetworkNameTaken extends Data.TaggedError("Dokploy.NetworkNameTaken")<{
+  readonly networkName: string;
+}> {
+  override get message() {
+    return `Docker on the Dokploy server already has a network named ${this.networkName}, so none was created. Choose another name, or leave name out to have one generated.`;
+  }
+}
+
+/** Containers are still attached to the network, so Docker refused to remove it. The row stays. */
+export class NetworkInUse extends Data.TaggedError("Dokploy.NetworkInUse")<{
+  readonly networkId: string;
+}> {
+  override get message() {
+    return `Docker refused to remove Dokploy network ${this.networkId}: containers are still attached to it. Remove or detach them, such as the Compose services that use it, then destroy again.`;
+  }
+}
+
+/** The row exists, but Docker on the server has no network with its name. */
+export class DockerNetworkMissing extends Data.TaggedError("Dokploy.DockerNetworkMissing")<{
+  readonly networkId: string;
+}> {
+  override get message() {
+    return `Docker on the Dokploy server has no network for Dokploy network ${this.networkId}.`;
+  }
+}
+
+/**
+ * A network row: `network.create`, `network.one` and `network.all` answer
+ * it (`docker/network.create.bridge.json`, `docker/network.one.bridge.json`,
+ * `docker/network.all.json`). `dockerId` stays `null` after a create.
+ */
+export const NetworkRow = Schema.Struct({
+  networkId: Schema.String,
+  name: Schema.String,
+  dockerId: Schema.NullOr(Schema.String),
+  serverId: Schema.NullOr(Schema.String),
+});
+export type NetworkRow = typeof NetworkRow.Type;
+
+/** The Docker network, from `docker network inspect` (`docker/network.inspect.bridge.json`). */
+export const DockerNetwork = Schema.Struct({
+  Id: Schema.String,
+  Name: Schema.String,
+  Driver: Schema.String,
+  Internal: Schema.Boolean,
+  Attachable: Schema.Boolean,
+  EnableIPv6: Schema.Boolean,
+});
+export type DockerNetwork = typeof DockerNetwork.Type;
+
+// `network.one` and `network.inspect` answer a missing id, or one in
+// another organization, with a 404 "Network not found"
+// (`docker/network.one.after-remove.json`); `network.remove` throws the same
+// from its lookup.
+const missing = (networkId: string) =>
+  whenNotFound(/^Network not found$/, () => new NetworkNotFound({ networkId }));
+
+/**
+ * Create the row and the Docker network on the Dokploy server. A name
+ * Docker already has is a 400 that quotes Docker's 409, and no row is left
+ * (`docker/network.create.duplicate.json`, `docker/network.create.reserved.json`).
+ */
+export const create = (input: {
+  readonly name: string;
+  readonly driver: "bridge" | "overlay";
+  readonly internal: boolean;
+  readonly attachable: boolean;
+  readonly enableIPv6: boolean;
+}) =>
+  Dokploy.network.createNetwork(input).pipe(
+    mutation(
+      "network.create",
+      NetworkRow,
+      whenBadRequest(
+        /^\(HTTP code 409\) .* already exists\b/,
+        () => new NetworkNameTaken({ networkName: input.name }),
+      ),
+    ),
+  );
+
+export const one = (networkId: string) =>
+  Dokploy.network
+    .getNetwork({ networkId })
+    .pipe(query("network.one", NetworkRow, missing(networkId)));
+
+/** The organization's rows on the Dokploy server itself, with no remote server. */
+export const all = () =>
+  Dokploy.network.listNetworks({}).pipe(query("network.all", Schema.Array(NetworkRow)));
+
+/**
+ * Inspect the Docker network that has the row's name. Docker's own 404
+ * comes back as a 400 quoting it, in the form of the create's 409.
+ */
+export const inspect = (networkId: string) =>
+  Dokploy.network.inspectNetwork({ networkId }).pipe(
+    query(
+      "network.inspect",
+      DockerNetwork,
+      missing(networkId),
+      whenBadRequest(/^\(HTTP code 404\) /, () => new DockerNetworkMissing({ networkId })),
+    ),
+  );
+
+/**
+ * Remove the Docker network by the row's name, then the row
+ * (`docker/network.remove.unused.json`). A network with containers attached
+ * is a 400 and the row stays (`docker/network.remove.in-use.json`).
+ */
+export const remove = (networkId: string) =>
+  Dokploy.network.deleteNetwork({ networkId }).pipe(
+    mutation(
+      "network.remove",
+      Schema.Struct({ networkId: Schema.String }),
+      missing(networkId),
+      whenBadRequest(/ has active endpoints\b/, () => new NetworkInUse({ networkId })),
+    ),
+  );
