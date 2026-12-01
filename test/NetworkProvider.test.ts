@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import * as State from "alchemy/State";
 import { Cause, Effect, Layer } from "effect";
@@ -200,9 +201,28 @@ const fakeNetworks = () => {
 
 const fake = fakeNetworks();
 
+/**
+ * A resource with no diff, whose attributes are therefore not known while
+ * a deploy that changes its description is planned.
+ */
+type Upstream = Resource<
+  "Test.Upstream",
+  { readonly description: string },
+  { readonly description: string },
+  never,
+  Providers
+>;
+const Upstream = Resource<Upstream>("Test.Upstream");
+
+const UpstreamProvider = () =>
+  Provider.succeed(Upstream, {
+    reconcile: ({ news }) => Effect.succeed({ description: news.description }),
+    delete: () => Effect.void,
+  });
+
 const { test } = Test.make({
-  providers: Layer.effect(Providers, Provider.collection([Network])).pipe(
-    Layer.provide(NetworkProvider()),
+  providers: Layer.effect(Providers, Provider.collection([Network, Upstream])).pipe(
+    Layer.provide(Layer.mergeAll(NetworkProvider(), UpstreamProvider())),
     Layer.provideMerge(Target.layer),
     Layer.provideMerge(fake.layer),
   ) as never,
@@ -519,6 +539,103 @@ describe("Network props not known when planned", () => {
       expect(second.internal).toBe(true);
       expect(second.networkId).not.toBe(first.networkId);
       expect(fake.rows.has(first.networkId)).toBe(false);
+    }),
+  );
+});
+
+describe("Network name not known when planned", () => {
+  /**
+   * `Shared`, whose name resolves to `name` once `Upstream`'s description
+   * does. Changing that description leaves it unknown while the deploy is
+   * planned.
+   */
+  const named = (input: {
+    readonly description: string;
+    readonly name: string | undefined;
+    readonly internal?: boolean;
+  }) =>
+    Effect.gen(function* () {
+      const upstream = yield* Upstream("Upstream", { description: input.description });
+      const name = Output.map(upstream.description, () => input.name);
+      return yield* Network("Shared", {
+        name: name as unknown as string,
+        ...(input.internal === undefined ? {} : { internal: input.internal }),
+      });
+    });
+
+  test.provider("keeps a network whose name resolves to what state records", (stack) =>
+    Effect.gen(function* () {
+      for (const name of [undefined, "alchemy-test-shared"]) {
+        fake.reset();
+        const first = yield* stack.deploy(named({ description: "first", name }));
+        expect(first.generatedName).toBe(name === undefined);
+        const second = yield* stack.deploy(named({ description: "second", name }));
+        expect(second).toEqual(first);
+        expect(fake.writes()).toEqual([`network.create ${first.name}`]);
+        yield* stack.destroy();
+      }
+    }),
+  );
+
+  test.provider("fails when it resolves to a change, which the next deploy decides", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(named({ description: "first", name: undefined }));
+      const changes = [
+        [{ name: "alchemy-test-shared" }, "name"],
+        [{ name: undefined, internal: true }, "internal"],
+      ] as const;
+      for (const [change, field] of changes) {
+        const error = yield* deployFailure(
+          stack.deploy(named({ description: `to ${field}`, ...change })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkReplacementUnplanned",
+          networkId: first.networkId,
+          field,
+        });
+        expect(fake.writes()).toEqual([`network.create ${first.name}`]);
+      }
+      // Now that the name is known, the plan replaces the network.
+      const second = yield* stack.deploy(
+        named({ description: "to internal", name: undefined, internal: true }),
+      );
+      expect(second).toMatchObject({ networkId: "net2", internal: true });
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+    }),
+  );
+
+  test.provider("fails on a gone network until its name is known, then replaces it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(named({ description: "first", name: undefined }));
+      fake.docker.delete(first.name);
+      const error = yield* deployFailure(
+        stack.deploy(named({ description: "second", name: undefined })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ObjectGone",
+        id: first.networkId,
+        replaceable: true,
+      });
+      expect(fake.writes()).toEqual([`network.create ${first.name}`]);
+      const second = yield* stack.deploy(named({ description: "second", name: undefined }));
+      expect(second.networkId).toBe("net2");
+    }),
+  );
+
+  test.provider("fails when an interrupted create's name resolves to one set", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("network.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(named({ description: "first", name: undefined })));
+      const pending = (yield* recorded(stack))!.attr;
+      const error = yield* deployFailure(
+        stack.deploy(named({ description: "second", name: "alchemy-test-shared" })),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.NetworkReplacementUnplanned", field: "name" });
+      expect(fake.writes()).toEqual([`network.create ${pending.name}`]);
+      expect((yield* recorded(stack))!.attr).toEqual(pending);
     }),
   );
 });

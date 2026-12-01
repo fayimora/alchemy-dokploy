@@ -271,18 +271,11 @@ const shapeOf = (recorded: NetworkAttributes): Shape => ({
 
 /**
  * The first field the props change from `current`, or `undefined`. A prop
- * that is not resolved yet is not compared, except that a name set in the
- * props always differs from a generated one.
+ * that is not resolved yet is not compared.
  */
 const changedField = (current: Shape, news: Input<NetworkProps>): "name" | Setting | undefined => {
   const { name } = news as { readonly name?: unknown };
-  const nameChanged =
-    name === undefined
-      ? current.name !== undefined
-      : isResolved(name)
-        ? name !== current.name
-        : current.name === undefined;
-  if (nameChanged) return "name";
+  if (isResolved(name) && name !== current.name) return "name";
   const desired = settingsOf(news as NetworkProps);
   return SETTINGS.find((key) => isResolved(desired[key]) && desired[key] !== current[key]);
 };
@@ -507,17 +500,21 @@ export const NetworkProvider = () =>
       yield* (yield* Target).bind(recorded.target);
       // There is no update: every change replaces, and a replacement creates
       // the new network before it removes the old one.
-      const named = (news as { readonly name?: unknown }).name !== undefined;
-      const replace = () =>
-        !named
-          ? Effect.succeed({ action: "replace" as const })
-          : Effect.fail(
-              new NetworkReplacementRefused({ networkName: recorded.name, reason: "fixed-name" }),
-            );
-      // Props not resolved yet are compared in reconcile, once they are.
+      const { name } = news as { readonly name?: unknown };
+      // Props not resolved yet are compared in reconcile, once they are. A
+      // name among them may turn out generated or set, so nothing that
+      // depends on it is decided before.
       const resolved = isResolved(news);
       if (resolved) yield* checkProps(news);
       const keep = resolved ? undefined : { action: "update" as const };
+      const replace = () =>
+        name === undefined
+          ? Effect.succeed({ action: "replace" as const })
+          : isResolved(name)
+            ? Effect.fail(
+                new NetworkReplacementRefused({ networkName: recorded.name, reason: "fixed-name" }),
+              )
+            : Effect.succeed(keep);
       if (isPending(recorded)) {
         // The create has not returned: it sent the props it was planned with.
         const same =
@@ -528,12 +525,12 @@ export const NetworkProvider = () =>
       const live = yield* plannedNetwork(recorded);
       if (live === undefined) {
         // Dokploy's removal of the old row tolerates Docker's 404.
-        return named
-          ? yield* new NetworkReplacementRefused({ networkName: recorded.name, reason: "gone" })
-          : { action: "replace" as const };
+        return name === undefined || !isResolved(name)
+          ? yield* replace()
+          : yield* new NetworkReplacementRefused({ networkName: recorded.name, reason: "gone" });
       }
       if (changedField(shapeOf(recorded), news) === undefined) return keep;
-      if (!named) yield* checkAttached(recorded, live);
+      if (name === undefined) yield* checkAttached(recorded, live);
       return yield* replace();
     }),
 
@@ -589,6 +586,10 @@ export const NetworkProvider = () =>
       let created: NetworkAttributes | undefined;
       let pending = recorded;
       if (pending !== undefined) {
+        // The interrupted create sent a generated name, and the props now set one.
+        if (news.name !== undefined) {
+          return yield* new NetworkReplacementUnplanned({ networkId: pending.name, field: "name" });
+        }
         created = yield* recover(pending);
       } else if (news.name === undefined) {
         // The generated name is in state before the create is sent, so an
