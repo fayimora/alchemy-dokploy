@@ -83,12 +83,21 @@ export interface Storage {
   readonly root: string;
 }
 
+/**
+ * The segments of a bucket field, as rclone reads it: leading slashes
+ * dropped, then the first segment is the bucket.
+ */
+const bucketSegments = (bucket: string) => bucket.replace(/^\/+/, "").split("/");
+
+/** The bucket a destination's bucket field names; empty when it names none. */
+export const bucketNameOf = (bucket: string) => bucketSegments(bucket)[0] ?? "";
+
 /** Split a destination's bucket field into the bucket it names and the path after it. */
 export const storageOf = (destination: {
   readonly endpoint: string;
   readonly bucket: string;
 }): Storage => {
-  const [name = "", ...path] = destination.bucket.split("/");
+  const [name = "", ...path] = bucketSegments(destination.bucket);
   return {
     key: JSON.stringify([destination.endpoint, name]),
     root: path.length === 0 ? "" : `${path.join("/")}/`,

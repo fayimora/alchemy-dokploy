@@ -1,5 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
-import { folderOf, normalizePrefix, overlap, storageOf } from "../src/internal/BackupFolder.ts";
+import {
+  bucketNameOf,
+  folderOf,
+  normalizePrefix,
+  overlap,
+  storageOf,
+} from "../src/internal/BackupFolder.ts";
 
 // Names from the retention probe (`backups/retention/s3.list.before-keeper-runs.json`):
 // the keeper wrote to `<app>/<shared>/`, and kept the sibling folder
@@ -117,6 +123,17 @@ describe("storageOf", () => {
     const outer = folderOf("orders", "/", storageOf(destination).root);
     const nested = storageOf({ ...destination, bucket: "backups/orders" });
     expect(overlap(outer, folderOf(APP, "daily", nested.root))).toBe("contains");
+  });
+
+  it("drops leading slashes from the bucket field, as rclone does", () => {
+    expect(storageOf({ ...destination, bucket: "/backups" })).toEqual(storageOf(destination));
+    expect(storageOf({ ...destination, bucket: "//backups/orders" })).toEqual({
+      key: storageOf(destination).key,
+      root: "orders/",
+    });
+    expect(bucketNameOf("/backups/orders")).toBe("backups");
+    expect(bucketNameOf("/")).toBe("");
+    expect(bucketNameOf("")).toBe("");
   });
 
   it("makes a bucket field with an empty path segment unbounded", () => {

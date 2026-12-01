@@ -10,7 +10,13 @@ import * as BackupApi from "./api/backup.ts";
 import * as DatabaseApi from "./api/database.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as ProjectApi from "./api/project.ts";
-import { folderOf, overlap, storageOf, type Storage } from "./internal/BackupFolder.ts";
+import {
+  bucketNameOf,
+  folderOf,
+  overlap,
+  storageOf,
+  type Storage,
+} from "./internal/BackupFolder.ts";
 import { readInventory } from "./internal/BackupInventory.ts";
 import { backupRun } from "./internal/Cron.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
@@ -186,6 +192,8 @@ export class BackupInvalidProps extends Data.TaggedError("Dokploy.BackupInvalidP
  *   nothing.
  * - `destination-endpoint`: the destination's endpoint has user info, a
  *   query or a fragment, which Dokploy writes to its logs as they are.
+ * - `destination-bucket`: the destination's bucket field names no bucket,
+ *   so its folder cannot be compared with other backups'.
  * - `retention`: the row has a retention count, which deletes files a run
  *   did not write.
  * - `move`: the backup would move to another database in place.
@@ -200,6 +208,7 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
     | "unmanaged"
     | "destination-flags"
     | "destination-endpoint"
+    | "destination-bucket"
     | "retention"
     | "move"
     | "retained";
@@ -221,6 +230,8 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
         return `Dokploy destination ${id} appends extra rclone flags to every upload, which could make a run report success and upload nothing, so nothing was written or run. Use a destination without extra flags; a backup already scheduled on it keeps running until the destination is fixed or the backup destroyed.`;
       case "destination-endpoint":
         return `Dokploy destination ${id} has user info, a query or a fragment in its endpoint, which Dokploy writes to its logs as they are, so nothing was written or run. Use a destination whose endpoint has none; a backup already scheduled on it keeps running until the destination is fixed or the backup destroyed.`;
+      case "destination-bucket":
+        return `Dokploy destination ${id} names no bucket in its bucket field, so its folder cannot be checked against other backups' and nothing was written or run. Set a bucket name on the destination.`;
       case "retention":
         return `Dokploy backup ${id} keeps only its newest files, which deletes files it did not write, so it was not run. Clear its retention in the dashboard, or deploy, which clears it.`;
       case "move":
@@ -557,8 +568,9 @@ interface Admitted {
 }
 
 /**
- * Fail unless the destination appends no extra rclone flags and its
- * endpoint has no user info, query or fragment.
+ * Fail unless the destination appends no extra rclone flags, its
+ * endpoint has no user info, query or fragment, and its bucket field
+ * names a bucket.
  */
 export const checkDestination = (destination: DestinationApi.DestinationRow) => {
   const id = destination.destinationId;
@@ -567,6 +579,9 @@ export const checkDestination = (destination: DestinationApi.DestinationRow) => 
   }
   if (destination.hasUnsafeEndpoint) {
     return Effect.fail(new BackupUnsupported({ reason: "destination-endpoint", id }));
+  }
+  if (bucketNameOf(destination.bucket) === "") {
+    return Effect.fail(new BackupUnsupported({ reason: "destination-bucket", id }));
   }
   return Effect.void;
 };

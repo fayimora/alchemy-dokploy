@@ -811,6 +811,27 @@ describe("Backup refusals before any write", () => {
       }),
   );
 
+  test.provider("refuses a backup next to one whose bucket field starts with a slash", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addDestination("dest2", { bucket: "/alchemy-test-bucket" });
+      fake.addBackup("theirs", "postgres", "pg1", { prefix: "/", destinationId: "dest2" });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a destination whose bucket field names no bucket", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addDestination("dest1", { bucket: "/" });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ reason: "destination-bucket", id: "dest1" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
   test.provider("allows the same folder name in another bucket", (stack) =>
     Effect.gen(function* () {
       reset();
