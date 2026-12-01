@@ -352,7 +352,8 @@ yield* Dokploy.Backup("Nightly", {
 
 - **Props.** `schedule` is read before any request the way Dokploy's backup scheduler reads it, in the server's time zone, UTC in the official image. An expression it rejects, one with no next run and one that runs more than once a minute fail with `BackupInvalidProps`. `databaseRevision` takes the database's `passwordRevision`. Dokploy's job keeps the password it was scheduled with, so a password change would leave the job dumping with the old one; a new revision rewrites the backup, which schedules the job again with the new password. It is required for MySQL, MariaDB and Mongo, whose dumps log in with a password, and optional for Postgres, whose dump logs in over `localhost`. There is no prefix, retention count or `turnOff`: the provider chooses the folder, keeps every file, and never stops the database. Another prop fails with `BackupInvalidProps` (field named), and a `backupId` with `BackupUnsupported` (reason `adoption`).
 - **What is refused.** Before any write, the database must run on the Dokploy server itself and hold an Alchemy ownership marker for its own id, from this stack or another (`BackupUnsupported`, reason `remote-server` or `unmanaged`); the target must be self-hosted (`cloud`); the destination must have no extra rclone flags (`destination-flags`), since a flag such as `--dry-run` would make every upload report success and write nothing; and its endpoint must have no user info, query or fragment (`destination-endpoint`), since Dokploy passes the endpoint to rclone as written and logs the command with only the two key flags masked.
-- **Folder.** Each backup writes to `<database appName>/<prefix>/` in its bucket, with a prefix generated once per backup. Dokploy takes the first segment of a destination's bucket field as the bucket and the rest as a path in front of that folder, so a bucket field such as `archive/orders` writes under `orders/` in `archive`; folders are compared with that path included. On every deploy, one with nothing to change included, before the create, and again right before the write that enables the job, the provider reads every backup and volume backup of the organization, and the API key's user's web-server backups, which Dokploy lists from every organization of the user, each with the storage of the destination it nests. One that writes to the same bucket in a folder that equals, contains or sits inside this one fails the deploy with `BackupFolderAtRisk`, naming their ids: its retention, now or once someone sets it, could delete this backup's dumps, or this backup's theirs. That read needs an owner or admin API key; another role fails with `BackupInventoryIncomplete`. The prefix keeps the backups this provider makes apart from each other; it does not stop someone from pointing another backup at the same folder later, which the next deploy or action refuses. Destroy does not read them, so a backup whose folder is now shared can still be deleted.
+- **Folder.** Each backup writes to `<database appName>/<prefix>/` in its bucket, with a prefix generated once per backup. Dokploy takes the first segment of a destination's bucket field as the bucket and the rest as a path in front of that folder, so a bucket field such as `archive/orders` writes under `orders/` in `archive`; folders are compared with that path included. On every deploy, one with nothing to change included, before the create, and again right before the write that enables the job, the provider reads every backup and volume backup of the organization, and the API key's user's web-server backups, which Dokploy lists from every organization of the user, each with the storage of the destination it nests. One that writes to the same bucket in a folder that equals, contains or sits inside this one fails the deploy with `BackupFolderAtRisk`, naming their ids: its retention, now or once someone sets it, could delete this backup's dumps, or this backup's theirs. That read needs an owner or admin API key; another role fails with `BackupInventoryIncomplete`. It cannot see another user's web-server backups, backups in other organizations or on other instances (but the user's own web-server backups), or anything outside Dokploy that writes to the bucket. The prefix keeps the backups this provider makes apart from each other; it does not stop someone from pointing another backup at the same folder later, which the next deploy or action refuses. Destroy does not read them, so a backup whose folder is now shared can still be deleted.
+- **Files.** Each dump is `<database appName>/<prefix>/<markerValue>-<time>.sql.gz` (`.bson.gz` for Mongo): the marker in `customName` starts every file name, so the backup's own dumps can be told from anything else in the folder.
 - **Writes.** A create sends the backup disabled, with a random token in `customName`, after the token, the database and the folder are in state. A full write follows, with every field, the ownership marker in `customName`, retention set to none and the declared `enabled`, then a read: a field the row does not hold, a retention count among them, fails with `BackupWriteNotApplied`. Every update writes the whole backup, since Dokploy schedules the job again only on a write. After an interrupted create, the backup is found again only on the declared database and only by that token, never by its name; two matches fail with `BackupOwnershipAmbiguous`, and a create whose answer is lost with no row holding the token fails with `BackupCreateUnconfirmed`. Drift repair does not make a backup gone from Dokploy again: it fails with `BackupRepairNeedsDeploy`, and a deploy makes it.
 - **Database changes.** A backup never moves to another database. A change of `database` replaces it: the new backup, in its own folder, is made before the old one is deleted. A backup under `RemovalPolicy.retain()` cannot be replaced, since the engine would keep the old one running beside the new one: the plan refuses it (`BackupUnsupported`, reason `retained`), also when the database is known only once its upstream deploys, and so is any deploy under `retain()` while an older generation of an unfinished replacement is still there, even one that changes nothing else. Remove `retain()` first, deploy the change, then add `retain()` back.
 - **Attributes.** `backupId`, `appName` (Dokploy's own name for the backup), `database`, `databaseAppName`, `destinationId`, `prefix`, `schedule`, `enabled`, `databaseName`, `databaseRevision`, `target`, `markerValue` and, until the marker is written, `attempt`. No password or key reaches attributes, a lookup, an error, a log or a span. A backup's props hold no secret, but the database's password is a prop of the database and sits in state with it, so use a state store approved for secrets.
@@ -362,12 +363,65 @@ yield* Dokploy.Backup("Nightly", {
 
 ### Backup actions
 
-Two functions act on a backup a stack deployed, for a script or a test. Deploy never calls them.
+Two functions act on a backup a stack deployed, for a script or a test. Deploy never calls them. They take the backup's resolved attributes, not what `yield* Dokploy.Backup(...)` gives inside the stack, whose fields are outputs. Return the backup from the stack, so each deploy stores its attributes in the stack's output:
 
 ```ts
-const backup = yield* Dokploy.Backup("Nightly", { ... });
-const run = yield* Dokploy.runBackup(backup); // { deploymentId, finishedAt }
-const files = yield* Dokploy.listBackupFiles(backup); // [{ name, size, modifiedAt }]
+// alchemy.run.ts
+export default Alchemy.Stack(
+  "MyStack",
+  { providers: Dokploy.providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const nightly = yield* Dokploy.Backup("Nightly", { ... });
+    return { nightly };
+  }),
+);
+```
+
+Then a separate script reads that output from the same state store and runs the actions with the Dokploy provider layer, under the same `DOKPLOY_URL` and `DOKPLOY_API_KEY`:
+
+```ts
+// run-backup.ts
+import { NodeRuntime, NodeServices } from "@effect/platform-node";
+import * as Alchemy from "alchemy";
+import * as Dokploy from "alchemy-dokploy";
+import { AuthProvidersLive } from "alchemy/Auth";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
+import { Effect, Layer } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+
+const main = Effect.gen(function* () {
+  const state = yield* yield* State.State;
+  const { nightly } = (yield* state.getOutput({ stack: "MyStack", stage: "prod" })) as {
+    readonly nightly: Dokploy.BackupAttributes;
+  };
+  const run = yield* Dokploy.runBackup(nightly); // { deploymentId, finishedAt }
+  const files = yield* Dokploy.listBackupFiles(nightly); // [{ name, size, modifiedAt }]
+  yield* Effect.log(`Run ${run.deploymentId} done; ${files.length} files`);
+});
+
+// What a stack run provides: the stack's providers and state store, and
+// what they need from Alchemy and the platform.
+const services = Layer.mergeAll(Dokploy.providers(), Alchemy.localState()).pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(
+      AuthProvidersLive,
+      SecureRandom.layerWebCrypto,
+      Layer.succeed(Stage, "prod"),
+      Layer.succeed(Stack, {
+        name: "MyStack",
+        stage: "prod",
+        resources: {},
+        bindings: {},
+        actions: {},
+      }),
+    ),
+  ),
+  Layer.provideMerge(NodeServices.layer),
+);
+
+main.pipe(Effect.provide(services), NodeRuntime.runMain);
 ```
 
 - Both read the backup on the instance and organization its attributes record, and go ahead only while it holds the recorded marker, dumps the same database, by name too, to the same destination and folder, keeps every file, and its destination has no extra rclone flags and an endpoint without user info, query or fragment (`BackupOwnershipChanged` or `BackupUnsupported` otherwise). They read the organization's backups as a deploy does, and refuse with `BackupFolderAtRisk` when another writes to a folder that overlaps this one. A destination edited in place in the dashboard keeps its id, so a new endpoint or bucket still sends the run's dump there.
