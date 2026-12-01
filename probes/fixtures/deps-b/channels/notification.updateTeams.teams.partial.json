@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateTeams",
   "request": {
-    "notificationId": "0QKvas9jEXaSsISvL1gba",
-    "teamsId": "NAP5LTcEL5gxqRbev--IL",
-    "name": "alchemy-test-depb-teams-b75cbf03-partial",
+    "notificationId": "ePZDJ_uxrnTm0D36pfF-C",
+    "teamsId": "cpCCZqPZUIPVYpuE3-eI9",
+    "name": "alchemy-test-depb-teams-c14d0d76-partial",
     "webhookUrl": "https://alchemy-test-depb.invalid/teams/canary-<redacted>"
   },
   "status": 200,

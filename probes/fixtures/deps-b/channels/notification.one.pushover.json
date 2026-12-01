@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "BltP9kUP8-zsWBK6hLZDB"
+    "notificationId": "i3EH5-jp6H7q9WCVUtV9w"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.pushover"
   ],
   "sample": {
-    "notificationId": "BltP9kUP8-zsWBK6hLZDB",
-    "name": "alchemy-test-depb-pushover-fb1825fd",
+    "notificationId": "i3EH5-jp6H7q9WCVUtV9w",
+    "name": "alchemy-test-depb-pushover-979b883c",
     "notificationType": "pushover",
-    "createdAt": "2026-12-01T18:51:54.749Z",
+    "createdAt": "2026-12-01T18:56:52.726Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -65,12 +65,12 @@
     "gotifyId": null,
     "ntfyId": null,
     "mattermostId": null,
-    "pushoverId": "J_fRsqUWthADYdwdsxJpE",
+    "pushoverId": "cHD6tmwzdWpy5q_wf4O2Y",
     "customId": null,
     "larkId": null,
     "teamsId": null,
     "pushover": {
-      "pushoverId": "J_fRsqUWthADYdwdsxJpE",
+      "pushoverId": "cHD6tmwzdWpy5q_wf4O2Y",
       "userKey": "canary-<redacted>",
       "apiToken": "canary-<redacted>",
       "priority": 0,

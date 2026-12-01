@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateDiscord",
   "request": {
-    "notificationId": "UWRegnC2dVIGE8oQrm05g",
-    "discordId": "9FS1pzkBnHbvRAIx2GOyz",
-    "name": "alchemy-test-depb-discord-560e4a5c-partial",
+    "notificationId": "hQBCsM0uHRkfNP0FKhKHJ",
+    "discordId": "taf6t3kUA0QIY0S9F8sGD",
+    "name": "alchemy-test-depb-discord-edfc0b47-partial",
     "decoration": false
   },
   "status": 200,

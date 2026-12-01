@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "UWRegnC2dVIGE8oQrm05g"
+    "notificationId": "hQBCsM0uHRkfNP0FKhKHJ"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.discord"
   ],
   "sample": {
-    "notificationId": "UWRegnC2dVIGE8oQrm05g",
-    "name": "alchemy-test-depb-discord-560e4a5c",
+    "notificationId": "hQBCsM0uHRkfNP0FKhKHJ",
+    "name": "alchemy-test-depb-discord-edfc0b47",
     "notificationType": "discord",
-    "createdAt": "2026-12-01T18:51:49.077Z",
+    "createdAt": "2026-12-01T18:56:46.789Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -59,7 +59,7 @@
     "serverThreshold": false,
     "slackId": null,
     "telegramId": null,
-    "discordId": "9FS1pzkBnHbvRAIx2GOyz",
+    "discordId": "taf6t3kUA0QIY0S9F8sGD",
     "emailId": null,
     "resendId": null,
     "gotifyId": null,
@@ -70,7 +70,7 @@
     "larkId": null,
     "teamsId": null,
     "discord": {
-      "discordId": "9FS1pzkBnHbvRAIx2GOyz",
+      "discordId": "taf6t3kUA0QIY0S9F8sGD",
       "webhookUrl": "https://alchemy-test-depb.invalid/discord/canary-<redacted>",
       "decoration": true
     }

@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/backup.manualBackupPostgres",
   "request": {
-    "backupId": "4QmLWA_Xs90k_1Dab7U-l"
+    "backupId": "c2UmVv2gMEcHgLbK9sizq"
   },
   "status": 400,
   "contentType": "application/json",

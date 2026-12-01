@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "H-T8a66YnHZ35u4kg065-"
+    "notificationId": "PPSb-DwSNbOWB0sMsm0yk"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.resend"
   ],
   "sample": {
-    "notificationId": "H-T8a66YnHZ35u4kg065-",
-    "name": "alchemy-test-depb-resend-eda96ed6",
+    "notificationId": "PPSb-DwSNbOWB0sMsm0yk",
+    "name": "alchemy-test-depb-resend-f2291df9",
     "notificationType": "resend",
-    "createdAt": "2026-12-01T18:51:51.051Z",
+    "createdAt": "2026-12-01T18:56:48.776Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -61,7 +61,7 @@
     "telegramId": null,
     "discordId": null,
     "emailId": null,
-    "resendId": "Dray-_TXb1686WEbbEzWu",
+    "resendId": "8LRpM5MrYA2ky3hi3Wh8V",
     "gotifyId": null,
     "ntfyId": null,
     "mattermostId": null,
@@ -70,7 +70,7 @@
     "larkId": null,
     "teamsId": null,
     "resend": {
-      "resendId": "Dray-_TXb1686WEbbEzWu",
+      "resendId": "8LRpM5MrYA2ky3hi3Wh8V",
       "apiKey": "canary-<redacted>",
       "fromAddress": "alchemy-test@example.invalid",
       "toAddresses": ["alchemy-test@example.invalid"]

@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "mlAQssjqMMYmmnG5t4-1I"
+    "notificationId": "92BaoneZRkZzgV2FixU0v"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.lark"
   ],
   "sample": {
-    "notificationId": "mlAQssjqMMYmmnG5t4-1I",
-    "name": "alchemy-test-depb-lark-ca5e56dc",
+    "notificationId": "92BaoneZRkZzgV2FixU0v",
+    "name": "alchemy-test-depb-lark-46097ae8",
     "notificationType": "lark",
-    "createdAt": "2026-12-01T18:51:56.538Z",
+    "createdAt": "2026-12-01T18:56:54.575Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -67,10 +67,10 @@
     "mattermostId": null,
     "pushoverId": null,
     "customId": null,
-    "larkId": "--qvem7LKsblp4YYLHvms",
+    "larkId": "I3h8oAuM94XS6p8k-UlDS",
     "teamsId": null,
     "lark": {
-      "larkId": "--qvem7LKsblp4YYLHvms",
+      "larkId": "I3h8oAuM94XS6p8k-UlDS",
       "webhookUrl": "https://alchemy-test-depb.invalid/lark/canary-<redacted>"
     }
   },

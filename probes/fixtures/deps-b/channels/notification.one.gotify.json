@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "gznb0cWVUUu68QGE5LJ8q"
+    "notificationId": "aNcQiovvcfyEF8SXZ-qPA"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.gotify"
   ],
   "sample": {
-    "notificationId": "gznb0cWVUUu68QGE5LJ8q",
-    "name": "alchemy-test-depb-gotify-dfd20f4c",
+    "notificationId": "aNcQiovvcfyEF8SXZ-qPA",
+    "name": "alchemy-test-depb-gotify-57fff17c",
     "notificationType": "gotify",
-    "createdAt": "2026-12-01T18:51:51.877Z",
+    "createdAt": "2026-12-01T18:56:49.657Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -62,7 +62,7 @@
     "discordId": null,
     "emailId": null,
     "resendId": null,
-    "gotifyId": "TuMgzgj3-7RfC2l2eoXNu",
+    "gotifyId": "cpyCJQxPBI8hogsWSLNII",
     "ntfyId": null,
     "mattermostId": null,
     "pushoverId": null,
@@ -70,7 +70,7 @@
     "larkId": null,
     "teamsId": null,
     "gotify": {
-      "gotifyId": "TuMgzgj3-7RfC2l2eoXNu",
+      "gotifyId": "cpyCJQxPBI8hogsWSLNII",
       "serverUrl": "https://gotify.alchemy-test-depb.invalid",
       "appToken": "canary-<redacted>",
       "priority": 5,

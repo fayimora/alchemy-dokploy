@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateEmail",
   "request": {
-    "notificationId": "ZRuv2j3V_XKNxTKvxh5Ot",
-    "emailId": "xPNZ3BsUcckhMyfpwzonr",
-    "name": "alchemy-test-depb-email-d5bd6e41-name"
+    "notificationId": "d44ygHWY2NiJ2jpI9IzQY",
+    "emailId": "bjdIJIjFkpghlhe8Un170",
+    "name": "alchemy-test-depb-email-1baf2984-name"
   },
   "status": 400,
   "contentType": "application/json",

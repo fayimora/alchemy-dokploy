@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.testGotifyConnection",
   "request": {
-    "serverUrl": "http://alchemy-test-depb-ntfy-4b6f5d9a/alchemy-test-depb-test-gotify-2dc51085",
+    "serverUrl": "http://alchemy-test-depb-ntfy-b1d5ec5e/alchemy-test-depb-test-gotify-aba74f16",
     "appToken": "canary-<redacted>",
     "priority": 5
   },

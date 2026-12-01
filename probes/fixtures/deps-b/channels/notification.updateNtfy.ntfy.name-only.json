@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateNtfy",
   "request": {
-    "notificationId": "pu3Z-qUoaiJdRPiPiMy_l",
-    "ntfyId": "4AxCpNfMyFh1wXJZYQyKv",
-    "name": "alchemy-test-depb-ntfy-aca83dde-name"
+    "notificationId": "Aj_-zqsyW_D6Upqzvj_06",
+    "ntfyId": "djO83wOgpBsxIQJRcR0af",
+    "name": "alchemy-test-depb-ntfy-396fc491-name"
   },
   "status": 200,
   "contentType": "application/json",

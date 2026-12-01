@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.remove",
   "request": {
-    "notificationId": "ZmrwGI5Q-av-75FF20j56"
+    "notificationId": "yd6UB2fvlhkC4ZFO6TWJs"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.slack"
   ],
   "sample": {
-    "notificationId": "ZmrwGI5Q-av-75FF20j56",
-    "name": "alchemy-test-depb-slack-561bf846-full",
+    "notificationId": "yd6UB2fvlhkC4ZFO6TWJs",
+    "name": "alchemy-test-depb-slack-1398c8c3-full",
     "notificationType": "slack",
-    "createdAt": "2026-12-01T18:51:47.251Z",
+    "createdAt": "2026-12-01T18:56:44.914Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": false,
     "appBuildError": true,
@@ -57,7 +57,7 @@
     "dokployBackup": true,
     "dockerCleanup": false,
     "serverThreshold": true,
-    "slackId": "XYR-Cav7cvvX1vvmw1pze",
+    "slackId": "u_pUpbL2dflT5Gse2pPdT",
     "telegramId": null,
     "discordId": null,
     "emailId": null,

@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.testCustomConnection",
   "request": {
-    "endpoint": "http://alchemy-test-depb-ntfy-4b6f5d9a/"
+    "endpoint": "http://alchemy-test-depb-ntfy-b1d5ec5e/"
   },
   "status": 400,
   "contentType": "application/json",

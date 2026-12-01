@@ -10,16 +10,11 @@
   "kept": ["$[].notificationId", "$[].name", "$[].notificationType", "$[].email", "$[].resend"],
   "sample": [
     {
-      "notificationId": "H-T8a66YnHZ35u4kg065-",
-      "name": "alchemy-test-depb-resend-eda96ed6-full",
-      "notificationType": "resend",
+      "notificationId": "i3EH5-jp6H7q9WCVUtV9w",
+      "name": "alchemy-test-depb-pushover-979b883c-full",
+      "notificationType": "pushover",
       "email": null,
-      "resend": {
-        "resendId": "Dray-_TXb1686WEbbEzWu",
-        "apiKey": "canary-<redacted>",
-        "fromAddress": "alchemy-test@example.invalid",
-        "toAddresses": ["alchemy-test@example.invalid"]
-      }
+      "resend": null
     }
   ],
   "fields": {
@@ -41,21 +36,16 @@
     "$[].telegramId": "null",
     "$[].discordId": "null",
     "$[].emailId": "null",
-    "$[].resendId": "string",
+    "$[].resendId": "null",
     "$[].gotifyId": "null",
     "$[].ntfyId": "null",
     "$[].mattermostId": "null",
     "$[].customId": "null",
     "$[].larkId": "null",
-    "$[].pushoverId": "null",
+    "$[].pushoverId": "string",
     "$[].teamsId": "null",
     "$[].organizationId": "string",
     "$[].email": "null",
-    "$[].resend": "object",
-    "$[].resend.resendId": "string",
-    "$[].resend.apiKey": "string",
-    "$[].resend.fromAddress": "string",
-    "$[].resend.toAddresses": "array",
-    "$[].resend.toAddresses[]": "string"
+    "$[].resend": "null"
   }
 }

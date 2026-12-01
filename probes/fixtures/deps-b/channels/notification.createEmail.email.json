@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createEmail",
   "request": {
-    "name": "alchemy-test-depb-email-d5bd6e41",
+    "name": "alchemy-test-depb-email-1baf2984",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

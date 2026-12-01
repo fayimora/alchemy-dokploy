@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createSlack",
   "request": {
-    "name": "alchemy-test-depb-duplicate-b78f166f",
+    "name": "alchemy-test-depb-duplicate-d892520d",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

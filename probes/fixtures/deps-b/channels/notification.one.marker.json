@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "BnRQJAOuAD6oBQLyRrHBa"
+    "notificationId": "0ohNBtYptTocGClxWkoGY"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.slack"
   ],
   "sample": {
-    "notificationId": "BnRQJAOuAD6oBQLyRrHBa",
-    "name": "alchemy-test-depb-marker-ca171001 stack=dev/app:Notify#1 ü mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+    "notificationId": "0ohNBtYptTocGClxWkoGY",
+    "name": "alchemy-test-depb-marker-5ef3d43c stack=dev/app:Notify#1 ü mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
     "notificationType": "slack",
-    "createdAt": "2026-12-01T18:52:00.517Z",
+    "createdAt": "2026-12-01T18:56:58.611Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -57,7 +57,7 @@
     "dokployBackup": false,
     "dockerCleanup": true,
     "serverThreshold": false,
-    "slackId": "6a4hRCTmHgH6JL0pxQHhV",
+    "slackId": "b79D5BK931d1uqSUpj3w5",
     "telegramId": null,
     "discordId": null,
     "emailId": null,
@@ -70,7 +70,7 @@
     "larkId": null,
     "teamsId": null,
     "slack": {
-      "slackId": "6a4hRCTmHgH6JL0pxQHhV",
+      "slackId": "b79D5BK931d1uqSUpj3w5",
       "webhookUrl": "https://alchemy-test-depb.invalid/slack/canary-<redacted>",
       "channel": "#alchemy-test"
     }

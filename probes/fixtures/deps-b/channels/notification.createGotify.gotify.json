@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createGotify",
   "request": {
-    "name": "alchemy-test-depb-gotify-dfd20f4c",
+    "name": "alchemy-test-depb-gotify-57fff17c",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.testCustomConnection",
   "request": {
-    "endpoint": "http://alchemy-test-depb-ntfy-4b6f5d9a/alchemy-test-depb-test-custom-d17220cf",
+    "endpoint": "http://alchemy-test-depb-ntfy-b1d5ec5e/alchemy-test-depb-test-custom-5a88b937",
     "headers": {
       "X-Title": "alchemy-test custom header",
       "X-Alchemy-Test": "canary-<redacted>"

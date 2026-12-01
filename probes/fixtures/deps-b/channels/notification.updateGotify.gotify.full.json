@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateGotify",
   "request": {
-    "notificationId": "gznb0cWVUUu68QGE5LJ8q",
-    "gotifyId": "TuMgzgj3-7RfC2l2eoXNu",
-    "name": "alchemy-test-depb-gotify-dfd20f4c-full",
+    "notificationId": "aNcQiovvcfyEF8SXZ-qPA",
+    "gotifyId": "cpyCJQxPBI8hogsWSLNII",
+    "name": "alchemy-test-depb-gotify-57fff17c-full",
     "appDeploy": false,
     "appBuildError": true,
     "databaseBackup": false,

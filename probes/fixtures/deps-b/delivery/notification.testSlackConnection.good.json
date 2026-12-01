@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.testSlackConnection",
   "request": {
-    "webhookUrl": "http://alchemy-test-depb-ntfy-4b6f5d9a/alchemy-test-depb-test-slack-fa1faa9a",
+    "webhookUrl": "http://alchemy-test-depb-ntfy-b1d5ec5e/alchemy-test-depb-test-slack-94988fc8",
     "channel": ""
   },
   "status": 200,

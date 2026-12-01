@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createMattermost",
   "request": {
-    "name": "alchemy-test-depb-mattermost-82bf4644",
+    "name": "alchemy-test-depb-mattermost-820dc0d1",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

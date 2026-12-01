@@ -27,10 +27,10 @@
   ],
   "sample": [
     {
-      "notificationId": "0QKvas9jEXaSsISvL1gba",
-      "name": "alchemy-test-depb-teams-b75cbf03-full",
+      "notificationId": "ePZDJ_uxrnTm0D36pfF-C",
+      "name": "alchemy-test-depb-teams-c14d0d76-full",
       "notificationType": "teams",
-      "createdAt": "2026-12-01T18:51:57.437Z",
+      "createdAt": "2026-12-01T18:56:55.580Z",
       "slackId": null,
       "telegramId": null,
       "discordId": null,
@@ -42,7 +42,7 @@
       "pushoverId": null,
       "customId": null,
       "larkId": null,
-      "teamsId": "NAP5LTcEL5gxqRbev--IL"
+      "teamsId": "cpCCZqPZUIPVYpuE3-eI9"
     }
   ],
   "fields": {

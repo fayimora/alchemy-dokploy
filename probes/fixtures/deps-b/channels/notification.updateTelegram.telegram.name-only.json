@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateTelegram",
   "request": {
-    "notificationId": "fU12bdSz9c_B00opaWCA_",
-    "telegramId": "RYT_mEV3YP6lyCnlEjdTY",
-    "name": "alchemy-test-depb-telegram-15869a7f-name"
+    "notificationId": "zn4cmqOPW1U08qAMaW-CH",
+    "telegramId": "D_g66HdtFRkZUc8hPBJBw",
+    "name": "alchemy-test-depb-telegram-0a1f1339-name"
   },
   "status": 400,
   "contentType": "application/json",

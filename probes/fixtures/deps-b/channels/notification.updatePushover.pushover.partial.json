@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updatePushover",
   "request": {
-    "notificationId": "BltP9kUP8-zsWBK6hLZDB",
-    "pushoverId": "J_fRsqUWthADYdwdsxJpE",
-    "name": "alchemy-test-depb-pushover-fb1825fd-partial",
+    "notificationId": "i3EH5-jp6H7q9WCVUtV9w",
+    "pushoverId": "cHD6tmwzdWpy5q_wf4O2Y",
+    "name": "alchemy-test-depb-pushover-979b883c-partial",
     "priority": 1
   },
   "status": 200,

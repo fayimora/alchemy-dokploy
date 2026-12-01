@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createTeams",
   "request": {
-    "name": "alchemy-test-depb-teams-b75cbf03",
+    "name": "alchemy-test-depb-teams-c14d0d76",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

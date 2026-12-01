@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createPushover",
   "request": {
-    "name": "alchemy-test-depb-pushover-fb1825fd",
+    "name": "alchemy-test-depb-pushover-979b883c",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

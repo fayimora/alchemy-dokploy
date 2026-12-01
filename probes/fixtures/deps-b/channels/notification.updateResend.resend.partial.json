@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateResend",
   "request": {
-    "notificationId": "H-T8a66YnHZ35u4kg065-",
-    "resendId": "Dray-_TXb1686WEbbEzWu",
-    "name": "alchemy-test-depb-resend-eda96ed6-partial",
+    "notificationId": "PPSb-DwSNbOWB0sMsm0yk",
+    "resendId": "8LRpM5MrYA2ky3hi3Wh8V",
+    "name": "alchemy-test-depb-resend-f2291df9-partial",
     "fromAddress": "alchemy-test-changed@example.invalid"
   },
   "status": 200,
