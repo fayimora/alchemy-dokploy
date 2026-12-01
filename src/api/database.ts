@@ -31,7 +31,7 @@ export const ID_FIELDS = {
 
 /** No database of this engine with this id exists in the caller's organization. */
 export class DatabaseNotFound extends Data.TaggedError("Dokploy.DatabaseNotFound")<{
-  readonly engine: Engine;
+  readonly engine: Engine | "libsql";
   readonly databaseId: string;
 }> {
   override get message() {
@@ -395,7 +395,7 @@ const DETAILS = {
 // (`postgres.one.not-found.json`, `postgres.remove.not-found.json`,
 // `mysql.one.mysql-after-remove.json`), or one naming the engine from its
 // finder, such as "Postgres not found" or "MySql not found".
-const missing = (engine: Engine, databaseId: string) =>
+export const missingDatabase = (engine: Engine | "libsql", databaseId: string) =>
   whenNotFound(
     new RegExp(`^(Service|${engine}) not found$`, "i"),
     () => new DatabaseNotFound({ engine, databaseId }),
@@ -411,7 +411,7 @@ export const one = (
 ): Effect.Effect<DatabaseDetail, DatabaseNotFound | ApiError, Dokploy.DokployOpContext> =>
   PROCEDURES[engine]
     .one(databaseId)
-    .pipe(query(`${engine}.one`, DETAILS[engine], missing(engine, databaseId)));
+    .pipe(query(`${engine}.one`, DETAILS[engine], missingDatabase(engine, databaseId)));
 
 /**
  * Create a database and its data mount row, `<appName>-data`. Dokploy
@@ -438,7 +438,7 @@ export const create = <E extends Engine>(
 export const update = (engine: Engine, databaseId: string, fields: UpdateFields) =>
   PROCEDURES[engine]
     .update(databaseId, fields)
-    .pipe(mutation(`${engine}.update`, Schema.Literal(true), missing(engine, databaseId)));
+    .pipe(mutation(`${engine}.update`, Schema.Literal(true), missingDatabase(engine, databaseId)));
 
 // The router wraps the failure of any deploy step as "Error on deploy
 // <engine>" and the step's error (`services/postgres.ts`, `deployPostgres`).
@@ -475,7 +475,7 @@ export const deploy = (engine: Engine, databaseId: string) =>
       mutation(
         `${engine}.deploy`,
         Schema.Unknown,
-        missing(engine, databaseId),
+        missingDatabase(engine, databaseId),
         deployStep(engine, databaseId),
       ),
       Effect.asVoid,
@@ -492,7 +492,7 @@ export const saveExternalPort = (engine: Engine, databaseId: string, port: numbe
     mutation(
       `${engine}.saveExternalPort`,
       Schema.Unknown,
-      missing(engine, databaseId),
+      missingDatabase(engine, databaseId),
       deployStep(engine, databaseId),
       (failure) =>
         port !== null &&
@@ -520,7 +520,7 @@ export const changePassword = (
     mutation(
       `${engine}.changePassword`,
       Schema.Literal(true),
-      missing(engine, databaseId),
+      missingDatabase(engine, databaseId),
       (failure) =>
         failure._tag === "BadRequest" &&
         failure.message.startsWith("No running container found for ")
@@ -545,7 +545,7 @@ export const changePassword = (
 export const remove = (engine: Engine, databaseId: string) =>
   PROCEDURES[engine]
     .remove(databaseId)
-    .pipe(mutation(`${engine}.remove`, Removed(engine), missing(engine, databaseId)));
+    .pipe(mutation(`${engine}.remove`, Removed(engine), missingDatabase(engine, databaseId)));
 
 /** A database as its environment lists it. */
 export interface DatabaseEntry {
@@ -571,5 +571,70 @@ export const inEnvironment = (
     engine,
     Schema.Struct({ databaseId: Schema.String, appName: Schema.String, name: Schema.String }).pipe(
       Schema.encodeKeys({ databaseId: ID_FIELDS[engine] }),
+    ),
+  );
+
+/**
+ * The engines Dokploy makes database backups of, among those this provider
+ * reads: every engine it manages but Redis, which has none, and LibSQL.
+ */
+export type EngineWithBackups = Exclude<Engine, "redis"> | "libsql";
+
+/**
+ * A backup as a database or a Compose lists it, without the destination it
+ * nests. Fixture: `backups/backup/postgres.one.with-backup.json`.
+ */
+export const BackupEntry = Schema.Struct({
+  backupId: Schema.String,
+  customName: Schema.NullOr(Schema.String),
+  prefix: Schema.String,
+  enabled: Schema.NullOr(Schema.Boolean),
+  keepLatestCount: Schema.NullOr(Schema.Number),
+  destinationId: Schema.String,
+  /** The Compose service a Compose database backup dumps; `null` for a database's own. */
+  serviceName: Schema.NullOr(Schema.String),
+});
+export type BackupEntry = typeof BackupEntry.Type;
+
+/**
+ * A database with its backups, as `<engine>.one` answers it: only its
+ * place, its marker, its organization and its database name are kept; the
+ * password and env are dropped.
+ */
+export interface DatabaseBackups {
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly serverId: string | null;
+  readonly labelsSwarm: Readonly<Record<string, string>> | null;
+  /** Postgres, MySQL and MariaDB. */
+  readonly databaseName?: string;
+  readonly environment: { readonly project: { readonly organizationId: string } };
+  readonly backups: ReadonlyArray<BackupEntry>;
+}
+
+const BackupsOf = (idField: string) =>
+  Schema.Struct({
+    databaseId: Schema.String,
+    appName: Schema.String,
+    serverId: Schema.NullOr(Schema.String),
+    labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+    databaseName: Schema.optional(Schema.String),
+    environment: Schema.Struct({ project: Schema.Struct({ organizationId: Schema.String }) }),
+    backups: Schema.Array(BackupEntry),
+  }).pipe(Schema.encodeKeys({ databaseId: idField }));
+
+/** A database's backups, by reading the database (see {@link DatabaseBackups}). */
+export const backupsOf = (
+  engine: EngineWithBackups,
+  databaseId: string,
+): Effect.Effect<DatabaseBackups, DatabaseNotFound | ApiError, Dokploy.DokployOpContext> =>
+  (engine === "libsql"
+    ? (Dokploy.libsql.getLibsql({ libsqlId: databaseId }) as SdkCall)
+    : PROCEDURES[engine].one(databaseId)
+  ).pipe(
+    query(
+      `${engine}.one`,
+      BackupsOf(engine === "libsql" ? "libsqlId" : ID_FIELDS[engine]),
+      missingDatabase(engine, databaseId),
     ),
   );

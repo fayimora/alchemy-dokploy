@@ -1,8 +1,10 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Schema, SchemaGetter } from "effect";
 import { missingApplication } from "./application.ts";
+import { BackupNotFound } from "./backup.ts";
 import { missingCompose } from "./compose.ts";
-import { query } from "./operation.ts";
+import { query, whenNotFound } from "./operation.ts";
+import { VolumeBackupNotFound } from "./volumeBackup.ts";
 
 /** An ISO time from Dokploy or Docker, decoded to milliseconds since the epoch. */
 export const Timestamp = Schema.String.check(
@@ -93,6 +95,29 @@ export const allByCompose = (composeId: string) =>
   Dokploy.deployment
     .listDeploymentsByCompose({ composeId })
     .pipe(query("deployment.allByCompose", Schema.Array(DeploymentRow), missingCompose(composeId)));
+
+/**
+ * The run rows of a backup or a volume backup, newest first. Each run, manual
+ * or scheduled, leaves one; Dokploy writes no error text on them. Fixtures:
+ * `backups/backup/deployment.allByType.*.json`,
+ * `backups/volume/deployment.allByType.*.json`. A missing backup is a 404
+ * (`findBackupById`, `findVolumeBackupById`).
+ */
+export const allByType = (type: "backup" | "volumeBackup", id: string) =>
+  Dokploy.deployment
+    .listDeploymentsByType({ id, type })
+    .pipe(
+      query(
+        "deployment.allByType",
+        Schema.Array(DeploymentRow),
+        type === "backup"
+          ? whenNotFound(/^Backup not found$/, () => new BackupNotFound({ backupId: id }))
+          : whenNotFound(
+              /^Volume backup not found$/,
+              () => new VolumeBackupNotFound({ volumeBackupId: id }),
+            ),
+      ),
+    );
 
 /** Every job in the server's deploy queue, for every service; callers filter. */
 export const queue = () =>

@@ -116,7 +116,7 @@ deployment.allByCompose	GET	listDeploymentsByCompose	action	yes	Observe Compose 
 deployment.allByServer	GET	listDeploymentsByServer	internal	yes	Server maintenance history, not service deploy waiter. `apps/dokploy/server/api/routers/deployment.ts:63`	missing
 deployment.allCentralized	GET	listDeploymentsCentralized	internal	yes	Dashboard cross-service aggregate, no stable per-resource selector. `apps/dokploy/server/api/routers/deployment.ts:75`	missing
 deployment.queueList	GET	getDeploymentQueueList	action	yes	Inspect transient deployment work. `apps/dokploy/server/api/routers/deployment.ts:89`	tested
-deployment.allByType	GET	listDeploymentsByType	action	yes	Observe selected service/job history. `apps/dokploy/server/api/routers/deployment.ts:148`	missing
+deployment.allByType	GET	listDeploymentsByType	action	yes	Observe selected service/job history. `apps/dokploy/server/api/routers/deployment.ts:148`	implemented
 deployment.killProcess	POST	killDeploymentProcess	action	yes	Signal running PID. `apps/dokploy/server/api/routers/deployment.ts:226`	missing
 deployment.removeDeployment	POST	removeDeployment	internal	yes	Delete history, not workload state. `apps/dokploy/server/api/routers/deployment.ts:262`	missing
 deployment.readLogs	GET	readDeploymentLogs	action	yes	Fetch deployment build/task log tail. `apps/dokploy/server/api/routers/deployment.ts:284`	missing
@@ -265,7 +265,7 @@ redis.rebuild	POST	rebuildRedis	action	yes	Explicit destructive volume reset and
 redis.search	GET	searchRedis	resource-lifecycle	yes	Enumerate/search scoped metadata.	missing
 redis.readLogs	GET	readRedisLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
 libsql.create	POST	createLibsql	resource-lifecycle	yes	Insert row and mount; returns true, rediscover ID; separate deploy.	missing
-libsql.one	GET	getLibsql	resource-lifecycle	yes	Read hydrated row by ID.	missing
+libsql.one	GET	getLibsql	resource-lifecycle	yes	Read hydrated row by ID.	implemented
 libsql.start	POST	startLibsql	action	yes	Scale to 1; returns previous row.	missing
 libsql.stop	POST	stopLibsql	action	yes	Scale to 0; returns previous row.	missing
 libsql.saveExternalPorts	POST	saveLibsqlExternalPorts	resource-lifecycle	yes	Manage HTTP, gRPC and admin publications; redeploy.	missing
@@ -299,10 +299,10 @@ destination.all	GET	listDestinations	resource-lifecycle	yes	Enumerate active-org
 destination.remove	POST	deleteDestination	resource-lifecycle	yes	Delete config and cascade rows, retains files.	implemented
 destination.update	POST	updateDestination	resource-lifecycle	yes	Replace stored S3 configuration fields.	missing
 volumeBackups.list	GET	listVolumeBackups	resource-lifecycle	yes	Enumerate schedules for one service.	tested
-volumeBackups.create	POST	createVolumeBackup	resource-lifecycle	yes	Create one volume schedule with optional job.	missing
-volumeBackups.one	GET	getVolumeBackup	resource-lifecycle	yes	Read hydrated schedule.	missing
-volumeBackups.delete	POST	deleteVolumeBackup	resource-lifecycle	yes	Delete row; disable first to cancel the job.	missing
-volumeBackups.update	POST	updateVolumeBackup	resource-lifecycle	yes	Write schedule/config without moving owner.	missing
+volumeBackups.create	POST	createVolumeBackup	resource-lifecycle	yes	Create one volume schedule with optional job.	implemented
+volumeBackups.one	GET	getVolumeBackup	resource-lifecycle	yes	Read hydrated schedule.	implemented
+volumeBackups.delete	POST	deleteVolumeBackup	resource-lifecycle	yes	Delete row; disable first to cancel the job.	implemented
+volumeBackups.update	POST	updateVolumeBackup	resource-lifecycle	yes	Write schedule/config without moving owner.	implemented
 volumeBackups.runManually	POST	runVolumeBackupManually	action	yes	Tar and upload now; check deployment outcome.	missing
 dockerVolume.getVolumes	GET	getDockerVolumes	resource-lifecycle	yes	Inventory for lookup/adoption only; empty can be error.	missing
 dockerVolume.getVolumesSize	GET	getDockerVolumesSize	internal	yes	Volume size telemetry only.	missing

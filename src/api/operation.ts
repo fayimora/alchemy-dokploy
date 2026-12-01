@@ -1,5 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Effect, LogLevel, References, Schema, SchemaIssue } from "effect";
+import { Effect, LogLevel, References, Schema, SchemaGetter, SchemaIssue } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -217,3 +217,12 @@ export const mutation =
 
 /** `{ success: true }`, returned by removals (`tag.remove.json`). */
 export const Success = Schema.Struct({ success: Schema.Literal(true) });
+
+/** A list of rows decoded to their `key` ids, so no other field is kept. */
+export const IdsOf = (key: string) =>
+  Schema.Array(Schema.Struct({ [key]: Schema.String })).pipe(
+    Schema.decodeTo(Schema.Array(Schema.String), {
+      decode: SchemaGetter.transform((rows) => rows.map((row) => row[key]!)),
+      encode: SchemaGetter.transform((ids) => ids.map((id) => ({ [key]: id }))),
+    }),
+  );

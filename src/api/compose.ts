@@ -1,7 +1,8 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
+import { BackupEntry } from "./database.ts";
 import { EnvironmentNotFound } from "./environment.ts";
-import { mutation, query, whenNotFound } from "./operation.ts";
+import { IdsOf, mutation, query, whenNotFound } from "./operation.ts";
 
 /** No Compose service with this id exists in the caller's organization. */
 export class ComposeNotFound extends Data.TaggedError("Dokploy.ComposeNotFound")<{
@@ -29,15 +30,6 @@ export const missingCompose = (composeId: string) =>
 /** What `compose.create` returns, narrowed to its ids. Fixture: `compose/deploy/compose.create.raw.json`. */
 export const CreatedCompose = Schema.Struct({ composeId: Schema.String, appName: Schema.String });
 export type CreatedCompose = typeof CreatedCompose.Type;
-
-// A list of rows decoded to their ids, so no other field is kept.
-const IdsOf = (key: string) =>
-  Schema.Array(Schema.Struct({ [key]: Schema.String })).pipe(
-    Schema.decodeTo(Schema.Array(Schema.String), {
-      decode: SchemaGetter.transform((rows) => rows.map((row) => row[key]!)),
-      encode: SchemaGetter.transform((ids) => ids.map((id) => ({ [key]: id }))),
-    }),
-  );
 
 // Only the number of rows is kept: a file mount holds its content.
 const Count = Schema.NullOr(Schema.Array(Schema.Unknown)).pipe(
@@ -200,6 +192,24 @@ export const remove = (composeId: string) =>
   Dokploy.compose
     .deleteCompose({ composeId, deleteVolumes: false })
     .pipe(mutation("compose.delete", Schema.Unknown, missingCompose(composeId)), Effect.asVoid);
+
+/**
+ * A Compose service's `appName` and its database backup rows, read with
+ * `compose.one`; nothing else of the row is kept. Dokploy leaves the
+ * destination's keys out of the rows (`findComposeById`).
+ */
+export const backupsOf = (composeId: string) =>
+  Dokploy.compose.getCompose({ composeId }).pipe(
+    query(
+      "compose.one",
+      Schema.Struct({
+        composeId: Schema.String,
+        appName: Schema.String,
+        backups: Schema.Array(BackupEntry),
+      }),
+      missingCompose(composeId),
+    ),
+  );
 
 // The rows that go with a Compose service when it is deleted, by id only:
 // a schedule row holds its command and nests the service's env, a volume
