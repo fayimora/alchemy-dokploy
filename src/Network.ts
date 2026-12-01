@@ -242,7 +242,7 @@ export class NetworkDeleteUnconfirmed extends Data.TaggedError("Dokploy.NetworkD
   readonly networkId: string;
 }> {
   override get message() {
-    return `Dokploy accepted the removal of network ${this.networkId}, but still has it. Run the destroy again.`;
+    return `Dokploy accepted the removal of network ${this.networkId}, but still has it. Run the deploy or destroy again.`;
   }
 }
 
@@ -381,6 +381,30 @@ const recover = Effect.fn(function* (pending: PendingCreate) {
   }
   const [row] = rows;
   return row === undefined ? undefined : yield* inspected(row, true, pending.target);
+});
+
+/**
+ * {@link recover}, except that a row Docker has no network for is stale:
+ * the create's answer was lost, and the network went before the retry, as
+ * after a cleanup that prunes unused networks. Dokploy's removal then
+ * finds no Docker network to remove and deletes only the row, after which
+ * the generated name can be created again.
+ */
+const recoverOrClear = Effect.fn(function* (pending: PendingCreate) {
+  return yield* recover(pending).pipe(
+    Effect.catchTag("Dokploy.DockerNetworkMissing", ({ networkId }) =>
+      Effect.gen(function* () {
+        yield* (yield* Target).assertDeletable;
+        yield* NetworkApi.remove(networkId).pipe(
+          Effect.catchTag("Dokploy.NetworkNotFound", () => Effect.void),
+        );
+        if ((yield* findRow(networkId)) !== undefined) {
+          return yield* new NetworkDeleteUnconfirmed({ networkId });
+        }
+        return undefined;
+      }),
+    ),
+  );
 });
 
 /**
@@ -594,7 +618,7 @@ export const NetworkProvider = () =>
         if (news.name !== undefined) {
           return yield* new NetworkReplacementUnplanned({ networkId: pending.name, field: "name" });
         }
-        created = yield* recover(pending);
+        created = yield* recoverOrClear(pending);
       } else if (news.name === undefined) {
         // The generated name is in state before the create is sent, so an
         // interrupted create is found again by it and by nothing else.
@@ -624,7 +648,7 @@ export const NetworkProvider = () =>
       const target = yield* Target;
       const recorded = output as Recorded;
       yield* target.bind(recorded.target);
-      const current = isPending(recorded) ? yield* recover(recorded) : recorded;
+      const current = isPending(recorded) ? yield* recoverOrClear(recorded) : recorded;
       if (current === undefined) return;
       const row = yield* findRow(current.networkId);
       if (row === undefined) return;

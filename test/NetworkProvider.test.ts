@@ -782,7 +782,7 @@ describe("Network ownership", () => {
       fake.foreign(pending.name.replace(/-[0-9a-f]{8}$/, "-00000000"));
       const network = yield* stack.deploy(declare());
       expect(network).toMatchObject({ networkId: "net1", name: pending.name, dockerId: "docker1" });
-      expect(fake.bodies("network.create")).toHaveLength(1);
+      expect(fake.writes()).toEqual([`network.create ${pending.name}`]);
     }),
   );
 
@@ -815,6 +815,70 @@ describe("Network ownership", () => {
         `network.create ${network.name}`,
         "network.remove net1",
       ]);
+    }),
+  );
+
+  test.provider("clears the stale row of a lost create pruned before the retry", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("network.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const pending = (yield* recorded(stack))!.attr;
+      fake.docker.delete(pending.name);
+      const network = yield* stack.deploy(declare());
+      expect(network).toMatchObject({ networkId: "net2", name: pending.name });
+      expect(fake.writes()).toEqual([
+        `network.create ${pending.name}`,
+        "network.remove net1",
+        `network.create ${pending.name}`,
+      ]);
+      expect([...fake.rows.keys()]).toEqual(["net2"]);
+    }),
+  );
+
+  test.provider("clears that stale row when the props change or the network goes", (stack) =>
+    Effect.gen(function* () {
+      const pruned = (props: NetworkProps) =>
+        Effect.gen(function* () {
+          fake.reset();
+          once("network.create", appliedThenLost);
+          yield* Effect.flip(stack.deploy(declare(props)));
+          const pending = (yield* recorded(stack))!.attr;
+          fake.docker.delete(pending.name);
+          return pending.name as string;
+        });
+      // A replacement creates the new network, then clears the old row.
+      const replaced = yield* pruned({});
+      const network = yield* stack.deploy(declare({ internal: true }));
+      expect(network).toMatchObject({ networkId: "net2", internal: true });
+      expect(fake.writes()).toEqual([
+        `network.create ${replaced}`,
+        `network.create ${network.name}`,
+        "network.remove net1",
+      ]);
+      expect([...fake.rows.keys()]).toEqual(["net2"]);
+      yield* stack.destroy();
+
+      const destroyed = yield* pruned({});
+      yield* stack.destroy();
+      expect(fake.writes()).toEqual([`network.create ${destroyed}`, "network.remove net1"]);
+      expect(fake.rows.size).toBe(0);
+      expect((yield* recorded(stack))?.attr).toBeUndefined();
+    }),
+  );
+
+  test.provider("creates nothing while the stale row is still there", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("network.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const pending = (yield* recorded(stack))!.attr;
+      fake.docker.delete(pending.name);
+      once("network.remove", () => ok({ networkId: "net1" }));
+      const error = yield* deployFailure(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.NetworkDeleteUnconfirmed", networkId: "net1" });
+      expect(fake.writes()).toEqual([`network.create ${pending.name}`, "network.remove net1"]);
+      expect((yield* recorded(stack))!.attr).toEqual(pending);
     }),
   );
 
