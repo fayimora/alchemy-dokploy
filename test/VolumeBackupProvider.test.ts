@@ -805,6 +805,41 @@ describe("VolumeBackup refusals before any write", () => {
       }),
   );
 
+  /** Compose `cmp1`, its volume `data` named `name` in its file, freshly deployed. */
+  const named = (name: string) => {
+    fake.containers.clear();
+    fake.addCompose("cmp1", {
+      composeFile: FILE.replace("  data: {}", `  data:\n    name: ${name}`),
+    });
+  };
+
+  for (const [title, name] of [
+    ["named outside the Compose's names", "uploads-data"],
+    ["named after another Compose", `${appNameOf("cmp2")}_data`],
+  ] as const) {
+    test.provider(`refuses a volume ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        named(name);
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupVolumeUndeclared",
+          reason: "outside",
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("accepts a volume named in the Compose's names", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      named(`${APP}_kept`);
+      const backup = yield* stack.deploy(declare());
+      expect(backup.volumeName).toBe(`${APP}_kept`);
+    }),
+  );
+
   test.provider("refuses a Compose whose file cannot be read", (stack) =>
     Effect.gen(function* () {
       reset();

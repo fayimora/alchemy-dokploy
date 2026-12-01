@@ -241,6 +241,9 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
  * - `service`: the file has no such service.
  * - `volume`: the file's top-level `volumes` has no such key.
  * - `external`: the volume is external, so Compose does not make it.
+ * - `outside`: the file names the volume, and its name does not start
+ *   with `<compose appName>_`, so another Compose's file can use the same
+ *   Docker volume.
  * - `mount`: the service does not mount it.
  */
 export class VolumeBackupVolumeUndeclared extends Data.TaggedError(
@@ -249,7 +252,7 @@ export class VolumeBackupVolumeUndeclared extends Data.TaggedError(
   readonly composeId: string;
   readonly service: string;
   readonly volume: string;
-  readonly reason: "file" | "service" | "volume" | "external" | "mount";
+  readonly reason: "file" | "service" | "volume" | "external" | "outside" | "mount";
 }> {
   override get message() {
     const why = {
@@ -257,6 +260,7 @@ export class VolumeBackupVolumeUndeclared extends Data.TaggedError(
       service: `the Compose file of ${this.composeId} has no service ${this.service}`,
       volume: `the Compose file of ${this.composeId} declares no named volume ${this.volume}`,
       external: `volume ${this.volume} is external, so the Compose does not make it`,
+      outside: `volume ${this.volume} has a name that does not start with the Compose's appName and an underscore, so another Compose can use the same Docker volume`,
       mount: `service ${this.service} does not mount volume ${this.volume}`,
     }[this.reason];
     return `No Dokploy volume backup was written: ${why}. A volume backup reads only a named volume the service mounts and the file declares. Change the file, or remove the volume backup; one already made can also be set to enabled: false.`;
@@ -670,7 +674,11 @@ export const declaredVolume = (
   if (isRecord(volume) && volume.external) return { reason: "external" };
   const entries = Array.isArray(service.volumes) ? service.volumes : [];
   if (!entries.some((entry) => mounts(entry, target.volume))) return { reason: "mount" };
-  return { volumeName: dockerName(appName, target.volume, volume) };
+  const volumeName = dockerName(appName, target.volume, volume);
+  // A name of the file's own is not scoped to the project: two Compose
+  // files that give the same one share the volume.
+  if (!volumeName.startsWith(`${appName}_`)) return { reason: "outside" };
+  return { volumeName };
 };
 
 /**
