@@ -233,7 +233,7 @@ export class NetworkReplacementUnplanned extends Data.TaggedError(
   readonly field: "name" | Setting;
 }> {
   override get message() {
-    return `The ${this.field} prop of Dokploy network ${this.networkId} was not known when the deploy was planned, and resolved to another value than state records. The network was not changed. Deploy again: the plan then sees the change and replaces the network.`;
+    return `The ${this.field} prop of Dokploy network ${this.networkId} was not known when the deploy was planned, and resolved to another value than state records. The network was not changed. Deploy again: the plan then sees the change, and replaces a network with a generated name or refuses one with a name set.`;
   }
 }
 
