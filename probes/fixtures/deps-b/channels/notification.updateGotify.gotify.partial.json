@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateGotify",
+  "variant": "gotify.partial",
+  "method": "POST",
+  "path": "/api/notification.updateGotify",
+  "request": {
+    "notificationId": "I0whecGdfs63g5lRhWrah",
+    "gotifyId": "3NP2W2gbVMbsNuGauxyOd",
+    "name": "alchemy-test-depb-gotify-0697a0ba-partial",
+    "priority": 6
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

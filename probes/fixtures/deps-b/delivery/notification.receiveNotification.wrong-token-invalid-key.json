@@ -1,0 +1,27 @@
+{
+  "operation": "notification.receiveNotification",
+  "variant": "wrong-token-invalid-key",
+  "method": "POST",
+  "path": "/api/notification.receiveNotification",
+  "request": {
+    "ServerType": "Dokploy",
+    "Type": "CPU",
+    "Value": 99,
+    "Threshold": 1,
+    "Message": "alchemy-test",
+    "Timestamp": "2026-12-01T18:38:23.625Z",
+    "Token": "canary-<redacted>"
+  },
+  "status": 401,
+  "contentType": "application/json; charset=utf-8",
+  "emptyBody": false,
+  "bodyBytes": 26,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Unauthorized"
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string"
+  }
+}

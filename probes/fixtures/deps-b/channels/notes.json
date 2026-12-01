@@ -1,0 +1,228 @@
+{
+  "part": "channels",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q1",
+      "claim": "Dokploy has twelve channel types, each with its own create; create answers nothing, update answers nothing, the new row is found by name in `notification.all`, and `name` holds a marker.",
+      "verdict": "confirmed",
+      "evidence": "12 creates (`notification.createSlack`, `notification.createTelegram`, `notification.createDiscord`, `notification.createEmail`, `notification.createResend`, `notification.createGotify`, `notification.createNtfy`, `notification.createMattermost`, `notification.createPushover`, `notification.createCustom`, `notification.createLark`, `notification.createTeams`) each answered 200 with an empty body (`channels/notification.createSlack.slack.json`, `channels/notification.createTelegram.telegram.json`, `channels/notification.createDiscord.discord.json`, `channels/notification.createEmail.email.json`, `channels/notification.createResend.resend.json`, `channels/notification.createGotify.gotify.json`, `channels/notification.createNtfy.ntfy.json`, `channels/notification.createMattermost.mattermost.json`, `channels/notification.createPushover.pushover.json`, `channels/notification.createCustom.custom.json`, `channels/notification.createLark.lark.json`, `channels/notification.createTeams.teams.json`). The row is found in `notification.all` by name; it lists the organization's rows newest first, each with its channel's id column (`channels/notification.all.json`). Each type's row has the eight event switches (`appDeploy`, `appBuildError`, `databaseBackup`, `volumeBackup`, `dokployRestart`, `dokployBackup`, `dockerCleanup`, `serverThreshold`) and the channel under its own key; the channel keys are: slack: `slackId`, `webhookUrl`, `channel`; telegram: `telegramId`, `botToken`, `chatId`, `messageThreadId`; discord: `discordId`, `webhookUrl`, `decoration`; email: `emailId`, `smtpServer`, `smtpPort`, `username`, `password`, `fromAddress`, `toAddresses`; resend: `resendId`, `apiKey`, `fromAddress`, `toAddresses`; gotify: `gotifyId`, `serverUrl`, `appToken`, `priority`, `decoration`; ntfy: `ntfyId`, `serverUrl`, `topic`, `accessToken`, `priority`; mattermost: `mattermostId`, `webhookUrl`, `channel`, `username`; pushover: `pushoverId`, `userKey`, `apiToken`, `priority`, `retry`, `expire`; custom: `customId`, `endpoint`, `headers`; lark: `larkId`, `webhookUrl`; teams: `teamsId`, `webhookUrl` (`channels/notification.one.slack.json`, `channels/notification.one.telegram.json`, `channels/notification.one.discord.json`, `channels/notification.one.email.json`, `channels/notification.one.resend.json`, `channels/notification.one.gotify.json`, `channels/notification.one.ntfy.json`, `channels/notification.one.mattermost.json`, `channels/notification.one.pushover.json`, `channels/notification.one.custom.json`, `channels/notification.one.lark.json`, `channels/notification.one.teams.json`). Every field sent came back as sent. Updates answered 200 with an empty body. Two creates with one name both answered (200 with an empty body, `channels/notification.createSlack.duplicate-name.json`) and 2 rows then had that name, so a name is not unique. A 359-character name with spaces, `=`, `/`, `:`, `#` and `ü` came back exactly (`channels/notification.one.marker.json`)."
+    },
+    {
+      "id": "Q2",
+      "claim": "Reads return channel secrets (tokens, webhook URLs, SMTP passwords, header values) in plain text.",
+      "verdict": "confirmed",
+      "evidence": "Of 15 made-up secrets, 15 came back in plain text: slack-webhook in `notification.all`, `notification.one`; telegram-bot-token in `notification.all`, `notification.one`; discord-webhook in `notification.all`, `notification.one`; email-password in `notification.all`, `notification.one`, `notification.getEmailProviders`; resend-api-key in `notification.all`, `notification.one`, `notification.getEmailProviders`; gotify-app-token in `notification.all`, `notification.one`; ntfy-access-token in `notification.all`, `notification.one`; mattermost-webhook in `notification.all`, `notification.one`; pushover-user-key in `notification.all`, `notification.one`; pushover-api-token in `notification.all`, `notification.one`; custom-header in `notification.all`, `notification.one`; lark-webhook in `notification.all`, `notification.one`; lark-webhook-changed in `notification.one`; teams-webhook in `notification.all`, `notification.one`; teams-webhook-changed in `notification.one`. `notification.one` and `notification.all` return the whole channel row (`channels/notification.one.slack.json`, `channels/notification.all.json`); `notification.getEmailProviders` returns every row of the organization with its `email` and `resend` rows, password and API key included (`channels/notification.getEmailProviders.json`). `notification.remove` answers 200 with an object, with keys `notificationId`, `name`, `appDeploy`, `appBuildError`, `databaseBackup`, `volumeBackup`, `dokployRestart`, `dokployBackup`, `dockerCleanup`, `serverThreshold`, `notificationType`, `createdAt`, `slackId`, `telegramId`, `discordId`, `emailId`, `resendId`, `gotifyId`, `ntfyId`, `mattermostId`, `customId`, `larkId`, `pushoverId`, `teamsId`, `organizationId` (`channels/notification.remove.slack.json`)."
+    },
+    {
+      "id": "Q4",
+      "claim": "Update is partial for every type: omitted fields keep their values; the channel type cannot change in place; remove answers the deleted row.",
+      "verdict": "partly",
+      "evidence": "Name plus one channel field: slack 200 with an empty body, rest kept; telegram 200 with an empty body, rest kept; discord 200 with an empty body, rest kept; email 200 with an empty body, rest kept; resend 200 with an empty body, rest kept; gotify 200 with an empty body, rest kept; ntfy 200 with an empty body, differs: `accessToken` (sent \"canary-<redacted>\", read null); mattermost 200 with an empty body, rest kept; pushover 200 with an empty body, rest kept; custom 200 with an empty body, rest kept; lark 200 with an empty body, rest kept; teams 200 with an empty body, rest kept (`channels/notification.updateSlack.slack.partial.json`, `channels/notification.updateTelegram.telegram.partial.json`, `channels/notification.updateDiscord.discord.partial.json`, `channels/notification.updateEmail.email.partial.json`, `channels/notification.updateResend.resend.partial.json`, `channels/notification.updateGotify.gotify.partial.json`, `channels/notification.updateNtfy.ntfy.partial.json`, `channels/notification.updateMattermost.mattermost.partial.json`, `channels/notification.updatePushover.pushover.partial.json`, `channels/notification.updateCustom.custom.partial.json`, `channels/notification.updateLark.lark.partial.json`, `channels/notification.updateTeams.teams.partial.json`). Name only: slack 500 `No values to set`, name then unchanged; telegram 400 `Error updating the notification`, name then unchanged; discord 400 `Error updating the notification`, name then unchanged; email 400 `Error updating the notification`, name then unchanged; resend 400 `Error updating the notification`, name then unchanged; gotify 500 `No values to set`, name then unchanged; ntfy 200 with an empty body, name then changed; mattermost 500 `No values to set`, name then unchanged; pushover 500 `No values to set`, name then unchanged; custom 500 `No values to set`, name then unchanged; lark 500 `No values to set`, name then unchanged; teams 500 `No values to set`, name then unchanged (`channels/notification.updateSlack.slack.name-only.json`, `channels/notification.updateTelegram.telegram.name-only.json`, `channels/notification.updateDiscord.discord.name-only.json`, `channels/notification.updateEmail.email.name-only.json`, `channels/notification.updateResend.resend.name-only.json`, `channels/notification.updateGotify.gotify.name-only.json`, `channels/notification.updateNtfy.ntfy.name-only.json`, `channels/notification.updateMattermost.mattermost.name-only.json`, `channels/notification.updatePushover.pushover.name-only.json`, `channels/notification.updateCustom.custom.name-only.json`, `channels/notification.updateLark.lark.name-only.json`, `channels/notification.updateTeams.teams.name-only.json`). Every field with new values and every event switch flipped: slack 200 with an empty body, all as sent; telegram 200 with an empty body, all as sent; discord 200 with an empty body, all as sent; email 200 with an empty body, all as sent; resend 200 with an empty body, all as sent; gotify 200 with an empty body, all as sent; ntfy 200 with an empty body, all as sent; mattermost 200 with an empty body, all as sent; pushover 200 with an empty body, all as sent; custom 200 with an empty body, all as sent; lark 200 with an empty body, all as sent; teams 200 with an empty body, all as sent (`channels/notification.updateSlack.slack.full.json`, `channels/notification.updateTelegram.telegram.full.json`, `channels/notification.updateDiscord.discord.full.json`, `channels/notification.updateEmail.email.full.json`, `channels/notification.updateResend.resend.full.json`, `channels/notification.updateGotify.gotify.full.json`, `channels/notification.updateNtfy.ntfy.full.json`, `channels/notification.updateMattermost.mattermost.full.json`, `channels/notification.updatePushover.pushover.full.json`, `channels/notification.updateCustom.custom.full.json`, `channels/notification.updateLark.lark.full.json`, `channels/notification.updateTeams.teams.full.json`). `notification.updateGotify` on the ntfy row, with its ntfy channel id as `gotifyId`, answered 401 `You are not authorized to update this notification` (`channels/notification.updateGotify.type-change.json`); the row then had type `ntfy` and `gotify` `null`. `notification.updateNtfy` with the slack row's channel id answered 401 `You are not authorized to update this notification` (`channels/notification.updateNtfy.other-channel-id.json`). An id that names nothing: `notification.one` 404 `Notification not found` (`channels/notification.one.not-found.json`); updates Slack 404 `Notification not found`, Telegram 400 `Error updating the notification`, Discord 400 `Error updating the notification`, Email 400 `Error updating the notification`, Resend 400 `Error updating the notification`, Gotify 404 `Notification not found`, Ntfy 404 `Notification not found`, Mattermost 404 `Notification not found`, Pushover 404 `Notification not found`, Custom 404 `Notification not found`, Lark 404 `Notification not found`, Teams 404 `Notification not found`; `notification.remove` 400 `Notification not found` (`channels/notification.remove.not-found.json`). Remove answered 200 with an object for all 12 rows; `notification.one` then answered 404 `Notification not found` (`channels/notification.one.after-remove.json`). From source: remove deletes the `notification` row only, and the foreign key runs from it to the channel row, so the channel row (secrets included) stays in the database with nothing pointing at it; no operation reads or removes it."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Notification channels",
+      "items": [
+        {
+          "topic": "Test calls to unreachable hosts",
+          "evidence": "Each test call takes the channel fields, not a row id, so it tests values before any row exists: slack 400 `Failed to send slack notification fetch failed`; telegram not sent: it calls api.telegram.org with the bot token; discord 400 `Failed to send discord notification fetch failed`; email 400 `Failed to send email notification getaddrinfo ENOTFOUND smtp.alchemy-test-depb.invalid`; resend not sent: it calls the Resend API with the key; gotify 400 `Error testing the notification`; ntfy 400 `Error testing the notification: fetch failed`; mattermost 400 `Error testing the notification`; pushover not sent: it calls api.pushover.net with the token; custom 400 `fetch failed`; lark 200 with `true`; teams 400 `Failed to send Teams notification fetch failed` (`channels/notification.testSlackConnection.slack.unreachable.json`, `channels/notification.testDiscordConnection.discord.unreachable.json`, `channels/notification.testEmailConnection.email.unreachable.json`, `channels/notification.testGotifyConnection.gotify.unreachable.json`, `channels/notification.testNtfyConnection.ntfy.unreachable.json`, `channels/notification.testMattermostConnection.mattermost.unreachable.json`, `channels/notification.testCustomConnection.custom.unreachable.json`, `channels/notification.testLarkConnection.lark.unreachable.json`, `channels/notification.testTeamsConnection.teams.unreachable.json`)."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`channels`)",
+          "evidence": "slack-webhook: `notification.all`, `notification.one`; telegram-bot-token: `notification.all`, `notification.one`; discord-webhook: `notification.all`, `notification.one`; email-password: `notification.all`, `notification.one`, `notification.getEmailProviders`; resend-api-key: `notification.all`, `notification.one`, `notification.getEmailProviders`; gotify-app-token: `notification.all`, `notification.one`; ntfy-access-token: `notification.all`, `notification.one`; mattermost-webhook: `notification.all`, `notification.one`; pushover-user-key: `notification.all`, `notification.one`; pushover-api-token: `notification.all`, `notification.one`; custom-header: `notification.all`, `notification.one`; lark-webhook: `notification.all`, `notification.one`; lark-webhook-changed: `notification.one`; teams-webhook: `notification.all`, `notification.one`; teams-webhook-changed: `notification.one`"
+        }
+      ]
+    }
+  ],
+  "observed": [
+    {
+      "operation": "notification.updateSlack",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    },
+    {
+      "operation": "notification.testSlackConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateTelegram",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateDiscord",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.testDiscordConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateEmail",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.testEmailConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateResend",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateGotify",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    },
+    {
+      "operation": "notification.testGotifyConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.testNtfyConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateMattermost",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    },
+    {
+      "operation": "notification.testMattermostConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updatePushover",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    },
+    {
+      "operation": "notification.updateCustom",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    },
+    {
+      "operation": "notification.testCustomConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateLark",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    },
+    {
+      "operation": "notification.updateTeams",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    },
+    {
+      "operation": "notification.testTeamsConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateGotify",
+      "status": 401,
+      "code": "UNAUTHORIZED"
+    },
+    {
+      "operation": "notification.updateNtfy",
+      "status": 401,
+      "code": "UNAUTHORIZED"
+    },
+    {
+      "operation": "notification.updateSlack",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.updateTelegram",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateDiscord",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateEmail",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateResend",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.updateGotify",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.updateNtfy",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.updateMattermost",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.updatePushover",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.updateCustom",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.updateLark",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.updateTeams",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.remove",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    }
+  ],
+  "cleanup": "`project.all` returned 0, `tag.all` 0, `notification.all` 0, `gitProvider.getAll` 0 and `destination.all` 0 row(s) named `alchemy-test-depb-*` (`channels/project.all.after-cleanup.json`, `channels/tag.all.after-cleanup.json`, `channels/notification.all.after-cleanup.json`, `channels/gitProvider.getAll.after-cleanup.json`, `channels/destination.all.after-cleanup.json`). The final sweep removed 3 notification(s), 0 Git provider(s), 0 service(s), 0 destination(s) and 1 project(s). Volumes named `alchemy-test-depb-*` left: none; ports still answering: none."
+}

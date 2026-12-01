@@ -1,0 +1,21 @@
+{
+  "operation": "notification.testNtfyConnection",
+  "variant": "unknown-token",
+  "method": "POST",
+  "path": "/api/notification.testNtfyConnection",
+  "request": {
+    "serverUrl": "http://alchemy-test-depb-ntfy-e000102f",
+    "topic": "alchemy-test-depb-test-60d9c137",
+    "accessToken": "canary-<redacted>",
+    "priority": 3
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

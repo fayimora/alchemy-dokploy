@@ -1,0 +1,35 @@
+{
+  "operation": "notification.updateGotify",
+  "variant": "gotify.not-found",
+  "method": "POST",
+  "path": "/api/notification.updateGotify",
+  "request": {
+    "notificationId": "alchemy-test-depb-missing-id",
+    "gotifyId": "alchemy-test-depb-missing-id",
+    "name": "alchemy-test-depb-missing"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 151,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Notification not found",
+    "code": "NOT_FOUND",
+    "data": {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "path": "notification.updateGotify"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

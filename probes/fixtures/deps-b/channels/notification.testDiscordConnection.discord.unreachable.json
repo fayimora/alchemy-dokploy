@@ -1,0 +1,34 @@
+{
+  "operation": "notification.testDiscordConnection",
+  "variant": "discord.unreachable",
+  "method": "POST",
+  "path": "/api/notification.testDiscordConnection",
+  "request": {
+    "webhookUrl": "https://alchemy-test-depb.invalid/discord/canary-<redacted>",
+    "decoration": true
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 190,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Failed to send discord notification fetch failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "notification.testDiscordConnection"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

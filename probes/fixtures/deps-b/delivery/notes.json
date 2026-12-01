@@ -1,0 +1,66 @@
+{
+  "part": "delivery",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q3",
+      "claim": "Against a local ntfy server, a successful deploy sends `appDeploy`, a failed one `appBuildError` and a failed backup `databaseBackup`, only to channels with that switch on, and an unreachable channel does not fail the deploy.",
+      "verdict": "confirmed",
+      "evidence": "Five channels: ntfy, custom and slack (pointed at ntfy topics) with `appDeploy`, `appBuildError`, `databaseBackup` and `volumeBackup` on, an ntfy channel with every switch off, and a custom channel to an unreachable host with the same switches on. Deploying `traefik/whoami:v1.11`: the deploy ended `done` and new messages were ntfy/custom/slack/silent: ntfy 1 (`Build Success`), custom 1 (`{\"title\":\"Build Success\",\"message\":\"Build completed successfully\",\"projectName\":\"alchemy-test-depb-delivery\",\"applicatio`), slack 1 (`{\"channel\":\"\",\"attachments\":[{\"color\":\"#00FF00\",\"pretext\":\":white_check_mark: *Build Success*\",\"fields\":[{\"title\":\"Proje`), silent 0, the first 0.0 s after the row was final (`delivery/ntfy.app-deploy.json`). Deploying `traefik/whoami:alchemy-test-no-such-tag`: the deploy ended `error`, then ntfy 1 (`Build Failed`), custom 1 (`{\"title\":\"Build Error\",\"message\":\"Build failed with errors\",\"projectName\":\"alchemy-test-depb-delivery\",\"applicationName\"`), slack 1 (`{\"channel\":\"\",\"attachments\":[{\"color\":\"#FF0000\",\"pretext\":\":warning: *Build Failed*\",\"fields\":[{\"title\":\"Project\",\"value`), silent 0 (0.0 s; `delivery/ntfy.app-build-error.json`). A manual backup to an endpoint that does not resolve answered 400 `Command execution failed: Command failed: [command omitted]` (`delivery/backup.manualBackupPostgres.unreachable-destination.json`), then ntfy 1 (`Database Backup Failed`), custom 1 (`{\"title\":\"Database Backup Failed\",\"message\":\"Database backup failed\",\"projectName\":\"alchemy-test-depb-delivery\",\"applica`), slack 1 (`{\"channel\":\"\",\"attachments\":[{\"color\":\"#FF0000\",\"pretext\":\":x: *Database Backup Failed*\",\"fields\":[{\"title\":\"Error Messa`), silent 0 (0.0 s; `delivery/ntfy.database-backup.json`); the messages hold none of the destination's keys or the database password. The silent channel received 0 message(s) in all. `notification.receiveNotification`, the server threshold hook, answered 400 `Error sending the notification` to a token that matches nothing (`delivery/notification.receiveNotification.wrong-token.json`) and 401 `Unauthorized` with an invalid API key as well (`delivery/notification.receiveNotification.wrong-token-invalid-key.json`); from source it is a public procedure that checks only its token, yet an invalid key is refused before it runs. From source: `dokployRestart` is sent once when Dokploy starts, to every organization's channels; `dockerCleanup` only from the daily cleanup job (`50 23 * * *`) when docker cleanup is enabled, to the organization of the first `owner` member found; `volumeBackup` after each volume backup run; `dokployBackup` after a backup of Dokploy's own database; `serverThreshold` when the metrics agent posts to `receiveNotification` with the server's metrics token, but for the Dokploy server itself it looks channels up with `organizationId` `\"\"`, so no channel ever matches. A Compose deploy sends the same `appDeploy` and `appBuildError` messages as an application. Channels are organization-wide: a channel hears every service of the organization, and nothing scopes it to a project."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Delivery",
+      "items": [
+        {
+          "topic": "Test calls against a live server",
+          "evidence": "`notification.testNtfyConnection` answered 200 with `true` (`delivery/notification.testNtfyConnection.good.json`) and the topic then held 1 message(s): `Test Notification`. With an access token ntfy does not know it answered 200 with `true` (`delivery/notification.testNtfyConnection.unknown-token.json`): this ntfy server has no access control, so it ignores the token. A topic path ntfy refuses gave 200 with `true` (`delivery/notification.testNtfyConnection.bad-topic.json`). `notification.testCustomConnection` answered 200 with `true` (`delivery/notification.testCustomConnection.good.json`); ntfy received 1 message(s), the JSON body `{\"title\":\"Test Notification\",\"message\":\"Hi, From Dokploy 👋\",\"timestamp\":\"2026-12-01T18:38:00.274Z\"}` with the title from the configured `X-Title` header: `alchemy-test custom header`. A custom endpoint that answers 400 gave 400 `Failed to send custom notification: Bad Request` (`delivery/notification.testCustomConnection.rejected.json`). `notification.testSlackConnection` to an ntfy topic answered 200 with `true` (`delivery/notification.testSlackConnection.good.json`), body `{\"channel\":\"\",\"text\":\"Hi, From Dokploy 👋\"}`. `notification.testGotifyConnection` pointed at ntfy, which is not Gotify, answered 200 with `true` (`delivery/notification.testGotifyConnection.ntfy-not-gotify.json`): a test only checks for a 2xx answer. Messages: `delivery/ntfy.test-messages.json`."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`delivery`)",
+          "evidence": "custom-header: `notification.all`; destination-access-key: `destination.create`, `destination.all`, `destination.remove`; destination-secret-key: `destination.create`, `destination.all`, `destination.remove`; postgres-password: `postgres.create`, `postgres.deploy`, `postgres.one`, `postgres.remove`"
+        }
+      ]
+    }
+  ],
+  "observed": [
+    {
+      "operation": "notification.testCustomConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "backup.manualBackupPostgres",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.receiveNotification",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.receiveNotification",
+      "status": 401,
+      "code": ""
+    },
+    {
+      "operation": "dockerVolume.removeVolume",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    },
+    {
+      "operation": "dockerVolume.removeVolume",
+      "status": 500,
+      "code": "INTERNAL_SERVER_ERROR"
+    }
+  ],
+  "cleanup": "`project.all` returned 0, `tag.all` 0, `notification.all` 0, `gitProvider.getAll` 0 and `destination.all` 0 row(s) named `alchemy-test-depb-*` (`delivery/project.all.after-cleanup.json`, `delivery/tag.all.after-cleanup.json`, `delivery/notification.all.after-cleanup.json`, `delivery/gitProvider.getAll.after-cleanup.json`, `delivery/destination.all.after-cleanup.json`). The final sweep removed 5 notification(s), 0 Git provider(s), 3 service(s), 1 destination(s) and 1 project(s). Volumes named `alchemy-test-depb-*` left: none; ports still answering: none."
+}

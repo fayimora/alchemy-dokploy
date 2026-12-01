@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateCustom",
+  "variant": "custom.partial",
+  "method": "POST",
+  "path": "/api/notification.updateCustom",
+  "request": {
+    "notificationId": "oU3owaxJKrxNijfi73UzZ",
+    "customId": "vZSUq8x2viW4BxXJlIzwJ",
+    "name": "alchemy-test-depb-custom-91cb55c5-partial",
+    "endpoint": "https://alchemy-test-depb.invalid/custom-changed"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

@@ -1,0 +1,35 @@
+{
+  "operation": "notification.testMattermostConnection",
+  "variant": "mattermost.unreachable",
+  "method": "POST",
+  "path": "/api/notification.testMattermostConnection",
+  "request": {
+    "webhookUrl": "https://alchemy-test-depb.invalid/hooks/canary-<redacted>",
+    "channel": "alchemy-test",
+    "username": "alchemy-test"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 175,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Error testing the notification",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "notification.testMattermostConnection"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

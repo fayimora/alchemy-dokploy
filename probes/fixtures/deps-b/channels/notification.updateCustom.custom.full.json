@@ -1,0 +1,49 @@
+{
+  "operation": "notification.updateCustom",
+  "variant": "custom.full",
+  "method": "POST",
+  "path": "/api/notification.updateCustom",
+  "request": {
+    "notificationId": "oU3owaxJKrxNijfi73UzZ",
+    "customId": "vZSUq8x2viW4BxXJlIzwJ",
+    "name": "alchemy-test-depb-custom-91cb55c5-full",
+    "appDeploy": false,
+    "appBuildError": true,
+    "databaseBackup": false,
+    "volumeBackup": true,
+    "dokployRestart": true,
+    "dokployBackup": true,
+    "dockerCleanup": false,
+    "serverThreshold": true,
+    "endpoint": "https://alchemy-test-depb.invalid/custom",
+    "headers": {
+      "X-Alchemy-Test": "canary-<redacted>"
+    }
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

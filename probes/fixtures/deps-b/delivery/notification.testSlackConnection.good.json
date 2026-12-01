@@ -1,0 +1,19 @@
+{
+  "operation": "notification.testSlackConnection",
+  "variant": "good",
+  "method": "POST",
+  "path": "/api/notification.testSlackConnection",
+  "request": {
+    "webhookUrl": "http://alchemy-test-depb-ntfy-e000102f/alchemy-test-depb-test-slack-deb46219",
+    "channel": ""
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

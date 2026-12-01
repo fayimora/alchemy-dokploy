@@ -1,0 +1,54 @@
+{
+  "operation": "notification.updateTeams",
+  "variant": "teams.name-only",
+  "method": "POST",
+  "path": "/api/notification.updateTeams",
+  "request": {
+    "notificationId": "R6zoP71YEEuNrQYo-YWiE",
+    "teamsId": "cvt_TwK-e_4ueLDLCX3Rg",
+    "name": "alchemy-test-depb-teams-dd83a04d-name"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 168,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": {
+    "message": "No values to set",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "notification.updateTeams"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

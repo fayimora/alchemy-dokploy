@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateSlack",
+  "variant": "slack.partial",
+  "method": "POST",
+  "path": "/api/notification.updateSlack",
+  "request": {
+    "notificationId": "yGyj20n2b9U-imRVKT2UI",
+    "slackId": "qzGIdhTWSU7lce4kmWJcW",
+    "name": "alchemy-test-depb-slack-1a6163df-partial",
+    "channel": "#alchemy-test-changed"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

@@ -1,0 +1,33 @@
+{
+  "operation": "backup.manualBackupPostgres",
+  "variant": "unreachable-destination",
+  "method": "POST",
+  "path": "/api/backup.manualBackupPostgres",
+  "request": {
+    "backupId": "dxhmSNJbfXXcMVrztLl4H"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 196,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Command execution failed: Command failed: [command omitted]\n",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "backup.manualBackupPostgres"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

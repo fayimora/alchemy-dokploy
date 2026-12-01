@@ -1,0 +1,33 @@
+{
+  "ntfy": [
+    {
+      "title": "Build Failed",
+      "tags": ["warning"],
+      "priority": 3,
+      "attachment": false,
+      "body": "🛠️Project: alchemy-test-depb-delivery\n⚙️Application: alchemy-test-depb-app\n❔Type: application\n🕒Date: 12/1/2026, 6:38:08 PM\n⚠️Error:\nInitializing deployment\nPulling traefik/whoami:alchemy-test-no-such-tag\nError response from daemon: manifest for traefik/whoami:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown\n❌ Pulling image failed",
+      "bodyLength": 355
+    }
+  ],
+  "custom": [
+    {
+      "title": "",
+      "tags": [],
+      "priority": 3,
+      "attachment": false,
+      "body": "{\"title\":\"Build Error\",\"message\":\"Build failed with errors\",\"projectName\":\"alchemy-test-depb-delivery\",\"applicationName\":\"alchemy-test-depb-app\",\"applicationType\":\"application\",\"errorMessage\":\"Initializing deployment\\nPulling traefik/whoami:alchemy-test-no-such-tag\\nError response from daemon: manifest for traefik/whoami:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown\\n❌ Pulling image failed\",\"buildLink\":\"http://46.225.66.205:3000/dashboard/project/CpDZGdsKjKQ0dFQ8Xjbbo/environment/IuCDOmy3oKnQNHOmILR0z/services/application/DgF5XGM1z1DDEL6xszbwc?tab=deployments\",\"timestamp\":\"2026-12-01T18:38:08.226Z\",\"date\":\"12/1/2026, 6:38:08 PM\",\"status\":\"error\",\"type\":\"build\"}",
+      "bodyLength": 694
+    }
+  ],
+  "slack": [
+    {
+      "title": "",
+      "tags": [],
+      "priority": 3,
+      "attachment": false,
+      "body": "{\"channel\":\"\",\"attachments\":[{\"color\":\"#FF0000\",\"pretext\":\":warning: *Build Failed*\",\"fields\":[{\"title\":\"Project\",\"value\":\"alchemy-test-depb-delivery\",\"short\":true},{\"title\":\"Application\",\"value\":\"alchemy-test-depb-app\",\"short\":true},{\"title\":\"Type\",\"value\":\"application\",\"short\":true},{\"title\":\"Time\",\"value\":\"12/1/2026, 6:38:08 PM\",\"short\":true},{\"title\":\"Error\",\"value\":\"```Initializing deployment\\nPulling traefik/whoami:alchemy-test-no-such-tag\\nError response from daemon: manifest for traefik/whoami:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown\\n❌ Pulling image failed```\",\"short\":false},{\"title\":\"Details\",\"value\":\"<http://46.225.66.205:3000/dashboard/project/CpDZGdsKjKQ0dFQ8Xjbbo/environment/IuCDOmy3oKnQNHOmILR0z/services/application/DgF5XGM1z1DDEL6xszbwc?tab=dep…",
+      "bodyLength": 871
+    }
+  ],
+  "silent": []
+}

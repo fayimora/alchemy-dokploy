@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateDiscord",
+  "variant": "discord.partial",
+  "method": "POST",
+  "path": "/api/notification.updateDiscord",
+  "request": {
+    "notificationId": "HrNmG0JSVuSntgIRJ_xSu",
+    "discordId": "xT5qOXjdfzXEUnuZrRz3p",
+    "name": "alchemy-test-depb-discord-ba7b1ba1-partial",
+    "decoration": false
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

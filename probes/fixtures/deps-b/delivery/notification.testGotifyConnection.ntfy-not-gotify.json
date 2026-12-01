@@ -1,0 +1,20 @@
+{
+  "operation": "notification.testGotifyConnection",
+  "variant": "ntfy-not-gotify",
+  "method": "POST",
+  "path": "/api/notification.testGotifyConnection",
+  "request": {
+    "serverUrl": "http://alchemy-test-depb-ntfy-e000102f/alchemy-test-depb-test-gotify-8d4ae91d",
+    "appToken": "canary-<redacted>",
+    "priority": 5
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

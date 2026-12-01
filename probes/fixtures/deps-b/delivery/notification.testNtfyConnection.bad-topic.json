@@ -1,0 +1,21 @@
+{
+  "operation": "notification.testNtfyConnection",
+  "variant": "bad-topic",
+  "method": "POST",
+  "path": "/api/notification.testNtfyConnection",
+  "request": {
+    "serverUrl": "http://alchemy-test-depb-ntfy-e000102f",
+    "topic": "alchemy-test/not-a-topic",
+    "accessToken": "",
+    "priority": 3
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

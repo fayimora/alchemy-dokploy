@@ -1,0 +1,33 @@
+{
+  "operation": "notification.testCustomConnection",
+  "variant": "rejected",
+  "method": "POST",
+  "path": "/api/notification.testCustomConnection",
+  "request": {
+    "endpoint": "http://alchemy-test-depb-ntfy-e000102f/"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 188,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Failed to send custom notification: Bad Request",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "notification.testCustomConnection"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

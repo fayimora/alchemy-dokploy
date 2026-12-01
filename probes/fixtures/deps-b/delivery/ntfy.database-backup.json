@@ -1,0 +1,33 @@
+{
+  "ntfy": [
+    {
+      "title": "Database Backup Failed",
+      "tags": ["x"],
+      "priority": 3,
+      "attachment": false,
+      "body": "🛠Project: alchemy-test-depb-delivery\n⚙️Application: alchemy-test-depb-pg\n❔Type: postgres\n📂Database Name: alchemy_test\n🕒Date: 12/1/2026, 6:38:20 PM\n❌Error:\nCommand execution failed: Command failed: [command omitted]",
+      "bodyLength": 217
+    }
+  ],
+  "custom": [
+    {
+      "title": "",
+      "tags": [],
+      "priority": 3,
+      "attachment": false,
+      "body": "{\"title\":\"Database Backup Failed\",\"message\":\"Database backup failed\",\"projectName\":\"alchemy-test-depb-delivery\",\"applicationName\":\"alchemy-test-depb-pg\",\"databaseType\":\"postgres\",\"databaseName\":\"alchemy_test\",\"type\":\"error\",\"errorMessage\":\"Command execution failed: Command failed: [command omitted]\\n\",\"timestamp\":\"2026-12-01T18:38:20.418Z\",\"date\":\"12/1/2026, 6:38:20 PM\",\"status\":\"error\"}",
+      "bodyLength": 390
+    }
+  ],
+  "slack": [
+    {
+      "title": "",
+      "tags": [],
+      "priority": 3,
+      "attachment": false,
+      "body": "{\"channel\":\"\",\"attachments\":[{\"color\":\"#FF0000\",\"pretext\":\":x: *Database Backup Failed*\",\"fields\":[{\"title\":\"Error Message\",\"value\":\"Command execution failed: Command failed: [command omitted]\\n\",\"short\":false},{\"title\":\"Project\",\"value\":\"alchemy-test-depb-delivery\",\"short\":true},{\"title\":\"Application\",\"value\":\"alchemy-test-depb-pg\",\"short\":true},{\"title\":\"Type\",\"value\":\"postgres\",\"short\":true},{\"title\":\"Database Name\",\"value\":\"alchemy_test\"},{\"title\":\"Time\",\"value\":\"12/1/2026, 6:38:20 PM\",\"short\":true},{\"title\":\"Type\",\"value\":\"error\"},{\"title\":\"Status\",\"value\":\"Failed\"}]}]}",
+      "bodyLength": 581
+    }
+  ],
+  "silent": []
+}

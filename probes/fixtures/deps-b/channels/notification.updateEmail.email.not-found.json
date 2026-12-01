@@ -1,0 +1,35 @@
+{
+  "operation": "notification.updateEmail",
+  "variant": "email.not-found",
+  "method": "POST",
+  "path": "/api/notification.updateEmail",
+  "request": {
+    "notificationId": "alchemy-test-depb-missing-id",
+    "emailId": "alchemy-test-depb-missing-id",
+    "name": "alchemy-test-depb-missing"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 163,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Error updating the notification",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "notification.updateEmail"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

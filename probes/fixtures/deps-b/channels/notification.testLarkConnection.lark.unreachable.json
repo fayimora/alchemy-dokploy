@@ -1,0 +1,18 @@
+{
+  "operation": "notification.testLarkConnection",
+  "variant": "lark.unreachable",
+  "method": "POST",
+  "path": "/api/notification.testLarkConnection",
+  "request": {
+    "webhookUrl": "https://alchemy-test-depb.invalid/lark/canary-<redacted>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateNtfy",
+  "variant": "ntfy.partial",
+  "method": "POST",
+  "path": "/api/notification.updateNtfy",
+  "request": {
+    "notificationId": "5-4d1D_D7IyfrMldXSyz4",
+    "ntfyId": "PYBy0GmTs7kyhMt2yn8Br",
+    "name": "alchemy-test-depb-ntfy-5f74cafe-partial",
+    "topic": "alchemy-test-changed"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateTeams",
+  "variant": "teams.partial",
+  "method": "POST",
+  "path": "/api/notification.updateTeams",
+  "request": {
+    "notificationId": "R6zoP71YEEuNrQYo-YWiE",
+    "teamsId": "cvt_TwK-e_4ueLDLCX3Rg",
+    "name": "alchemy-test-depb-teams-dd83a04d-partial",
+    "webhookUrl": "https://alchemy-test-depb.invalid/teams/canary-<redacted>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

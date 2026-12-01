@@ -1,0 +1,54 @@
+{
+  "operation": "notification.updateDiscord",
+  "variant": "discord.name-only",
+  "method": "POST",
+  "path": "/api/notification.updateDiscord",
+  "request": {
+    "notificationId": "HrNmG0JSVuSntgIRJ_xSu",
+    "discordId": "xT5qOXjdfzXEUnuZrRz3p",
+    "name": "alchemy-test-depb-discord-ba7b1ba1-name"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 165,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": {
+    "message": "Error updating the notification",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "notification.updateDiscord"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

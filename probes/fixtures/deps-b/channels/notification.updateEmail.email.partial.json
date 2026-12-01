@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateEmail",
+  "variant": "email.partial",
+  "method": "POST",
+  "path": "/api/notification.updateEmail",
+  "request": {
+    "notificationId": "esgg_LjwuToAGF5WvKLfG",
+    "emailId": "6npcbg5AvWZUbNW206zeP",
+    "name": "alchemy-test-depb-email-d38e537c-partial",
+    "smtpPort": 2526
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

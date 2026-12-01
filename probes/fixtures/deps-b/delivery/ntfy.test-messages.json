@@ -1,0 +1,32 @@
+{
+  "ntfy": [
+    {
+      "title": "Test Notification",
+      "tags": [],
+      "priority": 3,
+      "attachment": false,
+      "body": "Hi, From Dokploy 👋",
+      "bodyLength": 19
+    }
+  ],
+  "custom": [
+    {
+      "title": "alchemy-test custom header",
+      "tags": [],
+      "priority": 3,
+      "attachment": false,
+      "body": "{\"title\":\"Test Notification\",\"message\":\"Hi, From Dokploy 👋\",\"timestamp\":\"2026-12-01T18:38:00.274Z\"}",
+      "bodyLength": 100
+    }
+  ],
+  "slack": [
+    {
+      "title": "",
+      "tags": [],
+      "priority": 3,
+      "attachment": false,
+      "body": "{\"channel\":\"\",\"text\":\"Hi, From Dokploy 👋\"}",
+      "bodyLength": 43
+    }
+  ]
+}

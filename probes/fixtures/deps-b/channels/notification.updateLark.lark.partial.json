@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateLark",
+  "variant": "lark.partial",
+  "method": "POST",
+  "path": "/api/notification.updateLark",
+  "request": {
+    "notificationId": "PuhGUsQD_l0uZcuiaAyIW",
+    "larkId": "ycGW1jeU57spmmn23oYuu",
+    "name": "alchemy-test-depb-lark-358fe23a-partial",
+    "webhookUrl": "https://alchemy-test-depb.invalid/lark/canary-<redacted>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

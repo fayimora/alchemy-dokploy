@@ -1,0 +1,36 @@
+{
+  "operation": "notification.testCustomConnection",
+  "variant": "custom.unreachable",
+  "method": "POST",
+  "path": "/api/notification.testCustomConnection",
+  "request": {
+    "endpoint": "https://alchemy-test-depb.invalid/custom",
+    "headers": {
+      "X-Alchemy-Test": "canary-<redacted>"
+    }
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 153,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "fetch failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "notification.testCustomConnection"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

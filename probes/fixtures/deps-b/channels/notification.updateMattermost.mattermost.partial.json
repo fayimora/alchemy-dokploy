@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateMattermost",
+  "variant": "mattermost.partial",
+  "method": "POST",
+  "path": "/api/notification.updateMattermost",
+  "request": {
+    "notificationId": "WAVTwP80xgRnc5ePsnvii",
+    "mattermostId": "7oLfVr2a8Qq6MQS0kcKnK",
+    "name": "alchemy-test-depb-mattermost-2703dfbc-partial",
+    "username": "alchemy-test-changed"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

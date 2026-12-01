@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updatePushover",
+  "variant": "pushover.partial",
+  "method": "POST",
+  "path": "/api/notification.updatePushover",
+  "request": {
+    "notificationId": "HKE8C-v9Smj6LgZKnV2yD",
+    "pushoverId": "-c6c-JcWiJu_u-9CEoUtj",
+    "name": "alchemy-test-depb-pushover-f1143965-partial",
+    "priority": 1
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

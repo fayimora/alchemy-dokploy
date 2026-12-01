@@ -1,0 +1,38 @@
+{
+  "operation": "notification.updateResend",
+  "variant": "resend.partial",
+  "method": "POST",
+  "path": "/api/notification.updateResend",
+  "request": {
+    "notificationId": "68BDYCjdmMB2rdPSSY4Ab",
+    "resendId": "Sj3E9mz3uYfw4Ec_qZecd",
+    "name": "alchemy-test-depb-resend-f8038f99-partial",
+    "fromAddress": "alchemy-test-changed@example.invalid"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}
