@@ -33,9 +33,7 @@ export class VolumeNotOwnedByService extends Data.TaggedError("Dokploy.VolumeNot
 
 /**
  * Dokploy refused a volume backup's fields before it wrote anything: a
- * field missing or not in its format, or not exactly one service named
- * (`volume/volumeBackups.create.no-service.json`,
- * `volumeBackups.update.partial.json`).
+ * field missing or not in its format (`volume/volumeBackups.update.partial.json`).
  */
 export class VolumeBackupInputRefused extends Data.TaggedError("Dokploy.VolumeBackupInputRefused")<
   Record<never, never>
@@ -45,14 +43,32 @@ export class VolumeBackupInputRefused extends Data.TaggedError("Dokploy.VolumeBa
   }
 }
 
+/**
+ * Dokploy refused the volume backup because it does not name exactly one
+ * service (`volume/volumeBackups.create.no-service.json`). Nothing was
+ * written.
+ */
+export class VolumeBackupTargetRefused extends Data.TaggedError(
+  "Dokploy.VolumeBackupTargetRefused",
+)<Record<never, never>> {
+  override get message() {
+    return "Dokploy refused the volume backup: it must name exactly one service. Nothing was written.";
+  }
+}
+
 // Every route that takes a volume backup id looks the row up first and
 // answers a missing one with a 404 (`volume/volumeBackups.one.after-delete.json`).
 const missing = (volumeBackupId: string) =>
   whenNotFound(/^Volume backup not found$/, () => new VolumeBackupNotFound({ volumeBackupId }));
 
 const refusedInput = whenBadRequest(
-  /^(Input validation failed|A volume backup must target exactly one service)$/,
+  /^Input validation failed$/,
   () => new VolumeBackupInputRefused(),
+);
+
+const refusedTarget = whenBadRequest(
+  /^A volume backup must target exactly one service$/,
+  () => new VolumeBackupTargetRefused(),
 );
 
 /** The services a volume backup can belong to, by Dokploy's name for the kind. */
@@ -144,6 +160,7 @@ export const create = (composeId: string, write: VolumeBackupWrite) =>
         VolumeBackupRow,
         missingCompose(composeId),
         refusedInput,
+        refusedTarget,
         (failure) =>
           failure._tag === "Unauthorized" &&
           /^This volume does not belong to the service\.$/.test(failure.message)
@@ -170,7 +187,15 @@ export const one = (volumeBackupId: string) =>
 export const update = (volumeBackupId: string, write: VolumeBackupWrite) =>
   Dokploy.volumeBackups
     .updateVolumeBackup({ ...write, ...fixed, volumeBackupId })
-    .pipe(mutation("volumeBackups.update", VolumeBackupRow, missing(volumeBackupId), refusedInput));
+    .pipe(
+      mutation(
+        "volumeBackups.update",
+        VolumeBackupRow,
+        missing(volumeBackupId),
+        refusedInput,
+        refusedTarget,
+      ),
+    );
 
 /**
  * Delete the row (wire `volumeBackups.delete`). Dokploy never cancels the
