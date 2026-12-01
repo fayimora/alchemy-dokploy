@@ -1,0 +1,146 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Redacted } from "effect";
+import * as CertificateApi from "../src/api/certificate.ts";
+import { CERT_CANARY, CHAIN, fakeCertificate } from "./fakeCertificate.ts";
+import { failAgainst, fixtureReply } from "./fakeDokploy.ts";
+import { secretTrail } from "./secretTrail.ts";
+
+// Against the fake of `fakeCertificate.ts`, which answers as the probes of
+// `probes/fixtures/deps-a/certificate/` show, private keys included.
+
+const fake = fakeCertificate();
+const run = <A, E>(call: Effect.Effect<A, E, any>) =>
+  Effect.provide(call, fake.layer) as Effect.Effect<A, E>;
+const fixture = (name: string) => fixtureReply(`deps-a/certificate/${name}`);
+
+const SHA = CertificateApi.certificateDataSha256(CHAIN);
+
+const pair = {
+  name: "alchemy-test-cert",
+  certificateData: CHAIN,
+  privateKey: Redacted.make(`-----BEGIN PRIVATE KEY-----\n${CERT_CANARY}`),
+  organizationId: "org-1",
+};
+
+describe("certificates", () => {
+  it.effect(
+    "creates a certificate Dokploy never renews, and decodes the chain as its SHA-256",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const row = yield* run(CertificateApi.create(pair));
+        expect(fake.bodies("certificates.create")).toEqual([
+          { ...pair, privateKey: Redacted.value(pair.privateKey), autoRenew: false },
+        ]);
+        expect(row).toEqual({
+          certificateId: "cert1",
+          name: "alchemy-test-cert",
+          certificatePath: "certificate-cert1",
+          autoRenew: false,
+          serverId: null,
+          certificateDataSha256: SHA,
+        });
+      }),
+  );
+
+  it("hashes the chain as hex SHA-256", () => {
+    expect(CertificateApi.certificateDataSha256("abc")).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+  });
+
+  it.effect("reads one and all without the private key", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addCertificate("c1");
+      const one = yield* run(CertificateApi.one("c1"));
+      const all = yield* run(CertificateApi.all());
+      expect(one.certificateDataSha256).toBe(SHA);
+      expect(all).toEqual([one]);
+      expect(JSON.stringify([one, all])).not.toContain(CERT_CANARY);
+    }),
+  );
+
+  it.effect("sends the pair with every update", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addCertificate("c1");
+      const next = `${CHAIN}renewed`;
+      const row = yield* run(
+        CertificateApi.update({
+          certificateId: "c1",
+          name: "renamed",
+          certificateData: next,
+          privateKey: Redacted.make(CERT_CANARY),
+        }),
+      );
+      expect(fake.bodies("certificates.update")).toEqual([
+        { certificateId: "c1", name: "renamed", certificateData: next, privateKey: CERT_CANARY },
+      ]);
+      expect(row.certificateDataSha256).toBe(CertificateApi.certificateDataSha256(next));
+    }),
+  );
+
+  it.effect.each([
+    ["certificates.one", "certificates.one.after-remove", CertificateApi.one("gone")],
+    ["certificates.remove", "certificates.remove.not-found", CertificateApi.remove("gone")],
+  ] as const)("reads %s's 404 as CertificateNotFound", ([procedure, name, call]) =>
+    Effect.gen(function* () {
+      const error = yield* failAgainst(procedure, fixture(name), call);
+      expect(error).toMatchObject({ _tag: "Dokploy.CertificateNotFound", certificateId: "gone" });
+    }),
+  );
+
+  it.effect("reads a missing certificate's update as CertificateNotFound", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(
+        run(
+          CertificateApi.update({
+            certificateId: "gone",
+            name: "n",
+            certificateData: CHAIN,
+            privateKey: Redacted.make("k"),
+          }),
+        ),
+      );
+      expect(error._tag).toBe("Dokploy.CertificateNotFound");
+    }),
+  );
+
+  it.effect("reads a refused create as CertificateInputRefused", () =>
+    Effect.gen(function* () {
+      const error = yield* failAgainst(
+        "certificates.create",
+        fixture("certificates.create.missing-fields"),
+        CertificateApi.create(pair),
+      );
+      expect(error._tag).toBe("Dokploy.CertificateInputRefused");
+    }),
+  );
+
+  it.effect("removes a certificate", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addCertificate("c1");
+      yield* run(CertificateApi.remove("c1"));
+      expect(fake.certificates.size).toBe(0);
+    }),
+  );
+
+  it.effect("leaves no private key in results, logs or spans", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addCertificate("c1");
+      const trail = yield* secretTrail(fake.layer, [
+        CertificateApi.create(pair),
+        CertificateApi.one("c1"),
+        CertificateApi.all(),
+        CertificateApi.update({ ...pair, certificateId: "c1" }),
+        CertificateApi.remove("c1"),
+      ]);
+      expect(trail.exits).toEqual(["Success", "Success", "Success", "Success", "Success"]);
+      expect(trail.text).not.toContain(CERT_CANARY);
+    }),
+  );
+});
