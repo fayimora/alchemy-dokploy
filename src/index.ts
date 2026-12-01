@@ -263,6 +263,7 @@ export {
   ScheduleOwnershipAmbiguous,
   ScheduleOwnershipChanged,
   ScheduleRenameUnsupported,
+  ScheduleRepairNeedsDeploy,
   ScheduleTypeChanged,
   ScheduleUnsupported,
   ScheduleWriteNotApplied,

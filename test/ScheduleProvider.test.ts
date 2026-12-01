@@ -1,6 +1,7 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
+import * as Drift from "alchemy/Drift";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
@@ -323,6 +324,43 @@ describe("Schedule interruptions", () => {
   );
 });
 
+describe("Schedule drift repair", () => {
+  /** Drift repair of `stack`, with the providers the deploys use. */
+  const repair = (stack: ScratchStack) =>
+    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(
+        Layer.effect(Providers, Provider.collection([Schedule])).pipe(
+          Layer.provide(ScheduleProvider()),
+          Layer.provideMerge(Target.layer),
+          Layer.provideMerge(fake.layer),
+        ),
+      ),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  test.provider("recreates nothing it cannot record, so a deploy makes one schedule", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.schedules.delete("sch1");
+      fake.jobs.clear();
+      // Were the schedule recreated, the answer to its enable would be lost.
+      once("schedule.update", appliedThenLost);
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error._tag).toBe("DriftResourceError");
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.ScheduleRepairNeedsDeploy" });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      delete fake.intercepts["schedule.update"];
+      const job = yield* stack.deploy(declare());
+      expect(job.scheduleId).toBe("sch2");
+      expect([...fake.jobs]).toEqual(["sch2"]);
+    }),
+  );
+});
+
 describe("Schedule workload changes", () => {
   test.provider("deletes the old schedule before it creates the new one", (stack) =>
     Effect.gen(function* () {
@@ -346,6 +384,23 @@ describe("Schedule workload changes", () => {
       expect([...fake.schedules.keys()]).toEqual(["sch3"]);
       expect(fake.state.peakJobs).toBe(1);
     }),
+  );
+
+  test.provider(
+    "finds the new schedule whose enable answer was lost, by its recorded id",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const moved = { composeId: "cmp2", service: "box" };
+        yield* stack.deploy(declare());
+        once("schedule.update", appliedThenLost);
+        yield* Effect.flip(stack.deploy(declare({ workload: moved })));
+        expect([...fake.jobs]).toEqual(["sch2"]);
+        const job = yield* stack.deploy(declare({ workload: moved }));
+        expect(job.scheduleId).toBe("sch2");
+        expect(fake.writes().filter((write) => write === "schedule.create")).toHaveLength(2);
+        expect([...fake.jobs]).toEqual(["sch2"]);
+      }),
   );
 
   test.provider("creates nothing while a retained old schedule is still enabled", (stack) =>

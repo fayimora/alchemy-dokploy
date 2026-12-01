@@ -37,7 +37,8 @@ const IN_FLIGHT = new Set(["creating", "updating", "replacing", "replaced"]);
  * of it. The row then keeps `attr` as its output, and the engine hands it
  * to the next run's hooks; a successful reconcile replaces it with what it
  * returns. Nothing is written unless the row is that generation's and in
- * flight, as in a test that calls a hook without the engine.
+ * flight, as in a test that calls a hook without the engine or in drift
+ * repair, whose rows stay `created` or `updated`. Returns whether it wrote.
  */
 export const checkpointAttributes = Effect.fn(function* (
   fqn: string,
@@ -55,9 +56,10 @@ export const checkpointAttributes = Effect.fn(function* (
     row.instanceId !== instanceId ||
     !IN_FLIGHT.has(row.status)
   ) {
-    return;
+    return false;
   }
   yield* state.set({ stack: stack.name, stage, fqn, value: { ...row, attr } as ResourceState });
+  return true;
 });
 
 /** Every row of a resource of `resourceType` in this stack and stage. */

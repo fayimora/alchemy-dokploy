@@ -222,6 +222,21 @@ export class ScheduleDeleteUnconfirmed extends Data.TaggedError(
   }
 }
 
+/**
+ * The schedule would be created where state cannot record its create
+ * token first, as in drift repair, so a create whose answer is lost
+ * could not be found again. Nothing was written.
+ */
+export class ScheduleRepairNeedsDeploy extends Data.TaggedError(
+  "Dokploy.ScheduleRepairNeedsDeploy",
+)<{
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `The Dokploy schedule of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`;
+  }
+}
+
 /** The state at this logical id records another resource type. Nothing was changed. */
 export class ScheduleTypeChanged extends Data.TaggedError("Dokploy.ScheduleTypeChanged")<{
   readonly fqn: string;
@@ -745,7 +760,9 @@ export const ScheduleProvider = () =>
           const token = recorded?.attempt ?? randomUUID();
           const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
           yield* target.assertWritable;
-          yield* checkpoint({ attempt: token, target: stamp, workload: desired.workload });
+          if (!(yield* checkpoint({ attempt: token, target: stamp, workload: desired.workload }))) {
+            return yield* new ScheduleRepairNeedsDeploy({ fqn });
+          }
           const name = desired.name ?? (yield* createPhysicalName({ id, instanceId }));
           // Disabled until the full write, so an interrupted create leaves
           // no job running.
