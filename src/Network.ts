@@ -5,12 +5,18 @@ import type { Input } from "alchemy/Input";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
 import { Data, Effect } from "effect";
+import * as DockerApi from "./api/docker.ts";
 import * as NetworkApi from "./api/network.ts";
+import { PROJECT_LABEL } from "./internal/ComposeDeploy.ts";
 import { existsNow, ObjectGone } from "./internal/Gone.ts";
+import { decodeMarker } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
+import { MARKER_LABEL } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 
 const TYPE = "Dokploy.Network";
@@ -69,9 +75,11 @@ export type Network = Resource<
  * Docker cannot change a network, so every change to the props replaces
  * it. With a generated name the new network exists before the old one is
  * removed; with a name set in the props the replacement would collide, so
- * the plan fails with {@link NetworkReplacementRefused}. A name Docker
- * already has fails with `NetworkNameTaken`, and that network is never
- * taken over. Existing networks cannot be adopted.
+ * the plan fails with {@link NetworkReplacementRefused}, as it does while
+ * containers that are not Compose services of this stack and stage use
+ * the network: the replacement would move only this stack's services. A
+ * name Docker already has fails with `NetworkNameTaken`, and that network
+ * is never taken over. Existing networks cannot be adopted.
  *
  * A network has nowhere to record which stack made it, so the state is
  * the only proof: destroy removes it only while Dokploy's row still has
@@ -136,22 +144,30 @@ export class NetworkRenameUnsupported extends Data.TaggedError("Dokploy.NetworkR
 }
 
 /**
- * The network would be replaced, and the props set its name. Nothing was
- * changed.
+ * The network would be replaced, and that is refused. Nothing was changed.
  *
- * - `fixed-name`: the props changed. The new network is created before the
- *   old one goes, so the two would have the same name.
+ * - `fixed-name`: the props changed and set its name. The new network is
+ *   created before the old one goes, so the two would have the same name.
  * - `gone`: Dokploy has no row for it, or Docker no network by the row's
- *   name. Dokploy removes a network by name, so removing the old row after
- *   a new network took the name would remove the new one.
+ *   name, and the props set its name. Dokploy removes a network by name,
+ *   so removing the old row after a new network took the name would remove
+ *   the new one.
+ * - `attached-elsewhere`: containers that are not Compose services of this
+ *   stack and stage use it. The replacement moves only this stack's
+ *   services to the new network, so these would lose it.
  */
 export class NetworkReplacementRefused extends Data.TaggedError(
   "Dokploy.NetworkReplacementRefused",
 )<{
   readonly networkName: string;
-  readonly reason: "fixed-name" | "gone";
+  readonly reason: "fixed-name" | "gone" | "attached-elsewhere";
+  /** With `attached-elsewhere`, the short ids of those containers. */
+  readonly containerIds?: ReadonlyArray<string>;
 }> {
   override get message() {
+    if (this.reason === "attached-elsewhere") {
+      return `Dokploy network ${this.networkName} would be replaced, but containers that are not Compose services of this stack and stage use it: ${(this.containerIds ?? []).join(", ")}. The replacement would move only this stack's services to the new network. Nothing was changed. Move the other containers to a second network first, then deploy again.`;
+    }
     const why = {
       "fixed-name":
         "would be replaced, because Docker cannot change a network, and the props set a name, which the new network could not have while the old one exists",
@@ -428,6 +444,40 @@ const liveNetwork = Effect.fn(function* (recorded: NetworkAttributes) {
 });
 
 /**
+ * Fail unless every container attached to the network is a Compose service
+ * of this stack and stage: its marker label names them, and the Compose
+ * whose id Dokploy labels it with. A replacement moves only those to the
+ * new network. A container that cannot be read counts as another's.
+ */
+const checkAttached = Effect.fn(function* (
+  recorded: NetworkAttributes,
+  docker: NetworkApi.DockerNetwork,
+) {
+  const stack = yield* Stack;
+  const stage = yield* Stage;
+  const elsewhere: Array<string> = [];
+  for (const containerId of Object.keys(docker.Containers)) {
+    // No app name: only the marker and Compose labels are read.
+    const labels = (yield* DockerApi.projectContainer(containerId, ""))?.labels ?? {};
+    const marker = decodeMarker(labels[MARKER_LABEL] ?? "");
+    const ours =
+      marker !== undefined &&
+      marker.stack === stack.name &&
+      marker.stage === stage &&
+      labels[PROJECT_LABEL] !== undefined &&
+      labels[DockerApi.OWNER_LABEL] === marker.projectId;
+    if (!ours) elsewhere.push(containerId.slice(0, 12));
+  }
+  if (elsewhere.length > 0) {
+    return yield* new NetworkReplacementRefused({
+      networkName: recorded.name,
+      reason: "attached-elsewhere",
+      containerIds: elsewhere,
+    });
+  }
+});
+
+/**
  * {@link liveNetwork}, read once for a deploy plan and its apply: the
  * engine calls `diff` more than once in a plan, and every call must get
  * the same answer.
@@ -475,13 +525,16 @@ export const NetworkProvider = () =>
           changedField({ name: olds.name, ...settingsOf(olds) }, news) === undefined;
         return same ? keep : yield* replace();
       }
-      if ((yield* plannedNetwork(recorded)) === undefined) {
+      const live = yield* plannedNetwork(recorded);
+      if (live === undefined) {
         // Dokploy's removal of the old row tolerates Docker's 404.
         return named
           ? yield* new NetworkReplacementRefused({ networkName: recorded.name, reason: "gone" })
           : { action: "replace" as const };
       }
-      return changedField(shapeOf(recorded), news) === undefined ? keep : yield* replace();
+      if (changedField(shapeOf(recorded), news) === undefined) return keep;
+      if (!named) yield* checkAttached(recorded, live);
+      return yield* replace();
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {

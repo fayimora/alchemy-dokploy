@@ -109,7 +109,11 @@ test.provider(
         Internal: false,
         Attachable: true,
         EnableIPv6: false,
+        Containers: expect.any(Object),
       });
+      // pong and probe, which carry this stack's marker, so the
+      // replacement below goes ahead.
+      expect(Object.keys(docker.Containers)).toHaveLength(2);
       expect(yield* probeAnswers(`Name: ${TEST_PREFIX}pong`)).toContain("Hostname");
 
       // A change replaces the network: the services move to the new one

@@ -51,7 +51,7 @@ import { MARKER_LABEL } from "./WorkloadMarker.ts";
 // list on any Docker error, so an empty list alone never shows the project
 // is empty.
 
-const PROJECT_LABEL = "com.docker.compose.project";
+export const PROJECT_LABEL = "com.docker.compose.project";
 const SERVICE_LABEL = "com.docker.compose.service";
 const ONEOFF_LABEL = "com.docker.compose.oneoff";
 

@@ -51,7 +51,11 @@ export const NetworkRow = Schema.Struct({
 });
 export type NetworkRow = typeof NetworkRow.Type;
 
-/** The Docker network, from `docker network inspect` (`docker/network.inspect.bridge.json`). */
+/**
+ * The Docker network, from `docker network inspect`
+ * (`docker/network.inspect.bridge.json`). `Containers` holds the attached
+ * containers by full id; their names are never shown.
+ */
 export const DockerNetwork = Schema.Struct({
   Id: Schema.String,
   Name: Schema.String,
@@ -59,6 +63,7 @@ export const DockerNetwork = Schema.Struct({
   Internal: Schema.Boolean,
   Attachable: Schema.Boolean,
   EnableIPv6: Schema.Boolean,
+  Containers: Schema.Record(Schema.String, Schema.Unknown),
 });
 export type DockerNetwork = typeof DockerNetwork.Type;
 

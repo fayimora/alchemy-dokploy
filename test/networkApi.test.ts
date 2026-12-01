@@ -17,10 +17,10 @@ const INPUT = {
   enableIPv6: false,
 } as const;
 
-/** The probe kept the type of `EnableIPv6`, not its value. */
+/** The probe kept the types of `EnableIPv6` and `Containers`, not their values. */
 const inspectReply = (): Reply => {
   const reply = fixture("network.inspect.bridge");
-  return { ...reply, body: { ...(reply.body as object), EnableIPv6: false } };
+  return { ...reply, body: { ...(reply.body as object), EnableIPv6: false, Containers: {} } };
 };
 
 /** The probe kept the type of each row's `serverId`, `null`, not its value. */
@@ -76,6 +76,7 @@ describe("network rows", () => {
         Internal: false,
         Attachable: true,
         EnableIPv6: false,
+        Containers: {},
       });
     }),
   );

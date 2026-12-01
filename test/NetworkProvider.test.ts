@@ -6,6 +6,7 @@ import * as Provider from "alchemy/Provider";
 import * as State from "alchemy/State";
 import { Cause, Effect, Layer } from "effect";
 import { Target } from "../src/internal/Target.ts";
+import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import {
   Network,
   NetworkProvider,
@@ -47,6 +48,8 @@ const fakeNetworks = () => {
   const rows = new Map<string, Row>();
   const docker = new Map<string, Docker>();
   const inUse = new Set<string>();
+  /** The labels of the containers attached to each network, by network name and container id. */
+  const attached = new Map<string, Map<string, Record<string, string>>>();
   const intercepts: Record<string, Intercept> = {};
   let next = 0;
   const notFound = (procedure: string) => refusal(procedure, 404, "Network not found");
@@ -102,14 +105,35 @@ const fakeNetworks = () => {
         const row = rows.get(idOf(body, url));
         if (row === undefined) return notFound("network.inspect");
         const network = docker.get(row.name);
-        return network === undefined
-          ? refusal(
-              "network.inspect",
-              400,
-              `(HTTP code 404) no such network - network ${row.name} not found `,
-            )
-          : ok(network);
+        if (network === undefined) {
+          return refusal(
+            "network.inspect",
+            400,
+            `(HTTP code 404) no such network - network ${row.name} not found `,
+          );
+        }
+        const containers = [...(attached.get(row.name)?.keys() ?? [])].map((id) => [
+          id,
+          { Name: `box-${id.slice(0, 4)}` },
+        ]);
+        return ok({ ...network, Containers: Object.fromEntries(containers) });
       }),
+    "docker.getConfig": (_body, url) => {
+      const asked = url.searchParams.get("containerId") ?? "";
+      for (const containers of attached.values()) {
+        const labels = containers.get(asked);
+        if (labels === undefined) continue;
+        return ok({
+          Id: asked,
+          Created: "2026-11-30T09:00:00.000Z",
+          State: { Status: "running", ExitCode: 0 },
+          RestartCount: 0,
+          Mounts: [],
+          Config: { Labels: labels },
+        });
+      }
+      return ok({});
+    },
     "network.remove": (body, url) =>
       answer("network.remove", body, url, () => {
         const row = rows.get(idOf(body, url));
@@ -134,6 +158,7 @@ const fakeNetworks = () => {
     rows.clear();
     docker.clear();
     inUse.clear();
+    attached.clear();
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     fake.sent.length = 0;
     next = 0;
@@ -160,7 +185,13 @@ const fakeNetworks = () => {
       EnableIPv6: false,
     });
   };
-  return { ...fake, rows, docker, inUse, intercepts, writes, reset, foreign };
+  /** Attach a container with `labels` to the network `name`. */
+  const attach = (name: string, containerId: string, labels: Record<string, string> = {}) => {
+    const containers = attached.get(name) ?? new Map<string, Record<string, string>>();
+    containers.set(containerId, labels);
+    attached.set(name, containers);
+  };
+  return { ...fake, rows, docker, inUse, intercepts, writes, reset, foreign, attach };
 };
 
 const fake = fakeNetworks();
@@ -333,6 +364,57 @@ describe("Network create and replacement", () => {
       expect(fake.writes()).toEqual([`network.create ${network.name}`]);
       fake.rows.delete(network.networkId);
       yield* stack.destroy();
+    }),
+  );
+
+  /** The labels of a service of the Compose `composeId` that `owner` deployed. */
+  const composeLabels = (
+    owner: { readonly stack: string; readonly stage: string },
+    composeId: string,
+  ) => ({
+    "com.docker.compose.project": `api-${composeId}`,
+    "dokploy.application.id": composeId,
+    [MARKER_LABEL]: workloadMarker({ ...owner, logicalId: "Api" }, "created", composeId),
+  });
+
+  const ownerOf = (stack: ScratchStack) => ({ stack: stack.name, stage: stack.stage });
+
+  test.provider("replaces a network that only this stack's Compose services use", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(declare());
+      fake.attach(first.name, "a".repeat(64), composeLabels(ownerOf(stack), "cmp1"));
+      const second = yield* stack.deploy(declare({ internal: true }));
+      expect(second.networkId).toBe("net2");
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+    }),
+  );
+
+  test.provider("refuses to replace a network that containers outside the stack use", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(declare());
+      const otherStage = { stack: stack.name, stage: "other" };
+      fake.attach(first.name, "a".repeat(64), composeLabels(ownerOf(stack), "cmp1"));
+      fake.attach(first.name, "b".repeat(64), composeLabels(otherStage, "cmp2"));
+      fake.attach(first.name, "c".repeat(64));
+      // A marker that names another Compose than Dokploy's label does.
+      fake.attach(first.name, "d".repeat(64), {
+        ...composeLabels(ownerOf(stack), "cmp3"),
+        "dokploy.application.id": "cmp4",
+      });
+      // A marker on a container that is no Compose service.
+      const { "com.docker.compose.project": _, ...swarm } = composeLabels(ownerOf(stack), "cmp5");
+      fake.attach(first.name, "e".repeat(64), swarm);
+      const error = yield* deployFailure(stack.deploy(declare({ internal: true })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementRefused",
+        networkName: first.name,
+        reason: "attached-elsewhere",
+        containerIds: ["b", "c", "d", "e"].map((digit) => digit.repeat(12)),
+      });
+      expect(error.message).not.toContain("box-");
+      expect(fake.writes()).toEqual([`network.create ${first.name}`]);
     }),
   );
 
