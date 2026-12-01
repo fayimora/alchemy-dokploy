@@ -1,0 +1,32 @@
+{
+  "part": "gitea",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q9",
+      "claim": "An application deploys from a self-hosted Gitea through `giteaId` with a token set directly on the provider, reached at `giteaInternalUrl`; a token Gitea refuses fails the deploy and leaves the running version.",
+      "verdict": "confirmed",
+      "evidence": "`gitea/gitea:28.4.0@sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309` ran as a raw Compose service with SQLite and a one-shot service that made the admin user; the probe made a private repository with a Dockerfile (`FROM traefik/whoami:v1.11`, `WHOAMI_NAME` set to a marker) and a token through Gitea's API. `gitea.create` with `giteaUrl` on a host ending in `.invalid`, `giteaInternalUrl` `http://<alias>:3000` on `dokploy-network` and the token as `accessToken` answered 200 with an object. `gitea.testConnection` answered 200 with `\"Found 1 repositories\"`, `gitea.getGiteaRepositories` 200 with an array of 1, `gitea.getGiteaBranches` 200 with an array of 1 with branches `main`: all three went to the internal URL. `application.saveGiteaProvider` answered 200 with `true`; `application.one` then had `sourceType` `gitea` and the provider under `gitea` without the token: yes. The deploy ended `done` in 1.4 s; clone lines in its log: `Cloning Repo alchemy-test-depb/alchemy-test-depb-app.git to /etc/dokploy/applications/alchemy-test-depb-gitea-app-wkwfph/code: ✅`, `Cloning into '/etc/dokploy/applications/alchemy-test-depb-gitea-app-wkwfph/code'...`, `Building alchemy-test-depb-gitea-app-wkwfph`, `#5 naming to docker.io/library/alchemy-test-depb-gitea-app-wkwfph done`; log lines withheld because they held the token: 0. Port 30080 then answered `Name:` with the marker from the repository. After `gitea.update` put a token Gitea does not know in place (200 with an object), `gitea.testConnection` answered 400 `Failed to connect to Gitea API: 401 Unauthorized` and the next deploy ended `error` (log: `Cloning into '/etc/dokploy/applications/alchemy-test-depb-gitea-app-wkwfph/code'...`, `fatal: could not read Username for 'http://alchemy-test-depb-gitea-e75a8548:3000': No such device or address`, `Error occurred ❌, check the logs for details.`); the port still answered the marker: the running version stayed (`gitea/gitea.testConnection.live.json`, `gitea/gitea.getGiteaRepositories.live.json`, `gitea/gitea.getGiteaBranches.live.json`, `gitea/application.saveGiteaProvider.json`, `gitea/application.one.gitea.json`, `gitea/deployment.all.gitea.json`, `gitea/served.gitea.json`, `gitea/gitea.update.wrong-token.json`, `gitea/gitea.testConnection.wrong-token.json`). From source: the clone runs `git -c 'http.<origin>/.extraHeader=Authorization: Basic <base64 of oauth2:token>' clone --branch <branch> --depth 1 <giteaInternalUrl or giteaUrl>/<owner>/<repo>.git`, and the token is refreshed first only when `clientId`, `clientSecret` and `refreshToken` are set and `expiresAt` is within 5 minutes."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`gitea`)",
+          "evidence": "gitea-admin-password: `compose.create`, `compose.delete`"
+        }
+      ]
+    }
+  ],
+  "observed": [
+    {
+      "operation": "gitea.testConnection",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    }
+  ],
+  "cleanup": "`project.all` returned 0, `tag.all` 0, `notification.all` 0, `gitProvider.getAll` 0 and `destination.all` 0 row(s) named `alchemy-test-depb-*` (`gitea/project.all.after-cleanup.json`, `gitea/tag.all.after-cleanup.json`, `gitea/notification.all.after-cleanup.json`, `gitea/gitProvider.getAll.after-cleanup.json`, `gitea/destination.all.after-cleanup.json`). The final sweep removed 0 notification(s), 1 Git provider(s), 2 service(s), 0 destination(s) and 1 project(s). Volumes named `alchemy-test-depb-*` left: none; ports still answering: none."
+}

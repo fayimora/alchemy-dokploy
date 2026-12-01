@@ -1,0 +1,25 @@
+{
+  "operation": "gitea.update",
+  "variant": "wrong-token",
+  "method": "POST",
+  "path": "/api/gitea.update",
+  "request": {
+    "giteaId": "cCBC4TdEmo5CiHxkT6ExH",
+    "gitProviderId": "NR82xviLD6fE3XlSNnmY7",
+    "name": "alchemy-test-depb-gitea-live-91044fd5",
+    "giteaUrl": "https://gitea.alchemy-test-depb.invalid",
+    "accessToken": "canary-<redacted>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 16,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean"
+  }
+}

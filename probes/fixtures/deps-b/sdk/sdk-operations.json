@@ -1,0 +1,779 @@
+{
+  "routers": [
+    {
+      "procedure": "application.saveBitbucketProvider",
+      "export": "saveApplicationBitbucketProvider",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "bitbucketBuildPath",
+        "bitbucketOwner",
+        "bitbucketRepository",
+        "bitbucketRepositorySlug",
+        "bitbucketId",
+        "applicationId",
+        "bitbucketBranch"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "application.saveGiteaProvider",
+      "export": "saveApplicationGiteaProvider",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "applicationId",
+        "giteaBuildPath",
+        "giteaOwner",
+        "giteaRepository",
+        "giteaId",
+        "giteaBranch"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "application.saveGithubProvider",
+      "export": "saveApplicationGithubProvider",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "applicationId",
+        "repository",
+        "owner",
+        "buildPath",
+        "githubId",
+        "branch",
+        "triggerType"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "application.saveGitlabProvider",
+      "export": "saveApplicationGitlabProvider",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "applicationId",
+        "gitlabBuildPath",
+        "gitlabOwner",
+        "gitlabRepository",
+        "gitlabId",
+        "gitlabProjectId",
+        "gitlabPathNamespace",
+        "gitlabBranch"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "bitbucket.bitbucketProviders",
+      "export": "getBitbucketProviders",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": [],
+      "sensitive": []
+    },
+    {
+      "procedure": "bitbucket.create",
+      "export": "createBitbucket",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["authId", "name"],
+      "sensitive": ["appPassword", "apiToken"]
+    },
+    {
+      "procedure": "bitbucket.getBitbucketBranches",
+      "export": "getBitbucketBranches",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["owner", "repo"],
+      "sensitive": []
+    },
+    {
+      "procedure": "bitbucket.getBitbucketRepositories",
+      "export": "getBitbucketRepositories",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["bitbucketId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "bitbucket.one",
+      "export": "getBitbucket",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["bitbucketId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "bitbucket.testConnection",
+      "export": "testBitbucketConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["bitbucketId"],
+      "sensitive": ["apiToken", "appPassword"]
+    },
+    {
+      "procedure": "bitbucket.update",
+      "export": "updateBitbucket",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["bitbucketId", "gitProviderId", "name"],
+      "sensitive": ["appPassword", "apiToken"]
+    },
+    {
+      "procedure": "gitProvider.allForPermissions",
+      "export": "listGitProvidersForPermissions",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": [],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitProvider.getAll",
+      "export": "listGitProviders",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": [],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitProvider.remove",
+      "export": "deleteGitProvider",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["gitProviderId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitProvider.toggleShare",
+      "export": "toggleGitProviderShare",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["gitProviderId", "sharedWithOrganization"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitea.create",
+      "export": "createGitea",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["giteaUrl", "name"],
+      "sensitive": ["clientSecret", "accessToken", "refreshToken"]
+    },
+    {
+      "procedure": "gitea.getGiteaBranches",
+      "export": "getGiteaBranches",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["owner", "repositoryName"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitea.getGiteaRepositories",
+      "export": "getGiteaRepositories",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["giteaId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitea.getGiteaUrl",
+      "export": "getGiteaUrl",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["giteaId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitea.giteaProviders",
+      "export": "getGiteaProviders",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": [],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitea.one",
+      "export": "getGitea",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["giteaId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitea.testConnection",
+      "export": "testGiteaConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitea.update",
+      "export": "updateGitea",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["giteaId", "giteaUrl", "gitProviderId", "name"],
+      "sensitive": ["clientSecret", "accessToken", "refreshToken"]
+    },
+    {
+      "procedure": "github.getGithubBranches",
+      "export": "getGithubBranches",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["repo", "owner"],
+      "sensitive": []
+    },
+    {
+      "procedure": "github.getGithubRepositories",
+      "export": "getGithubRepositories",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["githubId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "github.githubProviders",
+      "export": "getGithubProviders",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": [],
+      "sensitive": []
+    },
+    {
+      "procedure": "github.one",
+      "export": "getGithub",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["githubId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "github.testConnection",
+      "export": "testGithubConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["githubId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "github.update",
+      "export": "updateGithub",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["githubId", "name", "gitProviderId", "githubAppName"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitlab.create",
+      "export": "createGitlab",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["authId", "name", "gitlabUrl"],
+      "sensitive": ["secret"]
+    },
+    {
+      "procedure": "gitlab.getGitlabBranches",
+      "export": "getGitlabBranches",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["owner", "repo"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitlab.getGitlabRepositories",
+      "export": "getGitlabRepositories",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["gitlabId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitlab.gitlabProviders",
+      "export": "getGitlabProviders",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": [],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitlab.one",
+      "export": "getGitlab",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["gitlabId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitlab.testConnection",
+      "export": "testGitlabConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["gitlabId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "gitlab.update",
+      "export": "updateGitlab",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["name", "gitlabId", "gitlabUrl", "gitProviderId"],
+      "sensitive": ["secret"]
+    },
+    {
+      "procedure": "notification.all",
+      "export": "listNotifications",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": [],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.createCustom",
+      "export": "createNotificationCustom",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["name", "endpoint"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.createDiscord",
+      "export": "createNotificationDiscord",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "webhookUrl",
+        "decoration"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.createEmail",
+      "export": "createNotificationEmail",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "smtpServer",
+        "smtpPort",
+        "username",
+        "password",
+        "fromAddress",
+        "toAddresses"
+      ],
+      "sensitive": ["password"]
+    },
+    {
+      "procedure": "notification.createGotify",
+      "export": "createNotificationGotify",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "serverUrl",
+        "appToken",
+        "priority",
+        "decoration"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.createLark",
+      "export": "createNotificationLark",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "webhookUrl"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.createMattermost",
+      "export": "createNotificationMattermost",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "webhookUrl"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.createNtfy",
+      "export": "createNotificationNtfy",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "serverUrl",
+        "topic",
+        "accessToken",
+        "priority"
+      ],
+      "sensitive": ["accessToken"]
+    },
+    {
+      "procedure": "notification.createPushover",
+      "export": "createNotificationPushover",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["name", "userKey", "apiToken"],
+      "sensitive": ["apiToken"]
+    },
+    {
+      "procedure": "notification.createResend",
+      "export": "createNotificationResend",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "apiKey",
+        "fromAddress",
+        "toAddresses"
+      ],
+      "sensitive": ["apiKey"]
+    },
+    {
+      "procedure": "notification.createSlack",
+      "export": "createNotificationSlack",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "webhookUrl",
+        "channel"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.createTeams",
+      "export": "createNotificationTeams",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "webhookUrl"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.createTelegram",
+      "export": "createNotificationTelegram",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": [
+        "appBuildError",
+        "databaseBackup",
+        "dokployBackup",
+        "volumeBackup",
+        "dokployRestart",
+        "name",
+        "appDeploy",
+        "dockerCleanup",
+        "serverThreshold",
+        "botToken",
+        "chatId",
+        "messageThreadId"
+      ],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.getEmailProviders",
+      "export": "getNotificationEmailProviders",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": [],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.one",
+      "export": "getNotification",
+      "method": "GET",
+      "errors": ["BadRequest", "Forbidden", "NotFound", "UnknownDokployError"],
+      "required": ["notificationId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.receiveNotification",
+      "export": "receiveNotification",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["Type", "Value", "Threshold", "Message", "Timestamp", "Token"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.remove",
+      "export": "deleteNotification",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.testCustomConnection",
+      "export": "testNotificationCustomConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["endpoint"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.testDiscordConnection",
+      "export": "testNotificationDiscordConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["webhookUrl"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.testEmailConnection",
+      "export": "testNotificationEmailConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["smtpServer", "smtpPort", "username", "password", "toAddresses", "fromAddress"],
+      "sensitive": ["password"]
+    },
+    {
+      "procedure": "notification.testGotifyConnection",
+      "export": "testNotificationGotifyConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["serverUrl", "appToken", "priority"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.testLarkConnection",
+      "export": "testNotificationLarkConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["webhookUrl"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.testMattermostConnection",
+      "export": "testNotificationMattermostConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["webhookUrl"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.testNtfyConnection",
+      "export": "testNotificationNtfyConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["serverUrl", "topic", "accessToken", "priority"],
+      "sensitive": ["accessToken"]
+    },
+    {
+      "procedure": "notification.testPushoverConnection",
+      "export": "testNotificationPushoverConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["userKey", "apiToken", "priority"],
+      "sensitive": ["apiToken"]
+    },
+    {
+      "procedure": "notification.testResendConnection",
+      "export": "testNotificationResendConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["apiKey", "fromAddress", "toAddresses"],
+      "sensitive": ["apiKey"]
+    },
+    {
+      "procedure": "notification.testSlackConnection",
+      "export": "testNotificationSlackConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["webhookUrl", "channel"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.testTeamsConnection",
+      "export": "testNotificationTeamsConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["webhookUrl"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.testTelegramConnection",
+      "export": "testNotificationTelegramConnection",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["botToken", "chatId", "messageThreadId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.updateCustom",
+      "export": "updateNotificationCustom",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "customId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.updateDiscord",
+      "export": "updateNotificationDiscord",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "discordId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.updateEmail",
+      "export": "updateNotificationEmail",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "emailId"],
+      "sensitive": ["password"]
+    },
+    {
+      "procedure": "notification.updateGotify",
+      "export": "updateNotificationGotify",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "gotifyId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.updateLark",
+      "export": "updateNotificationLark",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "larkId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.updateMattermost",
+      "export": "updateNotificationMattermost",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "mattermostId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.updateNtfy",
+      "export": "updateNotificationNtfy",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "ntfyId"],
+      "sensitive": ["accessToken"]
+    },
+    {
+      "procedure": "notification.updatePushover",
+      "export": "updateNotificationPushover",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "pushoverId"],
+      "sensitive": ["apiToken"]
+    },
+    {
+      "procedure": "notification.updateResend",
+      "export": "updateNotificationResend",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "resendId"],
+      "sensitive": ["apiKey"]
+    },
+    {
+      "procedure": "notification.updateSlack",
+      "export": "updateNotificationSlack",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "slackId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.updateTeams",
+      "export": "updateNotificationTeams",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "teamsId"],
+      "sensitive": []
+    },
+    {
+      "procedure": "notification.updateTelegram",
+      "export": "updateNotificationTelegram",
+      "method": "POST",
+      "errors": ["BadRequest", "Forbidden", "UnknownDokployError"],
+      "required": ["notificationId", "telegramId"],
+      "sensitive": []
+    }
+  ]
+}

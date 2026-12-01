@@ -1,0 +1,24 @@
+{
+  "operation": "application.saveGiteaProvider",
+  "method": "POST",
+  "path": "/api/application.saveGiteaProvider",
+  "request": {
+    "applicationId": "SlOElsYeZwv6CLOMkwkMh",
+    "giteaId": "cCBC4TdEmo5CiHxkT6ExH",
+    "giteaOwner": "alchemy-test-depb",
+    "giteaRepository": "alchemy-test-depb-app",
+    "giteaBranch": "main",
+    "giteaBuildPath": "/",
+    "enableSubmodules": false,
+    "watchPaths": []
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

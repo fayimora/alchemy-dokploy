@@ -1,0 +1,43 @@
+{
+  "operation": "gitea.getGiteaRepositories",
+  "variant": "live",
+  "method": "GET",
+  "path": "/api/gitea.getGiteaRepositories",
+  "request": {
+    "giteaId": "cCBC4TdEmo5CiHxkT6ExH"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 130,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].id",
+    "$[].name",
+    "$[].url",
+    "$[].owner"
+  ],
+  "sample": [
+    {
+      "id": 1,
+      "name": "alchemy-test-depb-app",
+      "url": "alchemy-test-depb/alchemy-test-depb-app",
+      "owner": {
+        "username": "alchemy-test-depb"
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].id": "number",
+    "$[].name": "string",
+    "$[].url": "string",
+    "$[].owner": "object",
+    "$[].owner.username": "string"
+  }
+}

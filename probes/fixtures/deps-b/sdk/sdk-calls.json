@@ -1,0 +1,72 @@
+{
+  "createNotificationSlack": {
+    "succeeded": true,
+    "value": {},
+    "tag": null
+  },
+  "getNotification": {
+    "succeeded": true,
+    "keys": [
+      "notificationId",
+      "name",
+      "appDeploy",
+      "appBuildError",
+      "databaseBackup",
+      "volumeBackup",
+      "dokployRestart",
+      "dokployBackup",
+      "dockerCleanup",
+      "serverThreshold",
+      "notificationType",
+      "createdAt",
+      "slackId",
+      "telegramId",
+      "discordId",
+      "emailId",
+      "resendId",
+      "gotifyId",
+      "ntfyId",
+      "mattermostId",
+      "customId",
+      "larkId",
+      "pushoverId",
+      "teamsId",
+      "organizationId",
+      "slack",
+      "telegram",
+      "discord",
+      "email",
+      "resend",
+      "gotify",
+      "ntfy",
+      "mattermost",
+      "custom",
+      "lark",
+      "pushover",
+      "teams"
+    ],
+    "holdsWebhookUrl": true
+  },
+  "getNotificationMissing": {
+    "succeeded": false,
+    "tag": "NotFound"
+  },
+  "deleteNotification": {
+    "succeeded": true,
+    "tag": null
+  },
+  "deleteGitProviderMissing": {
+    "succeeded": false,
+    "tag": "BadRequest"
+  },
+  "updateBitbucketNameOnly": {
+    "succeeded": false,
+    "tag": "InternalServerError",
+    "ms": 23949
+  },
+  "updateBitbucketNameOnlyNoRetry": {
+    "succeeded": false,
+    "tag": "InternalServerError",
+    "ms": 113
+  }
+}

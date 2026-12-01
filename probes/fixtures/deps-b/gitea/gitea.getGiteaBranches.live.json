@@ -1,0 +1,40 @@
+{
+  "operation": "gitea.getGiteaBranches",
+  "variant": "live",
+  "method": "GET",
+  "path": "/api/gitea.getGiteaBranches",
+  "request": {
+    "giteaId": "cCBC4TdEmo5CiHxkT6ExH",
+    "owner": "alchemy-test-depb",
+    "repositoryName": "alchemy-test-depb-app"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 88,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].name",
+    "$[].commit.id"
+  ],
+  "sample": [
+    {
+      "name": "main",
+      "commit": {
+        "id": "38dda8fd8aaf745c0a040a2c7602fde81d7963f3"
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].id": "string",
+    "$[].name": "string",
+    "$[].commit": "object",
+    "$[].commit.id": "string"
+  }
+}
