@@ -1,0 +1,654 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Test from "@alchemy.run/test/Vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Provider from "alchemy/Provider";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
+import { Cause, ConfigProvider, Effect, Layer, Logger, References } from "effect";
+import { Target } from "../src/internal/Target.ts";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { Providers } from "../src/Providers.ts";
+import {
+  checkProps,
+  Schedule,
+  ScheduleProvider,
+  type ScheduleAttributes,
+  type ScheduleProps,
+} from "../src/Schedule.ts";
+import { fakeSchedule, lost, scheduleRow, type Intercept } from "./fakeSchedule.ts";
+import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
+
+// The Schedule provider driven by the Alchemy engine, against a fake
+// Dokploy that keeps schedules, the workloads they run in, and the jobs
+// Dokploy's process would hold, in memory.
+
+const fake = fakeSchedule();
+
+const { test } = Test.make({
+  providers: Layer.effect(Providers, Provider.collection([Schedule])).pipe(
+    Layer.provide(ScheduleProvider()),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(fake.layer),
+  ) as never,
+});
+
+const ENV_CANARY = "envcanary-5d1f";
+
+/** A fresh instance with Compose `cmp1` and `cmp2` and application `app1`, all local. */
+const reset = () => {
+  fake.reset();
+  for (const id of ["cmp1", "cmp2"]) {
+    fake.composes.set(id, { serverId: null, env: `SECRET=${ENV_CANARY}` });
+  }
+  fake.applications.set("app1", { serverId: null, env: `SECRET=${ENV_CANARY}` });
+};
+
+const props = (change: Partial<ScheduleProps> = {}): ScheduleProps => ({
+  workload: { composeId: "cmp1", service: "box" },
+  cron: "* * * * *",
+  command: "echo alchemy-test",
+  ...change,
+});
+
+const declare = (change: Partial<ScheduleProps> = {}) => Schedule("Job", props(change));
+
+type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
+
+/** The state row of `Job`. */
+const recorded = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Job" })) as unknown as
+      | Row
+      | undefined;
+  });
+
+const markerOf = (stack: ScratchStack, scheduleId = "sch1") =>
+  workloadMarker(
+    { stack: stack.name, stage: stack.stage, logicalId: "Job" },
+    "created",
+    scheduleId,
+  );
+
+/** Answer the next request to `procedure` with `answer`. */
+const once = (procedure: string, answer: Intercept) => {
+  fake.intercepts[procedure] = (body, url, real) => {
+    delete fake.intercepts[procedure];
+    return answer(body, url, real);
+  };
+};
+
+/** Dokploy applied the request, and its answer was lost. */
+const appliedThenLost: Intercept = (_body, _url, real) => {
+  real();
+  return lost;
+};
+
+/** The error the delete of `Job` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
+
+const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
+
+describe("Schedule create, update and destroy", () => {
+  test.provider("creates disabled with a token, then writes the whole schedule", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const job = yield* stack.deploy(declare());
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      const [create] = fake.bodies("schedule.create");
+      expect(create).toMatchObject({ enabled: false, scheduleType: "compose", serviceName: "box" });
+      expect(create.description).toMatch(TOKEN);
+      expect(fake.bodies("schedule.update")).toEqual([
+        {
+          scheduleId: "sch1",
+          name: job.name,
+          description: markerOf(stack),
+          cronExpression: "* * * * *",
+          command: "echo alchemy-test",
+          shellType: "sh",
+          scheduleType: "compose",
+          composeId: "cmp1",
+          serviceName: "box",
+          timezone: null,
+          enabled: true,
+        },
+      ]);
+      expect(job).toMatchObject({
+        scheduleId: "sch1",
+        appName: "schedule-hack-neural-card-sch1",
+        workload: { composeId: "cmp1", service: "box" },
+        shell: "sh",
+        enabled: true,
+        markerValue: markerOf(stack),
+        target: stamp,
+      });
+      expect(job.attempt).toBeUndefined();
+      expect([...fake.jobs]).toEqual(["sch1"]);
+
+      // Unchanged props write nothing.
+      yield* stack.deploy(declare());
+      expect(fake.writes()).toHaveLength(2);
+
+      yield* stack.destroy();
+      expect(fake.writes().slice(2)).toEqual(["schedule.delete"]);
+      expect(fake.schedules.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("sends every field when only enabled changes, and clears the time zone", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const workload = { applicationId: "app1" };
+      yield* stack.deploy(declare({ workload, timezone: "Europe/Berlin", shell: "bash" }));
+      yield* stack.deploy(declare({ workload, shell: "bash", enabled: false }));
+      const update = fake.bodies("schedule.update").at(-1);
+      expect(update).toEqual({
+        scheduleId: "sch1",
+        name: expect.any(String),
+        description: markerOf(stack),
+        cronExpression: "* * * * *",
+        command: "echo alchemy-test",
+        shellType: "bash",
+        scheduleType: "application",
+        applicationId: "app1",
+        timezone: null,
+        enabled: false,
+      });
+      expect(fake.schedules.get("sch1")).toMatchObject({ timezone: null, enabled: false });
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("writes back a schedule changed in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.schedules.get("sch1")!.command = "echo changed";
+      yield* stack.deploy(declare());
+      expect(fake.schedules.get("sch1")!.command).toBe("echo alchemy-test");
+    }),
+  );
+
+  test.provider("fails a write that does not read back as declared", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("schedule.update", (body, url, real) => {
+        const reply = real();
+        fake.schedules.get("sch1")!.cronExpression = "*/5 * * * *";
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ cron: "0 * * * *" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleWriteNotApplied",
+        scheduleId: "sch1",
+        fields: ["cron"],
+      });
+    }),
+  );
+
+  test.provider("makes a schedule gone outside the stack again", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.schedules.delete("sch1");
+      fake.jobs.clear();
+      const again = yield* stack.deploy(declare());
+      expect(again.scheduleId).toBe("sch2");
+    }),
+  );
+});
+
+describe("Schedule interruptions", () => {
+  test.provider("keeps the token in state before the create is sent", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("schedule.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr.scheduleId).toBeUndefined();
+      expect(attemptOf(attr.attempt)).toMatch(TOKEN);
+      expect(fake.schedules.size).toBe(0);
+      const job = yield* stack.deploy(declare());
+      expect(fake.bodies("schedule.create").map((body) => body.description)).toEqual([
+        attemptOf(attr.attempt),
+        attemptOf(attr.attempt),
+      ]);
+      expect(job.scheduleId).toBe("sch1");
+    }),
+  );
+
+  test.provider("claims the schedule a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("schedule.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      expect(fake.schedules.get("sch1")).toMatchObject({ enabled: false });
+      expect(fake.jobs.size).toBe(0);
+      const job = yield* stack.deploy(declare());
+      expect(job.scheduleId).toBe("sch1");
+      expect(fake.writes().filter((write) => write === "schedule.create")).toHaveLength(1);
+      expect(fake.schedules.get("sch1")!.description).toBe(markerOf(stack));
+    }),
+  );
+
+  test.provider("never claims an unmarked schedule with the same name", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const name = "alchemy-test-nightly";
+      const foreign = scheduleRow(
+        {
+          name,
+          cronExpression: "* * * * *",
+          command: "echo theirs",
+          scheduleType: "compose",
+          composeId: "cmp1",
+          serviceName: "box",
+          shellType: "sh",
+          enabled: false,
+        },
+        "theirs",
+      );
+      fake.schedules.set("theirs", foreign);
+      once("schedule.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare({ name })));
+      const job = yield* stack.deploy(declare({ name }));
+      expect(job.scheduleId).toBe("sch1");
+      expect(fake.schedules.get("theirs")).toEqual(foreign);
+      // A row with no attributes recorded no token: nothing was sent, and
+      // nothing is claimed by its name.
+      yield* stack.destroy();
+      const state = yield* yield* State.State;
+      yield* state.set({
+        stack: stack.name,
+        stage: stack.stage,
+        fqn: "Job",
+        value: {
+          status: "creating",
+          fqn: "Job",
+          logicalId: "Job",
+          instanceId: "instance-1",
+          resourceType: "Dokploy.Schedule",
+          props: props({ name }),
+          providerVersion: 0,
+          bindings: [],
+          downstream: [],
+        } as never,
+      });
+      const again = yield* stack.deploy(declare({ name }));
+      expect(again.scheduleId).toBe("sch2");
+      expect(fake.schedules.get("theirs")).toEqual(foreign);
+    }),
+  );
+
+  test.provider("destroys the schedule a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("schedule.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.destroy();
+      expect(fake.schedules.size).toBe(0);
+    }),
+  );
+
+  test.provider("finishes a schedule whose marker write answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("schedule.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const job = yield* stack.deploy(declare());
+      expect(job.markerValue).toBe(markerOf(stack));
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+});
+
+describe("Schedule workload changes", () => {
+  test.provider("deletes the old schedule before it creates the new one", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const moved = yield* stack.deploy(
+        declare({ workload: { composeId: "cmp2", service: "box" } }),
+      );
+      expect(fake.writes()).toEqual([
+        "schedule.create",
+        "schedule.update",
+        "schedule.delete",
+        "schedule.create",
+        "schedule.update",
+      ]);
+      expect(fake.state.peakJobs).toBe(1);
+      expect(moved).toMatchObject({ scheduleId: "sch2", workload: { composeId: "cmp2" } });
+      expect([...fake.schedules.keys()]).toEqual(["sch2"]);
+      // A service is part of the workload too.
+      yield* stack.deploy(declare({ workload: { composeId: "cmp2", service: "web" } }));
+      expect([...fake.schedules.keys()]).toEqual(["sch3"]);
+      expect(fake.state.peakJobs).toBe(1);
+    }),
+  );
+
+  test.provider("creates nothing while the old schedule cannot be shown its own", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.schedules.get("sch1")!.description = "someone else's";
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ workload: { composeId: "cmp2", service: "box" } })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleOwnershipChanged",
+        reason: "description",
+      });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      expect([...fake.jobs]).toEqual(["sch1"]);
+    }),
+  );
+
+  test.provider("refuses a move to a remote server before the old schedule goes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.composes.set("cmp2", { serverId: "srv1", env: "" });
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ workload: { composeId: "cmp2", service: "box" } })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleUnsupported",
+        reason: "remote-server",
+        id: "cmp2",
+      });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("writes nothing to a schedule whose description changed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.schedules.get("sch1")!.description = "someone else's";
+      const error = yield* Effect.flip(stack.deploy(declare({ command: "echo next" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleOwnershipChanged",
+        reason: "description",
+      });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("writes nothing to a schedule moved to another workload", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.schedules.get("sch1")!.serviceName = "web";
+      const error = yield* Effect.flip(stack.deploy(declare({ command: "echo next" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleOwnershipChanged", reason: "workload" });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+});
+
+describe("Schedule refusals before any write", () => {
+  for (const [title, change, expected] of [
+    ["a cron field out of range", { cron: "61 * * * *" }, { field: "cron" }],
+    ["a cron that never runs", { cron: "0 0 30 2 *" }, { field: "cron" }],
+    ["a date in place of a cron", { cron: "2027-01-01T00:00:00Z" }, { field: "cron" }],
+    ["an unknown time zone", { timezone: "Mars/Olympus" }, { field: "timezone" }],
+    ["an unknown shell", { shell: "zsh" as never }, { field: "shell" }],
+    ["an empty command", { command: " " }, { field: "command" }],
+    [
+      "a Compose workload without a service",
+      { workload: { composeId: "cmp1" } as never },
+      { field: "workload" },
+    ],
+    [
+      "two workloads",
+      { workload: { applicationId: "app1", composeId: "cmp1", service: "box" } as never },
+      { field: "workload" },
+    ],
+  ] as const) {
+    test.provider(`refuses ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const error = yield* Effect.flip(stack.deploy(declare(change)));
+        expect(error).toMatchObject({ _tag: "Dokploy.ScheduleInvalidProps", ...expected });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("refuses a bad cron before the old schedule of a move goes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const error = yield* Effect.flip(
+        stack.deploy(
+          declare({ workload: { composeId: "cmp2", service: "box" }, cron: "61 * * * *" }),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleInvalidProps", field: "cron" });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("refuses a workload on a remote server", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.applications.set("app1", { serverId: "srv1", env: "" });
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ workload: { applicationId: "app1" } })),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleUnsupported", reason: "remote-server" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses to adopt a schedule", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const error = yield* Effect.flip(
+        stack.deploy(Schedule("Job", { ...props(), scheduleId: "theirs" } as never)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleUnsupported", reason: "adoption" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a scheduleId added to a schedule it created", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const error = yield* Effect.flip(
+        stack.deploy(Schedule("Job", { ...props(), scheduleId: "theirs" } as never)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleUnsupported", reason: "adoption" });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  it.effect("reads the cron in the declared time zone", () =>
+    Effect.gen(function* () {
+      const desired = yield* checkProps(props({ cron: "@daily", timezone: "Asia/Tokyo" }));
+      expect(desired).toMatchObject({ shell: "sh", enabled: true, timezone: "Asia/Tokyo" });
+    }),
+  );
+});
+
+describe("Schedule destroy", () => {
+  test.provider("deletes nothing whose description is not this resource's marker", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.schedules.get("sch1")!.description = null;
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleOwnershipChanged",
+        reason: "description",
+      });
+      expect(fake.schedules.size).toBe(1);
+      fake.schedules.get("sch1")!.description = markerOf(stack);
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("fails when the schedule is still there after the delete", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("schedule.delete", () => ({ status: 200, body: true }));
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleDeleteUnconfirmed",
+        scheduleId: "sch1",
+      });
+      yield* stack.destroy();
+      expect(fake.schedules.size).toBe(0);
+    }),
+  );
+
+  test.provider("drops a lost create whose workload is gone", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("schedule.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      fake.composes.delete("cmp1");
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider("counts a schedule its workload took with it as deleted", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.composes.delete("cmp1");
+      fake.schedules.clear();
+      yield* stack.destroy();
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+});
+
+describe("Schedule secrets", () => {
+  test.provider("keeps the workload's env out of state, errors, logs and spans", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { logger, logged } = recordingLogger();
+      const traced = recordingTracer();
+      const telemetry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.withTracer(traced.tracer),
+          Effect.provide(
+            Layer.mergeAll(
+              Logger.layer([logger]),
+              Layer.succeed(References.MinimumLogLevel, "Debug"),
+            ),
+          ),
+        );
+      const job = yield* telemetry(stack.deploy(declare()));
+      once("schedule.update", (body, url, real) => {
+        const reply = real();
+        fake.schedules.get("sch1")!.command = "echo other";
+        return reply;
+      });
+      const error = yield* telemetry(Effect.flip(stack.deploy(declare({ command: "echo next" }))));
+      expect(error._tag).toBe("Dokploy.ScheduleWriteNotApplied");
+      const attr = (yield* recorded(stack))!.attr;
+      for (const text of [
+        JSON.stringify(State.encodeState(job)),
+        JSON.stringify(attr),
+        JSON.stringify(error),
+        String(error.message),
+        ...logged,
+        ...traced.spans.map(exported),
+      ]) {
+        expect(text).not.toContain(ENV_CANARY);
+      }
+      expect(traced.spans.length).toBeGreaterThan(0);
+    }),
+  );
+});
+
+// Hooks called directly, for what the engine's own runs cannot show in a
+// unit test: the nuke listing.
+
+const hooks = providerOf<Schedule>("Dokploy.Schedule");
+
+/** Run a hook as the engine runs it, against the fake, with no state. */
+const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    inPlan,
+    Effect.provide(
+      Layer.effect(Providers, Provider.collection([Schedule])).pipe(
+        Layer.provide(ScheduleProvider()),
+        Layer.provideMerge(Target.layer),
+        Layer.provideMerge(fake.layer),
+      ),
+    ),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+    Effect.provideService(State.State, State.InMemoryService({} as never)),
+    Effect.provideService(Stack, { name: "nuke", resources: {} } as never),
+    Effect.provideService(Stage, "test"),
+  );
+
+describe("Schedule hooks", () => {
+  it.effect("lists only schedules a stack created, and only for the nuke origin", () =>
+    Effect.gen(function* () {
+      reset();
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Nightly" };
+      const row = (scheduleId: string, description: string | null) =>
+        scheduleRow(
+          {
+            name: scheduleId,
+            description,
+            cronExpression: "* * * * *",
+            command: "echo",
+            scheduleType: "compose",
+            composeId: "cmp1",
+            serviceName: "box",
+          },
+          scheduleId,
+        );
+      fake.schedules.set("sch1", row("sch1", workloadMarker(owner, "created", "sch1")));
+      fake.schedules.set("sch2", row("sch2", workloadMarker(owner, "created", "sch1")));
+      fake.schedules.set("sch3", row("sch3", null));
+      fake.schedules.set("sch4", row("sch4", workloadMarker(owner, "adopted", "sch4")));
+      const listing = Effect.flatMap(hooks, (provider) => provider.list!());
+      const refused = yield* Effect.flip(provide(listing));
+      expect(refused._tag).toBe("Dokploy.NukeOriginMismatch");
+      const listed = yield* listing.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+        ),
+        provide,
+      );
+      expect(listed.map((item: ScheduleAttributes) => item.scheduleId)).toEqual(["sch1"]);
+      expect(listed[0]).toMatchObject({ workload: { composeId: "cmp1", service: "box" } });
+      expect(JSON.stringify(listed)).not.toContain(ENV_CANARY);
+      // Nuke deletes what it listed while the row still holds that marker.
+      yield* Effect.flatMap(hooks, (provider) =>
+        provider.delete({
+          id: "Nightly",
+          fqn: "Nightly",
+          instanceId: "i",
+          olds: {} as never,
+          output: listed[0]!,
+          session: {} as never,
+          bindings: [],
+          force: true,
+        } as never),
+      ).pipe(provide);
+      expect([...fake.schedules.keys()]).toEqual(["sch2", "sch3", "sch4"]);
+    }),
+  );
+});
+
+const attemptOf = (token: string) => `alchemy-create-attempt/v1/${token}`;

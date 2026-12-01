@@ -1,0 +1,741 @@
+import { randomUUID } from "node:crypto";
+import { isResolved } from "alchemy/Diff";
+import { createPhysicalName } from "alchemy/PhysicalName";
+import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import CronParser from "cron-parser";
+import { Data, Effect } from "effect";
+import * as EnvironmentApi from "./api/environment.ts";
+import * as ProjectApi from "./api/project.ts";
+import * as ScheduleApi from "./api/schedule.ts";
+import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
+import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
+import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
+import { Target, type TargetStamp } from "./internal/Target.ts";
+import { workloadMarker } from "./internal/WorkloadMarker.ts";
+import type { Providers } from "./Providers.ts";
+
+const TYPE = "Dokploy.Schedule";
+
+/**
+ * Where the command runs: in the container of an application, or of one
+ * service of a Compose. Either must run on the Dokploy server itself.
+ */
+export type ScheduleWorkload =
+  | { readonly applicationId: string }
+  | { readonly composeId: string; readonly service: string };
+
+export interface ScheduleProps {
+  /**
+   * What the command runs in. Changing it replaces the schedule: the old
+   * one is deleted, and shown gone, before the new one is created.
+   */
+  workload: ScheduleWorkload;
+  /**
+   * When to run, as a cron expression Dokploy's scheduler reads: five
+   * fields, or six with seconds first, or a macro such as `@daily`.
+   */
+  cron: string;
+  /**
+   * The command, run with `<shell> -c` in a running container of the
+   * workload. It sits in state and attributes as given: keep secrets in
+   * the workload's env and read them from there.
+   */
+  command: string;
+  /** Default `sh`, which `busybox` and Alpine images have; Dokploy's own default `bash` is often missing. */
+  shell?: "sh" | "bash";
+  /** An IANA time zone for `cron`, such as `Europe/Berlin`. Default UTC. */
+  timezone?: string;
+  /** Default `true`. */
+  enabled?: boolean;
+  /** Display name. Defaults to a generated name. */
+  name?: string;
+}
+
+export interface ScheduleAttributes {
+  scheduleId: string;
+  /** Dokploy's generated name for the schedule, such as `schedule-hack-neural-card-3k4axr`. */
+  appName: string;
+  name: string;
+  /** What the command runs in. */
+  workload: ScheduleWorkload;
+  cron: string;
+  command: string;
+  shell: "sh" | "bash";
+  timezone?: string;
+  enabled: boolean;
+  /** The Dokploy instance and organization the schedule lives in. */
+  target: TargetStamp;
+  /**
+   * The exact ownership marker the row's `description` holds. Destroy and
+   * every write go ahead only while it still does.
+   */
+  markerValue?: string;
+  /** The create's random token, kept until the marker replaces it in `description`. */
+  attempt?: string;
+}
+
+/**
+ * What state holds from right before the create is sent until Dokploy
+ * answers it: the random token the create puts in `description`, which is
+ * the only thing a retry claims a schedule by.
+ */
+interface ScheduleAttempt {
+  readonly attempt: string;
+  readonly target: TargetStamp;
+  readonly workload: ScheduleWorkload;
+  readonly scheduleId?: undefined;
+  readonly markerValue?: undefined;
+}
+
+type Recorded = ScheduleAttributes | ScheduleAttempt;
+
+export type Schedule = Resource<
+  "Dokploy.Schedule",
+  ScheduleProps,
+  ScheduleAttributes,
+  never,
+  Providers
+>;
+
+/**
+ * A cron job Dokploy runs in the container of an application or a Compose
+ * service: at each time `cron` gives, `docker exec <container> <shell> -c
+ * <command>`, and each run leaves a deployment row with its log.
+ *
+ * Ownership is the row's `description`, which holds the marker. A change
+ * of workload replaces the schedule, deleting the old one first, so the
+ * two never run side by side. Existing schedules cannot be adopted.
+ *
+ * @example
+ * ```typescript
+ * import * as Dokploy from "alchemy-dokploy";
+ *
+ * yield* Dokploy.Schedule("Cleanup", {
+ *   workload: { composeId: stack.composeId, service: "worker" },
+ *   cron: "0 3 * * *",
+ *   timezone: "Europe/Berlin",
+ *   command: "rm -rf /tmp/cache/*",
+ * });
+ * ```
+ */
+export const Schedule = Resource<Schedule>(TYPE);
+
+/** A prop is invalid or not supported. Nothing was sent. */
+export class ScheduleInvalidProps extends Data.TaggedError("Dokploy.ScheduleInvalidProps")<{
+  readonly field: string;
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The ${this.field} prop of a Dokploy Schedule ${this.reason} Nothing was written.`;
+  }
+}
+
+/**
+ * The props ask for something this provider does not do: adopt an
+ * existing schedule, run on a remote server, or move a schedule to another
+ * workload in place. Nothing was written.
+ */
+export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsupported")<{
+  readonly reason: "adoption" | "remote-server" | "move";
+  /** The schedule id for `adoption` and `move`, the workload id for `remote-server`. */
+  readonly id: string | undefined;
+}> {
+  override get message() {
+    if (this.reason === "adoption") {
+      return `Adopting an existing Dokploy schedule${this.id === undefined ? "" : ` (${this.id})`} is not supported, so nothing was written. Remove scheduleId to create a new one.`;
+    }
+    if (this.reason === "remote-server") {
+      return `Dokploy workload ${this.id} runs on a remote server, which this provider does not support, so no schedule was written for it.`;
+    }
+    return `Dokploy schedule ${this.id} would move to another workload in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
+  }
+}
+
+/** More than one schedule holds this resource's create token, so none is claimed. */
+export class ScheduleOwnershipAmbiguous extends Data.TaggedError(
+  "Dokploy.ScheduleOwnershipAmbiguous",
+)<{
+  readonly scheduleIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Several Dokploy schedules hold this resource's create token: ${this.scheduleIds.join(", ")}. Delete the extra ones in the dashboard and deploy again.`;
+  }
+}
+
+/**
+ * The row no longer holds the description or the workload state
+ * recorded, so it is not shown to be this resource's. Nothing was changed.
+ */
+export class ScheduleOwnershipChanged extends Data.TaggedError("Dokploy.ScheduleOwnershipChanged")<{
+  readonly scheduleId: string;
+  readonly reason: "description" | "workload";
+}> {
+  override get message() {
+    const what =
+      this.reason === "description"
+        ? "its description no longer holds this resource's marker"
+        : "it runs in another workload than the one recorded";
+    return `Dokploy schedule ${this.scheduleId} is not shown to be this resource's: ${what}. Nothing was changed. Check it in the dashboard.`;
+  }
+}
+
+/**
+ * Dokploy accepted the write, but a read right after it does not hold
+ * every declared field. The next deploy writes it again.
+ */
+export class ScheduleWriteNotApplied extends Data.TaggedError("Dokploy.ScheduleWriteNotApplied")<{
+  readonly scheduleId: string;
+  readonly fields: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Dokploy accepted the write of schedule ${this.scheduleId}, but it does not hold the declared ${this.fields.join(", ")}. Deploy again.`;
+  }
+}
+
+/** Dokploy answered the delete, but the schedule is still there. */
+export class ScheduleDeleteUnconfirmed extends Data.TaggedError(
+  "Dokploy.ScheduleDeleteUnconfirmed",
+)<{
+  readonly scheduleId: string;
+}> {
+  override get message() {
+    return `Dokploy accepted the delete of schedule ${this.scheduleId}, but still has it. Run the destroy again.`;
+  }
+}
+
+/** The state at this logical id records another resource type. Nothing was changed. */
+export class ScheduleTypeChanged extends Data.TaggedError("Dokploy.ScheduleTypeChanged")<{
+  readonly fqn: string;
+  readonly recordedType: string;
+}> {
+  override get message() {
+    return typeChangedMessage("Schedule", this.fqn, this.recordedType);
+  }
+}
+
+/** The declaration claims former logical ids with `renamedFrom`. Nothing was changed. */
+export class ScheduleRenameUnsupported extends Data.TaggedError(
+  "Dokploy.ScheduleRenameUnsupported",
+)<{
+  readonly fqn: string;
+  readonly formerFqns: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return renameUnsupportedMessage("Schedule", this.fqn, this.formerFqns);
+  }
+}
+
+/** The props, checked, with defaults filled in. */
+export interface DesiredSchedule {
+  readonly workload: ScheduleWorkload;
+  readonly cron: string;
+  readonly command: string;
+  readonly shell: "sh" | "bash";
+  readonly timezone: string | undefined;
+  readonly enabled: boolean;
+  readonly name: string | undefined;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isText = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
+const invalid = (field: string, reason: string) => new ScheduleInvalidProps({ field, reason });
+
+const kindOf = (workload: ScheduleWorkload): ScheduleApi.ScheduleKind =>
+  "applicationId" in workload ? "application" : "compose";
+
+const idOf = (workload: ScheduleWorkload) =>
+  "applicationId" in workload ? workload.applicationId : workload.composeId;
+
+const sameWorkload = (a: ScheduleWorkload, b: ScheduleWorkload) =>
+  "applicationId" in a
+    ? "applicationId" in b && a.applicationId === b.applicationId
+    : "composeId" in b && a.composeId === b.composeId && a.service === b.service;
+
+/** Fail unless `value` is an application, or a Compose and one of its services. */
+export const checkWorkload = (
+  value: unknown,
+): Effect.Effect<ScheduleWorkload, ScheduleInvalidProps> => {
+  if (isRecord(value)) {
+    const keys = Object.keys(value).sort().join(",");
+    if (keys === "applicationId" && isText(value.applicationId)) {
+      return Effect.succeed({ applicationId: value.applicationId });
+    }
+    if (keys === "composeId,service" && isText(value.composeId) && isText(value.service)) {
+      return Effect.succeed({ composeId: value.composeId, service: value.service });
+    }
+  }
+  return Effect.fail(
+    invalid(
+      "workload",
+      "must be { applicationId } or { composeId, service }, each a non-empty string.",
+    ),
+  );
+};
+
+const isTimeZone = (zone: string) => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether Dokploy's scheduler would run `cron` in `timezone`, and when
+ * first. Dokploy hands the row to node-schedule 2.1.1, which reads it with
+ * cron-parser 4.9.0 in the row's time zone, UTC when it has none, and
+ * registers the next run. A string cron-parser rejects it reads as a date
+ * for one run, or not at all; this provider takes neither.
+ */
+export const nextRun = (cron: string, timezone: string | undefined) => {
+  let expression;
+  try {
+    expression = CronParser.parseExpression(cron, { tz: timezone ?? "UTC" });
+  } catch {
+    return { ok: false as const, reason: "parse" as const };
+  }
+  try {
+    return { ok: true as const, at: expression.next().toDate() };
+  } catch {
+    return { ok: false as const, reason: "never" as const };
+  }
+};
+
+/**
+ * Check the props before any request. Fails with the first refusal, which
+ * names a field and never the command.
+ */
+export const checkProps = Effect.fn(function* (props: ScheduleProps) {
+  const scheduleId = (props as { readonly scheduleId?: unknown }).scheduleId;
+  if (scheduleId !== undefined) {
+    return yield* new ScheduleUnsupported({
+      reason: "adoption",
+      id: typeof scheduleId === "string" ? scheduleId : undefined,
+    });
+  }
+  const workload = yield* checkWorkload(props.workload);
+  if (props.timezone !== undefined && !(isText(props.timezone) && isTimeZone(props.timezone))) {
+    return yield* invalid("timezone", "must be an IANA time zone, such as Europe/Berlin.");
+  }
+  if (!isText(props.cron)) return yield* invalid("cron", "must be a non-empty string.");
+  const run = nextRun(props.cron, props.timezone);
+  if (!run.ok) {
+    return yield* invalid(
+      "cron",
+      run.reason === "parse"
+        ? "is not a cron expression Dokploy's scheduler reads."
+        : "has no next run, so Dokploy would never run it.",
+    );
+  }
+  if (!isText(props.command)) return yield* invalid("command", "must be a non-empty string.");
+  if (props.shell !== undefined && props.shell !== "sh" && props.shell !== "bash") {
+    return yield* invalid("shell", "must be sh or bash.");
+  }
+  if (props.enabled !== undefined && typeof props.enabled !== "boolean") {
+    return yield* invalid("enabled", "must be a boolean.");
+  }
+  if (props.name !== undefined && !isText(props.name)) {
+    return yield* invalid("name", "must be a non-empty string.");
+  }
+  return {
+    workload,
+    cron: props.cron,
+    command: props.command,
+    shell: props.shell ?? "sh",
+    timezone: props.timezone,
+    enabled: props.enabled ?? true,
+    name: props.name,
+  } satisfies DesiredSchedule;
+});
+
+/** The description a create sends: a random token only this attempt knows. */
+const attemptDescription = (token: string) => `alchemy-create-attempt/v1/${token}`;
+
+/** The full write that gives the row the declared settings, `description` and workload. */
+const writeOf = (
+  desired: DesiredSchedule,
+  name: string,
+  description: string,
+): ScheduleApi.ScheduleWrite => ({
+  name,
+  description,
+  cronExpression: desired.cron,
+  command: desired.command,
+  shellType: desired.shell,
+  ...("applicationId" in desired.workload
+    ? { scheduleType: "application", applicationId: desired.workload.applicationId }
+    : {
+        scheduleType: "compose",
+        composeId: desired.workload.composeId,
+        serviceName: desired.workload.service,
+      }),
+  timezone: desired.timezone ?? null,
+  enabled: desired.enabled,
+});
+
+/** Whether the row runs in exactly `workload`: its kind, its id and, for a Compose, its service. */
+const runsIn = (row: ScheduleApi.ScheduleRow, workload: ScheduleWorkload) =>
+  "applicationId" in workload
+    ? row.scheduleType === "application" &&
+      row.applicationId === workload.applicationId &&
+      row.composeId === null
+    : row.scheduleType === "compose" &&
+      row.composeId === workload.composeId &&
+      row.serviceName === workload.service &&
+      row.applicationId === null;
+
+/** The fields of `write` the row does not hold. */
+const unapplied = (row: ScheduleApi.ScheduleRow, write: ScheduleApi.ScheduleWrite) => {
+  const fields: Array<string> = [];
+  if (row.name !== write.name) fields.push("name");
+  if (row.description !== write.description) fields.push("description");
+  if (row.cronExpression !== write.cronExpression) fields.push("cron");
+  if (row.command !== write.command) fields.push("command");
+  if (row.shellType !== write.shellType) fields.push("shell");
+  if (row.timezone !== write.timezone) fields.push("timezone");
+  if (row.enabled !== write.enabled) fields.push("enabled");
+  return fields;
+};
+
+const currentOwner = Effect.fn(function* (logicalId: string) {
+  const stack = yield* Stack;
+  const stage = yield* Stage;
+  return { stack: stack.name, stage, logicalId } satisfies Owner;
+});
+
+const findSchedule = (scheduleId: string) =>
+  ScheduleApi.one(scheduleId).pipe(
+    Effect.catchTag("Dokploy.ScheduleNotFound", () => Effect.undefined),
+  );
+
+/** The workload's schedules; none once the workload is gone, which takes them with it. */
+const workloadSchedules = (workload: ScheduleWorkload) =>
+  ScheduleApi.list(kindOf(workload), idOf(workload)).pipe(
+    Effect.catchTags({
+      "Dokploy.ApplicationNotFound": () => Effect.succeed([]),
+      "Dokploy.ComposeNotFound": () => Effect.succeed([]),
+    }),
+  );
+
+/** Fail unless the workload runs on the Dokploy server itself. */
+const checkLocal = Effect.fn(function* (workload: ScheduleWorkload) {
+  const serverId = yield* ScheduleApi.workloadServer(kindOf(workload), idOf(workload));
+  if (serverId !== null) {
+    return yield* new ScheduleUnsupported({ reason: "remote-server", id: idOf(workload) });
+  }
+});
+
+/** The schedule an interrupted create made: the one row of the workload whose description is the token. */
+const findAttempt = Effect.fn(function* (recorded: Recorded) {
+  if (recorded.attempt === undefined) return undefined;
+  const description = attemptDescription(recorded.attempt);
+  const found = (yield* workloadSchedules(recorded.workload)).filter(
+    (row) => row.description === description,
+  );
+  if (found.length > 1) {
+    return yield* new ScheduleOwnershipAmbiguous({
+      scheduleIds: found.map((row) => row.scheduleId),
+    });
+  }
+  return found[0];
+});
+
+/**
+ * Whether the row's description is this resource's witness: the marker
+ * state recorded, or, before the marker was recorded, the create's token
+ * or the marker a write whose answer was lost left.
+ */
+const witnessed = (description: string | null, recorded: Recorded, expected: string) =>
+  recorded.markerValue !== undefined
+    ? recorded.markerValue === expected && description === expected
+    : description === expected ||
+      (recorded.attempt !== undefined && description === attemptDescription(recorded.attempt));
+
+/** The attributes of a row, as Dokploy answers it. */
+const toAttributes = (
+  row: ScheduleApi.ScheduleRow,
+  workload: ScheduleWorkload,
+  target: TargetStamp,
+): ScheduleAttributes => ({
+  scheduleId: row.scheduleId,
+  appName: row.appName,
+  name: row.name,
+  workload,
+  cron: row.cronExpression,
+  command: row.command,
+  shell: row.shellType === "bash" ? "bash" : "sh",
+  ...(row.timezone === null ? {} : { timezone: row.timezone }),
+  enabled: row.enabled,
+  target,
+});
+
+/** Whether the schedule exists, with a reported absence confirmed by its workload's list. */
+const scheduleExists = (output: ScheduleAttributes) =>
+  confirmedExists(
+    "schedule",
+    output.target,
+    output.scheduleId,
+    Effect.map(findSchedule(output.scheduleId), (live) => live !== undefined),
+    Effect.map(workloadSchedules(output.workload), (rows) =>
+      rows.some((row) => row.scheduleId === output.scheduleId),
+    ),
+  );
+
+/**
+ * Bring the schedule to the props: read it, check the witness and the
+ * workload, then write the whole schedule, the marker in `description`, and
+ * read it back.
+ */
+const converge = Effect.fn(function* (input: {
+  readonly current: ScheduleAttributes;
+  readonly desired: DesiredSchedule;
+  readonly owner: Owner;
+}) {
+  const { current, desired } = input;
+  const { scheduleId } = current;
+  const target = yield* Target;
+  const expected = workloadMarker(input.owner, "created", scheduleId);
+  const readLive = Effect.flatMap(findSchedule(scheduleId), (live) =>
+    live === undefined
+      ? Effect.fail(new ObjectGone({ object: "schedule", id: scheduleId, replaceable: true }))
+      : Effect.succeed(live),
+  );
+  const live = yield* readLive;
+  if (!witnessed(live.description, current, expected)) {
+    return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "description" });
+  }
+  if (!runsIn(live, current.workload)) {
+    return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "workload" });
+  }
+  const write = writeOf(desired, desired.name ?? current.name, expected);
+  if (unapplied(live, write).length > 0) {
+    yield* target.assertWritable;
+    yield* ScheduleApi.update({ scheduleId, ...write });
+    // The row is the only thing to read: Dokploy keeps its jobs in its own
+    // process. So this verifies the configuration, not a registered job.
+    const fields = unapplied(yield* readLive, write);
+    if (fields.length > 0) return yield* new ScheduleWriteNotApplied({ scheduleId, fields });
+  }
+  return {
+    scheduleId,
+    appName: live.appName,
+    name: write.name,
+    workload: current.workload,
+    cron: desired.cron,
+    command: desired.command,
+    shell: desired.shell,
+    ...(desired.timezone === undefined ? {} : { timezone: desired.timezone }),
+    enabled: desired.enabled,
+    target: current.target,
+    markerValue: expected,
+  } satisfies ScheduleAttributes;
+});
+
+/** Whether the live row differs from what the props would write. */
+const drifted = Effect.fn(function* (output: ScheduleAttributes, desired: DesiredSchedule) {
+  const live = yield* findSchedule(output.scheduleId);
+  if (live === undefined || output.markerValue === undefined) return true;
+  const write = writeOf(desired, desired.name ?? output.name, output.markerValue);
+  return !runsIn(live, output.workload) || unapplied(live, write).length > 0;
+});
+
+export const ScheduleProvider = () =>
+  Provider.succeed(Schedule, {
+    // Physical ids only: the engine finds a lookup of a managed resource by
+    // comparing each one with ===.
+    stables: ["scheduleId", "appName"],
+
+    diff: Effect.fn(function* ({ fqn, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new ScheduleRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, TYPE, ScheduleTypeChanged);
+      if (output === undefined) return undefined;
+      const recorded = output as Recorded;
+      yield* (yield* Target).bind(recorded.target);
+      // The old schedule is deleted, and shown gone, before the new one is
+      // created, so the two never both run. Props that would fail are
+      // refused here, before the delete.
+      const replace = { action: "replace", deleteFirst: true } as const;
+      const workload = (news as { readonly workload?: unknown }).workload;
+      // A workload made in this deploy is not known yet: check the rest.
+      const known: unknown = {
+        ...(news as object),
+        workload: isResolved(workload) ? workload : { applicationId: "unknown" },
+      };
+      const desired = isResolved(known) ? yield* checkProps(known as ScheduleProps) : undefined;
+      if (!isResolved(workload)) return replace;
+      const declared = desired?.workload ?? (yield* checkWorkload(workload));
+      if (!sameWorkload(declared, recorded.workload)) {
+        yield* checkLocal(declared);
+        return replace;
+      }
+      if (recorded.scheduleId === undefined) return undefined;
+      if (!(yield* scheduleExists(recorded))) {
+        yield* checkLocal(declared);
+        return replace;
+      }
+      if (desired === undefined) return undefined;
+      return (yield* drifted(recorded, desired)) ? { action: "update" as const } : undefined;
+    }),
+
+    read: Effect.fn(function* ({ fqn, olds, output, previous }) {
+      yield* refuseRename(fqn, (formerFqns) => new ScheduleRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, TYPE, ScheduleTypeChanged);
+      const target = yield* Target;
+      // A replacement reads its new identity with the generation it replaces.
+      if (previous !== undefined) yield* target.bind(previous.target);
+      const recorded = output as Recorded | undefined;
+      yield* target.bind(recorded?.target);
+      if (recorded !== undefined) {
+        if (recorded.scheduleId === undefined) return output;
+        return (yield* scheduleExists(recorded)) ? recorded : undefined;
+      }
+      const scheduleId = (olds as { readonly scheduleId?: unknown } | undefined)?.scheduleId;
+      if (scheduleId !== undefined) {
+        return yield* new ScheduleUnsupported({
+          reason: "adoption",
+          id: typeof scheduleId === "string" ? scheduleId : undefined,
+        });
+      }
+      // A create is sent only once its token is in state, so a row
+      // without attributes sent nothing, and no schedule is claimed by
+      // its name.
+      return undefined;
+    }),
+
+    /**
+     * Every schedule an Alchemy stack created on the target, from any stack
+     * and stage: those whose description is a `created` marker naming the
+     * schedule's own id. Refuses unless `DOKPLOY_NUKE_ORIGIN` is the origin
+     * of the target.
+     */
+    list: Effect.fn(function* () {
+      const stamp = yield* (yield* Target).bind();
+      yield* checkNukeOrigin(stamp);
+      const environments = (yield* ProjectApi.all()).flatMap((project) => project.environments);
+      const workloads = yield* Effect.forEach(environments, ({ environmentId }) =>
+        Effect.all([
+          EnvironmentApi.applications(environmentId),
+          EnvironmentApi.composes(environmentId),
+        ]).pipe(
+          Effect.map(([applications, composes]) => [
+            ...applications.map((entry) => ({
+              kind: "application" as const,
+              id: entry.applicationId,
+            })),
+            ...composes.map((entry) => ({ kind: "compose" as const, id: entry.composeId })),
+          ]),
+          Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
+        ),
+      );
+      const rows = yield* Effect.forEach(workloads.flat(), ({ kind, id }) =>
+        ScheduleApi.list(kind, id).pipe(
+          Effect.catchTags({
+            "Dokploy.ApplicationNotFound": () => Effect.succeed([]),
+            "Dokploy.ComposeNotFound": () => Effect.succeed([]),
+          }),
+        ),
+      );
+      return rows.flat().flatMap((row) => {
+        const marker = row.description === null ? undefined : decodeMarker(row.description);
+        if (marker?.origin !== "created" || marker.projectId !== row.scheduleId) return [];
+        const workload: ScheduleWorkload =
+          row.applicationId !== null
+            ? { applicationId: row.applicationId }
+            : { composeId: row.composeId ?? "", service: row.serviceName ?? "" };
+        return [{ ...toAttributes(row, workload, stamp), markerValue: row.description! }];
+      });
+    }),
+
+    // Schedules go before the workloads, environments and projects that hold them.
+    nuke: {
+      dependsOn: [
+        "Dokploy.Application",
+        "Dokploy.Compose",
+        "Dokploy.Project",
+        "Dokploy.Environment",
+      ],
+    },
+
+    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new ScheduleRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, TYPE, ScheduleTypeChanged);
+      const target = yield* Target;
+      const recorded = output as Recorded | undefined;
+      const stamp = yield* target.bind(recorded?.target);
+      const desired = yield* checkProps(news);
+      if (recorded !== undefined && !sameWorkload(recorded.workload, desired.workload)) {
+        return yield* new ScheduleUnsupported({ reason: "move", id: recorded.scheduleId });
+      }
+      const owner = yield* currentOwner(fqn);
+      yield* checkLocal(desired.workload);
+      let current = recorded?.scheduleId === undefined ? undefined : recorded;
+      if (current === undefined) {
+        const found = recorded === undefined ? undefined : yield* findAttempt(recorded);
+        if (found !== undefined) {
+          current = { ...toAttributes(found, desired.workload, stamp), attempt: recorded!.attempt };
+        } else {
+          // The token is in state before the create is sent, and a retry
+          // claims only a row that holds it: never one by its name.
+          const token = recorded?.attempt ?? randomUUID();
+          const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
+          yield* target.assertWritable;
+          yield* checkpoint({ attempt: token, target: stamp, workload: desired.workload });
+          const name = desired.name ?? (yield* createPhysicalName({ id, instanceId }));
+          // Disabled until the full write, so an interrupted create leaves
+          // no job running.
+          const created = yield* ScheduleApi.create({
+            ...writeOf(desired, name, attemptDescription(token)),
+            enabled: false,
+          });
+          current = { ...toAttributes(created, desired.workload, stamp), attempt: token };
+          yield* checkpoint(current);
+        }
+      }
+      return yield* converge({ current, desired, owner });
+    }),
+
+    delete: Effect.fn(function* ({ fqn, output, force }) {
+      yield* refuseTypeChange(fqn, TYPE, ScheduleTypeChanged);
+      const target = yield* Target;
+      const recorded = output as Recorded;
+      yield* target.bind(recorded.target);
+      const scheduleId = recorded.scheduleId ?? (yield* findAttempt(recorded))?.scheduleId;
+      if (scheduleId === undefined) return;
+      const live = yield* findSchedule(scheduleId);
+      if (live === undefined) return;
+      if (force === true) {
+        // Nuke passes what `list` saw: a created marker naming this id.
+        const listed =
+          recorded.markerValue === undefined ? undefined : decodeMarker(recorded.markerValue);
+        if (
+          listed?.origin !== "created" ||
+          listed.projectId !== scheduleId ||
+          live.description !== recorded.markerValue
+        ) {
+          return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "description" });
+        }
+      } else {
+        const expected = workloadMarker(yield* currentOwner(fqn), "created", scheduleId);
+        if (!witnessed(live.description, recorded, expected)) {
+          return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "description" });
+        }
+      }
+      yield* target.assertDeletable;
+      yield* ScheduleApi.remove(scheduleId).pipe(
+        Effect.catchTag("Dokploy.ScheduleNotFound", () => Effect.void),
+      );
+      if ((yield* findSchedule(scheduleId)) !== undefined) {
+        return yield* new ScheduleDeleteUnconfirmed({ scheduleId });
+      }
+    }),
+  });

@@ -17,6 +17,7 @@ import { Postgres, PostgresProvider } from "./Postgres.ts";
 import { Project, ProjectProvider } from "./Project.ts";
 import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
 import { Redis, RedisProvider } from "./Redis.ts";
+import { Schedule, ScheduleProvider } from "./Schedule.ts";
 import { Tag, TagProvider } from "./Tag.ts";
 
 export class Providers extends Provider.ProviderCollection<Providers>()("Dokploy") {}
@@ -60,6 +61,7 @@ export const providers = () =>
       Mongo,
       Redis,
       Compose,
+      Schedule,
     ]),
   ).pipe(
     Layer.provide(
@@ -76,6 +78,7 @@ export const providers = () =>
         MongoProvider(),
         RedisProvider(),
         ComposeProvider(),
+        ScheduleProvider(),
       ),
     ),
     Layer.provideMerge(apiClients()),

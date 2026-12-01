@@ -185,6 +185,12 @@ export {
   type ComposeProps,
   type ComposeRolloutProps,
 } from "./Compose.ts";
+export {
+  Schedule,
+  type ScheduleAttributes,
+  type ScheduleProps,
+  type ScheduleWorkload,
+} from "./Schedule.ts";
 export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {
   DatabaseAdoptionWithdrawn,
@@ -251,3 +257,14 @@ export {
   ComposeDeploymentLost,
   ComposeDeploymentTimedOut,
 } from "./internal/ComposeDeploy.ts";
+export {
+  ScheduleDeleteUnconfirmed,
+  ScheduleInvalidProps,
+  ScheduleOwnershipAmbiguous,
+  ScheduleOwnershipChanged,
+  ScheduleRenameUnsupported,
+  ScheduleTypeChanged,
+  ScheduleUnsupported,
+  ScheduleWriteNotApplied,
+} from "./Schedule.ts";
+export { ScheduleNotFound } from "./api/schedule.ts";
