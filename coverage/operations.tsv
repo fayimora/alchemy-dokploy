@@ -278,19 +278,19 @@ libsql.update	POST	updateLibsql	resource-lifecycle	yes	Partial row patch; deploy
 libsql.move	POST	moveLibsql	resource-lifecycle	yes	Set target Environment FK only.	missing
 libsql.rebuild	POST	rebuildLibsql	action	yes	Explicit destructive volume reset and deploy.	missing
 libsql.readLogs	GET	readLibsqlLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
-backup.create	POST	createBackup	resource-lifecycle	yes	Register schedule; returns void, rediscover ID.	missing
-backup.one	GET	getBackup	resource-lifecycle	yes	Read schedule by ID.	missing
-backup.update	POST	updateBackup	resource-lifecycle	yes	Write fields and reschedule or cancel.	missing
-backup.remove	POST	deleteBackup	resource-lifecycle	yes	Delete schedule and cancel job, retains files.	missing
-backup.manualBackupPostgres	POST	manualBackupPostgres	action	yes	Run a logical backup now; check deployment outcome.	missing
-backup.manualBackupMySql	POST	manualBackupMySql	action	yes	Run a logical backup now; check deployment outcome.	missing
-backup.manualBackupMariadb	POST	manualBackupMariadb	action	yes	Run a logical backup now; check deployment outcome.	missing
+backup.create	POST	createBackup	resource-lifecycle	yes	Register schedule; returns void, rediscover ID.	implemented
+backup.one	GET	getBackup	resource-lifecycle	yes	Read schedule by ID.	implemented
+backup.update	POST	updateBackup	resource-lifecycle	yes	Write fields and reschedule or cancel.	implemented
+backup.remove	POST	deleteBackup	resource-lifecycle	yes	Delete schedule and cancel job, retains files.	implemented
+backup.manualBackupPostgres	POST	manualBackupPostgres	action	yes	Run a logical backup now; check deployment outcome.	implemented
+backup.manualBackupMySql	POST	manualBackupMySql	action	yes	Run a logical backup now; check deployment outcome.	implemented
+backup.manualBackupMariadb	POST	manualBackupMariadb	action	yes	Run a logical backup now; check deployment outcome.	implemented
 backup.manualBackupCompose	POST	manualBackupCompose	action	yes	Run a logical backup now; check deployment outcome.	missing
-backup.manualBackupMongo	POST	manualBackupMongo	action	yes	Run a logical backup now; check deployment outcome.	missing
+backup.manualBackupMongo	POST	manualBackupMongo	action	yes	Run a logical backup now; check deployment outcome.	implemented
 backup.manualBackupLibsql	POST	manualBackupLibsql	action	yes	Run a logical backup now; check deployment outcome.	missing
 backup.manualBackupWebServer	POST	manualBackupWebServer	action	yes	Run a logical backup now; check deployment outcome.	missing
 backup.listBackupFiles	GET	listBackupFiles	binding	yes	Browse S3 folder in a destination.	missing
-backup.listBackupFilesByBackupId	GET	listBackupFilesByBackupId	binding	yes	List data artifacts for a schedule.	missing
+backup.listBackupFilesByBackupId	GET	listBackupFilesByBackupId	binding	yes	List data artifacts for a schedule.	implemented
 backup.getDownloadUrl	POST	getBackupDownloadUrl	binding	yes	Get expiring download link, not a config mutation.	missing
 destination.create	POST	createDestination	resource-lifecycle	yes	Save S3 configuration, not bucket provisioning.	implemented
 destination.testConnection	POST	testDestinationConnection	action	yes	Optional rclone reachability/credentials check.	missing

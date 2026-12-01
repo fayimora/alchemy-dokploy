@@ -1,0 +1,243 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { Data, Effect, Schema, SchemaGetter } from "effect";
+import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
+
+// `backup.one` returns the database row whole, its password and MySQL's
+// root password included (`backup/backup.one.json`, `backup.one.mysql.json`),
+// and `metadata`, which holds a Compose database's user and password. Only
+// the database's `appName` and `serverId`, and whether `metadata` is set,
+// are decoded. A refused manual run can quote `pg_dump`'s and rclone's
+// output; no Dokploy message is kept.
+
+/** No backup with this id exists. */
+export class BackupNotFound extends Data.TaggedError("Dokploy.BackupNotFound")<{
+  readonly backupId: string;
+}> {
+  override get message() {
+    return `Dokploy has no backup ${this.backupId}.`;
+  }
+}
+
+/**
+ * Dokploy refused a backup's fields before it wrote anything: a field
+ * missing, or a `customName` it does not accept. It is the only refusal of
+ * `backup.create` that proves no row was inserted.
+ */
+export class BackupInputRefused extends Data.TaggedError("Dokploy.BackupInputRefused")<
+  Record<never, never>
+> {
+  override get message() {
+    return "Dokploy refused the backup's fields, so nothing was written.";
+  }
+}
+
+/**
+ * Dokploy answered a manual backup with a refusal: the dump, the upload or
+ * a step after them failed. The backup's run rows say whether a dump was
+ * written. Dokploy's message is not kept: it can quote the dump's output.
+ */
+export class BackupRunFailed extends Data.TaggedError("Dokploy.BackupRunFailed")<{
+  readonly backupId: string;
+}> {
+  override get message() {
+    return `Dokploy reported the manual run of backup ${this.backupId} as failed. Its run rows show whether a dump was uploaded.`;
+  }
+}
+
+// `backup.one` answers a missing id with a 404, and the routes that need the
+// backup before they write with the same text in a 400
+// (`backup.one.not-found.json`, `backup.update.not-found.json`), which
+// cannot prove absence: read the backup first.
+const missing = (backupId: string) =>
+  whenNotFound(/^Backup not found$/, () => new BackupNotFound({ backupId }));
+
+const wrappedMissing = whenKnown(
+  "BadRequest",
+  /^Backup not found$/,
+  "Dokploy found no such backup",
+);
+
+/** The engines whose database backups this provider makes. */
+export type BackupEngine = "postgres" | "mysql" | "mariadb" | "mongo";
+
+const IsSet = Schema.Unknown.pipe(
+  Schema.decodeTo(Schema.Boolean, {
+    decode: SchemaGetter.transform((value) => value !== null && value !== undefined),
+    encode: SchemaGetter.transform((set) => (set ? {} : null)),
+  }),
+);
+
+/** The service a backup or a volume backup nests: its `appName` and server, nothing else. */
+export const ServiceRef = Schema.NullOr(
+  Schema.Struct({ appName: Schema.String, serverId: Schema.NullOr(Schema.String) }),
+);
+
+/**
+ * A backup as `backup.one` answers it, with only the fields the provider
+ * reads. Fixtures: `backup/backup.one.json`, `backup.one.mysql.json`,
+ * `backup.one.defaults.json`, `backup.one.after-update.json`.
+ */
+export const BackupRow = Schema.Struct({
+  backupId: Schema.String,
+  /** Dokploy's own name for the backup, `backup-...`. */
+  appName: Schema.String,
+  schedule: Schema.String,
+  /** `null` when the create left it out; Dokploy then never schedules it. */
+  enabled: Schema.NullOr(Schema.Boolean),
+  /** The database inside the server that is dumped. */
+  database: Schema.String,
+  prefix: Schema.String,
+  customName: Schema.NullOr(Schema.String),
+  serviceName: Schema.NullOr(Schema.String),
+  destinationId: Schema.String,
+  keepLatestCount: Schema.NullOr(Schema.Number),
+  backupType: Schema.String,
+  databaseType: Schema.String,
+  postgresId: Schema.NullOr(Schema.String),
+  mysqlId: Schema.NullOr(Schema.String),
+  mariadbId: Schema.NullOr(Schema.String),
+  mongoId: Schema.NullOr(Schema.String),
+  libsqlId: Schema.NullOr(Schema.String),
+  composeId: Schema.NullOr(Schema.String),
+  /** Whether `metadata` is set; nothing else of it is kept. */
+  hasMetadata: IsSet,
+  postgres: ServiceRef,
+  mysql: ServiceRef,
+  mariadb: ServiceRef,
+  mongo: ServiceRef,
+  libsql: ServiceRef,
+  compose: ServiceRef,
+}).pipe(Schema.encodeKeys({ hasMetadata: "metadata" }));
+export type BackupRow = typeof BackupRow.Type;
+
+/**
+ * The fields a create and a full update both send. Retention is never set:
+ * a create leaves `keepLatestCount` out, an update sends `null`.
+ */
+export interface BackupWrite {
+  readonly schedule: string;
+  readonly enabled: boolean;
+  readonly prefix: string;
+  readonly customName: string;
+  readonly destinationId: string;
+  /** The database inside the server to dump. */
+  readonly database: string;
+}
+
+/**
+ * Create a database backup of `engine` database `databaseId`. Dokploy
+ * answers an empty body (`backup/backup.create.json`); the row is found
+ * under the database's backups. Dokploy inserts the row, then schedules and
+ * audits it in the same `try`, so any 400 but {@link BackupInputRefused}
+ * may come after the insert. Sent once, never retried.
+ */
+export const create = (engine: BackupEngine, databaseId: string, write: BackupWrite) =>
+  Dokploy.backup
+    .createBackup({
+      ...write,
+      databaseType: engine,
+      backupType: "database",
+      [`${engine}Id`]: databaseId,
+    })
+    .pipe(
+      mutation(
+        "backup.create",
+        Schema.Unknown,
+        whenBadRequest(/^Input validation failed$/, () => new BackupInputRefused()),
+      ),
+      Effect.asVoid,
+    );
+
+/** Read a backup. */
+export const one = (backupId: string) =>
+  Dokploy.backup.getBackup({ backupId }).pipe(query("backup.one", BackupRow, missing(backupId)));
+
+/**
+ * Write the whole backup: Dokploy requires every field of
+ * {@link BackupWrite} but `customName`, which it keeps when left out, and
+ * `keepLatestCount`, `serviceName`, `metadata` and `databaseType`
+ * (`backup/backup.update.partial.json`). `keepLatestCount`, `serviceName`
+ * and `metadata` are sent `null`. It cannot move a backup to another
+ * database. Afterwards Dokploy cancels the job and schedules it again when
+ * enabled. Answers an empty body. Sent once.
+ */
+export const update = (backupId: string, engine: BackupEngine, write: BackupWrite) =>
+  Dokploy.backup
+    .updateBackup({
+      ...write,
+      backupId,
+      databaseType: engine,
+      keepLatestCount: null,
+      serviceName: null,
+      metadata: null,
+    })
+    .pipe(
+      mutation(
+        "backup.update",
+        Schema.Unknown,
+        whenBadRequest(/^Input validation failed$/, () => new BackupInputRefused()),
+        wrappedMissing,
+      ),
+      Effect.asVoid,
+    );
+
+/**
+ * Delete the row, then cancel its job (`schedule/backup.remove.enabled.json`).
+ * The dumps stay in the bucket. Answers the deleted row, of which only the
+ * id is kept. Sent once.
+ */
+export const remove = (backupId: string) =>
+  Dokploy.backup.deleteBackup({ backupId }).pipe(
+    mutation("backup.remove", Schema.Struct({ backupId: Schema.String }), wrappedMissing),
+    Effect.map((row) => row.backupId),
+  );
+
+const MANUAL_RUNS = {
+  postgres: (backupId: string) => Dokploy.backup.manualBackupPostgres({ backupId }),
+  mysql: (backupId: string) => Dokploy.backup.manualBackupMySql({ backupId }),
+  mariadb: (backupId: string) => Dokploy.backup.manualBackupMariadb({ backupId }),
+  mongo: (backupId: string) => Dokploy.backup.manualBackupMongo({ backupId }),
+} satisfies Record<BackupEngine, unknown>;
+
+const MANUAL_OPERATIONS: Record<BackupEngine, string> = {
+  postgres: "backup.manualBackupPostgres",
+  mysql: "backup.manualBackupMySql",
+  mariadb: "backup.manualBackupMariadb",
+  mongo: "backup.manualBackupMongo",
+};
+
+/**
+ * Dump the database and upload it now, then apply the backup's retention.
+ * The request lasts the whole run and answers `true`
+ * (`backup/backup.manualBackupPostgres.success.json`); every run leaves a
+ * run row. Any refusal is {@link BackupRunFailed}, with no Dokploy text
+ * (`backup.manualBackupPostgres.wrong-database.json`,
+ * `backup.manualBackupMySql.mysql-wrong-database.json`). Sent once: a retry
+ * would dump again.
+ */
+export const manualRun = (engine: BackupEngine, backupId: string) =>
+  MANUAL_RUNS[engine](backupId).pipe(
+    mutation(MANUAL_OPERATIONS[engine], Schema.Literal(true), (failure) =>
+      failure._tag === "BadRequest" ? new BackupRunFailed({ backupId }) : undefined,
+    ),
+    Effect.asVoid,
+  );
+
+/** A dump in a backup's folder. Fixture: `backup/backup.listBackupFilesByBackupId.json`. */
+export const BackupFile = Schema.Struct({
+  name: Schema.String,
+  size: Schema.Number,
+  /** When the storage last wrote it, as an ISO time. */
+  modifiedAt: Schema.String,
+}).pipe(Schema.encodeKeys({ name: "Name", size: "Size", modifiedAt: "ModTime" }));
+export type BackupFile = typeof BackupFile.Type;
+
+/**
+ * The dumps in a backup's folder, newest first, including those another
+ * backup wrote to the same folder. A folder that does not exist yet lists
+ * nothing.
+ */
+export const filesOf = (backupId: string) =>
+  Dokploy.backup
+    .listBackupFilesByBackupId({ backupId })
+    .pipe(query("backup.listBackupFilesByBackupId", Schema.Array(BackupFile), missing(backupId)));
