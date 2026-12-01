@@ -10,14 +10,8 @@ import * as BackupApi from "./api/backup.ts";
 import * as DatabaseApi from "./api/database.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as ProjectApi from "./api/project.ts";
-import {
-  bucketNameOf,
-  folderOf,
-  overlap,
-  storageOf,
-  type Storage,
-} from "./internal/BackupFolder.ts";
-import { readInventory } from "./internal/BackupInventory.ts";
+import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
+import { storageOf, type Storage } from "./internal/BackupFolder.ts";
 import { backupRun } from "./internal/Cron.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
@@ -549,42 +543,12 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
   return found[0];
 });
 
-/**
- * Whether the row's `customName` is this resource's witness: the marker
- * state recorded, or, before the marker was recorded, the create's token
- * or the marker a write whose answer was lost left.
- */
-const witnessed = (customName: string | null, recorded: Recorded, expected: string) =>
-  recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && customName === expected
-    : customName === expected ||
-      (recorded.attempt !== undefined && customName === attemptName(recorded.attempt));
-
 /** What the backup writes to, read before any write: the database and the destination. */
 interface Admitted {
   readonly databaseAppName: string;
   readonly databaseName: string;
   readonly storage: Storage;
 }
-
-/**
- * Fail unless the destination appends no extra rclone flags, its
- * endpoint has no user info, query or fragment, and its bucket field
- * names a bucket.
- */
-export const checkDestination = (destination: DestinationApi.DestinationRow) => {
-  const id = destination.destinationId;
-  if (destination.hasAdditionalFlags) {
-    return Effect.fail(new BackupUnsupported({ reason: "destination-flags", id }));
-  }
-  if (destination.hasUnsafeEndpoint) {
-    return Effect.fail(new BackupUnsupported({ reason: "destination-endpoint", id }));
-  }
-  if (bucketNameOf(destination.bucket) === "") {
-    return Effect.fail(new BackupUnsupported({ reason: "destination-bucket", id }));
-  }
-  return Effect.void;
-};
 
 /**
  * Fail unless the target is self-hosted, the database runs on the Dokploy
@@ -609,36 +573,12 @@ const admit = Effect.fn(function* (desired: DesiredBackup, stamp: TargetStamp) {
     return yield* invalid("databaseName", "is required: the database row names none.");
   }
   const destination = yield* DestinationApi.one(desired.destinationId);
-  yield* checkDestination(destination);
+  yield* checkDestination(destination, BackupUnsupported);
   return {
     databaseAppName: row.appName,
     databaseName,
     storage: storageOf(destination),
   } satisfies Admitted;
-});
-
-/**
- * Fail unless no other backup or volume backup of the organization writes
- * to the same bucket in a folder that overlaps the one a backup of the
- * database `appName` with `prefix` writes to, read fresh.
- */
-export const checkFolder = Effect.fn(function* (
-  storage: Storage,
-  appName: string,
-  prefix: string,
-  own: string | undefined,
-) {
-  const folder = folderOf(appName, prefix, storage.root);
-  const risky = (yield* readInventory()).filter(
-    (row) => row.id !== own && row.bucketKey === storage.key && overlap(folder, row.folder),
-  );
-  if (risky.length > 0) {
-    const ids = (kind: string) => risky.filter((row) => row.kind === kind).map((row) => row.id);
-    return yield* new BackupFolderAtRisk({
-      backupIds: ids("backup"),
-      volumeBackupIds: ids("volume-backup"),
-    });
-  }
 });
 
 /**
@@ -716,7 +656,7 @@ const converge = Effect.fn(function* (input: {
       : Effect.succeed(live),
   );
   const live = yield* readLive;
-  if (!witnessed(live.customName, current, expected)) {
+  if (!witnessed(live.customName, current, expected, attemptName)) {
     return yield* new BackupOwnershipChanged({ backupId, reason: "marker" });
   }
   const changed = targetChange(live, current);
@@ -725,7 +665,13 @@ const converge = Effect.fn(function* (input: {
   const write = writeOf(desired, admitted.databaseName, current.prefix, expected);
   // Read again right before the write that enables the job: a backup made
   // since the last read could share the folder.
-  yield* checkFolder(admitted.storage, admitted.databaseAppName, current.prefix, backupId);
+  yield* checkFolder(
+    admitted.storage,
+    admitted.databaseAppName,
+    current.prefix,
+    backupId,
+    BackupFolderAtRisk,
+  );
   yield* target.assertWritable;
   yield* BackupApi.update(backupId, databaseOf(current.database).engine, write);
   // Dokploy keeps its jobs in its own process, so this verifies the
@@ -807,12 +753,13 @@ export const BackupProvider = () =>
       // Nothing to write, but the destination may have changed since the
       // last deploy, and a backup made since then could share the folder.
       const destination = yield* DestinationApi.one(desired.destinationId);
-      yield* checkDestination(destination);
+      yield* checkDestination(destination, BackupUnsupported);
       yield* checkFolder(
         storageOf(destination),
         recorded.databaseAppName,
         recorded.prefix,
         recorded.backupId,
+        BackupFolderAtRisk,
       );
       return undefined;
     }),
@@ -920,7 +867,13 @@ export const BackupProvider = () =>
       const prefix =
         current?.prefix ?? recorded?.prefix ?? (yield* createPhysicalName({ id, instanceId }));
       if (current === undefined) {
-        yield* checkFolder(admitted.storage, admitted.databaseAppName, prefix, undefined);
+        yield* checkFolder(
+          admitted.storage,
+          admitted.databaseAppName,
+          prefix,
+          undefined,
+          BackupFolderAtRisk,
+        );
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = recorded?.attempt ?? randomUUID().replaceAll("-", "");
@@ -975,7 +928,7 @@ export const BackupProvider = () =>
         }
       } else {
         const expected = compactMarker(yield* currentOwner(fqn), backupId);
-        if (!witnessed(live.customName, recorded, expected)) {
+        if (!witnessed(live.customName, recorded, expected, attemptName)) {
           return yield* new BackupOwnershipChanged({ backupId, reason: "marker" });
         }
       }

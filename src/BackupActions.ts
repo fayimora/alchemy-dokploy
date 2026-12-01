@@ -3,13 +3,13 @@ import * as BackupApi from "./api/backup.ts";
 import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
 import {
+  BackupFolderAtRisk,
   BackupOwnershipChanged,
   BackupUnsupported,
-  checkDestination,
-  checkFolder,
   databaseOf,
   type BackupAttributes,
 } from "./Backup.ts";
+import { checkDestination, checkFolder } from "./internal/BackupChecks.ts";
 import { storageOf } from "./internal/BackupFolder.ts";
 import { Target } from "./internal/Target.ts";
 import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
@@ -70,9 +70,9 @@ const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
     return yield* new BackupUnsupported({ reason: "retention", id: backupId });
   }
   const destination = yield* DestinationApi.one(live.destinationId);
-  yield* checkDestination(destination);
+  yield* checkDestination(destination, BackupUnsupported);
   const appName = live[engine]?.appName ?? backup.databaseAppName;
-  yield* checkFolder(storageOf(destination), appName, live.prefix, backupId);
+  yield* checkFolder(storageOf(destination), appName, live.prefix, backupId, BackupFolderAtRisk);
   return engine;
 });
 

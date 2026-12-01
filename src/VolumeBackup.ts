@@ -11,14 +11,8 @@ import * as DestinationApi from "./api/destination.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
-import {
-  bucketNameOf,
-  folderOf,
-  overlap,
-  storageOf,
-  type Storage,
-} from "./internal/BackupFolder.ts";
-import { readInventory } from "./internal/BackupInventory.ts";
+import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
+import { storageOf, type Storage } from "./internal/BackupFolder.ts";
 import {
   isOwnContainer,
   ONEOFF_LABEL,
@@ -661,17 +655,6 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
   return found[0];
 });
 
-/**
- * Whether the row's `name` is this resource's witness: the marker state
- * recorded, or, before the marker was recorded, the create's token or the
- * marker a write whose answer was lost left.
- */
-const witnessed = (name: string, recorded: Recorded, expected: string) =>
-  recorded.markerValue !== undefined
-    ? recorded.markerValue === expected && name === expected
-    : name === expected ||
-      (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
-
 /** The Docker name Compose gives the file's top-level volume `key`, which is not external. */
 const dockerName = (appName: string, key: string, volume: unknown) =>
   isRecord(volume) && typeof volume.name === "string" ? volume.name : `${appName}_${key}`;
@@ -762,25 +745,6 @@ interface Admitted {
 }
 
 /**
- * Fail unless the destination appends no extra rclone flags, its
- * endpoint has no user info, query or fragment, and its bucket field
- * names a bucket.
- */
-const checkDestination = (destination: DestinationApi.DestinationRow) => {
-  const id = destination.destinationId;
-  if (destination.hasAdditionalFlags) {
-    return Effect.fail(new VolumeBackupUnsupported({ reason: "destination-flags", id }));
-  }
-  if (destination.hasUnsafeEndpoint) {
-    return Effect.fail(new VolumeBackupUnsupported({ reason: "destination-endpoint", id }));
-  }
-  if (bucketNameOf(destination.bucket) === "") {
-    return Effect.fail(new VolumeBackupUnsupported({ reason: "destination-bucket", id }));
-  }
-  return Effect.void;
-};
-
-/**
  * Fail unless the target is self-hosted, the Compose is a `docker-compose`
  * file on the Dokploy server itself that holds the ownership marker of an
  * Alchemy stack, any stack, for its own id, and the destination passes
@@ -839,38 +803,12 @@ const admit = Effect.fn(function* (
   }
   if (desired.enabled) yield* checkMount(composeIdentity(compose), desired.service, volumeName);
   const destination = yield* DestinationApi.one(desired.destinationId);
-  yield* checkDestination(destination);
+  yield* checkDestination(destination, VolumeBackupUnsupported);
   return {
     composeAppName: compose.appName,
     volumeName,
     storage: storageOf(destination),
   } satisfies Admitted;
-});
-
-/**
- * Fail unless no other backup or volume backup of the organization writes
- * to the same bucket in a folder that overlaps the one a volume backup of
- * `service` of the Compose `composeAppName` with `prefix` writes to,
- * read fresh.
- */
-const checkFolder = Effect.fn(function* (
-  storage: Storage,
-  composeAppName: string,
-  service: string,
-  prefix: string,
-  own: string | undefined,
-) {
-  const folder = folderOf(`${composeAppName}_${service}`, prefix, storage.root);
-  const risky = (yield* readInventory()).filter(
-    (row) => row.id !== own && row.bucketKey === storage.key && overlap(folder, row.folder),
-  );
-  if (risky.length > 0) {
-    const ids = (kind: string) => risky.filter((row) => row.kind === kind).map((row) => row.id);
-    return yield* new VolumeBackupFolderAtRisk({
-      backupIds: ids("backup"),
-      volumeBackupIds: ids("volume-backup"),
-    });
-  }
 });
 
 /**
@@ -958,7 +896,7 @@ const converge = Effect.fn(function* (input: {
       : Effect.succeed(live),
   );
   const live = yield* readLive;
-  if (!witnessed(live.name, current, expected)) {
+  if (!witnessed(live.name, current, expected, attemptName)) {
     return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
   }
   const changed = targetChange(live, current);
@@ -970,10 +908,10 @@ const converge = Effect.fn(function* (input: {
   // since the last read could share the folder.
   yield* checkFolder(
     admitted.storage,
-    admitted.composeAppName,
-    current.service,
+    `${admitted.composeAppName}_${current.service}`,
     current.prefix,
     volumeBackupId,
+    VolumeBackupFolderAtRisk,
   );
   yield* target.assertWritable;
   yield* VolumeBackupApi.update(volumeBackupId, write);
@@ -1055,13 +993,13 @@ export const VolumeBackupProvider = () =>
       // Nothing to write, but the destination may have changed since the
       // last deploy, and a backup made since then could share the folder.
       const destination = yield* DestinationApi.one(desired.destinationId);
-      yield* checkDestination(destination);
+      yield* checkDestination(destination, VolumeBackupUnsupported);
       yield* checkFolder(
         storageOf(destination),
-        recorded.composeAppName,
-        recorded.service,
+        `${recorded.composeAppName}_${recorded.service}`,
         recorded.prefix,
         recorded.volumeBackupId,
+        VolumeBackupFolderAtRisk,
       );
       // Nor does a rollout of the Compose that leaves this backup as it
       // is: the service must still mount the volume.
@@ -1205,10 +1143,10 @@ export const VolumeBackupProvider = () =>
       if (current === undefined) {
         yield* checkFolder(
           admitted.storage,
-          admitted.composeAppName,
-          desired.service,
+          `${admitted.composeAppName}_${desired.service}`,
           prefix,
           undefined,
+          VolumeBackupFolderAtRisk,
         );
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
@@ -1286,7 +1224,7 @@ export const VolumeBackupProvider = () =>
         }
       } else {
         const expected = workloadMarker(yield* currentOwner(fqn), "created", volumeBackupId);
-        if (!witnessed(live.name, recorded, expected)) {
+        if (!witnessed(live.name, recorded, expected, attemptName)) {
           return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
         }
       }
