@@ -1,0 +1,486 @@
+import { readFileSync } from "node:fs";
+import { WORKLOAD_LISTS } from "../src/api/environment.ts";
+import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { ENVIRONMENT_ID, fakeDatabase, lost, PROJECT_ID, type Intercept } from "./fakeDatabase.ts";
+import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
+import { pgRow } from "./fakePostgres.ts";
+import { ok } from "./recordingDokploy.ts";
+
+export { lost, type Intercept };
+
+// A Dokploy instance that keeps database backups, the databases they dump,
+// their S3 destinations, run rows and dump files in memory, and answers as
+// Dokploy v0.31.4 does (`probes/fixtures/backups/`, `routers/backup.ts`,
+// `services/backup.ts`). Postgres rows are those of `fakeDatabase.ts`, so a
+// `Postgres` resource can run beside a `Backup`; MySQL, MariaDB and Mongo
+// rows are kept here, with only what a backup reads. Every answer that
+// Dokploy fills with a secret carries {@link CANARY} there: the database's
+// passwords in `backup.one` and `<engine>.one`, the destination's keys in
+// `destination.one` and `destination.all`. Like Dokploy's process, the fake
+// keeps a job for each enabled backup: a create registers one only for an
+// enabled row, an update cancels the row's job and registers it again while
+// enabled, and a delete cancels it. Deleting a database deletes its backups.
+
+export const CANARY = "alchemy-test-backup-canary-5e2a";
+
+export type BackupEngine = "postgres" | "mysql" | "mariadb" | "mongo";
+
+const fixture = (name: string) =>
+  JSON.parse(
+    readFileSync(new URL(`../probes/fixtures/backups/${name}.json`, import.meta.url), "utf8"),
+  ).sample;
+
+/** A backup row as Dokploy stores it, without its relations. */
+export type BackupRecord = Record<string, any> & {
+  backupId: string;
+  customName: string | null;
+  prefix: string;
+  enabled: boolean | null;
+  keepLatestCount: number | null;
+  destinationId: string;
+  databaseType: BackupEngine;
+};
+
+/** A database row of an engine other than Postgres, with what a backup reads. */
+export interface DatabaseRecord {
+  readonly appName: string;
+  serverId: string | null;
+  labelsSwarm: Record<string, string> | null;
+  readonly databaseName?: string;
+}
+
+/** A destination as Dokploy stores it, keys included. */
+export type DestinationRecord = Record<string, any> & {
+  destinationId: string;
+  additionalFlags: Array<string>;
+};
+
+/** A run row, as `deployment.allByType` lists it. */
+export interface RunRecord {
+  readonly deploymentId: string;
+  readonly status: "done" | "error";
+  readonly createdAt: string;
+  readonly finishedAt: string;
+}
+
+const RUN = fixture("backup/deployment.allByType.after-manual")[0];
+const DESTINATION = fixture("destination/destination.one");
+const BACKUP = fixture("backup/backup.one.defaults");
+
+const RELATIONS = ["postgres", "mysql", "mariadb", "mongo", "libsql", "compose"] as const;
+const ENGINES: ReadonlyArray<BackupEngine> = ["postgres", "mysql", "mariadb", "mongo"];
+
+const MANUAL: Record<string, BackupEngine> = {
+  "backup.manualBackupPostgres": "postgres",
+  "backup.manualBackupMySql": "mysql",
+  "backup.manualBackupMariadb": "mariadb",
+  "backup.manualBackupMongo": "mongo",
+};
+
+const CUSTOM_NAME = /^([a-zA-Z0-9][a-zA-Z0-9._-]*)?$/;
+
+/** The marker another stack's resource left on database `id`. */
+export const managedBy = (id: string) => ({
+  [MARKER_LABEL]: workloadMarker(
+    { stack: "other-stack", stage: "prod", logicalId: "Db" },
+    "created",
+    id,
+  ),
+});
+
+/** Dokploy's `normalizeS3Path` of a prefix. */
+const normalize = (prefix: string) => {
+  const trimmed = prefix.trim().replace(/^\/+|\/+$/g, "");
+  return trimmed === "" ? "" : `${trimmed}/`;
+};
+
+export const fakeBackup = () => {
+  const others = new Map<string, DatabaseRecord & { engine: BackupEngine }>();
+  const backups = new Map<string, BackupRecord>();
+  const destinations = new Map<string, DestinationRecord>();
+  const runs = new Map<string, Array<RunRecord>>();
+  /** Objects in the bucket, by key; never deleted, as nothing here sets retention. */
+  const files = new Map<string, number>();
+  /** Web-server backups of the calling user. */
+  const webServerBackups: Array<Record<string, unknown>> = [];
+  /** The ids of the backups Dokploy holds a job for. */
+  const jobs = new Set<string>();
+  const state = {
+    ids: 0,
+    runs: 0,
+    role: "owner",
+    /** How the next manual runs end. */
+    runOutcome: "done" as "done" | "error",
+    cloud: false,
+  };
+
+  const database = (engine: BackupEngine, id: string) => {
+    if (engine === "postgres") {
+      const row = pg.rows.get(id);
+      return row === undefined
+        ? undefined
+        : {
+            appName: row.appName as string,
+            serverId: row.serverId as string | null,
+            labelsSwarm: row.labelsSwarm as Record<string, string> | null,
+            databaseName: row.databaseName as string,
+          };
+    }
+    const row = others.get(id);
+    return row?.engine === engine ? row : undefined;
+  };
+
+  /** The backup, unless it or its database is gone; a gone database took it with it. */
+  const live = (backupId: string) => {
+    const row = backups.get(backupId);
+    if (row === undefined) return undefined;
+    if (database(row.databaseType, row[`${row.databaseType}Id`]) === undefined) {
+      backups.delete(backupId);
+      jobs.delete(backupId);
+      return undefined;
+    }
+    return row;
+  };
+
+  const register = (row: BackupRecord) => {
+    jobs.delete(row.backupId);
+    if (row.enabled === true) jobs.add(row.backupId);
+  };
+
+  /** The destination as a backup nests it: without the keys. */
+  const nestedDestination = (destinationId: string) => {
+    const row = destinations.get(destinationId);
+    if (row === undefined) return { destinationId };
+    const { accessKey: _a, secretAccessKey: _s, ...rest } = row;
+    return rest;
+  };
+
+  // `<engine>.one` nests the database's backups with their destination.
+  const databaseOne = (engine: BackupEngine) => (_body: unknown, url: URL) => {
+    const id = url.searchParams.get(`${engine}Id`) ?? "";
+    const row = database(engine, id);
+    if (row === undefined) return refusal(`${engine}.one`, 404, "Service not found");
+    const base =
+      engine === "postgres"
+        ? structuredClone(pg.rows.get(id)!)
+        : { ...row, databasePassword: CANARY };
+    return ok({
+      ...base,
+      [`${engine}Id`]: id,
+      environment: {
+        environmentId: ENVIRONMENT_ID,
+        projectId: PROJECT_ID,
+        project: { projectId: PROJECT_ID, organizationId: "org-1" },
+      },
+      backups: [...backups.keys()]
+        .map(live)
+        .filter((backup) => backup !== undefined && backup[`${engine}Id`] === id)
+        .map((backup) => ({
+          ...backup,
+          destination: nestedDestination(backup!.destinationId),
+          deployments: [],
+        })),
+    });
+  };
+
+  const detail = (row: BackupRecord) => ({
+    ...row,
+    ...Object.fromEntries(
+      RELATIONS.map((relation) => {
+        const id = row[`${relation}Id`];
+        const nested =
+          relation === "libsql" || relation === "compose" || id === null
+            ? undefined
+            : database(relation, id);
+        return [
+          relation,
+          nested === undefined
+            ? null
+            : {
+                [`${relation}Id`]: id,
+                appName: nested.appName,
+                serverId: nested.serverId,
+                databaseUser: "app",
+                databasePassword: CANARY,
+                databaseRootPassword: CANARY,
+              },
+        ];
+      }),
+    ),
+    destination: nestedDestination(row.destinationId),
+  });
+
+  const missingBackup = (procedure: string, status: 400 | 404) =>
+    refusal(procedure, status, "Backup not found");
+
+  const invalidInput = (procedure: string, body: Record<string, any>, required: Array<string>) =>
+    required.some((field) => !(field in body)) ||
+    ["schedule", "prefix", "destinationId", "database", "databaseType"].some(
+      (field) => typeof body[field] !== "string",
+    ) ||
+    (body.customName != null &&
+      (body.customName.length > 100 || !CUSTOM_NAME.test(body.customName.trim())))
+      ? refusal(procedure, 400, "Input validation failed")
+      : undefined;
+
+  const manualRun = (procedure: string) => (body: any) => {
+    const row = live(body.backupId);
+    if (row === undefined) return missingBackup(procedure, 404);
+    const appName = database(row.databaseType, row[`${row.databaseType}Id`])!.appName;
+    const time = new Date(Date.UTC(2026, 11, 1, 6, 0, ++state.runs)).toISOString();
+    const status = state.runOutcome;
+    runs.set(row.backupId, [
+      { deploymentId: `run${state.runs}`, status, createdAt: time, finishedAt: time },
+      ...(runs.get(row.backupId) ?? []),
+    ]);
+    if (status === "error") {
+      return refusal(
+        procedure,
+        400,
+        "Command execution failed: Command failed: [command omitted]\n",
+      );
+    }
+    const extension = row.databaseType === "mongo" ? "bson.gz" : "sql.gz";
+    const name = `${row.customName ?? ""}${row.customName ? "-" : ""}${time.replaceAll(/[:.]/g, "-")}.${extension}`;
+    files.set(`${appName}/${normalize(row.prefix)}${name}`, 386);
+    return ok(true);
+  };
+
+  const real: Record<string, (body: any, url: URL) => Reply> = {
+    "postgres.one": databaseOne("postgres"),
+    "mysql.one": databaseOne("mysql"),
+    "mariadb.one": databaseOne("mariadb"),
+    "mongo.one": databaseOne("mongo"),
+    "backup.create": (body) => {
+      const refused = invalidInput("backup.create", body, []);
+      if (refused !== undefined) return refused;
+      const backupId = `bk${++state.ids}`;
+      const row: BackupRecord = {
+        ...BACKUP,
+        ...Object.fromEntries(RELATIONS.map((relation) => [`${relation}Id`, null])),
+        enabled: null,
+        keepLatestCount: null,
+        customName: null,
+        serviceName: null,
+        metadata: null,
+        ...body,
+        backupId,
+        appName: `backup-hack-neural-card-${backupId}`,
+        backupType: "database",
+      };
+      delete row.postgres;
+      delete row.destination;
+      backups.set(backupId, row);
+      register(row);
+      return fixtureReply("backups/backup/backup.create");
+    },
+    "backup.one": (_body, url) => {
+      const row = live(url.searchParams.get("backupId") ?? "");
+      return row === undefined ? missingBackup("backup.one", 404) : ok(detail(row));
+    },
+    "backup.update": (body) => {
+      const row = live(body.backupId);
+      if (row === undefined) return missingBackup("backup.update", 400);
+      const refused = invalidInput("backup.update", body, [
+        "enabled",
+        "keepLatestCount",
+        "serviceName",
+        "metadata",
+      ]);
+      if (refused !== undefined) return refused;
+      const { backupId: _, ...fields } = body;
+      Object.assign(row, fields);
+      register(row);
+      return fixtureReply("backups/backup/backup.update.null-keep-latest-count");
+    },
+    "backup.remove": (body) => {
+      const row = live(body.backupId);
+      if (row === undefined) return missingBackup("backup.remove", 400);
+      backups.delete(body.backupId);
+      jobs.delete(body.backupId);
+      return ok(row);
+    },
+    ...Object.fromEntries(
+      Object.keys(MANUAL).map((procedure) => [procedure, manualRun(procedure)]),
+    ),
+    "backup.listBackupFilesByBackupId": (_body, url) => {
+      const row = live(url.searchParams.get("backupId") ?? "");
+      if (row === undefined) return missingBackup("backup.listBackupFilesByBackupId", 404);
+      const appName = database(row.databaseType, row[`${row.databaseType}Id`])!.appName;
+      const folder = `${appName}/${normalize(row.prefix)}`;
+      return ok(
+        [...files.entries()]
+          .filter(([key]) => key.startsWith(folder) && !key.slice(folder.length).includes("/"))
+          .map(([key, size]) => ({
+            Path: key.slice(folder.length),
+            Name: key.slice(folder.length),
+            Size: size,
+            IsDir: false,
+            ModTime: "2026-12-01T06:08:13.012000000Z",
+          }))
+          .reverse(),
+      );
+    },
+    "deployment.allByType": (_body, url) => {
+      const backupId = url.searchParams.get("id") ?? "";
+      if (live(backupId) === undefined) return missingBackup("deployment.allByType", 404);
+      return ok(
+        (runs.get(backupId) ?? []).map((run) => ({
+          ...RUN,
+          deploymentId: run.deploymentId,
+          status: run.status,
+          createdAt: run.createdAt,
+          startedAt: run.createdAt,
+          finishedAt: run.finishedAt,
+          backupId,
+        })),
+      );
+    },
+    "destination.one": (_body, url) => {
+      const row = destinations.get(url.searchParams.get("destinationId") ?? "");
+      return row === undefined
+        ? refusal("destination.one", 404, "Destination not found")
+        : ok({ ...row });
+    },
+    "destination.all": () => ok([...destinations.values()]),
+    "user.get": () => ok({ organizationId: "org-1", role: state.role }),
+    "settings.isCloud": () => ok(state.cloud),
+    "user.getBackups": () =>
+      ok({ userId: "u1", apiKeys: [{ key: CANARY }], backups: webServerBackups }),
+    "project.all": () =>
+      ok([
+        {
+          projectId: PROJECT_ID,
+          name: "app",
+          description: null,
+          organizationId: "org-1",
+          env: "",
+          projectTags: [],
+          environments: [
+            {
+              environmentId: ENVIRONMENT_ID,
+              name: "production",
+              isDefault: true,
+              ...Object.fromEntries(WORKLOAD_LISTS.map((list) => [list, []])),
+              ...Object.fromEntries(
+                ENGINES.map((engine) => [
+                  engine,
+                  [...(engine === "postgres" ? pg.rows.keys() : others.keys())]
+                    .filter((id) => database(engine, id) !== undefined)
+                    .map((id) => ({
+                      [`${engine}Id`]: id,
+                      appName: database(engine, id)!.appName,
+                      name: id,
+                    })),
+                ]),
+              ),
+            },
+          ],
+        },
+      ]),
+  };
+
+  const wired = Object.fromEntries(
+    Object.entries(real).map(([procedure, answer]) => [
+      procedure,
+      (body: any, url: URL) => {
+        const intercept = pg.intercepts[procedure];
+        return intercept === undefined
+          ? answer(body, url)
+          : intercept(body, url, () => answer(body, url));
+      },
+    ]),
+  );
+  const pg = fakeDatabase("postgres", wired);
+
+  /** Every request that changes a backup or runs one, by procedure. */
+  const writes = () =>
+    pg.sent
+      .filter((call) => /^backup\.(create|update|remove|manualBackup\w+)$/.test(call.procedure))
+      .map((call) => call.procedure);
+
+  /** A destination like the probe's, with its keys set to the canary. */
+  const addDestination = (destinationId: string, change: Partial<DestinationRecord> = {}) => {
+    destinations.set(destinationId, {
+      ...DESTINATION,
+      destinationId,
+      name: `alchemy-test-${destinationId}`,
+      accessKey: CANARY,
+      secretAccessKey: CANARY,
+      endpoint: "http://minio.invalid:9000",
+      bucket: "alchemy-test-bucket",
+      additionalFlags: [],
+      organizationId: "org-1",
+      ...change,
+    });
+  };
+
+  /** A database of `engine`, local and managed by another stack unless `change` says otherwise. */
+  const addDatabase = (engine: BackupEngine, id: string, change: Partial<DatabaseRecord> = {}) => {
+    const record = {
+      appName: `${id}-x1y2z3`,
+      serverId: null,
+      labelsSwarm: managedBy(id),
+      ...(engine === "mongo" ? {} : { databaseName: "app" }),
+      ...change,
+    };
+    if (engine === "postgres") {
+      pg.rows.set(id, pgRow({ postgresId: id, databasePassword: CANARY, ...record }));
+    } else {
+      others.set(id, { engine, ...record });
+    }
+  };
+
+  /** A backup made in the dashboard, on database `id` of `engine`. */
+  const addBackup = (backupId: string, engine: BackupEngine, id: string, change = {}) => {
+    backups.set(backupId, {
+      ...BACKUP,
+      ...Object.fromEntries(RELATIONS.map((relation) => [`${relation}Id`, null])),
+      backupId,
+      appName: `backup-${backupId}`,
+      schedule: "0 3 * * *",
+      enabled: true,
+      database: "app",
+      prefix: "/",
+      customName: null,
+      destinationId: "dest1",
+      keepLatestCount: null,
+      databaseType: engine,
+      [`${engine}Id`]: id,
+      ...change,
+    });
+  };
+
+  /** Forget everything, as a fresh instance. */
+  const reset = () => {
+    pg.reset();
+    others.clear();
+    backups.clear();
+    destinations.clear();
+    runs.clear();
+    files.clear();
+    jobs.clear();
+    webServerBackups.length = 0;
+    Object.assign(state, { ids: 0, runs: 0, role: "owner", runOutcome: "done", cloud: false });
+  };
+
+  return {
+    ...pg,
+    pg,
+    others,
+    backups,
+    destinations,
+    runs,
+    files,
+    jobs,
+    webServerBackups,
+    backupState: state,
+    writes,
+    addDestination,
+    addDatabase,
+    addBackup,
+    reset,
+  };
+};
+
+export type FakeBackup = ReturnType<typeof fakeBackup>;

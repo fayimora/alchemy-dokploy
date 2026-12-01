@@ -1,0 +1,1119 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Test from "@alchemy.run/test/Vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Drift from "alchemy/Drift";
+import * as Output from "alchemy/Output";
+import * as Provider from "alchemy/Provider";
+import * as RemovalPolicy from "alchemy/RemovalPolicy";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
+import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
+import {
+  Backup,
+  BackupProvider,
+  checkProps,
+  type BackupAttributes,
+  type BackupProps,
+} from "../src/Backup.ts";
+import { listBackupFiles, runBackup } from "../src/BackupActions.ts";
+import { Destination, DestinationProvider } from "../src/Destination.ts";
+import { Target } from "../src/internal/Target.ts";
+import { compactMarker } from "../src/internal/WorkloadMarker.ts";
+import { Postgres, PostgresProvider } from "../src/Postgres.ts";
+import { Providers } from "../src/Providers.ts";
+import { CANARY, fakeBackup, lost, managedBy, type Intercept } from "./fakeBackup.ts";
+import { refusal } from "./fakeDokploy.ts";
+import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
+
+// The Backup provider driven by the Alchemy engine, against a fake Dokploy
+// that keeps backups, the databases they dump, destinations, run rows and
+// dump files in memory, with a secret canary wherever Dokploy sends one.
+
+const fake = fakeBackup();
+
+const layer = () =>
+  Layer.effect(Providers, Provider.collection([Backup, Destination, Postgres])).pipe(
+    Layer.provide(Layer.mergeAll(BackupProvider(), DestinationProvider(), PostgresProvider())),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(fake.layer),
+  );
+
+const { test } = Test.make({ providers: layer() as never });
+
+/**
+ * A fresh instance with destination `dest1`, and a Postgres `pg1`, a MySQL
+ * `my1`, a MariaDB `ma1` and a Mongo `mo1`, all local, all managed by
+ * another stack.
+ */
+const reset = () => {
+  fake.reset();
+  fake.addDestination("dest1");
+  fake.addDatabase("postgres", "pg1");
+  fake.addDatabase("mysql", "my1");
+  fake.addDatabase("mariadb", "ma1");
+  fake.addDatabase("mongo", "mo1");
+};
+
+const props = (change: Partial<BackupProps> = {}): BackupProps =>
+  ({
+    database: { postgresId: "pg1" },
+    destinationId: "dest1",
+    schedule: "0 3 * * *",
+    ...change,
+  }) as BackupProps;
+
+const declare = (change: Partial<BackupProps> = {}) => Backup("Nightly", props(change));
+
+type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
+
+/** The state row of `Nightly`. */
+const recorded = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({
+      stack: stack.name,
+      stage: stack.stage,
+      fqn: "Nightly",
+    })) as unknown as Row | undefined;
+  });
+
+const markerOf = (stack: ScratchStack, backupId = "bk1") =>
+  compactMarker({ stack: stack.name, stage: stack.stage, logicalId: "Nightly" }, backupId);
+
+/** Answer the next request to `procedure` with `answer`. */
+const once = (procedure: string, answer: Intercept) => {
+  fake.intercepts[procedure] = (body, url, real) => {
+    delete fake.intercepts[procedure];
+    return answer(body, url, real);
+  };
+};
+
+/** Dokploy applied the request, and its answer was lost. */
+const appliedThenLost: Intercept = (_body, _url, real) => {
+  real();
+  return lost;
+};
+
+/** The error the delete of `Nightly` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
+
+/**
+ * The create was applied and its answer lost, and the database stays
+ * unreadable, so the row is not found, until {@link readable}.
+ */
+const createdThenUnseen: Intercept = (_body, _url, real) => {
+  real();
+  fake.intercepts["postgres.one"] = () => refusal("postgres.one", 400, "Unreadable");
+  return lost;
+};
+
+const readable = () => {
+  delete fake.intercepts["postgres.one"];
+};
+
+const TOKEN = /^alchemy-attempt-[0-9a-f]{32}$/;
+
+describe("Backup create, update and destroy", () => {
+  test.provider("creates disabled with a token, then writes the whole backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+      const [create] = fake.bodies("backup.create");
+      expect(create).toMatchObject({
+        enabled: false,
+        databaseType: "postgres",
+        backupType: "database",
+        postgresId: "pg1",
+        database: "app",
+        schedule: "0 3 * * *",
+        destinationId: "dest1",
+      });
+      expect(create.customName).toMatch(TOKEN);
+      expect(create).not.toHaveProperty("keepLatestCount");
+      expect(fake.bodies("backup.update")).toEqual([
+        {
+          backupId: "bk1",
+          schedule: "0 3 * * *",
+          enabled: true,
+          prefix: backup.prefix,
+          customName: markerOf(stack),
+          destinationId: "dest1",
+          database: "app",
+          databaseType: "postgres",
+          keepLatestCount: null,
+          serviceName: null,
+          metadata: null,
+        },
+      ]);
+      expect(backup).toMatchObject({
+        backupId: "bk1",
+        appName: "backup-hack-neural-card-bk1",
+        database: { postgresId: "pg1" },
+        databaseAppName: "pg1-x1y2z3",
+        destinationId: "dest1",
+        schedule: "0 3 * * *",
+        enabled: true,
+        databaseName: "app",
+        markerValue: markerOf(stack),
+        target: stamp,
+      });
+      expect(backup.prefix).toMatch(/^[a-z0-9-]+$/);
+      expect(backup.attempt).toBeUndefined();
+      expect([...fake.jobs]).toEqual(["bk1"]);
+
+      // Unchanged props write nothing.
+      yield* stack.deploy(declare());
+      expect(fake.writes()).toHaveLength(2);
+
+      yield* stack.destroy();
+      expect(fake.writes().slice(2)).toEqual(["backup.remove"]);
+      expect(fake.backups.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("writes every field again when the database's revision changes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const database = { mysqlId: "my1" };
+      yield* stack.deploy(declare({ database, databaseRevision: "r1" } as never));
+      const backup = yield* stack.deploy(declare({ database, databaseRevision: "r2" } as never));
+      expect(fake.writes()).toEqual(["backup.create", "backup.update", "backup.update"]);
+      expect(fake.bodies("backup.update").at(-1)).toMatchObject({
+        databaseType: "mysql",
+        customName: markerOf(stack),
+        keepLatestCount: null,
+      });
+      expect(backup).toMatchObject({ databaseRevision: "r2", database });
+    }),
+  );
+
+  test.provider("clears a retention set in the dashboard, and checks it is gone", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.backups.get("bk1")!.keepLatestCount = 2;
+      yield* stack.deploy(declare());
+      expect(fake.backups.get("bk1")!.keepLatestCount).toBeNull();
+      once("backup.update", (_body, _url, real) => {
+        const reply = real();
+        fake.backups.get("bk1")!.keepLatestCount = 1;
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.BackupWriteNotApplied",
+        backupId: "bk1",
+        fields: ["keepLatestCount"],
+      });
+    }),
+  );
+
+  test.provider("writes back a backup changed in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.backups.get("bk1")!.enabled = false;
+      fake.backups.get("bk1")!.database = "other";
+      yield* stack.deploy(declare());
+      expect(fake.backups.get("bk1")).toMatchObject({ enabled: true, database: "app" });
+    }),
+  );
+
+  test.provider("makes a backup gone outside the stack again, in its own folder", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const first = yield* stack.deploy(declare());
+      fake.backups.delete("bk1");
+      fake.jobs.clear();
+      const again = yield* stack.deploy(declare());
+      expect(again.backupId).toBe("bk2");
+      expect(again.prefix).not.toBe(first.prefix);
+    }),
+  );
+
+  test.provider("follows an output reference to its database, and goes before it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const declared = Effect.gen(function* () {
+        const db = yield* Postgres("Db", {
+          environmentId: "e1",
+          password: Redacted.make("canarypassword0123456789"),
+          settle: "10 millis",
+          image: "postgres:17.5-alpine",
+          databaseName: "app",
+          databaseUser: "app",
+        });
+        return yield* Backup("Nightly", {
+          database: { postgresId: db.postgresId },
+          databaseRevision: db.passwordRevision,
+          destinationId: "dest1",
+          schedule: "0 3 * * *",
+        });
+      });
+      const backup = yield* stack.deploy(declared);
+      expect(backup.database).toEqual({ postgresId: "pg1" });
+      yield* stack.destroy();
+      const sent = fake.sent.map((call) => call.procedure);
+      expect(sent.indexOf("backup.remove")).toBeGreaterThan(-1);
+      expect(sent.indexOf("backup.remove")).toBeLessThan(sent.indexOf("postgres.remove"));
+    }),
+  );
+
+  test.provider("reads the destination through a lookup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(
+        declare({
+          destinationId: Destination.lookup({ destinationId: "dest1" }).destinationId as never,
+        }),
+      );
+      expect(backup.destinationId).toBe("dest1");
+    }),
+  );
+});
+
+describe("Backup interruptions", () => {
+  test.provider("keeps the token and folder in state before the create is sent", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", () => lost);
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupCreateUnconfirmed" });
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toMatchObject({ target: stamp, database: { postgresId: "pg1" } });
+      expect(attr.backupId).toBeUndefined();
+      const backup = yield* stack.deploy(declare());
+      expect(fake.bodies("backup.create").map((body) => body.customName)).toEqual([
+        `alchemy-attempt-${attr.attempt}`,
+        `alchemy-attempt-${attr.attempt}`,
+      ]);
+      expect(fake.bodies("backup.create").map((body) => body.prefix)).toEqual([
+        attr.prefix,
+        attr.prefix,
+      ]);
+      expect(backup).toMatchObject({ backupId: "bk1", prefix: attr.prefix });
+    }),
+  );
+
+  test.provider("claims the backup a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", appliedThenLost);
+      const backup = yield* stack.deploy(declare());
+      expect(backup.backupId).toBe("bk1");
+      expect(fake.writes().filter((write) => write === "backup.create")).toHaveLength(1);
+      expect(fake.backups.get("bk1")!.customName).toBe(markerOf(stack));
+    }),
+  );
+
+  test.provider("fails a create Dokploy refused, with nothing made", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", () => refusal("backup.create", 400, "Command execution failed"));
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider("never claims a backup without the token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addBackup("theirs", "postgres", "pg1", {
+        prefix: "elsewhere",
+        customName: "alchemy-attempt-0",
+        destinationId: "dest2",
+      });
+      fake.addDestination("dest2", { bucket: "alchemy-test-other" });
+      once("backup.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const backup = yield* stack.deploy(declare());
+      expect(backup.backupId).toBe("bk1");
+      expect(fake.backups.get("theirs")!.customName).toBe("alchemy-attempt-0");
+    }),
+  );
+
+  test.provider("claims none of two backups holding the token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", (body, url, real) => {
+        real();
+        real();
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.BackupOwnershipAmbiguous",
+        backupIds: ["bk1", "bk2"],
+      });
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("finishes a backup whose marker write answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const backup = yield* stack.deploy(declare());
+      expect(backup.markerValue).toBe(markerOf(stack));
+      expect(fake.writes()).toEqual(["backup.create", "backup.update", "backup.update"]);
+    }),
+  );
+
+  test.provider("destroys nothing at the token checkpoint when nothing was made", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+      expect(fake.writes()).toEqual(["backup.create"]);
+    }),
+  );
+
+  test.provider("claims the backup a lost create made on the next deploy", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", createdThenUnseen);
+      yield* Effect.flip(stack.deploy(declare()));
+      readable();
+      expect((yield* recorded(stack))!.attr.backupId).toBeUndefined();
+      expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+      expect(fake.jobs.size).toBe(0);
+      const backup = yield* stack.deploy(declare());
+      expect(backup.backupId).toBe("bk1");
+      expect(fake.writes().filter((write) => write === "backup.create")).toHaveLength(1);
+    }),
+  );
+
+  test.provider("destroys the backup a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", createdThenUnseen);
+      yield* Effect.flip(stack.deploy(declare()));
+      readable();
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider("destroys a backup recorded by id before its marker write", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.update", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      expect((yield* recorded(stack))!.attr).toMatchObject({ backupId: "bk1" });
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider("destroys a backup whose marker write answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider("destroys nothing recorded on another target", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("backup.create", createdThenUnseen);
+      yield* Effect.flip(stack.deploy(declare()));
+      readable();
+      const state = yield* yield* State.State;
+      const row = (yield* recorded(stack))!;
+      yield* state.set({
+        stack: stack.name,
+        stage: stack.stage,
+        fqn: "Nightly",
+        value: {
+          ...row,
+          attr: { ...row.attr, target: { ...stamp, organizationId: "org-2" } },
+        } as never,
+      });
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.TargetMismatch", part: "organizationId" });
+      expect(fake.backups.size).toBe(1);
+    }),
+  );
+});
+
+describe("Backup drift repair", () => {
+  /** Drift repair of `stack`, with the providers the deploys use. */
+  const repair = (stack: ScratchStack) =>
+    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  test.provider("creates nothing it cannot record, so a deploy makes one backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.backups.delete("bk1");
+      fake.jobs.clear();
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error._tag).toBe("DriftResourceError");
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.BackupRepairNeedsDeploy" });
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+      const backup = yield* stack.deploy(declare());
+      expect(backup.backupId).toBe("bk2");
+    }),
+  );
+});
+
+describe("Backup database changes", () => {
+  test.provider("makes the new backup before it deletes the old one", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const old = yield* stack.deploy(declare());
+      const moved = yield* stack.deploy(
+        declare({ database: { mariadbId: "ma1" }, databaseRevision: undefined } as never),
+      );
+      expect(fake.writes()).toEqual([
+        "backup.create",
+        "backup.update",
+        "backup.create",
+        "backup.update",
+        "backup.remove",
+      ]);
+      expect(moved).toMatchObject({ backupId: "bk2", database: { mariadbId: "ma1" } });
+      expect(moved.prefix).not.toBe(old.prefix);
+      expect([...fake.backups.keys()]).toEqual(["bk2"]);
+    }),
+  );
+
+  test.provider("refuses at plan a move under retain()", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare().pipe(RemovalPolicy.retain()));
+      const error = yield* Effect.flip(
+        stack.deploy(
+          declare({ database: { mysqlId: "my1" }, databaseRevision: "r" } as never).pipe(
+            RemovalPolicy.retain(),
+          ),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.BackupUnsupported",
+        reason: "retained",
+        id: "bk1",
+      });
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+      // A move without retain() replaces it.
+      const backup = yield* stack.deploy(
+        declare({ database: { mysqlId: "my1" }, databaseRevision: "r" } as never),
+      );
+      expect([...fake.backups.keys()]).toEqual([backup.backupId]);
+    }),
+  );
+
+  test.provider("refuses at plan a retained move whose database is known only at apply", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const declared = (schedule: string, moved: boolean) =>
+        Effect.gen(function* () {
+          const upstream = yield* Backup("Upstream", props({ schedule }));
+          const postgresId = moved ? Output.map(upstream.schedule, () => "pg2") : "pg1";
+          return yield* Backup("Nightly", props({ database: { postgresId } as never })).pipe(
+            RemovalPolicy.retain(),
+          );
+        });
+      fake.addDatabase("postgres", "pg2");
+      yield* stack.deploy(declared("0 3 * * *", false));
+      const before = fake.writes();
+      const error = yield* Effect.flip(stack.deploy(declared("0 4 * * *", true)));
+      expect(error).toMatchObject({ reason: "retained" });
+      expect(fake.writes()).toEqual(before);
+    }),
+  );
+
+  test.provider("creates nothing under retain() while an old generation is still there", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const moved = { mysqlId: "my1" };
+      yield* stack.deploy(declare());
+      // The replacement is made, and the delete of the old one fails.
+      once("backup.remove", () => lost);
+      yield* Effect.flip(
+        stack.deploy(declare({ database: moved, databaseRevision: "r" } as never)),
+      );
+      expect([...fake.backups.keys()]).toEqual(["bk1", "bk2"]);
+      const error = yield* Effect.flip(
+        stack.deploy(
+          declare({ database: moved, databaseRevision: "r", schedule: "0 4 * * *" } as never).pipe(
+            RemovalPolicy.retain(),
+          ),
+        ),
+      );
+      expect(error).toMatchObject({ reason: "retained", id: "bk1" });
+      expect(fake.backups.get("bk2")!.schedule).toBe("0 3 * * *");
+    }),
+  );
+
+  test.provider("updates a retained backup that stays on its database", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare().pipe(RemovalPolicy.retain()));
+      const backup = yield* stack.deploy(
+        declare({ schedule: "0 4 * * *" }).pipe(RemovalPolicy.retain()),
+      );
+      expect(backup).toMatchObject({ backupId: "bk1", schedule: "0 4 * * *" });
+    }),
+  );
+
+  test.provider("writes nothing to a backup moved to another database or folder", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.backups.get("bk1")!.prefix = "elsewhere";
+      const error = yield* Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupOwnershipChanged", reason: "prefix" });
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+    }),
+  );
+
+  test.provider("writes nothing to a backup whose customName changed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.backups.get("bk1")!.customName = "someone-else";
+      const error = yield* Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupOwnershipChanged", reason: "marker" });
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+    }),
+  );
+});
+
+describe("Backup refusals before any write", () => {
+  for (const [title, change, expected] of [
+    ["a cron that runs every second", { schedule: "* * * * * *" }, { field: "schedule" }],
+    ["a cron that never runs", { schedule: "0 0 30 2 *" }, { field: "schedule" }],
+    ["a date in place of a cron", { schedule: "2027-01-01T00:00:00Z" }, { field: "schedule" }],
+    ["a prefix", { prefix: "mine" }, { field: "prefix" }],
+    ["a retention count", { keepLatestCount: 3 }, { field: "keepLatestCount" }],
+    ["turnOff", { turnOff: true }, { field: "turnOff" }],
+    ["a Redis database", { database: { redisId: "rd1" } }, { field: "database" }],
+    ["two databases", { database: { postgresId: "pg1", mysqlId: "my1" } }, { field: "database" }],
+    ["a Mongo backup without a databaseName", { database: { mongoId: "mo1" } }, {}],
+  ] as const) {
+    test.provider(`refuses ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const error = yield* Effect.flip(stack.deploy(declare(change as never)));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupInvalidProps", ...expected });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  for (const [title, setup, reason, id] of [
+    [
+      "a database on a remote server",
+      () => fake.addDatabase("postgres", "pg1", { serverId: "srv1" }),
+      "remote-server",
+      "pg1",
+    ],
+    [
+      "a database no Alchemy stack manages",
+      () => fake.addDatabase("postgres", "pg1", { labelsSwarm: null }),
+      "unmanaged",
+      "pg1",
+    ],
+    [
+      "a database whose marker names another id",
+      () => fake.addDatabase("postgres", "pg1", { labelsSwarm: managedBy("pg0") }),
+      "unmanaged",
+      "pg1",
+    ],
+    [
+      "a destination with extra rclone flags",
+      () => fake.addDestination("dest1", { additionalFlags: [`--s3-sse-customer-key=${CANARY}`] }),
+      "destination-flags",
+      "dest1",
+    ],
+  ] as const) {
+    test.provider(`refuses ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        setup();
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupUnsupported", reason, id });
+        expect(String(error.message)).not.toContain(CANARY);
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  for (const [title, setup, expected] of [
+    [
+      "a dashboard backup of the same database writing to its root",
+      () => fake.addBackup("theirs", "postgres", "pg1", { prefix: "/" }),
+      { backupIds: ["theirs"], volumeBackupIds: [] },
+    ],
+    [
+      "a web server backup writing to the bucket root",
+      () =>
+        fake.webServerBackups.push({
+          backupId: "web1",
+          appName: "",
+          prefix: "",
+          destinationId: "dest1",
+          keepLatestCount: 2,
+        }),
+      { backupIds: ["web1"], volumeBackupIds: [] },
+    ],
+  ] as const) {
+    test.provider(`refuses a folder that overlaps ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        setup();
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", ...expected });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("allows the same folder name in another bucket", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addDestination("dest2", { bucket: "alchemy-test-other" });
+      fake.addBackup("theirs", "postgres", "pg1", { prefix: "/", destinationId: "dest2" });
+      yield* stack.deploy(declare());
+    }),
+  );
+
+  test.provider("refuses an API key that cannot read every backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.backupState.role = "member";
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupInventoryIncomplete", reason: "role" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses to adopt a backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const error = yield* Effect.flip(
+        stack.deploy(Backup("Nightly", { ...props(), backupId: "theirs" } as never)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupUnsupported", reason: "adoption" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a backupId added to a backup it created", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const error = yield* Effect.flip(
+        stack.deploy(Backup("Nightly", { ...props(), backupId: "theirs" } as never)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupUnsupported", reason: "adoption" });
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+    }),
+  );
+
+  test.provider("refuses Dokploy Cloud", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.backupState.cloud = true;
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupUnsupported", reason: "cloud" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  it.effect("needs a databaseRevision for every engine but Postgres", () =>
+    Effect.gen(function* () {
+      const rest = { destinationId: "d", schedule: "@daily" };
+      // @ts-expect-error MySQL needs the database's revision.
+      const mysql: BackupProps = { ...rest, database: { mysqlId: "m" } };
+      // @ts-expect-error MariaDB needs the database's revision.
+      const mariadb: BackupProps = { ...rest, database: { mariadbId: "m" } };
+      // @ts-expect-error Mongo needs the database's revision.
+      const mongo: BackupProps = { ...rest, database: { mongoId: "m" }, databaseName: "app" };
+      const postgres: BackupProps = { ...rest, database: { postgresId: "p" } };
+      const declared: BackupProps = {
+        ...rest,
+        database: { mysqlId: "m" },
+        databaseRevision: undefined,
+      };
+      for (const value of [mysql, mariadb, mongo, postgres, declared]) {
+        expect(yield* checkProps(value)).toMatchObject({ enabled: true });
+      }
+    }),
+  );
+});
+
+describe("Backup destroy", () => {
+  test.provider("deletes nothing whose customName is not this resource's marker", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.backups.get("bk1")!.customName = null;
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupOwnershipChanged", reason: "marker" });
+      expect(fake.backups.size).toBe(1);
+      fake.backups.get("bk1")!.customName = markerOf(stack);
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("deletes nothing moved to another database", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.addDatabase("postgres", "pg2");
+      fake.backups.get("bk1")!.postgresId = "pg2";
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupOwnershipChanged", reason: "database" });
+      fake.backups.get("bk1")!.postgresId = "pg1";
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("keeps the dumps in the bucket", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      yield* runBackup(backup).pipe(Effect.provide(layer()));
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+      expect(fake.files.size).toBe(1);
+    }),
+  );
+
+  test.provider("fails when the backup is still there after the delete", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("backup.remove", () => ({ status: 200, body: { backupId: "bk1" } }));
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupDeleteUnconfirmed", backupId: "bk1" });
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider("counts a backup its database took with it as deleted", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.pg.rows.delete("pg1");
+      yield* stack.destroy();
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+    }),
+  );
+});
+
+describe("Backup actions", () => {
+  const deployed = (stack: ScratchStack, change: Partial<BackupProps> = {}) =>
+    stack.deploy(declare(change));
+  const act = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(layer()));
+
+  test.provider("runs a backup once and reports the run it left", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      const run = yield* act(runBackup(backup));
+      expect(run).toEqual({ deploymentId: "run1", finishedAt: expect.any(Number) });
+      expect(fake.writes().at(-1)).toBe("backup.manualBackupPostgres");
+      const files = yield* act(listBackupFiles(backup));
+      expect(files).toHaveLength(1);
+      expect(files[0]!.name).toMatch(new RegExp(`^${markerOf(stack)}-.*\\.sql\\.gz$`));
+    }),
+  );
+
+  test.provider("runs a Mongo backup through Mongo's procedure", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack, {
+        database: { mongoId: "mo1" },
+        databaseName: "app",
+        databaseRevision: "r",
+      } as never);
+      yield* act(runBackup(backup));
+      expect(fake.writes().at(-1)).toBe("backup.manualBackupMongo");
+      expect((yield* act(listBackupFiles(backup)))[0]!.name).toMatch(/\.bson\.gz$/);
+    }),
+  );
+
+  test.provider("fails a run Dokploy refused", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      fake.backupState.runOutcome = "error";
+      const error = yield* Effect.flip(act(runBackup(backup)));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupRunFailed", backupId: "bk1" });
+    }),
+  );
+
+  for (const [title, answer] of [
+    ["whose answer was lost", appliedThenLost],
+    ["that left no run row", () => ({ status: 200, body: true })],
+    [
+      "that left two run rows",
+      (body: unknown, url: URL, real: () => unknown) => {
+        real();
+        return (real as () => any)();
+      },
+    ],
+  ] as const) {
+    test.provider(`reports a run ${title} as unconfirmed, and sends it once`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* deployed(stack);
+        once("backup.manualBackupPostgres", answer as Intercept);
+        const error = yield* Effect.flip(act(runBackup(backup)));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed", backupId: "bk1" });
+        expect(fake.writes().filter((write) => write.startsWith("backup.manual"))).toHaveLength(1);
+      }),
+    );
+  }
+
+  test.provider("reports a run row that did not finish done as unconfirmed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      once("backup.manualBackupPostgres", (body, url, real) => {
+        fake.backupState.runOutcome = "error";
+        real();
+        fake.backupState.runOutcome = "done";
+        return { status: 200, body: true };
+      });
+      const error = yield* Effect.flip(act(runBackup(backup)));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed" });
+    }),
+  );
+
+  for (const [title, change, expected] of [
+    ["whose customName changed", { customName: "other" }, { reason: "marker" }],
+    ["moved to another folder", { prefix: "elsewhere" }, { reason: "prefix" }],
+    ["with a retention count", { keepLatestCount: 1 }, { reason: "retention" }],
+  ] as const) {
+    test.provider(`runs and lists nothing for a backup ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* deployed(stack);
+        Object.assign(fake.backups.get("bk1")!, change);
+        for (const action of [runBackup(backup), listBackupFiles(backup)]) {
+          const error = yield* Effect.flip(act(action as Effect.Effect<unknown, any, any>));
+          expect(error).toMatchObject(expected);
+        }
+        expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+      }),
+    );
+  }
+
+  test.provider("runs and lists nothing once the destination has extra flags", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      fake.destinations.get("dest1")!.additionalFlags = ["--dry-run"];
+      for (const action of [runBackup(backup), listBackupFiles(backup)]) {
+        const error = yield* Effect.flip(act(action as Effect.Effect<unknown, any, any>));
+        expect(error).toMatchObject({ reason: "destination-flags", id: "dest1" });
+      }
+      expect(fake.sent.map((call) => call.procedure)).not.toContain(
+        "backup.listBackupFilesByBackupId",
+      );
+    }),
+  );
+
+  test.provider("acts only on the backup's recorded target", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      const elsewhere: BackupAttributes = {
+        ...backup,
+        target: { ...stamp, origin: "https://other.invalid" },
+      };
+      const error = yield* Effect.flip(act(runBackup(elsewhere)));
+      expect(error).toMatchObject({ _tag: "Dokploy.TargetMismatch", part: "origin" });
+    }),
+  );
+});
+
+describe("Destination lookup", () => {
+  const hooks = providerOf<Destination>("Dokploy.Destination");
+  const run = <A, E, R>(effect: Effect.Effect<A, E, R>) => provide(effect);
+
+  it.effect("reads a destination without its keys or flag values", () =>
+    Effect.gen(function* () {
+      reset();
+      fake.addDestination("dest1", {
+        endpoint: `http://${CANARY}:${CANARY}@minio.invalid:9000/`,
+        additionalFlags: [`--s3-sse-customer-key=${CANARY}`],
+      });
+      const found = yield* run(
+        Effect.flatMap(hooks, (provider) => provider.lookup!({ destinationId: "dest1" } as never)),
+      );
+      expect(found).toEqual({
+        destinationId: "dest1",
+        name: "alchemy-test-dest1",
+        provider: expect.anything(),
+        bucket: "alchemy-test-bucket",
+        region: expect.any(String),
+        endpoint: "http://minio.invalid:9000",
+        hasAdditionalFlags: true,
+        target: stamp,
+      });
+      expect(JSON.stringify(found)).not.toContain(CANARY);
+      expect(
+        yield* run(
+          Effect.flatMap(hooks, (provider) => provider.lookup!({ destinationId: "none" } as never)),
+        ),
+      ).toBeUndefined();
+    }),
+  );
+
+  test.provider("refuses a managed destination", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const error = yield* Effect.flip(stack.deploy(Destination("Bucket", undefined as never)));
+      expect(error).toMatchObject({ _tag: "Dokploy.DestinationUnsupported", fqn: "Bucket" });
+    }),
+  );
+});
+
+describe("Backup secrets", () => {
+  test.provider("keeps passwords and keys out of state, errors, logs and spans", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { logger, logged } = recordingLogger();
+      const traced = recordingTracer();
+      const telemetry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.withTracer(traced.tracer),
+          Effect.provide(
+            Layer.mergeAll(
+              Logger.layer([logger]),
+              Layer.succeed(References.MinimumLogLevel, "Debug"),
+            ),
+          ),
+        );
+      once("backup.update", () => lost);
+      const lostError = yield* telemetry(Effect.flip(stack.deploy(declare())));
+      const checkpoint = (yield* recorded(stack))!.attr;
+      const backup = yield* telemetry(stack.deploy(declare()));
+      const run = yield* telemetry(act(runBackup(backup)));
+      const files = yield* telemetry(act(listBackupFiles(backup)));
+      fake.destinations.get("dest1")!.additionalFlags = [`--s3-sse-customer-key=${CANARY}`];
+      const refused = yield* telemetry(Effect.flip(act(runBackup(backup))));
+      once("backup.update", (body, url, real) => {
+        const reply = real();
+        fake.backups.get("bk1")!.schedule = "0 5 * * *";
+        return reply;
+      });
+      fake.destinations.get("dest1")!.additionalFlags = [];
+      const notApplied = yield* telemetry(
+        Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" }))),
+      );
+      expect(notApplied._tag).toBe("Dokploy.BackupWriteNotApplied");
+      for (const text of [
+        JSON.stringify(State.encodeState(backup)),
+        JSON.stringify(checkpoint),
+        JSON.stringify((yield* recorded(stack))!.attr),
+        JSON.stringify(run),
+        JSON.stringify(files),
+        ...[lostError, refused, notApplied].flatMap((error) => [
+          JSON.stringify(error),
+          String(error.message),
+        ]),
+        ...logged,
+        ...traced.spans.map(exported),
+      ]) {
+        expect(text).not.toContain(CANARY);
+      }
+      expect(traced.spans.length).toBeGreaterThan(0);
+    }),
+  );
+});
+
+const act = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(layer()));
+
+// Hooks called directly, for what the engine's own runs cannot show in a
+// unit test: the nuke listing.
+
+const hooks = providerOf<Backup>("Dokploy.Backup");
+
+/** Run a hook as the engine runs it, against the fake, with no state. */
+const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    inPlan,
+    Effect.provide(layer()),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+    Effect.provideService(State.State, State.InMemoryService({} as never)),
+    Effect.provideService(Stack, { name: "nuke", resources: {} } as never),
+    Effect.provideService(Stage, "test"),
+  );
+
+describe("Backup hooks", () => {
+  it.effect("lists only backups a stack created, and only for the nuke origin", () =>
+    Effect.gen(function* () {
+      reset();
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Nightly" };
+      fake.addBackup("bk1", "postgres", "pg1", { customName: compactMarker(owner, "bk1") });
+      fake.addBackup("bk2", "postgres", "pg1", { customName: compactMarker(owner, "bk1") });
+      fake.addBackup("bk3", "mysql", "my1", { customName: null });
+      fake.addBackup("bk4", "mongo", "mo1", { customName: compactMarker(owner, "bk4") });
+      const listing = Effect.flatMap(hooks, (provider) => provider.list!());
+      const refused = yield* Effect.flip(provide(listing));
+      expect(refused._tag).toBe("Dokploy.NukeOriginMismatch");
+      const listed = yield* listing.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+        ),
+        provide,
+      );
+      expect(listed.map((item: BackupAttributes) => item.backupId)).toEqual(["bk1", "bk4"]);
+      expect(listed[1]).toMatchObject({
+        database: { mongoId: "mo1" },
+        databaseAppName: "mo1-x1y2z3",
+      });
+      expect(JSON.stringify(listed)).not.toContain(CANARY);
+      // Nuke deletes what it listed while the row still holds that marker
+      // and dumps the same database to the same folder.
+      const nuke = (output: BackupAttributes) =>
+        Effect.flatMap(hooks, (provider) =>
+          provider.delete({
+            id: "Nightly",
+            fqn: "Nightly",
+            instanceId: "i",
+            olds: {} as never,
+            output,
+            session: {} as never,
+            bindings: [],
+            force: true,
+          } as never),
+        ).pipe(provide);
+      const moved = yield* Effect.flip(nuke({ ...listed[0]!, prefix: "elsewhere" }));
+      expect(moved).toMatchObject({ _tag: "Dokploy.BackupOwnershipChanged", reason: "prefix" });
+      expect(fake.backups.has("bk1")).toBe(true);
+      yield* nuke(listed[0]!);
+      expect([...fake.backups.keys()]).toEqual(["bk2", "bk3", "bk4"]);
+    }),
+  );
+});

@@ -4,6 +4,7 @@ import * as Provider from "alchemy/Provider";
 import { Layer } from "effect";
 import { Application, ApplicationProvider } from "./Application.ts";
 import { DokployAuth } from "./AuthProvider.ts";
+import { Backup, BackupProvider } from "./Backup.ts";
 import { Compose, ComposeProvider } from "./Compose.ts";
 import { fromAuthProvider } from "./Credentials.ts";
 import { Destination, DestinationProvider } from "./Destination.ts";
@@ -65,6 +66,7 @@ export const providers = () =>
       Compose,
       Schedule,
       Destination,
+      Backup,
       Network,
     ]),
   ).pipe(
@@ -84,6 +86,7 @@ export const providers = () =>
         ComposeProvider(),
         ScheduleProvider(),
         DestinationProvider(),
+        BackupProvider(),
         NetworkProvider(),
       ),
     ),

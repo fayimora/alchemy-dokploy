@@ -1,0 +1,945 @@
+import { randomUUID } from "node:crypto";
+import { isResolved } from "alchemy/Diff";
+import { createPhysicalName } from "alchemy/PhysicalName";
+import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import { Data, Effect, Result } from "effect";
+import * as BackupApi from "./api/backup.ts";
+import * as DatabaseApi from "./api/database.ts";
+import * as DestinationApi from "./api/destination.ts";
+import * as ProjectApi from "./api/project.ts";
+import { bucketKey, folderOf, overlap, type Folder } from "./internal/BackupFolder.ts";
+import { readInventory } from "./internal/BackupInventory.ts";
+import { backupRun } from "./internal/Cron.ts";
+import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
+import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
+import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import {
+  checkpointAttributes,
+  refuseTypeChange,
+  stateRow,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
+import { Target, type TargetStamp } from "./internal/Target.ts";
+import { compactMarker, isCompactMarkerOf, markerLabel } from "./internal/WorkloadMarker.ts";
+import type { Providers } from "./Providers.ts";
+
+const TYPE = "Dokploy.Backup";
+
+/** The database a backup dumps: a Postgres, MySQL, MariaDB or Mongo an Alchemy stack manages. */
+export type BackupDatabase =
+  | { readonly postgresId: string }
+  | { readonly mysqlId: string }
+  | { readonly mariadbId: string }
+  | { readonly mongoId: string };
+
+interface BackupCommonProps {
+  /**
+   * The S3 destination the dumps go to, for example from
+   * `Dokploy.Destination.lookup`. One with extra rclone flags is refused. A
+   * change is written in place.
+   */
+  destinationId: string;
+  /**
+   * When to dump, as a cron expression in the Dokploy server's time zone,
+   * UTC in the official image: five fields, or six with a fixed second
+   * first, or a macro such as `@daily`.
+   */
+  schedule: string;
+  /** Default `true`. */
+  enabled?: boolean;
+}
+
+interface WithRevision {
+  /**
+   * Pass the database's `passwordRevision` output. Dokploy's job keeps the
+   * password it was scheduled with, and a change of this value rewrites the
+   * backup, which schedules the job again with the database's new password.
+   */
+  databaseRevision: string | undefined;
+}
+
+export type BackupProps = BackupCommonProps &
+  (
+    | {
+        database: { readonly postgresId: string };
+        /**
+         * Optional for Postgres, whose dump logs in over `localhost`
+         * without a password.
+         */
+        databaseRevision?: string | undefined;
+        /** The database inside the server to dump. Default: the row's `databaseName`. */
+        databaseName?: string;
+      }
+    | (WithRevision & {
+        database: { readonly mysqlId: string } | { readonly mariadbId: string };
+        /** The database inside the server to dump. Default: the row's `databaseName`. */
+        databaseName?: string;
+      })
+    | (WithRevision & {
+        database: { readonly mongoId: string };
+        /**
+         * The database inside the server to dump. Required: a Mongo row
+         * names none.
+         */
+        databaseName: string;
+      })
+  );
+
+export interface BackupAttributes {
+  backupId: string;
+  /** Dokploy's own name for the backup, such as `backup-hack-neural-card-3k4axr`. */
+  appName: string;
+  database: BackupDatabase;
+  /** The database's `appName`: the first folder of every dump in the bucket. */
+  databaseAppName: string;
+  destinationId: string;
+  /**
+   * The folder under `databaseAppName` the dumps go to, generated once per
+   * generation. Each dump is `<databaseAppName>/<prefix>/<markerValue>-<time>.sql.gz`
+   * (`.bson.gz` for Mongo).
+   */
+  prefix: string;
+  schedule: string;
+  enabled: boolean;
+  /** The database inside the server that is dumped. */
+  databaseName: string;
+  databaseRevision?: string;
+  /** The Dokploy instance and organization the backup lives in. */
+  target: TargetStamp;
+  /**
+   * The exact ownership marker the row's `customName` holds. Destroy and
+   * every write go ahead only while it still does.
+   */
+  markerValue?: string;
+  /** The create's random token, kept until the marker replaces it in `customName`. */
+  attempt?: string;
+}
+
+/**
+ * What state holds from right before the create is sent until the row is
+ * found: the token the create puts in `customName`, which is the only thing
+ * a retry claims a backup by, and the database and folder it was sent for.
+ */
+interface BackupAttempt {
+  readonly attempt: string;
+  readonly target: TargetStamp;
+  readonly database: BackupDatabase;
+  readonly prefix: string;
+  readonly backupId?: undefined;
+  readonly markerValue?: undefined;
+}
+
+type Recorded = BackupAttributes | BackupAttempt;
+
+export type Backup = Resource<"Dokploy.Backup", BackupProps, BackupAttributes, never, Providers>;
+
+/**
+ * A scheduled dump of a Postgres, MySQL, MariaDB or Mongo database to an
+ * S3 destination, made by Dokploy's own backup job. Retention is never set,
+ * so Dokploy deletes no file; the dumps stay in the bucket after destroy.
+ *
+ * Ownership is the row's `customName`, which holds a compact marker and
+ * starts every dump's file name. Each generation writes to its own folder.
+ * A change of database replaces the backup, the new one made first.
+ * Existing backups cannot be adopted.
+ *
+ * @example
+ * ```typescript
+ * import * as Dokploy from "alchemy-dokploy";
+ *
+ * const db = yield* Dokploy.MySQL("Db", { ... });
+ * yield* Dokploy.Backup("Nightly", {
+ *   database: { mysqlId: db.mysqlId },
+ *   databaseRevision: db.passwordRevision,
+ *   destinationId: Dokploy.Destination.lookup({ destinationId: "Abc123" }).destinationId,
+ *   schedule: "0 3 * * *",
+ * });
+ * ```
+ */
+export const Backup = Resource<Backup>(TYPE);
+
+/** A prop is invalid or not offered. Nothing was sent. */
+export class BackupInvalidProps extends Data.TaggedError("Dokploy.BackupInvalidProps")<{
+  readonly field: string;
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The ${this.field} prop of a Dokploy Backup ${this.reason} Nothing was written.`;
+  }
+}
+
+/**
+ * The backup asks for something this provider does not do. Nothing was
+ * written, and no manual run was sent.
+ *
+ * - `adoption`: a `backupId` prop; existing backups cannot be adopted.
+ * - `cloud`: the target is Dokploy Cloud.
+ * - `remote-server`: the database runs on a remote server.
+ * - `unmanaged`: the database holds no Alchemy ownership marker for its own id.
+ * - `destination-flags`: the destination appends extra rclone flags, such
+ *   as `--dry-run`, which could make every upload report success and write
+ *   nothing.
+ * - `retention`: the row has a retention count, which deletes files a run
+ *   did not write.
+ * - `move`: the backup would move to another database in place.
+ * - `retained`: an older generation that `RemovalPolicy.retain()` keeps
+ *   would go on running beside its replacement.
+ */
+export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupported")<{
+  readonly reason:
+    | "adoption"
+    | "cloud"
+    | "remote-server"
+    | "unmanaged"
+    | "destination-flags"
+    | "retention"
+    | "move"
+    | "retained";
+  /** The backup id, or the database's or the destination's for the reasons about them. */
+  readonly id: string | undefined;
+}> {
+  override get message() {
+    const id = this.id ?? "";
+    switch (this.reason) {
+      case "adoption":
+        return `Adopting an existing Dokploy backup${id === "" ? "" : ` (${id})`} is not supported, so nothing was written. Remove backupId to create a new one.`;
+      case "cloud":
+        return "Dokploy Cloud schedules backups another way, which this provider does not support, so nothing was written.";
+      case "remote-server":
+        return `Dokploy database ${id} runs on a remote server, which this provider does not support, so no backup was written for it.`;
+      case "unmanaged":
+        return `Dokploy database ${id} holds no ownership marker of an Alchemy stack, so no backup was written for it. A backup dumps only a database an Alchemy stack manages.`;
+      case "destination-flags":
+        return `Dokploy destination ${id} appends extra rclone flags to every upload, which could make a run report success and upload nothing, so nothing was written or run. Use a destination without extra flags.`;
+      case "retention":
+        return `Dokploy backup ${id} keeps only its newest files, which deletes files it did not write, so it was not run. Clear its retention in the dashboard, or deploy, which clears it.`;
+      case "move":
+        return `Dokploy backup ${id} would move to another database in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
+      case "retained":
+        return `Dokploy backup ${id} is kept by RemovalPolicy.retain(), so no backup replacing it was written: both would run. Deploy without retain() so the old one is deleted, then add retain() back.`;
+    }
+  }
+}
+
+/**
+ * Another backup the organization holds writes to the same storage, in a
+ * folder that equals, contains or sits inside this backup's, so its
+ * retention, now or once someone turns it on, could delete this backup's
+ * dumps, or this one's theirs. Nothing was written.
+ */
+export class BackupFolderAtRisk extends Data.TaggedError("Dokploy.BackupFolderAtRisk")<{
+  readonly backupIds: ReadonlyArray<string>;
+  readonly volumeBackupIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    const listed = [
+      ["backups", this.backupIds],
+      ["volume backups", this.volumeBackupIds],
+    ] as const;
+    const parts = listed
+      .filter(([, ids]) => ids.length > 0)
+      .map(([what, ids]) => `${what} ${ids.join(", ")}`)
+      .join(" and ");
+    return `Dokploy ${parts} write to the same storage in a folder that overlaps this backup's, so nothing was written. Give them their own prefix or destination in the dashboard, or use another destination.`;
+  }
+}
+
+/** More than one backup holds this resource's create token, so none is claimed. */
+export class BackupOwnershipAmbiguous extends Data.TaggedError("Dokploy.BackupOwnershipAmbiguous")<{
+  readonly backupIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Several Dokploy backups hold this resource's create token: ${this.backupIds.join(", ")}. They are disabled. Delete the extra ones in the dashboard and deploy again.`;
+  }
+}
+
+/**
+ * The row no longer holds the `customName`, the database or the folder
+ * state recorded, so it is not shown to be this resource's. Nothing was
+ * changed.
+ */
+export class BackupOwnershipChanged extends Data.TaggedError("Dokploy.BackupOwnershipChanged")<{
+  readonly backupId: string;
+  readonly reason: "marker" | "database" | "prefix";
+}> {
+  override get message() {
+    const what = {
+      marker: "its customName no longer holds this resource's marker",
+      database: "it dumps another database than the one recorded",
+      prefix: "it writes to another folder than the one recorded",
+    }[this.reason];
+    return `Dokploy backup ${this.backupId} is not shown to be this resource's: ${what}. Nothing was changed. Check it in the dashboard.`;
+  }
+}
+
+/**
+ * The create's answer was lost, and no backup holds its token. Dokploy may
+ * still insert it, disabled. Nothing is created again in this run; the
+ * next deploy looks for the token again first.
+ */
+export class BackupCreateUnconfirmed extends Data.TaggedError("Dokploy.BackupCreateUnconfirmed")<{
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `The answer to the create of Dokploy backup ${this.fqn} was lost, and no backup holds its token yet. Deploy again: it looks for the token before it creates another.`;
+  }
+}
+
+/**
+ * Dokploy accepted the write, but a read right after it does not hold
+ * every declared field. The next deploy writes it again.
+ */
+export class BackupWriteNotApplied extends Data.TaggedError("Dokploy.BackupWriteNotApplied")<{
+  readonly backupId: string;
+  readonly fields: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Dokploy accepted the write of backup ${this.backupId}, but it does not hold the declared ${this.fields.join(", ")}. Deploy again.`;
+  }
+}
+
+/** Dokploy answered the delete, but the backup is still there. */
+export class BackupDeleteUnconfirmed extends Data.TaggedError("Dokploy.BackupDeleteUnconfirmed")<{
+  readonly backupId: string;
+}> {
+  override get message() {
+    return `Dokploy accepted the delete of backup ${this.backupId}, but still has it. Run the destroy again.`;
+  }
+}
+
+/**
+ * The backup would be created where state cannot record its create token
+ * first, as in drift repair, so a create whose answer is lost could not be
+ * found again. Nothing was written.
+ */
+export class BackupRepairNeedsDeploy extends Data.TaggedError("Dokploy.BackupRepairNeedsDeploy")<{
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `The Dokploy backup of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`;
+  }
+}
+
+/** The state at this logical id records another resource type. Nothing was changed. */
+export class BackupTypeChanged extends Data.TaggedError("Dokploy.BackupTypeChanged")<{
+  readonly fqn: string;
+  readonly recordedType: string;
+}> {
+  override get message() {
+    return typeChangedMessage("Backup", this.fqn, this.recordedType);
+  }
+}
+
+/** The declaration claims former logical ids with `renamedFrom`. Nothing was changed. */
+export class BackupRenameUnsupported extends Data.TaggedError("Dokploy.BackupRenameUnsupported")<{
+  readonly fqn: string;
+  readonly formerFqns: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return renameUnsupportedMessage("Backup", this.fqn, this.formerFqns);
+  }
+}
+
+/** The props, checked, with defaults filled in. */
+interface DesiredBackup {
+  readonly database: BackupDatabase;
+  readonly destinationId: string;
+  readonly schedule: string;
+  readonly enabled: boolean;
+  readonly databaseName: string | undefined;
+  readonly databaseRevision: string | undefined;
+}
+
+const ID_FIELDS = {
+  postgresId: "postgres",
+  mysqlId: "mysql",
+  mariadbId: "mariadb",
+  mongoId: "mongo",
+} as const satisfies Record<string, BackupApi.BackupEngine>;
+
+const PROPS = new Set([
+  "database",
+  "databaseRevision",
+  "databaseName",
+  "destinationId",
+  "schedule",
+  "enabled",
+]);
+
+/** The engine and id of a backup's database. */
+export const databaseOf = (database: BackupDatabase) => {
+  const [field, id] = Object.entries(database)[0] as [keyof typeof ID_FIELDS, string];
+  return { engine: ID_FIELDS[field], id };
+};
+
+const sameDatabase = (a: BackupDatabase, b: BackupDatabase) => {
+  const left = databaseOf(a);
+  const right = databaseOf(b);
+  return left.engine === right.engine && left.id === right.id;
+};
+
+const isText = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
+const invalid = (field: string, reason: string) => new BackupInvalidProps({ field, reason });
+
+/** Fail unless `value` names exactly one database of an engine Dokploy backs up. */
+const checkDatabase = (value: unknown): Effect.Effect<BackupDatabase, BackupInvalidProps> => {
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const entries = Object.entries(value);
+    const [field, id] = entries[0] ?? [];
+    if (entries.length === 1 && field !== undefined && field in ID_FIELDS && isText(id)) {
+      return Effect.succeed({ [field]: id } as BackupDatabase);
+    }
+  }
+  return Effect.fail(
+    invalid(
+      "database",
+      "must be one of { postgresId }, { mysqlId }, { mariadbId } or { mongoId }, a non-empty string.",
+    ),
+  );
+};
+
+/**
+ * Check the props before any request. Fails with the first refusal, which
+ * names a field.
+ */
+export const checkProps = Effect.fn(function* (props: BackupProps) {
+  for (const key of Object.keys(props)) {
+    if (key === "backupId") {
+      const backupId = (props as { readonly backupId?: unknown }).backupId;
+      return yield* new BackupUnsupported({
+        reason: "adoption",
+        id: typeof backupId === "string" ? backupId : undefined,
+      });
+    }
+    if (!PROPS.has(key)) return yield* invalid(key, "is not offered.");
+  }
+  const database = yield* checkDatabase(props.database);
+  if (!isText(props.destinationId)) {
+    return yield* invalid("destinationId", "must be a non-empty string.");
+  }
+  if (!isText(props.schedule)) return yield* invalid("schedule", "must be a non-empty string.");
+  const run = backupRun(props.schedule);
+  if (!run.ok) {
+    return yield* invalid(
+      "schedule",
+      {
+        parse: "is not a cron expression Dokploy's scheduler reads.",
+        never: "has no next run, so Dokploy would never run it.",
+        "sub-minute": "runs more than once a minute.",
+      }[run.reason],
+    );
+  }
+  if (props.enabled !== undefined && typeof props.enabled !== "boolean") {
+    return yield* invalid("enabled", "must be a boolean.");
+  }
+  if (props.databaseName !== undefined && !isText(props.databaseName)) {
+    return yield* invalid("databaseName", "must be a non-empty string.");
+  }
+  if ("mongoId" in database && props.databaseName === undefined) {
+    return yield* invalid("databaseName", "is required for Mongo, whose row names no database.");
+  }
+  if (props.databaseRevision !== undefined && typeof props.databaseRevision !== "string") {
+    return yield* invalid("databaseRevision", "must be a string.");
+  }
+  return {
+    database,
+    destinationId: props.destinationId,
+    schedule: props.schedule,
+    enabled: props.enabled ?? true,
+    databaseName: props.databaseName,
+    databaseRevision: props.databaseRevision,
+  } satisfies DesiredBackup;
+});
+
+/** The `customName` a create sends: a random token only this attempt knows. */
+const attemptName = (token: string) => `alchemy-attempt-${token}`;
+
+/** The full write that gives the row the declared settings and `customName`. */
+const writeOf = (
+  desired: DesiredBackup,
+  databaseName: string,
+  prefix: string,
+  customName: string,
+): BackupApi.BackupWrite => ({
+  schedule: desired.schedule,
+  enabled: desired.enabled,
+  prefix,
+  customName,
+  destinationId: desired.destinationId,
+  database: databaseName,
+});
+
+/** The fields of `write`, and of what an update clears, that the row does not hold. */
+const unapplied = (row: BackupApi.BackupRow, write: BackupApi.BackupWrite) => {
+  const fields: Array<string> = [];
+  if (row.customName !== write.customName) fields.push("customName");
+  if (row.schedule !== write.schedule) fields.push("schedule");
+  if (row.enabled !== write.enabled) fields.push("enabled");
+  if (row.prefix !== write.prefix) fields.push("prefix");
+  if (row.destinationId !== write.destinationId) fields.push("destinationId");
+  if (row.database !== write.database) fields.push("databaseName");
+  if (row.keepLatestCount !== null) fields.push("keepLatestCount");
+  if (row.serviceName !== null) fields.push("serviceName");
+  if (row.hasMetadata) fields.push("metadata");
+  return fields;
+};
+
+/** Why the row is not the one state recorded: another database, or another folder. */
+const targetChange = (row: BackupApi.BackupRow, recorded: Recorded) => {
+  const { engine, id } = databaseOf(recorded.database);
+  if (row.backupType !== "database" || row.databaseType !== engine || row[`${engine}Id`] !== id) {
+    return "database" as const;
+  }
+  return row.prefix === recorded.prefix ? undefined : ("prefix" as const);
+};
+
+const currentOwner = Effect.fn(function* (logicalId: string) {
+  const stack = yield* Stack;
+  const stage = yield* Stage;
+  return { stack: stack.name, stage, logicalId } satisfies Owner;
+});
+
+const findBackup = (backupId: string) =>
+  BackupApi.one(backupId).pipe(Effect.catchTag("Dokploy.BackupNotFound", () => Effect.undefined));
+
+/** The database's backups; none once the database is gone, which takes them with it. */
+const databaseBackups = (database: BackupDatabase) => {
+  const { engine, id } = databaseOf(database);
+  return DatabaseApi.backupsOf(engine, id).pipe(
+    Effect.map((row) => row.backups),
+    Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.succeed([])),
+  );
+};
+
+/** The backup an interrupted create made: the one row of the database whose `customName` is the token. */
+const findAttempt = Effect.fn(function* (recorded: Recorded) {
+  if (recorded.attempt === undefined) return undefined;
+  const customName = attemptName(recorded.attempt);
+  const found = (yield* databaseBackups(recorded.database)).filter(
+    (row) => row.customName === customName,
+  );
+  if (found.length > 1) {
+    return yield* new BackupOwnershipAmbiguous({ backupIds: found.map((row) => row.backupId) });
+  }
+  return found[0];
+});
+
+/**
+ * Whether the row's `customName` is this resource's witness: the marker
+ * state recorded, or, before the marker was recorded, the create's token
+ * or the marker a write whose answer was lost left.
+ */
+const witnessed = (customName: string | null, recorded: Recorded, expected: string) =>
+  recorded.markerValue !== undefined
+    ? recorded.markerValue === expected && customName === expected
+    : customName === expected ||
+      (recorded.attempt !== undefined && customName === attemptName(recorded.attempt));
+
+/** What the backup writes to, read before any write: the database and the destination. */
+interface Admitted {
+  readonly databaseAppName: string;
+  readonly databaseName: string;
+  readonly bucketKey: string;
+}
+
+/**
+ * Fail unless the target is self-hosted, the database runs on the Dokploy
+ * server itself and holds the ownership marker of an Alchemy stack, any
+ * stack, for its own id, and the destination appends no extra rclone flags.
+ */
+const admit = Effect.fn(function* (desired: DesiredBackup, stamp: TargetStamp) {
+  if (stamp.instanceId === undefined) {
+    return yield* new BackupUnsupported({ reason: "cloud", id: undefined });
+  }
+  const { engine, id } = databaseOf(desired.database);
+  const row = yield* DatabaseApi.backupsOf(engine, id);
+  if (row.serverId !== null) {
+    return yield* new BackupUnsupported({ reason: "remote-server", id });
+  }
+  const label = markerLabel(row.labelsSwarm);
+  if ((label === undefined ? undefined : decodeMarker(label))?.projectId !== id) {
+    return yield* new BackupUnsupported({ reason: "unmanaged", id });
+  }
+  const databaseName = desired.databaseName ?? row.databaseName;
+  if (databaseName === undefined) {
+    return yield* invalid("databaseName", "is required: the database row names none.");
+  }
+  const destination = yield* DestinationApi.one(desired.destinationId);
+  if (destination.hasAdditionalFlags) {
+    return yield* new BackupUnsupported({
+      reason: "destination-flags",
+      id: destination.destinationId,
+    });
+  }
+  return {
+    databaseAppName: row.appName,
+    databaseName,
+    bucketKey: bucketKey(destination),
+  } satisfies Admitted;
+});
+
+/**
+ * Fail unless no other backup or volume backup of the organization writes
+ * to the same storage in a folder that overlaps `folder`, read fresh.
+ */
+const checkFolder = Effect.fn(function* (folder: Folder, storage: string, own: string | undefined) {
+  const risky = (yield* readInventory()).filter(
+    (row) => row.id !== own && row.bucketKey === storage && overlap(folder, row.folder),
+  );
+  if (risky.length > 0) {
+    const ids = (kind: string) => risky.filter((row) => row.kind === kind).map((row) => row.id);
+    return yield* new BackupFolderAtRisk({
+      backupIds: ids("backup"),
+      volumeBackupIds: ids("volume-backup"),
+    });
+  }
+});
+
+/**
+ * The id of a backup of an older generation of this resource that is still
+ * there under `RemovalPolicy.retain()`, while a replacement is in flight or
+ * its delete of the old backup has not finished: the engine would keep it,
+ * and it would run beside the new one.
+ */
+const retainedGeneration = Effect.fn(function* (fqn: string) {
+  if ((yield* Stack).resources[fqn]?.RemovalPolicy !== "retain") return undefined;
+  const row = yield* stateRow(fqn, TYPE);
+  let old = row?.status === "replacing" || row?.status === "replaced" ? row.old : undefined;
+  while (old !== undefined) {
+    const attr = old.attr as Recorded | undefined;
+    if (attr !== undefined) {
+      const backupId = attr.backupId ?? (yield* findAttempt(attr))?.backupId;
+      if (backupId !== undefined && (yield* findBackup(backupId)) !== undefined) return backupId;
+    }
+    old = old.status === "replacing" || old.status === "replaced" ? old.old : undefined;
+  }
+  return undefined;
+});
+
+/** The attributes of a row Dokploy answers, as `list` reports it. */
+const listedAttributes = (
+  row: BackupApi.BackupRow,
+  engine: BackupApi.BackupEngine,
+  target: TargetStamp,
+): BackupAttributes => ({
+  backupId: row.backupId,
+  appName: row.appName,
+  database: { [`${engine}Id`]: row[`${engine}Id`] ?? "" } as BackupDatabase,
+  databaseAppName: row[engine]?.appName ?? "",
+  destinationId: row.destinationId,
+  prefix: row.prefix,
+  schedule: row.schedule,
+  enabled: row.enabled === true,
+  databaseName: row.database,
+  target,
+  markerValue: row.customName ?? undefined,
+});
+
+/** Whether the backup exists, with a reported absence confirmed by its database's list. */
+const backupExists = (output: BackupAttributes) =>
+  confirmedExists(
+    "backup",
+    output.target,
+    output.backupId,
+    Effect.map(findBackup(output.backupId), (live) => live !== undefined),
+    Effect.map(databaseBackups(output.database), (rows) =>
+      rows.some((row) => row.backupId === output.backupId),
+    ),
+  );
+
+/**
+ * Bring the backup to the props: read it, check the witness, the database
+ * and the folder, then write the whole backup, the marker in `customName`
+ * and retention cleared, and read it back. Every reconcile writes: Dokploy
+ * schedules the job again only on a write, and that is what gives the job
+ * a database's new password.
+ */
+const converge = Effect.fn(function* (input: {
+  readonly current: BackupAttributes;
+  readonly desired: DesiredBackup;
+  readonly admitted: Admitted;
+  readonly owner: Owner;
+}) {
+  const { current, desired, admitted } = input;
+  const { backupId } = current;
+  const target = yield* Target;
+  const expected = compactMarker(input.owner, backupId);
+  const readLive = Effect.flatMap(findBackup(backupId), (live) =>
+    live === undefined
+      ? Effect.fail(new ObjectGone({ object: "backup", id: backupId, replaceable: true }))
+      : Effect.succeed(live),
+  );
+  const live = yield* readLive;
+  if (!witnessed(live.customName, current, expected)) {
+    return yield* new BackupOwnershipChanged({ backupId, reason: "marker" });
+  }
+  const changed = targetChange(live, current);
+  if (changed !== undefined)
+    return yield* new BackupOwnershipChanged({ backupId, reason: changed });
+  const write = writeOf(desired, admitted.databaseName, current.prefix, expected);
+  yield* target.assertWritable;
+  yield* BackupApi.update(backupId, databaseOf(current.database).engine, write);
+  // Dokploy keeps its jobs in its own process, so this verifies the
+  // configuration, not a registered job.
+  const written = yield* readLive;
+  const moved = targetChange(written, current);
+  if (moved !== undefined) return yield* new BackupOwnershipChanged({ backupId, reason: moved });
+  const fields = unapplied(written, write);
+  if (fields.length > 0) return yield* new BackupWriteNotApplied({ backupId, fields });
+  return {
+    backupId,
+    appName: live.appName,
+    database: current.database,
+    databaseAppName: admitted.databaseAppName,
+    destinationId: desired.destinationId,
+    prefix: current.prefix,
+    schedule: desired.schedule,
+    enabled: desired.enabled,
+    databaseName: admitted.databaseName,
+    ...(desired.databaseRevision === undefined
+      ? {}
+      : { databaseRevision: desired.databaseRevision }),
+    target: current.target,
+    markerValue: expected,
+  } satisfies BackupAttributes;
+});
+
+/** Whether the live row differs from what the props would write. */
+const drifted = Effect.fn(function* (output: BackupAttributes, desired: DesiredBackup) {
+  const live = yield* findBackup(output.backupId);
+  if (live === undefined || output.markerValue === undefined) return true;
+  const write = writeOf(
+    desired,
+    desired.databaseName ?? output.databaseName,
+    output.prefix,
+    output.markerValue,
+  );
+  return targetChange(live, output) !== undefined || unapplied(live, write).length > 0;
+});
+
+export const BackupProvider = () =>
+  Provider.succeed(Backup, {
+    // Physical ids only: the engine finds a lookup of a managed resource by
+    // comparing each one with ===.
+    stables: ["backupId", "appName"],
+
+    diff: Effect.fn(function* ({ fqn, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new BackupRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, TYPE, BackupTypeChanged);
+      if (output === undefined) return undefined;
+      const recorded = output as Recorded;
+      yield* (yield* Target).bind(recorded.target);
+      // A backup never moves to another database: the new one is made, in
+      // its own folder, before the old one is deleted.
+      const replace = { action: "replace" } as const;
+      const database = (news as { readonly database?: unknown }).database;
+      const declared = isResolved(database) ? yield* checkDatabase(database) : undefined;
+      if (declared === undefined || !sameDatabase(declared, recorded.database)) {
+        // The engine would keep a retained old backup running beside the
+        // new one, so a replacement that might happen is refused before
+        // any write.
+        if ((yield* Stack).resources[fqn]?.RemovalPolicy === "retain") {
+          return yield* new BackupUnsupported({ reason: "retained", id: recorded.backupId });
+        }
+        return replace;
+      }
+      if (recorded.backupId === undefined) return undefined;
+      if (!(yield* backupExists(recorded))) return replace;
+      if (!isResolved(news)) return undefined;
+      const desired = yield* checkProps(news as BackupProps);
+      return (yield* drifted(recorded, desired)) ? { action: "update" as const } : undefined;
+    }),
+
+    read: Effect.fn(function* ({ fqn, olds, output, previous }) {
+      yield* refuseRename(fqn, (formerFqns) => new BackupRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, TYPE, BackupTypeChanged);
+      const target = yield* Target;
+      // A replacement reads its new identity with the generation it replaces.
+      if (previous !== undefined) yield* target.bind(previous.target);
+      const recorded = output as Recorded | undefined;
+      yield* target.bind(recorded?.target);
+      if (recorded !== undefined) {
+        if (recorded.backupId === undefined) return output;
+        return (yield* backupExists(recorded)) ? recorded : undefined;
+      }
+      const backupId = (olds as { readonly backupId?: unknown } | undefined)?.backupId;
+      if (backupId !== undefined) {
+        return yield* new BackupUnsupported({
+          reason: "adoption",
+          id: typeof backupId === "string" ? backupId : undefined,
+        });
+      }
+      // A create is sent only once its token is in state, so a row without
+      // attributes sent nothing, and no backup is claimed by its name.
+      return undefined;
+    }),
+
+    /**
+     * Every backup an Alchemy stack created on the target, from any stack
+     * and stage: those whose `customName` is a compact marker naming the
+     * backup's own id. Refuses unless `DOKPLOY_NUKE_ORIGIN` is the origin
+     * of the target.
+     */
+    list: Effect.fn(function* () {
+      const stamp = yield* (yield* Target).bind();
+      yield* checkNukeOrigin(stamp);
+      const listed: Array<BackupAttributes> = [];
+      for (const environment of yield* ProjectApi.serviceIds()) {
+        for (const field of Object.keys(ID_FIELDS) as Array<keyof typeof ID_FIELDS>) {
+          const engine = ID_FIELDS[field];
+          for (const id of environment[engine]) {
+            for (const entry of yield* databaseBackups({ [field]: id } as BackupDatabase)) {
+              if (!isCompactMarkerOf(entry.customName, entry.backupId)) continue;
+              const live = yield* findBackup(entry.backupId);
+              if (live !== undefined) listed.push(listedAttributes(live, engine, stamp));
+            }
+          }
+        }
+      }
+      return listed;
+    }),
+
+    // Backups go before the databases, environments and projects that hold them.
+    nuke: {
+      dependsOn: [
+        "Dokploy.Postgres",
+        "Dokploy.MySQL",
+        "Dokploy.MariaDB",
+        "Dokploy.Mongo",
+        "Dokploy.Environment",
+        "Dokploy.Project",
+      ],
+    },
+
+    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {
+      yield* refuseRename(fqn, (formerFqns) => new BackupRenameUnsupported({ fqn, formerFqns }));
+      yield* refuseTypeChange(fqn, TYPE, BackupTypeChanged);
+      const target = yield* Target;
+      const recorded = output as Recorded | undefined;
+      const stamp = yield* target.bind(recorded?.target);
+      const desired = yield* checkProps(news);
+      if (recorded !== undefined && !sameDatabase(recorded.database, desired.database)) {
+        return yield* new BackupUnsupported({ reason: "move", id: recorded.backupId });
+      }
+      const owner = yield* currentOwner(fqn);
+      const retained = yield* retainedGeneration(fqn);
+      if (retained !== undefined) {
+        return yield* new BackupUnsupported({ reason: "retained", id: retained });
+      }
+      const admitted = yield* admit(desired, stamp);
+      const attributesOf = (backupId: string, appName: string, prefix: string, attempt?: string) =>
+        ({
+          backupId,
+          appName,
+          database: desired.database,
+          databaseAppName: admitted.databaseAppName,
+          destinationId: desired.destinationId,
+          prefix,
+          schedule: desired.schedule,
+          enabled: false,
+          databaseName: admitted.databaseName,
+          target: stamp,
+          ...(attempt === undefined ? {} : { attempt }),
+        }) satisfies BackupAttributes;
+      let current = recorded?.backupId === undefined ? undefined : recorded;
+      if (current === undefined && recorded !== undefined) {
+        const found = yield* findAttempt(recorded);
+        if (found !== undefined) {
+          current = attributesOf(found.backupId, "", recorded.prefix, recorded.attempt);
+        }
+      }
+      // The folder is fixed per generation: a retry reuses the one its token
+      // was sent with.
+      const prefix =
+        current?.prefix ?? recorded?.prefix ?? (yield* createPhysicalName({ id, instanceId }));
+      yield* checkFolder(
+        folderOf(admitted.databaseAppName, prefix),
+        admitted.bucketKey,
+        current?.backupId,
+      );
+      if (current === undefined) {
+        // The token is in state before the create is sent, and a retry
+        // claims only a row that holds it: never one by its name.
+        const token = recorded?.attempt ?? randomUUID().replaceAll("-", "");
+        const attempt = { attempt: token, target: stamp, database: desired.database, prefix };
+        const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
+        yield* target.assertWritable;
+        if (!(yield* checkpoint(attempt))) return yield* new BackupRepairNeedsDeploy({ fqn });
+        const { engine, id: databaseId } = databaseOf(desired.database);
+        // Disabled until the full write, so a create that lands while its
+        // answer is lost leaves no job running.
+        const sent = yield* Effect.result(
+          BackupApi.create(engine, databaseId, {
+            ...writeOf(desired, admitted.databaseName, prefix, attemptName(token)),
+            enabled: false,
+          }),
+        );
+        const refused = Result.isFailure(sent) ? sent.failure : undefined;
+        // The one refusal that proves no row was inserted.
+        if (refused?._tag === "Dokploy.BackupInputRefused") return yield* refused;
+        // Dokploy answers no id: the row is found by its token. Its handler
+        // has finished once an answer arrives, so then the lookup is final.
+        const made = yield* findAttempt(attempt);
+        if (made === undefined) {
+          // A 400 is an answer: Dokploy refused, and inserted nothing.
+          if (refused?._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
+            return yield* refused;
+          }
+          return yield* new BackupCreateUnconfirmed({ fqn });
+        }
+        current = attributesOf(made.backupId, "", prefix, token);
+        yield* checkpoint(current);
+      }
+      return yield* converge({ current, desired, admitted, owner });
+    }),
+
+    delete: Effect.fn(function* ({ fqn, output, force }) {
+      yield* refuseTypeChange(fqn, TYPE, BackupTypeChanged);
+      const target = yield* Target;
+      const recorded = output as Recorded;
+      yield* target.bind(recorded.target);
+      const backupId = recorded.backupId ?? (yield* findAttempt(recorded))?.backupId;
+      if (backupId === undefined) return;
+      const live = yield* findBackup(backupId);
+      if (live === undefined) return;
+      if (force === true) {
+        // Nuke passes what `list` saw: a compact marker naming this id.
+        if (
+          !isCompactMarkerOf(recorded.markerValue, backupId) ||
+          live.customName !== recorded.markerValue
+        ) {
+          return yield* new BackupOwnershipChanged({ backupId, reason: "marker" });
+        }
+      } else {
+        const expected = compactMarker(yield* currentOwner(fqn), backupId);
+        if (!witnessed(live.customName, recorded, expected)) {
+          return yield* new BackupOwnershipChanged({ backupId, reason: "marker" });
+        }
+      }
+      const changed = targetChange(live, recorded);
+      if (changed !== undefined) {
+        return yield* new BackupOwnershipChanged({ backupId, reason: changed });
+      }
+      yield* target.assertDeletable;
+      // Dokploy cancels the job as it deletes the row, enabled or not. The
+      // dumps stay in the bucket.
+      // Its 400 "Backup not found", the only one with a description, means
+      // gone; the read below decides.
+      yield* BackupApi.remove(backupId).pipe(
+        Effect.catchTag("Dokploy.RequestFailed", (error) =>
+          error.reason === "BadRequest" && error.description !== undefined
+            ? Effect.void
+            : Effect.fail(error),
+        ),
+      );
+      if ((yield* findBackup(backupId)) !== undefined) {
+        return yield* new BackupDeleteUnconfirmed({ backupId });
+      }
+    }),
+  });

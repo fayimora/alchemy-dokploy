@@ -198,6 +198,36 @@ export {
   type DestinationLookup,
 } from "./Destination.ts";
 export { DestinationNotFound } from "./api/destination.ts";
+export {
+  Backup,
+  BackupCreateUnconfirmed,
+  BackupDeleteUnconfirmed,
+  BackupFolderAtRisk,
+  BackupInvalidProps,
+  BackupOwnershipAmbiguous,
+  BackupOwnershipChanged,
+  BackupRenameUnsupported,
+  BackupRepairNeedsDeploy,
+  BackupTypeChanged,
+  BackupUnsupported,
+  BackupWriteNotApplied,
+  type BackupAttributes,
+  type BackupDatabase,
+  type BackupProps,
+} from "./Backup.ts";
+export {
+  BackupRunUnconfirmed,
+  listBackupFiles,
+  runBackup,
+  type BackupRun,
+} from "./BackupActions.ts";
+export {
+  BackupInputRefused,
+  BackupNotFound,
+  BackupRunFailed,
+  type BackupFile,
+} from "./api/backup.ts";
+export { BackupInventoryIncomplete } from "./internal/BackupInventory.ts";
 export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {
   DatabaseAdoptionWithdrawn,
@@ -205,6 +235,7 @@ export {
   DatabaseConfigChanged,
   DatabaseDataOutsideVolume,
   DatabaseDeleteUnconfirmed,
+  DatabaseHasDependents,
   DatabaseIdChanged,
   DatabaseIdentityMismatch,
   DatabaseImageChangeRefused,

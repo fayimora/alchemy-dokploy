@@ -1,0 +1,112 @@
+import { Data, Effect, Result } from "effect";
+import * as BackupApi from "./api/backup.ts";
+import * as DeploymentApi from "./api/deployment.ts";
+import * as DestinationApi from "./api/destination.ts";
+import {
+  BackupOwnershipChanged,
+  BackupUnsupported,
+  databaseOf,
+  type BackupAttributes,
+} from "./Backup.ts";
+import { Target } from "./internal/Target.ts";
+import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
+
+// Actions on a backup a stack deployed, for a script or a test to run.
+// Deploy never runs them. Each binds the backup's target and checks the
+// live row against its attributes before it asks Dokploy for anything.
+
+/**
+ * A manual run was sent, but whether it uploaded a dump is not shown: its
+ * answer was lost, or the run rows do not show exactly one new finished
+ * run. It is not retried: a retry dumps again.
+ */
+export class BackupRunUnconfirmed extends Data.TaggedError("Dokploy.BackupRunUnconfirmed")<{
+  readonly backupId: string;
+}> {
+  override get message() {
+    return `The manual run of Dokploy backup ${this.backupId} was sent, but whether it uploaded a dump is not shown. It was not retried. Check its runs and its files in the dashboard.`;
+  }
+}
+
+/** A run that Dokploy reported finished, and the run row that shows it. */
+export interface BackupRun {
+  readonly deploymentId: string;
+  /** When the run row says it finished, in milliseconds since the epoch. */
+  readonly finishedAt: number | null;
+}
+
+/**
+ * Fail unless the live row is the one `backup` describes: it holds the
+ * exact marker, dumps the same database to the same folder, and keeps
+ * every file, and its destination appends no extra rclone flags.
+ */
+const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
+  yield* (yield* Target).bind(backup.target);
+  const { backupId, markerValue } = backup;
+  const live = yield* BackupApi.one(backupId);
+  if (!isCompactMarkerOf(markerValue, backupId) || live.customName !== markerValue) {
+    return yield* new BackupOwnershipChanged({ backupId, reason: "marker" });
+  }
+  const { engine, id } = databaseOf(backup.database);
+  if (live.databaseType !== engine || live[`${engine}Id`] !== id) {
+    return yield* new BackupOwnershipChanged({ backupId, reason: "database" });
+  }
+  if (live.prefix !== backup.prefix) {
+    return yield* new BackupOwnershipChanged({ backupId, reason: "prefix" });
+  }
+  if (live.keepLatestCount !== null) {
+    return yield* new BackupUnsupported({ reason: "retention", id: backupId });
+  }
+  const destination = yield* DestinationApi.one(live.destinationId);
+  if (destination.hasAdditionalFlags) {
+    return yield* new BackupUnsupported({
+      reason: "destination-flags",
+      id: destination.destinationId,
+    });
+  }
+  return engine;
+});
+
+/**
+ * Dump the backup's database and upload it now, once. Succeeds only when
+ * Dokploy answers that the run finished and the backup has exactly one new
+ * run row, finished `done`. A refusal from Dokploy fails with
+ * `BackupRunFailed`; anything else that is not that success fails with
+ * {@link BackupRunUnconfirmed}. Never retried.
+ *
+ * @example
+ * ```typescript
+ * const run = yield* Dokploy.runBackup(nightly);
+ * ```
+ */
+export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: BackupAttributes) {
+  const engine = yield* checkBackup(backup);
+  const { backupId } = backup;
+  const runs = DeploymentApi.allByType("backup", backupId);
+  const before = new Set((yield* runs).map((row) => row.deploymentId));
+  const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
+  if (Result.isFailure(sent)) {
+    if (sent.failure._tag === "Dokploy.BackupRunFailed") return yield* sent.failure;
+    return yield* new BackupRunUnconfirmed({ backupId });
+  }
+  const after = yield* Effect.result(runs);
+  const fresh = Result.isSuccess(after)
+    ? after.success.filter((row) => !before.has(row.deploymentId))
+    : [];
+  const [run] = fresh;
+  if (fresh.length !== 1 || run?.status !== "done") {
+    return yield* new BackupRunUnconfirmed({ backupId });
+  }
+  return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies BackupRun;
+});
+
+/**
+ * The dumps in the backup's folder, newest first, with their sizes and
+ * times. Files another backup wrote to the same folder are listed too.
+ */
+export const listBackupFiles = Effect.fn("Dokploy.listBackupFiles")(function* (
+  backup: BackupAttributes,
+) {
+  yield* checkBackup(backup);
+  return yield* BackupApi.filesOf(backup.backupId);
+});
