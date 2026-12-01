@@ -19,7 +19,7 @@ import {
   type NetworkProps,
 } from "../src/Network.ts";
 import { Providers } from "../src/Providers.ts";
-import { refusal, type Reply } from "./fakeDokploy.ts";
+import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { lost, type Intercept } from "./fakePostgres.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
 
@@ -48,6 +48,24 @@ interface Docker {
   Attachable: boolean;
   EnableIPv6: boolean;
 }
+
+/**
+ * The entries Docker lists for its own load balancer on the overlay network
+ * `name`, as the probe's overlay network had them
+ * (`docker/network.inspect.overlay-compose.json`).
+ */
+const loadBalancer = (name: string) => {
+  const probed = fixtureReply("compose/docker/network.inspect.overlay-compose").body as {
+    readonly Name: string;
+    readonly Containers: Record<string, { readonly Name: string }>;
+  };
+  return Object.entries(probed.Containers)
+    .filter(([, entry]) => entry.Name.startsWith(probed.Name))
+    .map(([key, entry]) => [
+      key.replace(probed.Name, name),
+      { Name: entry.Name.replace(probed.Name, name) },
+    ]);
+};
 
 const fakeNetworks = () => {
   const rows = new Map<string, Row>();
@@ -122,9 +140,11 @@ const fakeNetworks = () => {
           { Name: `box-${id.slice(0, 4)}` },
         ]);
         // Docker answers `null` for an overlay network no container uses
-        // (`docker/network.inspect.overlay.json`).
-        if (network.Driver === "overlay" && containers.length === 0) {
-          return ok({ ...network, Containers: null });
+        // (`docker/network.inspect.overlay.json`), and lists its own load
+        // balancer once one does.
+        if (network.Driver === "overlay") {
+          if (containers.length === 0) return ok({ ...network, Containers: null });
+          containers.push(...loadBalancer(row.name));
         }
         return ok({ ...network, Containers: Object.fromEntries(containers) });
       }),
@@ -427,6 +447,46 @@ describe("Network create and replacement", () => {
       const second = yield* stack.deploy(declare({ driver: "overlay", internal: true }));
       expect(second.networkId).toBe("net2");
       expect(fake.writes().at(-1)).toBe("network.remove net1");
+    }),
+  );
+
+  test.provider(
+    "replaces an overlay network that only this stack's Compose services use",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const first = yield* stack.deploy(declare({ driver: "overlay" }));
+        fake.attach(first.name, "a".repeat(64), composeLabels(ownerOf(stack), "cmp1"));
+        const second = yield* stack.deploy(declare({ driver: "overlay", internal: true }));
+        expect(second.networkId).toBe("net2");
+        expect(fake.writes().at(-1)).toBe("network.remove net1");
+      }),
+  );
+
+  test.provider("counts entries that only look like Docker's load balancer", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(declare({ driver: "overlay" }));
+      fake.attach(first.name, "a".repeat(64), composeLabels(ownerOf(stack), "cmp1"));
+      fake.attach(first.name, "lb-alchemy-test-other");
+      fake.intercepts["network.inspect"] = (_body, _url, real) => {
+        const reply = real();
+        const containers = (reply.body as any).Containers;
+        // The load balancer's name for this network, under another key.
+        containers["lb-alchemy-test-other"].Name = `${first.name}-endpoint`;
+        // The load balancer's key for this network, under another name.
+        containers[`lb-${first.name}`].Name = "alchemy-test-other-endpoint";
+        return reply;
+      };
+      const error = yield* deployFailure(
+        stack.deploy(declare({ driver: "overlay", internal: true })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementRefused",
+        reason: "attached-elsewhere",
+        containerIds: ["lb-alchemy-t", `lb-${first.name}`.slice(0, 12)],
+      });
+      expect(fake.writes()).toEqual([`network.create ${first.name}`]);
     }),
   );
 

@@ -1,0 +1,86 @@
+{
+  "operation": "network.inspect",
+  "variant": "overlay-compose",
+  "method": "GET",
+  "path": "/api/network.inspect",
+  "request": {
+    "networkId": "9D_Br3N7D-H4jKfeQ9s7L"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1162,
+  "kept": [
+    "$.Name",
+    "$.Id",
+    "$.Driver",
+    "$.Scope",
+    "$.Attachable",
+    "$.Internal",
+    "$.Containers[\"e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465\"].Name",
+    "$.Containers[\"e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465\"].EndpointID",
+    "$.Containers[\"lb-alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e\"].Name",
+    "$.Containers[\"lb-alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e\"].EndpointID"
+  ],
+  "sample": {
+    "Name": "alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e",
+    "Id": "i531rp16ig0kvtddvyfu7qjwx",
+    "Driver": "overlay",
+    "Scope": "swarm",
+    "Attachable": true,
+    "Internal": false,
+    "Containers": {
+      "e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465": {
+        "Name": "alchemy-test-overlay-capchf4c5ud7kwyymcnp7idfvgp-gstfk6-pong-1",
+        "EndpointID": "b292e900aced9763cb53141097ebcb9fddb3590181e6a4bbcad0109b4b4d3536"
+      },
+      "lb-alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e": {
+        "Name": "alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e-endpoint",
+        "EndpointID": "95f9bc1e7dff3e1195bd8f0f08eb30e6e6932b16cc6f046c96f33092dcc34266"
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.Name": "string",
+    "$.Id": "string",
+    "$.Created": "string",
+    "$.Scope": "string",
+    "$.Driver": "string",
+    "$.EnableIPv4": "boolean",
+    "$.EnableIPv6": "boolean",
+    "$.IPAM": "object",
+    "$.IPAM.Driver": "string",
+    "$.IPAM.Options": "null",
+    "$.IPAM.Config": "array",
+    "$.IPAM.Config[]": "object",
+    "$.IPAM.Config[].Subnet": "string",
+    "$.IPAM.Config[].Gateway": "string",
+    "$.Internal": "boolean",
+    "$.Attachable": "boolean",
+    "$.Ingress": "boolean",
+    "$.ConfigFrom": "object",
+    "$.ConfigFrom.Network": "string",
+    "$.ConfigOnly": "boolean",
+    "$.Containers": "object",
+    "$.Containers.e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465": "object",
+    "$.Containers.e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465.Name": "string",
+    "$.Containers.e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465.EndpointID": "string",
+    "$.Containers.e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465.MacAddress": "string",
+    "$.Containers.e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465.IPv4Address": "string",
+    "$.Containers.e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465.IPv6Address": "string",
+    "$.Containers.lb-alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e": "object",
+    "$.Containers.lb-alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e.Name": "string",
+    "$.Containers.lb-alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e.EndpointID": "string",
+    "$.Containers.lb-alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e.MacAddress": "string",
+    "$.Containers.lb-alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e.IPv4Address": "string",
+    "$.Containers.lb-alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e.IPv6Address": "string",
+    "$.Options": "object",
+    "$.Options.com.docker.network.driver.overlay.vxlanid_list": "string",
+    "$.Labels": "object",
+    "$.Peers": "array",
+    "$.Peers[]": "object",
+    "$.Peers[].Name": "string",
+    "$.Peers[].IP": "string"
+  }
+}

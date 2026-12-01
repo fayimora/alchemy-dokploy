@@ -93,6 +93,24 @@ describe("network rows", () => {
     }),
   );
 
+  it.effect("decodes an overlay network's containers with Docker's load balancer", () =>
+    Effect.gen(function* () {
+      const reply = fixture("network.inspect.overlay-compose");
+      const docker = yield* against(
+        "network.inspect",
+        { ...reply, body: { ...(reply.body as object), EnableIPv6: false } },
+        NetworkApi.inspect(NETWORK_ID),
+      );
+      const name = docker.Name;
+      expect(docker.Containers).toEqual({
+        e760e3c94fcd53d1a6823e83ff835779335eabc7d8672b2ac5b96e26cb5ce465: {
+          Name: expect.stringMatching(/-pong-1$/),
+        },
+        [`lb-${name}`]: { Name: `${name}-endpoint` },
+      });
+    }),
+  );
+
   it.effect("decodes the row network.remove answers", () =>
     Effect.gen(function* () {
       const removed = yield* against(

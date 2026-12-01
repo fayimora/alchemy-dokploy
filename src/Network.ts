@@ -441,6 +441,7 @@ const liveNetwork = Effect.fn(function* (recorded: NetworkAttributes) {
  * of this stack and stage: its marker label names them, and the Compose
  * whose id Dokploy labels it with. A replacement moves only those to the
  * new network. A container that cannot be read counts as another's.
+ * Docker's own load balancer on an overlay network is no container.
  */
 const checkAttached = Effect.fn(function* (
   recorded: NetworkAttributes,
@@ -449,7 +450,10 @@ const checkAttached = Effect.fn(function* (
   const stack = yield* Stack;
   const stage = yield* Stage;
   const elsewhere: Array<string> = [];
-  for (const containerId of Object.keys(docker.Containers ?? {})) {
+  for (const [containerId, endpoint] of Object.entries(docker.Containers ?? {})) {
+    if (containerId === `lb-${docker.Name}` && endpoint.Name === `${docker.Name}-endpoint`) {
+      continue;
+    }
     // No app name: only the marker and Compose labels are read.
     const labels = (yield* DockerApi.projectContainer(containerId, ""))?.labels ?? {};
     const marker = decodeMarker(labels[MARKER_LABEL] ?? "");
