@@ -14,7 +14,12 @@ import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
+import {
+  checkpointAttributes,
+  refuseTypeChange,
+  stateRow,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { markerLabel, workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
@@ -139,12 +144,13 @@ export class ScheduleInvalidProps extends Data.TaggedError("Dokploy.ScheduleInva
 /**
  * The props ask for something this provider does not do: adopt an
  * existing schedule, run on a remote server or in a workload no Alchemy
- * stack manages, or move a schedule to another workload in place. Nothing
- * was written.
+ * stack manages, move a schedule to another workload in place, or replace
+ * one while the schedule it replaces, kept by `RemovalPolicy.retain()`,
+ * is still enabled. Nothing was written.
  */
 export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsupported")<{
-  readonly reason: "adoption" | "remote-server" | "unmanaged" | "move";
-  /** The schedule id for `adoption` and `move`, the workload id otherwise. */
+  readonly reason: "adoption" | "remote-server" | "unmanaged" | "move" | "retained";
+  /** The schedule id for `adoption`, `move` and `retained`, the workload id otherwise. */
   readonly id: string | undefined;
 }> {
   override get message() {
@@ -156,6 +162,9 @@ export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsup
     }
     if (this.reason === "unmanaged") {
       return `Dokploy workload ${this.id} holds no ownership marker of an Alchemy stack, so no schedule was written for it. A schedule runs only in an application or Compose an Alchemy stack manages.`;
+    }
+    if (this.reason === "retained") {
+      return `Dokploy schedule ${this.id}, which this one replaces, is still there and enabled, as RemovalPolicy.retain() keeps it, so no replacement was written: both would run. Deploy without retain() so it is deleted first, or disable or delete it in the dashboard, then deploy again.`;
     }
     return `Dokploy schedule ${this.id} would move to another workload in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
   }
@@ -465,6 +474,28 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 });
 
 /**
+ * The id of a schedule of an older generation of this resource that is
+ * still there and enabled, while a replacement is in flight. The engine
+ * deletes the older ones before the replacement's reconcile, unless
+ * `RemovalPolicy.retain()` keeps them; one still enabled would then run
+ * beside the new one.
+ */
+const replacedStillEnabled = Effect.fn(function* (fqn: string) {
+  const row = yield* stateRow(fqn, TYPE);
+  let old = row?.status === "replacing" ? row.old : undefined;
+  while (old !== undefined) {
+    const attr = old.attr as Recorded | undefined;
+    if (attr !== undefined) {
+      const scheduleId = attr.scheduleId ?? (yield* findAttempt(attr))?.scheduleId;
+      const live = scheduleId === undefined ? undefined : yield* findSchedule(scheduleId);
+      if (live?.enabled === true) return live.scheduleId;
+    }
+    old = old.status === "replacing" || old.status === "replaced" ? old.old : undefined;
+  }
+  return undefined;
+});
+
+/**
  * Whether the row's description is this resource's witness: the marker
  * state recorded, or, before the marker was recorded, the create's token
  * or the marker a write whose answer was lost left.
@@ -699,6 +730,10 @@ export const ScheduleProvider = () =>
       }
       const owner = yield* currentOwner(fqn);
       yield* checkTarget(desired.workload);
+      const retained = yield* replacedStillEnabled(fqn);
+      if (retained !== undefined) {
+        return yield* new ScheduleUnsupported({ reason: "retained", id: retained });
+      }
       let current = recorded?.scheduleId === undefined ? undefined : recorded;
       if (current === undefined) {
         const found = recorded === undefined ? undefined : yield* findAttempt(recorded);
