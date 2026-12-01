@@ -1,0 +1,241 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { expect } from "@effect/vitest";
+import * as Output from "alchemy/Output";
+import { Effect, Schedule } from "effect";
+import * as DestinationApi from "../../src/api/destination.ts";
+import * as VolumeBackupApi from "../../src/api/volumeBackup.ts";
+import { Compose } from "../../src/Compose.ts";
+import { Destination } from "../../src/Destination.ts";
+import { Project } from "../../src/Project.ts";
+import { VolumeBackup } from "../../src/VolumeBackup.ts";
+import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
+import { BUCKET, endpointOf, Minio, minioKeys, startBucket, type MinioKeys } from "./minio.ts";
+import { getObject, listObjects, REGION } from "./s3.ts";
+
+const { test } = liveTest();
+
+const KNOWN = `${TEST_PREFIX}known.txt`;
+
+/**
+ * A Compose whose `box` service writes {@link KNOWN} into its named volume
+ * `data`, and that declares `external`, MinIO's data volume, as external,
+ * mounted by no service.
+ */
+const boxFile = (external: string) =>
+  [
+    "services:",
+    "  box:",
+    "    image: busybox:1.37",
+    `    command: ["sh", "-c", "echo ${TEST_PREFIX}volume > /data/${KNOWN}; trap 'exit 0' TERM; sleep 86400 & wait"]`,
+    "    volumes:",
+    "      - data:/data",
+    "volumes:",
+    "  data: {}",
+    "  outside:",
+    "    external: true",
+    `    name: ${external}`,
+    "",
+  ].join("\n");
+
+/** Create the test's destination through the API, once MinIO serves its bucket. */
+const createDestination = (keys: MinioKeys) =>
+  Effect.gen(function* () {
+    yield* startBucket(keys);
+    const made = yield* DestinationApi.create({
+      name: `${TEST_PREFIX}volume-destination`,
+      provider: "Minio",
+      accessKey: keys.access,
+      secretAccessKey: keys.secret,
+      bucket: BUCKET,
+      region: REGION,
+      endpoint: endpointOf(keys),
+    });
+    return made.destinationId;
+  });
+
+/** The member names of an uncompressed tar archive. */
+const tarNames = (archive: Buffer) => {
+  const names: Array<string> = [];
+  let offset = 0;
+  while (offset + 512 <= archive.length && archive[offset] !== 0) {
+    const field = (start: number, length: number) =>
+      archive
+        .subarray(offset + start, offset + start + length)
+        .toString("utf8")
+        .replace(/\0.*$/s, "");
+    const prefix = field(345, 155);
+    names.push(prefix === "" ? field(0, 100) : `${prefix}/${field(0, 100)}`);
+    const size = Number.parseInt(field(124, 12).trim() || "0", 8);
+    offset += 512 + Math.ceil(size / 512) * 512;
+  }
+  return names;
+};
+
+/** What a test leaves once its stack is destroyed: the destination, volume backups and volumes. */
+interface Leftovers {
+  destinationId?: string;
+  box?: { readonly composeId: string; readonly appName: string };
+  minio?: string;
+}
+
+const removeLeft = (left: Leftovers) =>
+  Effect.gen(function* () {
+    // Dokploy's delete leaves an enabled volume backup's job running, so
+    // each one is disabled first.
+    if (left.box !== undefined) {
+      const rows = yield* VolumeBackupApi.list("compose", left.box.composeId).pipe(
+        Effect.orElseSucceed(() => []),
+      );
+      for (const row of rows) {
+        yield* VolumeBackupApi.update(row.volumeBackupId, {
+          name: row.name,
+          volumeName: row.volumeName,
+          prefix: row.prefix,
+          serviceName: row.serviceName ?? "",
+          cronExpression: row.cronExpression,
+          destinationId: row.destinationId,
+          enabled: false,
+        }).pipe(Effect.ignore);
+        yield* VolumeBackupApi.remove(row.volumeBackupId).pipe(Effect.ignore);
+      }
+    }
+    if (left.destinationId !== undefined) {
+      yield* DestinationApi.remove(left.destinationId).pipe(Effect.ignore);
+    }
+    for (const volume of [
+      left.box && `${left.box.appName}_data`,
+      left.minio && `${left.minio}_data`,
+    ]) {
+      if (volume === undefined) continue;
+      yield* Dokploy.dockerVolume
+        .removeDockerVolume({ volumeName: volume })
+        .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }), Effect.ignore);
+    }
+  });
+
+/** Wait up to `seconds` for the folder to hold more than `count` objects. */
+const awaitObjects = (keys: MinioKeys, folder: string, count: number, seconds: number) =>
+  Effect.gen(function* () {
+    for (let waited = 0; waited < seconds; waited += 3) {
+      const objects = yield* listObjects(keys, BUCKET, folder);
+      if (objects.length > count) return objects;
+      yield* Effect.sleep("3 seconds");
+    }
+    return yield* listObjects(keys, BUCKET, folder);
+  });
+
+test.provider(
+  "tars a Compose volume to MinIO on its cron, stops when disabled, and keeps the tars on destroy",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* guardResolvedCredentials;
+      const keys = minioKeys();
+      const left: Leftovers = {};
+      const base = Effect.gen(function* () {
+        const project = yield* Project("VolumeProject", { name: `${TEST_PREFIX}volume-project` });
+        const minio = yield* Minio(project.defaultEnvironmentId, keys);
+        return { project, minio };
+      });
+      const withBox = (external: string) =>
+        Effect.gen(function* () {
+          const { project, minio } = yield* base;
+          const box = yield* Compose("Box", {
+            name: `${TEST_PREFIX}volume-box`,
+            environmentId: project.defaultEnvironmentId,
+            composeFile: boxFile(external),
+            rollout: { timeout: "3 minutes", settle: "3 seconds" },
+          });
+          return { minio, box };
+        });
+      const withBackup = (
+        external: string,
+        destinationId: string,
+        volume: (appName: string) => string,
+        enabled = true,
+      ) =>
+        Effect.gen(function* () {
+          const { box } = yield* withBox(external);
+          const backup = yield* VolumeBackup("Data", {
+            composeId: box.composeId,
+            service: "box",
+            volume: Output.map(box.appName, volume),
+            destinationId: Destination.lookup({ destinationId }).destinationId,
+            schedule: "* * * * *",
+            enabled,
+          });
+          return { box, backup };
+        });
+      yield* Effect.gen(function* () {
+        const { minio } = yield* stack.deploy(base);
+        left.minio = minio.appName;
+        const external = `${minio.appName}_data`;
+        const destinationId = yield* createDestination(keys);
+        left.destinationId = destinationId;
+        const { box } = yield* stack.deploy(withBox(external));
+        left.box = { composeId: box.composeId, appName: box.appName };
+
+        // A volume the file does not declare, or declares external, is
+        // refused before any write.
+        const undeclared = yield* failure(
+          stack.deploy(withBackup(external, destinationId, (appName) => `${appName}_nope`)),
+        );
+        expect(undeclared).toMatchObject({
+          _tag: "Dokploy.VolumeBackupVolumeUndeclared",
+          reason: "volume",
+        });
+        const outside = yield* failure(
+          stack.deploy(withBackup(external, destinationId, () => external)),
+        );
+        expect(outside).toMatchObject({
+          _tag: "Dokploy.VolumeBackupVolumeUndeclared",
+          reason: "external",
+        });
+        expect(yield* VolumeBackupApi.list("compose", box.composeId)).toEqual([]);
+
+        // On `* * * * *` a tar of the volume, holding the known file,
+        // reaches the folder.
+        const data = (appName: string) => `${appName}_data`;
+        const { backup } = yield* stack.deploy(withBackup(external, destinationId, data));
+        expect(yield* VolumeBackupApi.one(backup.volumeBackupId)).toMatchObject({
+          name: backup.markerValue,
+          enabled: true,
+          serviceType: "compose",
+          turnOff: false,
+          keepLatestCount: null,
+          prefix: backup.prefix,
+        });
+        const folder = `${box.appName}_box/${backup.prefix}/`;
+        const tars = yield* awaitObjects(keys, folder, 0, 120);
+        expect(tars.length).toBeGreaterThan(0);
+        expect(tars[0]!.key).toMatch(new RegExp(`^${folder}${box.appName}_data-.+\\.tar$`));
+        const names = tarNames(yield* getObject(keys, BUCKET, tars[0]!.key));
+        expect(names).toContain(`./${KNOWN}`);
+
+        // Disabled, it uploads nothing more: a run already going may finish
+        // in the first seconds.
+        yield* stack.deploy(withBackup(external, destinationId, data, false));
+        expect((yield* VolumeBackupApi.one(backup.volumeBackupId)).enabled).toBe(false);
+        yield* Effect.sleep("15 seconds");
+        const settled = (yield* listObjects(keys, BUCKET, folder)).length;
+        const later = yield* awaitObjects(keys, folder, settled, 75);
+        expect(later).toHaveLength(settled);
+
+        // Without the volume backup, enabled again first, its row goes and
+        // the tars stay.
+        yield* stack.deploy(withBackup(external, destinationId, data));
+        yield* stack.deploy(withBox(external));
+        const gone = yield* failure(VolumeBackupApi.one(backup.volumeBackupId));
+        expect(gone).toMatchObject({ _tag: "Dokploy.VolumeBackupNotFound" });
+        expect((yield* listObjects(keys, BUCKET, folder)).length).toBeGreaterThanOrEqual(settled);
+        yield* stack.destroy();
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            yield* stack.destroy().pipe(Effect.ignore);
+            yield* removeLeft(left);
+          }),
+        ),
+      );
+    }),
+  { timeout: 900_000 },
+);

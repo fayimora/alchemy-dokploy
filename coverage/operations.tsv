@@ -299,10 +299,10 @@ destination.all	GET	listDestinations	resource-lifecycle	yes	Enumerate active-org
 destination.remove	POST	deleteDestination	resource-lifecycle	yes	Delete config and cascade rows, retains files.	tested
 destination.update	POST	updateDestination	resource-lifecycle	yes	Replace stored S3 configuration fields.	missing
 volumeBackups.list	GET	listVolumeBackups	resource-lifecycle	yes	Enumerate schedules for one service.	tested
-volumeBackups.create	POST	createVolumeBackup	resource-lifecycle	yes	Create one volume schedule with optional job.	implemented
-volumeBackups.one	GET	getVolumeBackup	resource-lifecycle	yes	Read hydrated schedule.	implemented
-volumeBackups.delete	POST	deleteVolumeBackup	resource-lifecycle	yes	Delete row; disable first to cancel the job.	implemented
-volumeBackups.update	POST	updateVolumeBackup	resource-lifecycle	yes	Write schedule/config without moving owner.	implemented
+volumeBackups.create	POST	createVolumeBackup	resource-lifecycle	yes	Create one volume schedule with optional job.	tested
+volumeBackups.one	GET	getVolumeBackup	resource-lifecycle	yes	Read hydrated schedule.	tested
+volumeBackups.delete	POST	deleteVolumeBackup	resource-lifecycle	yes	Delete row; disable first to cancel the job.	tested
+volumeBackups.update	POST	updateVolumeBackup	resource-lifecycle	yes	Write schedule/config without moving owner.	tested
 volumeBackups.runManually	POST	runVolumeBackupManually	action	yes	Tar and upload now; check deployment outcome.	missing
 dockerVolume.getVolumes	GET	getDockerVolumes	resource-lifecycle	yes	Inventory for lookup/adoption only; empty can be error.	missing
 dockerVolume.getVolumesSize	GET	getDockerVolumesSize	internal	yes	Volume size telemetry only.	missing
