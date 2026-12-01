@@ -41,6 +41,7 @@ describe("destination reads", () => {
         bucket: "alchemy-test-backup-bucket",
         region: "us-east-1",
         endpoint: "http://alchemy-test-minio.invalid:9000",
+        hasUnsafeEndpoint: true,
         hasAdditionalFlags: true,
         organizationId: "Q0rhyolKxNbedLPQkai8I",
       });
@@ -64,6 +65,26 @@ describe("destination reads", () => {
         DestinationApi.all(),
       );
       expect(JSON.stringify(planted)).not.toContain("canary");
+    }),
+  );
+
+  it.effect.each([
+    ["user info", "http://user:secret@minio.invalid:9000", true],
+    ["a user alone", "http://user@minio.invalid:9000", true],
+    ["a query", "http://minio.invalid:9000/?token=x", true],
+    ["a fragment", "http://minio.invalid:9000#x", true],
+    ["a bare question mark", "http://minio.invalid:9000/?", true],
+    ["only scheme, host, port and path", "http://minio.invalid:9000/base/", false],
+  ])("decodes an endpoint with %s, %s, as unsafe: %s", ([, endpoint, unsafe]) =>
+    Effect.gen(function* () {
+      const reply = fixture("destination.one");
+      const read = yield* against(
+        "destination.one",
+        { ...reply, body: { ...(reply.body as object), endpoint } },
+        DestinationApi.one("H3KlFuffL9As8zyyOcVMX"),
+      );
+      expect(read.hasUnsafeEndpoint).toBe(unsafe);
+      expect(read.endpoint).not.toMatch(/[@?#]/);
     }),
   );
 

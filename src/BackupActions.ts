@@ -5,6 +5,7 @@ import * as DestinationApi from "./api/destination.ts";
 import {
   BackupOwnershipChanged,
   BackupUnsupported,
+  checkDestination,
   databaseOf,
   type BackupAttributes,
 } from "./Backup.ts";
@@ -38,7 +39,7 @@ export interface BackupRun {
 /**
  * Fail unless the live row is the one `backup` describes: it holds the
  * exact marker, dumps the same database to the same folder, and keeps
- * every file, and its destination appends no extra rclone flags.
+ * every file, and its destination passes `checkDestination`.
  */
 const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
   yield* (yield* Target).bind(backup.target);
@@ -57,13 +58,7 @@ const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
   if (live.keepLatestCount !== null) {
     return yield* new BackupUnsupported({ reason: "retention", id: backupId });
   }
-  const destination = yield* DestinationApi.one(live.destinationId);
-  if (destination.hasAdditionalFlags) {
-    return yield* new BackupUnsupported({
-      reason: "destination-flags",
-      id: destination.destinationId,
-    });
-  }
+  yield* checkDestination(yield* DestinationApi.one(live.destinationId));
   return engine;
 });
 

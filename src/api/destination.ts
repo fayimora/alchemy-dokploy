@@ -7,7 +7,8 @@ import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 // (`backups/destination/*.json`). No schema here names them, so they are
 // dropped while decoding. `additionalFlags` is decoded only to whether any
 // is set: a flag can carry an option as secret as the keys, such as a
-// session token. The endpoint loses any user info while decoding.
+// session token. The endpoint loses any user info, query and fragment while
+// decoding, and only whether it had any is kept.
 
 /** No destination with this id exists. */
 export class DestinationNotFound extends Data.TaggedError("Dokploy.DestinationNotFound")<{
@@ -54,22 +55,34 @@ export const storageEndpoint = (endpoint: string): string | undefined => {
   return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
 };
 
-/** An endpoint as {@link storageEndpoint} writes it; one that is not a URL fails to decode. */
-export const Endpoint = Schema.String.check(
+const ValidEndpoint = Schema.String.check(
   Schema.makeFilter((text) => storageEndpoint(text) !== undefined),
-).pipe(
+);
+
+/** An endpoint as {@link storageEndpoint} writes it; one that is not a URL fails to decode. */
+export const Endpoint = ValidEndpoint.pipe(
   Schema.decodeTo(Schema.String, {
     decode: SchemaGetter.transform((text) => storageEndpoint(text)!),
     encode: SchemaGetter.transform((endpoint) => endpoint),
   }),
 );
 
-const AnySet = Schema.NullOr(Schema.Array(Schema.String)).pipe(
-  Schema.decodeTo(Schema.Boolean, {
-    decode: SchemaGetter.transform((flags) => (flags?.length ?? 0) > 0),
-    encode: SchemaGetter.transform((set) => (set ? ["--set"] : [])),
-  }),
-);
+/**
+ * Whether an endpoint holds user info, a query or a fragment. Dokploy
+ * passes the endpoint to rclone as written and logs the command with only
+ * the two key flags masked, so any of them reaches its logs.
+ */
+export const unsafeEndpoint = (endpoint: string): boolean => /[@?#]/.test(endpoint);
+
+const DestinationFields = {
+  destinationId: Schema.String,
+  name: Schema.String,
+  /** rclone's S3 provider; `""` or `null` sends none. */
+  provider: Schema.NullOr(Schema.String),
+  bucket: Schema.String,
+  region: Schema.String,
+  organizationId: Schema.String,
+};
 
 /**
  * A destination row without its keys. Fixtures: `destination.one.json`,
@@ -77,18 +90,34 @@ const AnySet = Schema.NullOr(Schema.Array(Schema.String)).pipe(
  * `destination.update.full.json`, `destination.remove.json`.
  */
 export const DestinationRow = Schema.Struct({
-  destinationId: Schema.String,
-  name: Schema.String,
-  /** rclone's S3 provider; `""` or `null` sends none. */
-  provider: Schema.NullOr(Schema.String),
-  bucket: Schema.String,
-  region: Schema.String,
-  /** See {@link storageEndpoint}. */
-  endpoint: Endpoint,
-  /** Whether Dokploy appends extra rclone flags; their values are not kept. */
-  hasAdditionalFlags: AnySet,
-  organizationId: Schema.String,
-}).pipe(Schema.encodeKeys({ hasAdditionalFlags: "additionalFlags" }));
+  ...DestinationFields,
+  endpoint: ValidEndpoint,
+  additionalFlags: Schema.NullOr(Schema.Array(Schema.String)),
+}).pipe(
+  Schema.decodeTo(
+    Schema.Struct({
+      ...DestinationFields,
+      /** See {@link storageEndpoint}. */
+      endpoint: Schema.String,
+      /** See {@link unsafeEndpoint}. */
+      hasUnsafeEndpoint: Schema.Boolean,
+      /** Whether Dokploy appends extra rclone flags; their values are not kept. */
+      hasAdditionalFlags: Schema.Boolean,
+    }),
+    {
+      decode: SchemaGetter.transform(({ endpoint, additionalFlags, ...row }) => ({
+        ...row,
+        endpoint: storageEndpoint(endpoint)!,
+        hasUnsafeEndpoint: unsafeEndpoint(endpoint),
+        hasAdditionalFlags: (additionalFlags?.length ?? 0) > 0,
+      })),
+      encode: SchemaGetter.transform(({ hasUnsafeEndpoint: _, hasAdditionalFlags, ...row }) => ({
+        ...row,
+        additionalFlags: hasAdditionalFlags ? ["--set"] : [],
+      })),
+    },
+  ),
+);
 export type DestinationRow = typeof DestinationRow.Type;
 
 /** Read a destination. Another organization's answers `UNAUTHORIZED`, a `RequestFailed`. */

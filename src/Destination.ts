@@ -18,8 +18,14 @@ export interface DestinationAttributes {
   provider: string | null;
   bucket: string;
   region: string;
-  /** The endpoint, scheme and host lower-cased, without user info, query or trailing slash. */
+  /** The endpoint, scheme and host lower-cased, without user info, query, fragment or trailing slash. */
   endpoint: string;
+  /**
+   * Whether the endpoint Dokploy holds has user info, a query or a
+   * fragment, which Dokploy writes to its logs as they are. A backup
+   * refuses such a destination.
+   */
+  hasUnsafeEndpoint: boolean;
   /**
    * Whether Dokploy appends extra rclone flags to every upload. Their values
    * are not read: one can be as secret as the keys. A backup refuses a
@@ -85,6 +91,7 @@ export const destinationAttributes = (
   bucket: row.bucket,
   region: row.region,
   endpoint: row.endpoint,
+  hasUnsafeEndpoint: row.hasUnsafeEndpoint,
   hasAdditionalFlags: row.hasAdditionalFlags,
   target,
 });

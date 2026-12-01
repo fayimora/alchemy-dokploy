@@ -39,8 +39,9 @@ export type BackupDatabase =
 interface BackupCommonProps {
   /**
    * The S3 destination the dumps go to, for example from
-   * `Dokploy.Destination.lookup`. One with extra rclone flags is refused. A
-   * change is written in place.
+   * `Dokploy.Destination.lookup`. One with extra rclone flags, or with user
+   * info, a query or a fragment in its endpoint, is refused. A change is
+   * written in place.
    */
   destinationId: string;
   /**
@@ -183,6 +184,8 @@ export class BackupInvalidProps extends Data.TaggedError("Dokploy.BackupInvalidP
  * - `destination-flags`: the destination appends extra rclone flags, such
  *   as `--dry-run`, which could make every upload report success and write
  *   nothing.
+ * - `destination-endpoint`: the destination's endpoint has user info, a
+ *   query or a fragment, which Dokploy writes to its logs as they are.
  * - `retention`: the row has a retention count, which deletes files a run
  *   did not write.
  * - `move`: the backup would move to another database in place.
@@ -196,6 +199,7 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
     | "remote-server"
     | "unmanaged"
     | "destination-flags"
+    | "destination-endpoint"
     | "retention"
     | "move"
     | "retained";
@@ -215,6 +219,8 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
         return `Dokploy database ${id} holds no ownership marker of an Alchemy stack, so no backup was written for it. A backup dumps only a database an Alchemy stack manages.`;
       case "destination-flags":
         return `Dokploy destination ${id} appends extra rclone flags to every upload, which could make a run report success and upload nothing, so nothing was written or run. Use a destination without extra flags.`;
+      case "destination-endpoint":
+        return `Dokploy destination ${id} has user info, a query or a fragment in its endpoint, which Dokploy writes to its logs as they are, so nothing was written or run. Use a destination whose endpoint has none.`;
       case "retention":
         return `Dokploy backup ${id} keeps only its newest files, which deletes files it did not write, so it was not run. Clear its retention in the dashboard, or deploy, which clears it.`;
       case "move":
@@ -549,9 +555,24 @@ interface Admitted {
 }
 
 /**
+ * Fail unless the destination appends no extra rclone flags and its
+ * endpoint has no user info, query or fragment.
+ */
+export const checkDestination = (destination: DestinationApi.DestinationRow) => {
+  const id = destination.destinationId;
+  if (destination.hasAdditionalFlags) {
+    return Effect.fail(new BackupUnsupported({ reason: "destination-flags", id }));
+  }
+  if (destination.hasUnsafeEndpoint) {
+    return Effect.fail(new BackupUnsupported({ reason: "destination-endpoint", id }));
+  }
+  return Effect.void;
+};
+
+/**
  * Fail unless the target is self-hosted, the database runs on the Dokploy
  * server itself and holds the ownership marker of an Alchemy stack, any
- * stack, for its own id, and the destination appends no extra rclone flags.
+ * stack, for its own id, and the destination passes {@link checkDestination}.
  */
 const admit = Effect.fn(function* (desired: DesiredBackup, stamp: TargetStamp) {
   if (stamp.instanceId === undefined) {
@@ -571,12 +592,7 @@ const admit = Effect.fn(function* (desired: DesiredBackup, stamp: TargetStamp) {
     return yield* invalid("databaseName", "is required: the database row names none.");
   }
   const destination = yield* DestinationApi.one(desired.destinationId);
-  if (destination.hasAdditionalFlags) {
-    return yield* new BackupUnsupported({
-      reason: "destination-flags",
-      id: destination.destinationId,
-    });
-  }
+  yield* checkDestination(destination);
   return {
     databaseAppName: row.appName,
     databaseName,

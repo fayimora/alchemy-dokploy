@@ -649,6 +649,18 @@ describe("Backup refusals before any write", () => {
       "destination-flags",
       "dest1",
     ],
+    [
+      "a destination whose endpoint holds user info",
+      () => fake.addDestination("dest1", { endpoint: `http://${CANARY}:${CANARY}@minio.invalid` }),
+      "destination-endpoint",
+      "dest1",
+    ],
+    [
+      "a destination whose endpoint holds a query",
+      () => fake.addDestination("dest1", { endpoint: `http://minio.invalid/?token=${CANARY}` }),
+      "destination-endpoint",
+      "dest1",
+    ],
   ] as const) {
     test.provider(`refuses ${title}`, (stack) =>
       Effect.gen(function* () {
@@ -941,6 +953,20 @@ describe("Backup actions", () => {
     }),
   );
 
+  test.provider("runs and lists nothing once the destination's endpoint holds a key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      fake.destinations.get("dest1")!.endpoint = `http://minio.invalid:9000/?key=${CANARY}`;
+      for (const action of [runBackup(backup), listBackupFiles(backup)]) {
+        const error = yield* Effect.flip(act(action as Effect.Effect<unknown, any, any>));
+        expect(error).toMatchObject({ reason: "destination-endpoint", id: "dest1" });
+        expect(String(error.message)).not.toContain(CANARY);
+      }
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+    }),
+  );
+
   test.provider("acts only on the backup's recorded target", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -976,6 +1002,7 @@ describe("Destination lookup", () => {
         bucket: "alchemy-test-bucket",
         region: expect.any(String),
         endpoint: "http://minio.invalid:9000",
+        hasUnsafeEndpoint: true,
         hasAdditionalFlags: true,
         target: stamp,
       });
