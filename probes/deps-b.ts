@@ -19,10 +19,17 @@
  * rebuilds this script's part of `RESULTS.md` from the notes of all parts.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import * as Dokploy from "@distilled.cloud/dokploy";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Layer from "effect/Layer";
 import { assertTestTarget } from "../test/guard.ts";
 import {
+  CANARY_PLACEHOLDER,
   DEPS_B_HEADING,
   ERROR_KEEP,
   type Exchange,
@@ -37,6 +44,7 @@ import {
   makeCanary,
   makeClient,
   readResults,
+  registerSecret,
   safeText,
   scanForSecrets,
   stringField,
@@ -2047,8 +2055,609 @@ const referencesPart = async (environmentId: string): Promise<void> => {
   });
 };
 
-const giteaPart = async (_environmentId: string): Promise<void> => {};
-const sdkPart = async (_environmentId: string): Promise<void> => {};
+// ---------------------------------------------------------------------------
+// Deploying from a self-hosted Gitea.
+
+const APP_PORT = 30080;
+const GITEA_USER = "alchemy-test-depb";
+const GITEA_REPO = "alchemy-test-depb-app";
+
+interface Gitea {
+  readonly composeId: string;
+  /** The server as Dokploy reaches it, over `dokploy-network`. */
+  readonly internalUrl: string;
+  readonly password: string;
+}
+
+/** Gitea with a one-shot service that makes the admin user once the server is up. */
+const giteaFile = (alias: string): string =>
+  [
+    "services:",
+    "  gitea:",
+    `    image: ${GITEA_IMAGE}`,
+    "    environment:",
+    '      GITEA__security__INSTALL_LOCK: "true"',
+    "      GITEA__database__DB_TYPE: sqlite3",
+    `      GITEA__server__ROOT_URL: http://${alias}:3000/`,
+    '      GITEA__server__DISABLE_SSH: "true"',
+    '      GITEA__service__DISABLE_REGISTRATION: "true"',
+    "      GITEA__repository__DEFAULT_BRANCH: main",
+    "    volumes:",
+    "      - data:/data",
+    "    ports:",
+    `      - "${GITEA_PORT}:3000"`,
+    "    networks:",
+    "      dokploy-network:",
+    "        aliases:",
+    `          - ${alias}`,
+    "  admin:",
+    `    image: ${GITEA_IMAGE}`,
+    "    user: git",
+    '    entrypoint: ["/bin/sh", "-c"]',
+    "    command:",
+    "      - >-",
+    `        until wget -q -O /dev/null http://${alias}:3000/api/healthz; do sleep 1; done;`,
+    `        gitea admin user create --admin --username ${GITEA_USER} --password "$$ADMIN_PASSWORD"`,
+    "        --email alchemy-test@example.invalid --must-change-password=false",
+    "    environment:",
+    `      ADMIN_PASSWORD: ${canary("gitea-admin-password")}`,
+    "    volumes:",
+    "      - data:/data",
+    "    networks:",
+    "      - dokploy-network",
+    "volumes:",
+    "  data: {}",
+    "networks:",
+    "  dokploy-network:",
+    "    external: true",
+    "",
+  ].join("\n");
+
+const startGitea = async (environmentId: string): Promise<Gitea> => {
+  const alias = `${PREFIX}gitea-${suffix()}`;
+  const compose = await createCompose(environmentId, "gitea", giteaFile(alias));
+  await deployCompose(compose.composeId, "Gitea");
+  await waitForPort(GITEA_PORT, "/api/healthz", "Gitea");
+  return {
+    composeId: compose.composeId,
+    internalUrl: `http://${alias}:3000`,
+    password: canaries.get("gitea-admin-password") ?? "",
+  };
+};
+
+/** Call Gitea's own API on the published port, as the admin user. */
+const giteaApi = async (
+  gitea: Gitea,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; body: unknown }> => {
+  const response = await fetch(`http://${HOST}:${GITEA_PORT}/api/v1${path}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${GITEA_USER}:${gitea.password}`).toString("base64")}`,
+      "content-type": "application/json",
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const text = await response.text();
+  return { status: response.status, body: text === "" ? undefined : (JSON.parse(text) as unknown) };
+};
+
+const giteaOk = async (
+  gitea: Gitea,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<unknown> => {
+  const answered = await giteaApi(gitea, method, path, body);
+  if (answered.status >= 300)
+    throw new Error(`Gitea ${method} ${path} answered ${answered.status}.`);
+  return answered.body;
+};
+
+/** A private repository whose Dockerfile builds whoami under a name to look for. */
+const seedRepository = async (gitea: Gitea, marker: string): Promise<void> => {
+  const ready = await pollUntil({
+    read: async () => (await giteaApi(gitea, "GET", "/user")).status,
+    done: (status) => status === 200,
+    since: Date.now(),
+    timeoutMs: 120_000,
+    intervalMs: 2_000,
+  });
+  if (ready.ms === undefined) throw new Error("the Gitea admin user never appeared.");
+  await giteaOk(gitea, "POST", "/user/repos", {
+    name: GITEA_REPO,
+    private: true,
+    auto_init: true,
+    default_branch: "main",
+    readme: "Default",
+  });
+  await giteaOk(gitea, "POST", `/repos/${GITEA_USER}/${GITEA_REPO}/contents/Dockerfile`, {
+    branch: "main",
+    message: "alchemy-test",
+    content: Buffer.from(`FROM ${WHOAMI}\nENV WHOAMI_NAME=${marker}\n`).toString("base64"),
+  });
+};
+
+const servedText = async (port: number): Promise<string> => {
+  try {
+    const response = await fetch(`http://${HOST}:${port}/`, { signal: AbortSignal.timeout(5_000) });
+    return await response.text();
+  } catch {
+    return "";
+  }
+};
+
+const GITEA_APP_KEEP = [
+  ...ERROR_KEEP,
+  "$.applicationId",
+  "$.sourceType",
+  "$.buildType",
+  "$.giteaId",
+  "$.giteaOwner",
+  "$.giteaRepository",
+  "$.giteaBranch",
+  "$.giteaBuildPath",
+  "$.gitea",
+] as const;
+
+const giteaPart = async (environmentId: string): Promise<void> => {
+  const gitea = await startGitea(environmentId);
+  const marker = `${PREFIX}from-gitea-${suffix()}`;
+  await seedRepository(gitea, marker);
+  const tokenBody = await giteaOk(gitea, "POST", `/users/${GITEA_USER}/tokens`, {
+    name: `${PREFIX}token`,
+    scopes: ["write:repository", "read:user", "read:organization"],
+  });
+  const token = stringField(tokenBody, "sha1");
+  registerSecret(token);
+  registerSecret(Buffer.from(`oauth2:${token}`).toString("base64"));
+
+  // The public URL leads nowhere; only the internal one reaches the server.
+  const created = await createProvider("gitea", {
+    ...giteaInput(`${PREFIX}gitea-live-${suffix()}`),
+    giteaInternalUrl: gitea.internalUrl,
+    accessToken: token,
+  });
+  const provider = created.provider;
+  const fixtures: Array<string> = [];
+  const test = await call("POST", "gitea.testConnection", { giteaId: provider.id });
+  fixtures.push(fixture(test, ["$", ...ERROR_KEEP], "live"));
+  const repositories = await call("GET", "gitea.getGiteaRepositories", { giteaId: provider.id });
+  fixtures.push(
+    fixture(repositories, [...ERROR_KEEP, "$[].id", "$[].name", "$[].url", "$[].owner"], "live"),
+  );
+  const branches = await call("GET", "gitea.getGiteaBranches", {
+    giteaId: provider.id,
+    owner: GITEA_USER,
+    repositoryName: GITEA_REPO,
+  });
+  fixtures.push(fixture(branches, [...ERROR_KEEP, "$[].name", "$[].commit.id"], "live"));
+
+  const app = await createApplication(environmentId, "gitea-app");
+  const saved = await call("POST", "application.saveGiteaProvider", {
+    applicationId: app.applicationId,
+    giteaId: provider.id,
+    giteaOwner: GITEA_USER,
+    giteaRepository: GITEA_REPO,
+    giteaBranch: "main",
+    giteaBuildPath: "/",
+    enableSubmodules: false,
+    watchPaths: [],
+  });
+  fixtures.push(fixture(ok(saved), ["$", ...ERROR_KEEP]));
+  ok(
+    await call("POST", "application.saveBuildType", {
+      applicationId: app.applicationId,
+      buildType: "dockerfile",
+      dockerfile: "Dockerfile",
+      dockerContextPath: null,
+      dockerBuildStage: null,
+      herokuVersion: null,
+      railpackVersion: null,
+      publishDirectory: null,
+      isStaticSpa: false,
+    }),
+  );
+  ok(
+    await call("POST", "port.create", {
+      applicationId: app.applicationId,
+      publishedPort: APP_PORT,
+      targetPort: 80,
+      protocol: "tcp",
+      publishMode: "ingress",
+    }),
+  );
+  const one = ok(await call("GET", "application.one", { applicationId: app.applicationId }));
+  fixtures.push(fixture(one, GITEA_APP_KEEP, "gitea"));
+  const tokenInRead = holds(one.body, token);
+
+  const deployed = await deployApplication(app.applicationId, `${PREFIX}from-gitea`);
+  fixtures.push(
+    fixture(
+      withBody(ok(await call("GET", "deployment.all", { applicationId: app.applicationId })), [
+        deployed.row,
+      ]),
+      ["$[].status", "$[].title"],
+      "gitea",
+    ),
+  );
+  let served = "";
+  if (deployed.status === "done") {
+    await pollUntil({
+      read: async () => (served = await servedText(APP_PORT)),
+      done: (text) => text.includes(marker),
+      since: Date.now(),
+      timeoutMs: 90_000,
+      intervalMs: 2_000,
+    });
+  }
+  const servedName = /^Name: (.*)$/m.exec(served)?.[1];
+  fixtures.push(plainFixture("served.gitea", { name: servedName ?? null }));
+  const withheld = deployed.log.filter((line) => line.startsWith("(withheld")).length;
+  const cloneLines = deployed.log.filter((line) => /clon|gitea/i.test(line)).slice(0, 4);
+
+  // The same application after the token is replaced by one Gitea does not know.
+  const update = await call("POST", "gitea.update", {
+    giteaId: provider.id,
+    gitProviderId: provider.gitProviderId,
+    name: provider.name,
+    giteaUrl: `https://gitea.${NOWHERE}`,
+    accessToken: canary("gitea-wrong-token"),
+  });
+  fixtures.push(fixture(update, ["$", ...ERROR_KEEP], "wrong-token"));
+  const badTest = await call("POST", "gitea.testConnection", { giteaId: provider.id });
+  fixtures.push(fixture(badTest, ["$", ...ERROR_KEEP], "wrong-token"));
+  const failed = await deployApplication(app.applicationId, `${PREFIX}wrong-token`);
+  const stillServed = /^Name: (.*)$/m.exec(await servedText(APP_PORT))?.[1];
+
+  rows.push({
+    id: "Q9",
+    claim:
+      "An application deploys from a self-hosted Gitea through `giteaId` with a token set directly on the provider, reached at `giteaInternalUrl`; a token Gitea refuses fails the deploy and leaves the running version.",
+    verdict:
+      deployed.status === "done" && servedName === marker && failed.status === "error"
+        ? "confirmed"
+        : "partly",
+    evidence: `${code(GITEA_IMAGE)} ran as a raw Compose service with SQLite and a one-shot service that made the admin user; the probe made a private repository with a Dockerfile (\`FROM ${WHOAMI}\`, \`WHOAMI_NAME\` set to a marker) and a token through Gitea's API. \`gitea.create\` with \`giteaUrl\` on a host ending in \`.invalid\`, \`giteaInternalUrl\` ${code("http://<alias>:3000")} on \`dokploy-network\` and the token as \`accessToken\` answered ${answer(created.exchange)}. \`gitea.testConnection\` answered ${answer(test)}, \`gitea.getGiteaRepositories\` ${answer(repositories)}, \`gitea.getGiteaBranches\` ${answer(branches)} with branches ${list(asArray(branches.body).map((item) => code(field(item, "name"))))}: all three went to the internal URL. \`application.saveGiteaProvider\` answered ${answer(saved)}; \`application.one\` then had \`sourceType\` ${code(field(one.body, "sourceType"))} and the provider under \`gitea\` without the token: ${yesNo(!tokenInRead)}. The deploy ended ${code(deployed.status)} in ${seconds(deployed.ms)}; clone lines in its log: ${list(cloneLines.map((line) => code(line)))}; log lines withheld because they held the token: ${withheld}. Port ${APP_PORT} then answered \`Name:\` ${servedName === marker ? "with the marker from the repository" : code(servedName ?? "nothing")}. After \`gitea.update\` put a token Gitea does not know in place (${answer(update)}), \`gitea.testConnection\` answered ${answer(badTest)} and the next deploy ended ${code(failed.status)} (log: ${list(failed.log.slice(-3).map((line) => code(line)))}); the port still answered ${stillServed === marker ? "the marker: the running version stayed" : code(stillServed ?? "nothing")} (${fxs(fixtures)}). From source: the clone runs \`git -c 'http.<origin>/.extraHeader=Authorization: Basic <base64 of oauth2:token>' clone --branch <branch> --depth 1 <giteaInternalUrl or giteaUrl>/<owner>/<repo>.git\`, and the token is refreshed first only when \`clientId\`, \`clientSecret\` and \`refreshToken\` are set and \`expiresAt\` is within 5 minutes.`,
+  });
+};
+// ---------------------------------------------------------------------------
+// The SDK against the live answers.
+
+const SDK_DIR = new URL("../node_modules/@distilled.cloud/dokploy/src/services/", import.meta.url);
+const SDK_FILES = [
+  "notification",
+  "gitlab",
+  "bitbucket",
+  "gitea",
+  "github",
+  "git_provider",
+  "application",
+];
+/** Routers whose operations this script asks about; application only for its provider setters. */
+const ASKED =
+  /^(notification|gitlab|bitbucket|gitea|github|gitProvider)\.|^application\.save(Gitlab|Bitbucket|Gitea|Github)Provider$/;
+const STATUS_OF: Record<string, number> = { BadRequest: 400, Forbidden: 403, NotFound: 404 };
+
+interface SdkField {
+  readonly required: boolean;
+  readonly sensitive: boolean;
+}
+
+interface SdkOperation {
+  readonly name: string;
+  readonly method: string;
+  readonly errors: ReadonlyArray<string>;
+  readonly fields: ReadonlyMap<string, SdkField>;
+}
+
+/** Every operation in the SDK's generated modules, by procedure, read from its source. */
+const readSdk = (): ReadonlyMap<string, SdkOperation> => {
+  const operations = new Map<string, SdkOperation>();
+  for (const file of SDK_FILES) {
+    const text = readFileSync(new URL(`${file}.ts`, SDK_DIR), "utf8");
+    const spans = new Map<string, { name: string; errors: ReadonlyArray<string> }>();
+    for (const match of text.matchAll(
+      /export const (\w+): API\.OperationMethod<[\s\S]*?errors: \[([^\]]*)\][\s\S]*?span: "(\w+)"/g,
+    )) {
+      spans.set(match[3] ?? "", {
+        name: match[1] ?? "",
+        errors: (match[2] ?? "")
+          .split(",")
+          .map((item) => item.trim())
+          .filter((item) => item !== ""),
+      });
+    }
+    for (const match of text.matchAll(
+      /S\.Struct\(\{([\s\S]*?)\}\)\.pipe\(\s*T\.Http\(\{\s*method: "(\w+)",\s*uri: "([^"]+)"[\s\S]*?\.annotate\(\{\s*identifier: "(\w+)Request",?\s*\}\)/g,
+    )) {
+      const lines = (match[1] ?? "").split("\n").filter((line) => /^\s*\w+: /.test(line));
+      const indent = Math.min(...lines.map((line) => line.search(/\S/)));
+      const fields = new Map<string, SdkField>();
+      for (const line of lines.filter((item) => item.search(/\S/) === indent)) {
+        const [, key = "", rest = ""] = /^\s*(\w+): (.*)$/.exec(line) ?? [];
+        fields.set(key, {
+          required: !rest.startsWith("S.optional("),
+          sensitive: rest.includes("SensitiveValue"),
+        });
+      }
+      const span = spans.get(match[4] ?? "");
+      operations.set((match[3] ?? "").slice(1), {
+        name: span?.name ?? "(no export)",
+        method: match[2] ?? "",
+        errors: span?.errors ?? [],
+        fields,
+      });
+    }
+  }
+  return operations;
+};
+
+interface Sent {
+  readonly operation: string;
+  readonly method: string;
+  readonly status: number;
+  readonly message: string;
+  readonly request: Record<string, unknown>;
+}
+
+/** The calls the other parts recorded as fixtures. */
+const readSent = (): { sent: ReadonlyArray<Sent>; parts: ReadonlyArray<string> } => {
+  const sent: Array<Sent> = [];
+  const parts: Array<string> = [];
+  for (const part of PARTS.filter((item) => item !== "sdk")) {
+    const dir = join(DIR, part);
+    if (!existsSync(dir)) continue;
+    parts.push(part);
+    for (const file of readdirSync(dir).filter((name) => name.endsWith(".json"))) {
+      const value = JSON.parse(readFileSync(join(dir, file), "utf8")) as unknown;
+      const operation = field(value, "operation");
+      if (typeof operation !== "string" || !ASKED.test(operation)) continue;
+      const request = field(value, "request");
+      sent.push({
+        operation,
+        method: textOf(field(value, "method")),
+        status: Number(field(value, "status")),
+        message: textOf(field(value, "sample", "message")),
+        request:
+          typeof request === "object" && request !== null
+            ? (request as Record<string, unknown>)
+            : {},
+      });
+    }
+  }
+  return { sent, parts };
+};
+
+const sdkLayer = Layer.mergeAll(
+  FetchHttpClient.layer,
+  Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" }),
+  Dokploy.CredentialsFromEnv,
+  Dokploy.DokployProtocol,
+);
+
+interface SdkOutcome {
+  readonly succeeded: boolean;
+  readonly value: unknown;
+  readonly tag: string | undefined;
+  readonly ms: number;
+}
+
+const sdkRun = async <A, E>(effect: Effect.Effect<A, E>): Promise<SdkOutcome> => {
+  const started = Date.now();
+  const exit = await Effect.runPromiseExit(effect);
+  const ms = Date.now() - started;
+  if (Exit.isSuccess(exit)) return { succeeded: true, value: exit.value, tag: undefined, ms };
+  const error = Cause.squash(exit.cause);
+  return {
+    succeeded: false,
+    value: undefined,
+    tag: textOf(field(error, "_tag")) || "(untagged)",
+    ms,
+  };
+};
+
+const outcome = (result: SdkOutcome): string =>
+  result.succeeded
+    ? `succeeded with ${result.value === undefined ? "`undefined`" : typeof result.value === "object" && result.value !== null ? (Object.keys(result.value).length === 0 ? "an empty object" : `an object with keys ${keysOf(result.value)}`) : code(result.value)}`
+    : `failed with \`${result.tag}\``;
+
+const sdkPart = async (): Promise<void> => {
+  const sdk = readSdk();
+  const { sent, parts } = readSent();
+  const called = [...new Set(sent.map((item) => item.operation))].toSorted();
+  const routers = [...sdk.keys()].filter((name) => ASKED.test(name)).toSorted();
+
+  const missing = called.filter((name) => !sdk.has(name));
+  const methods = called.filter((name) => {
+    const op = sdk.get(name);
+    const used = sent.find((item) => item.operation === name)?.method;
+    return op !== undefined && used !== undefined && op.method !== used;
+  });
+  const stricter: Array<string> = [];
+  const unknownFields: Array<string> = [];
+  const notSensitive: Array<string> = [];
+  const untyped: Array<string> = [];
+  for (const name of called) {
+    const op = sdk.get(name);
+    if (op === undefined) continue;
+    const calls = sent.filter((item) => item.operation === name);
+    const omitted = new Set<string>();
+    const extra = new Set<string>();
+    const secret = new Set<string>();
+    for (const item of calls) {
+      for (const [key, value] of Object.entries(item.request)) {
+        if (!op.fields.has(key)) extra.add(key);
+        if (
+          JSON.stringify(value).includes(CANARY_PLACEHOLDER) &&
+          op.fields.get(key)?.sensitive !== true
+        ) {
+          secret.add(key);
+        }
+      }
+      if (item.status !== 200) continue;
+      for (const [key, spec] of op.fields) {
+        if (spec.required && !(key in item.request)) omitted.add(key);
+      }
+    }
+    if (omitted.size > 0)
+      stricter.push(
+        `\`${name}\` (\`${op.name}\`) answered 200 without ${[...omitted].map((key) => `\`${key}\``).join(", ")}`,
+      );
+    if (extra.size > 0)
+      unknownFields.push(`\`${name}\`: ${[...extra].map((key) => `\`${key}\``).join(", ")}`);
+    if (secret.size > 0)
+      notSensitive.push(`\`${name}\`: ${[...secret].map((key) => `\`${key}\``).join(", ")}`);
+    const statuses = [
+      ...new Set(calls.map((item) => item.status).filter((status) => status !== 200)),
+    ];
+    const declared = op.errors
+      .map((tag) => STATUS_OF[tag])
+      .filter((status) => status !== undefined);
+    for (const status of statuses
+      .filter((item) => !declared.includes(item))
+      .toSorted((left, right) => left - right)) {
+      const message = calls.find((item) => item.status === status)?.message ?? "";
+      untyped.push(
+        `\`${name}\` ${status}${message === "" ? "" : ` ${code(printable(firstLine(message)))}`}`,
+      );
+    }
+  }
+  const notFoundAs400 = sent
+    .filter((item) => item.status === 400 && /not found/i.test(item.message))
+    .map((item) => `\`${item.operation}\``);
+  const sensitiveDeclared = routers
+    .map(
+      (name) =>
+        [
+          name,
+          [...(sdk.get(name)?.fields ?? new Map<string, SdkField>())]
+            .filter(([, spec]) => spec.sensitive)
+            .map(([key]) => key),
+        ] as const,
+    )
+    .filter(([, keys]) => keys.length > 0)
+    .map(([name, keys]) => `\`${name}\`: ${keys.map((key) => `\`${key}\``).join(", ")}`);
+  const allUnknown = SDK_FILES.every((file) =>
+    [
+      ...readFileSync(new URL(`${file}.ts`, SDK_DIR), "utf8").matchAll(
+        /export type (\w+)Response = ([^;]+);/g,
+      ),
+    ].every((match) => match[2] === "unknown"),
+  );
+  const githubCreate = sdk.has("github.create");
+  const sdkCatalogue = plainFixture("sdk-operations", {
+    routers: routers.map((name) => ({
+      procedure: name,
+      export: sdk.get(name)?.name,
+      method: sdk.get(name)?.method,
+      errors: sdk.get(name)?.errors,
+      required: [...(sdk.get(name)?.fields ?? new Map<string, SdkField>())]
+        .filter(([, spec]) => spec.required)
+        .map(([key]) => key),
+      sensitive: [...(sdk.get(name)?.fields ?? new Map<string, SdkField>())]
+        .filter(([, spec]) => spec.sensitive)
+        .map(([key]) => key),
+    })),
+  });
+
+  // The SDK itself, on calls whose live answer is known.
+  const name = `${PREFIX}sdk-slack-${suffix()}`;
+  const webhookUrl = nowhere(`slack/${canary("sdk-slack-webhook")}`);
+  const created = await sdkRun(
+    Dokploy.notification
+      .createNotificationSlack({
+        name,
+        webhookUrl,
+        channel: "#alchemy-test",
+        ...events([]),
+      })
+      .pipe(Dokploy.Retry.none, Effect.provide(sdkLayer)),
+  );
+  const listed = asArray(ok(await call("GET", "notification.all")).body).find(
+    (item) => field(item, "name") === name,
+  );
+  const notificationId = textOf(field(listed, "notificationId"));
+  if (notificationId !== "") trackedNotifications.add(notificationId);
+  const read = await sdkRun(
+    Dokploy.notification.getNotification({ notificationId }).pipe(Effect.provide(sdkLayer)),
+  );
+  const readHoldsSecret = holds(read.value, webhookUrl);
+  const missingRead = await sdkRun(
+    Dokploy.notification
+      .getNotification({ notificationId: MISSING_ID })
+      .pipe(Effect.provide(sdkLayer)),
+  );
+  const removed = await sdkRun(
+    Dokploy.notification.deleteNotification({ notificationId }).pipe(Effect.provide(sdkLayer)),
+  );
+  if (removed.succeeded) trackedNotifications.delete(notificationId);
+  const missingRemove = await sdkRun(
+    Dokploy.gitProvider
+      .deleteGitProvider({ gitProviderId: MISSING_ID })
+      .pipe(Effect.provide(sdkLayer)),
+  );
+  const bitbucket = (
+    await createProvider("bitbucket", bitbucketInput(`${PREFIX}sdk-bitbucket-${suffix()}`))
+  ).provider;
+  const nameOnly = await sdkRun(
+    Dokploy.bitbucket
+      .updateBitbucket({
+        bitbucketId: bitbucket.id,
+        gitProviderId: bitbucket.gitProviderId,
+        name: `${bitbucket.name}-renamed`,
+      })
+      .pipe(Effect.provide(sdkLayer)),
+  );
+  const nameOnlyNoRetry = await sdkRun(
+    Dokploy.bitbucket
+      .updateBitbucket({
+        bitbucketId: bitbucket.id,
+        gitProviderId: bitbucket.gitProviderId,
+        name: `${bitbucket.name}-renamed`,
+      })
+      .pipe(Dokploy.Retry.none, Effect.provide(sdkLayer)),
+  );
+  const sdkLive = plainFixture("sdk-calls", {
+    createNotificationSlack: {
+      succeeded: created.succeeded,
+      value: created.value ?? null,
+      tag: created.tag ?? null,
+    },
+    getNotification: {
+      succeeded: read.succeeded,
+      keys: Object.keys((read.value as object | undefined) ?? {}),
+      holdsWebhookUrl: readHoldsSecret,
+    },
+    getNotificationMissing: { succeeded: missingRead.succeeded, tag: missingRead.tag ?? null },
+    deleteNotification: { succeeded: removed.succeeded, tag: removed.tag ?? null },
+    deleteGitProviderMissing: {
+      succeeded: missingRemove.succeeded,
+      tag: missingRemove.tag ?? null,
+    },
+    updateBitbucketNameOnly: {
+      succeeded: nameOnly.succeeded,
+      tag: nameOnly.tag ?? null,
+      ms: nameOnly.ms,
+    },
+    updateBitbucketNameOnlyNoRetry: {
+      succeeded: nameOnlyNoRetry.succeeded,
+      tag: nameOnlyNoRetry.tag ?? null,
+      ms: nameOnlyNoRetry.ms,
+    },
+  });
+
+  rows.push({
+    id: "Q10",
+    claim:
+      "`@distilled.cloud/dokploy` has an operation for every notification and Git provider procedure the probes called, but no GitHub create; every response is `unknown`, several required fields and typed errors differ from the live answers, and some secrets are not marked sensitive.",
+    verdict: missing.length === 0 && methods.length === 0 && !githubCreate ? "confirmed" : "partly",
+    evidence: `Read from the SDK's generated modules (${fx(sdkCatalogue)}): ${routers.length} operations across these routers, every response type \`unknown\`: ${yesNo(allUnknown)}. Compared with ${called.length} procedures the ${list(parts.map((part) => `\`${part}\``))} parts called with a fixture: missing from the SDK: ${list(missing.map((item) => `\`${item}\``))} (\`github.create\` answered 404 live, and the SDK has none either; the GitHub App setup route is not a tRPC procedure, so it is not in the SDK); HTTP method differs: ${list(methods.map((item) => `\`${item}\``))}. Required in the SDK but left out of a call that answered 200: ${list(stricter)}. Sent but not in the SDK's request, and not stored by Dokploy either: ${list(unknownFields)}. Fields that carried a made-up secret but are not marked sensitive in the SDK: ${list(notSensitive)}; fields it does mark sensitive: ${list(sensitiveDeclared)}. Live statuses outside the operation's typed errors (\`BadRequest\` 400, \`Forbidden\` 403, \`NotFound\` 404 where declared): ${list(untyped)}; the SDK still maps these to its shared status classes, as the \`updateBitbucket\` call below shows; "not found" answered as 400, so typed \`BadRequest\` and not \`NotFound\`: ${list([...new Set(notFoundAs400)])}. Through the SDK (${fx(sdkLive)}): \`createNotificationSlack\` with \`Retry.none\` ${outcome(created)}, for a create that answers an empty body; \`getNotification\` ${outcome(read)}, holding the webhook URL in plain text: ${yesNo(readHoldsSecret)}; \`getNotification\` with a missing id ${outcome(missingRead)}; \`deleteNotification\` ${outcome(removed)}; \`deleteGitProvider\` with a missing id ${outcome(missingRemove)}; \`updateBitbucket\` with \`name\` only, which the server answers 500 \`No values to set\`, ${outcome(nameOnly)} after ${seconds(nameOnly.ms)} with the default retry and ${outcome(nameOnlyNoRetry)} after ${seconds(nameOnlyNoRetry.ms)} with \`Retry.none\`.`,
+  });
+};
 
 // ---------------------------------------------------------------------------
 // Notes and results.
