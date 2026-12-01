@@ -362,13 +362,13 @@ serverSecurity.removeAuthorizedKey	POST	removeServerSecurityAuthorizedKey	action
 serverSecurity.pendingUpdates	GET	getServerSecurityPendingUpdates	internal	yes	OS update inventory (`apps/dokploy/server/api/routers/server-security.ts:201`).	missing
 serverSecurity.disconnectSession	POST	disconnectServerSecuritySession	action	yes	Terminate live user session (`apps/dokploy/server/api/routers/server-security.ts:207`).	missing
 serverSecurity.activity	GET	getServerSecurityActivity	internal	yes	Host activity inspection (`apps/dokploy/server/api/routers/server-security.ts:234`).	missing
-sshKey.create	POST	createSshKey	resource-lifecycle	yes	Insert key; returns no ID (`apps/dokploy/server/api/routers/ssh-key.ts:28`).	missing
-sshKey.remove	POST	deleteSshKey	resource-lifecycle	yes	Remove org key (`apps/dokploy/server/api/routers/ssh-key.ts:49`).	missing
+sshKey.create	POST	createSshKey	resource-lifecycle	yes	Insert key; returns no ID (`apps/dokploy/server/api/routers/ssh-key.ts:28`).	implemented
+sshKey.remove	POST	deleteSshKey	resource-lifecycle	yes	Remove org key (`apps/dokploy/server/api/routers/ssh-key.ts:49`).	implemented
 sshKey.one	GET	getSshKey	resource-lifecycle	yes	Read key, role-dependent redaction (`apps/dokploy/server/api/routers/ssh-key.ts:72`).	missing
-sshKey.all	GET	listSshKeys	resource-lifecycle	yes	List metadata, no private keys (`apps/dokploy/server/api/routers/ssh-key.ts:92`).	missing
+sshKey.all	GET	listSshKeys	resource-lifecycle	yes	List metadata, no private keys (`apps/dokploy/server/api/routers/ssh-key.ts:92`).	implemented
 sshKey.allForApps	GET	listSshKeysForApps	internal	yes	Deployment SSH key picker (`apps/dokploy/server/api/routers/ssh-key.ts:99`).	missing
-sshKey.generate	POST	generateSshKey	action	yes	Generate ephemeral key pair (`apps/dokploy/server/api/routers/ssh-key.ts:109`).	missing
-sshKey.update	POST	updateSshKey	resource-lifecycle	yes	Update key metadata (`apps/dokploy/server/api/routers/ssh-key.ts:114`).	missing
+sshKey.generate	POST	generateSshKey	action	yes	Generate ephemeral key pair (`apps/dokploy/server/api/routers/ssh-key.ts:109`).	implemented
+sshKey.update	POST	updateSshKey	resource-lifecycle	yes	Update key metadata (`apps/dokploy/server/api/routers/ssh-key.ts:114`).	implemented
 registry.create	POST	createRegistry	resource-lifecycle	yes	Insert registry and conditionally log in (`apps/dokploy/server/api/routers/registry.ts:25`).	missing
 registry.remove	POST	deleteRegistry	resource-lifecycle	yes	Remove registry (`apps/dokploy/server/api/routers/registry.ts:37`).	missing
 registry.update	POST	updateRegistry	resource-lifecycle	yes	Update credentials/settings (`apps/dokploy/server/api/routers/registry.ts:55`).	missing
