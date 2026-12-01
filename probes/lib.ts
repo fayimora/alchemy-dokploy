@@ -21,8 +21,9 @@ export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
  * probes/service-identity.ts the part from {@link SERVICE_HEADING},
  * probes/databases.ts the part from {@link DATABASES_HEADING},
  * probes/compose.ts the part from {@link COMPOSE_HEADING},
- * probes/backups.ts the part from {@link BACKUPS_HEADING} and
- * probes/deps-b.ts the part from {@link DEPS_B_HEADING}; each keeps the
+ * probes/backups.ts the part from {@link BACKUPS_HEADING},
+ * probes/deps-b.ts the part from {@link DEPS_B_HEADING} and
+ * probes/deps-a.ts the part from {@link DEPS_A_HEADING}; each keeps the
  * others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
@@ -32,6 +33,7 @@ export const DATABASES_HEADING = "## Database probes";
 export const COMPOSE_HEADING = "## Compose probes";
 export const BACKUPS_HEADING = "## Backup probes";
 export const DEPS_B_HEADING = "## Notification and Git provider probes";
+export const DEPS_A_HEADING = "## SSH key, registry, certificate and server probes";
 
 export interface Results {
   readonly main: string;
@@ -42,6 +44,7 @@ export interface Results {
   readonly compose: string;
   readonly backups: string;
   readonly depsB: string;
+  readonly depsA: string;
 }
 
 const PARTS = [
@@ -52,6 +55,7 @@ const PARTS = [
   ["compose", COMPOSE_HEADING],
   ["backups", BACKUPS_HEADING],
   ["depsB", DEPS_B_HEADING],
+  ["depsA", DEPS_A_HEADING],
 ] as const;
 
 /** The current `RESULTS.md`, split at the part headings. */
@@ -69,6 +73,7 @@ export const readResults = (): Results => {
       compose: "",
       backups: "",
       depsB: "",
+      depsA: "",
     };
   }
   const starts = PARTS.map(([name, heading]) => {
@@ -91,6 +96,7 @@ export const readResults = (): Results => {
     compose: part("compose"),
     backups: part("backups"),
     depsB: part("depsB"),
+    depsA: part("depsA"),
   };
 };
 
@@ -105,6 +111,7 @@ export const joinResults = (results: Results): string =>
     results.compose,
     results.backups,
     results.depsB,
+    results.depsA,
   ]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")
