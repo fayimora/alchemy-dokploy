@@ -1,0 +1,74 @@
+{
+  "operation": "sshKey.create",
+  "variant": "no-organization",
+  "method": "POST",
+  "path": "/api/sshKey.create",
+  "request": {
+    "name": "alchemy-test-deps-a-key-c6a6070b",
+    "description": "alchemy-test-deps-a-marker-key",
+    "privateKey": "<private key PEM>",
+    "publicKey": "<public key>"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 389,
+  "kept": [
+    "$",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.sshKeyId",
+    "$.name",
+    "$.description",
+    "$.createdAt",
+    "$.lastUsedAt",
+    "$.organizationId"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "sshKey.create",
+      "zodError": {
+        "formErrors": [],
+        "fieldErrors": {
+          "organizationId": ["Invalid input: expected string, received undefined"]
+        }
+      }
+    },
+    "issues": [
+      {
+        "expected": "string",
+        "code": "invalid_type",
+        "path": ["organizationId"],
+        "message": "Invalid input: expected string, received undefined"
+      }
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.organizationId": "array",
+    "$.data.zodError.fieldErrors.organizationId[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].expected": "string",
+    "$.issues[].code": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

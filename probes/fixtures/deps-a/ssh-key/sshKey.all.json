@@ -1,0 +1,31 @@
+{
+  "operation": "sshKey.all",
+  "method": "GET",
+  "path": "/api/sshKey.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1329,
+  "kept": ["$[].sshKeyId", "$[].name", "$[].description", "$[].createdAt", "$[].lastUsedAt"],
+  "sample": [
+    {
+      "sshKeyId": "ugMHkxg7Xye9s3E9fWwp2",
+      "name": "alchemy-test-deps-a-key-other-org-ca913bdd",
+      "description": "alchemy-test-deps-a-marker-key-other-org",
+      "createdAt": "2026-12-01T18:33:51.832Z",
+      "lastUsedAt": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].sshKeyId": "string",
+    "$[].publicKey": "string",
+    "$[].name": "string",
+    "$[].description": "string",
+    "$[].createdAt": "string",
+    "$[].lastUsedAt": "null",
+    "$[].organizationId": "string"
+  }
+}

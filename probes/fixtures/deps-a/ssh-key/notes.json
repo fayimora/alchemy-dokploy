@@ -1,0 +1,80 @@
+{
+  "part": "ssh-key",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q1",
+      "claim": "`sshKey.create` requires `organizationId` but stores the caller's organization, and answers nothing; the row is found in `sshKey.all` by name; `name`, `description` and `publicKey` round-trip, so `description` can hold a marker; `sshKey.generate` answers a new pair without storing it.",
+      "verdict": "confirmed",
+      "evidence": "With no fields: 400 `Input validation failed`, failing `name`, `privateKey`, `publicKey`, `organizationId` (`ssh-key/sshKey.create.missing-fields.json`). With `name`, `description`, `privateKey` (PKCS#1 RSA) and `publicKey` but no `organizationId`: 400 `Input validation failed` (`ssh-key/sshKey.create.no-organization.json`), failing `organizationId`; `sshKey.create` with `organizationId` answered 200 with an empty body (`ssh-key/sshKey.create.with-organization.json`). With an `organizationId` that does not exist: 200 with an empty body (`ssh-key/sshKey.create.unknown-organization.json`); its row is listed: yes, with `organizationId` the key's own: yes. A `ssh-dss` public key: 400 `Input validation failed`, failing `publicKey` (`ssh-key/sshKey.create.bad-public-key.json`). `sshKey.all` lists the row with keys `sshKeyId`, `publicKey`, `name`, `description`, `createdAt`, `lastUsedAt`, `organizationId` (`ssh-key/sshKey.all.json`); `description` came back `alchemy-test-deps-a-marker-key-org`, `publicKey` equal to the one sent: yes, `lastUsedAt` `null`. `sshKey.one`: keys `sshKeyId`, `privateKey`, `publicKey`, `name`, `description`, `createdAt`, `lastUsedAt`, `organizationId` (`ssh-key/sshKey.one.json`). `sshKey.allForApps`: keys `sshKeyId`, `name` (`ssh-key/sshKey.allForApps.json`). `sshKey.generate`: no type: 200 with an object, keys `privateKey`, `publicKey`, private key `-----BEGIN OPENSSH PRIVATE KEY-----`, public key `ssh-rsa` (`ssh-key/sshKey.generate.default.json`); `rsa`: 200 with an object, keys `privateKey`, `publicKey`, private key `-----BEGIN OPENSSH PRIVATE KEY-----`, public key `ssh-rsa` (`ssh-key/sshKey.generate.rsa.json`); `ed25519`: 200 with an object, keys `privateKey`, `publicKey`, private key `-----BEGIN OPENSSH PRIVATE KEY-----`, public key `ssh-ed25519` (`ssh-key/sshKey.generate.ed25519.json`); a generated ed25519 pair given to `sshKey.create`: 200 with an empty body, listed: yes (`ssh-key/sshKey.create.generated-ed25519.json`). Names are not unique: nothing refused a second key; `sshKey.all` is ordered newest first."
+    },
+    {
+      "id": "Q2",
+      "claim": "`sshKey.one` returns the private key in plain text to an owner or admin key; `sshKey.all` and `sshKey.allForApps` leave it out.",
+      "verdict": "confirmed",
+      "evidence": "`sshKey.one` held the private key sent: yes (`$.privateKey` is `string`; the fixture records its type only, `ssh-key/sshKey.one.json`). `sshKey.all` held it: no, `privateKey` key present: no. `sshKey.allForApps` held it: no. The key in use is the test's owner key; from source, `one` blanks the key for other roles and when the stored value cannot be decrypted (the column is encrypted at rest with a key derived from `BETTER_AUTH_SECRET`)."
+    },
+    {
+      "id": "Q3",
+      "claim": "`sshKey.update` is a partial write of `name`, `description` and `lastUsedAt` that answers the row, private key included; key material is not written, so a new key needs a new row.",
+      "verdict": "confirmed",
+      "evidence": "With `name` only: 200 with an object, keys `sshKeyId`, `privateKey`, `publicKey`, `name`, `description`, `createdAt`, `lastUsedAt`, `organizationId`, the private key in the answer: yes (`ssh-key/sshKey.update.name-only.json`); read back, `name` `changed` and `description` kept: yes. With a new `privateKey` and `publicKey`: 400 `Error updating this SSH key` (`ssh-key/sshKey.update.key-material.json`); with `publicKey` only: 400 `Error updating this SSH key` (`ssh-key/sshKey.update.public-key-only.json`); with `privateKey` only: 400 `Error updating this SSH key` (`ssh-key/sshKey.update.private-key-only.json`); read back after all three, `publicKey` unchanged: yes, private key unchanged: yes. With `lastUsedAt`: 200 with an object, stored as sent: yes (`ssh-key/sshKey.update.last-used-at.json`). With `description` null: 200 with an object, `description` now `null` (`ssh-key/sshKey.update.description-null.json`). An id that does not exist: 400 `Error updating this SSH key` (`ssh-key/sshKey.update.not-found.json`)."
+    },
+    {
+      "id": "Q4",
+      "claim": "`sshKey.remove` does not refuse a key in use: the application's and Compose service's `customGitSSHKeyId` and the server's `sshKeyId` are set to null.",
+      "verdict": "confirmed",
+      "evidence": "`application.saveGitProvider` with `customGitSSHKeyId` answered 200 with `true` (`ssh-key/application.saveGitProvider.custom-git-ssh-key.json`), and read back `the key's id`; `compose.update` with it answered 200 with an object, read back `the key's id`; `server.create` with it answered 200 with an object. `sshKey.remove` then answered 200 with an object, keys `sshKeyId`, `privateKey`, `publicKey`, `name`, `description`, `createdAt`, `lastUsedAt`, `organizationId`, the private key in the answer: yes (`ssh-key/sshKey.remove.in-use.json`); `sshKey.one` 404 `SSH Key not found` (`ssh-key/sshKey.one.after-remove.json`). After it, the application's `customGitSSHKeyId` is `null` with `customGitUrl` kept: yes (`ssh-key/application.one.after-ssh-key-remove.json`); the Compose service's `null` (`ssh-key/compose.one.after-ssh-key-remove.json`); the server's `sshKeyId` `null` and `sshKey` `null` (`ssh-key/server.one.after-ssh-key-remove.json`). An id that does not exist: 404 `SSH Key not found` (`ssh-key/sshKey.remove.not-found.json`). From source the foreign keys are `on delete set null`; the next Git deploy of such a service clones without a key and fails, and the server can no longer be reached."
+    }
+  ],
+  "sections": [
+    {
+      "name": "SSH keys",
+      "items": [
+        {
+          "topic": "Answers that hold the private key",
+          "evidence": "`sshKey.one`, and every write that returns the row (`sshKey.update`, `sshKey.remove`), decrypt the column: see the secrets section for which ones held it in this run."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Watched values seen in answers (`ssh-key`)",
+          "evidence": "ssh private key (key-org): `sshKey.one`, `sshKey.update`, `sshKey.remove`; ssh private key (key-other-org): `sshKey.remove`; generated key (ed25519): `sshKey.remove`"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "application.create",
+    "application.delete",
+    "application.one",
+    "application.saveGitProvider",
+    "certificates.all",
+    "compose.create",
+    "compose.delete",
+    "compose.one",
+    "compose.update",
+    "project.all",
+    "project.create",
+    "project.one",
+    "project.remove",
+    "registry.all",
+    "server.all",
+    "server.create",
+    "server.one",
+    "server.remove",
+    "sshKey.all",
+    "sshKey.allForApps",
+    "sshKey.create",
+    "sshKey.generate",
+    "sshKey.one",
+    "sshKey.remove",
+    "sshKey.update",
+    "tag.all"
+  ],
+  "cleanup": "Rows named `alchemy-test-deps-a-*` left: `project.all` 0, `tag.all` 0, `sshKey.all` 0, `registry.all` 0, `certificates.all` 0, `server.all` 0 (`ssh-key/*.after-cleanup.json`). The final sweep removed 2 service(s), 1 server(s), 0 certificate(s), 0 registr(ies), 2 SSH key(s) and 1 project(s). Test ports still answering: none."
+}

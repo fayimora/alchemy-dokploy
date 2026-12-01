@@ -1,0 +1,46 @@
+{
+  "operation": "sshKey.update",
+  "variant": "name-only",
+  "method": "POST",
+  "path": "/api/sshKey.update",
+  "request": {
+    "sshKeyId": "8eY6Rz_uP0swKXCVsY4Nw",
+    "name": "alchemy-test-deps-a-renamed-4e4ac39a"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2376,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.sshKeyId",
+    "$.name",
+    "$.description",
+    "$.createdAt",
+    "$.lastUsedAt",
+    "$.organizationId"
+  ],
+  "sample": {
+    "sshKeyId": "8eY6Rz_uP0swKXCVsY4Nw",
+    "name": "alchemy-test-deps-a-renamed-4e4ac39a",
+    "description": "alchemy-test-deps-a-marker-key-org",
+    "createdAt": "2026-12-01T18:33:51.641Z",
+    "lastUsedAt": null,
+    "organizationId": "Q0rhyolKxNbedLPQkai8I"
+  },
+  "fields": {
+    "$": "object",
+    "$.sshKeyId": "string",
+    "$.privateKey": "string",
+    "$.publicKey": "string",
+    "$.name": "string",
+    "$.description": "string",
+    "$.createdAt": "string",
+    "$.lastUsedAt": "null",
+    "$.organizationId": "string"
+  }
+}

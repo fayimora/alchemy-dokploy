@@ -1,0 +1,23 @@
+{
+  "operation": "sshKey.allForApps",
+  "method": "GET",
+  "path": "/api/sshKey.allForApps",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 173,
+  "kept": ["$[].sshKeyId", "$[].name"],
+  "sample": [
+    {
+      "sshKeyId": "ugMHkxg7Xye9s3E9fWwp2",
+      "name": "alchemy-test-deps-a-key-other-org-ca913bdd"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].sshKeyId": "string",
+    "$[].name": "string"
+  }
+}

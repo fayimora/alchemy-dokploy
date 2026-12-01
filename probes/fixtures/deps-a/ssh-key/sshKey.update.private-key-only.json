@@ -1,0 +1,46 @@
+{
+  "operation": "sshKey.update",
+  "variant": "private-key-only",
+  "method": "POST",
+  "path": "/api/sshKey.update",
+  "request": {
+    "sshKeyId": "8eY6Rz_uP0swKXCVsY4Nw",
+    "privateKey": "<private key PEM>"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 148,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.sshKeyId",
+    "$.name",
+    "$.description",
+    "$.createdAt",
+    "$.lastUsedAt",
+    "$.organizationId"
+  ],
+  "sample": {
+    "message": "Error updating this SSH key",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "sshKey.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

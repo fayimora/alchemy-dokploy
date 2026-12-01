@@ -1,0 +1,58 @@
+{
+  "operation": "sshKey.create",
+  "variant": "bad-public-key",
+  "method": "POST",
+  "path": "/api/sshKey.create",
+  "request": {
+    "name": "alchemy-test-deps-a-bad-public",
+    "privateKey": "<private key PEM>",
+    "publicKey": "<public key>",
+    "organizationId": "Q0rhyolKxNbedLPQkai8I"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 303,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "sshKey.create",
+      "zodError": {
+        "fieldErrors": {
+          "publicKey": ["Invalid public key format"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.publicKey": "array",
+    "$.data.zodError.fieldErrors.publicKey[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

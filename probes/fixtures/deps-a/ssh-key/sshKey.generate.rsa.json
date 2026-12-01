@@ -1,0 +1,20 @@
+{
+  "operation": "sshKey.generate",
+  "variant": "rsa",
+  "method": "POST",
+  "path": "/api/sshKey.generate",
+  "request": {
+    "type": "rsa"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4190,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "object",
+    "$.privateKey": "string",
+    "$.publicKey": "string"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "operation": "sshKey.update",
+  "variant": "not-found",
+  "method": "POST",
+  "path": "/api/sshKey.update",
+  "request": {
+    "sshKeyId": "alchemy-test-deps-a-missing-id",
+    "name": "alchemy-test-deps-a-renamed-4e4ac39a"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 148,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Error updating this SSH key",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "sshKey.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

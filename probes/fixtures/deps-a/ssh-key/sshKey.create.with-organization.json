@@ -1,0 +1,33 @@
+{
+  "operation": "sshKey.create",
+  "variant": "with-organization",
+  "method": "POST",
+  "path": "/api/sshKey.create",
+  "request": {
+    "name": "alchemy-test-deps-a-key-org-29215b76",
+    "description": "alchemy-test-deps-a-marker-key-org",
+    "privateKey": "<private key PEM>",
+    "publicKey": "<public key>",
+    "organizationId": "Q0rhyolKxNbedLPQkai8I"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.sshKeyId",
+    "$.name",
+    "$.description",
+    "$.createdAt",
+    "$.lastUsedAt",
+    "$.organizationId"
+  ],
+  "sample": null,
+  "fields": {}
+}

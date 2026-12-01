@@ -1,0 +1,24 @@
+{
+  "operation": "application.saveGitProvider",
+  "variant": "custom-git-ssh-key",
+  "method": "POST",
+  "path": "/api/application.saveGitProvider",
+  "request": {
+    "applicationId": "8caolK92IPw2Eq7R3i_Wl",
+    "customGitUrl": "git@alchemy-test-deps-a-git.invalid:alchemy-test/repo.git",
+    "customGitBranch": "main",
+    "customGitBuildPath": "/",
+    "watchPaths": [],
+    "enableSubmodules": false,
+    "customGitSSHKeyId": "8eY6Rz_uP0swKXCVsY4Nw"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}
