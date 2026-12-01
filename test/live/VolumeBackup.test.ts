@@ -1,6 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
 import { Effect, Schedule } from "effect";
+import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DestinationApi from "../../src/api/destination.ts";
 import * as VolumeBackupApi from "../../src/api/volumeBackup.ts";
 import { Compose } from "../../src/Compose.ts";
@@ -73,30 +74,41 @@ const tarNames = (archive: Buffer) => {
 /** What a test leaves once its stack is destroyed: the destination, volume backups and volumes. */
 interface Leftovers {
   destinationId?: string;
-  box?: { readonly composeId: string; readonly appName: string };
+  /** The volume backups the test deployed, by id. */
+  volumeBackupIds: Set<string>;
+  box?: { readonly appName: string };
   minio?: string;
 }
 
+/**
+ * Disable a volume backup the test made and, once a read shows it disabled,
+ * delete it. Dokploy's delete leaves an enabled volume backup's job running,
+ * so a row whose disable is not confirmed is left, with a warning.
+ */
+const removeVolumeBackup = (volumeBackupId: string) =>
+  Effect.gen(function* () {
+    const row = yield* VolumeBackupApi.one(volumeBackupId);
+    yield* VolumeBackupApi.update(volumeBackupId, {
+      name: row.name,
+      volumeName: row.volumeName,
+      prefix: row.prefix,
+      serviceName: row.serviceName ?? "",
+      cronExpression: row.cronExpression,
+      destinationId: row.destinationId,
+      enabled: false,
+    }).pipe(Effect.ignore);
+    if ((yield* VolumeBackupApi.one(volumeBackupId)).enabled !== false) {
+      return yield* Effect.logWarning(
+        `left volume backup ${volumeBackupId}: disable not confirmed`,
+      );
+    }
+    yield* VolumeBackupApi.remove(volumeBackupId);
+  }).pipe(Effect.ignore);
+
 const removeLeft = (left: Leftovers) =>
   Effect.gen(function* () {
-    // Dokploy's delete leaves an enabled volume backup's job running, so
-    // each one is disabled first.
-    if (left.box !== undefined) {
-      const rows = yield* VolumeBackupApi.list("compose", left.box.composeId).pipe(
-        Effect.orElseSucceed(() => []),
-      );
-      for (const row of rows) {
-        yield* VolumeBackupApi.update(row.volumeBackupId, {
-          name: row.name,
-          volumeName: row.volumeName,
-          prefix: row.prefix,
-          serviceName: row.serviceName ?? "",
-          cronExpression: row.cronExpression,
-          destinationId: row.destinationId,
-          enabled: false,
-        }).pipe(Effect.ignore);
-        yield* VolumeBackupApi.remove(row.volumeBackupId).pipe(Effect.ignore);
-      }
+    for (const volumeBackupId of left.volumeBackupIds) {
+      yield* removeVolumeBackup(volumeBackupId);
     }
     if (left.destinationId !== undefined) {
       yield* DestinationApi.remove(left.destinationId).pipe(Effect.ignore);
@@ -111,6 +123,12 @@ const removeLeft = (left: Leftovers) =>
         .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }), Effect.ignore);
     }
   });
+
+/** The ids of the volume backup's run rows. */
+const runIds = (volumeBackupId: string) =>
+  Effect.map(DeploymentApi.allByType("volumeBackup", volumeBackupId), (rows) =>
+    rows.map((row) => row.deploymentId),
+  );
 
 /** Wait up to `seconds` for the folder to hold more than `count` objects. */
 const awaitObjects = (keys: MinioKeys, folder: string, count: number, seconds: number) =>
@@ -129,7 +147,7 @@ test.provider(
     Effect.gen(function* () {
       yield* guardResolvedCredentials;
       const keys = minioKeys();
-      const left: Leftovers = {};
+      const left: Leftovers = { volumeBackupIds: new Set() };
       const base = Effect.gen(function* () {
         const project = yield* Project("VolumeProject", { name: `${TEST_PREFIX}volume-project` });
         const minio = yield* Minio(project.defaultEnvironmentId, keys);
@@ -172,7 +190,7 @@ test.provider(
         const destinationId = yield* createDestination(keys);
         left.destinationId = destinationId;
         const { box } = yield* stack.deploy(withBox(external));
-        left.box = { composeId: box.composeId, appName: box.appName };
+        left.box = { appName: box.appName };
 
         // A volume the file does not declare, or declares external, is
         // refused before any write.
@@ -196,6 +214,7 @@ test.provider(
         // reaches the folder.
         const data = "data";
         const { backup } = yield* stack.deploy(withBackup(external, destinationId, data));
+        left.volumeBackupIds.add(backup.volumeBackupId);
         expect(yield* VolumeBackupApi.one(backup.volumeBackupId)).toMatchObject({
           name: backup.markerValue,
           enabled: true,
@@ -211,22 +230,26 @@ test.provider(
         const names = tarNames(yield* getObject(keys, BUCKET, tars[0]!.key));
         expect(names).toContain(`./${KNOWN}`);
 
-        // Disabled, it uploads nothing more: a run already going may finish
-        // in the first seconds.
+        // Disabled, it runs and uploads nothing more over a whole tick: a run
+        // already going may finish in the first seconds.
         yield* stack.deploy(withBackup(external, destinationId, data, false));
         expect((yield* VolumeBackupApi.one(backup.volumeBackupId)).enabled).toBe(false);
         yield* Effect.sleep("15 seconds");
+        const runs = yield* runIds(backup.volumeBackupId);
         const settled = (yield* listObjects(keys, BUCKET, folder)).length;
         const later = yield* awaitObjects(keys, folder, settled, 75);
         expect(later).toHaveLength(settled);
+        expect(yield* runIds(backup.volumeBackupId)).toEqual(runs);
 
         // Without the volume backup, enabled again first, its row goes and
-        // the tars stay.
+        // every tar it uploaded stays.
         yield* stack.deploy(withBackup(external, destinationId, data));
+        const before = (yield* listObjects(keys, BUCKET, folder)).map((object) => object.key);
         yield* stack.deploy(withBox(external));
         const gone = yield* failure(VolumeBackupApi.one(backup.volumeBackupId));
         expect(gone).toMatchObject({ _tag: "Dokploy.VolumeBackupNotFound" });
-        expect((yield* listObjects(keys, BUCKET, folder)).length).toBeGreaterThanOrEqual(settled);
+        const after = (yield* listObjects(keys, BUCKET, folder)).map((object) => object.key);
+        expect(after).toEqual(expect.arrayContaining(before));
         yield* stack.destroy();
       }).pipe(
         Effect.ensuring(
