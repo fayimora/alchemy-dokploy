@@ -165,7 +165,7 @@ describe("Backup create, update and destroy", () => {
         target: stamp,
       });
       expect(backup.prefix).toMatch(/^[a-z0-9-]+$/);
-      expect(backup.attempt).toBeUndefined();
+      expect(create.customName).toBe(`alchemy-attempt-${backup.attempt}`);
       expect([...fake.jobs]).toEqual(["bk1"]);
 
       // Unchanged props write nothing.
@@ -417,6 +417,68 @@ describe("Backup interruptions", () => {
       expect(fake.writes().filter((write) => write === "backup.create")).toHaveLength(1);
     }),
   );
+
+  /**
+   * Deploy `Nightly` after a first create whose answer was lost, and insert
+   * that create's row once the retry has made and enabled its own.
+   */
+  const lateDuplicate = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      let late: (() => unknown) | undefined;
+      once("backup.create", (_body, _url, real) => {
+        late = real;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      const backup = yield* stack.deploy(declare());
+      expect(backup.backupId).toBe("bk1");
+      late!();
+      expect(fake.backups.get("bk2")).toMatchObject({
+        customName: fake.bodies("backup.create")[0].customName,
+        prefix: backup.prefix,
+        enabled: false,
+      });
+      fake.sent.length = 0;
+    });
+
+  test.provider(
+    "deletes a backup a lost create made after its retry, on the next deploy",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* lateDuplicate(stack);
+        yield* stack.deploy(declare());
+        expect([...fake.backups.keys()]).toEqual(["bk1"]);
+        expect(fake.writes()).toEqual(["backup.remove", "backup.update"]);
+        expect([...fake.jobs]).toEqual(["bk1"]);
+      }),
+  );
+
+  test.provider("deletes a backup a lost create made after its retry, on destroy", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* lateDuplicate(stack);
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+      expect(fake.writes()).toEqual(["backup.remove", "backup.remove"]);
+    }),
+  );
+
+  for (const [title, change] of [
+    ["in another folder", { prefix: "elsewhere" }],
+    ["that is enabled", { enabled: true }],
+  ] as const) {
+    test.provider(`leaves a backup holding the token ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* lateDuplicate(stack);
+        Object.assign(fake.backups.get("bk2")!, change);
+        yield* Effect.ignore(stack.deploy(declare()));
+        yield* stack.destroy();
+        expect([...fake.backups.keys()]).toEqual(["bk2"]);
+      }),
+    );
+  }
 
   test.provider("destroys the backup a lost create made, by its token", (stack) =>
     Effect.gen(function* () {

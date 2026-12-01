@@ -116,7 +116,11 @@ export interface BackupAttributes {
    * every write go ahead only while it still does.
    */
   markerValue?: string;
-  /** The create's random token, kept until the marker replaces it in `customName`. */
+  /**
+   * The create's random token. The row's `customName` holds it until the
+   * marker replaces it; state keeps it after that, to find and delete a
+   * row that a create whose answer was lost made late.
+   */
   attempt?: string;
 }
 
@@ -696,7 +700,58 @@ const converge = Effect.fn(function* (input: {
       : { databaseRevision: desired.databaseRevision }),
     target: current.target,
     markerValue: expected,
+    ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
   } satisfies BackupAttributes;
+});
+
+/**
+ * Delete the backup and read it gone. Dokploy cancels the job as it
+ * deletes the row, enabled or not. The dumps stay in the bucket.
+ */
+const removeBackup = Effect.fn(function* (backupId: string) {
+  // Its 400 "Backup not found", the only one with a description, means
+  // gone; the read below decides.
+  yield* BackupApi.remove(backupId).pipe(
+    Effect.catchTag("Dokploy.RequestFailed", (error) =>
+      error.reason === "BadRequest" && error.description !== undefined
+        ? Effect.void
+        : Effect.fail(error),
+    ),
+  );
+  if ((yield* findBackup(backupId)) !== undefined) {
+    return yield* new BackupDeleteUnconfirmed({ backupId });
+  }
+});
+
+/**
+ * The backups other than `own` that a create of this resource whose
+ * answer was lost made after its retry claimed its own: disabled, holding
+ * its token in `customName`, and on the database and folder state records.
+ */
+const strays = Effect.fn(function* (recorded: Recorded, own: string) {
+  if (recorded.attempt === undefined) return [];
+  const customName = attemptName(recorded.attempt);
+  const found: Array<string> = [];
+  for (const entry of yield* databaseBackups(recorded.database)) {
+    if (entry.backupId === own || entry.customName !== customName) continue;
+    const row = yield* findBackup(entry.backupId);
+    if (
+      row !== undefined &&
+      row.customName === customName &&
+      row.enabled !== true &&
+      targetChange(row, recorded) === undefined
+    ) {
+      found.push(row.backupId);
+    }
+  }
+  return found;
+});
+
+/** Delete each of {@link strays}. */
+const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
+  const backupIds = yield* strays(recorded, own);
+  if (backupIds.length > 0) yield* (yield* Target).assertDeletable;
+  for (const backupId of backupIds) yield* removeBackup(backupId);
 });
 
 /** Whether the live row differs from what the props would write. */
@@ -750,6 +805,9 @@ export const BackupProvider = () =>
       if (!isResolved(news)) return undefined;
       const desired = yield* checkProps(news as BackupProps);
       if (yield* drifted(recorded, desired)) return { action: "update" as const };
+      if ((yield* strays(recorded, recorded.backupId)).length > 0) {
+        return { action: "update" as const };
+      }
       // Nothing to write, but the destination may have changed since the
       // last deploy, and a backup made since then could share the folder.
       const destination = yield* DestinationApi.one(desired.destinationId);
@@ -906,6 +964,9 @@ export const BackupProvider = () =>
         current = attributesOf(made.backupId, "", prefix, token);
         yield* checkpoint(current);
       }
+      // Before the folder check, which such a backup, in the same folder,
+      // would fail.
+      yield* removeStrays(current, current.backupId);
       return yield* converge({ current, desired, admitted, owner });
     }),
 
@@ -916,6 +977,7 @@ export const BackupProvider = () =>
       yield* target.bind(recorded.target);
       const backupId = recorded.backupId ?? (yield* findAttempt(recorded))?.backupId;
       if (backupId === undefined) return;
+      yield* removeStrays(recorded, backupId);
       const live = yield* findBackup(backupId);
       if (live === undefined) return;
       if (force === true) {
@@ -937,19 +999,6 @@ export const BackupProvider = () =>
         return yield* new BackupOwnershipChanged({ backupId, reason: changed });
       }
       yield* target.assertDeletable;
-      // Dokploy cancels the job as it deletes the row, enabled or not. The
-      // dumps stay in the bucket.
-      // Its 400 "Backup not found", the only one with a description, means
-      // gone; the read below decides.
-      yield* BackupApi.remove(backupId).pipe(
-        Effect.catchTag("Dokploy.RequestFailed", (error) =>
-          error.reason === "BadRequest" && error.description !== undefined
-            ? Effect.void
-            : Effect.fail(error),
-        ),
-      );
-      if ((yield* findBackup(backupId)) !== undefined) {
-        return yield* new BackupDeleteUnconfirmed({ backupId });
-      }
+      yield* removeBackup(backupId);
     }),
   });
