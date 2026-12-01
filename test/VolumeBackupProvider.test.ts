@@ -850,6 +850,12 @@ describe("VolumeBackup refusals before any write", () => {
       },
     ],
     [
+      "mounting the volume at another path than the file's",
+      () => {
+        for (const box of boxes()) box.mounts[0]!.Destination = "/staging";
+      },
+    ],
+    [
       "running one container that mounts it and one that does not",
       () => {
         const [box] = boxes();
@@ -960,6 +966,12 @@ describe("VolumeBackup refusals before any write", () => {
       "a stack Compose",
       () => fake.addCompose("cmp1", { composeType: "stack" }),
       "compose-type",
+      "cmp1",
+    ],
+    [
+      "a Compose that takes its file from Git",
+      () => fake.addCompose("cmp1", { sourceType: "git" }),
+      "compose-source",
       "cmp1",
     ],
     [
