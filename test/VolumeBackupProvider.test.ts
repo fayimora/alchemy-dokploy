@@ -447,6 +447,45 @@ describe("VolumeBackup interruptions", () => {
     }),
   );
 
+  test.provider("claims none when a lost create lands while its retry succeeds", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      // The first create is inserted after the retry read no row with the
+      // token, and before the retry's own answer.
+      once("volumeBackups.create", (_body, _url, real) => {
+        real();
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipAmbiguous",
+        volumeBackupIds: ["vb1", "vb2"],
+      });
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.create"]);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("claims none when the create answers another row than its token's", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", (_body, _url, real) => {
+        const reply = real();
+        fake.volumeBackups.get("vb1")!.name = "renamed";
+        real();
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipAmbiguous",
+        volumeBackupIds: ["vb1", "vb2"],
+      });
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
   test.provider("finishes a volume backup whose marker write answer was lost", (stack) =>
     Effect.gen(function* () {
       reset();

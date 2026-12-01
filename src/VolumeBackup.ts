@@ -340,9 +340,10 @@ export class VolumeBackupOwnershipChanged extends Data.TaggedError(
 }
 
 /**
- * The create's answer was lost, and no volume backup holds its token.
- * Dokploy may still insert it, disabled. Nothing is created again in this
- * run; the next deploy looks for the token again first.
+ * No volume backup holds the create's token: its answer was lost, or the
+ * row it answered no longer holds the token. Dokploy may still insert it,
+ * disabled. Nothing is created again in this run; the next deploy looks
+ * for the token again first.
  */
 export class VolumeBackupCreateUnconfirmed extends Data.TaggedError(
   "Dokploy.VolumeBackupCreateUnconfirmed",
@@ -350,7 +351,7 @@ export class VolumeBackupCreateUnconfirmed extends Data.TaggedError(
   readonly fqn: string;
 }> {
   override get message() {
-    return `The answer to the create of Dokploy volume backup ${this.fqn} was lost, and no volume backup holds its token yet. Deploy again: it looks for the token before it creates another.`;
+    return `The create of Dokploy volume backup ${this.fqn} is not confirmed: no volume backup holds its token yet. Deploy again: it looks for the token before it creates another.`;
   }
 }
 
@@ -1180,27 +1181,29 @@ export const VolumeBackupProvider = () =>
             enabled: false,
           }),
         );
-        let made: { readonly volumeBackupId: string; readonly appName: string } | undefined;
-        if (Result.isSuccess(sent)) {
-          made = sent.success;
-        } else {
-          const refused = sent.failure;
-          // Refusals Dokploy answers before it inserts anything.
-          if (
-            refused._tag === "Dokploy.VolumeBackupInputRefused" ||
-            refused._tag === "Dokploy.VolumeBackupTargetRefused" ||
-            refused._tag === "Dokploy.VolumeNotOwnedByService"
-          ) {
+        const refused = Result.isFailure(sent) ? sent.failure : undefined;
+        // Refusals Dokploy answers before it inserts anything.
+        if (
+          refused?._tag === "Dokploy.VolumeBackupInputRefused" ||
+          refused?._tag === "Dokploy.VolumeBackupTargetRefused" ||
+          refused?._tag === "Dokploy.VolumeNotOwnedByService"
+        ) {
+          return yield* refused;
+        }
+        // Found by its token even when the create answered: a create whose
+        // answer an earlier run lost can land late and hold the same one.
+        const made = yield* findAttempt(attempt);
+        if (made === undefined) {
+          // A 400 is an answer: Dokploy refused, and inserted nothing.
+          if (refused?._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
             return yield* refused;
           }
-          made = yield* findAttempt(attempt);
-          if (made === undefined) {
-            // A 400 is an answer: Dokploy refused, and inserted nothing.
-            if (refused._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
-              return yield* refused;
-            }
-            return yield* new VolumeBackupCreateUnconfirmed({ fqn });
-          }
+          return yield* new VolumeBackupCreateUnconfirmed({ fqn });
+        }
+        if (Result.isSuccess(sent) && sent.success.volumeBackupId !== made.volumeBackupId) {
+          return yield* new VolumeBackupOwnershipAmbiguous({
+            volumeBackupIds: [sent.success.volumeBackupId, made.volumeBackupId],
+          });
         }
         current = attributesOf(made.volumeBackupId, made.appName, prefix, token);
         yield* checkpoint(current);
