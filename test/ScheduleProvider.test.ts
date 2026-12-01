@@ -1,6 +1,7 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
+import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
@@ -379,6 +380,39 @@ describe("Schedule workload changes", () => {
       expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
     }),
   );
+
+  for (const [title, cmp2, reason] of [
+    ["a remote server", { serverId: "srv1", env: "", marker: managed("cmp2") }, "remote-server"],
+    ["a workload no Alchemy stack manages", { serverId: null, env: "" }, "unmanaged"],
+  ] as const) {
+    test.provider(
+      `refuses a move to ${title} known only at apply, before the old schedule goes`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          // The new workload comes from an upstream whose update makes it
+          // unknown when the plan is made.
+          const declared = (command: string, moved: boolean) =>
+            Effect.gen(function* () {
+              const upstream = yield* Schedule(
+                "Upstream",
+                props({ workload: { applicationId: "app1" }, command }),
+              );
+              const composeId = moved ? Output.map(upstream.command, () => "cmp2") : "cmp1";
+              return yield* Schedule(
+                "Job",
+                props({ workload: { composeId, service: "box" } as never }),
+              );
+            });
+          const job = yield* stack.deploy(declared("echo one", false));
+          fake.composes.set("cmp2", cmp2);
+          const error = yield* Effect.flip(stack.deploy(declared("echo two", true)));
+          expect(error).toMatchObject({ _tag: "Dokploy.ScheduleUnsupported", reason, id: "cmp2" });
+          expect(fake.writes()).not.toContain("schedule.delete");
+          expect(fake.jobs).toContain(job.scheduleId);
+        }),
+    );
+  }
 
   test.provider("writes nothing to a schedule whose description changed", (stack) =>
     Effect.gen(function* () {

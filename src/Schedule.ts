@@ -620,6 +620,9 @@ export const ScheduleProvider = () =>
           id: typeof scheduleId === "string" ? scheduleId : undefined,
         });
       }
+      // The engine admits a replacement with its resolved props before it
+      // deletes the schedule replaced: refuse here what reconcile would.
+      if (previous !== undefined) yield* checkTarget((yield* checkProps(olds)).workload);
       // A create is sent only once its token is in state, so a row
       // without attributes sent nothing, and no schedule is claimed by
       // its name.
