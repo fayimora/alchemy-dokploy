@@ -10,7 +10,7 @@ import * as ComposeApi from "./api/compose.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
-import { folderOf, overlap, storageOf, type Folder } from "./internal/BackupFolder.ts";
+import { folderOf, overlap, storageOf, type Storage } from "./internal/BackupFolder.ts";
 import { readInventory } from "./internal/BackupInventory.ts";
 import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
 import { backupRun } from "./internal/Cron.ts";
@@ -43,8 +43,9 @@ export interface VolumeBackupProps {
   volume: string;
   /**
    * The S3 destination the tars go to, for example from
-   * `Dokploy.Destination.lookup`. One with extra rclone flags is refused. A
-   * change is written in place.
+   * `Dokploy.Destination.lookup`. One with extra rclone flags, or with user
+   * info, a query or a fragment in its endpoint, is refused. A change is
+   * written in place.
    */
   destinationId: string;
   /**
@@ -163,6 +164,8 @@ export class VolumeBackupInvalidProps extends Data.TaggedError("Dokploy.VolumeBa
  * - `destination-flags`: the destination appends extra rclone flags, such
  *   as `--dry-run`, which could make every upload report success and write
  *   nothing.
+ * - `destination-endpoint`: the destination's endpoint has user info, a
+ *   query or a fragment, which Dokploy writes to its logs as they are.
  * - `move`: the volume backup would move to another Compose, service or
  *   volume in place.
  * - `retained`: an older generation that `RemovalPolicy.retain()` keeps
@@ -176,6 +179,7 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
     | "compose-type"
     | "unmanaged"
     | "destination-flags"
+    | "destination-endpoint"
     | "move"
     | "retained";
   /** The volume backup id, or the Compose's or the destination's for the reasons about them. */
@@ -196,6 +200,8 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
         return `Dokploy Compose ${id} holds no ownership marker of an Alchemy stack, so no volume backup was written for it. A volume backup reads only a volume of a Compose an Alchemy stack manages.`;
       case "destination-flags":
         return `Dokploy destination ${id} appends extra rclone flags to every upload, which could make a run report success and upload nothing, so nothing was written. Use a destination without extra flags.`;
+      case "destination-endpoint":
+        return `Dokploy destination ${id} has user info, a query or a fragment in its endpoint, which Dokploy writes to its logs as they are, so nothing was written. Use a destination whose endpoint has none.`;
       case "move":
         return `Dokploy volume backup ${id} would move to another Compose, service or volume in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
       case "retained":
@@ -620,15 +626,30 @@ export const undeclared = (model: ComposeModel, appName: string, target: VolumeT
 /** What the volume backup writes to, read before any write: the Compose and the destination. */
 interface Admitted {
   readonly composeAppName: string;
-  readonly bucketKey: string;
+  readonly storage: Storage;
 }
+
+/**
+ * Fail unless the destination appends no extra rclone flags and its
+ * endpoint has no user info, query or fragment.
+ */
+const checkDestination = (destination: DestinationApi.DestinationRow) => {
+  const id = destination.destinationId;
+  if (destination.hasAdditionalFlags) {
+    return Effect.fail(new VolumeBackupUnsupported({ reason: "destination-flags", id }));
+  }
+  if (destination.hasUnsafeEndpoint) {
+    return Effect.fail(new VolumeBackupUnsupported({ reason: "destination-endpoint", id }));
+  }
+  return Effect.void;
+};
 
 /**
  * Fail unless the target is self-hosted, the Compose is a `docker-compose`
  * file on the Dokploy server itself that holds the ownership marker of an
  * Alchemy stack, any stack, for its own id, its file declares the volume
- * and the service mounts it, and the destination appends no extra rclone
- * flags.
+ * and the service mounts it, and the destination passes
+ * {@link checkDestination}.
  */
 const admit = Effect.fn(function* (desired: DesiredVolumeBackup, stamp: TargetStamp) {
   if (stamp.instanceId === undefined) {
@@ -659,25 +680,26 @@ const admit = Effect.fn(function* (desired: DesiredVolumeBackup, stamp: TargetSt
     });
   }
   const destination = yield* DestinationApi.one(desired.destinationId);
-  if (destination.hasAdditionalFlags) {
-    return yield* new VolumeBackupUnsupported({
-      reason: "destination-flags",
-      id: destination.destinationId,
-    });
-  }
-  return {
-    composeAppName: compose.appName,
-    bucketKey: storageOf(destination).key,
-  } satisfies Admitted;
+  yield* checkDestination(destination);
+  return { composeAppName: compose.appName, storage: storageOf(destination) } satisfies Admitted;
 });
 
 /**
  * Fail unless no other backup or volume backup of the organization writes
- * to the same storage in a folder that overlaps `folder`, read fresh.
+ * to the same bucket in a folder that overlaps the one a volume backup of
+ * `service` of the Compose `composeAppName` with `prefix` writes to,
+ * read fresh.
  */
-const checkFolder = Effect.fn(function* (folder: Folder, storage: string, own: string | undefined) {
+const checkFolder = Effect.fn(function* (
+  storage: Storage,
+  composeAppName: string,
+  service: string,
+  prefix: string,
+  own: string | undefined,
+) {
+  const folder = folderOf(`${composeAppName}_${service}`, prefix, storage.root);
   const risky = (yield* readInventory()).filter(
-    (row) => row.id !== own && row.bucketKey === storage && overlap(folder, row.folder),
+    (row) => row.id !== own && row.bucketKey === storage.key && overlap(folder, row.folder),
   );
   if (risky.length > 0) {
     const ids = (kind: string) => risky.filter((row) => row.kind === kind).map((row) => row.id);
@@ -773,6 +795,15 @@ const converge = Effect.fn(function* (input: {
     return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
   }
   const write = writeOf(desired, current.prefix, expected);
+  // Read again right before the write that enables the job: a backup made
+  // since the last read could share the folder.
+  yield* checkFolder(
+    admitted.storage,
+    admitted.composeAppName,
+    current.service,
+    current.prefix,
+    volumeBackupId,
+  );
   if (unapplied(live, write).length > 0) {
     yield* target.assertWritable;
     yield* VolumeBackupApi.update(volumeBackupId, write);
@@ -851,7 +882,18 @@ export const VolumeBackupProvider = () =>
       if (!(yield* volumeBackupExists(recorded))) return replace;
       if (!isResolved(news)) return undefined;
       const desired = yield* checkProps(news as VolumeBackupProps);
-      return (yield* drifted(recorded, desired)) ? { action: "update" as const } : undefined;
+      if (yield* drifted(recorded, desired)) return { action: "update" as const };
+      // Nothing to write, but a backup made since the last deploy could
+      // share the folder.
+      const destination = yield* DestinationApi.one(desired.destinationId);
+      yield* checkFolder(
+        storageOf(destination),
+        recorded.composeAppName,
+        recorded.service,
+        recorded.prefix,
+        recorded.volumeBackupId,
+      );
+      return undefined;
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
@@ -963,12 +1005,14 @@ export const VolumeBackupProvider = () =>
       // was sent with.
       const prefix =
         current?.prefix ?? recorded?.prefix ?? (yield* createPhysicalName({ id, instanceId }));
-      yield* checkFolder(
-        folderOf(`${admitted.composeAppName}_${desired.service}`, prefix),
-        admitted.bucketKey,
-        current?.volumeBackupId,
-      );
       if (current === undefined) {
+        yield* checkFolder(
+          admitted.storage,
+          admitted.composeAppName,
+          desired.service,
+          prefix,
+          undefined,
+        );
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = recorded?.attempt ?? randomUUID();

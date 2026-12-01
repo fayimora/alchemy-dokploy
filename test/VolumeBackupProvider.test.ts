@@ -725,6 +725,18 @@ describe("VolumeBackup refusals before any write", () => {
       "destination-flags",
       "dest1",
     ],
+    [
+      "a destination whose endpoint holds user info",
+      () => fake.addDestination("dest1", { endpoint: `http://${CANARY}:${CANARY}@minio.invalid` }),
+      "destination-endpoint",
+      "dest1",
+    ],
+    [
+      "a destination whose endpoint holds a query",
+      () => fake.addDestination("dest1", { endpoint: `http://minio.invalid/?token=${CANARY}` }),
+      "destination-endpoint",
+      "dest1",
+    ],
   ] as const) {
     test.provider(`refuses ${title}`, (stack) =>
       Effect.gen(function* () {
@@ -768,6 +780,84 @@ describe("VolumeBackup refusals before any write", () => {
       }),
     );
   }
+
+  test.provider("refuses a folder inside another's through a path in its bucket", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      // Theirs writes to `<app>_other/` in the bucket; the bucket field of
+      // dest2 puts this volume backup's folder under it.
+      fake.addVolumeBackup("theirs", "cmp1", {
+        serviceName: "other",
+        volumeName: `${APP}_spare`,
+        prefix: "/",
+      });
+      fake.addDestination("dest2", { bucket: `alchemy-test-bucket/${APP}_other` });
+      const error = yield* Effect.flip(stack.deploy(declare({ destinationId: "dest2" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupFolderAtRisk",
+        volumeBackupIds: ["theirs"],
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "refuses a deploy with nothing to change once a backup shares the folder",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        fake.addVolumeBackup("theirs", "cmp1", { prefix: "/" });
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupFolderAtRisk",
+          volumeBackupIds: ["theirs"],
+        });
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        // Destroy stays open.
+        yield* stack.destroy();
+        expect([...fake.volumeBackups.keys()]).toEqual(["theirs"]);
+      }),
+  );
+
+  test.provider(
+    "leaves the volume backup disabled when a backup sharing the folder comes first",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        once("volumeBackups.create", (_body, _url, real) => {
+          const reply = real();
+          fake.addVolumeBackup("theirs", "cmp1", { prefix: "/", enabled: false });
+          return reply;
+        });
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupFolderAtRisk",
+          volumeBackupIds: ["theirs"],
+        });
+        expect(fake.writes()).toEqual(["volumeBackups.create"]);
+        expect(fake.volumeBackups.get("vb1")).toMatchObject({ enabled: false });
+        expect(fake.jobs.has("vb1")).toBe(false);
+      }),
+  );
+
+  test.provider(
+    "reads a web-server backup of another organization by its own destination",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.webServerBackups.push({
+          backupId: "web-org-2",
+          appName: "",
+          prefix: "",
+          destinationId: "dest-org-2",
+          keepLatestCount: 2,
+          destination: { endpoint: "http://minio.invalid:9000", bucket: "alchemy-test-org-2" },
+        });
+        const backup = yield* stack.deploy(declare());
+        expect(backup.volumeBackupId).toBe("vb1");
+      }),
+  );
 
   test.provider("allows the same folder name in another bucket", (stack) =>
     Effect.gen(function* () {
