@@ -292,11 +292,11 @@ backup.manualBackupWebServer	POST	manualBackupWebServer	action	yes	Run a logical
 backup.listBackupFiles	GET	listBackupFiles	binding	yes	Browse S3 folder in a destination.	missing
 backup.listBackupFilesByBackupId	GET	listBackupFilesByBackupId	binding	yes	List data artifacts for a schedule.	missing
 backup.getDownloadUrl	POST	getBackupDownloadUrl	binding	yes	Get expiring download link, not a config mutation.	missing
-destination.create	POST	createDestination	resource-lifecycle	yes	Save S3 configuration, not bucket provisioning.	missing
+destination.create	POST	createDestination	resource-lifecycle	yes	Save S3 configuration, not bucket provisioning.	implemented
 destination.testConnection	POST	testDestinationConnection	action	yes	Optional rclone reachability/credentials check.	missing
-destination.one	GET	getDestination	resource-lifecycle	yes	Read config with secrets.	missing
-destination.all	GET	listDestinations	resource-lifecycle	yes	Enumerate active-org destinations.	missing
-destination.remove	POST	deleteDestination	resource-lifecycle	yes	Delete config and cascade rows, retains files.	missing
+destination.one	GET	getDestination	resource-lifecycle	yes	Read config with secrets.	implemented
+destination.all	GET	listDestinations	resource-lifecycle	yes	Enumerate active-org destinations.	implemented
+destination.remove	POST	deleteDestination	resource-lifecycle	yes	Delete config and cascade rows, retains files.	implemented
 destination.update	POST	updateDestination	resource-lifecycle	yes	Replace stored S3 configuration fields.	missing
 volumeBackups.list	GET	listVolumeBackups	resource-lifecycle	yes	Enumerate schedules for one service.	tested
 volumeBackups.create	POST	createVolumeBackup	resource-lifecycle	yes	Create one volume schedule with optional job.	missing

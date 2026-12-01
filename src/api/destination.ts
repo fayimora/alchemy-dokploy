@@ -1,0 +1,146 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
+import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
+
+// Every answer of the destination router holds the access key and the
+// secret key in plain text: `create`, `one`, `all`, `update` and `remove`
+// (`backups/destination/*.json`). No schema here names them, so they are
+// dropped while decoding. `additionalFlags` is decoded only to whether any
+// is set: a flag can carry an option as secret as the keys, such as a
+// session token. The endpoint loses any user info while decoding.
+
+/** No destination with this id exists. */
+export class DestinationNotFound extends Data.TaggedError("Dokploy.DestinationNotFound")<{
+  readonly destinationId: string;
+}> {
+  override get message() {
+    return `Dokploy has no destination ${this.destinationId}.`;
+  }
+}
+
+/**
+ * Dokploy refused a destination's fields before writing anything: a field
+ * missing, or an extra rclone flag that is not `--<name>[=<value>]`.
+ */
+export class DestinationInputRefused extends Data.TaggedError("Dokploy.DestinationInputRefused")<
+  Record<never, never>
+> {
+  override get message() {
+    return "Dokploy refused the destination's fields, so nothing was written.";
+  }
+}
+
+// `destination.one` and `destination.remove` answer a missing id with a 404
+// (`destination.one.not-found.json`, `destination.remove.not-found.json`).
+const missing = (destinationId: string) =>
+  whenNotFound(/^Destination not found$/, () => new DestinationNotFound({ destinationId }));
+
+const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
+
+/**
+ * The storage an endpoint reaches, written one way: scheme, host and port
+ * lower-cased and without a default port, the path without trailing
+ * slashes, and no user info, query or fragment. rclone reads an endpoint
+ * without a scheme as `https`. `undefined` when it is not a URL.
+ */
+export const storageEndpoint = (endpoint: string): string | undefined => {
+  const text = endpoint.trim();
+  let url: URL;
+  try {
+    url = new URL(SCHEME.test(text) ? text : `https://${text}`);
+  } catch {
+    return undefined;
+  }
+  return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
+};
+
+const Endpoint = Schema.String.check(
+  Schema.makeFilter((text) => storageEndpoint(text) !== undefined),
+).pipe(
+  Schema.decodeTo(Schema.String, {
+    decode: SchemaGetter.transform((text) => storageEndpoint(text)!),
+    encode: SchemaGetter.transform((endpoint) => endpoint),
+  }),
+);
+
+const AnySet = Schema.NullOr(Schema.Array(Schema.String)).pipe(
+  Schema.decodeTo(Schema.Boolean, {
+    decode: SchemaGetter.transform((flags) => (flags?.length ?? 0) > 0),
+    encode: SchemaGetter.transform((set) => (set ? ["--set"] : [])),
+  }),
+);
+
+/**
+ * A destination row without its keys. Fixtures: `destination.one.json`,
+ * `destination.all.json`, `destination.create.json`,
+ * `destination.update.full.json`, `destination.remove.json`.
+ */
+export const DestinationRow = Schema.Struct({
+  destinationId: Schema.String,
+  name: Schema.String,
+  /** rclone's S3 provider; `""` or `null` sends none. */
+  provider: Schema.NullOr(Schema.String),
+  bucket: Schema.String,
+  region: Schema.String,
+  /** See {@link storageEndpoint}. */
+  endpoint: Endpoint,
+  /** Whether Dokploy appends extra rclone flags; their values are not kept. */
+  hasAdditionalFlags: AnySet,
+  organizationId: Schema.String,
+}).pipe(Schema.encodeKeys({ hasAdditionalFlags: "additionalFlags" }));
+export type DestinationRow = typeof DestinationRow.Type;
+
+/** Read a destination. Another organization's answers `UNAUTHORIZED`, a `RequestFailed`. */
+export const one = (destinationId: string) =>
+  Dokploy.destination
+    .getDestination({ destinationId })
+    .pipe(query("destination.one", DestinationRow, missing(destinationId)));
+
+/** Every destination of the caller's organization. */
+export const all = () =>
+  Dokploy.destination
+    .listDestinations({})
+    .pipe(query("destination.all", Schema.Array(DestinationRow)));
+
+/**
+ * Create a destination with no extra rclone flags. The keys are unwrapped
+ * only into the request. Sent once, never retried.
+ */
+export const create = (input: {
+  readonly name: string;
+  readonly provider: string;
+  readonly accessKey: Redacted.Redacted<string>;
+  readonly secretAccessKey: Redacted.Redacted<string>;
+  readonly bucket: string;
+  readonly region: string;
+  readonly endpoint: string;
+}) =>
+  Dokploy.destination
+    .createDestination({
+      ...input,
+      accessKey: Redacted.value(input.accessKey),
+      additionalFlags: [],
+    })
+    .pipe(
+      mutation(
+        "destination.create",
+        DestinationRow,
+        whenBadRequest(/^Input validation failed$/, () => new DestinationInputRefused()),
+      ),
+    );
+
+/**
+ * Delete a destination. Dokploy deletes every backup and volume backup
+ * that references it, by cascade, without cancelling their jobs, and
+ * answers the deleted row (`cascade/destination.remove.referenced.json`).
+ * Sent once.
+ */
+export const remove = (destinationId: string) =>
+  Dokploy.destination.deleteDestination({ destinationId }).pipe(
+    mutation(
+      "destination.remove",
+      Schema.Struct({ destinationId: Schema.String }),
+      missing(destinationId),
+    ),
+    Effect.map((row) => row.destinationId),
+  );
