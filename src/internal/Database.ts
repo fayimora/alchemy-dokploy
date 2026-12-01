@@ -7,6 +7,7 @@ import * as DatabaseApi from "../api/database.ts";
 import type { DatabaseDetail, Engine } from "../api/database.ts";
 import * as DockerApi from "../api/docker.ts";
 import * as ProjectApi from "../api/project.ts";
+import * as VolumeBackupApi from "../api/volumeBackup.ts";
 import { appNameBase, matchesBase } from "../Application.ts";
 import { keptOnDestroy } from "./Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./Claim.ts";
@@ -20,6 +21,7 @@ import {
   DatabaseAdoptionWithdrawn,
   DatabaseConfigChanged,
   DatabaseDeleteUnconfirmed,
+  DatabaseHasDependents,
   DatabaseIdChanged,
   DatabaseImageChangeRefused,
   DatabaseManagedElsewhere,
@@ -854,6 +856,26 @@ const checkWitness = (engine: Engine, live: DatabaseDetail, value: string | unde
     ? Effect.void
     : Effect.fail(new DatabaseOwnershipChanged({ engine, databaseId: live.databaseId }));
 
+/**
+ * Fail with {@link DatabaseHasDependents} while backups or volume backups
+ * reference the database. Dokploy keeps no backups for Redis.
+ */
+const checkDependents = Effect.fn(function* (kind: Engine, databaseId: string) {
+  const backupIds =
+    kind === "redis"
+      ? []
+      : (yield* DatabaseApi.backupsOf(kind, databaseId)).backups.map((backup) => backup.backupId);
+  const volumeBackupIds = yield* VolumeBackupApi.idsOf(kind, databaseId);
+  if (backupIds.length > 0 || volumeBackupIds.length > 0) {
+    return yield* new DatabaseHasDependents({
+      engine: kind,
+      databaseId,
+      backupIds,
+      volumeBackupIds,
+    });
+  }
+});
+
 /** How long destroy waits for a removed database's service to be shown gone. */
 const SERVICE_GONE_WITHIN = 60;
 
@@ -1276,6 +1298,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         if (live.serverId !== null) {
           return yield* new DatabaseUnsupported({ engine: kind, databaseId, field: "serverId" });
         }
+        yield* checkDependents(kind, databaseId);
         yield* target.assertDeletable;
         // Dokploy removes the service by name, so the delete goes ahead only
         // when a service of that name is the database's own, or none is.

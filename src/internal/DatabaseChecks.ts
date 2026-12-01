@@ -460,6 +460,30 @@ export class DatabasePasswordUnconfirmed extends Data.TaggedError(
   }
 }
 
+/**
+ * Backups or volume backups still reference the database, and Dokploy
+ * would delete them with it, leaving a volume backup's job registered.
+ * Nothing was deleted.
+ */
+export class DatabaseHasDependents extends Data.TaggedError("Dokploy.DatabaseHasDependents")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly backupIds: ReadonlyArray<string>;
+  readonly volumeBackupIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    const listed = [
+      ["backups", this.backupIds],
+      ["volume backups", this.volumeBackupIds],
+    ] as const;
+    const parts = listed
+      .filter(([, ids]) => ids.length > 0)
+      .map(([what, ids]) => `${ids.length} ${what} (${ids.join(", ")})`)
+      .join(" and ");
+    return `The ${this.engine} database ${this.databaseId} still has ${parts}, which Dokploy would delete with it, so nothing was deleted. Destroy them, or delete them in the dashboard, first.`;
+  }
+}
+
 /** Dokploy answered the delete, but still lists the database. */
 export class DatabaseDeleteUnconfirmed extends Data.TaggedError(
   "Dokploy.DatabaseDeleteUnconfirmed",

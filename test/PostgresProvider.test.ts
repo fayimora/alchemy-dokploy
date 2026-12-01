@@ -163,7 +163,11 @@ describe("Postgres create, update and destroy", () => {
       expect(fake.rows.size).toBe(0);
       expect(fake.services.has(db.appName)).toBe(false);
       // No Dokploy call removes a volume: only the row and its service go.
-      expect(fake.sent.some((call) => /volume/i.test(call.procedure))).toBe(false);
+      expect(
+        fake.sent.some(
+          (call) => call.procedure !== "volumeBackups.list" && /volume/i.test(call.procedure),
+        ),
+      ).toBe(false);
     }),
   );
 

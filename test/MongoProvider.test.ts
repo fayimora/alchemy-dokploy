@@ -61,7 +61,11 @@ describe("Mongo", () => {
 
         yield* stack.destroy();
         expect(fake.writes().at(-1)).toBe("mongo.remove");
-        expect(fake.sent.some((call) => /volume/i.test(call.procedure))).toBe(false);
+        expect(
+          fake.sent.some(
+            (call) => call.procedure !== "volumeBackups.list" && /volume/i.test(call.procedure),
+          ),
+        ).toBe(false);
       }),
   );
 

@@ -167,6 +167,8 @@ export const databaseRow = (
       projectId: PROJECT_ID,
       project: { projectId: PROJECT_ID, organizationId: "org-1" },
     },
+    // Dokploy has no backups of Redis, so its row has no list of them.
+    ...(engine === "redis" ? {} : { backups: [] }),
     mounts: [
       {
         mountId: `m-${id}`,
@@ -199,6 +201,8 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   const state = { nodes: 1 as number | undefined, ids: 0, tasks: 0, suffix: "x1y2z3" };
   /** Services whose newest task starts after this many more task listings. */
   const starting = new Map<string, number>();
+  /** Volume backup rows, which name their service by `<engine>Id`. */
+  const volumeBackups: Array<{ volumeBackupId: string } & Record<string, unknown>> = [];
 
   const missing = (procedure: string) => refusal(procedure, 404, shape.notFound);
 
@@ -380,6 +384,11 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       services.delete(row.appName);
       return ok({ ...row });
     },
+    "volumeBackups.list": (_body, url) => {
+      const kind = url.searchParams.get("volumeBackupType");
+      const id = url.searchParams.get("id");
+      return ok(volumeBackups.filter((row) => row[`${kind}Id`] === id));
+    },
     "docker.getConfig": (_body, url) => {
       const asked = url.searchParams.get("containerId") ?? "";
       const service = serviceOf(asked);
@@ -485,6 +494,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     services.clear();
     usedPorts.clear();
     starting.clear();
+    volumeBackups.length = 0;
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     Object.assign(state, { nodes: 1, ids: 0, tasks: 0, suffix: "x1y2z3" });
@@ -495,6 +505,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     services,
     intercepts,
     usedPorts,
+    volumeBackups,
     state,
     writes,
     deploy,
