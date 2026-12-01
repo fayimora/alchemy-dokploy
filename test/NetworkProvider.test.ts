@@ -1,0 +1,542 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Test from "@alchemy.run/test/Vitest";
+import { describe, expect } from "@effect/vitest";
+import * as Provider from "alchemy/Provider";
+import * as State from "alchemy/State";
+import { Cause, Effect, Layer } from "effect";
+import { Target } from "../src/internal/Target.ts";
+import {
+  Network,
+  NetworkProvider,
+  type NetworkAttributes,
+  type NetworkProps,
+} from "../src/Network.ts";
+import { Providers } from "../src/Providers.ts";
+import { refusal, type Reply } from "./fakeDokploy.ts";
+import { lost, type Intercept } from "./fakePostgres.ts";
+import { ok, recordingDokploy } from "./recordingDokploy.ts";
+
+// The Network provider driven by the Alchemy engine, against a fake
+// Dokploy that keeps network rows and Docker networks in memory and
+// answers as Dokploy v0.31.4 does (`probes/fixtures/compose/docker/network.*`):
+// the create leaves the row's `dockerId` null, inspect and remove go by the
+// row's name, and Docker refuses a name it has and a network in use.
+
+interface Row {
+  networkId: string;
+  name: string;
+  dockerId: null;
+  driver: string;
+  internal: boolean;
+  attachable: boolean;
+  enableIPv6: boolean;
+  serverId: string | null;
+}
+
+interface Docker {
+  Id: string;
+  Name: string;
+  Driver: string;
+  Internal: boolean;
+  Attachable: boolean;
+  EnableIPv6: boolean;
+}
+
+const fakeNetworks = () => {
+  const rows = new Map<string, Row>();
+  const docker = new Map<string, Docker>();
+  const inUse = new Set<string>();
+  const intercepts: Record<string, Intercept> = {};
+  let next = 0;
+  const notFound = (procedure: string) => refusal(procedure, 404, "Network not found");
+  const answer = (procedure: string, body: any, url: URL, real: () => Reply) => {
+    const intercept = intercepts[procedure];
+    return intercept === undefined ? real() : intercept(body, url, real);
+  };
+  const idOf = (body: any, url: URL): string =>
+    body?.networkId ?? url.searchParams.get("networkId");
+  const fake = recordingDokploy({
+    "network.create": (body, url) =>
+      answer("network.create", body, url, () => {
+        if (docker.has(body.name)) {
+          return refusal(
+            "network.create",
+            400,
+            `(HTTP code 409) unexpected - network with name ${body.name} already exists `,
+          );
+        }
+        next += 1;
+        const row: Row = {
+          networkId: `net${next}`,
+          name: body.name,
+          dockerId: null,
+          driver: body.driver ?? "bridge",
+          internal: body.internal ?? false,
+          attachable: body.attachable ?? false,
+          enableIPv6: body.enableIPv6 ?? false,
+          serverId: null,
+        };
+        rows.set(row.networkId, row);
+        docker.set(row.name, {
+          Id: `docker${next}`,
+          Name: row.name,
+          Driver: row.driver,
+          Internal: row.internal,
+          Attachable: row.attachable,
+          EnableIPv6: row.enableIPv6,
+        });
+        return ok(row);
+      }),
+    "network.one": (body, url) =>
+      answer("network.one", body, url, () => {
+        const row = rows.get(idOf(body, url));
+        return row === undefined ? notFound("network.one") : ok(row);
+      }),
+    "network.all": (body, url) =>
+      answer("network.all", body, url, () =>
+        ok([...rows.values()].filter((row) => row.serverId === null)),
+      ),
+    "network.inspect": (body, url) =>
+      answer("network.inspect", body, url, () => {
+        const row = rows.get(idOf(body, url));
+        if (row === undefined) return notFound("network.inspect");
+        const network = docker.get(row.name);
+        return network === undefined
+          ? refusal(
+              "network.inspect",
+              400,
+              `(HTTP code 404) no such network - network ${row.name} not found `,
+            )
+          : ok(network);
+      }),
+    "network.remove": (body, url) =>
+      answer("network.remove", body, url, () => {
+        const row = rows.get(idOf(body, url));
+        if (row === undefined) return notFound("network.remove");
+        if (inUse.has(row.name)) {
+          return refusal(
+            "network.remove",
+            400,
+            `(HTTP code 403) unexpected - error while removing network: network ${row.name} has active endpoints (name:"box-1" id:"6fd26dafb19f") `,
+          );
+        }
+        docker.delete(row.name);
+        rows.delete(row.networkId);
+        return ok(row);
+      }),
+  });
+  const writes = () =>
+    fake.sent
+      .filter((call) => call.procedure === "network.create" || call.procedure === "network.remove")
+      .map((call) => `${call.procedure} ${call.body.name ?? call.body.networkId}`);
+  const reset = () => {
+    rows.clear();
+    docker.clear();
+    inUse.clear();
+    for (const key of Object.keys(intercepts)) delete intercepts[key];
+    fake.sent.length = 0;
+    next = 0;
+  };
+  /** A network someone else made, row and Docker network. */
+  const foreign = (name: string) => {
+    next += 1;
+    rows.set(`net${next}`, {
+      networkId: `net${next}`,
+      name,
+      dockerId: null,
+      driver: "bridge",
+      internal: false,
+      attachable: true,
+      enableIPv6: false,
+      serverId: null,
+    });
+    docker.set(name, {
+      Id: `docker${next}`,
+      Name: name,
+      Driver: "bridge",
+      Internal: false,
+      Attachable: true,
+      EnableIPv6: false,
+    });
+  };
+  return { ...fake, rows, docker, inUse, intercepts, writes, reset, foreign };
+};
+
+const fake = fakeNetworks();
+
+const { test } = Test.make({
+  providers: Layer.effect(Providers, Provider.collection([Network])).pipe(
+    Layer.provide(NetworkProvider()),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(fake.layer),
+  ) as never,
+});
+
+const declare = (props: NetworkProps = {}) => Network("Shared", props);
+
+/** Answer the next request to `procedure` with `answer`. */
+const once = (procedure: string, answer: Intercept) => {
+  fake.intercepts[procedure] = (body, url, real) => {
+    delete fake.intercepts[procedure];
+    return answer(body, url, real);
+  };
+};
+
+/** Dokploy applied the request, and its answer was lost. */
+const appliedThenLost: Intercept = (_body, _url, real) => {
+  real();
+  return lost;
+};
+
+type StateRow = { readonly status: string; readonly attr: any };
+
+const recorded = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({
+      stack: stack.name,
+      stage: stack.stage,
+      fqn: "Shared",
+    })) as unknown as StateRow | undefined;
+  });
+
+/** The error the delete of `Shared` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
+
+/** The deploy's own error, out of the engine's wrapping when it has one. */
+const deployFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.flip(effect), (error: any) =>
+    error?.failures === undefined ? error : (Cause.squash(error.failures[0].cause) as any),
+  );
+
+describe("Network create and replacement", () => {
+  test.provider("creates a generated name, inspects it and records Docker's id", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const network = yield* stack.deploy(declare());
+      expect(network.name).toMatch(/^[a-z0-9-]+-[0-9a-f]{8}$/);
+      expect(fake.bodies("network.create")).toEqual([
+        {
+          name: network.name,
+          driver: "bridge",
+          internal: false,
+          attachable: true,
+          enableIPv6: false,
+        },
+      ]);
+      expect(network).toMatchObject({
+        networkId: "net1",
+        dockerId: "docker1",
+        driver: "bridge",
+        internal: false,
+        attachable: true,
+        ipv6: false,
+        generatedName: true,
+      } satisfies Partial<NetworkAttributes>);
+      expect(fake.rows.get("net1")!.dockerId).toBeNull();
+
+      const before = fake.writes().length;
+      yield* stack.deploy(declare());
+      expect(fake.writes()).toHaveLength(before);
+
+      yield* stack.destroy();
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+      expect(fake.rows.size).toBe(0);
+      expect(fake.docker.size).toBe(0);
+    }),
+  );
+
+  test.provider("replaces on any change, the new network before the old one goes", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(declare());
+      const second = yield* stack.deploy(declare({ internal: true }));
+      expect(second.networkId).toBe("net2");
+      expect(second.name).not.toBe(first.name);
+      expect(second.internal).toBe(true);
+      expect(fake.writes()).toEqual([
+        `network.create ${first.name}`,
+        `network.create ${second.name}`,
+        "network.remove net1",
+      ]);
+    }),
+  );
+
+  test.provider("replaces a network whose row is gone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(declare());
+      fake.rows.delete(first.networkId);
+      fake.docker.delete(first.name);
+      const second = yield* stack.deploy(declare());
+      expect(second.networkId).toBe("net2");
+    }),
+  );
+
+  test.provider("refuses to replace a network whose name the props set", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const name = "alchemy-test-shared";
+      const first = yield* stack.deploy(declare({ name }));
+      expect(first).toMatchObject({ name, generatedName: false });
+      const error = yield* deployFailure(stack.deploy(declare({ name, attachable: false })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementRefused",
+        networkName: name,
+        reason: "fixed-name",
+      });
+      expect(fake.writes()).toEqual([`network.create ${name}`]);
+      // Moving to a generated name replaces it.
+      const second = yield* stack.deploy(declare());
+      expect(second.generatedName).toBe(true);
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+    }),
+  );
+
+  test.provider("records what Docker reports and replaces a mismatch on the next deploy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("network.create", (body, _url, real) => {
+        const reply = real();
+        fake.docker.get(body.name)!.Attachable = false;
+        return reply;
+      });
+      const error = yield* deployFailure(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkConfigMismatch",
+        networkId: "net1",
+        setting: "attachable",
+      });
+      expect((yield* recorded(stack))!.attr).toMatchObject({
+        networkId: "net1",
+        attachable: false,
+      });
+      const second = yield* stack.deploy(declare());
+      expect(second).toMatchObject({ networkId: "net2", attachable: true });
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+    }),
+  );
+});
+
+describe("Network props", () => {
+  const refused: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+    ["name", { name: "dokploy-network" }],
+    ["name", { name: "bridge" }],
+    ["name", { name: "docker_gwbridge" }],
+    ["name", { name: "-leading-dash" }],
+    ["name", { name: "with space" }],
+    ["name", { name: "" }],
+    ["driver", { driver: "macvlan" }],
+    ["networkId", { networkId: "net9" }],
+  ];
+  for (const [field, props] of refused) {
+    test.provider(`refuses ${JSON.stringify(props)} before any write`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const error = yield* deployFailure(stack.deploy(declare(props as NetworkProps)));
+        expect(error).toMatchObject({ _tag: "Dokploy.InvalidNetworkProps", field });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+});
+
+describe("Network ownership", () => {
+  test.provider("never claims a network that already has the name the props set", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.foreign("alchemy-test-taken");
+      const error = yield* deployFailure(stack.deploy(declare({ name: "alchemy-test-taken" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkNameTaken",
+        networkName: "alchemy-test-taken",
+      });
+      expect((yield* recorded(stack))?.attr).toBeUndefined();
+      yield* stack.destroy();
+      expect(fake.rows.has("net1")).toBe(true);
+      expect(fake.writes()).toEqual(["network.create alchemy-test-taken"]);
+    }),
+  );
+
+  test.provider("never recovers an interrupted create of a name the props set", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("network.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-fixed" })));
+      expect((yield* recorded(stack))?.attr).toBeUndefined();
+      const error = yield* deployFailure(stack.deploy(declare({ name: "alchemy-test-fixed" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.NetworkNameTaken" });
+      yield* stack.destroy();
+      expect(fake.rows.has("net1")).toBe(true);
+    }),
+  );
+
+  test.provider("checkpoints the generated name and recovers a lost create by it alone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("network.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const pending = (yield* recorded(stack))!.attr;
+      expect(pending).toMatchObject({ generatedName: true });
+      expect(pending.networkId).toBeUndefined();
+      expect(fake.rows.get("net1")!.name).toBe(pending.name);
+      // Another network with the same base name but another suffix is not it.
+      fake.foreign(pending.name.replace(/-[0-9a-f]{8}$/, "-00000000"));
+      const network = yield* stack.deploy(declare());
+      expect(network).toMatchObject({ networkId: "net1", name: pending.name, dockerId: "docker1" });
+      expect(fake.bodies("network.create")).toHaveLength(1);
+    }),
+  );
+
+  test.provider("creates the checkpointed name when the lost create never arrived", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("network.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const pending = (yield* recorded(stack))!.attr;
+      const network = yield* stack.deploy(declare());
+      expect(network.name).toBe(pending.name);
+      expect(fake.bodies("network.create").map((body) => body.name)).toEqual([
+        pending.name,
+        pending.name,
+      ]);
+    }),
+  );
+
+  test.provider("replaces the network a lost create made when the props change", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("network.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const pending = (yield* recorded(stack))!.attr;
+      const network = yield* stack.deploy(declare({ internal: true }));
+      expect(network).toMatchObject({ networkId: "net2", internal: true });
+      expect(network.name).not.toBe(pending.name);
+      expect(fake.writes()).toEqual([
+        `network.create ${pending.name}`,
+        `network.create ${network.name}`,
+        "network.remove net1",
+      ]);
+    }),
+  );
+
+  test.provider("reads nothing of a network whose state names another target", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const state = yield* yield* State.State;
+      const key = { stack: stack.name, stage: stack.stage, fqn: "Shared" };
+      const row = (yield* state.get(key)) as any;
+      const target = { ...row.attr.target, organizationId: "org-2" };
+      yield* state.set({ ...key, value: { ...row, attr: { ...row.attr, target } } });
+      const before = fake.sent.length;
+      expect(yield* deployFailure(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.TargetMismatch",
+      });
+      expect(yield* destroyFailure(stack)).toMatchObject({ _tag: "Dokploy.TargetMismatch" });
+      const network = fake.sent
+        .slice(before)
+        .filter((call) => call.procedure.startsWith("network."));
+      expect(network).toEqual([]);
+      yield* state.set({ ...key, value: row });
+    }),
+  );
+
+  test.provider("destroys the network a lost create made, found by its generated name", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("network.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+    }),
+  );
+});
+
+describe("Network delete", () => {
+  const witnesses: ReadonlyArray<readonly [string, (network: NetworkAttributes) => void, string]> =
+    [
+      [
+        "a Docker network of the same name with another id",
+        (network) => {
+          fake.docker.get(network.name)!.Id = "docker-other";
+        },
+        "docker-id",
+      ],
+      [
+        "a row renamed",
+        (network) => {
+          fake.rows.get(network.networkId)!.name = "alchemy-test-renamed";
+        },
+        "name",
+      ],
+      [
+        "no Docker network with the name",
+        (network) => {
+          fake.docker.delete(network.name);
+        },
+        "docker-missing",
+      ],
+      [
+        "a row on a remote server",
+        (network) => {
+          fake.rows.get(network.networkId)!.serverId = "server-1";
+        },
+        "server",
+      ],
+    ];
+  for (const [what, change, reason] of witnesses) {
+    test.provider(`removes nothing for ${what}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const network = yield* stack.deploy(declare());
+        change(network);
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkOwnershipChanged",
+          networkId: network.networkId,
+          reason,
+        });
+        expect(fake.writes().filter((write) => write.startsWith("network.remove"))).toEqual([]);
+        // Once the row is deleted by hand, destroy forgets it.
+        fake.rows.delete(network.networkId);
+        yield* stack.destroy();
+      }),
+    );
+  }
+
+  test.provider("refuses while containers use it and keeps the row", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const network = yield* stack.deploy(declare());
+      fake.inUse.add(network.name);
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.NetworkInUse", networkId: network.networkId });
+      expect(error.message).not.toContain("box-1");
+      expect(fake.rows.has(network.networkId)).toBe(true);
+      fake.inUse.clear();
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
+
+  test.provider("fails when the row is still there after the removal", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const network = yield* stack.deploy(declare());
+      once("network.remove", () => ok({ networkId: network.networkId }));
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkDeleteUnconfirmed",
+        networkId: network.networkId,
+      });
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
+});

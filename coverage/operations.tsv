@@ -312,15 +312,15 @@ dockerVolume.writeVolumeFile	POST	writeDockerVolumeFile	binding	yes	Write file c
 dockerVolume.deleteVolumeFile	POST	deleteDockerVolumeFile	binding	yes	Delete file/path contents, not the volume object.	missing
 dockerVolume.getVolumeConfig	GET	getDockerVolumeConfig	resource-lifecycle	yes	Read external volume by name and host.	missing
 dockerVolume.removeVolume	POST	removeDockerVolume	resource-lifecycle	yes	Optional explicit destroy of an adopted volume; default retain.	missing
-network.all	GET	listNetworks	resource-lifecycle	yes	Enumerate rows per org/host.	missing
-network.one	GET	getNetwork	resource-lifecycle	yes	Read Dokploy row.	missing
-network.create	POST	createNetwork	resource-lifecycle	yes	Create row and backing Docker network.	missing
+network.all	GET	listNetworks	resource-lifecycle	yes	Enumerate rows per org/host.	tested
+network.one	GET	getNetwork	resource-lifecycle	yes	Read Dokploy row.	tested
+network.create	POST	createNetwork	resource-lifecycle	yes	Create row and backing Docker network.	tested
 network.networksToSync	GET	getNetworksToSync	resource-lifecycle	yes	Discover adoption and backing ID/missing drift.	missing
 network.import	POST	importNetwork	resource-lifecycle	yes	Register extant Docker networks.	missing
-network.inspect	GET	inspectNetwork	resource-lifecycle	yes	Read backing Docker network for drift.	missing
+network.inspect	GET	inspectNetwork	resource-lifecycle	yes	Read backing Docker network for drift.	tested
 network.recreate	POST	recreateNetwork	action	yes	Repair missing Docker network from stored config.	missing
 network.resync	POST	resyncNetwork	resource-lifecycle	yes	Adopt observed Docker config into row.	missing
-network.remove	POST	deleteNetwork	resource-lifecycle	yes	Remove Docker network then row.	missing
+network.remove	POST	deleteNetwork	resource-lifecycle	yes	Remove Docker network then row.	tested
 dockerImage.getImages	GET	getDockerImages	internal	yes	Host cache inventory, no managed image resource.	missing
 dockerImage.getImageConfig	GET	getDockerImageConfig	internal	yes	Inspect cached image metadata for diagnosis.	missing
 dockerImage.removeImage	POST	removeDockerImage	internal	yes	Host cache eviction, not service/image-ref deletion.	missing

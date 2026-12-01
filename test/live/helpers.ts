@@ -8,6 +8,7 @@ import * as ApplicationApi from "../../src/api/application.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as EnvironmentApi from "../../src/api/environment.ts";
+import * as NetworkApi from "../../src/api/network.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as TagApi from "../../src/api/tag.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
@@ -53,9 +54,10 @@ const removeTag = (tagId: string) =>
   TagApi.remove(tagId).pipe(Effect.catchTag("Dokploy.NotFoundOrNotPermitted", () => Effect.void));
 
 /**
- * Remove every tag and project whose name starts with {@link TEST_PREFIX},
- * with the applications, databases and Compose services in those projects,
- * after checking the target, and the ownership markers of those projects. A
+ * Remove every tag, project and network whose name starts with
+ * {@link TEST_PREFIX}, with the applications, databases and Compose services
+ * in those projects, after checking the target, and the ownership markers
+ * of those projects. A
  * marker whose project no longer exists marks nothing, so it goes too.
  * {@link liveTest} runs it before and after each live file's tests.
  */
@@ -106,6 +108,19 @@ export const removeLeftovers = Effect.gen(function* () {
       Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.void),
     ),
   );
+  // A network goes once no container uses it, which a Compose's removal
+  // leaves to Dokploy to bring about after it answers.
+  const networks = (yield* NetworkApi.all()).filter((network) => isTestName(network.name));
+  yield* Effect.forEach(networks, (network) =>
+    NetworkApi.remove(network.networkId).pipe(
+      Effect.catchTag("Dokploy.NetworkNotFound", () => Effect.void),
+      Effect.retry({
+        schedule: Schedule.spaced("1 second"),
+        times: 60,
+        while: (error) => error._tag === "Dokploy.NetworkInUse",
+      }),
+    ),
+  );
   yield* Effect.forEach(projects, (project) =>
     ProjectApi.remove(project.projectId).pipe(
       Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.void),
@@ -124,6 +139,7 @@ export const removeLeftovers = Effect.gen(function* () {
     applications: applications.length,
     databases: databases.length,
     composes: composes.length,
+    networks: networks.length,
   };
 });
 

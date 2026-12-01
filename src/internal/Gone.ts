@@ -18,6 +18,7 @@ export class ObjectGone extends Data.TaggedError("Dokploy.ObjectGone")<{
     | "domain"
     | "compose"
     | "schedule"
+    | "network"
     | Engine;
   readonly id: string;
   /**

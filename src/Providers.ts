@@ -13,6 +13,7 @@ import { transport } from "./internal/Transport.ts";
 import { MariaDB, MariaDBProvider } from "./MariaDB.ts";
 import { Mongo, MongoProvider } from "./Mongo.ts";
 import { MySQL, MySQLProvider } from "./MySQL.ts";
+import { Network, NetworkProvider } from "./Network.ts";
 import { Postgres, PostgresProvider } from "./Postgres.ts";
 import { Project, ProjectProvider } from "./Project.ts";
 import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
@@ -62,6 +63,7 @@ export const providers = () =>
       Redis,
       Compose,
       Schedule,
+      Network,
     ]),
   ).pipe(
     Layer.provide(
@@ -79,6 +81,7 @@ export const providers = () =>
         RedisProvider(),
         ComposeProvider(),
         ScheduleProvider(),
+        NetworkProvider(),
       ),
     ),
     Layer.provideMerge(apiClients()),

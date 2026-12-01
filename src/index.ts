@@ -269,3 +269,17 @@ export {
   ScheduleWriteNotApplied,
 } from "./Schedule.ts";
 export { ScheduleNotFound } from "./api/schedule.ts";
+export {
+  InvalidNetworkProps,
+  Network,
+  NetworkConfigMismatch,
+  NetworkDeleteUnconfirmed,
+  NetworkOwnershipAmbiguous,
+  NetworkOwnershipChanged,
+  NetworkRenameUnsupported,
+  NetworkReplacementRefused,
+  NetworkTypeChanged,
+  type NetworkAttributes,
+  type NetworkProps,
+} from "./Network.ts";
+export { NetworkInUse, NetworkNameTaken, NetworkNotFound } from "./api/network.ts";
