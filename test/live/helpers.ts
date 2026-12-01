@@ -7,6 +7,7 @@ import { Cause, Effect, Exit, Redacted, Schedule } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
+import * as DestinationApi from "../../src/api/destination.ts";
 import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as NetworkApi from "../../src/api/network.ts";
 import * as ProjectApi from "../../src/api/project.ts";
@@ -54,10 +55,10 @@ const removeTag = (tagId: string) =>
   TagApi.remove(tagId).pipe(Effect.catchTag("Dokploy.NotFoundOrNotPermitted", () => Effect.void));
 
 /**
- * Remove every tag, project and network whose name starts with
- * {@link TEST_PREFIX}, with the applications, databases and Compose services
- * in those projects, after checking the target, and the ownership markers
- * of those projects. A
+ * Remove every tag, project, network and backup destination whose name
+ * starts with {@link TEST_PREFIX}, with the applications, databases and
+ * Compose services in those projects, after checking the target, and the
+ * ownership markers of those projects. A
  * marker whose project no longer exists marks nothing, so it goes too.
  * {@link liveTest} runs it before and after each live file's tests.
  */
@@ -126,6 +127,15 @@ export const removeLeftovers = Effect.gen(function* () {
       Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.void),
     ),
   );
+  // Dokploy deletes the backups that write to a destination with it.
+  const destinations = (yield* DestinationApi.all()).filter((destination) =>
+    isTestName(destination.name),
+  );
+  yield* Effect.forEach(destinations, (destination) =>
+    DestinationApi.remove(destination.destinationId).pipe(
+      Effect.catchTag("Dokploy.DestinationNotFound", () => Effect.void),
+    ),
+  );
   const remaining = new Set((yield* ProjectApi.all()).map((project) => project.projectId));
   const tags = (yield* TagApi.all()).filter((tag) => {
     if (isTestName(tag.name)) return true;
@@ -140,6 +150,7 @@ export const removeLeftovers = Effect.gen(function* () {
     databases: databases.length,
     composes: composes.length,
     networks: networks.length,
+    destinations: destinations.length,
   };
 });
 
