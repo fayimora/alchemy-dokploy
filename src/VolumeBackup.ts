@@ -11,7 +11,13 @@ import * as DestinationApi from "./api/destination.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
-import { folderOf, overlap, storageOf, type Storage } from "./internal/BackupFolder.ts";
+import {
+  bucketNameOf,
+  folderOf,
+  overlap,
+  storageOf,
+  type Storage,
+} from "./internal/BackupFolder.ts";
 import { readInventory } from "./internal/BackupInventory.ts";
 import {
   isOwnContainer,
@@ -185,6 +191,8 @@ export class VolumeBackupInvalidProps extends Data.TaggedError("Dokploy.VolumeBa
  *   nothing.
  * - `destination-endpoint`: the destination's endpoint has user info, a
  *   query or a fragment, which Dokploy writes to its logs as they are.
+ * - `destination-bucket`: the destination's bucket field names no bucket,
+ *   so its folder cannot be compared with other backups'.
  * - `move`: the volume backup would move to another Compose, service or
  *   volume in place.
  * - `retained`: an older generation that `RemovalPolicy.retain()` keeps
@@ -199,6 +207,7 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
     | "unmanaged"
     | "destination-flags"
     | "destination-endpoint"
+    | "destination-bucket"
     | "move"
     | "retained";
   /** The volume backup id, or the Compose's or the destination's for the reasons about them. */
@@ -218,9 +227,11 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
       case "unmanaged":
         return `Dokploy Compose ${id} holds no ownership marker of an Alchemy stack, so no volume backup was written for it. A volume backup reads only a volume of a Compose an Alchemy stack manages.`;
       case "destination-flags":
-        return `Dokploy destination ${id} appends extra rclone flags to every upload, which could make a run report success and upload nothing, so nothing was written. Use a destination without extra flags.`;
+        return `Dokploy destination ${id} appends extra rclone flags to every upload, which could make a run report success and upload nothing, so nothing was written. Use a destination without extra flags; a volume backup already scheduled on it keeps running until the destination is fixed or the volume backup destroyed.`;
       case "destination-endpoint":
-        return `Dokploy destination ${id} has user info, a query or a fragment in its endpoint, which Dokploy writes to its logs as they are, so nothing was written. Use a destination whose endpoint has none.`;
+        return `Dokploy destination ${id} has user info, a query or a fragment in its endpoint, which Dokploy writes to its logs as they are, so nothing was written. Use a destination whose endpoint has none; a volume backup already scheduled on it keeps running until the destination is fixed or the volume backup destroyed.`;
+      case "destination-bucket":
+        return `Dokploy destination ${id} names no bucket in its bucket field, so its folder cannot be checked against other backups' and nothing was written. Set a bucket name on the destination.`;
       case "move":
         return `Dokploy volume backup ${id} would move to another Compose, service or volume in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
       case "retained":
@@ -751,8 +762,9 @@ interface Admitted {
 }
 
 /**
- * Fail unless the destination appends no extra rclone flags and its
- * endpoint has no user info, query or fragment.
+ * Fail unless the destination appends no extra rclone flags, its
+ * endpoint has no user info, query or fragment, and its bucket field
+ * names a bucket.
  */
 const checkDestination = (destination: DestinationApi.DestinationRow) => {
   const id = destination.destinationId;
@@ -761,6 +773,9 @@ const checkDestination = (destination: DestinationApi.DestinationRow) => {
   }
   if (destination.hasUnsafeEndpoint) {
     return Effect.fail(new VolumeBackupUnsupported({ reason: "destination-endpoint", id }));
+  }
+  if (bucketNameOf(destination.bucket) === "") {
+    return Effect.fail(new VolumeBackupUnsupported({ reason: "destination-bucket", id }));
   }
   return Effect.void;
 };
@@ -1037,9 +1052,10 @@ export const VolumeBackupProvider = () =>
       if (!isResolved(news)) return undefined;
       const desired = yield* checkProps(news as VolumeBackupProps);
       if (yield* drifted(recorded, desired)) return { action: "update" as const };
-      // Nothing to write, but a backup made since the last deploy could
-      // share the folder.
+      // Nothing to write, but the destination may have changed since the
+      // last deploy, and a backup made since then could share the folder.
       const destination = yield* DestinationApi.one(desired.destinationId);
+      yield* checkDestination(destination);
       yield* checkFolder(
         storageOf(destination),
         recorded.composeAppName,

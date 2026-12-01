@@ -992,6 +992,12 @@ describe("VolumeBackup refusals before any write", () => {
       "destination-endpoint",
       "dest1",
     ],
+    [
+      "a destination whose bucket field names no bucket",
+      () => fake.addDestination("dest1", { bucket: "/" }),
+      "destination-bucket",
+      "dest1",
+    ],
   ] as const) {
     test.provider(`refuses ${title}`, (stack) =>
       Effect.gen(function* () {
@@ -1038,6 +1044,24 @@ describe("VolumeBackup refusals before any write", () => {
       }),
     );
   }
+
+  test.provider(
+    "refuses a deploy with nothing to change once the destination's endpoint holds a key",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        const writes = fake.writes();
+        fake.destinations.get("dest1")!.endpoint = `http://minio.invalid:9000/?key=${CANARY}`;
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ reason: "destination-endpoint", id: "dest1" });
+        expect(String(error.message)).not.toContain(CANARY);
+        expect(fake.writes()).toEqual(writes);
+        // Destroy stays open.
+        yield* stack.destroy();
+        expect([...fake.volumeBackups.keys()]).toEqual([]);
+      }),
+  );
 
   test.provider("refuses a folder inside another's through a path in its bucket", (stack) =>
     Effect.gen(function* () {
