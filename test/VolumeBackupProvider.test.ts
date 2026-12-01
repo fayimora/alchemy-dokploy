@@ -1031,6 +1031,9 @@ describe("VolumeBackup refusals before any write", () => {
         setup();
         const error = yield* Effect.flip(stack.deploy(declare()));
         expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupFolderAtRisk", ...expected });
+        expect(error.message).toContain(
+          "Point this volume backup at a destination whose bucket, or folder in its bucket field, does not overlap theirs",
+        );
         expect(fake.writes()).toEqual([]);
       }),
     );

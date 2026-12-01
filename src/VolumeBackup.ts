@@ -288,7 +288,8 @@ export class VolumeBackupNotMounted extends Data.TaggedError("Dokploy.VolumeBack
  * Another backup the organization holds writes to the same storage, in a
  * folder that equals, contains or sits inside this volume backup's, so its
  * retention, now or once someone turns it on, could delete this volume
- * backup's tars, or this one's theirs. Nothing was written.
+ * backup's tars. This volume backup keeps every file, so it deletes none of
+ * theirs. Nothing was written.
  */
 export class VolumeBackupFolderAtRisk extends Data.TaggedError("Dokploy.VolumeBackupFolderAtRisk")<{
   readonly backupIds: ReadonlyArray<string>;
@@ -303,7 +304,7 @@ export class VolumeBackupFolderAtRisk extends Data.TaggedError("Dokploy.VolumeBa
       .filter(([, ids]) => ids.length > 0)
       .map(([what, ids]) => `${what} ${ids.join(", ")}`)
       .join(" and ");
-    return `Dokploy ${parts} write to the same storage in a folder that overlaps this volume backup's, so nothing was written. Give them their own prefix or destination in the dashboard, or use another destination.`;
+    return `Dokploy ${parts} write to the same storage in a folder that overlaps this volume backup's, so nothing was written. Point this volume backup at a destination whose bucket, or folder in its bucket field, does not overlap theirs, or move them to one in the dashboard.`;
   }
 }
 
