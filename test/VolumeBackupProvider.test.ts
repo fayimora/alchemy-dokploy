@@ -733,6 +733,36 @@ describe("VolumeBackup target changes", () => {
     }),
   );
 
+  test.provider("refuses at plan retain() added alone while an old generation runs", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const moved = declare({ volume: "long" });
+      yield* stack.deploy(declare());
+      // The replacement is made and enabled, and the disable of the old one
+      // is lost before Dokploy applies it.
+      fake.intercepts["volumeBackups.update"] = (body, _url, real) => {
+        if (body.volumeBackupId !== "vb1") return real();
+        delete fake.intercepts["volumeBackups.update"];
+        return lost;
+      };
+      yield* Effect.flip(stack.deploy(moved));
+      expect([...fake.jobs].sort()).toEqual(["vb1", "vb2"]);
+      const before = fake.writes();
+      const error = yield* Effect.flip(stack.deploy(moved.pipe(RemovalPolicy.retain())));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupUnsupported",
+        reason: "retained",
+        id: "vb1",
+      });
+      expect(fake.writes()).toEqual(before);
+      expect((yield* recorded(stack))!.status).toBe("replaced");
+      // Without retain() the old one is disabled and deleted.
+      yield* stack.deploy(moved);
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb2"]);
+      expect([...fake.jobs]).toEqual(["vb2"]);
+    }),
+  );
+
   test.provider("updates a retained volume backup that stays on its volume", (stack) =>
     Effect.gen(function* () {
       reset();

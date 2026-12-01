@@ -1040,6 +1040,13 @@ export const VolumeBackupProvider = () =>
         }
         return replace;
       }
+      // An older generation still there, now under retain(), would be
+      // dropped from state still running once this one settles, even
+      // when nothing else changed.
+      const retained = yield* retainedGeneration(fqn);
+      if (retained !== undefined) {
+        return yield* new VolumeBackupUnsupported({ reason: "retained", id: retained });
+      }
       if (recorded.volumeBackupId === undefined) return undefined;
       if (!(yield* volumeBackupExists(recorded))) return replace;
       if (!isResolved(news)) return undefined;
