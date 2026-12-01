@@ -1012,6 +1012,7 @@ describe("Backup actions", () => {
   for (const [title, change, expected] of [
     ["whose customName changed", { customName: "other" }, { reason: "marker" }],
     ["moved to another folder", { prefix: "elsewhere" }, { reason: "prefix" }],
+    ["that dumps another database by name", { database: "other" }, { reason: "database" }],
     ["with a retention count", { keepLatestCount: 1 }, { reason: "retention" }],
   ] as const) {
     test.provider(`runs and lists nothing for a backup ${title}`, (stack) =>
@@ -1027,6 +1028,23 @@ describe("Backup actions", () => {
       }),
     );
   }
+
+  test.provider("runs and lists nothing for a backup moved to another destination", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      fake.addDestination("dest2", { bucket: "alchemy-test-other" });
+      fake.backups.get("bk1")!.destinationId = "dest2";
+      for (const action of [runBackup(backup), listBackupFiles(backup)]) {
+        const error = yield* Effect.flip(act(action as Effect.Effect<unknown, any, any>));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.BackupOwnershipChanged",
+          reason: "destination",
+        });
+      }
+      expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+    }),
+  );
 
   test.provider("runs and lists nothing once the destination has extra flags", (stack) =>
     Effect.gen(function* () {

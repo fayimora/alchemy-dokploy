@@ -266,17 +266,19 @@ export class BackupOwnershipAmbiguous extends Data.TaggedError("Dokploy.BackupOw
 /**
  * The row no longer holds the `customName`, the database or the folder
  * state recorded, so it is not shown to be this resource's. Nothing was
- * changed.
+ * changed. An action also needs the recorded database name (`database`)
+ * and destination (`destination`).
  */
 export class BackupOwnershipChanged extends Data.TaggedError("Dokploy.BackupOwnershipChanged")<{
   readonly backupId: string;
-  readonly reason: "marker" | "database" | "prefix";
+  readonly reason: "marker" | "database" | "prefix" | "destination";
 }> {
   override get message() {
     const what = {
       marker: "its customName no longer holds this resource's marker",
       database: "it dumps another database than the one recorded",
       prefix: "it writes to another folder than the one recorded",
+      destination: "it writes to another destination than the one recorded",
     }[this.reason];
     return `Dokploy backup ${this.backupId} is not shown to be this resource's: ${what}. Nothing was changed. Check it in the dashboard.`;
   }

@@ -40,9 +40,10 @@ export interface BackupRun {
 
 /**
  * Fail unless the live row is the one `backup` describes: it holds the
- * exact marker, dumps the same database to the same folder, and keeps
- * every file. Its destination must pass `checkDestination`, and no other
- * backup may write to a folder that overlaps its own.
+ * exact marker, dumps the same database, by server and by name, to the
+ * same destination and folder, and keeps every file. Its destination must
+ * pass `checkDestination`, and no other backup may write to a folder that
+ * overlaps its own.
  */
 const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
   yield* (yield* Target).bind(backup.target);
@@ -52,8 +53,15 @@ const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
     return yield* new BackupOwnershipChanged({ backupId, reason: "marker" });
   }
   const { engine, id } = databaseOf(backup.database);
-  if (live.databaseType !== engine || live[`${engine}Id`] !== id) {
+  if (
+    live.databaseType !== engine ||
+    live[`${engine}Id`] !== id ||
+    live.database !== backup.databaseName
+  ) {
     return yield* new BackupOwnershipChanged({ backupId, reason: "database" });
+  }
+  if (live.destinationId !== backup.destinationId) {
+    return yield* new BackupOwnershipChanged({ backupId, reason: "destination" });
   }
   if (live.prefix !== backup.prefix) {
     return yield* new BackupOwnershipChanged({ backupId, reason: "prefix" });
