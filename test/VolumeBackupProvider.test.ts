@@ -30,7 +30,7 @@ import {
   type Intercept,
 } from "./fakeVolumeBackup.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
-import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
+import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
 // The VolumeBackup provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps volume backups, the Compose rows they read and
@@ -1164,16 +1164,13 @@ describe("VolumeBackup secrets", () => {
         fake.addCompose("cmp1", { env: `SECRET=${CANARY}` });
         const { logger, logged } = recordingLogger();
         const traced = recordingTracer();
+        const debug = Layer.mergeAll(
+          Logger.layer([logger]),
+          Layer.succeed(References.MinimumLogLevel, "Debug"),
+          yield* telemetryDebug,
+        );
         const telemetry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-          effect.pipe(
-            Effect.withTracer(traced.tracer),
-            Effect.provide(
-              Layer.mergeAll(
-                Logger.layer([logger]),
-                Layer.succeed(References.MinimumLogLevel, "Debug"),
-              ),
-            ),
-          );
+          effect.pipe(Effect.withTracer(traced.tracer), Effect.provide(debug));
         // Refused before the create, so it replaces nothing.
         const undeclared = yield* telemetry(Effect.flip(stack.deploy(declare({ volume: "nope" }))));
         expect(undeclared._tag).toBe("Dokploy.VolumeBackupVolumeUndeclared");
@@ -1194,7 +1191,7 @@ describe("VolumeBackup secrets", () => {
         yield* telemetry(stack.destroy());
         for (const text of [
           JSON.stringify(State.encodeState(backup)),
-          JSON.stringify(checkpoint),
+          JSON.stringify(State.encodeState(checkpoint)),
           ...[lostError, undeclared, notApplied].flatMap((error) => [
             JSON.stringify(error),
             String(error.message),
