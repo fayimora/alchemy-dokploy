@@ -36,13 +36,24 @@ const { test } = Test.make({
 
 const ENV_CANARY = "envcanary-5d1f";
 
-/** A fresh instance with Compose `cmp1` and `cmp2` and application `app1`, all local. */
+/** The marker another stack's resource left on the workload `id`. */
+const managed = (id: string) =>
+  workloadMarker({ stack: "other-stack", stage: "prod", logicalId: "Web" }, "created", id);
+
+/**
+ * A fresh instance with Compose `cmp1` and `cmp2` and application `app1`,
+ * all local, all managed by another stack.
+ */
 const reset = () => {
   fake.reset();
   for (const id of ["cmp1", "cmp2"]) {
-    fake.composes.set(id, { serverId: null, env: `SECRET=${ENV_CANARY}` });
+    fake.composes.set(id, { serverId: null, env: `SECRET=${ENV_CANARY}`, marker: managed(id) });
   }
-  fake.applications.set("app1", { serverId: null, env: `SECRET=${ENV_CANARY}` });
+  fake.applications.set("app1", {
+    serverId: null,
+    env: `SECRET=${ENV_CANARY}`,
+    marker: managed("app1"),
+  });
 };
 
 const props = (change: Partial<ScheduleProps> = {}): ScheduleProps => ({
@@ -356,7 +367,7 @@ describe("Schedule workload changes", () => {
     Effect.gen(function* () {
       reset();
       yield* stack.deploy(declare());
-      fake.composes.set("cmp2", { serverId: "srv1", env: "" });
+      fake.composes.set("cmp2", { serverId: "srv1", env: "", marker: managed("cmp2") });
       const error = yield* Effect.flip(
         stack.deploy(declare({ workload: { composeId: "cmp2", service: "box" } })),
       );
@@ -441,12 +452,48 @@ describe("Schedule refusals before any write", () => {
   test.provider("refuses a workload on a remote server", (stack) =>
     Effect.gen(function* () {
       reset();
-      fake.applications.set("app1", { serverId: "srv1", env: "" });
+      fake.applications.set("app1", { serverId: "srv1", env: "", marker: managed("app1") });
       const error = yield* Effect.flip(
         stack.deploy(declare({ workload: { applicationId: "app1" } })),
       );
       expect(error).toMatchObject({ _tag: "Dokploy.ScheduleUnsupported", reason: "remote-server" });
       expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  for (const [title, workload, marker] of [
+    ["an unmarked application", { applicationId: "app1" }, undefined],
+    ["an unmarked Compose", { composeId: "cmp1", service: "box" }, undefined],
+    ["an application whose marker names another id", { applicationId: "app1" }, managed("app0")],
+    ["a Compose whose marker names another id", { composeId: "cmp1", service: "box" }, "x"],
+  ] as const) {
+    test.provider(`refuses ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const id = "applicationId" in workload ? workload.applicationId : workload.composeId;
+        const workloads = "applicationId" in workload ? fake.applications : fake.composes;
+        workloads.set(id, { serverId: null, env: "", ...(marker === undefined ? {} : { marker }) });
+        const error = yield* Effect.flip(stack.deploy(declare({ workload })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ScheduleUnsupported",
+          reason: "unmanaged",
+          id,
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("refuses a move to a workload no Alchemy stack manages", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.composes.set("cmp2", { serverId: null, env: "" });
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ workload: { composeId: "cmp2", service: "box" } })),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleUnsupported", reason: "unmanaged" });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
     }),
   );
 

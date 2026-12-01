@@ -124,21 +124,30 @@ export const remove = (scheduleId: string) =>
       Effect.asVoid,
     );
 
+const ApplicationTarget = Schema.Struct({
+  serverId: Schema.NullOr(Schema.String),
+  labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+});
+
+const ComposeTarget = Schema.Struct({
+  serverId: Schema.NullOr(Schema.String),
+  description: Schema.NullOr(Schema.String),
+});
+
 /**
  * The server an application or a Compose runs on, `null` for the Dokploy
- * server itself. Nothing else of the row is decoded: it holds the env.
+ * server itself, and the field that holds its ownership marker: the Swarm
+ * labels of an application, the description of a Compose. Nothing else of
+ * the row is decoded: it holds the env.
  */
-export const workloadServer = (kind: ScheduleKind, id: string) => {
-  const row = Schema.Struct({ serverId: Schema.NullOr(Schema.String) });
-  const serverId = Effect.map((found: typeof row.Type) => found.serverId);
-  return kind === "application"
+export const workload = (kind: ScheduleKind, id: string) =>
+  kind === "application"
     ? Dokploy.application
         .getApplication({ applicationId: id })
-        .pipe(query("application.one", row, missingApplication(id)), serverId)
+        .pipe(query("application.one", ApplicationTarget, missingApplication(id)))
     : Dokploy.compose
         .getCompose({ composeId: id })
-        .pipe(query("compose.one", row, missingCompose(id)), serverId);
-};
+        .pipe(query("compose.one", ComposeTarget, missingCompose(id)));
 
 /** The schedules that run in an application's or a Compose's containers. */
 export const list = (kind: ScheduleKind, id: string) =>

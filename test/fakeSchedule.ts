@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
+import { MARKER_LABEL } from "../src/internal/WorkloadMarker.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { lost, type Intercept } from "./fakePostgres.ts";
 import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
@@ -40,6 +41,8 @@ export interface Workload {
   readonly serverId: string | null;
   /** The env `schedule.one` nests in plain text. */
   readonly env: string;
+  /** The ownership marker of its Swarm label or, for a Compose, its description. */
+  readonly marker?: string;
 }
 
 const CREATED = fixture("schedule.create.compose") as ScheduleRecord;
@@ -128,7 +131,17 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
       const workload = map.get(url.searchParams.get(key) ?? "");
       return workload === undefined
         ? missingService(procedure)
-        : ok({ [key]: url.searchParams.get(key), serverId: workload.serverId, env: workload.env });
+        : ok({
+            [key]: url.searchParams.get(key),
+            serverId: workload.serverId,
+            env: workload.env,
+            ...(key === "applicationId"
+              ? {
+                  labelsSwarm:
+                    workload.marker === undefined ? null : { [MARKER_LABEL]: workload.marker },
+                }
+              : { description: workload.marker ?? null }),
+          });
     };
 
   const real: Record<string, (body: any, url: URL) => Reply> = {

@@ -16,14 +16,15 @@ import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
-import { workloadMarker } from "./internal/WorkloadMarker.ts";
+import { markerLabel, workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
 
 const TYPE = "Dokploy.Schedule";
 
 /**
  * Where the command runs: in the container of an application, or of one
- * service of a Compose. Either must run on the Dokploy server itself.
+ * service of a Compose. Either must run on the Dokploy server itself, and
+ * be managed by an Alchemy stack: this one or another.
  */
 export type ScheduleWorkload =
   | { readonly applicationId: string }
@@ -137,12 +138,13 @@ export class ScheduleInvalidProps extends Data.TaggedError("Dokploy.ScheduleInva
 
 /**
  * The props ask for something this provider does not do: adopt an
- * existing schedule, run on a remote server, or move a schedule to another
- * workload in place. Nothing was written.
+ * existing schedule, run on a remote server or in a workload no Alchemy
+ * stack manages, or move a schedule to another workload in place. Nothing
+ * was written.
  */
 export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsupported")<{
-  readonly reason: "adoption" | "remote-server" | "move";
-  /** The schedule id for `adoption` and `move`, the workload id for `remote-server`. */
+  readonly reason: "adoption" | "remote-server" | "unmanaged" | "move";
+  /** The schedule id for `adoption` and `move`, the workload id otherwise. */
   readonly id: string | undefined;
 }> {
   override get message() {
@@ -151,6 +153,9 @@ export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsup
     }
     if (this.reason === "remote-server") {
       return `Dokploy workload ${this.id} runs on a remote server, which this provider does not support, so no schedule was written for it.`;
+    }
+    if (this.reason === "unmanaged") {
+      return `Dokploy workload ${this.id} holds no ownership marker of an Alchemy stack, so no schedule was written for it. A schedule runs only in an application or Compose an Alchemy stack manages.`;
     }
     return `Dokploy schedule ${this.id} would move to another workload in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
   }
@@ -427,11 +432,20 @@ const workloadSchedules = (workload: ScheduleWorkload) =>
     }),
   );
 
-/** Fail unless the workload runs on the Dokploy server itself. */
-const checkLocal = Effect.fn(function* (workload: ScheduleWorkload) {
-  const serverId = yield* ScheduleApi.workloadServer(kindOf(workload), idOf(workload));
-  if (serverId !== null) {
-    return yield* new ScheduleUnsupported({ reason: "remote-server", id: idOf(workload) });
+/**
+ * Fail unless the workload runs on the Dokploy server itself and holds the
+ * ownership marker of an Alchemy stack, any stack, for its own id.
+ */
+const checkTarget = Effect.fn(function* (workload: ScheduleWorkload) {
+  const id = idOf(workload);
+  const row = yield* ScheduleApi.workload(kindOf(workload), id);
+  if (row.serverId !== null) {
+    return yield* new ScheduleUnsupported({ reason: "remote-server", id });
+  }
+  const value = "labelsSwarm" in row ? markerLabel(row.labelsSwarm) : row.description;
+  const marker = typeof value === "string" ? decodeMarker(value) : undefined;
+  if (marker?.projectId !== id) {
+    return yield* new ScheduleUnsupported({ reason: "unmanaged", id });
   }
 });
 
@@ -575,12 +589,12 @@ export const ScheduleProvider = () =>
       if (!isResolved(workload)) return replace;
       const declared = desired?.workload ?? (yield* checkWorkload(workload));
       if (!sameWorkload(declared, recorded.workload)) {
-        yield* checkLocal(declared);
+        yield* checkTarget(declared);
         return replace;
       }
       if (recorded.scheduleId === undefined) return undefined;
       if (!(yield* scheduleExists(recorded))) {
-        yield* checkLocal(declared);
+        yield* checkTarget(declared);
         return replace;
       }
       if (desired === undefined) return undefined;
@@ -677,7 +691,7 @@ export const ScheduleProvider = () =>
         return yield* new ScheduleUnsupported({ reason: "move", id: recorded.scheduleId });
       }
       const owner = yield* currentOwner(fqn);
-      yield* checkLocal(desired.workload);
+      yield* checkTarget(desired.workload);
       let current = recorded?.scheduleId === undefined ? undefined : recorded;
       if (current === undefined) {
         const found = recorded === undefined ? undefined : yield* findAttempt(recorded);
