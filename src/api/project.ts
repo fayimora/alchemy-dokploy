@@ -1,7 +1,13 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Data, Redacted, Schema } from "effect";
-import { EnvironmentRow, EnvironmentSummary, WorkloadCounts } from "./environment.ts";
-import { mutation, query, whenNotFound } from "./operation.ts";
+import { Data, Effect, Redacted, Schema } from "effect";
+import {
+  EnvironmentRow,
+  EnvironmentSummary,
+  WORKLOAD_LISTS,
+  WorkloadCounts,
+  type WorkloadList,
+} from "./environment.ts";
+import { IdsOf, mutation, query, whenNotFound } from "./operation.ts";
 
 /** No project with this id exists in the caller's organization. */
 export class ProjectNotFound extends Data.TaggedError("Dokploy.ProjectNotFound")<{
@@ -94,6 +100,42 @@ export const one = (projectId: string) =>
 /** Every project in the caller's organization. */
 export const all = () =>
   Dokploy.project.listProjects({}).pipe(query("project.all", Schema.Array(ProjectDetail)));
+
+/** The id field of each service list's entries. */
+const LIST_IDS: Record<WorkloadList, string> = {
+  applications: "applicationId",
+  compose: "composeId",
+  libsql: "libsqlId",
+  mariadb: "mariadbId",
+  mongo: "mongoId",
+  mysql: "mysqlId",
+  postgres: "postgresId",
+  redis: "redisId",
+};
+
+/** The ids of an environment's services, by service list. */
+export type ServiceIds = Readonly<Record<WorkloadList, ReadonlyArray<string>>>;
+
+const ServiceIdsOf = Schema.Struct(
+  Object.fromEntries(WORKLOAD_LISTS.map((list) => [list, IdsOf(LIST_IDS[list])])) as Record<
+    WorkloadList,
+    ReturnType<typeof IdsOf>
+  >,
+);
+
+/**
+ * The ids of the services of every environment of every project in the
+ * caller's organization, read with `project.all`. For a key that is not
+ * an owner or an admin, Dokploy lists only what the key was given.
+ * Fixture: `project.all.json` records the lists by type.
+ */
+export const serviceIds = () =>
+  Dokploy.project.listProjects({}).pipe(
+    query("project.all", Schema.Array(Schema.Struct({ environments: Schema.Array(ServiceIdsOf) }))),
+    Effect.map((projects): ReadonlyArray<ServiceIds> =>
+      projects.flatMap((project) => project.environments),
+    ),
+  );
 
 /** Update a project. `env` is unwrapped only for the request. */
 export const update = ({

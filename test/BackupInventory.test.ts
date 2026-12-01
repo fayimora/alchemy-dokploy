@@ -1,0 +1,257 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
+import { WORKLOAD_LISTS } from "../src/api/environment.ts";
+import { bucketKey } from "../src/internal/BackupFolder.ts";
+import { readInventory } from "../src/internal/BackupInventory.ts";
+import { fakeDokploy, fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
+import { ok } from "./recordingDokploy.ts";
+
+// The organization-wide read of backups and volume backups, against a fake
+// Dokploy with one environment holding a Postgres, a Redis, a Compose and an
+// application. The rows carry canaries where Dokploy sends secrets.
+
+const CANARY = "alchemy-test-inventory-canary-0e4f";
+
+const ENDPOINT = "http://minio.invalid:9000";
+const KEY = bucketKey({ endpoint: ENDPOINT, bucket: "alchemy-test-bucket" });
+
+const environment = (lists: Partial<Record<string, Array<string>>>) => ({
+  environmentId: "e1",
+  name: "production",
+  ...Object.fromEntries(
+    WORKLOAD_LISTS.map((list) => [
+      list,
+      (lists[list] ?? []).map((id) => ({
+        [`${list === "applications" ? "application" : list}Id`]: id,
+      })),
+    ]),
+  ),
+});
+
+const backup = (backupId: string, prefix: string, serviceName: string | null = null) => ({
+  backupId,
+  customName: null,
+  prefix,
+  enabled: true,
+  keepLatestCount: null,
+  destinationId: "dest-1",
+  serviceName,
+  metadata: { postgres: { databasePassword: CANARY } },
+  destination: { destinationId: "dest-1", additionalFlags: [`--token=${CANARY}`] },
+});
+
+const volumeRow = (volumeBackupId: string, prefix: string, service: Record<string, unknown>) => ({
+  volumeBackupId,
+  name: volumeBackupId,
+  volumeName: "data",
+  prefix,
+  serviceType: "application",
+  appName: `volumeBackup-${volumeBackupId}`,
+  serviceName: null,
+  turnOff: false,
+  cronExpression: "0 0 * * *",
+  keepLatestCount: null,
+  enabled: true,
+  applicationId: null,
+  postgresId: null,
+  mysqlId: null,
+  mariadbId: null,
+  mongoId: null,
+  redisId: null,
+  libsqlId: null,
+  composeId: null,
+  destinationId: "dest-1",
+  application: null,
+  postgres: null,
+  mysql: null,
+  mariadb: null,
+  mongo: null,
+  redis: null,
+  libsql: null,
+  compose: null,
+  ...service,
+});
+
+const routes = (change: Record<string, Reply | ((url: URL) => Reply)> = {}) => ({
+  "user.get": ok({ organizationId: "org-1", role: "admin" }),
+  "project.all": ok([
+    {
+      projectId: "p1",
+      env: `PROJECT=${CANARY}`,
+      environments: [
+        environment({
+          postgres: ["pg-1"],
+          redis: ["rd-1"],
+          compose: ["c-1"],
+          applications: ["a-1"],
+        }),
+      ],
+    },
+  ]),
+  "postgres.one": ok({
+    postgresId: "pg-1",
+    appName: "db-x1y2z3",
+    serverId: null,
+    labelsSwarm: null,
+    databaseName: "app",
+    databasePassword: CANARY,
+    environment: { project: { organizationId: "org-1" } },
+    backups: [backup("b-pg", "nightly")],
+  }),
+  "compose.one": ok({
+    composeId: "c-1",
+    appName: "box-x1y2z3",
+    env: `SECRET=${CANARY}`,
+    backups: [backup("b-compose", "/dumps/", "db")],
+  }),
+  "volumeBackups.list": (url: URL) => {
+    const kind = url.searchParams.get("volumeBackupType");
+    if (kind === "compose") {
+      return ok([
+        volumeRow("vb-compose", "vols", {
+          composeId: "c-1",
+          serviceName: "web",
+          compose: { composeId: "c-1", appName: "box-x1y2z3", serverId: null },
+        }),
+      ]);
+    }
+    if (kind === "redis") {
+      return ok([
+        volumeRow("vb-redis", "", {
+          redisId: "rd-1",
+          redis: { redisId: "rd-1", appName: "cache-x1y2z3", serverId: null },
+        }),
+      ]);
+    }
+    return ok([]);
+  },
+  "user.getBackups": ok({
+    id: "u1",
+    apiKeys: [{ key: CANARY }],
+    backups: [
+      {
+        backupId: "b-web",
+        appName: "webserver-x1y2z3",
+        prefix: "panel",
+        keepLatestCount: null,
+        destinationId: "dest-1",
+        destination: { accessKey: CANARY, secretAccessKey: CANARY },
+      },
+    ],
+  }),
+  "destination.all": ok([
+    {
+      destinationId: "dest-1",
+      name: "d",
+      provider: "Minio",
+      accessKey: CANARY,
+      secretAccessKey: CANARY,
+      bucket: "alchemy-test-bucket",
+      region: "us-east-1",
+      endpoint: `http://user:${CANARY}@MINIO.invalid:9000/`,
+      additionalFlags: [],
+      organizationId: "org-1",
+    },
+  ]),
+  ...change,
+});
+
+const run = (change?: Parameters<typeof routes>[0]) => {
+  const fake = fakeDokploy(routes(change));
+  return { fake, read: readInventory().pipe(Effect.provide(fake.layer)) };
+};
+
+describe("readInventory", () => {
+  it.effect("reads every backup and volume backup with its folder and storage", () =>
+    Effect.gen(function* () {
+      const { read } = run();
+      const rows = yield* read;
+      expect(rows).toEqual([
+        {
+          kind: "backup",
+          id: "b-pg",
+          destinationId: "dest-1",
+          folder: { path: "db-x1y2z3/nightly/", unbounded: false },
+          bucketKey: KEY,
+        },
+        {
+          kind: "backup",
+          id: "b-compose",
+          destinationId: "dest-1",
+          folder: { path: "box-x1y2z3_db/dumps/", unbounded: false },
+          bucketKey: KEY,
+        },
+        {
+          kind: "volume-backup",
+          id: "vb-compose",
+          destinationId: "dest-1",
+          folder: { path: "box-x1y2z3_web/vols/", unbounded: false },
+          bucketKey: KEY,
+        },
+        {
+          kind: "volume-backup",
+          id: "vb-redis",
+          destinationId: "dest-1",
+          folder: { path: "cache-x1y2z3/", unbounded: false },
+          bucketKey: KEY,
+        },
+        {
+          kind: "backup",
+          id: "b-web",
+          destinationId: "dest-1",
+          folder: { path: "webserver-x1y2z3/panel/", unbounded: false },
+          bucketKey: KEY,
+        },
+      ]);
+      expect(JSON.stringify(rows)).not.toContain("canary");
+    }),
+  );
+
+  it.effect(
+    "refuses a key that is neither an owner's nor an admin's, before reading anything else",
+    () =>
+      Effect.gen(function* () {
+        const { fake, read } = run({ "user.get": ok({ organizationId: "org-1", role: "member" }) });
+        const error = yield* Effect.flip(read);
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupInventoryIncomplete", reason: "role" });
+        expect(Object.keys(fake.calls)).toEqual(["user.get"]);
+      }),
+  );
+
+  it.effect("reads an owner's key", () =>
+    Effect.gen(function* () {
+      const { read } = run({ "user.get": ok({ organizationId: "org-1", role: "owner" }) });
+      expect(yield* read).toHaveLength(5);
+    }),
+  );
+
+  it.effect("skips a service deleted after the project list, with the backups it took along", () =>
+    Effect.gen(function* () {
+      const { read } = run({
+        "postgres.one": refusal("postgres.one", 404, "Service not found"),
+        "compose.one": refusal("compose.one", 404, "Service not found"),
+        "volumeBackups.list": refusal("volumeBackups.list", 404, "Service not found"),
+      });
+      expect((yield* read).map((row) => row.id)).toEqual(["b-web"]);
+    }),
+  );
+
+  it.effect("fails when a backup names a destination the organization does not list", () =>
+    Effect.gen(function* () {
+      const { read } = run({ "destination.all": ok([]) });
+      const error = yield* Effect.flip(read);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.BackupInventoryIncomplete",
+        reason: "destination",
+      });
+    }),
+  );
+
+  it.effect("fails on any other refusal of a read, rather than leave a row out", () =>
+    Effect.gen(function* () {
+      const { read } = run({ "user.getBackups": fixtureReply("project.all.invalid-key") });
+      const error = yield* Effect.flip(read);
+      expect(error._tag).not.toBe("Dokploy.BackupInventoryIncomplete");
+    }),
+  );
+});

@@ -468,7 +468,7 @@ user.get	GET	getCurrentUser	resource-lifecycle	yes	Self profile/member and own k
 user.getPermissions	GET	getUserPermissions	internal	yes	Effective authorization discovery (`apps/dokploy/server/api/routers/user.ts:231`).	missing
 user.listPasskeys	GET	listUserPasskeys	internal	yes	WebAuthn management UI (`apps/dokploy/server/api/routers/user.ts:234`).	missing
 user.haveRootAccess	GET	haveRootAccess	internal	yes	Privilege capability check (`apps/dokploy/server/api/routers/user.ts:237`).	missing
-user.getBackups	GET	getUserBackups	internal	yes	Backup data/status for admin UI (`apps/dokploy/server/api/routers/user.ts:240`).	missing
+user.getBackups	GET	getUserBackups	internal	yes	Backup data/status for admin UI (`apps/dokploy/server/api/routers/user.ts:240`).	implemented
 user.getServerMetrics	GET	getUserServerMetrics	internal	yes	Runtime metrics (`apps/dokploy/server/api/routers/user.ts:271`).	missing
 user.update	POST	updateUser	resource-lifecycle	yes	Caller profile only; password rotation is opt-in (`apps/dokploy/server/api/routers/user.ts:286`).	missing
 user.listSessions	GET	listUserSessions	internal	yes	Browser session UI (`apps/dokploy/server/api/routers/user.ts:345`).	missing
