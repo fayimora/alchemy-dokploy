@@ -619,44 +619,44 @@ bitbucket.getBitbucketRepositories	GET	getBitbucketRepositories	internal	yes	Rep
 bitbucket.getBitbucketBranches	GET	getBitbucketBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/bitbucket.ts:101`).	missing
 bitbucket.testConnection	POST	testBitbucketConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/bitbucket.ts:110`).	missing
 bitbucket.update	POST	updateBitbucket	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/bitbucket.ts:126`).	missing
-notification.createSlack	POST	createNotificationSlack	resource-lifecycle	yes	Create Slack channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:96`).	missing
-notification.updateSlack	POST	updateNotificationSlack	resource-lifecycle	yes	Update Slack channel and event flags (`apps/dokploy/server/api/routers/notification.ts:115`).	missing
+notification.createSlack	POST	createNotificationSlack	resource-lifecycle	yes	Create Slack channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:96`).	implemented
+notification.updateSlack	POST	updateNotificationSlack	resource-lifecycle	yes	Update Slack channel and event flags (`apps/dokploy/server/api/routers/notification.ts:115`).	implemented
 notification.testSlackConnection	POST	testNotificationSlackConnection	action	yes	Send test message to Slack (`apps/dokploy/server/api/routers/notification.ts:147`).	missing
-notification.createTelegram	POST	createNotificationTelegram	resource-lifecycle	yes	Create Telegram channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:164`).	missing
-notification.updateTelegram	POST	updateNotificationTelegram	resource-lifecycle	yes	Update Telegram channel and event flags (`apps/dokploy/server/api/routers/notification.ts:186`).	missing
+notification.createTelegram	POST	createNotificationTelegram	resource-lifecycle	yes	Create Telegram channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:164`).	implemented
+notification.updateTelegram	POST	updateNotificationTelegram	resource-lifecycle	yes	Update Telegram channel and event flags (`apps/dokploy/server/api/routers/notification.ts:186`).	implemented
 notification.testTelegramConnection	POST	testNotificationTelegramConnection	action	yes	Send test message to Telegram (`apps/dokploy/server/api/routers/notification.ts:222`).	missing
-notification.createDiscord	POST	createNotificationDiscord	resource-lifecycle	yes	Create Discord channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:236`).	missing
-notification.updateDiscord	POST	updateNotificationDiscord	resource-lifecycle	yes	Update Discord channel and event flags (`apps/dokploy/server/api/routers/notification.ts:258`).	missing
+notification.createDiscord	POST	createNotificationDiscord	resource-lifecycle	yes	Create Discord channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:236`).	implemented
+notification.updateDiscord	POST	updateNotificationDiscord	resource-lifecycle	yes	Update Discord channel and event flags (`apps/dokploy/server/api/routers/notification.ts:258`).	implemented
 notification.testDiscordConnection	POST	testNotificationDiscordConnection	action	yes	Send test message to Discord (`apps/dokploy/server/api/routers/notification.ts:295`).	missing
-notification.createEmail	POST	createNotificationEmail	resource-lifecycle	yes	Create Email channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:317`).	missing
-notification.updateEmail	POST	updateNotificationEmail	resource-lifecycle	yes	Update Email channel and event flags (`apps/dokploy/server/api/routers/notification.ts:335`).	missing
+notification.createEmail	POST	createNotificationEmail	resource-lifecycle	yes	Create Email channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:317`).	implemented
+notification.updateEmail	POST	updateNotificationEmail	resource-lifecycle	yes	Update Email channel and event flags (`apps/dokploy/server/api/routers/notification.ts:335`).	implemented
 notification.testEmailConnection	POST	testNotificationEmailConnection	action	yes	Send test message to Email (`apps/dokploy/server/api/routers/notification.ts:371`).	missing
-notification.createResend	POST	createNotificationResend	resource-lifecycle	yes	Create Resend channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:389`).	missing
-notification.updateResend	POST	updateNotificationResend	resource-lifecycle	yes	Update Resend channel and event flags (`apps/dokploy/server/api/routers/notification.ts:407`).	missing
+notification.createResend	POST	createNotificationResend	resource-lifecycle	yes	Create Resend channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:389`).	implemented
+notification.updateResend	POST	updateNotificationResend	resource-lifecycle	yes	Update Resend channel and event flags (`apps/dokploy/server/api/routers/notification.ts:407`).	implemented
 notification.testResendConnection	POST	testNotificationResendConnection	action	yes	Send test message to Resend (`apps/dokploy/server/api/routers/notification.ts:443`).	missing
-notification.remove	POST	deleteNotification	resource-lifecycle	yes	Delete notification parent (`apps/dokploy/server/api/routers/notification.ts:461`).	missing
-notification.one	GET	getNotification	resource-lifecycle	yes	Read channel and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:489`).	missing
-notification.all	GET	listNotifications	resource-lifecycle	yes	List org channels and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:501`).	missing
+notification.remove	POST	deleteNotification	resource-lifecycle	yes	Delete notification parent (`apps/dokploy/server/api/routers/notification.ts:461`).	implemented
+notification.one	GET	getNotification	resource-lifecycle	yes	Read channel and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:489`).	implemented
+notification.all	GET	listNotifications	resource-lifecycle	yes	List org channels and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:501`).	implemented
 notification.receiveNotification	POST	receiveNotification	internal	yes	Monitoring callback ingress (`apps/dokploy/server/api/routers/notification.ts:521`).	missing
-notification.createGotify	POST	createNotificationGotify	resource-lifecycle	yes	Create Gotify channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:582`).	missing
-notification.updateGotify	POST	updateNotificationGotify	resource-lifecycle	yes	Update Gotify channel and event flags (`apps/dokploy/server/api/routers/notification.ts:600`).	missing
+notification.createGotify	POST	createNotificationGotify	resource-lifecycle	yes	Create Gotify channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:582`).	implemented
+notification.updateGotify	POST	updateNotificationGotify	resource-lifecycle	yes	Update Gotify channel and event flags (`apps/dokploy/server/api/routers/notification.ts:600`).	implemented
 notification.testGotifyConnection	POST	testNotificationGotifyConnection	action	yes	Send test message to Gotify (`apps/dokploy/server/api/routers/notification.ts:632`).	missing
-notification.createNtfy	POST	createNotificationNtfy	resource-lifecycle	yes	Create Ntfy channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:650`).	missing
-notification.updateNtfy	POST	updateNotificationNtfy	resource-lifecycle	yes	Update Ntfy channel and event flags (`apps/dokploy/server/api/routers/notification.ts:668`).	missing
+notification.createNtfy	POST	createNotificationNtfy	resource-lifecycle	yes	Create Ntfy channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:650`).	implemented
+notification.updateNtfy	POST	updateNotificationNtfy	resource-lifecycle	yes	Update Ntfy channel and event flags (`apps/dokploy/server/api/routers/notification.ts:668`).	implemented
 notification.testNtfyConnection	POST	testNotificationNtfyConnection	action	yes	Send test message to Ntfy (`apps/dokploy/server/api/routers/notification.ts:700`).	missing
-notification.createMattermost	POST	createNotificationMattermost	resource-lifecycle	yes	Create Mattermost channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:723`).	missing
-notification.updateMattermost	POST	updateNotificationMattermost	resource-lifecycle	yes	Update Mattermost channel and event flags (`apps/dokploy/server/api/routers/notification.ts:744`).	missing
+notification.createMattermost	POST	createNotificationMattermost	resource-lifecycle	yes	Create Mattermost channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:723`).	implemented
+notification.updateMattermost	POST	updateNotificationMattermost	resource-lifecycle	yes	Update Mattermost channel and event flags (`apps/dokploy/server/api/routers/notification.ts:744`).	implemented
 notification.testMattermostConnection	POST	testNotificationMattermostConnection	action	yes	Send test message to Mattermost (`apps/dokploy/server/api/routers/notification.ts:776`).	missing
-notification.createCustom	POST	createNotificationCustom	resource-lifecycle	yes	Create Custom channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:794`).	missing
-notification.updateCustom	POST	updateNotificationCustom	resource-lifecycle	yes	Update Custom channel and event flags (`apps/dokploy/server/api/routers/notification.ts:812`).	missing
+notification.createCustom	POST	createNotificationCustom	resource-lifecycle	yes	Create Custom channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:794`).	implemented
+notification.updateCustom	POST	updateNotificationCustom	resource-lifecycle	yes	Update Custom channel and event flags (`apps/dokploy/server/api/routers/notification.ts:812`).	implemented
 notification.testCustomConnection	POST	testNotificationCustomConnection	action	yes	Send test message to Custom (`apps/dokploy/server/api/routers/notification.ts:844`).	missing
-notification.createLark	POST	createNotificationLark	resource-lifecycle	yes	Create Lark channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:862`).	missing
-notification.updateLark	POST	updateNotificationLark	resource-lifecycle	yes	Update Lark channel and event flags (`apps/dokploy/server/api/routers/notification.ts:880`).	missing
+notification.createLark	POST	createNotificationLark	resource-lifecycle	yes	Create Lark channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:862`).	implemented
+notification.updateLark	POST	updateNotificationLark	resource-lifecycle	yes	Update Lark channel and event flags (`apps/dokploy/server/api/routers/notification.ts:880`).	implemented
 notification.testLarkConnection	POST	testNotificationLarkConnection	action	yes	Send test message to Lark (`apps/dokploy/server/api/routers/notification.ts:912`).	missing
-notification.createTeams	POST	createNotificationTeams	resource-lifecycle	yes	Create Teams channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:931`).	missing
-notification.updateTeams	POST	updateNotificationTeams	resource-lifecycle	yes	Update Teams channel and event flags (`apps/dokploy/server/api/routers/notification.ts:949`).	missing
+notification.createTeams	POST	createNotificationTeams	resource-lifecycle	yes	Create Teams channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:931`).	implemented
+notification.updateTeams	POST	updateNotificationTeams	resource-lifecycle	yes	Update Teams channel and event flags (`apps/dokploy/server/api/routers/notification.ts:949`).	implemented
 notification.testTeamsConnection	POST	testNotificationTeamsConnection	action	yes	Send test message to Teams (`apps/dokploy/server/api/routers/notification.ts:981`).	missing
-notification.createPushover	POST	createNotificationPushover	resource-lifecycle	yes	Create Pushover channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:998`).	missing
-notification.updatePushover	POST	updateNotificationPushover	resource-lifecycle	yes	Update Pushover channel and event flags (`apps/dokploy/server/api/routers/notification.ts:1019`).	missing
+notification.createPushover	POST	createNotificationPushover	resource-lifecycle	yes	Create Pushover channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:998`).	implemented
+notification.updatePushover	POST	updateNotificationPushover	resource-lifecycle	yes	Update Pushover channel and event flags (`apps/dokploy/server/api/routers/notification.ts:1019`).	implemented
 notification.testPushoverConnection	POST	testNotificationPushoverConnection	action	yes	Send test message to Pushover (`apps/dokploy/server/api/routers/notification.ts:1051`).	missing
 notification.getEmailProviders	GET	getNotificationEmailProviders	internal	yes	SMTP/Resend picker for invitation delivery (`apps/dokploy/server/api/routers/notification.ts:1069`).	missing
