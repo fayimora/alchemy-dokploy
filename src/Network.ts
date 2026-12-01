@@ -551,7 +551,13 @@ export const NetworkProvider = () =>
         return undefined;
       }
       if (isPending(recorded)) return yield* recover(recorded);
-      return (yield* findRow(recorded.networkId)) === undefined ? undefined : recorded;
+      if ((yield* liveNetwork(recorded)) !== undefined) return recorded;
+      // Drift repair makes a network read as gone again, which diff refuses
+      // for a name set in the props.
+      if (!recorded.generatedName) {
+        return yield* new NetworkReplacementRefused({ networkName: recorded.name, reason: "gone" });
+      }
+      return undefined;
     }),
 
     reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {

@@ -3,6 +3,8 @@ import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
+import type { ProviderService } from "alchemy/Provider";
+import { Stack } from "alchemy/Stack";
 import * as State from "alchemy/State";
 import { Cause, Effect, Layer } from "effect";
 import { Target } from "../src/internal/Target.ts";
@@ -653,6 +655,49 @@ describe("Network ownership", () => {
       yield* stack.destroy();
       expect(fake.rows.size).toBe(0);
       expect(fake.writes().at(-1)).toBe("network.remove net1");
+    }),
+  );
+});
+
+describe("Network drift", () => {
+  /** What `read` makes of the recorded network, as drift repair calls it. */
+  const read = (stack: ScratchStack, output: NetworkAttributes, props: NetworkProps) =>
+    Effect.flatMap(Providers, (collection) =>
+      (collection.get<Network>("Dokploy.Network") as ProviderService<Network>).read!({
+        id: "Shared",
+        fqn: "Shared",
+        instanceId: "instance",
+        olds: props,
+        output,
+      } as never),
+    ).pipe(Effect.provideService(Stack, { name: stack.name, resources: {} } as never));
+
+  test.provider("reads a gone network as gone only when its name is generated", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const generated = yield* stack.deploy(declare());
+      fake.docker.delete(generated.name);
+      expect(yield* read(stack, generated, {})).toBeUndefined();
+      yield* stack.destroy();
+
+      fake.reset();
+      const name = "alchemy-test-shared";
+      const fixed = yield* stack.deploy(declare({ name }));
+      expect(yield* read(stack, fixed, { name })).toEqual(fixed);
+      const gone: ReadonlyArray<() => void> = [
+        () => fake.docker.delete(name),
+        () => fake.rows.delete(fixed.networkId),
+      ];
+      for (const remove of gone) {
+        remove();
+        expect(yield* Effect.flip(read(stack, fixed, { name }))).toMatchObject({
+          _tag: "Dokploy.NetworkReplacementRefused",
+          networkName: name,
+          reason: "gone",
+        });
+      }
+      expect(fake.writes()).toEqual([`network.create ${name}`]);
+      yield* stack.destroy();
     }),
   );
 });
