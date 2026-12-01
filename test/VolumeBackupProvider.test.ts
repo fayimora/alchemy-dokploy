@@ -206,16 +206,26 @@ describe("VolumeBackup create, update and destroy", () => {
     }),
   );
 
-  test.provider("deletes a disabled volume backup without writing it first", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare({ enabled: false }));
-      expect(fake.jobs.size).toBe(0);
-      fake.sent.length = 0;
-      yield* stack.destroy();
-      expect(fake.writes()).toEqual(["volumeBackups.delete"]);
-      expect(fake.volumeBackups.size).toBe(0);
-    }),
+  test.provider(
+    "disables a volume backup that reads disabled again before it deletes it",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        // The disable is saved, and its answer lost before Dokploy cancels the job.
+        once("volumeBackups.update", (body) => {
+          fake.volumeBackups.get(body.volumeBackupId)!.enabled = false;
+          return lost;
+        });
+        yield* Effect.flip(stack.destroy());
+        expect(fake.volumeBackups.get("vb1")).toMatchObject({ enabled: false });
+        expect([...fake.jobs]).toEqual(["vb1"]);
+        fake.sent.length = 0;
+        yield* stack.destroy();
+        expect(fake.writes()).toEqual(["volumeBackups.update", "volumeBackups.delete"]);
+        expect(fake.volumeBackups.size).toBe(0);
+        expect(fake.jobs.size).toBe(0);
+      }),
   );
 
   test.provider("deletes nothing when the disable does not hold", (stack) =>

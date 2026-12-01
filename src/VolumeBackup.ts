@@ -996,6 +996,40 @@ const converge = Effect.fn(function* (input: {
   } satisfies VolumeBackupAttributes;
 });
 
+/**
+ * Write the volume backup disabled and read it back, then delete it and
+ * read it gone. Dokploy's delete never cancels the job, which would then
+ * fail at each tick until Dokploy restarts; a write that disables the row
+ * does. It is sent also to a row that reads disabled: a disable that saved
+ * the row and lost its answer may not have reached the cancel. The tars
+ * stay in the bucket.
+ */
+const disableAndDelete = Effect.fn(function* (
+  live: VolumeBackupApi.VolumeBackupRow,
+  service: string,
+) {
+  const { volumeBackupId } = live;
+  yield* VolumeBackupApi.update(volumeBackupId, {
+    name: live.name,
+    volumeName: live.volumeName,
+    prefix: live.prefix,
+    serviceName: service,
+    cronExpression: live.cronExpression,
+    destinationId: live.destinationId,
+    enabled: false,
+  });
+  const disabled = yield* findVolumeBackup(volumeBackupId);
+  if (disabled !== undefined && disabled.enabled !== false) {
+    return yield* new VolumeBackupDisableUnconfirmed({ volumeBackupId });
+  }
+  yield* VolumeBackupApi.remove(volumeBackupId).pipe(
+    Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.void),
+  );
+  if ((yield* findVolumeBackup(volumeBackupId)) !== undefined) {
+    return yield* new VolumeBackupDeleteUnconfirmed({ volumeBackupId });
+  }
+});
+
 /** Whether the live row differs from what the props would write. */
 const drifted = Effect.fn(function* (output: VolumeBackupAttributes, desired: DesiredVolumeBackup) {
   const live = yield* findVolumeBackup(output.volumeBackupId);
@@ -1289,30 +1323,6 @@ export const VolumeBackupProvider = () =>
         return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
       }
       yield* target.assertDeletable;
-      // Dokploy's delete never cancels the job, which would then fail at
-      // each tick until Dokploy restarts; a write that disables the row
-      // does. A row that is not enabled holds no job.
-      if (live.enabled === true) {
-        yield* VolumeBackupApi.update(volumeBackupId, {
-          name: live.name,
-          volumeName: live.volumeName,
-          prefix: live.prefix,
-          serviceName: recorded.service,
-          cronExpression: live.cronExpression,
-          destinationId: live.destinationId,
-          enabled: false,
-        });
-        const disabled = yield* findVolumeBackup(volumeBackupId);
-        if (disabled !== undefined && disabled.enabled !== false) {
-          return yield* new VolumeBackupDisableUnconfirmed({ volumeBackupId });
-        }
-      }
-      // The tars stay in the bucket.
-      yield* VolumeBackupApi.remove(volumeBackupId).pipe(
-        Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.void),
-      );
-      if ((yield* findVolumeBackup(volumeBackupId)) !== undefined) {
-        return yield* new VolumeBackupDeleteUnconfirmed({ volumeBackupId });
-      }
+      yield* disableAndDelete(live, recorded.service);
     }),
   });
