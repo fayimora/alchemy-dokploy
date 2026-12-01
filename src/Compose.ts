@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
@@ -274,6 +275,19 @@ export class ComposeSingleNodeRequired extends Data.TaggedError(
         ? "no Compose was created"
         : `nothing was written to Dokploy Compose ${this.composeId}`;
     return `This provider checks a Compose's containers on the Dokploy server's own Docker, so it runs Compose only on a Swarm of exactly one node. Here ${found}, so ${withheld}.`;
+  }
+}
+
+/**
+ * The Dokploy panel runs as no container of its own here, so the provider
+ * could not later show a destroyed Compose's containers gone. No Compose
+ * was created.
+ */
+export class ComposePanelContainerMissing extends Data.TaggedError(
+  "Dokploy.ComposePanelContainerMissing",
+)<{}> {
+  override get message() {
+    return "This provider shows a destroyed Compose's containers gone only from a container listing that holds the Dokploy panel's own Swarm container, which shows Docker was read. Docker lists no such container here, as when the panel runs as a process rather than the Swarm service Dokploy's installer creates, so no Compose was created.";
   }
 }
 
@@ -852,6 +866,14 @@ const checkSingleNode = Effect.fn(function* (composeId: string | undefined) {
   }
 });
 
+/** Fail unless Docker's listing holds the panel's own container, which destroy needs as proof. */
+const checkPanelContainer = Effect.fn(function* () {
+  const everything = yield* DockerApi.serverContainers();
+  if (!everything.some(DockerApi.isDokployContainer)) {
+    return yield* new ComposePanelContainerMissing();
+  }
+});
+
 /** The attributes of a Compose this resource made and has not deployed or verified yet. */
 const fresh = (
   entry: { readonly composeId: string; readonly appName: string; readonly name: string },
@@ -1181,7 +1203,17 @@ const awaitContainersGone = Effect.fn(function* (output: ComposeAttributes) {
   return yield* new ComposeContainersLeft({ composeId, appName, containerIds: left });
 });
 
-const isWithin = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
+const isWithin = (path: string, root: string) =>
+  path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
+
+/**
+ * Whether a bind of `source` reaches into `root`: it lies inside it, or
+ * is the root or a directory above it.
+ */
+const overlaps = (source: string, root: string) => {
+  const path = posix.normalize(source).replace(/(.)\/+$/, "$1");
+  return isWithin(path, root) || isWithin(root, path);
+};
 
 /**
  * Fail unless emptying or deleting the project directory loses nothing
@@ -1207,7 +1239,7 @@ const checkProjectFiles = Effect.fn(function* (
   const binding = containers.filter((container) =>
     container.mounts.some(
       (mount) =>
-        mount.type === "bind" && mount.source !== undefined && isWithin(mount.source, root),
+        mount.type === "bind" && mount.source !== undefined && overlaps(mount.source, root),
     ),
   );
   if (binding.length > 0) {
@@ -1269,8 +1301,9 @@ const checkReplaceable = Effect.fn(function* (output: ComposeAttributes, props: 
   const refuse = (reason: ComposeReplacementRefused["reason"]) =>
     new ComposeReplacementRefused({ composeId: output.composeId, reason });
   if (output.volumes.length > 0) return yield* refuse("gone-with-volumes");
-  if (props === undefined || !isResolved(props)) return yield* refuse("gone-file-unknown");
-  const { model } = yield* checkProps(props as ComposeProps);
+  const file = (props as Partial<ComposeProps> | undefined)?.composeFile;
+  if (file === undefined || !isResolved(file)) return yield* refuse("gone-file-unknown");
+  const model = yield* parseComposeFile(file);
   if (volumeNames(model, output.appName).length > 0) return yield* refuse("gone-with-volumes");
 });
 
@@ -1445,6 +1478,7 @@ export const ComposeProvider = () =>
         }));
       if (current === undefined) {
         yield* checkSingleNode(undefined);
+        yield* checkPanelContainer();
         const base = yield* appNameBase(id, instanceId);
         yield* target.assertWritable;
         const created = yield* ComposeApi.create({

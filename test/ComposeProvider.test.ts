@@ -501,6 +501,35 @@ describe("Compose refusals before any write", () => {
     }),
   );
 
+  for (const source of ["/etc/dokploy/compose", "/etc/dokploy", "/"]) {
+    test.provider(`writes and deploys nothing while a container binds ${source}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        containerOf("box").mounts.push({ Type: "bind", Source: source, Destination: "/host" });
+        const before = fake.writes().length;
+        const error = yield* Effect.flip(stack.deploy(declare({ composeFile: file("b") })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ComposeProjectFilesAtRisk",
+          reason: "bind",
+          withheld: "deploy",
+        });
+        expect(fake.writes().slice(before)).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("creates nothing where Docker lists no Dokploy panel container", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.intercepts["docker.getContainersByAppNameMatch"] = (_body, url, answer) =>
+        url.searchParams.get("appName") === "." ? ok([]) : answer();
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ComposePanelContainerMissing" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
   test.provider("deploys over no container that is not this Compose's", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -1074,6 +1103,22 @@ describe("Compose hooks", () => {
         _tag: "Dokploy.ComposeReplacementRefused",
         reason: "gone-file-unknown",
       });
+    }),
+  );
+
+  it.effect("plans a gone Compose again when only props other than its file are unresolved", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const pending = props({
+        composeFile: "services:\n  web:\n    image: traefik/whoami:v1.11\n",
+        env: { TOKEN: Effect.succeed("x") as never },
+      });
+      const result = yield* Effect.exit(
+        Effect.flatMap(hooks, (provider) =>
+          provider.diff!(diffArgs(attributes(), pending) as never),
+        ).pipe(provide(fake)),
+      );
+      expect(result._tag).toBe("Success");
     }),
   );
 

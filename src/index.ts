@@ -232,6 +232,7 @@ export {
   ComposeHasDependents,
   ComposeInvalidProps,
   ComposeOwnershipAmbiguous,
+  ComposePanelContainerMissing,
   ComposeOwnershipChanged,
   ComposeProjectFilesAtRisk,
   ComposeRenameUnsupported,
