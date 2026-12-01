@@ -713,6 +713,7 @@ describe("Backup refusals before any write", () => {
           prefix: "",
           destinationId: "dest1",
           keepLatestCount: 2,
+          destination: { endpoint: "http://minio.invalid:9000", bucket: "alchemy-test-bucket" },
         }),
       { backupIds: ["web1"], volumeBackupIds: [] },
     ],
@@ -772,6 +773,24 @@ describe("Backup refusals before any write", () => {
         expect(fake.writes()).toEqual(["backup.create"]);
         expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
         expect(fake.jobs.has("bk1")).toBe(false);
+      }),
+  );
+
+  test.provider(
+    "reads a web-server backup of another organization by its own destination",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.webServerBackups.push({
+          backupId: "web-org-2",
+          appName: "",
+          prefix: "",
+          destinationId: "dest-org-2",
+          keepLatestCount: 2,
+          destination: { endpoint: "http://minio.invalid:9000", bucket: "alchemy-test-org-2" },
+        });
+        const backup = yield* stack.deploy(declare());
+        expect(backup.backupId).toBe("bk1");
       }),
   );
 

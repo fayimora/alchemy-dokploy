@@ -141,7 +141,13 @@ const routes = (change: Record<string, Reply | ((url: URL) => Reply)> = {}) => (
         prefix: "panel",
         keepLatestCount: 7,
         destinationId: "dest-1",
-        destination: { accessKey: CANARY, secretAccessKey: CANARY },
+        destination: {
+          accessKey: CANARY,
+          secretAccessKey: CANARY,
+          additionalFlags: [`--token=${CANARY}`],
+          endpoint: `http://user:${CANARY}@minio.invalid:9000`,
+          bucket: "alchemy-test-bucket",
+        },
       },
     ],
   }),
@@ -266,8 +272,46 @@ describe("readInventory", () => {
         [KEY, "nested/box-x1y2z3_db/dumps/"],
         [KEY, "nested/box-x1y2z3_web/vols/"],
         [KEY, "nested/cache-x1y2z3/"],
-        [KEY, "nested/webserver-x1y2z3/panel/"],
+        // The web-server backup reads the destination it nests.
+        [KEY, "webserver-x1y2z3/panel/"],
       ]);
+    }),
+  );
+
+  it.effect("reads a web-server backup's storage from the destination it nests", () =>
+    Effect.gen(function* () {
+      // The user's web-server backup of another organization, whose
+      // destination `destination.all` does not list.
+      const { read } = run({
+        "user.getBackups": ok({
+          backups: [
+            {
+              backupId: "b-web-elsewhere",
+              appName: "webserver-elsewhere",
+              prefix: "/",
+              keepLatestCount: 1,
+              destinationId: "dest-org-2",
+              destination: {
+                destinationId: "dest-org-2",
+                accessKey: CANARY,
+                endpoint: "HTTP://MINIO.invalid:9000/",
+                bucket: "alchemy-test-bucket/panel",
+                organizationId: "org-2",
+              },
+            },
+          ],
+        }),
+      });
+      const rows = yield* read;
+      expect(rows.at(-1)).toEqual({
+        kind: "backup",
+        id: "b-web-elsewhere",
+        destinationId: "dest-org-2",
+        folder: { path: "panel/webserver-elsewhere/", unbounded: false },
+        keepLatestCount: 1,
+        bucketKey: KEY,
+      });
+      expect(JSON.stringify(rows)).not.toContain("canary");
     }),
   );
 

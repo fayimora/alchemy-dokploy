@@ -6,7 +6,7 @@ import type { WorkloadList } from "../api/environment.ts";
 import * as ProjectApi from "../api/project.ts";
 import * as UserApi from "../api/user.ts";
 import * as VolumeBackupApi from "../api/volumeBackup.ts";
-import { folderOf, storageOf, type Folder } from "./BackupFolder.ts";
+import { folderOf, storageOf, type Folder, type Storage } from "./BackupFolder.ts";
 
 /**
  * The organization's backups could not all be read, so nothing that
@@ -43,10 +43,14 @@ export interface InventoryRow {
   readonly keepLatestCount: number | null;
 }
 
-/** A row before its destination is known: the folder's service and prefix, without the root. */
+/**
+ * A row before its destination is read: the folder's service and prefix,
+ * without the root, and the storage when the row nests its destination.
+ */
 type Found = Omit<InventoryRow, "bucketKey" | "folder"> & {
   readonly service: string;
   readonly prefix: string | null;
+  readonly storage?: Storage;
 };
 
 const DATABASE_LISTS = ["postgres", "mysql", "mariadb", "mongo", "libsql"] as const;
@@ -89,12 +93,13 @@ const none = () => Effect.succeed([]);
  * Read every backup and volume backup row the organization holds, fresh:
  * `user.get` must give an owner's or an admin's role, then `project.all`,
  * each database's and Compose's backups, each service's volume backups, the
- * caller's web-server backups, and last `destination.all`. One request per
- * service and per database.
+ * caller's web-server backups with their destinations' storage, and last
+ * `destination.all`. One request per service and per database.
  *
- * It cannot see another user's web-server backups, rows of other
- * organizations or instances that write to the same bucket, or the same
- * storage reached through another endpoint spelling.
+ * It cannot see another user's web-server backups, the other rows of
+ * other organizations or instances that write to the same bucket, writers
+ * outside Dokploy, or the same storage reached through another endpoint
+ * spelling.
  */
 export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
   const membership = yield* UserApi.get();
@@ -172,6 +177,9 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
       destinationId: backup.destinationId,
       service: backup.appName,
       prefix: backup.prefix,
+      // Its destination may be another organization's, which
+      // `destination.all` does not list.
+      storage: storageOf(backup.destination),
       keepLatestCount: backup.keepLatestCount,
     });
   }
@@ -182,8 +190,8 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
     ]),
   );
   const rows: Array<InventoryRow> = [];
-  for (const { service, prefix, ...row } of found) {
-    const storage = storages.get(row.destinationId);
+  for (const { service, prefix, storage: nested, ...row } of found) {
+    const storage = nested ?? storages.get(row.destinationId);
     if (storage === undefined) {
       return yield* new BackupInventoryIncomplete({ reason: "destination" });
     }
