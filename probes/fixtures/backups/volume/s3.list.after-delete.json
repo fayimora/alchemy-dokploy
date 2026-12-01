@@ -1,0 +1,21 @@
+{
+  "prefix": "alchemy-test-backup-box-pxt2ax_box/alchemy-test-backup-compose-bf0dae2d/",
+  "objects": [
+    {
+      "key": "alchemy-test-backup-box-pxt2ax_box/alchemy-test-backup-compose-bf0dae2d/alchemy-test-backup-box-pxt2ax_data-2026-12-01T06-08-49-755Z.tar",
+      "size": 10240
+    },
+    {
+      "key": "alchemy-test-backup-box-pxt2ax_box/alchemy-test-backup-compose-bf0dae2d/alchemy-test-backup-box-pxt2ax_data-2026-12-01T06-08-50-986Z.tar",
+      "size": 10240
+    },
+    {
+      "key": "alchemy-test-backup-box-pxt2ax_box/alchemy-test-backup-compose-bf0dae2d/alchemy-test-backup-box-pxt2ax_data-2026-12-01T06-09-10-046Z.tar",
+      "size": 10240
+    },
+    {
+      "key": "alchemy-test-backup-box-pxt2ax_box/alchemy-test-backup-compose-bf0dae2d/alchemy-test-backup-box-pxt2ax_data-2026-12-01T06-09-20-032Z.tar",
+      "size": 10240
+    }
+  ]
+}

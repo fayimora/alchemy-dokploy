@@ -1,0 +1,33 @@
+{
+  "operation": "backup.update",
+  "variant": "omit-optional",
+  "method": "POST",
+  "path": "/api/backup.update",
+  "request": {
+    "backupId": "lDSlAf2uRxLF4c-fXARyY",
+    "schedule": "0 0 2 1 *",
+    "enabled": false,
+    "prefix": "alchemy-test-backup-pg-89d68e6b",
+    "destinationId": "OGZD_QbHVUOMLsXlao4Nm",
+    "database": "alchemy_test",
+    "keepLatestCount": 5,
+    "serviceName": null,
+    "databaseType": "postgres",
+    "metadata": null
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": null,
+  "fields": {}
+}

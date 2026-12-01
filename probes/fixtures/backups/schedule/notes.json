@@ -1,0 +1,38 @@
+{
+  "part": "schedule",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q7",
+      "claim": "An enabled backup on an every-minute cron runs on its own; disabling it with `backup.update` stops it; `backup.remove` of an enabled backup cancels its job.",
+      "verdict": "confirmed",
+      "evidence": "With `schedule` `* * * * *` and `enabled` true, the first run row was final 59.4 s after the create, status `done`, title `Initializing Backup` (`schedule/deployment.allByType.every-minute.json`); objects in the folder: 1. `backup.update` to `*/10 * * * * *` (node-schedule takes a seconds field) re-scheduled it: two more runs within 20.4 s, rows created at `05:59:00`, `05:59:10`, `05:59:20`. With `keepLatestCount` 1 the folder then held 1 object(s) after 3 scheduled run(s) (`schedule/s3.list.scheduled-keep-1.json`): retention runs after scheduled runs too. `backup.update` with `enabled` false answered 200 with an empty body (`schedule/backup.update.disable.json`); the backup had 3 run row(s) 3 s later and 3 another 35 s later (`schedule/deployment.allByType.after-disable.json`). Enabled again, a new row came after 10.2 s. `backup.remove` of the enabled backup answered 200 with an object (`schedule/backup.remove.enabled.json`); `deployment.allByType` then answered 404 `Backup not found`; in the 35 s after it 0 new object(s) appeared in the folder (`schedule/s3.list.after-remove.json`). A job left behind could not upload anyway: its next tick would fail when it looks the deleted row up to write its run row. From source: `remove` cancels the node-schedule job named by the backup id."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Scheduled runs",
+      "items": [
+        {
+          "topic": "A schedule that is not a cron",
+          "evidence": "`backup.create` with `schedule` `alchemy-test not a cron` and `enabled` true answered 200 with an empty body (`schedule/backup.create.not-a-cron.json`), and 1 such row(s) exist. From source: `schedule` is `z.string()`, and node-schedule's `scheduleJob` returns `null` for a spec it cannot parse instead of throwing, so the row is saved with no job behind it."
+        },
+        {
+          "topic": "Where jobs live",
+          "evidence": "From source: on a self-hosted instance every enabled backup is a node-schedule job inside the Dokploy process, named by `backupId` and built at create, update and start-up from the row (`initCronJobs`). The job keeps the backup and database rows as they were when it was scheduled, and reads the destination again at each run. `schedule` is not validated; anything node-schedule parses is accepted, a six-field cron with seconds included."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`schedule`)",
+          "evidence": "minio-access-key: `compose.create`, `destination.create`, `compose.delete`, `destination.all`, `destination.remove`; minio-secret-key: `compose.create`, `destination.create`, `compose.delete`, `destination.all`, `destination.remove`; postgres-password: `postgres.create`, `postgres.deploy`, `postgres.one`, `postgres.remove`"
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), `tag.all` 0 tag(s) and `destination.all` 0 destination(s) (`schedule/project.all.after-cleanup.json`, `schedule/tag.all.after-cleanup.json`, `schedule/destination.all.after-cleanup.json`). The final sweep removed 1 backup(s), 0 volume backup(s), 2 service(s), 1 destination(s) and 1 project(s). Volumes named `alchemy-test-backup-*` left: none; port 30080 still answers: no."
+}

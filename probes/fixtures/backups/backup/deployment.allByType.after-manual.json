@@ -1,0 +1,72 @@
+{
+  "operation": "deployment.allByType",
+  "variant": "after-manual",
+  "method": "GET",
+  "path": "/api/deployment.allByType",
+  "request": {
+    "id": "lDSlAf2uRxLF4c-fXARyY",
+    "type": "backup"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 640,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].backupId",
+    "$[].volumeBackupId",
+    "$[].logPath"
+  ],
+  "sample": [
+    {
+      "deploymentId": "A52xN9AHIxlbV_wQCt8wx",
+      "title": "Initializing Backup",
+      "description": "Initializing Backup",
+      "status": "done",
+      "createdAt": "2026-12-01T06:08:12.826Z",
+      "startedAt": "2026-12-01T06:08:12.826Z",
+      "finishedAt": "2026-12-01T06:08:13.025Z",
+      "errorMessage": null,
+      "backupId": "lDSlAf2uRxLF4c-fXARyY",
+      "volumeBackupId": null,
+      "logPath": "/etc/dokploy/logs/backup-override-virtual-array-md6chx/backup-override-virtual-array-md6chx-2026-12-01:06:08:12.log"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "null",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "string",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null",
+    "$[].rollback": "null"
+  }
+}

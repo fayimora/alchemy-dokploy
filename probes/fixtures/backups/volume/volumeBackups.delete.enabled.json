@@ -1,0 +1,16 @@
+{
+  "operation": "volumeBackups.delete",
+  "variant": "enabled",
+  "method": "POST",
+  "path": "/api/volumeBackups.delete",
+  "request": {
+    "volumeBackupId": "dT1r6YBIA-2UJx9THeDFD"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

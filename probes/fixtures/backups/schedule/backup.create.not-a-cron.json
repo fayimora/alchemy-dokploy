@@ -1,0 +1,30 @@
+{
+  "operation": "backup.create",
+  "variant": "not-a-cron",
+  "method": "POST",
+  "path": "/api/backup.create",
+  "request": {
+    "postgresId": "QstvJAAwpH2y_RqGv-Mdj",
+    "databaseType": "postgres",
+    "database": "alchemy_test",
+    "destinationId": "mpFJCDmwqBQL6UGB2yslO",
+    "prefix": "alchemy-test-backup-not-a-cron-9e3c4825",
+    "schedule": "alchemy-test not a cron",
+    "enabled": true
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": null,
+  "fields": {}
+}

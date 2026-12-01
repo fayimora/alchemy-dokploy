@@ -1,0 +1,75 @@
+{
+  "operation": "destination.update",
+  "variant": "partial",
+  "method": "POST",
+  "path": "/api/destination.update",
+  "request": {
+    "destinationId": "H3KlFuffL9As8zyyOcVMX",
+    "name": "alchemy-test-backup-renamed-134fbab9"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1592,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "destination.update",
+      "zodError": {
+        "fieldErrors": {
+          "accessKey": ["Invalid input: expected string, received undefined"],
+          "bucket": ["Invalid input: expected string, received undefined"],
+          "region": ["Invalid input: expected string, received undefined"],
+          "endpoint": ["Invalid input: expected string, received undefined"],
+          "secretAccessKey": ["Invalid input: expected string, received undefined"],
+          "provider": ["Invalid input: expected nonoptional, received undefined"],
+          "additionalFlags": ["Invalid input: expected nonoptional, received undefined"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.accessKey": "array",
+    "$.data.zodError.fieldErrors.accessKey[]": "string",
+    "$.data.zodError.fieldErrors.bucket": "array",
+    "$.data.zodError.fieldErrors.bucket[]": "string",
+    "$.data.zodError.fieldErrors.region": "array",
+    "$.data.zodError.fieldErrors.region[]": "string",
+    "$.data.zodError.fieldErrors.endpoint": "array",
+    "$.data.zodError.fieldErrors.endpoint[]": "string",
+    "$.data.zodError.fieldErrors.secretAccessKey": "array",
+    "$.data.zodError.fieldErrors.secretAccessKey[]": "string",
+    "$.data.zodError.fieldErrors.provider": "array",
+    "$.data.zodError.fieldErrors.provider[]": "string",
+    "$.data.zodError.fieldErrors.additionalFlags": "array",
+    "$.data.zodError.fieldErrors.additionalFlags[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].expected": "string",
+    "$.issues[].code": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

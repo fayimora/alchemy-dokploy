@@ -15,12 +15,13 @@ export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
 export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
 
 /**
- * `RESULTS.md` holds the output of six scripts. probes/run.ts writes the
+ * `RESULTS.md` holds the output of seven scripts. probes/run.ts writes the
  * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING},
  * probes/application-extras.ts the part from {@link EXTRAS_HEADING},
  * probes/service-identity.ts the part from {@link SERVICE_HEADING},
- * probes/databases.ts the part from {@link DATABASES_HEADING} and
- * probes/compose.ts the part from {@link COMPOSE_HEADING}; each keeps the
+ * probes/databases.ts the part from {@link DATABASES_HEADING},
+ * probes/compose.ts the part from {@link COMPOSE_HEADING} and
+ * probes/backups.ts the part from {@link BACKUPS_HEADING}; each keeps the
  * others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
@@ -28,6 +29,7 @@ export const EXTRAS_HEADING = "## Application extras probes";
 export const SERVICE_HEADING = "## Service identity probes";
 export const DATABASES_HEADING = "## Database probes";
 export const COMPOSE_HEADING = "## Compose probes";
+export const BACKUPS_HEADING = "## Backup probes";
 
 export interface Results {
   readonly main: string;
@@ -36,6 +38,7 @@ export interface Results {
   readonly service: string;
   readonly databases: string;
   readonly compose: string;
+  readonly backups: string;
 }
 
 const PARTS = [
@@ -44,6 +47,7 @@ const PARTS = [
   ["service", SERVICE_HEADING],
   ["databases", DATABASES_HEADING],
   ["compose", COMPOSE_HEADING],
+  ["backups", BACKUPS_HEADING],
 ] as const;
 
 /** The current `RESULTS.md`, split at the part headings. */
@@ -52,7 +56,15 @@ export const readResults = (): Results => {
   try {
     text = readFileSync(RESULTS_PATH, "utf8");
   } catch {
-    return { main: "", deploy: "", extras: "", service: "", databases: "", compose: "" };
+    return {
+      main: "",
+      deploy: "",
+      extras: "",
+      service: "",
+      databases: "",
+      compose: "",
+      backups: "",
+    };
   }
   const starts = PARTS.map(([name, heading]) => {
     const index = text.indexOf(`\n${heading}\n`);
@@ -72,6 +84,7 @@ export const readResults = (): Results => {
     service: part("service"),
     databases: part("databases"),
     compose: part("compose"),
+    backups: part("backups"),
   };
 };
 
@@ -84,6 +97,7 @@ export const joinResults = (results: Results): string =>
     results.service,
     results.databases,
     results.compose,
+    results.backups,
   ]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")
@@ -139,7 +153,10 @@ const collectSecrets = (value: unknown, key = ""): void => {
     return;
   }
   if (typeof value === "object" && value !== null) {
-    for (const [name, item] of Object.entries(value)) collectSecrets(item, name);
+    for (const [name, item] of Object.entries(value)) {
+      // Validation errors name fields such as `secretAccessKey` and hold messages, not values.
+      if (name !== "zodError") collectSecrets(item, name);
+    }
   }
 };
 

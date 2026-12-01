@@ -1,0 +1,23 @@
+{
+  "operation": "destination.testConnection",
+  "variant": "good",
+  "method": "POST",
+  "path": "/api/destination.testConnection",
+  "request": {
+    "name": "alchemy-test-backup-dest-8ec1c13d",
+    "provider": "Minio",
+    "accessKey": "canary-<redacted>",
+    "secretAccessKey": "canary-<redacted>",
+    "bucket": "alchemy-test-backup-bucket",
+    "region": "us-east-1",
+    "endpoint": "http://alchemy-test-backup-minio-9d0bceda:9000",
+    "additionalFlags": ["--s3-upload-concurrency=2"]
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

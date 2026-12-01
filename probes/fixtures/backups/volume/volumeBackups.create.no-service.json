@@ -1,0 +1,62 @@
+{
+  "operation": "volumeBackups.create",
+  "variant": "no-service",
+  "method": "POST",
+  "path": "/api/volumeBackups.create",
+  "request": {
+    "name": "alchemy-test-backup-vb-no-service",
+    "prefix": "alchemy-test-backup-no-service-5f961b0d",
+    "cronExpression": "0 0 1 1 *",
+    "destinationId": "enKBaON4IBF6WUs3o8jkO",
+    "enabled": false,
+    "volumeName": "alchemy-test-backup-box-pxt2ax_data"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 175,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors",
+    "$.volumeBackupId",
+    "$.name",
+    "$.volumeName",
+    "$.prefix",
+    "$.serviceType",
+    "$.appName",
+    "$.serviceName",
+    "$.turnOff",
+    "$.cronExpression",
+    "$.keepLatestCount",
+    "$.enabled",
+    "$.applicationId",
+    "$.composeId",
+    "$.destinationId",
+    "$.createdAt",
+    "$.destination.accessKey",
+    "$.destination.secretAccessKey"
+  ],
+  "sample": {
+    "message": "A volume backup must target exactly one service",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "volumeBackups.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

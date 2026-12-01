@@ -1,0 +1,68 @@
+{
+  "operation": "destination.update",
+  "variant": "omit-flags",
+  "method": "POST",
+  "path": "/api/destination.update",
+  "request": {
+    "name": "alchemy-test-backup-dest-8ec1c13d",
+    "provider": "Minio",
+    "accessKey": "canary-<redacted>",
+    "secretAccessKey": "canary-<redacted>",
+    "bucket": "alchemy-test-backup-bucket",
+    "region": "eu-west-1",
+    "endpoint": "http://alchemy-test-backup-minio-9d0bceda:9000",
+    "destinationId": "H3KlFuffL9As8zyyOcVMX"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 411,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.destinationId",
+    "$.name",
+    "$.provider",
+    "$.accessKey",
+    "$.secretAccessKey",
+    "$.bucket",
+    "$.region",
+    "$.endpoint",
+    "$.additionalFlags",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "destination.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.additionalFlags": "array",
+    "$.data.zodError.fieldErrors.additionalFlags[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].expected": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

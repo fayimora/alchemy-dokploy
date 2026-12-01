@@ -1,0 +1,58 @@
+{
+  "operation": "destination.remove",
+  "method": "POST",
+  "path": "/api/destination.remove",
+  "request": {
+    "destinationId": "H3KlFuffL9As8zyyOcVMX"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 435,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.destinationId",
+    "$.name",
+    "$.provider",
+    "$.accessKey",
+    "$.secretAccessKey",
+    "$.bucket",
+    "$.region",
+    "$.endpoint",
+    "$.additionalFlags",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "destinationId": "H3KlFuffL9As8zyyOcVMX",
+    "name": "alchemy-test-backup-renamed-6117ab90",
+    "provider": "Minio",
+    "accessKey": "canary-<redacted>",
+    "secretAccessKey": "canary-<redacted>",
+    "bucket": "alchemy-test-backup-bucket",
+    "region": "us-east-1",
+    "endpoint": "http://alchemy-test-backup-minio-9d0bceda:9000",
+    "additionalFlags": ["--s3-upload-concurrency=2"],
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "createdAt": "2026-12-01T06:07:57.369Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.destinationId": "string",
+    "$.name": "string",
+    "$.provider": "string",
+    "$.accessKey": "string",
+    "$.secretAccessKey": "string",
+    "$.bucket": "string",
+    "$.region": "string",
+    "$.endpoint": "string",
+    "$.additionalFlags": "array",
+    "$.additionalFlags[]": "string",
+    "$.organizationId": "string",
+    "$.createdAt": "string"
+  }
+}

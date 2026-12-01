@@ -1,0 +1,72 @@
+{
+  "operation": "deployment.allByType",
+  "variant": "compose",
+  "method": "GET",
+  "path": "/api/deployment.allByType",
+  "request": {
+    "id": "dT1r6YBIA-2UJx9THeDFD",
+    "type": "volumeBackup"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 658,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].backupId",
+    "$[].volumeBackupId",
+    "$[].logPath"
+  ],
+  "sample": [
+    {
+      "deploymentId": "NoSoyUCu8O0PClWIDugxY",
+      "title": "Volume Backup",
+      "description": "Volume Backup",
+      "status": "done",
+      "createdAt": "2026-12-01T06:08:49.753Z",
+      "startedAt": "2026-12-01T06:08:49.753Z",
+      "finishedAt": "2026-12-01T06:08:50.068Z",
+      "errorMessage": null,
+      "backupId": null,
+      "volumeBackupId": "dT1r6YBIA-2UJx9THeDFD",
+      "logPath": "/etc/dokploy/volume-backups/volumeBackup-connect-back-end-microchip-gy6gzw/volumeBackup-connect-back-end-microchip-gy6gzw-2026-12-01:06:08:49.log"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "null",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "string",
+    "$[].buildServerId": "null",
+    "$[].rollback": "null"
+  }
+}

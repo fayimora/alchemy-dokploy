@@ -1,0 +1,37 @@
+{
+  "prefix": "",
+  "objects": [
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2/alchemy-test-stranger.sql.gz",
+      "size": 21
+    },
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2/alchemy-test-stranger.txt",
+      "size": 21
+    },
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2/nested/alchemy-test-stranger.sql.gz",
+      "size": 21
+    },
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2/nested/alchemy-test-stranger.txt",
+      "size": 21
+    },
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2-sibling/alchemy-test-stranger.sql.gz",
+      "size": 21
+    },
+    {
+      "key": "alchemy-test-elsewhere/alchemy-test-stranger.sql.gz",
+      "size": 21
+    },
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2/nested/alchemy-test-nested-2026-12-01T06-01-13-044Z.sql.gz",
+      "size": 385
+    },
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2/alchemy-test-other-2026-12-01T06-01-13-396Z.sql.gz",
+      "size": 385
+    }
+  ]
+}

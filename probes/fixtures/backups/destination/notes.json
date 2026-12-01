@@ -1,0 +1,54 @@
+{
+  "part": "destination",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q1",
+      "claim": "`destination.create` answers the new row, `destinationId` included; every field but `serverId` is required; `provider` takes any string; `testConnection` answers 200 for good credentials and 400 for bad ones.",
+      "verdict": "confirmed",
+      "evidence": "`destination.create` answered 200 with an object, keys `destinationId`, `name`, `provider`, `accessKey`, `secretAccessKey`, `bucket`, `region`, `endpoint`, `additionalFlags`, `organizationId`, `createdAt` (`destination/destination.create.json`); the answer holds the secret key in plain text: yes. With an empty body it answered 400 `Input validation failed`, failing `name`, `provider`, `accessKey`, `bucket`, `region`, `endpoint`, `secretAccessKey`, `additionalFlags` (`destination/destination.create.missing-fields.json`). Without `provider`: 400 `Input validation failed`, failing `provider` (`destination/destination.create.without-provider.json`). Providers: `\"\"`: create 200 with an object, `testConnection` 200 with an empty body; `AWS`: create 200 with an object, `testConnection` 400 `Command execution failed: Command failed: [command omitted]`, ending `NOTICE: Failed to ls: operation error S3: ListObjectsV2, https response error StatusCode: 0, RequestID: , HostID: , request send failed, Get \"http://alchemy-test-backup-bucket.alchemy-test-backup-minio-9d0bceda:9000/?encoding-type=url&list-`; `alchemy-test-not-a-provider`: create 200 with an object, `testConnection` 200 with an empty body. An `additionalFlags` entry that is not a flag: 400 `Input validation failed` (`destination/destination.create.bad-flag.json`). `testConnection` with the MinIO credentials answered 200 with an empty body after 0.1 s (`destination/destination.testConnection.good.json`); with a wrong secret 400 `Command execution failed: Command failed: [command omitted]`, ending `NOTICE: Failed to ls: operation error S3: ListObjectsV2, https response error StatusCode: 403, api error SignatureDoesNotMatch: The request signature we calculated does not match the signature you provided. Check your key and signing method` (`destination/destination.testConnection.bad-secret.json`); with a bucket that does not exist 400 `Command execution failed: Command failed: [command omitted]`, ending `NOTICE: Failed to ls: directory not found` (`destination/destination.testConnection.missing-bucket.json`); with an endpoint that does not resolve 400 `Command execution failed: Command failed: [command omitted]` after 0.1 s, ending `NOTICE: Failed to ls: operation error S3: ListObjectsV2, https response error StatusCode: 0, RequestID: , HostID: , request send failed, Get \"http://alchemy-test-backup-nowhere.invalid:9000/alchemy-test-backup-bucket?encoding-type=url&list-` (`destination/destination.testConnection.unreachable.json`)."
+    },
+    {
+      "id": "Q2",
+      "claim": "`destination.one` and `destination.all` return the access key and the secret key in plain text, and `destination.all` lists only the key's organization.",
+      "verdict": "partly",
+      "evidence": "`destination.one` holds the access key and the secret key: yes (`destination/destination.one.json`); `destination.all` holds them for each row: yes, 4 row(s), 4 of them this run's (`destination/destination.all.json`). Every row listed has the key's organization: yes. A missing id: 404 `Destination not found` (`destination/destination.one.not-found.json`). Partly: there is no key of a second organization here, so scoping rests on source: `all` filters by the session's organization, and `one`, `update` and `remove` answer UNAUTHORIZED for another organization's row."
+    },
+    {
+      "id": "Q3",
+      "claim": "`destination.update` is a full write: it refuses a body that lacks any field `create` requires, `additionalFlags` included, and answers the updated row.",
+      "verdict": "confirmed",
+      "evidence": "With only `destinationId` and `name`: 400 `Input validation failed`, failing `accessKey`, `bucket`, `region`, `endpoint`, `secretAccessKey`, `provider`, `additionalFlags` (`destination/destination.update.partial.json`). With every field but `additionalFlags` (which was `[\"--s3-upload-concurrency=2\"]`): 400 `Input validation failed` (`destination/destination.update.omit-flags.json`); `destination.one` then says `additionalFlags` `[\"--s3-upload-concurrency=2\"]` and `region` `us-east-1` (`destination/destination.one.after-omit-flags.json`). A full update answered 200 with an object, the answer holds the secret key: yes (`destination/destination.update.full.json`); `additionalFlags` read back `[\"--s3-upload-concurrency=2\"]`. A missing id: 400 `Destination not found` (`destination/destination.update.not-found.json`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Destinations",
+      "items": [
+        {
+          "topic": "`testConnection` error message",
+          "evidence": "The 400 for a wrong secret holds the wrong secret key in plain text: no, and the access key: no (`destination/destination.testConnection.bad-secret.json`). The message is `Command execution failed: Command failed: [command omitted]` followed by rclone's stderr, which names the S3 error. From source: the handler runs `rclone ls` with the keys as command-line flags, and `execAsync` cuts the command out of the error message because it carries the keys."
+        },
+        {
+          "topic": "What `testConnection` checks",
+          "evidence": "From source: it runs `rclone ls :s3:<bucket>` with `--s3-no-check-bucket`, `--retries 1`, `--timeout 10s` and `--contimeout 5s`, inside the Dokploy container (or on `serverId`). It lists the bucket and writes nothing; it does not save a row. It takes the same input as `create`, so `name` is required even here."
+        },
+        {
+          "topic": "`destination.remove` without references",
+          "evidence": "Answered 200 with an object, the deleted row, secret key included: yes (`destination/destination.remove.json`). `destination.one` then answered 404 `Destination not found`. A missing id: 404 `Destination not found` (`destination/destination.remove.not-found.json`)."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`destination`)",
+          "evidence": "minio-access-key: `compose.create`, `destination.create`, `destination.one`, `destination.all`, `destination.update`, `destination.remove`, `compose.delete`; minio-secret-key: `compose.create`, `destination.create`, `destination.one`, `destination.all`, `destination.update`, `destination.remove`, `compose.delete`"
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), `tag.all` 0 tag(s) and `destination.all` 0 destination(s) (`destination/project.all.after-cleanup.json`, `destination/tag.all.after-cleanup.json`, `destination/destination.all.after-cleanup.json`). The final sweep removed 0 backup(s), 0 volume backup(s), 1 service(s), 3 destination(s) and 1 project(s). Volumes named `alchemy-test-backup-*` left: none; port 30080 still answers: no."
+}

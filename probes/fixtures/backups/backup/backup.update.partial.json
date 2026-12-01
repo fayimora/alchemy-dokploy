@@ -1,0 +1,80 @@
+{
+  "operation": "backup.update",
+  "variant": "partial",
+  "method": "POST",
+  "path": "/api/backup.update",
+  "request": {
+    "backupId": "lDSlAf2uRxLF4c-fXARyY",
+    "schedule": "* * * * *"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1975,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "backup.update",
+      "zodError": {
+        "fieldErrors": {
+          "enabled": ["Invalid input: expected nonoptional, received undefined"],
+          "prefix": ["Invalid input: expected string, received undefined"],
+          "destinationId": ["Invalid input: expected string, received undefined"],
+          "database": ["Invalid input: expected string, received undefined"],
+          "keepLatestCount": ["Invalid input: expected nonoptional, received undefined"],
+          "serviceName": ["Invalid input: expected nonoptional, received undefined"],
+          "metadata": ["Invalid input: expected nonoptional, received undefined"],
+          "databaseType": [
+            "Invalid option: expected one of \"postgres\"|\"mariadb\"|\"mysql\"|\"mongo\"|\"web-server\"|\"libsql\""
+          ]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.enabled": "array",
+    "$.data.zodError.fieldErrors.enabled[]": "string",
+    "$.data.zodError.fieldErrors.prefix": "array",
+    "$.data.zodError.fieldErrors.prefix[]": "string",
+    "$.data.zodError.fieldErrors.destinationId": "array",
+    "$.data.zodError.fieldErrors.destinationId[]": "string",
+    "$.data.zodError.fieldErrors.database": "array",
+    "$.data.zodError.fieldErrors.database[]": "string",
+    "$.data.zodError.fieldErrors.keepLatestCount": "array",
+    "$.data.zodError.fieldErrors.keepLatestCount[]": "string",
+    "$.data.zodError.fieldErrors.serviceName": "array",
+    "$.data.zodError.fieldErrors.serviceName[]": "string",
+    "$.data.zodError.fieldErrors.metadata": "array",
+    "$.data.zodError.fieldErrors.metadata[]": "string",
+    "$.data.zodError.fieldErrors.databaseType": "array",
+    "$.data.zodError.fieldErrors.databaseType[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].expected": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

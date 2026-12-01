@@ -1,0 +1,42 @@
+{
+  "operation": "backup.listBackupFilesByBackupId",
+  "method": "GET",
+  "path": "/api/backup.listBackupFilesByBackupId",
+  "request": {
+    "backupId": "lDSlAf2uRxLF4c-fXARyY"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 225,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].Path",
+    "$[].Name",
+    "$[].Size",
+    "$[].IsDir",
+    "$[].ModTime"
+  ],
+  "sample": [
+    {
+      "Path": "alchemy-test-backup-marker-ee624486-2026-12-01T06-08-12-828Z.sql.gz",
+      "Name": "alchemy-test-backup-marker-ee624486-2026-12-01T06-08-12-828Z.sql.gz",
+      "Size": 386,
+      "IsDir": false,
+      "ModTime": "2026-12-01T06:08:13.012000000Z"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].Path": "string",
+    "$[].Name": "string",
+    "$[].Size": "number",
+    "$[].ModTime": "string",
+    "$[].IsDir": "boolean"
+  }
+}

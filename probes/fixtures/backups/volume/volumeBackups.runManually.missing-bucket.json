@@ -1,0 +1,16 @@
+{
+  "operation": "volumeBackups.runManually",
+  "variant": "missing-bucket",
+  "method": "POST",
+  "path": "/api/volumeBackups.runManually",
+  "request": {
+    "volumeBackupId": "ufcRyX5-XQerTngGcko7P"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

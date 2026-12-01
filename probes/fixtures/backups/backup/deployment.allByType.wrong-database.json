@@ -1,0 +1,72 @@
+{
+  "operation": "deployment.allByType",
+  "variant": "wrong-database",
+  "method": "GET",
+  "path": "/api/deployment.allByType",
+  "request": {
+    "id": "rTRildQ-ciUWf5rfp42SS",
+    "type": "backup"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 643,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].backupId",
+    "$[].volumeBackupId",
+    "$[].logPath"
+  ],
+  "sample": [
+    {
+      "deploymentId": "EW8WPYvIHc0FHh3156NNn",
+      "title": "Initializing Backup",
+      "description": "Initializing Backup",
+      "status": "error",
+      "createdAt": "2026-12-01T06:08:13.855Z",
+      "startedAt": "2026-12-01T06:08:13.855Z",
+      "finishedAt": "2026-12-01T06:08:14.039Z",
+      "errorMessage": null,
+      "backupId": "rTRildQ-ciUWf5rfp42SS",
+      "volumeBackupId": null,
+      "logPath": "/etc/dokploy/logs/backup-navigate-virtual-driver-1ugqcm/backup-navigate-virtual-driver-1ugqcm-2026-12-01:06:08:13.log"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "null",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "string",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null",
+    "$[].rollback": "null"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "operation": "backup.manualBackupMySql",
+  "variant": "mysql-wrong-database",
+  "method": "POST",
+  "path": "/api/backup.manualBackupMySql",
+  "request": {
+    "backupId": "jX62xLg8bzpqLDrdnXRRz"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 166,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Error running manual MySQL backup ",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "backup.manualBackupMySql"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

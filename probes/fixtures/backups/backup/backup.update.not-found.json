@@ -1,0 +1,42 @@
+{
+  "operation": "backup.update",
+  "variant": "not-found",
+  "method": "POST",
+  "path": "/api/backup.update",
+  "request": {
+    "backupId": "alchemy-test-backup-missing-id",
+    "schedule": "0 0 1 1 *",
+    "enabled": false,
+    "prefix": "alchemy-test-backup-pg-89d68e6b",
+    "destinationId": "OGZD_QbHVUOMLsXlao4Nm",
+    "database": "alchemy_test",
+    "keepLatestCount": 1,
+    "serviceName": null,
+    "databaseType": "postgres",
+    "metadata": null
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 137,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Backup not found",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "backup.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

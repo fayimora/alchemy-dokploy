@@ -1,0 +1,63 @@
+{
+  "operation": "volumeBackups.create",
+  "variant": "foreign-volume",
+  "method": "POST",
+  "path": "/api/volumeBackups.create",
+  "request": {
+    "name": "alchemy-test-backup-vb-foreign-volume",
+    "prefix": "alchemy-test-backup-foreign-volume-ab06b1a3",
+    "cronExpression": "0 0 1 1 *",
+    "destinationId": "enKBaON4IBF6WUs3o8jkO",
+    "enabled": false,
+    "applicationId": "00JuUaVkBS--jD9coKLtl",
+    "volumeName": "alchemy-test-backup-box-pxt2ax_data"
+  },
+  "status": 401,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 173,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors",
+    "$.volumeBackupId",
+    "$.name",
+    "$.volumeName",
+    "$.prefix",
+    "$.serviceType",
+    "$.appName",
+    "$.serviceName",
+    "$.turnOff",
+    "$.cronExpression",
+    "$.keepLatestCount",
+    "$.enabled",
+    "$.applicationId",
+    "$.composeId",
+    "$.destinationId",
+    "$.createdAt",
+    "$.destination.accessKey",
+    "$.destination.secretAccessKey"
+  ],
+  "sample": {
+    "message": "This volume does not belong to the service.",
+    "code": "UNAUTHORIZED",
+    "data": {
+      "code": "UNAUTHORIZED",
+      "httpStatus": 401,
+      "path": "volumeBackups.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

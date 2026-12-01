@@ -1,0 +1,50 @@
+{
+  "part": "volume",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q12",
+      "claim": "`volumeBackups.create` answers the new row; `serviceType` is stored as sent and defaults to `application` when omitted, even for a Compose volume; `volumeBackups.list` finds the rows by service.",
+      "verdict": "confirmed",
+      "evidence": "For a Compose volume with `serviceType` `compose`: 200 with an object, keys `volumeBackupId`, `name`, `volumeName`, `prefix`, `serviceType`, `appName`, `serviceName`, `turnOff`, `cronExpression`, `keepLatestCount`, `enabled`, `applicationId`, `postgresId`, `mariadbId`, `mongoId`, `mysqlId`, `redisId`, `libsqlId`, `composeId`, `createdAt`, `destinationId`, `serviceType` `compose` (`volume/volumeBackups.create.compose.json`). The same with `serviceType` left out: 200 with an object, `serviceType` `application` (`volume/volumeBackups.create.compose-type-omitted.json`). For an application's volume, `serviceType` left out: 200 with an object, `serviceType` `application`, `appName` `volumeBackup-hack-solid-state-panel-dvl72r` (`volume/volumeBackups.create.application.json`). With no service id: 400 `A volume backup must target exactly one service` (`volume/volumeBackups.create.no-service.json`). With a volume the service does not mount: 401 `This volume does not belong to the service.` (`volume/volumeBackups.create.foreign-volume.json`). `volumeBackups.list` with the Compose id and type `compose` answered 200 with an array of 2 (`volume/volumeBackups.list.compose.json`); `volumeBackups.one` returns the row with `destination` keys `destinationId`, `name`, `provider`, `bucket`, `region`, `endpoint`, `additionalFlags`, `organizationId`, `createdAt` (`volume/volumeBackups.one.json`), the secret key: no."
+    },
+    {
+      "id": "Q13",
+      "claim": "`volumeBackups.runManually` is synchronous and answers the same on success and failure; it writes `<service appName>/<prefix>/<volumeName>-<timestamp>.tar`; it stops the service during the backup only with `turnOff`.",
+      "verdict": "confirmed",
+      "evidence": "Compose volume, `turnOff` false: answered 200 with an empty body after 0.6 s (`volume/volumeBackups.runManually.compose.json`); state while it ran: `running`; row `done`, title `Volume Backup` (`volume/deployment.allByType.compose.json`); object `alchemy-test-backup-box-pxt2ax_box/alchemy-test-backup-compose-bf0dae2d/alchemy-test-backup-box-pxt2ax_data-2026-12-01T06-08-49-755Z.tar`, a tar of 2 entries, `alchemy-test-volume.txt` among them; log ends `Cleaning up local backup file...`, `Local backup file cleaned up ✅`. Compose volume, `serviceType` `compose`, `turnOff` true: answered 200 with an empty body after 0.9 s (`volume/volumeBackups.runManually.compose-turn-off.json`); state while it ran: `running` → `exited` → `running`; row `done`, title `Volume Backup` (`volume/deployment.allByType.compose-turn-off.json`); object `alchemy-test-backup-box-pxt2ax_box/alchemy-test-backup-compose-bf0dae2d/alchemy-test-backup-box-pxt2ax_data-2026-12-01T06-08-50-986Z.tar`, a tar of 2 entries, `alchemy-test-volume.txt` among them; log ends `Local backup file cleaned up ✅`, `Volume backup lock released`. Compose volume with `serviceType` left out (stored `application`), `turnOff` true: answered 200 with an empty body after 0.4 s (`volume/volumeBackups.runManually.compose-type-omitted-turn-off.json`); state while it ran: `running`; row `error`, title `Volume Backup` (`volume/deployment.allByType.compose-type-omitted-turn-off.json`); object (absent); log ends `Stopping application to 0 replicas`, `Error: no such service: undefined`. Application volume, `turnOff` true: answered 200 with an empty body after 12.3 s (`volume/volumeBackups.runManually.application-turn-off.json`); state while it ran: `replicas 1, 0 running` → `replicas 0, 0 running` → `replicas 1, 0 running` → `replicas 1, 1 running`; row `done`, title `Volume Backup` (`volume/deployment.allByType.application-turn-off.json`); object `alchemy-test-backup-app-ojl8vc/alchemy-test-backup-application-fc9bef23/alchemy-test-backup-vol-a8861f13-2026-12-01T06-08-53-500Z.tar`, a tar of 1 entry; log ends `Local backup file cleaned up ✅`, `Volume backup lock released`. Compose volume on a bucket that does not exist: answered 200 with an empty body after 0.7 s (`volume/volumeBackups.runManually.missing-bucket.json`); state while it ran: `running`; row `error`, title `Volume Backup` (`volume/deployment.allByType.missing-bucket.json`); object (absent); log ends `2026/12/01 06:09:06 ERROR : Attempt 3/3 failed with 1 errors and: operation error S3: PutObject, https response error StatusCode: 404, RequestID: 18ED0C4BF2FD1C46, HostID: <id>, api error NoSuchBucket`, `2026/12/01 06:09:06 NOTICE: Failed to copyto: operation error S3: PutObject, https response error StatusCode: 404, RequestID: 18ED0C4BF2FD1C46, HostID: <id>, api error NoSuchBucket: The specified buck`."
+    },
+    {
+      "id": "Q14",
+      "claim": "An enabled volume backup runs on its schedule and `volumeBackups.update` with `enabled` false stops it; `volumeBackups.delete` does not cancel the job.",
+      "verdict": "partly",
+      "evidence": "A partial `volumeBackups.update` (id and `enabled` only): 400 `Input validation failed`, failing `name`, `volumeName`, `prefix`, `cronExpression`, `destinationId` (`volume/volumeBackups.update.partial.json`). A full update with `*/10 * * * * *` and `enabled` true answered 200 with an object, the row (`volume/volumeBackups.update.enable.json`); two scheduled runs were final within 13.7 s (`volume/deployment.allByType.scheduled.json`). With `enabled` false (200 with an object), the volume backup had 4 run row(s) 5 s later and 4 another 30 s later. Enabled again on `* * * * *`, `volumeBackups.delete` answered 200 with an empty body (`volume/volumeBackups.delete.enabled.json`); `volumeBackups.one` then 404 `Volume backup not found` (`volume/volumeBackups.one.after-delete.json`). In the 70 s after the delete 0 new object(s) appeared (`volume/s3.list.after-delete.json`), and Dokploy's task `dokploy.1.j8jyg0gkp3iihy5moszg1kqc8` read `Up 37 hours (healthy)`. Partly: no tick after the delete did anything visible, which is what both a cancelled job and a job left behind show. From source: `delete` only deletes the row and never calls `removeVolumeBackupJob`, so the job stays registered until Dokploy restarts, and each tick fails at `findVolumeBackupById` before it writes a row or touches the volume."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Volume backups",
+      "items": [
+        {
+          "topic": "How a volume backup runs",
+          "evidence": "From source: `docker run --rm -v <volume>:/volume_data -v /etc/dokploy/volume-backups/<backup appName>:/backup ubuntu tar cvf ...` (the `ubuntu` image, unpinned, pulled on first use), then `rclone copyto` and `rm` of the local tar. With `turnOff`, it takes a lock file per service and, for `serviceType` `application`, scales the Swarm service to 0 and back to the replicas it read; for `compose`, `docker stop` and `docker start` the project's containers of `serviceName` (or scales a stack service). `runManually` catches every failure of the run itself, marks the row `error` and answers like a success; only a lookup that fails before the run answers `false`."
+        },
+        {
+          "topic": "Deleting the service",
+          "evidence": "From source: `compose.delete` and `application.delete` delete their volume backup rows by cascade and cancel no job; the jobs, like those of a deleted row, fail at their next tick."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`volume`)",
+          "evidence": "minio-access-key: `compose.create`, `destination.create`, `compose.delete`, `destination.all`, `destination.remove`; minio-secret-key: `compose.create`, `destination.create`, `compose.delete`, `destination.all`, `destination.remove`"
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), `tag.all` 0 tag(s) and `destination.all` 0 destination(s) (`volume/project.all.after-cleanup.json`, `volume/tag.all.after-cleanup.json`, `volume/destination.all.after-cleanup.json`). The final sweep removed 0 backup(s), 3 volume backup(s), 3 service(s), 2 destination(s) and 1 project(s). Volumes named `alchemy-test-backup-*` left: none; port 30080 still answers: no."
+}

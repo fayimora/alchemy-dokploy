@@ -1,0 +1,72 @@
+{
+  "operation": "deployment.allByType",
+  "variant": "missing-bucket",
+  "method": "GET",
+  "path": "/api/deployment.allByType",
+  "request": {
+    "id": "ufcRyX5-XQerTngGcko7P",
+    "type": "volumeBackup"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 659,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].backupId",
+    "$[].volumeBackupId",
+    "$[].logPath"
+  ],
+  "sample": [
+    {
+      "deploymentId": "v-oVU75AfeKJWO12tErsz",
+      "title": "Volume Backup",
+      "description": "Volume Backup",
+      "status": "error",
+      "createdAt": "2026-12-01T06:09:06.403Z",
+      "startedAt": "2026-12-01T06:09:06.403Z",
+      "finishedAt": "2026-12-01T06:09:06.744Z",
+      "errorMessage": null,
+      "backupId": null,
+      "volumeBackupId": "ufcRyX5-XQerTngGcko7P",
+      "logPath": "/etc/dokploy/volume-backups/volumeBackup-back-up-bluetooth-firewall-djfkto/volumeBackup-back-up-bluetooth-firewall-djfkto-2026-12-01:06:09:06.log"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "null",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "string",
+    "$[].buildServerId": "null",
+    "$[].rollback": "null"
+  }
+}

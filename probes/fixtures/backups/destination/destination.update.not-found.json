@@ -1,0 +1,41 @@
+{
+  "operation": "destination.update",
+  "variant": "not-found",
+  "method": "POST",
+  "path": "/api/destination.update",
+  "request": {
+    "name": "alchemy-test-backup-dest-8ec1c13d",
+    "provider": "Minio",
+    "accessKey": "canary-<redacted>",
+    "secretAccessKey": "canary-<redacted>",
+    "bucket": "alchemy-test-backup-bucket",
+    "region": "us-east-1",
+    "endpoint": "http://alchemy-test-backup-minio-9d0bceda:9000",
+    "additionalFlags": ["--s3-upload-concurrency=2"],
+    "destinationId": "alchemy-test-backup-missing-id"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 147,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Destination not found",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "destination.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

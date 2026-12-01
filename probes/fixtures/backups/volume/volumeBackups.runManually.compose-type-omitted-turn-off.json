@@ -1,0 +1,16 @@
+{
+  "operation": "volumeBackups.runManually",
+  "variant": "compose-type-omitted-turn-off",
+  "method": "POST",
+  "path": "/api/volumeBackups.runManually",
+  "request": {
+    "volumeBackupId": "nLP5w-nI3wqvyoQ5CGwxR"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

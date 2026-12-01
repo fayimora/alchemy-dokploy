@@ -1,0 +1,76 @@
+{
+  "operation": "volumeBackups.list",
+  "variant": "compose",
+  "method": "GET",
+  "path": "/api/volumeBackups.list",
+  "request": {
+    "id": "qFeAgKco8ylYDssWfJo8i",
+    "volumeBackupType": "compose"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1655,
+  "kept": [
+    "$[].volumeBackupId",
+    "$[].name",
+    "$[].volumeName",
+    "$[].prefix",
+    "$[].serviceType",
+    "$[].serviceName",
+    "$[].enabled",
+    "$[].composeId",
+    "$[].compose.appName"
+  ],
+  "sample": [
+    {
+      "volumeBackupId": "nLP5w-nI3wqvyoQ5CGwxR",
+      "name": "alchemy-test-backup-vb-compose-type-omitted",
+      "volumeName": "alchemy-test-backup-box-pxt2ax_data",
+      "prefix": "alchemy-test-backup-compose-type-omitted-b8b79da5",
+      "serviceType": "application",
+      "serviceName": "box",
+      "enabled": false,
+      "composeId": "qFeAgKco8ylYDssWfJo8i",
+      "compose": {
+        "appName": "alchemy-test-backup-box-pxt2ax"
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].volumeBackupId": "string",
+    "$[].name": "string",
+    "$[].volumeName": "string",
+    "$[].prefix": "string",
+    "$[].serviceType": "string",
+    "$[].appName": "string",
+    "$[].serviceName": "string",
+    "$[].turnOff": "boolean",
+    "$[].cronExpression": "string",
+    "$[].keepLatestCount": "null",
+    "$[].enabled": "boolean",
+    "$[].applicationId": "null",
+    "$[].postgresId": "null",
+    "$[].mariadbId": "null",
+    "$[].mongoId": "null",
+    "$[].mysqlId": "null",
+    "$[].redisId": "null",
+    "$[].libsqlId": "null",
+    "$[].composeId": "string",
+    "$[].createdAt": "string",
+    "$[].destinationId": "string",
+    "$[].application": "null",
+    "$[].postgres": "null",
+    "$[].mysql": "null",
+    "$[].mariadb": "null",
+    "$[].mongo": "null",
+    "$[].redis": "null",
+    "$[].compose": "object",
+    "$[].compose.composeId": "string",
+    "$[].compose.appName": "string",
+    "$[].compose.serverId": "null",
+    "$[].libsql": "null"
+  }
+}

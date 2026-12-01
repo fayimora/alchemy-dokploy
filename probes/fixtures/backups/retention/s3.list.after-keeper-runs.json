@@ -1,0 +1,25 @@
+{
+  "prefix": "",
+  "objects": [
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2/alchemy-test-stranger.txt",
+      "size": 21
+    },
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2-sibling/alchemy-test-stranger.sql.gz",
+      "size": 21
+    },
+    {
+      "key": "alchemy-test-elsewhere/alchemy-test-stranger.sql.gz",
+      "size": 21
+    },
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2/alchemy-test-keeper-2026-12-01T06-01-17-319Z.sql.gz",
+      "size": 385
+    },
+    {
+      "key": "alchemy-test-backup-pg-retention-kniy1n/alchemy-test-backup-shared-179845c2/alchemy-test-keeper-2026-12-01T06-01-19-273Z.sql.gz",
+      "size": 385
+    }
+  ]
+}

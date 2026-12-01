@@ -1,0 +1,58 @@
+{
+  "operation": "destination.all",
+  "method": "GET",
+  "path": "/api/destination.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1667,
+  "kept": [
+    "$[].message",
+    "$[].code",
+    "$[].data.code",
+    "$[].data.httpStatus",
+    "$[].data.path",
+    "$[].destinationId",
+    "$[].name",
+    "$[].provider",
+    "$[].accessKey",
+    "$[].secretAccessKey",
+    "$[].bucket",
+    "$[].region",
+    "$[].endpoint",
+    "$[].additionalFlags",
+    "$[].organizationId",
+    "$[].createdAt"
+  ],
+  "sample": [
+    {
+      "destinationId": "WWObIlXbzItwVEAscrhx2",
+      "name": "alchemy-test-backup-dest-2920bc76",
+      "provider": "alchemy-test-not-a-provider",
+      "accessKey": "canary-<redacted>",
+      "secretAccessKey": "canary-<redacted>",
+      "bucket": "alchemy-test-backup-bucket",
+      "region": "us-east-1",
+      "endpoint": "http://alchemy-test-backup-minio-9d0bceda:9000",
+      "additionalFlags": [],
+      "organizationId": "Q0rhyolKxNbedLPQkai8I",
+      "createdAt": "2026-12-01T06:07:58.029Z"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].destinationId": "string",
+    "$[].name": "string",
+    "$[].provider": "string",
+    "$[].accessKey": "string",
+    "$[].secretAccessKey": "string",
+    "$[].bucket": "string",
+    "$[].region": "string",
+    "$[].endpoint": "string",
+    "$[].additionalFlags": "array (empty)",
+    "$[].organizationId": "string",
+    "$[].createdAt": "string"
+  }
+}

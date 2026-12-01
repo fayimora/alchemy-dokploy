@@ -1,0 +1,72 @@
+{
+  "operation": "deployment.allByType",
+  "variant": "application-turn-off",
+  "method": "GET",
+  "path": "/api/deployment.allByType",
+  "request": {
+    "id": "UKx8HXXjmqsvWojLKE13x",
+    "type": "volumeBackup"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 650,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].backupId",
+    "$[].volumeBackupId",
+    "$[].logPath"
+  ],
+  "sample": [
+    {
+      "deploymentId": "Ac4uqHuTdH1MY7XoBDLZl",
+      "title": "Volume Backup",
+      "description": "Volume Backup",
+      "status": "done",
+      "createdAt": "2026-12-01T06:08:53.497Z",
+      "startedAt": "2026-12-01T06:08:53.497Z",
+      "finishedAt": "2026-12-01T06:09:05.564Z",
+      "errorMessage": null,
+      "backupId": null,
+      "volumeBackupId": "UKx8HXXjmqsvWojLKE13x",
+      "logPath": "/etc/dokploy/volume-backups/volumeBackup-hack-solid-state-panel-dvl72r/volumeBackup-hack-solid-state-panel-dvl72r-2026-12-01:06:08:53.log"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "null",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "string",
+    "$[].buildServerId": "null",
+    "$[].rollback": "null"
+  }
+}

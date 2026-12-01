@@ -1,0 +1,25 @@
+{
+  "operation": "backup.update",
+  "variant": "disable",
+  "method": "POST",
+  "path": "/api/backup.update",
+  "request": {
+    "destinationId": "mpFJCDmwqBQL6UGB2yslO",
+    "prefix": "alchemy-test-backup-scheduled-2613c48d",
+    "database": "alchemy_test",
+    "databaseType": "postgres",
+    "serviceName": null,
+    "metadata": null,
+    "backupId": "F5wpY6YjYRLsv5YoVW1mx",
+    "keepLatestCount": 1,
+    "schedule": "*/10 * * * * *",
+    "enabled": false
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

@@ -1,0 +1,25 @@
+{
+  "part": "cascade",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q4",
+      "claim": "`destination.remove` refuses while a backup or a volume backup references the destination.",
+      "verdict": "refuted",
+      "evidence": "An enabled backup and an enabled volume backup, both on `* * * * *`, had each run once (60.6 s after they were created; `cascade/deployment.allByType.backup-before-remove.json`, `cascade/deployment.allByType.volume-backup-before-remove.json`). `destination.remove` answered 200 with an object, the deleted row, secret key included: yes (`cascade/destination.remove.referenced.json`). Then `backup.one` answered 404 `Backup not found` (`cascade/backup.one.after-destination-remove.json`), `volumeBackups.one` 404 `Volume backup not found` (`cascade/volumeBackups.one.after-destination-remove.json`); `postgres.one` lists 0 backup(s) and `volumeBackups.list` 0 row(s): both rows went by cascade, and their run rows with them. In the 75 s after, a minute boundary included, 0 new object(s) appeared in either folder (`cascade/s3.list.after-destination-remove.json`). Dokploy's task was `dokploy.1.j8jyg0gkp3iihy5moszg1kqc8` (`Up 37 hours (healthy)`) before and `dokploy.1.j8jyg0gkp3iihy5moszg1kqc8` (`Up 37 hours (healthy)`) after, and `settings.getDokployVersion` answered 200 with `v0.31.4`, so the failing ticks did not restart it. From source: nothing cancels either job; the database backup's job fails at each tick when it looks the destination up, and the volume backup's when it looks its own row up, both before writing anything, and node-schedule's unhandled `error` event is logged by Next.js's process handlers. So the jobs stay registered, inert, until Dokploy restarts."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`cascade`)",
+          "evidence": "minio-access-key: `compose.create`, `destination.create`, `destination.remove`, `compose.delete`; minio-secret-key: `compose.create`, `destination.create`, `destination.remove`, `compose.delete`; postgres-password: `postgres.create`, `postgres.deploy`, `postgres.one`, `postgres.remove`"
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), `tag.all` 0 tag(s) and `destination.all` 0 destination(s) (`cascade/project.all.after-cleanup.json`, `cascade/tag.all.after-cleanup.json`, `cascade/destination.all.after-cleanup.json`). The final sweep removed 0 backup(s), 0 volume backup(s), 3 service(s), 0 destination(s) and 1 project(s). Volumes named `alchemy-test-backup-*` left: none; port 30080 still answers: no."
+}

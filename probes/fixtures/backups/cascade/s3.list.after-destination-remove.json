@@ -1,0 +1,13 @@
+{
+  "prefix": "",
+  "objects": [
+    {
+      "key": "alchemy-test-backup-pg-cascade-8qyckq/alchemy-test-backup-cascade-6487811f/2026-12-01T06-06-00-066Z.sql.gz",
+      "size": 381
+    },
+    {
+      "key": "alchemy-test-backup-cascade-box-vvhzj0_box/alchemy-test-backup-cascade-vb-49fa62e2/alchemy-test-backup-cascade-box-vvhzj0_data-2026-12-01T06-06-00-077Z.tar",
+      "size": 10240
+    }
+  ]
+}

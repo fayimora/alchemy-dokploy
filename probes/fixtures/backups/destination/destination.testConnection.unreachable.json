@@ -1,0 +1,40 @@
+{
+  "operation": "destination.testConnection",
+  "variant": "unreachable",
+  "method": "POST",
+  "path": "/api/destination.testConnection",
+  "request": {
+    "name": "alchemy-test-backup-dest-cffb9cdd",
+    "provider": "Minio",
+    "accessKey": "canary-<redacted>",
+    "secretAccessKey": "canary-<redacted>",
+    "bucket": "alchemy-test-backup-bucket",
+    "region": "us-east-1",
+    "endpoint": "http://alchemy-test-backup-nowhere.invalid:9000",
+    "additionalFlags": []
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 678,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Command execution failed: Command failed: [command omitted]\n2026/12/01 06:07:58 NOTICE: Config file \"/root/.config/rclone/rclone.conf\" not found - using defaults\n2026/12/01 06:07:58 NOTICE: Failed to ls: operation error S3: ListObjectsV2, https response error StatusCode: 0, RequestID: , HostID: , request send failed, Get \"http://alchemy-test-backup-nowhere.invalid:9000/alchemy-test-backup-bucket?encoding-type=url&list-type=2&max-keys=1000&prefix=\": dial tcp: lookup alchemy-test-backup-nowhere.invalid on 127.0.0.11:53: no such host\n",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "destination.testConnection"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

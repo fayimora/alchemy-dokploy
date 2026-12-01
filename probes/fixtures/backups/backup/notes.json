@@ -1,0 +1,79 @@
+{
+  "part": "backup",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q5",
+      "claim": "`backup.create` answers no id; the new row is found under `backups` in `postgres.one`, and `prefix`, `keepLatestCount`, `enabled`, `schedule`, `database` and `customName` round-trip, so `customName` can carry a marker.",
+      "verdict": "confirmed",
+      "evidence": "`backup.create` answered 200 with an empty body (`backup/backup.create.json`). With an empty body: 400 `Input validation failed`, failing `schedule`, `prefix`, `destinationId`, `database`, `databaseType` (`backup/backup.create.missing-fields.json`). The row is listed under `backups` in `postgres.one` (`backup/postgres.one.with-backup.json`), found there by its prefix, and `backup.one` returns it (`backup/backup.one.json`). Read back: `destinationId` same, `prefix` same, `schedule` same, `enabled` same, `keepLatestCount` same, `customName` same; `database` `alchemy_test`, `appName` `backup-override-virtual-array-md6chx`, `backupType` `database`. With `enabled`, `keepLatestCount` and `customName` left out the row reads `enabled` `null`, `keepLatestCount` `null`, `customName` `null`, `includeEncryptionKey` `true` (`backup/backup.one.defaults.json`). A `customName` with spaces: 400 `Input validation failed` (`backup/backup.create.bad-custom-name.json`); it must match `^([a-zA-Z0-9][a-zA-Z0-9._-]*)?$`, at most 100 characters. Nothing makes `prefix` or `customName` unique. A missing id on `backup.one`: 404 `Backup not found` (`backup/backup.one.not-found.json`)."
+    },
+    {
+      "id": "Q10",
+      "claim": "No backup read returns the database password, the destination's secret key or dump contents.",
+      "verdict": "refuted",
+      "evidence": "`backup.one` holds the database password: yes, under `postgres.databasePassword`: yes; the destination's secret key: no, access key: no (`backup/backup.one.json`). The `destination` it nests has keys `destinationId`, `name`, `provider`, `bucket`, `region`, `endpoint`, `additionalFlags`, `organizationId`, `createdAt`. `postgres.one` holds the destination's secret key in its `backups`: no (`backup/postgres.one.with-backup.json`). From source: `findBackupById` loads the database row whole and the destination without `accessKey` and `secretAccessKey`; no read returns object contents, only names, sizes and times."
+    },
+    {
+      "id": "Q6",
+      "claim": "`backup.manualBackupPostgres` is synchronous: it answers `true` once the dump is uploaded, under `<appName>/<prefix>/<customName>-<timestamp>.sql.gz`, and leaves a run row; a failing dump or upload answers 400 and leaves an `error` row and no object.",
+      "verdict": "confirmed",
+      "evidence": "Success: 200 with `true` after 0.4 s (`backup/backup.manualBackupPostgres.success.json`). Run rows went from 0 to 1; the newest says title `Initializing Backup`, status `done` when read right after the answer, 0.2 s server time (`backup/deployment.allByType.after-manual.json`). New object: `alchemy-test-backup-pg-zhpalj/alchemy-test-backup-pg-89d68e6b/alchemy-test-backup-marker-ee624486-2026-12-01T06-08-12-828Z.sql.gz`, 386 bytes, matching `<appName>/<prefix>/<customName>-<ISO time with - for : and .>.sql.gz`: yes (`backup/s3.list.after-manual.json`); gzip: yes, unpacked it starts `PGDMP...........` (`pg_dump -Fc`). Log: `Initializing backup`, `Starting backup process...`, `Executing backup command...`, `Container Up: <id>`, `Starting backup and upload to S3...`, `✅ Backup uploaded to S3 successfully`, `Backup done ✅`. Wrong database name: 400 `Command execution failed: Command failed: [command omitted]`, after 0.4 s (`backup/backup.manualBackupPostgres.wrong-database.json`); rows `error` (`backup/deployment.allByType.wrong-database.json`); objects under its prefix: 0; log `❌ Error: Backup failed`, `Error: 2026/12/01 06:08:13 NOTICE: Config file \"/root/.config/rclone/rclone.conf\" not found - using defaults`, `pg_dump: error: connection to server at \"localhost\" (::1), port 5432 failed: FATAL:  database \"alchemy_test_missing\" does not exist`. Bucket that does not exist: 400 `Command execution failed: Command failed: [command omitted]`, after 0.4 s (`backup/backup.manualBackupPostgres.missing-bucket.json`); rows `error` (`backup/deployment.allByType.missing-bucket.json`); log `Error: 2026/12/01 06:08:14 NOTICE: Config file \"/root/.config/rclone/rclone.conf\" not found - using defaults`, `2026/12/01 06:08:14 ERROR : 2026-12-01T06-08-14-579Z.sql.gz: Post request rcat error: operation error S3: PutObject, https response error StatusCode: 404, RequestID: 18ED0C3FD8368608, HostID: <id>, ap`, `2026/12/01 06:08:14 NOTICE: Failed to rcat with 2 errors: last error was: operation error S3: PutObject, https response error StatusCode: 404, RequestID: 18ED0C3FD8368608, HostID: <id>, api error NoSu`. Secrets in the two failure messages: none."
+    },
+    {
+      "id": "Q9",
+      "claim": "`backup.update` is a full write of its required fields, and leaves an omitted optional field (`customName`, `includeEncryptionKey`) as it was.",
+      "verdict": "confirmed",
+      "evidence": "With only `backupId` and `schedule`: 400 `Input validation failed`, failing `enabled`, `prefix`, `destinationId`, `database`, `keepLatestCount`, `serviceName`, `metadata`, `databaseType` (`backup/backup.update.partial.json`). With `schedule`, `enabled`, `prefix`, `destinationId`, `database`, `keepLatestCount`, `serviceName`, `databaseType` and `metadata`, leaving out `customName` and `includeEncryptionKey`: 200 with an empty body (`backup/backup.update.omit-optional.json`); `backup.one` then says `customName` `alchemy-test-backup-marker-ee624486`, `schedule` `0 0 2 1 *`, `keepLatestCount` `5` (`backup/backup.one.after-update.json`). Leaving out `keepLatestCount` too: 400 `Input validation failed`, failing `keepLatestCount` (`backup/backup.update.without-keep-latest-count.json`). `keepLatestCount` `null`: 200 with an empty body (`backup/backup.update.null-keep-latest-count.json`), read back `null`. A missing id: 400 `Backup not found` (`backup/backup.update.not-found.json`). From source: the handler sets the row from the input as given, then cancels the job and schedules it again when `enabled` is true."
+    },
+    {
+      "id": "Q15",
+      "claim": "Restore and download exist as `backup.listBackupFiles`, `backup.listBackupFilesByBackupId`, `backup.getDownloadUrl` and `backup.restoreBackupWithLogs`; the listing by backup id answers the files in the backup's folder.",
+      "verdict": "confirmed",
+      "evidence": "`backup.listBackupFilesByBackupId` answered 200 with an array of 1, newest first, fields `Path`, `Name`, `Size`, `ModTime`, `IsDir`; first `Path` `alchemy-test-backup-marker-ee624486-2026-12-01T06-08-12-828Z.sql.gz` (`backup/backup.listBackupFilesByBackupId.json`). The other operations were read from source only, see below."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Database backups",
+      "items": [
+        {
+          "topic": "MySQL",
+          "evidence": "`backup.manualBackupMySql` answered 200 with `true` after 0.3 s (`backup/backup.manualBackupMySql.mysql.json`); rows `done`; object `alchemy-test-backup-mysql-x9vtpv/alchemy-test-backup-mysql-735f0894/2026-12-01T06-08-27-608Z.sql.gz` (`backup/s3.list.mysql.json`), gzip yes, starting `-- MySQL dump 10`. With a wrong database name: 400 `Error running manual MySQL backup ` (`backup/backup.manualBackupMySql.mysql-wrong-database.json`), rows `error`: the MySQL, MariaDB, Mongo, Compose and LibSQL handlers replace the cause with a fixed message, while the Postgres one answers the exec error. `backup.one` for a MySQL backup holds the root password: yes (`backup/backup.one.mysql.json`)."
+        }
+      ]
+    },
+    {
+      "name": "Restore and download, from source",
+      "items": [
+        {
+          "topic": "`backup.listBackupFiles`",
+          "evidence": "Query `{destinationId, search, serverId?}`: `rclone lsjson` of the folder before the last `/` of `search`, filtered by the text after it, at most 100 entries, directories included. It lists any path in the bucket, not only one backup's folder."
+        },
+        {
+          "topic": "`backup.listBackupFilesByBackupId`",
+          "evidence": "Query `{backupId}`: `rclone lsjson --files-only --include '*.{sql.gz,bson.gz}'` (`*.zip` for web-server backups) of `<appName>/<prefix>/`, sorted newest first by server time. A missing folder answers `[]`; other failures answer 400 `Error listing backup files`. Files another backup wrote in the same folder are listed too."
+        },
+        {
+          "topic": "`backup.getDownloadUrl`",
+          "evidence": "Mutation `{backupId, fileName}`: `fileName` must match `^[^/.][^/]*\\.(sql\\.gz|bson\\.gz|zip)$`, a bare name in the backup's folder. It runs `rclone link --expire 15m` and answers `{url}`, a presigned URL on the destination's `endpoint` host, so the URL is only usable where that endpoint resolves (here a name on `dokploy-network`). A missing object answers 404 `Backup file not found`."
+        },
+        {
+          "topic": "`backup.restoreBackupWithLogs`",
+          "evidence": "A tRPC subscription with OpenAPI disabled, so not reachable as a plain HTTP call. Input `{databaseId, databaseType, backupType, databaseName, backupFile, destinationId, metadata?}`; `backupFile` must start with the target database's `appName/` (or `<compose appName>_<service>/`) and hold no `..`. It streams log lines and reports failures as an `Error: ...` line, not as an error. Volume backups have `volumeBackups.restoreVolumeBackupWithLogs`, also a subscription, which refuses while any container uses the volume."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`backup`)",
+          "evidence": "minio-access-key: `compose.create`, `destination.create`, `compose.delete`, `destination.all`, `destination.remove`; minio-secret-key: `compose.create`, `destination.create`, `compose.delete`, `destination.all`, `destination.remove`; postgres-password: `postgres.create`, `postgres.deploy`, `postgres.one`, `backup.one`, `postgres.remove`; mysql-password: `mysql.create`, `mysql.deploy`, `mysql.one`, `backup.one`, `mysql.remove`; mysql-root-password: `mysql.create`, `mysql.deploy`, `mysql.one`, `backup.one`, `mysql.remove`"
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), `tag.all` 0 tag(s) and `destination.all` 0 destination(s) (`backup/project.all.after-cleanup.json`, `backup/tag.all.after-cleanup.json`, `backup/destination.all.after-cleanup.json`). The final sweep removed 6 backup(s), 0 volume backup(s), 3 service(s), 2 destination(s) and 1 project(s). Volumes named `alchemy-test-backup-*` left: none; port 30080 still answers: no."
+}

@@ -1,0 +1,72 @@
+{
+  "operation": "deployment.allByType",
+  "variant": "every-minute",
+  "method": "GET",
+  "path": "/api/deployment.allByType",
+  "request": {
+    "id": "F5wpY6YjYRLsv5YoVW1mx",
+    "type": "backup"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 640,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].deploymentId",
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage",
+    "$[].backupId",
+    "$[].volumeBackupId",
+    "$[].logPath"
+  ],
+  "sample": [
+    {
+      "deploymentId": "0j52lndwUmbeUzsBQXK4d",
+      "title": "Initializing Backup",
+      "description": "Initializing Backup",
+      "status": "done",
+      "createdAt": "2026-12-01T05:59:00.040Z",
+      "startedAt": "2026-12-01T05:59:00.039Z",
+      "finishedAt": "2026-12-01T05:59:00.242Z",
+      "errorMessage": null,
+      "backupId": "F5wpY6YjYRLsv5YoVW1mx",
+      "volumeBackupId": null,
+      "logPath": "/etc/dokploy/logs/backup-reboot-redundant-alarm-5zxtni/backup-reboot-redundant-alarm-5zxtni-2026-12-01:05:59:00.log"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "null",
+    "$[].composeId": "null",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "string",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "string",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null",
+    "$[].rollback": "null"
+  }
+}

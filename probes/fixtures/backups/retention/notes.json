@@ -1,0 +1,44 @@
+{
+  "part": "retention",
+  "date": "2026-12-01",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q8",
+      "claim": "`keepLatestCount` prunes the backup's folder (`<appName>/<prefix>/`), not the backup's own files: after a manual run it deletes the oldest `.sql.gz` files there, those of another backup and of a stranger included, and leaves other extensions and sibling folders alone.",
+      "verdict": "confirmed",
+      "evidence": "Two backups of one database share the prefix `alchemy-test-backup-shared-179845c2`; one has `keepLatestCount` 2. Before its runs the bucket held a stranger's `alchemy-test-stranger.sql.gz` and `.txt` in the folder, two in `nested/` (see below), one in the sibling folder `alchemy-test-backup-shared-179845c2-sibling/`, one elsewhere, and one dump by the other backup (`retention/s3.list.before-keeper-runs.json`). Three manual runs of the first backup: after run 1: `alchemy-test-stranger.txt`, `alchemy-test-other-2026-12-01T06-01-13-396Z.sql.gz`, `alchemy-test-keeper-2026-12-01T06-01-15-240Z.sql.gz`; after run 2: `alchemy-test-stranger.txt`, `alchemy-test-keeper-2026-12-01T06-01-15-240Z.sql.gz`, `alchemy-test-keeper-2026-12-01T06-01-17-319Z.sql.gz`; after run 3: `alchemy-test-stranger.txt`, `alchemy-test-keeper-2026-12-01T06-01-17-319Z.sql.gz`, `alchemy-test-keeper-2026-12-01T06-01-19-273Z.sql.gz` (`retention/s3.list.after-keeper-runs.json`). Survived: stranger's `.sql.gz` in the folder no, the other backup's dump no, `.txt` yes, sibling folder yes, elsewhere yes; the keeper's own dumps left: 2. From source: `rclone lsf --include \"*.{sql.gz,bson.gz}\" --format tp --use-server-modtime` of the folder (not recursive), sorted by time, everything past the newest N deleted; the folder is the database's `appName` plus the prefix, so backups of different databases never share one."
+    },
+    {
+      "id": "Q11",
+      "claim": "Deleting a database deletes its backup rows by cascade and stops their scheduled jobs; the objects stay in the bucket.",
+      "verdict": "confirmed",
+      "evidence": "A backup on `*/10 * * * * *` had run (first `done` row after 1.3 s). `postgres.remove` answered 200 with an object (`retention/postgres.remove.json`). `backup.one` for that backup then answered 404 `Backup not found` (`retention/backup.one.after-database-remove.json`), and for a disabled one of the same database 404 `Backup not found`. In the 35 s after the delete 0 new object(s) appeared (`retention/s3.list.after-database-remove.json`). The database's folder still holds 5 object(s): no delete touches the bucket. From source: `postgres.remove` cancels the jobs of the database's enabled backups before deleting the row (the MySQL, MariaDB and Mongo handlers do the same); a job left behind would fail at its next tick when it looks the backup row up."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Retention",
+      "items": [
+        {
+          "topic": "A subfolder is deleted whole",
+          "evidence": "A third backup of the same database has the prefix `alchemy-test-backup-shared-179845c2/nested`, so its dump lands in `nested/` under the first backup's folder; a stranger also put a `.sql.gz` and a `.txt` there. After the first backup's runs: the nested backup's dump (1 before) survived no, the stranger's `.sql.gz` no, the stranger's `.txt` no (`retention/s3.list.before-keeper-runs.json`, `retention/s3.list.after-keeper-runs.json`). Reading the command in source with rclone's rules: `rclone lsf` without `--files-only` lists the subfolder as an entry, the `--include` filter does not drop directories, and the delete step runs `rclone delete <folder><entry>`, which for a directory deletes every file below it, whatever its extension. So a backup whose prefix nests inside another's folder loses its whole history to the other's retention."
+        },
+        {
+          "topic": "Volume backups",
+          "evidence": "From source: `cleanupOldVolumeBackups` lists `<service appName>/<prefix>/` with `--include \"<volumeName>-*.tar\"` and deletes all but the newest N by name, so it only touches tar files of the same volume name, and it runs only after a run that succeeded."
+        }
+      ]
+    },
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`retention`)",
+          "evidence": "minio-access-key: `compose.create`, `destination.create`, `compose.delete`, `destination.all`, `destination.remove`; minio-secret-key: `compose.create`, `destination.create`, `compose.delete`, `destination.all`, `destination.remove`; postgres-password: `postgres.create`, `postgres.deploy`, `postgres.one`, `backup.one`, `postgres.remove`"
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` returned 0 project(s), `tag.all` 0 tag(s) and `destination.all` 0 destination(s) (`retention/project.all.after-cleanup.json`, `retention/tag.all.after-cleanup.json`, `retention/destination.all.after-cleanup.json`). The final sweep removed 0 backup(s), 0 volume backup(s), 1 service(s), 1 destination(s) and 1 project(s). Volumes named `alchemy-test-backup-*` left: none; port 30080 still answers: no."
+}

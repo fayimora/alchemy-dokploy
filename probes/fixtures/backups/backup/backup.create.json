@@ -1,0 +1,23 @@
+{
+  "operation": "backup.create",
+  "method": "POST",
+  "path": "/api/backup.create",
+  "request": {
+    "postgresId": "bo63GV8b5U4NJxx9Wegg6",
+    "databaseType": "postgres",
+    "database": "alchemy_test",
+    "destinationId": "OGZD_QbHVUOMLsXlao4Nm",
+    "prefix": "alchemy-test-backup-pg-89d68e6b",
+    "schedule": "0 0 1 1 *",
+    "enabled": false,
+    "keepLatestCount": 3,
+    "customName": "alchemy-test-backup-marker-ee624486"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}
