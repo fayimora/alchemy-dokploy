@@ -5,11 +5,11 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import CronParser from "cron-parser";
 import { Data, Effect } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as ScheduleApi from "./api/schedule.ts";
+import { nextRun } from "./internal/Cron.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
@@ -315,27 +315,6 @@ const isTimeZone = (zone: string) => {
     return true;
   } catch {
     return false;
-  }
-};
-
-/**
- * Whether Dokploy's scheduler would run `cron` in `timezone`, and when
- * first. Dokploy hands the row to node-schedule 2.1.1, which reads it with
- * cron-parser 4.9.0 in the row's time zone, UTC when it has none, and
- * registers the next run. A string cron-parser rejects it reads as a date
- * for one run, or not at all; this provider takes neither.
- */
-export const nextRun = (cron: string, timezone: string | undefined) => {
-  let expression;
-  try {
-    expression = CronParser.parseExpression(cron, { tz: timezone ?? "UTC" });
-  } catch {
-    return { ok: false as const, reason: "parse" as const };
-  }
-  try {
-    return { ok: true as const, at: expression.next().toDate() };
-  } catch {
-    return { ok: false as const, reason: "never" as const };
   }
 };
 
