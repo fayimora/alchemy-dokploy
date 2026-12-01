@@ -775,6 +775,13 @@ export const BackupProvider = () =>
         }
         return replace;
       }
+      // An older generation still there, now under retain(), would be
+      // dropped from state still running once this one settles, even
+      // when nothing else changed.
+      const retained = yield* retainedGeneration(fqn);
+      if (retained !== undefined) {
+        return yield* new BackupUnsupported({ reason: "retained", id: retained });
+      }
       if (recorded.backupId === undefined) return undefined;
       if (!(yield* backupExists(recorded))) return replace;
       if (!isResolved(news)) return undefined;

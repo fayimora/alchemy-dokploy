@@ -568,6 +568,30 @@ describe("Backup database changes", () => {
     }),
   );
 
+  test.provider("refuses at plan retain() added alone while an old generation is there", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const moved = declare({ database: { mysqlId: "my1" }, databaseRevision: "r" } as never);
+      yield* stack.deploy(declare());
+      // The replacement is made, and the delete of the old one fails.
+      once("backup.remove", () => lost);
+      yield* Effect.flip(stack.deploy(moved));
+      expect([...fake.backups.keys()]).toEqual(["bk1", "bk2"]);
+      const before = fake.writes();
+      const error = yield* Effect.flip(stack.deploy(moved.pipe(RemovalPolicy.retain())));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.BackupUnsupported",
+        reason: "retained",
+        id: "bk1",
+      });
+      expect(fake.writes()).toEqual(before);
+      expect((yield* recorded(stack))!.status).toBe("replaced");
+      // Without retain() the old one is deleted.
+      yield* stack.deploy(moved);
+      expect([...fake.backups.keys()]).toEqual(["bk2"]);
+    }),
+  );
+
   test.provider("updates a retained backup that stays on its database", (stack) =>
     Effect.gen(function* () {
       reset();
