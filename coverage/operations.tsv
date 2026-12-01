@@ -389,10 +389,10 @@ swarm.getNodes	GET	getSwarmNodes	internal	yes	Swarm inventory (`apps/dokploy/ser
 swarm.getNodeInfo	GET	getSwarmNodeInfo	internal	yes	Node inspection (`apps/dokploy/server/api/routers/swarm.ts:35`).	missing
 swarm.getNodeApps	GET	getSwarmNodeApps	internal	yes	Node workload inspection (`apps/dokploy/server/api/routers/swarm.ts:50`).	tested
 swarm.getContainerStats	GET	getSwarmContainerStats	internal	yes	Runtime metrics (`apps/dokploy/server/api/routers/swarm.ts:101`).	missing
-gitProvider.getAll	GET	listGitProviders	resource-lifecycle	yes	Aggregate visible connections (`apps/dokploy/server/api/routers/git-provider.ts:25`).	missing
+gitProvider.getAll	GET	listGitProviders	resource-lifecycle	yes	Aggregate visible connections (`apps/dokploy/server/api/routers/git-provider.ts:25`).	implemented
 gitProvider.toggleShare	POST	toggleGitProviderShare	binding	yes	Set organization sharing (`apps/dokploy/server/api/routers/git-provider.ts:87`).	missing
 gitProvider.allForPermissions	GET	listGitProvidersForPermissions	internal	yes	Licensed permission picker (`apps/dokploy/server/api/routers/git-provider.ts:114`).	missing
-gitProvider.remove	POST	deleteGitProvider	resource-lifecycle	yes	Delete shared parent and cascade typed child (`apps/dokploy/server/api/routers/git-provider.ts:137`).	missing
+gitProvider.remove	POST	deleteGitProvider	resource-lifecycle	yes	Delete shared parent and cascade typed child (`apps/dokploy/server/api/routers/git-provider.ts:137`).	implemented
 dnsProvider.create	POST	createDnsProvider	resource-lifecycle	yes	Create provider; masked result (`apps/dokploy/server/api/routers/dns-provider.ts:33`).	missing
 dnsProvider.update	POST	updateDnsProvider	resource-lifecycle	yes	Update provider; masked result (`apps/dokploy/server/api/routers/dns-provider.ts:49`).	missing
 dnsProvider.remove	POST	deleteDnsProvider	resource-lifecycle	yes	Delete provider (`apps/dokploy/server/api/routers/dns-provider.ts:70`).	missing
@@ -591,34 +591,34 @@ vaultProvider.listSecretNames	GET	listVaultProviderSecretNames	internal	yes	Secr
 overview.services	GET	getOverviewServices	internal	yes	Org-wide service overview (`apps/dokploy/server/api/routers/overview.ts:14`).	missing
 overview.backups	GET	getOverviewBackups	internal	yes	Org-wide backup overview (`apps/dokploy/server/api/routers/overview.ts:24`).	missing
 overview.domains	GET	getOverviewDomains	internal	yes	Org-wide routing overview (`apps/dokploy/server/api/routers/overview.ts:46`).	missing
-github.one	GET	getGithub	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/github.ts:27`).	missing
+github.one	GET	getGithub	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/github.ts:27`).	implemented
 github.getGithubRepositories	GET	getGithubRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/github.ts:44`).	missing
 github.getGithubBranches	GET	getGithubBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/github.ts:51`).	missing
 github.githubProviders	GET	getGithubProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/github.ts:60`).	missing
 github.testConnection	POST	testGithubConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/github.ts:91`).	missing
-github.update	POST	updateGithub	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/github.ts:106`).	missing
-gitlab.create	POST	createGitlab	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitlab.ts:31`).	missing
-gitlab.one	GET	getGitlab	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitlab.ts:56`).	missing
+github.update	POST	updateGithub	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/github.ts:106`).	implemented
+gitlab.create	POST	createGitlab	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitlab.ts:31`).	implemented
+gitlab.one	GET	getGitlab	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitlab.ts:56`).	implemented
 gitlab.gitlabProviders	GET	getGitlabProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/gitlab.ts:73`).	missing
 gitlab.getGitlabRepositories	GET	getGitlabRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/gitlab.ts:103`).	missing
 gitlab.getGitlabBranches	GET	getGitlabBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/gitlab.ts:111`).	missing
 gitlab.testConnection	POST	testGitlabConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/gitlab.ts:120`).	missing
-gitlab.update	POST	updateGitlab	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitlab.ts:136`).	missing
-gitea.create	POST	createGitea	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitea.ts:31`).	missing
-gitea.one	GET	getGitea	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitea.ts:58`).	missing
+gitlab.update	POST	updateGitlab	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitlab.ts:136`).	implemented
+gitea.create	POST	createGitea	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitea.ts:31`).	implemented
+gitea.one	GET	getGitea	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitea.ts:58`).	implemented
 gitea.giteaProviders	GET	getGiteaProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/gitea.ts:76`).	missing
 gitea.getGiteaRepositories	GET	getGiteaRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/gitea.ts:106`).	missing
 gitea.getGiteaBranches	GET	getGiteaBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/gitea.ts:133`).	missing
-gitea.testConnection	POST	testGiteaConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/gitea.ts:164`).	missing
-gitea.update	POST	updateGitea	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitea.ts:187`).	missing
+gitea.testConnection	POST	testGiteaConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/gitea.ts:164`).	implemented
+gitea.update	POST	updateGitea	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitea.ts:187`).	implemented
 gitea.getGiteaUrl	GET	getGiteaUrl	internal	yes	Connection URL discovery (`apps/dokploy/server/api/routers/gitea.ts:211`).	missing
-bitbucket.create	POST	createBitbucket	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/bitbucket.ts:29`).	missing
-bitbucket.one	GET	getBitbucket	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/bitbucket.ts:54`).	missing
+bitbucket.create	POST	createBitbucket	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/bitbucket.ts:29`).	implemented
+bitbucket.one	GET	getBitbucket	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/bitbucket.ts:54`).	implemented
 bitbucket.bitbucketProviders	GET	getBitbucketProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/bitbucket.ts:72`).	missing
 bitbucket.getBitbucketRepositories	GET	getBitbucketRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/bitbucket.ts:94`).	missing
 bitbucket.getBitbucketBranches	GET	getBitbucketBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/bitbucket.ts:101`).	missing
 bitbucket.testConnection	POST	testBitbucketConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/bitbucket.ts:110`).	missing
-bitbucket.update	POST	updateBitbucket	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/bitbucket.ts:126`).	missing
+bitbucket.update	POST	updateBitbucket	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/bitbucket.ts:126`).	implemented
 notification.createSlack	POST	createNotificationSlack	resource-lifecycle	yes	Create Slack channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:96`).	implemented
 notification.updateSlack	POST	updateNotificationSlack	resource-lifecycle	yes	Update Slack channel and event flags (`apps/dokploy/server/api/routers/notification.ts:115`).	implemented
 notification.testSlackConnection	POST	testNotificationSlackConnection	action	yes	Send test message to Slack (`apps/dokploy/server/api/routers/notification.ts:147`).	missing
