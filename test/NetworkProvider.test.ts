@@ -1,6 +1,7 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect } from "@effect/vitest";
+import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import * as State from "alchemy/State";
 import { Cause, Effect, Layer } from "effect";
@@ -376,6 +377,62 @@ describe("Network create and replacement", () => {
       const second = yield* stack.deploy(declare());
       expect(second).toMatchObject({ networkId: "net2", attachable: true });
       expect(fake.writes().at(-1)).toBe("network.remove net1");
+    }),
+  );
+});
+
+describe("Network props not known when planned", () => {
+  /**
+   * `Shared`, whose `internal` prop is `internal`, once `Upstream`'s
+   * network id resolves. Replacing `Upstream` leaves that id unknown while
+   * the deploy is planned.
+   */
+  const downstream = (input: {
+    readonly upstream?: NetworkProps;
+    readonly internal: boolean;
+    readonly name?: string;
+  }) =>
+    Effect.gen(function* () {
+      const upstream = yield* Network("Upstream", input.upstream ?? {});
+      const internal = Output.map(upstream.networkId, () => input.internal);
+      return yield* Network("Shared", {
+        ...(input.name === undefined ? {} : { name: input.name }),
+        internal: internal as unknown as boolean,
+      });
+    });
+
+  test.provider("keeps a network whose props resolve to what state records", (stack) =>
+    Effect.gen(function* () {
+      // A name set in the props is no reason to refuse while nothing changes.
+      for (const name of [undefined, "alchemy-test-shared"]) {
+        fake.reset();
+        const first = yield* stack.deploy(downstream({ internal: false, name }));
+        const second = yield* stack.deploy(
+          downstream({ upstream: { internal: true }, internal: false, name }),
+        );
+        expect(second).toEqual(first);
+        expect(fake.writes()).not.toContain(`network.remove ${first.networkId}`);
+        yield* stack.destroy();
+      }
+    }),
+  );
+
+  test.provider("fails when they resolve to a change, which the next deploy replaces", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(downstream({ internal: false }));
+      const changed = downstream({ upstream: { internal: true }, internal: true });
+      const error = yield* deployFailure(stack.deploy(changed));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementUnplanned",
+        networkId: first.networkId,
+        field: "internal",
+      });
+      expect(fake.rows.get(first.networkId)).toMatchObject({ internal: false });
+      const second = yield* stack.deploy(changed);
+      expect(second.internal).toBe(true);
+      expect(second.networkId).not.toBe(first.networkId);
+      expect(fake.rows.has(first.networkId)).toBe(false);
     }),
   );
 });

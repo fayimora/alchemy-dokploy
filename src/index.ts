@@ -278,6 +278,7 @@ export {
   NetworkOwnershipChanged,
   NetworkRenameUnsupported,
   NetworkReplacementRefused,
+  NetworkReplacementUnplanned,
   NetworkTypeChanged,
   type NetworkAttributes,
   type NetworkProps,

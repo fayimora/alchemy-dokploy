@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
+import type { Input } from "alchemy/Input";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
@@ -204,6 +205,22 @@ export class NetworkConfigMismatch extends Data.TaggedError("Dokploy.NetworkConf
   }
 }
 
+/**
+ * Props that were not known when the deploy was planned resolved to
+ * another value than state records, and Docker cannot change a network.
+ * The network was not changed.
+ */
+export class NetworkReplacementUnplanned extends Data.TaggedError(
+  "Dokploy.NetworkReplacementUnplanned",
+)<{
+  readonly networkId: string;
+  readonly field: "name" | Setting;
+}> {
+  override get message() {
+    return `The ${this.field} prop of Dokploy network ${this.networkId} was not known when the deploy was planned, and resolved to another value than state records. The network was not changed. Deploy again: the plan then sees the change and replaces the network.`;
+  }
+}
+
 /** Dokploy accepted the removal, but still has the row. */
 export class NetworkDeleteUnconfirmed extends Data.TaggedError("Dokploy.NetworkDeleteUnconfirmed")<{
   readonly networkId: string;
@@ -227,6 +244,32 @@ const settingsOf = (props: NetworkProps) => ({
 });
 
 const differingSetting = (a: Settings, b: Settings) => SETTINGS.find((key) => a[key] !== b[key]);
+
+/** A network's name, `undefined` when generated, and its settings. */
+type Shape = { readonly name: string | undefined } & Settings;
+
+const shapeOf = (recorded: NetworkAttributes): Shape => ({
+  ...recorded,
+  name: recorded.generatedName ? undefined : recorded.name,
+});
+
+/**
+ * The first field the props change from `current`, or `undefined`. A prop
+ * that is not resolved yet is not compared, except that a name set in the
+ * props always differs from a generated one.
+ */
+const changedField = (current: Shape, news: Input<NetworkProps>): "name" | Setting | undefined => {
+  const { name } = news as { readonly name?: unknown };
+  const nameChanged =
+    name === undefined
+      ? current.name !== undefined
+      : isResolved(name)
+        ? name !== current.name
+        : current.name === undefined;
+  if (nameChanged) return "name";
+  const desired = settingsOf(news as NetworkProps);
+  return SETTINGS.find((key) => isResolved(desired[key]) && desired[key] !== current[key]);
+};
 
 /**
  * What state holds while a create of a generated name has not returned:
@@ -421,15 +464,16 @@ export const NetworkProvider = () =>
           : Effect.fail(
               new NetworkReplacementRefused({ networkName: recorded.name, reason: "fixed-name" }),
             );
-      if (!isResolved(news)) return yield* replace();
-      yield* checkProps(news);
+      // Props not resolved yet are compared in reconcile, once they are.
+      const resolved = isResolved(news);
+      if (resolved) yield* checkProps(news);
+      const keep = resolved ? undefined : { action: "update" as const };
       if (isPending(recorded)) {
         // The create has not returned: it sent the props it was planned with.
         const same =
           olds !== undefined &&
-          olds.name === news.name &&
-          differingSetting(settingsOf(olds), settingsOf(news)) === undefined;
-        return same ? undefined : yield* replace();
+          changedField({ name: olds.name, ...settingsOf(olds) }, news) === undefined;
+        return same ? keep : yield* replace();
       }
       if ((yield* plannedNetwork(recorded)) === undefined) {
         // Dokploy's removal of the old row tolerates Docker's 404.
@@ -437,12 +481,7 @@ export const NetworkProvider = () =>
           ? yield* new NetworkReplacementRefused({ networkName: recorded.name, reason: "gone" })
           : { action: "replace" as const };
       }
-      const sameName =
-        news.name === undefined ? recorded.generatedName : news.name === recorded.name;
-      if (!sameName || differingSetting(recorded, settingsOf(news)) !== undefined) {
-        return yield* replace();
-      }
-      return undefined;
+      return changedField(shapeOf(recorded), news) === undefined ? keep : yield* replace();
     }),
 
     read: Effect.fn(function* ({ fqn, olds, output, previous }) {
@@ -481,7 +520,10 @@ export const NetworkProvider = () =>
             replaceable: recorded.generatedName,
           });
         }
-        yield* checkSettings(recorded, desired);
+        const field = changedField(shapeOf(recorded), news);
+        if (field !== undefined) {
+          return yield* new NetworkReplacementUnplanned({ networkId: recorded.networkId, field });
+        }
         return recorded;
       }
 
