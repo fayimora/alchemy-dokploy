@@ -191,6 +191,13 @@ export {
   type ScheduleProps,
   type ScheduleWorkload,
 } from "./Schedule.ts";
+export {
+  Destination,
+  DestinationUnsupported,
+  type DestinationAttributes,
+  type DestinationLookup,
+} from "./Destination.ts";
+export { DestinationNotFound } from "./api/destination.ts";
 export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {
   DatabaseAdoptionWithdrawn,

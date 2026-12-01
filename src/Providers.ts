@@ -6,6 +6,7 @@ import { Application, ApplicationProvider } from "./Application.ts";
 import { DokployAuth } from "./AuthProvider.ts";
 import { Compose, ComposeProvider } from "./Compose.ts";
 import { fromAuthProvider } from "./Credentials.ts";
+import { Destination, DestinationProvider } from "./Destination.ts";
 import { Domain, DomainProvider } from "./Domain.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
 import { Target } from "./internal/Target.ts";
@@ -63,6 +64,7 @@ export const providers = () =>
       Redis,
       Compose,
       Schedule,
+      Destination,
       Network,
     ]),
   ).pipe(
@@ -81,6 +83,7 @@ export const providers = () =>
         RedisProvider(),
         ComposeProvider(),
         ScheduleProvider(),
+        DestinationProvider(),
         NetworkProvider(),
       ),
     ),
