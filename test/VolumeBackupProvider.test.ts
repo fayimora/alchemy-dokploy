@@ -181,6 +181,7 @@ describe("VolumeBackup create, update and destroy", () => {
         enabled: true,
         target: stamp,
         markerValue: markerOf(stack),
+        attempt: create!.name.slice("alchemy-create-attempt/v1/".length),
       });
       expect([...fake.jobs]).toEqual(["vb1"]);
 
@@ -518,6 +519,84 @@ describe("VolumeBackup interruptions", () => {
         yield* stack.deploy(declare({ schedule: "0 4 * * *" }));
         expect([...fake.jobs]).toEqual(["vb1"]);
       }),
+  );
+
+  /**
+   * Deploy `Uploads` after a first create whose answer was lost, and
+   * insert that create's row once the retry has made and enabled its own.
+   */
+  const lateDuplicate = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      let late: (() => unknown) | undefined;
+      once("volumeBackups.create", (_body, _url, real) => {
+        late = real;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      const backup = yield* stack.deploy(declare());
+      expect(backup.volumeBackupId).toBe("vb1");
+      late!();
+      expect(fake.volumeBackups.get("vb2")).toMatchObject({
+        name: `alchemy-create-attempt/v1/${backup.attempt}`,
+        prefix: backup.prefix,
+        enabled: false,
+      });
+      fake.sent.length = 0;
+    });
+
+  test.provider("deletes a row a lost create made after its retry, on the next deploy", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* lateDuplicate(stack);
+      yield* stack.deploy(declare());
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb1"]);
+      expect(fake.bodies("volumeBackups.update").map((body) => body.volumeBackupId)).toEqual([
+        "vb2",
+        "vb1",
+      ]);
+      expect([...fake.jobs]).toEqual(["vb1"]);
+    }),
+  );
+
+  test.provider("deletes a row a lost create made after its retry, on destroy", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* lateDuplicate(stack);
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+      expect(fake.writes()).toEqual([
+        "volumeBackups.update",
+        "volumeBackups.delete",
+        "volumeBackups.update",
+        "volumeBackups.delete",
+      ]);
+    }),
+  );
+
+  test.provider("leaves a row holding the token in another folder", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* lateDuplicate(stack);
+      fake.volumeBackups.get("vb2")!.prefix = "elsewhere";
+      yield* stack.deploy(declare());
+      yield* stack.destroy();
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb2"]);
+    }),
+  );
+
+  test.provider("leaves an enabled row holding the token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* lateDuplicate(stack);
+      fake.volumeBackups.get("vb2")!.enabled = true;
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupFolderAtRisk",
+        volumeBackupIds: ["vb2"],
+      });
+      yield* stack.destroy();
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb2"]);
+    }),
   );
 
   test.provider("finishes a volume backup whose marker write answer was lost", (stack) =>

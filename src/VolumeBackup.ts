@@ -100,7 +100,11 @@ export interface VolumeBackupAttributes {
    * write go ahead only while it still does.
    */
   markerValue?: string;
-  /** The create's random token, kept until the marker replaces it in `name`. */
+  /**
+   * The create's random token. The row's `name` holds it until the marker
+   * replaces it; state keeps it after that, to find and delete a row that
+   * a create whose answer was lost made late.
+   */
   attempt?: string;
 }
 
@@ -993,6 +997,7 @@ const converge = Effect.fn(function* (input: {
     enabled: desired.enabled,
     target: current.target,
     markerValue: expected,
+    ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
   } satisfies VolumeBackupAttributes;
 });
 
@@ -1028,6 +1033,31 @@ const disableAndDelete = Effect.fn(function* (
   if ((yield* findVolumeBackup(volumeBackupId)) !== undefined) {
     return yield* new VolumeBackupDeleteUnconfirmed({ volumeBackupId });
   }
+});
+
+/**
+ * The rows other than `own` that a create of this resource whose answer
+ * was lost made after its retry claimed its own: disabled, holding its
+ * token in `name`, and on the Compose, service, volume and folder state
+ * records.
+ */
+const strays = Effect.fn(function* (recorded: Recorded, own: string) {
+  if (recorded.attempt === undefined) return [];
+  const name = attemptName(recorded.attempt);
+  return (yield* composeVolumeBackups(recorded.composeId)).filter(
+    (row) =>
+      row.volumeBackupId !== own &&
+      row.name === name &&
+      row.enabled !== true &&
+      targetChange(row, recorded) === undefined,
+  );
+});
+
+/** Disable and delete each of {@link strays}. */
+const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
+  const rows = yield* strays(recorded, own);
+  if (rows.length > 0) yield* (yield* Target).assertDeletable;
+  for (const row of rows) yield* disableAndDelete(row, recorded.service);
 });
 
 /** Whether the live row differs from what the props would write. */
@@ -1086,6 +1116,9 @@ export const VolumeBackupProvider = () =>
       if (!isResolved(news)) return undefined;
       const desired = yield* checkProps(news as VolumeBackupProps);
       if (yield* drifted(recorded, desired)) return { action: "update" as const };
+      if ((yield* strays(recorded, recorded.volumeBackupId)).length > 0) {
+        return { action: "update" as const };
+      }
       // Nothing to write, but the Compose may have rolled out and the
       // destination changed since the last deploy, and a backup made since
       // then could share the folder.
@@ -1288,6 +1321,9 @@ export const VolumeBackupProvider = () =>
         current = attributesOf(made.volumeBackupId, made.appName, prefix, token);
         yield* checkpoint(current);
       }
+      // Before the folder check, which such a row, in the same folder,
+      // would fail.
+      yield* removeStrays(current, current.volumeBackupId);
       return yield* converge({ current, desired, admitted, owner });
     }),
 
@@ -1299,6 +1335,7 @@ export const VolumeBackupProvider = () =>
       const volumeBackupId =
         recorded.volumeBackupId ?? (yield* findAttempt(recorded))?.volumeBackupId;
       if (volumeBackupId === undefined) return;
+      yield* removeStrays(recorded, volumeBackupId);
       const live = yield* findVolumeBackup(volumeBackupId);
       if (live === undefined) return;
       if (force === true) {
