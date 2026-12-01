@@ -1,0 +1,1080 @@
+import { randomUUID } from "node:crypto";
+import { isResolved } from "alchemy/Diff";
+import { createPhysicalName } from "alchemy/PhysicalName";
+import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import { Data, Effect, Redacted, Result } from "effect";
+import * as ComposeApi from "./api/compose.ts";
+import * as DestinationApi from "./api/destination.ts";
+import * as ProjectApi from "./api/project.ts";
+import * as VolumeBackupApi from "./api/volumeBackup.ts";
+import { folderOf, overlap, storageOf, type Folder } from "./internal/BackupFolder.ts";
+import { readInventory } from "./internal/BackupInventory.ts";
+import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
+import { backupRun } from "./internal/Cron.ts";
+import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
+import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
+import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import {
+  checkpointAttributes,
+  refuseTypeChange,
+  stateRow,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
+import { Target, type TargetStamp } from "./internal/Target.ts";
+import { workloadMarker } from "./internal/WorkloadMarker.ts";
+import type { Providers } from "./Providers.ts";
+
+const TYPE = "Dokploy.VolumeBackup";
+
+export interface VolumeBackupProps {
+  /** A Compose an Alchemy stack manages, on the Dokploy server itself. */
+  composeId: string;
+  /** The service of the Compose file that mounts the volume. */
+  service: string;
+  /**
+   * The Docker name of a named volume the Compose file declares, not
+   * external, and that `service` mounts: `<compose appName>_<key>`, or the
+   * volume's `name` when the file gives one.
+   */
+  volume: string;
+  /**
+   * The S3 destination the tars go to, for example from
+   * `Dokploy.Destination.lookup`. One with extra rclone flags is refused. A
+   * change is written in place.
+   */
+  destinationId: string;
+  /**
+   * When to back up, as a cron expression in the Dokploy server's time
+   * zone, UTC in the official image: five fields, or six with a fixed
+   * second first, or a macro such as `@daily`.
+   */
+  schedule: string;
+  /** Default `true`. */
+  enabled?: boolean;
+}
+
+export interface VolumeBackupAttributes {
+  volumeBackupId: string;
+  /** Dokploy's own name for the volume backup, such as `volumeBackup-hack-solid-state-panel-dvl72r`. */
+  appName: string;
+  composeId: string;
+  /** The Compose's `appName`. */
+  composeAppName: string;
+  service: string;
+  volume: string;
+  destinationId: string;
+  /**
+   * The folder the tars go to, generated once per generation. Each tar is
+   * `<composeAppName>_<service>/<prefix>/<volume>-<time>.tar`.
+   */
+  prefix: string;
+  schedule: string;
+  enabled: boolean;
+  /** The Dokploy instance and organization the volume backup lives in. */
+  target: TargetStamp;
+  /**
+   * The exact ownership marker the row's `name` holds. Destroy and every
+   * write go ahead only while it still does.
+   */
+  markerValue?: string;
+  /** The create's random token, kept until the marker replaces it in `name`. */
+  attempt?: string;
+}
+
+/**
+ * What state holds from right before the create is sent until the row is
+ * found: the token the create puts in `name`, which is the only thing a
+ * retry claims a volume backup by, and the Compose, service, volume and
+ * folder it was sent for.
+ */
+interface VolumeBackupAttempt {
+  readonly attempt: string;
+  readonly target: TargetStamp;
+  readonly composeId: string;
+  readonly service: string;
+  readonly volume: string;
+  readonly prefix: string;
+  readonly volumeBackupId?: undefined;
+  readonly markerValue?: undefined;
+}
+
+type Recorded = VolumeBackupAttributes | VolumeBackupAttempt;
+
+export type VolumeBackup = Resource<
+  "Dokploy.VolumeBackup",
+  VolumeBackupProps,
+  VolumeBackupAttributes,
+  never,
+  Providers
+>;
+
+/**
+ * A scheduled tar of a named volume of a Compose service, uploaded to an
+ * S3 destination by Dokploy's own volume backup job. The service keeps
+ * running while the tar is taken, so a file written during a run may be
+ * inconsistent in the tar. Retention is never set, so Dokploy deletes no
+ * file; the tars stay in the bucket after destroy.
+ *
+ * Ownership is the row's `name`, which holds the marker. Each generation
+ * writes to its own folder. A change of Compose, service or volume
+ * replaces the volume backup, the new one made first. Existing volume
+ * backups cannot be adopted.
+ *
+ * @example
+ * ```typescript
+ * import * as Dokploy from "alchemy-dokploy";
+ *
+ * const app = yield* Dokploy.Compose("App", { ... });
+ * yield* Dokploy.VolumeBackup("Uploads", {
+ *   composeId: app.composeId,
+ *   service: "web",
+ *   volume: Output.interpolate`${app.appName}_uploads`,
+ *   destinationId: Dokploy.Destination.lookup({ destinationId: "Abc123" }).destinationId,
+ *   schedule: "0 3 * * *",
+ * });
+ * ```
+ */
+export const VolumeBackup = Resource<VolumeBackup>(TYPE);
+
+/** A prop is invalid or not offered. Nothing was sent. */
+export class VolumeBackupInvalidProps extends Data.TaggedError("Dokploy.VolumeBackupInvalidProps")<{
+  readonly field: string;
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The ${this.field} prop of a Dokploy VolumeBackup ${this.reason} Nothing was written.`;
+  }
+}
+
+/**
+ * The volume backup asks for something this provider does not do. Nothing
+ * was written.
+ *
+ * - `adoption`: a `volumeBackupId` prop; existing volume backups cannot be
+ *   adopted.
+ * - `cloud`: the target is Dokploy Cloud.
+ * - `remote-server`: the Compose runs on a remote server.
+ * - `compose-type`: the Compose is a stack, not a `docker-compose` file.
+ * - `unmanaged`: the Compose holds no Alchemy ownership marker for its own id.
+ * - `destination-flags`: the destination appends extra rclone flags, such
+ *   as `--dry-run`, which could make every upload report success and write
+ *   nothing.
+ * - `move`: the volume backup would move to another Compose, service or
+ *   volume in place.
+ * - `retained`: an older generation that `RemovalPolicy.retain()` keeps
+ *   would go on running beside its replacement.
+ */
+export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBackupUnsupported")<{
+  readonly reason:
+    | "adoption"
+    | "cloud"
+    | "remote-server"
+    | "compose-type"
+    | "unmanaged"
+    | "destination-flags"
+    | "move"
+    | "retained";
+  /** The volume backup id, or the Compose's or the destination's for the reasons about them. */
+  readonly id: string | undefined;
+}> {
+  override get message() {
+    const id = this.id ?? "";
+    switch (this.reason) {
+      case "adoption":
+        return `Adopting an existing Dokploy volume backup${id === "" ? "" : ` (${id})`} is not supported, so nothing was written. Remove volumeBackupId to create a new one.`;
+      case "cloud":
+        return "Dokploy Cloud schedules volume backups another way, which this provider does not support, so nothing was written.";
+      case "remote-server":
+        return `Dokploy Compose ${id} runs on a remote server, which this provider does not support, so no volume backup was written for it.`;
+      case "compose-type":
+        return `Dokploy Compose ${id} is not a docker-compose file, so no volume backup was written for it.`;
+      case "unmanaged":
+        return `Dokploy Compose ${id} holds no ownership marker of an Alchemy stack, so no volume backup was written for it. A volume backup reads only a volume of a Compose an Alchemy stack manages.`;
+      case "destination-flags":
+        return `Dokploy destination ${id} appends extra rclone flags to every upload, which could make a run report success and upload nothing, so nothing was written. Use a destination without extra flags.`;
+      case "move":
+        return `Dokploy volume backup ${id} would move to another Compose, service or volume in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
+      case "retained":
+        return `Dokploy volume backup ${id} is kept by RemovalPolicy.retain(), so no volume backup replacing it was written: both would run. Deploy without retain() so the old one is deleted, then add retain() back.`;
+    }
+  }
+}
+
+/**
+ * The volume is not a named volume that the service mounts and the
+ * Compose file Dokploy holds declares, made by Compose. Dokploy would
+ * accept any name that starts with the Compose's `appName`, and its run
+ * would make an empty volume of a name nothing mounts and upload it as a
+ * success. Nothing was written.
+ *
+ * - `file`: Dokploy holds no file for the Compose, or one that does not
+ *   parse.
+ * - `service`: the file has no such service.
+ * - `volume`: the file declares no named volume of that Docker name.
+ * - `external`: the volume is external, so Compose does not make it.
+ * - `mount`: the service does not mount it.
+ */
+export class VolumeBackupVolumeUndeclared extends Data.TaggedError(
+  "Dokploy.VolumeBackupVolumeUndeclared",
+)<{
+  readonly composeId: string;
+  readonly service: string;
+  readonly volume: string;
+  readonly reason: "file" | "service" | "volume" | "external" | "mount";
+}> {
+  override get message() {
+    const why = {
+      file: `Dokploy holds no Compose file for ${this.composeId} that parses; deploy the Compose again`,
+      service: `the Compose file of ${this.composeId} has no service ${this.service}`,
+      volume: `the Compose file of ${this.composeId} declares no named volume ${this.volume}`,
+      external: `volume ${this.volume} is external, so the Compose does not make it`,
+      mount: `service ${this.service} does not mount volume ${this.volume}`,
+    }[this.reason];
+    return `No Dokploy volume backup was written: ${why}. A volume backup reads only a named volume the service mounts and the file declares.`;
+  }
+}
+
+/**
+ * Another backup the organization holds writes to the same storage, in a
+ * folder that equals, contains or sits inside this volume backup's, so its
+ * retention, now or once someone turns it on, could delete this volume
+ * backup's tars, or this one's theirs. Nothing was written.
+ */
+export class VolumeBackupFolderAtRisk extends Data.TaggedError("Dokploy.VolumeBackupFolderAtRisk")<{
+  readonly backupIds: ReadonlyArray<string>;
+  readonly volumeBackupIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    const listed = [
+      ["backups", this.backupIds],
+      ["volume backups", this.volumeBackupIds],
+    ] as const;
+    const parts = listed
+      .filter(([, ids]) => ids.length > 0)
+      .map(([what, ids]) => `${what} ${ids.join(", ")}`)
+      .join(" and ");
+    return `Dokploy ${parts} write to the same storage in a folder that overlaps this volume backup's, so nothing was written. Give them their own prefix or destination in the dashboard, or use another destination.`;
+  }
+}
+
+/** More than one volume backup holds this resource's create token, so none is claimed. */
+export class VolumeBackupOwnershipAmbiguous extends Data.TaggedError(
+  "Dokploy.VolumeBackupOwnershipAmbiguous",
+)<{
+  readonly volumeBackupIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Several Dokploy volume backups hold this resource's create token: ${this.volumeBackupIds.join(", ")}. They are disabled. Delete the extra ones in the dashboard and deploy again.`;
+  }
+}
+
+/**
+ * The row no longer holds the `name`, the Compose, service and volume, or
+ * the folder state recorded, so it is not shown to be this resource's.
+ * Nothing was changed.
+ */
+export class VolumeBackupOwnershipChanged extends Data.TaggedError(
+  "Dokploy.VolumeBackupOwnershipChanged",
+)<{
+  readonly volumeBackupId: string;
+  readonly reason: "marker" | "target" | "prefix";
+}> {
+  override get message() {
+    const what = {
+      marker: "its name no longer holds this resource's marker",
+      target: "it reads another Compose, service or volume than the one recorded",
+      prefix: "it writes to another folder than the one recorded",
+    }[this.reason];
+    return `Dokploy volume backup ${this.volumeBackupId} is not shown to be this resource's: ${what}. Nothing was changed. Check it in the dashboard.`;
+  }
+}
+
+/**
+ * The create's answer was lost, and no volume backup holds its token.
+ * Dokploy may still insert it, disabled. Nothing is created again in this
+ * run; the next deploy looks for the token again first.
+ */
+export class VolumeBackupCreateUnconfirmed extends Data.TaggedError(
+  "Dokploy.VolumeBackupCreateUnconfirmed",
+)<{
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `The answer to the create of Dokploy volume backup ${this.fqn} was lost, and no volume backup holds its token yet. Deploy again: it looks for the token before it creates another.`;
+  }
+}
+
+/**
+ * Dokploy accepted the write, but a read right after it does not hold
+ * every declared field. The next deploy writes it again.
+ */
+export class VolumeBackupWriteNotApplied extends Data.TaggedError(
+  "Dokploy.VolumeBackupWriteNotApplied",
+)<{
+  readonly volumeBackupId: string;
+  readonly fields: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Dokploy accepted the write of volume backup ${this.volumeBackupId}, but it does not hold the declared ${this.fields.join(", ")}. Deploy again.`;
+  }
+}
+
+/**
+ * Dokploy answered the write that disables the volume backup, but it is
+ * still enabled, so it was not deleted: a delete would leave its job
+ * running.
+ */
+export class VolumeBackupDisableUnconfirmed extends Data.TaggedError(
+  "Dokploy.VolumeBackupDisableUnconfirmed",
+)<{
+  readonly volumeBackupId: string;
+}> {
+  override get message() {
+    return `Dokploy accepted the disable of volume backup ${this.volumeBackupId}, but it is still enabled, so it was not deleted. Run the destroy again.`;
+  }
+}
+
+/** Dokploy answered the delete, but the volume backup is still there. */
+export class VolumeBackupDeleteUnconfirmed extends Data.TaggedError(
+  "Dokploy.VolumeBackupDeleteUnconfirmed",
+)<{
+  readonly volumeBackupId: string;
+}> {
+  override get message() {
+    return `Dokploy accepted the delete of volume backup ${this.volumeBackupId}, but still has it. Run the destroy again.`;
+  }
+}
+
+/**
+ * The volume backup would be created where state cannot record its create
+ * token first, as in drift repair, so a create whose answer is lost could
+ * not be found again. Nothing was written.
+ */
+export class VolumeBackupRepairNeedsDeploy extends Data.TaggedError(
+  "Dokploy.VolumeBackupRepairNeedsDeploy",
+)<{
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `The Dokploy volume backup of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`;
+  }
+}
+
+/** The state at this logical id records another resource type. Nothing was changed. */
+export class VolumeBackupTypeChanged extends Data.TaggedError("Dokploy.VolumeBackupTypeChanged")<{
+  readonly fqn: string;
+  readonly recordedType: string;
+}> {
+  override get message() {
+    return typeChangedMessage("VolumeBackup", this.fqn, this.recordedType);
+  }
+}
+
+/** The declaration claims former logical ids with `renamedFrom`. Nothing was changed. */
+export class VolumeBackupRenameUnsupported extends Data.TaggedError(
+  "Dokploy.VolumeBackupRenameUnsupported",
+)<{
+  readonly fqn: string;
+  readonly formerFqns: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return renameUnsupportedMessage("VolumeBackup", this.fqn, this.formerFqns);
+  }
+}
+
+/** The props, checked, with defaults filled in. */
+interface DesiredVolumeBackup {
+  readonly composeId: string;
+  readonly service: string;
+  readonly volume: string;
+  readonly destinationId: string;
+  readonly schedule: string;
+  readonly enabled: boolean;
+}
+
+/** What a volume backup reads: a Compose, one of its services and one of its volumes. */
+interface VolumeTarget {
+  readonly composeId: string;
+  readonly service: string;
+  readonly volume: string;
+}
+
+const PROPS = new Set(["composeId", "service", "volume", "destinationId", "schedule", "enabled"]);
+
+// Dokploy's patterns for `serviceName` and `volumeName`.
+const SERVICE_NAME = /^[a-zA-Z0-9._-]+$/;
+const VOLUME_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
+
+const sameTarget = (a: VolumeTarget, b: VolumeTarget) =>
+  a.composeId === b.composeId && a.service === b.service && a.volume === b.volume;
+
+const isText = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "";
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const invalid = (field: string, reason: string) => new VolumeBackupInvalidProps({ field, reason });
+
+/** Fail unless `props` names a Compose, a service and a volume, each in Dokploy's format. */
+const checkTarget = Effect.fn(function* (props: {
+  readonly composeId?: unknown;
+  readonly service?: unknown;
+  readonly volume?: unknown;
+}) {
+  if (!isText(props.composeId)) return yield* invalid("composeId", "must be a non-empty string.");
+  if (typeof props.service !== "string" || !SERVICE_NAME.test(props.service)) {
+    return yield* invalid("service", "must be a Compose service name.");
+  }
+  if (typeof props.volume !== "string" || !VOLUME_NAME.test(props.volume)) {
+    return yield* invalid("volume", "must be a Docker volume name.");
+  }
+  return {
+    composeId: props.composeId,
+    service: props.service,
+    volume: props.volume,
+  } satisfies VolumeTarget;
+});
+
+/**
+ * Check the props before any request. Fails with the first refusal, which
+ * names a field.
+ */
+export const checkProps = Effect.fn(function* (props: VolumeBackupProps) {
+  for (const key of Object.keys(props)) {
+    if (key === "volumeBackupId") {
+      const volumeBackupId = (props as { readonly volumeBackupId?: unknown }).volumeBackupId;
+      return yield* new VolumeBackupUnsupported({
+        reason: "adoption",
+        id: typeof volumeBackupId === "string" ? volumeBackupId : undefined,
+      });
+    }
+    if (!PROPS.has(key)) return yield* invalid(key, "is not offered.");
+  }
+  const target = yield* checkTarget(props);
+  if (!isText(props.destinationId)) {
+    return yield* invalid("destinationId", "must be a non-empty string.");
+  }
+  if (!isText(props.schedule)) return yield* invalid("schedule", "must be a non-empty string.");
+  const run = backupRun(props.schedule);
+  if (!run.ok) {
+    return yield* invalid(
+      "schedule",
+      {
+        parse: "is not a cron expression Dokploy's scheduler reads.",
+        never: "has no next run, so Dokploy would never run it.",
+        "sub-minute": "runs more than once a minute.",
+      }[run.reason],
+    );
+  }
+  if (props.enabled !== undefined && typeof props.enabled !== "boolean") {
+    return yield* invalid("enabled", "must be a boolean.");
+  }
+  return {
+    ...target,
+    destinationId: props.destinationId,
+    schedule: props.schedule,
+    enabled: props.enabled ?? true,
+  } satisfies DesiredVolumeBackup;
+});
+
+/** The `name` a create sends: a random token only this attempt knows. */
+const attemptName = (token: string) => `alchemy-create-attempt/v1/${token}`;
+
+/** The full write that gives the row the declared settings and `name`. */
+const writeOf = (
+  desired: DesiredVolumeBackup,
+  prefix: string,
+  name: string,
+): VolumeBackupApi.VolumeBackupWrite => ({
+  name,
+  volumeName: desired.volume,
+  prefix,
+  serviceName: desired.service,
+  cronExpression: desired.schedule,
+  destinationId: desired.destinationId,
+  enabled: desired.enabled,
+});
+
+/**
+ * The fields of `write`, and of what every write fixes, that the row does
+ * not hold: it reads the volume as a Compose's, never stops the service,
+ * and keeps every file.
+ */
+const unapplied = (
+  row: VolumeBackupApi.VolumeBackupRow,
+  write: VolumeBackupApi.VolumeBackupWrite,
+) => {
+  const fields: Array<string> = [];
+  if (row.name !== write.name) fields.push("name");
+  if (row.cronExpression !== write.cronExpression) fields.push("schedule");
+  if (row.enabled !== write.enabled) fields.push("enabled");
+  if (row.destinationId !== write.destinationId) fields.push("destinationId");
+  if (row.serviceType !== "compose") fields.push("serviceType");
+  if (row.turnOff) fields.push("turnOff");
+  if (row.keepLatestCount !== null) fields.push("keepLatestCount");
+  return fields;
+};
+
+const SERVICE_IDS = [
+  "applicationId",
+  "postgresId",
+  "mysqlId",
+  "mariadbId",
+  "mongoId",
+  "redisId",
+  "libsqlId",
+] as const;
+
+/** Why the row is not the one state recorded: another target, or another folder. */
+const targetChange = (row: VolumeBackupApi.VolumeBackupRow, recorded: Recorded) => {
+  if (
+    row.composeId !== recorded.composeId ||
+    SERVICE_IDS.some((field) => row[field] !== null) ||
+    row.serviceName !== recorded.service ||
+    row.volumeName !== recorded.volume
+  ) {
+    return "target" as const;
+  }
+  return row.prefix === recorded.prefix ? undefined : ("prefix" as const);
+};
+
+const currentOwner = Effect.fn(function* (logicalId: string) {
+  const stack = yield* Stack;
+  const stage = yield* Stage;
+  return { stack: stack.name, stage, logicalId } satisfies Owner;
+});
+
+const findVolumeBackup = (volumeBackupId: string) =>
+  VolumeBackupApi.one(volumeBackupId).pipe(
+    Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.undefined),
+  );
+
+/** The Compose's volume backups; none once the Compose is gone, which takes them with it. */
+const composeVolumeBackups = (composeId: string) =>
+  VolumeBackupApi.list("compose", composeId).pipe(
+    Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.succeed([])),
+  );
+
+/** The volume backup an interrupted create made: the one row of the Compose whose `name` is the token. */
+const findAttempt = Effect.fn(function* (recorded: Recorded) {
+  if (recorded.attempt === undefined) return undefined;
+  const name = attemptName(recorded.attempt);
+  const found = (yield* composeVolumeBackups(recorded.composeId)).filter(
+    (row) => row.name === name,
+  );
+  if (found.length > 1) {
+    return yield* new VolumeBackupOwnershipAmbiguous({
+      volumeBackupIds: found.map((row) => row.volumeBackupId),
+    });
+  }
+  return found[0];
+});
+
+/**
+ * Whether the row's `name` is this resource's witness: the marker state
+ * recorded, or, before the marker was recorded, the create's token or the
+ * marker a write whose answer was lost left.
+ */
+const witnessed = (name: string, recorded: Recorded, expected: string) =>
+  recorded.markerValue !== undefined
+    ? recorded.markerValue === expected && name === expected
+    : name === expected ||
+      (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
+
+/** The Docker name of the file's top-level volume `key`, as Compose names it. */
+const dockerName = (appName: string, key: string, volume: unknown) => {
+  if (isRecord(volume) && typeof volume.name === "string") return volume.name;
+  return isRecord(volume) && volume.external ? key : `${appName}_${key}`;
+};
+
+/** Whether a service's `volumes` entry mounts the file's named volume `key`. */
+const mounts = (entry: unknown, key: string) =>
+  typeof entry === "string"
+    ? entry.includes(":") && entry.slice(0, entry.indexOf(":")) === key
+    : isRecord(entry) && entry.type === "volume" && entry.source === key;
+
+/**
+ * Why `volume` is not a named volume that `service` mounts and the file
+ * declares, made by Compose, or `undefined` when it is.
+ */
+export const undeclared = (model: ComposeModel, appName: string, target: VolumeTarget) => {
+  const file = Redacted.value(model.document);
+  const service = isRecord(file.services) ? file.services[target.service] : undefined;
+  if (!isRecord(service)) return "service" as const;
+  const declared = isRecord(file.volumes) ? Object.entries(file.volumes) : [];
+  const found = declared.find(
+    ([key, volume]) => dockerName(appName, key, volume) === target.volume,
+  );
+  if (found === undefined) return "volume" as const;
+  const [key, volume] = found;
+  if (isRecord(volume) && volume.external) return "external" as const;
+  const entries = Array.isArray(service.volumes) ? service.volumes : [];
+  return entries.some((entry) => mounts(entry, key)) ? undefined : ("mount" as const);
+};
+
+/** What the volume backup writes to, read before any write: the Compose and the destination. */
+interface Admitted {
+  readonly composeAppName: string;
+  readonly bucketKey: string;
+}
+
+/**
+ * Fail unless the target is self-hosted, the Compose is a `docker-compose`
+ * file on the Dokploy server itself that holds the ownership marker of an
+ * Alchemy stack, any stack, for its own id, its file declares the volume
+ * and the service mounts it, and the destination appends no extra rclone
+ * flags.
+ */
+const admit = Effect.fn(function* (desired: DesiredVolumeBackup, stamp: TargetStamp) {
+  if (stamp.instanceId === undefined) {
+    return yield* new VolumeBackupUnsupported({ reason: "cloud", id: undefined });
+  }
+  const { composeId } = desired;
+  const compose = yield* ComposeApi.one(composeId);
+  if (compose.serverId !== null) {
+    return yield* new VolumeBackupUnsupported({ reason: "remote-server", id: composeId });
+  }
+  if (compose.composeType !== "docker-compose") {
+    return yield* new VolumeBackupUnsupported({ reason: "compose-type", id: composeId });
+  }
+  const marker = compose.description === null ? undefined : decodeMarker(compose.description);
+  if (marker?.projectId !== composeId) {
+    return yield* new VolumeBackupUnsupported({ reason: "unmanaged", id: composeId });
+  }
+  const model = yield* parseRenderedFile(compose.composeFile).pipe(
+    Effect.catchTag("Dokploy.ComposeFileInvalid", () => Effect.undefined),
+  );
+  const reason = model === undefined ? "file" : undeclared(model, compose.appName, desired);
+  if (reason !== undefined) {
+    return yield* new VolumeBackupVolumeUndeclared({
+      composeId,
+      service: desired.service,
+      volume: desired.volume,
+      reason,
+    });
+  }
+  const destination = yield* DestinationApi.one(desired.destinationId);
+  if (destination.hasAdditionalFlags) {
+    return yield* new VolumeBackupUnsupported({
+      reason: "destination-flags",
+      id: destination.destinationId,
+    });
+  }
+  return {
+    composeAppName: compose.appName,
+    bucketKey: storageOf(destination).key,
+  } satisfies Admitted;
+});
+
+/**
+ * Fail unless no other backup or volume backup of the organization writes
+ * to the same storage in a folder that overlaps `folder`, read fresh.
+ */
+const checkFolder = Effect.fn(function* (folder: Folder, storage: string, own: string | undefined) {
+  const risky = (yield* readInventory()).filter(
+    (row) => row.id !== own && row.bucketKey === storage && overlap(folder, row.folder),
+  );
+  if (risky.length > 0) {
+    const ids = (kind: string) => risky.filter((row) => row.kind === kind).map((row) => row.id);
+    return yield* new VolumeBackupFolderAtRisk({
+      backupIds: ids("backup"),
+      volumeBackupIds: ids("volume-backup"),
+    });
+  }
+});
+
+/**
+ * The id of a volume backup of an older generation of this resource that
+ * is still there under `RemovalPolicy.retain()`, while a replacement is in
+ * flight or its delete of the old one has not finished: the engine would
+ * keep it, and it would run beside the new one.
+ */
+const retainedGeneration = Effect.fn(function* (fqn: string) {
+  if ((yield* Stack).resources[fqn]?.RemovalPolicy !== "retain") return undefined;
+  const row = yield* stateRow(fqn, TYPE);
+  let old = row?.status === "replacing" || row?.status === "replaced" ? row.old : undefined;
+  while (old !== undefined) {
+    const attr = old.attr as Recorded | undefined;
+    if (attr !== undefined) {
+      const volumeBackupId = attr.volumeBackupId ?? (yield* findAttempt(attr))?.volumeBackupId;
+      if (volumeBackupId !== undefined && (yield* findVolumeBackup(volumeBackupId)) !== undefined) {
+        return volumeBackupId;
+      }
+    }
+    old = old.status === "replacing" || old.status === "replaced" ? old.old : undefined;
+  }
+  return undefined;
+});
+
+/** The attributes of a listed row, as `list` reports it. */
+const listedAttributes = (
+  row: VolumeBackupApi.ListedVolumeBackup,
+  target: TargetStamp,
+): VolumeBackupAttributes => ({
+  volumeBackupId: row.volumeBackupId,
+  appName: row.appName,
+  composeId: row.composeId ?? "",
+  composeAppName: row.compose?.appName ?? "",
+  service: row.serviceName ?? "",
+  volume: row.volumeName,
+  destinationId: row.destinationId,
+  prefix: row.prefix,
+  schedule: row.cronExpression,
+  enabled: row.enabled === true,
+  target,
+  markerValue: row.name,
+});
+
+/** Whether the volume backup exists, with a reported absence confirmed by its Compose's list. */
+const volumeBackupExists = (output: VolumeBackupAttributes) =>
+  confirmedExists(
+    "volume-backup",
+    output.target,
+    output.volumeBackupId,
+    Effect.map(findVolumeBackup(output.volumeBackupId), (live) => live !== undefined),
+    Effect.map(composeVolumeBackups(output.composeId), (rows) =>
+      rows.some((row) => row.volumeBackupId === output.volumeBackupId),
+    ),
+  );
+
+/**
+ * Bring the volume backup to the props: read it, check the witness, the
+ * target and the folder, then, unless the row already holds them, write
+ * the whole volume backup with the marker in `name`, and read it back.
+ */
+const converge = Effect.fn(function* (input: {
+  readonly current: VolumeBackupAttributes;
+  readonly desired: DesiredVolumeBackup;
+  readonly admitted: Admitted;
+  readonly owner: Owner;
+}) {
+  const { current, desired, admitted } = input;
+  const { volumeBackupId } = current;
+  const target = yield* Target;
+  const expected = workloadMarker(input.owner, "created", volumeBackupId);
+  const readLive = Effect.flatMap(findVolumeBackup(volumeBackupId), (live) =>
+    live === undefined
+      ? Effect.fail(
+          new ObjectGone({ object: "volume-backup", id: volumeBackupId, replaceable: true }),
+        )
+      : Effect.succeed(live),
+  );
+  const live = yield* readLive;
+  if (!witnessed(live.name, current, expected)) {
+    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
+  }
+  const changed = targetChange(live, current);
+  if (changed !== undefined) {
+    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
+  }
+  const write = writeOf(desired, current.prefix, expected);
+  if (unapplied(live, write).length > 0) {
+    yield* target.assertWritable;
+    yield* VolumeBackupApi.update(volumeBackupId, write);
+    // Dokploy keeps its jobs in its own process, so this verifies the
+    // configuration, not a registered job.
+    const written = yield* readLive;
+    const moved = targetChange(written, current);
+    if (moved !== undefined) {
+      return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: moved });
+    }
+    const fields = unapplied(written, write);
+    if (fields.length > 0)
+      return yield* new VolumeBackupWriteNotApplied({ volumeBackupId, fields });
+  }
+  return {
+    volumeBackupId,
+    appName: live.appName,
+    composeId: current.composeId,
+    composeAppName: admitted.composeAppName,
+    service: current.service,
+    volume: current.volume,
+    destinationId: desired.destinationId,
+    prefix: current.prefix,
+    schedule: desired.schedule,
+    enabled: desired.enabled,
+    target: current.target,
+    markerValue: expected,
+  } satisfies VolumeBackupAttributes;
+});
+
+/** Whether the live row differs from what the props would write. */
+const drifted = Effect.fn(function* (output: VolumeBackupAttributes, desired: DesiredVolumeBackup) {
+  const live = yield* findVolumeBackup(output.volumeBackupId);
+  if (live === undefined || output.markerValue === undefined) return true;
+  const write = writeOf(desired, output.prefix, output.markerValue);
+  return targetChange(live, output) !== undefined || unapplied(live, write).length > 0;
+});
+
+export const VolumeBackupProvider = () =>
+  Provider.succeed(VolumeBackup, {
+    // Physical ids only: the engine finds a lookup of a managed resource by
+    // comparing each one with ===.
+    stables: ["volumeBackupId", "appName"],
+
+    diff: Effect.fn(function* ({ fqn, news, output }) {
+      yield* refuseRename(
+        fqn,
+        (formerFqns) => new VolumeBackupRenameUnsupported({ fqn, formerFqns }),
+      );
+      yield* refuseTypeChange(fqn, TYPE, VolumeBackupTypeChanged);
+      if (output === undefined) return undefined;
+      const recorded = output as Recorded;
+      yield* (yield* Target).bind(recorded.target);
+      // A volume backup never moves to another Compose, service or volume:
+      // the new one is made, in its own folder, before the old one is
+      // deleted.
+      const replace = { action: "replace" } as const;
+      const { composeId, service, volume } = news as Partial<VolumeBackupProps>;
+      const declared =
+        isResolved(composeId) && isResolved(service) && isResolved(volume)
+          ? yield* checkTarget({ composeId, service, volume })
+          : undefined;
+      if (declared === undefined || !sameTarget(declared, recorded)) {
+        // The engine would keep a retained old volume backup running beside
+        // the new one, so a replacement that might happen is refused before
+        // any write.
+        if ((yield* Stack).resources[fqn]?.RemovalPolicy === "retain") {
+          return yield* new VolumeBackupUnsupported({
+            reason: "retained",
+            id: recorded.volumeBackupId,
+          });
+        }
+        return replace;
+      }
+      if (recorded.volumeBackupId === undefined) return undefined;
+      if (!(yield* volumeBackupExists(recorded))) return replace;
+      if (!isResolved(news)) return undefined;
+      const desired = yield* checkProps(news as VolumeBackupProps);
+      return (yield* drifted(recorded, desired)) ? { action: "update" as const } : undefined;
+    }),
+
+    read: Effect.fn(function* ({ fqn, olds, output, previous }) {
+      yield* refuseRename(
+        fqn,
+        (formerFqns) => new VolumeBackupRenameUnsupported({ fqn, formerFqns }),
+      );
+      yield* refuseTypeChange(fqn, TYPE, VolumeBackupTypeChanged);
+      const target = yield* Target;
+      // A replacement reads its new identity with the generation it replaces.
+      if (previous !== undefined) yield* target.bind(previous.target);
+      const recorded = output as Recorded | undefined;
+      yield* target.bind(recorded?.target);
+      if (recorded !== undefined) {
+        if (recorded.volumeBackupId === undefined) return output;
+        return (yield* volumeBackupExists(recorded)) ? recorded : undefined;
+      }
+      const volumeBackupId = (olds as { readonly volumeBackupId?: unknown } | undefined)
+        ?.volumeBackupId;
+      if (volumeBackupId !== undefined) {
+        return yield* new VolumeBackupUnsupported({
+          reason: "adoption",
+          id: typeof volumeBackupId === "string" ? volumeBackupId : undefined,
+        });
+      }
+      // A create is sent only once its token is in state, so a row without
+      // attributes sent nothing, and no volume backup is claimed by its name.
+      return undefined;
+    }),
+
+    /**
+     * Every volume backup an Alchemy stack created on the target, from any
+     * stack and stage: those whose `name` is a `created` marker naming the
+     * volume backup's own id. Refuses unless `DOKPLOY_NUKE_ORIGIN` is the
+     * origin of the target.
+     */
+    list: Effect.fn(function* () {
+      const stamp = yield* (yield* Target).bind();
+      yield* checkNukeOrigin(stamp);
+      const listed: Array<VolumeBackupAttributes> = [];
+      for (const environment of yield* ProjectApi.serviceIds()) {
+        for (const composeId of environment.compose) {
+          for (const row of yield* composeVolumeBackups(composeId)) {
+            const marker = decodeMarker(row.name);
+            if (marker?.origin !== "created" || marker.projectId !== row.volumeBackupId) continue;
+            listed.push(listedAttributes(row, stamp));
+          }
+        }
+      }
+      return listed;
+    }),
+
+    // Volume backups go before the Compose services, environments and
+    // projects that hold them.
+    nuke: { dependsOn: ["Dokploy.Compose", "Dokploy.Environment", "Dokploy.Project"] },
+
+    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, output }) {
+      yield* refuseRename(
+        fqn,
+        (formerFqns) => new VolumeBackupRenameUnsupported({ fqn, formerFqns }),
+      );
+      yield* refuseTypeChange(fqn, TYPE, VolumeBackupTypeChanged);
+      const target = yield* Target;
+      const recorded = output as Recorded | undefined;
+      const stamp = yield* target.bind(recorded?.target);
+      const desired = yield* checkProps(news);
+      if (recorded !== undefined && !sameTarget(recorded, desired)) {
+        return yield* new VolumeBackupUnsupported({ reason: "move", id: recorded.volumeBackupId });
+      }
+      const owner = yield* currentOwner(fqn);
+      const retained = yield* retainedGeneration(fqn);
+      if (retained !== undefined) {
+        return yield* new VolumeBackupUnsupported({ reason: "retained", id: retained });
+      }
+      const admitted = yield* admit(desired, stamp);
+      const attributesOf = (
+        volumeBackupId: string,
+        appName: string,
+        prefix: string,
+        attempt: string | undefined,
+      ) =>
+        ({
+          volumeBackupId,
+          appName,
+          composeId: desired.composeId,
+          composeAppName: admitted.composeAppName,
+          service: desired.service,
+          volume: desired.volume,
+          destinationId: desired.destinationId,
+          prefix,
+          schedule: desired.schedule,
+          enabled: false,
+          target: stamp,
+          ...(attempt === undefined ? {} : { attempt }),
+        }) satisfies VolumeBackupAttributes;
+      let current = recorded?.volumeBackupId === undefined ? undefined : recorded;
+      if (current === undefined && recorded !== undefined) {
+        const found = yield* findAttempt(recorded);
+        if (found !== undefined) {
+          current = attributesOf(
+            found.volumeBackupId,
+            found.appName,
+            recorded.prefix,
+            recorded.attempt,
+          );
+        }
+      }
+      // The folder is fixed per generation: a retry reuses the one its token
+      // was sent with.
+      const prefix =
+        current?.prefix ?? recorded?.prefix ?? (yield* createPhysicalName({ id, instanceId }));
+      yield* checkFolder(
+        folderOf(`${admitted.composeAppName}_${desired.service}`, prefix),
+        admitted.bucketKey,
+        current?.volumeBackupId,
+      );
+      if (current === undefined) {
+        // The token is in state before the create is sent, and a retry
+        // claims only a row that holds it: never one by its name.
+        const token = recorded?.attempt ?? randomUUID();
+        const attempt = {
+          attempt: token,
+          target: stamp,
+          composeId: desired.composeId,
+          service: desired.service,
+          volume: desired.volume,
+          prefix,
+        };
+        const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
+        yield* target.assertWritable;
+        if (!(yield* checkpoint(attempt))) return yield* new VolumeBackupRepairNeedsDeploy({ fqn });
+        // Disabled until the full write, so a create that lands while its
+        // answer is lost leaves no job running.
+        const sent = yield* Effect.result(
+          VolumeBackupApi.create(desired.composeId, {
+            ...writeOf(desired, prefix, attemptName(token)),
+            enabled: false,
+          }),
+        );
+        let made: { readonly volumeBackupId: string; readonly appName: string } | undefined;
+        if (Result.isSuccess(sent)) {
+          made = sent.success;
+        } else {
+          const refused = sent.failure;
+          // Refusals Dokploy answers before it inserts anything.
+          if (
+            refused._tag === "Dokploy.VolumeBackupInputRefused" ||
+            refused._tag === "Dokploy.VolumeBackupTargetRefused" ||
+            refused._tag === "Dokploy.VolumeNotOwnedByService"
+          ) {
+            return yield* refused;
+          }
+          made = yield* findAttempt(attempt);
+          if (made === undefined) {
+            // A 400 is an answer: Dokploy refused, and inserted nothing.
+            if (refused._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
+              return yield* refused;
+            }
+            return yield* new VolumeBackupCreateUnconfirmed({ fqn });
+          }
+        }
+        current = attributesOf(made.volumeBackupId, made.appName, prefix, token);
+        yield* checkpoint(current);
+      }
+      return yield* converge({ current, desired, admitted, owner });
+    }),
+
+    delete: Effect.fn(function* ({ fqn, output, force }) {
+      yield* refuseTypeChange(fqn, TYPE, VolumeBackupTypeChanged);
+      const target = yield* Target;
+      const recorded = output as Recorded;
+      yield* target.bind(recorded.target);
+      const volumeBackupId =
+        recorded.volumeBackupId ?? (yield* findAttempt(recorded))?.volumeBackupId;
+      if (volumeBackupId === undefined) return;
+      const live = yield* findVolumeBackup(volumeBackupId);
+      if (live === undefined) return;
+      if (force === true) {
+        // Nuke passes what `list` saw: a created marker naming this id.
+        const listed =
+          recorded.markerValue === undefined ? undefined : decodeMarker(recorded.markerValue);
+        if (
+          listed?.origin !== "created" ||
+          listed.projectId !== volumeBackupId ||
+          live.name !== recorded.markerValue
+        ) {
+          return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
+        }
+      } else {
+        const expected = workloadMarker(yield* currentOwner(fqn), "created", volumeBackupId);
+        if (!witnessed(live.name, recorded, expected)) {
+          return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
+        }
+      }
+      const changed = targetChange(live, recorded);
+      if (changed !== undefined) {
+        return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
+      }
+      yield* target.assertDeletable;
+      // Dokploy's delete never cancels the job, which would then fail at
+      // each tick until Dokploy restarts; a write that disables the row
+      // does. A row that is not enabled holds no job.
+      if (live.enabled === true) {
+        yield* VolumeBackupApi.update(volumeBackupId, {
+          name: live.name,
+          volumeName: live.volumeName,
+          prefix: live.prefix,
+          serviceName: recorded.service,
+          cronExpression: live.cronExpression,
+          destinationId: live.destinationId,
+          enabled: false,
+        });
+        const disabled = yield* findVolumeBackup(volumeBackupId);
+        if (disabled !== undefined && disabled.enabled !== false) {
+          return yield* new VolumeBackupDisableUnconfirmed({ volumeBackupId });
+        }
+      }
+      // The tars stay in the bucket.
+      yield* VolumeBackupApi.remove(volumeBackupId).pipe(
+        Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.void),
+      );
+      if ((yield* findVolumeBackup(volumeBackupId)) !== undefined) {
+        return yield* new VolumeBackupDeleteUnconfirmed({ volumeBackupId });
+      }
+    }),
+  });

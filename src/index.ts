@@ -228,6 +228,30 @@ export {
   type BackupFile,
 } from "./api/backup.ts";
 export { BackupInventoryIncomplete } from "./internal/BackupInventory.ts";
+export {
+  VolumeBackup,
+  VolumeBackupCreateUnconfirmed,
+  VolumeBackupDeleteUnconfirmed,
+  VolumeBackupDisableUnconfirmed,
+  VolumeBackupFolderAtRisk,
+  VolumeBackupInvalidProps,
+  VolumeBackupOwnershipAmbiguous,
+  VolumeBackupOwnershipChanged,
+  VolumeBackupRenameUnsupported,
+  VolumeBackupRepairNeedsDeploy,
+  VolumeBackupTypeChanged,
+  VolumeBackupUnsupported,
+  VolumeBackupVolumeUndeclared,
+  VolumeBackupWriteNotApplied,
+  type VolumeBackupAttributes,
+  type VolumeBackupProps,
+} from "./VolumeBackup.ts";
+export {
+  VolumeBackupInputRefused,
+  VolumeBackupNotFound,
+  VolumeBackupTargetRefused,
+  VolumeNotOwnedByService,
+} from "./api/volumeBackup.ts";
 export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {
   DatabaseAdoptionWithdrawn,

@@ -22,6 +22,7 @@ import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
 import { Redis, RedisProvider } from "./Redis.ts";
 import { Schedule, ScheduleProvider } from "./Schedule.ts";
 import { Tag, TagProvider } from "./Tag.ts";
+import { VolumeBackup, VolumeBackupProvider } from "./VolumeBackup.ts";
 
 export class Providers extends Provider.ProviderCollection<Providers>()("Dokploy") {}
 
@@ -67,6 +68,7 @@ export const providers = () =>
       Schedule,
       Destination,
       Backup,
+      VolumeBackup,
       Network,
     ]),
   ).pipe(
@@ -87,6 +89,7 @@ export const providers = () =>
         ScheduleProvider(),
         DestinationProvider(),
         BackupProvider(),
+        VolumeBackupProvider(),
         NetworkProvider(),
       ),
     ),

@@ -1,0 +1,950 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Test from "@alchemy.run/test/Vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Drift from "alchemy/Drift";
+import * as Output from "alchemy/Output";
+import * as Provider from "alchemy/Provider";
+import * as RemovalPolicy from "alchemy/RemovalPolicy";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
+import { Cause, ConfigProvider, Effect, Layer, Logger, References } from "effect";
+import { Compose, ComposeProvider } from "../src/Compose.ts";
+import { Target } from "../src/internal/Target.ts";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { Providers } from "../src/Providers.ts";
+import {
+  VolumeBackup,
+  VolumeBackupProvider,
+  type VolumeBackupAttributes,
+  type VolumeBackupProps,
+} from "../src/VolumeBackup.ts";
+import { refusal } from "./fakeDokploy.ts";
+import {
+  appNameOf,
+  CANARY,
+  FILE,
+  fakeVolumeBackup,
+  lost,
+  managedBy,
+  type Intercept,
+} from "./fakeVolumeBackup.ts";
+import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
+
+// The VolumeBackup provider driven by the Alchemy engine, against a fake
+// Dokploy that keeps volume backups, the Compose rows they read and
+// destinations in memory, with a secret canary wherever Dokploy sends one.
+
+const fake = fakeVolumeBackup();
+
+const layer = () =>
+  Layer.effect(Providers, Provider.collection([VolumeBackup, Compose])).pipe(
+    Layer.provide(Layer.mergeAll(VolumeBackupProvider(), ComposeProvider())),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(fake.layer),
+  );
+
+const { test } = Test.make({ providers: layer() as never });
+
+const APP = appNameOf("cmp1");
+
+/** A fresh instance with destination `dest1` and a deployed Compose `cmp1` another stack manages. */
+const reset = () => {
+  fake.reset();
+  fake.addDestination("dest1");
+  fake.addCompose("cmp1");
+};
+
+const props = (change: Partial<VolumeBackupProps> = {}): VolumeBackupProps =>
+  ({
+    composeId: "cmp1",
+    service: "box",
+    volume: `${APP}_data`,
+    destinationId: "dest1",
+    schedule: "0 3 * * *",
+    ...change,
+  }) as VolumeBackupProps;
+
+const declare = (change: Partial<VolumeBackupProps> = {}) => VolumeBackup("Uploads", props(change));
+
+type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
+
+/** The state row of `Uploads`. */
+const recorded = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({
+      stack: stack.name,
+      stage: stack.stage,
+      fqn: "Uploads",
+    })) as unknown as Row | undefined;
+  });
+
+const markerOf = (stack: ScratchStack, volumeBackupId = "vb1") =>
+  workloadMarker(
+    { stack: stack.name, stage: stack.stage, logicalId: "Uploads" },
+    "created",
+    volumeBackupId,
+  );
+
+/** Answer the next request to `procedure` with `answer`. */
+const once = (procedure: string, answer: Intercept) => {
+  fake.intercepts[procedure] = (body, url, real) => {
+    delete fake.intercepts[procedure];
+    return answer(body, url, real);
+  };
+};
+
+/** Dokploy applied the request, and its answer was lost. */
+const appliedThenLost: Intercept = (_body, _url, real) => {
+  real();
+  return lost;
+};
+
+/**
+ * The create was applied and its answer lost, and the Compose's list stays
+ * unreadable, so the row is not found, until {@link readable}.
+ */
+const createdThenUnseen: Intercept = (_body, _url, real) => {
+  real();
+  fake.intercepts["volumeBackups.list"] = () => refusal("volumeBackups.list", 400, "Unreadable");
+  return lost;
+};
+
+const readable = () => {
+  delete fake.intercepts["volumeBackups.list"];
+};
+
+/** The error the delete of `Uploads` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
+
+/** The procedures sent, from the first of `from` on, that touch volume backups. */
+const volumeCalls = () =>
+  fake.sent
+    .map((call) => call.procedure)
+    .filter((procedure) => /^volumeBackups\.(create|update|delete|one)$/.test(procedure));
+
+const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
+
+describe("VolumeBackup create, update and destroy", () => {
+  test.provider("creates disabled with a token, then writes the whole volume backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+      const [create] = fake.bodies("volumeBackups.create");
+      expect(create).toEqual({
+        name: expect.stringMatching(TOKEN),
+        volumeName: `${APP}_data`,
+        prefix: backup.prefix,
+        serviceName: "box",
+        cronExpression: "0 3 * * *",
+        destinationId: "dest1",
+        enabled: false,
+        serviceType: "compose",
+        turnOff: false,
+        keepLatestCount: null,
+        composeId: "cmp1",
+      });
+      expect(fake.bodies("volumeBackups.update")).toEqual([
+        {
+          volumeBackupId: "vb1",
+          name: markerOf(stack),
+          volumeName: `${APP}_data`,
+          prefix: backup.prefix,
+          serviceName: "box",
+          cronExpression: "0 3 * * *",
+          destinationId: "dest1",
+          enabled: true,
+          serviceType: "compose",
+          turnOff: false,
+          keepLatestCount: null,
+        },
+      ]);
+      expect(backup).toEqual({
+        volumeBackupId: "vb1",
+        appName: "volumeBackup-hack-solid-state-vb1",
+        composeId: "cmp1",
+        composeAppName: APP,
+        service: "box",
+        volume: `${APP}_data`,
+        destinationId: "dest1",
+        prefix: expect.stringMatching(/^[a-z0-9-]+$/),
+        schedule: "0 3 * * *",
+        enabled: true,
+        target: stamp,
+        markerValue: markerOf(stack),
+      });
+      expect([...fake.jobs]).toEqual(["vb1"]);
+
+      // Unchanged props write nothing.
+      yield* stack.deploy(declare());
+      expect(fake.writes()).toHaveLength(2);
+
+      // Destroy disables, deletes, then reads the row gone.
+      fake.sent.length = 0;
+      yield* stack.destroy();
+      expect(volumeCalls()).toEqual([
+        "volumeBackups.one",
+        "volumeBackups.update",
+        "volumeBackups.one",
+        "volumeBackups.delete",
+        "volumeBackups.one",
+      ]);
+      expect(fake.bodies("volumeBackups.update")).toEqual([
+        expect.objectContaining({ volumeBackupId: "vb1", enabled: false, name: markerOf(stack) }),
+      ]);
+      expect(fake.volumeBackups.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("deletes a disabled volume backup without writing it first", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare({ enabled: false }));
+      expect(fake.jobs.size).toBe(0);
+      fake.sent.length = 0;
+      yield* stack.destroy();
+      expect(fake.writes()).toEqual(["volumeBackups.delete"]);
+      expect(fake.volumeBackups.size).toBe(0);
+    }),
+  );
+
+  test.provider("deletes nothing when the disable does not hold", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("volumeBackups.update", (_body, _url, real) => {
+        const reply = real();
+        fake.volumeBackups.get("vb1")!.enabled = true;
+        return reply;
+      });
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupDisableUnconfirmed",
+        volumeBackupId: "vb1",
+      });
+      expect(fake.writes()).not.toContain("volumeBackups.delete");
+      expect(fake.volumeBackups.has("vb1")).toBe(true);
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("writes back what the dashboard changed, and checks it holds", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      Object.assign(fake.volumeBackups.get("vb1")!, {
+        turnOff: true,
+        keepLatestCount: 2,
+        serviceType: "application",
+        enabled: false,
+        cronExpression: "* * * * *",
+      });
+      yield* stack.deploy(declare());
+      expect(fake.volumeBackups.get("vb1")).toMatchObject({
+        turnOff: false,
+        keepLatestCount: null,
+        serviceType: "compose",
+        enabled: true,
+        cronExpression: "0 3 * * *",
+      });
+      for (const [hour, field, value] of [
+        [4, "turnOff", true],
+        [5, "keepLatestCount", 2],
+        [6, "serviceType", "application"],
+      ] as const) {
+        once("volumeBackups.update", (_body, _url, real) => {
+          const reply = real();
+          Object.assign(fake.volumeBackups.get("vb1")!, { [field]: value });
+          return reply;
+        });
+        const error = yield* Effect.flip(stack.deploy(declare({ schedule: `0 ${hour} * * *` })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupWriteNotApplied",
+          volumeBackupId: "vb1",
+          fields: [field],
+        });
+      }
+    }),
+  );
+
+  test.provider("reads a volume declared in the long syntax", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ volume: `${APP}_long` }));
+      expect(backup.volume).toBe(`${APP}_long`);
+    }),
+  );
+
+  test.provider("makes a volume backup gone outside the stack again, in its own folder", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const first = yield* stack.deploy(declare());
+      fake.volumeBackups.delete("vb1");
+      fake.jobs.clear();
+      const again = yield* stack.deploy(declare());
+      expect(again.volumeBackupId).toBe("vb2");
+      expect(again.prefix).not.toBe(first.prefix);
+    }),
+  );
+
+  test.provider("follows an output reference to its Compose, and goes before it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addDestination("dest1");
+      const declared = Effect.gen(function* () {
+        const app = yield* Compose("App", {
+          environmentId: "e1",
+          composeFile:
+            "services:\n  box:\n    image: busybox:1.37\n    volumes:\n      - data:/data\nvolumes:\n  data: {}\n",
+          rollout: { settle: "10 millis" },
+        });
+        return yield* VolumeBackup("Uploads", {
+          composeId: app.composeId,
+          service: "box",
+          volume: Output.interpolate`${app.appName}_data`,
+          destinationId: "dest1",
+          schedule: "0 3 * * *",
+        });
+      });
+      const backup = yield* stack.deploy(declared);
+      expect(backup).toMatchObject({ composeId: "cmp1", volume: `${backup.composeAppName}_data` });
+      yield* stack.destroy();
+      const sent = fake.sent.map((call) => call.procedure);
+      expect(sent.indexOf("volumeBackups.delete")).toBeGreaterThan(-1);
+      expect(sent.indexOf("volumeBackups.delete")).toBeLessThan(sent.indexOf("compose.delete"));
+    }),
+  );
+});
+
+describe("VolumeBackup interruptions", () => {
+  test.provider("keeps the token, target and folder in state before the create is sent", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", () => lost);
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupCreateUnconfirmed" });
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toMatchObject({
+        target: stamp,
+        composeId: "cmp1",
+        service: "box",
+        volume: `${APP}_data`,
+      });
+      expect(attr.volumeBackupId).toBeUndefined();
+      const backup = yield* stack.deploy(declare());
+      expect(fake.bodies("volumeBackups.create").map((body) => [body.name, body.prefix])).toEqual([
+        [`alchemy-create-attempt/v1/${attr.attempt}`, attr.prefix],
+        [`alchemy-create-attempt/v1/${attr.attempt}`, attr.prefix],
+      ]);
+      expect(backup).toMatchObject({ volumeBackupId: "vb1", prefix: attr.prefix });
+    }),
+  );
+
+  test.provider("claims the volume backup a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", appliedThenLost);
+      const backup = yield* stack.deploy(declare());
+      expect(backup.volumeBackupId).toBe("vb1");
+      expect(fake.writes().filter((write) => write === "volumeBackups.create")).toHaveLength(1);
+      expect(fake.volumeBackups.get("vb1")!.name).toBe(markerOf(stack));
+    }),
+  );
+
+  test.provider("fails a create Dokploy refused, with nothing made", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", () =>
+        refusal("volumeBackups.create", 400, "Command execution failed"),
+      );
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect(fake.volumeBackups.size).toBe(0);
+    }),
+  );
+
+  test.provider("never claims a volume backup without the token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addDestination("dest2", { bucket: "alchemy-test-other" });
+      fake.addVolumeBackup("theirs", "cmp1", {
+        name: "alchemy-create-attempt/v1/0",
+        destinationId: "dest2",
+      });
+      once("volumeBackups.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const backup = yield* stack.deploy(declare());
+      expect(backup.volumeBackupId).toBe("vb1");
+      expect(fake.volumeBackups.get("theirs")!.name).toBe("alchemy-create-attempt/v1/0");
+    }),
+  );
+
+  test.provider("claims none of two volume backups holding the token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", (_body, _url, real) => {
+        real();
+        real();
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipAmbiguous",
+        volumeBackupIds: ["vb1", "vb2"],
+      });
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("finishes a volume backup whose marker write answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const backup = yield* stack.deploy(declare());
+      expect(backup.markerValue).toBe(markerOf(stack));
+    }),
+  );
+
+  test.provider("destroys nothing at the token checkpoint when nothing was made", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+      expect(fake.writes()).toEqual(["volumeBackups.create"]);
+    }),
+  );
+
+  test.provider("destroys the volume backup a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", createdThenUnseen);
+      yield* Effect.flip(stack.deploy(declare()));
+      readable();
+      expect((yield* recorded(stack))!.attr.volumeBackupId).toBeUndefined();
+      expect(fake.volumeBackups.get("vb1")).toMatchObject({ enabled: false });
+      expect(fake.jobs.size).toBe(0);
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+    }),
+  );
+
+  test.provider("destroys a volume backup recorded by id before its marker write", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.update", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      expect((yield* recorded(stack))!.attr).toMatchObject({ volumeBackupId: "vb1" });
+      expect(fake.volumeBackups.get("vb1")!.name).toMatch(TOKEN);
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+    }),
+  );
+
+  test.provider("destroys a volume backup whose marker write answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      expect(fake.jobs.has("vb1")).toBe(true);
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("destroys nothing recorded on another target", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("volumeBackups.create", createdThenUnseen);
+      yield* Effect.flip(stack.deploy(declare()));
+      readable();
+      const state = yield* yield* State.State;
+      const row = (yield* recorded(stack))!;
+      yield* state.set({
+        stack: stack.name,
+        stage: stack.stage,
+        fqn: "Uploads",
+        value: {
+          ...row,
+          attr: { ...row.attr, target: { ...stamp, organizationId: "org-2" } },
+        } as never,
+      });
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.TargetMismatch", part: "organizationId" });
+      expect(fake.volumeBackups.size).toBe(1);
+    }),
+  );
+});
+
+describe("VolumeBackup drift repair", () => {
+  /** Drift repair of `stack`, with the providers the deploys use. */
+  const repair = (stack: ScratchStack) =>
+    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  test.provider("creates nothing it cannot record, so a deploy makes one volume backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.volumeBackups.delete("vb1");
+      fake.jobs.clear();
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error._tag).toBe("DriftResourceError");
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.VolumeBackupRepairNeedsDeploy" });
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+      const backup = yield* stack.deploy(declare());
+      expect(backup.volumeBackupId).toBe("vb2");
+    }),
+  );
+});
+
+describe("VolumeBackup target changes", () => {
+  test.provider("makes the new volume backup before it disables and deletes the old one", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const old = yield* stack.deploy(declare());
+      const moved = yield* stack.deploy(declare({ volume: `${APP}_long` }));
+      expect(fake.writes()).toEqual([
+        "volumeBackups.create",
+        "volumeBackups.update",
+        "volumeBackups.create",
+        "volumeBackups.update",
+        "volumeBackups.update",
+        "volumeBackups.delete",
+      ]);
+      expect(moved).toMatchObject({ volumeBackupId: "vb2", volume: `${APP}_long` });
+      expect(moved.prefix).not.toBe(old.prefix);
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb2"]);
+      expect([...fake.jobs]).toEqual(["vb2"]);
+    }),
+  );
+
+  test.provider("refuses at plan a move under retain()", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare().pipe(RemovalPolicy.retain()));
+      const error = yield* Effect.flip(
+        stack.deploy(
+          declare({ service: "other", volume: `${APP}_spare` }).pipe(RemovalPolicy.retain()),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupUnsupported",
+        reason: "retained",
+        id: "vb1",
+      });
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+      // A move without retain() replaces it.
+      const backup = yield* stack.deploy(declare({ service: "other", volume: `${APP}_spare` }));
+      expect([...fake.volumeBackups.keys()]).toEqual([backup.volumeBackupId]);
+    }),
+  );
+
+  test.provider("refuses at plan a retained move whose volume is known only at apply", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const declared = (schedule: string, moved: boolean) =>
+        Effect.gen(function* () {
+          const upstream = yield* VolumeBackup(
+            "Upstream",
+            props({ service: "other", volume: `${APP}_spare`, schedule }),
+          );
+          const volume = moved ? Output.map(upstream.schedule, () => `${APP}_long`) : `${APP}_data`;
+          return yield* declare({ volume } as never).pipe(RemovalPolicy.retain());
+        });
+      yield* stack.deploy(declared("0 3 * * *", false));
+      const before = fake.writes();
+      const error = yield* Effect.flip(stack.deploy(declared("0 4 * * *", true)));
+      expect(error).toMatchObject({ reason: "retained" });
+      expect(fake.writes()).toEqual(before);
+    }),
+  );
+
+  test.provider("creates nothing under retain() while an old generation is still there", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const moved = { volume: `${APP}_long` };
+      yield* stack.deploy(declare());
+      // The replacement is made, and the delete of the old one fails.
+      once("volumeBackups.delete", () => lost);
+      yield* Effect.flip(stack.deploy(declare(moved)));
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb1", "vb2"]);
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ ...moved, schedule: "0 4 * * *" }).pipe(RemovalPolicy.retain())),
+      );
+      expect(error).toMatchObject({ reason: "retained", id: "vb1" });
+      expect(fake.volumeBackups.get("vb2")!.cronExpression).toBe("0 3 * * *");
+    }),
+  );
+
+  test.provider("updates a retained volume backup that stays on its volume", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare().pipe(RemovalPolicy.retain()));
+      const backup = yield* stack.deploy(
+        declare({ schedule: "0 4 * * *" }).pipe(RemovalPolicy.retain()),
+      );
+      expect(backup).toMatchObject({ volumeBackupId: "vb1", schedule: "0 4 * * *" });
+    }),
+  );
+
+  for (const [title, change, reason] of [
+    ["whose name changed", { name: "someone-else" }, "marker"],
+    ["moved to another volume", { volumeName: `${APP}_long` }, "target"],
+    ["moved to another service", { serviceName: "other" }, "target"],
+    ["moved to another folder", { prefix: "elsewhere" }, "prefix"],
+  ] as const) {
+    test.provider(`writes and deletes nothing of a volume backup ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        const before = { ...fake.volumeBackups.get("vb1")! };
+        Object.assign(fake.volumeBackups.get("vb1")!, change);
+        const error = yield* Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" })));
+        expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupOwnershipChanged", reason });
+        const refused = yield* destroyFailure(stack);
+        expect(refused).toMatchObject({ _tag: "Dokploy.VolumeBackupOwnershipChanged", reason });
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        Object.assign(fake.volumeBackups.get("vb1")!, before);
+        yield* stack.destroy();
+        expect(fake.volumeBackups.size).toBe(0);
+      }),
+    );
+  }
+
+  test.provider("counts a volume backup its Compose took with it as deleted", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.rows.delete("cmp1");
+      yield* stack.destroy();
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+    }),
+  );
+});
+
+describe("VolumeBackup refusals before any write", () => {
+  for (const [title, change, expected] of [
+    ["a cron that runs every second", { schedule: "* * * * * *" }, { field: "schedule" }],
+    ["a date in place of a cron", { schedule: "2027-01-01T00:00:00Z" }, { field: "schedule" }],
+    ["a prefix", { prefix: "mine" }, { field: "prefix" }],
+    ["a retention count", { keepLatestCount: 3 }, { field: "keepLatestCount" }],
+    ["turnOff", { turnOff: true }, { field: "turnOff" }],
+    ["a service type", { serviceType: "application" }, { field: "serviceType" }],
+    ["a volume name Docker refuses", { volume: "-data" }, { field: "volume" }],
+    ["a service name Dokploy refuses", { service: "box web" }, { field: "service" }],
+  ] as const) {
+    test.provider(`refuses ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const error = yield* Effect.flip(stack.deploy(declare(change as never)));
+        expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupInvalidProps", ...expected });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  for (const [title, change, reason] of [
+    ["a service the file does not have", { service: "web" }, "service"],
+    ["a volume the file does not declare", { volume: `${APP}_nope` }, "volume"],
+    ["an external volume", { volume: "ext" }, "external"],
+    ["a volume the service does not mount", { volume: `${APP}_spare` }, "mount"],
+  ] as const) {
+    test.provider(`refuses ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const error = yield* Effect.flip(stack.deploy(declare(change)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupVolumeUndeclared",
+          composeId: "cmp1",
+          reason,
+        });
+        expect(String(error.message)).not.toContain(CANARY);
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("refuses a Compose whose file cannot be read", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCompose("cmp1", { composeFile: "" });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupVolumeUndeclared", reason: "file" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  for (const [title, setup, reason, id] of [
+    [
+      "a Compose on a remote server",
+      () => fake.addCompose("cmp1", { serverId: "srv1" }),
+      "remote-server",
+      "cmp1",
+    ],
+    [
+      "a stack Compose",
+      () => fake.addCompose("cmp1", { composeType: "stack" }),
+      "compose-type",
+      "cmp1",
+    ],
+    [
+      "a Compose no Alchemy stack manages",
+      () => fake.addCompose("cmp1", { description: null }),
+      "unmanaged",
+      "cmp1",
+    ],
+    [
+      "a Compose whose marker names another id",
+      () => fake.addCompose("cmp1", { description: managedBy("cmp0") }),
+      "unmanaged",
+      "cmp1",
+    ],
+    [
+      "a destination with extra rclone flags",
+      () => fake.addDestination("dest1", { additionalFlags: [`--s3-sse-customer-key=${CANARY}`] }),
+      "destination-flags",
+      "dest1",
+    ],
+  ] as const) {
+    test.provider(`refuses ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        setup();
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupUnsupported", reason, id });
+        expect(String(error.message)).not.toContain(CANARY);
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  for (const [title, setup, expected] of [
+    [
+      "a dashboard volume backup of the same service writing to its root",
+      () => fake.addVolumeBackup("theirs", "cmp1", { prefix: "/" }),
+      { backupIds: [], volumeBackupIds: ["theirs"] },
+    ],
+    [
+      "a web server backup writing to the bucket root",
+      () =>
+        fake.webServerBackups.push({
+          backupId: "web1",
+          appName: "",
+          prefix: "",
+          destinationId: "dest1",
+          keepLatestCount: 2,
+          destination: { endpoint: "http://minio.invalid:9000", bucket: "alchemy-test-bucket" },
+        }),
+      { backupIds: ["web1"], volumeBackupIds: [] },
+    ],
+  ] as const) {
+    test.provider(`refuses a folder that overlaps ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        setup();
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupFolderAtRisk", ...expected });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("allows the same folder name in another bucket", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addDestination("dest2", { bucket: "alchemy-test-other" });
+      fake.addVolumeBackup("theirs", "cmp1", { prefix: "/", destinationId: "dest2" });
+      yield* stack.deploy(declare());
+    }),
+  );
+
+  test.provider("refuses an API key that cannot read every backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.volumeBackupState.role = "member";
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupInventoryIncomplete", reason: "role" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses to adopt a volume backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const error = yield* Effect.flip(
+        stack.deploy(VolumeBackup("Uploads", { ...props(), volumeBackupId: "theirs" } as never)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupUnsupported", reason: "adoption" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses Dokploy Cloud", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.volumeBackupState.cloud = true;
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupUnsupported", reason: "cloud" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+});
+
+describe("VolumeBackup secrets", () => {
+  test.provider(
+    "keeps the Compose's env, file and token and the keys out of everything it reports",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCompose("cmp1", { env: `SECRET=${CANARY}` });
+        const { logger, logged } = recordingLogger();
+        const traced = recordingTracer();
+        const telemetry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(
+            Effect.withTracer(traced.tracer),
+            Effect.provide(
+              Layer.mergeAll(
+                Logger.layer([logger]),
+                Layer.succeed(References.MinimumLogLevel, "Debug"),
+              ),
+            ),
+          );
+        // Refused before the create, so it replaces nothing.
+        const undeclared = yield* telemetry(
+          Effect.flip(stack.deploy(declare({ volume: `${APP}_nope` }))),
+        );
+        expect(undeclared._tag).toBe("Dokploy.VolumeBackupVolumeUndeclared");
+        once("volumeBackups.update", () => lost);
+        const lostError = yield* telemetry(Effect.flip(stack.deploy(declare())));
+        const checkpoint = (yield* recorded(stack))!.attr;
+        const backup = yield* telemetry(stack.deploy(declare()));
+        once("volumeBackups.update", (_body, _url, real) => {
+          const reply = real();
+          fake.volumeBackups.get("vb1")!.cronExpression = "0 5 * * *";
+          return reply;
+        });
+        const notApplied = yield* telemetry(
+          Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" }))),
+        );
+        expect(notApplied._tag).toBe("Dokploy.VolumeBackupWriteNotApplied");
+        fake.volumeBackups.get("vb1")!.cronExpression = "0 4 * * *";
+        yield* telemetry(stack.destroy());
+        for (const text of [
+          JSON.stringify(State.encodeState(backup)),
+          JSON.stringify(checkpoint),
+          ...[lostError, undeclared, notApplied].flatMap((error) => [
+            JSON.stringify(error),
+            String(error.message),
+          ]),
+          ...logged,
+          ...traced.spans.map(exported),
+        ]) {
+          expect(text).not.toContain(CANARY);
+        }
+        expect(traced.spans.map((span) => span.name)).toContain("Dokploy.volumeBackups.one");
+      }),
+  );
+});
+
+// Hooks called directly, for what the engine's own runs cannot show in a
+// unit test: the nuke listing.
+
+const hooks = providerOf<VolumeBackup>("Dokploy.VolumeBackup");
+
+/** Run a hook as the engine runs it, against the fake, with no state. */
+const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    inPlan,
+    Effect.provide(layer()),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+    Effect.provideService(State.State, State.InMemoryService({} as never)),
+    Effect.provideService(Stack, { name: "nuke", resources: {} } as never),
+    Effect.provideService(Stage, "test"),
+  );
+
+describe("VolumeBackup hooks", () => {
+  it.effect("lists only volume backups a stack created, and only for the nuke origin", () =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCompose("cmp2");
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Uploads" };
+      fake.addVolumeBackup("vb1", "cmp1", { name: workloadMarker(owner, "created", "vb1") });
+      fake.addVolumeBackup("vb2", "cmp1", { name: workloadMarker(owner, "created", "vb1") });
+      fake.addVolumeBackup("vb3", "cmp1", { name: workloadMarker(owner, "adopted", "vb3") });
+      fake.addVolumeBackup("vb4", "cmp2", { name: workloadMarker(owner, "created", "vb4") });
+      fake.addVolumeBackup("vb5", "cmp2", { name: "nightly" });
+      const listing = Effect.flatMap(hooks, (provider) => provider.list!());
+      const refused = yield* Effect.flip(provide(listing));
+      expect(refused._tag).toBe("Dokploy.NukeOriginMismatch");
+      const listed = yield* listing.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+        ),
+        provide,
+      );
+      expect(listed.map((item: VolumeBackupAttributes) => item.volumeBackupId)).toEqual([
+        "vb1",
+        "vb4",
+      ]);
+      expect(listed[1]).toMatchObject({
+        composeId: "cmp2",
+        composeAppName: appNameOf("cmp2"),
+        service: "box",
+        volume: `${appNameOf("cmp2")}_data`,
+      });
+      // Nuke deletes what it listed while the row still holds that marker
+      // and reads the same volume into the same folder.
+      const nuke = (output: VolumeBackupAttributes) =>
+        Effect.flatMap(hooks, (provider) =>
+          provider.delete({
+            id: "Uploads",
+            fqn: "Uploads",
+            instanceId: "i",
+            olds: {} as never,
+            output,
+            session: {} as never,
+            bindings: [],
+            force: true,
+          } as never),
+        ).pipe(provide);
+      const moved = yield* Effect.flip(nuke({ ...listed[0]!, prefix: "elsewhere" }));
+      expect(moved).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "prefix",
+      });
+      expect(fake.volumeBackups.has("vb1")).toBe(true);
+      fake.volumeBackups.get("vb1")!.name = "someone-else";
+      const renamed = yield* Effect.flip(nuke(listed[0]!));
+      expect(renamed).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "marker",
+      });
+      expect(fake.volumeBackups.has("vb1")).toBe(true);
+      fake.volumeBackups.get("vb1")!.name = listed[0]!.markerValue!;
+      yield* nuke(listed[0]!);
+      expect([...fake.volumeBackups.keys()]).toEqual(["vb2", "vb3", "vb4", "vb5"]);
+      expect(fake.jobs.has("vb1")).toBe(false);
+    }),
+  );
+});
