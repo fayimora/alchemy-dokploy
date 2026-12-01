@@ -136,7 +136,7 @@ test.provider(
         });
         return { minio, pg, my };
       });
-      const withBackups = (destination: string) =>
+      const withBackups = (destination: string, pgEnabled: boolean) =>
         Effect.gen(function* () {
           const { pg, my } = yield* services;
           const destinationOf = Destination.lookup({ destinationId: destination }).destinationId;
@@ -144,6 +144,7 @@ test.provider(
             database: { postgresId: pg.postgresId },
             destinationId: destinationOf,
             schedule: "* * * * *",
+            enabled: pgEnabled,
           });
           const myBackup = yield* Backup("MyNightly", {
             database: { mysqlId: my.mysqlId },
@@ -162,10 +163,11 @@ test.provider(
         );
         const destinationId = yield* createDestination(keys);
         left.destinationId = destinationId;
-        const { pg, pgBackup, myBackup } = yield* stack.deploy(withBackups(destinationId));
+        // The Postgres job starts disabled, so no scheduled run adds a dump.
+        const { pg, pgBackup, myBackup } = yield* stack.deploy(withBackups(destinationId, false));
         expect(yield* BackupApi.one(pgBackup.backupId)).toMatchObject({
           customName: pgBackup.markerValue,
-          enabled: true,
+          enabled: false,
           keepLatestCount: null,
           prefix: pgBackup.prefix,
         });
@@ -191,9 +193,13 @@ test.provider(
         expect(myRun.deploymentId).toEqual(expect.any(String));
         expect(yield* listBackupFiles(myBackup)).toHaveLength(1);
 
-        // The cron leaves a finished run row of its own.
+        // Once enabled, the cron leaves a finished run row and a dump of its own.
         const known = yield* knownRuns(pgBackup.backupId);
+        const enabled = yield* stack.deploy(withBackups(destinationId, true));
+        expect(enabled.pgBackup.backupId).toBe(pgBackup.backupId);
+        expect(yield* BackupApi.one(pgBackup.backupId)).toMatchObject({ enabled: true });
         expect(yield* awaitScheduledRun(pgBackup.backupId, known)).toBe("done");
+        expect(yield* listObjects(keys, BUCKET, pgFolder)).toHaveLength(2);
 
         // Without the backups, their rows go and the dumps stay.
         yield* stack.deploy(services);
@@ -266,12 +272,17 @@ test.provider(
           });
           return { minio, ma, mo };
         });
-      const withBackups = (destination: string, mariadbPassword: Redacted.Redacted<string>) =>
+      /** The backups, the MariaDB one with `heldRevision` in place of the database's revision when set. */
+      const withBackups = (
+        destination: string,
+        mariadbPassword: Redacted.Redacted<string>,
+        heldRevision?: string,
+      ) =>
         Effect.gen(function* () {
           const { ma, mo } = yield* services(mariadbPassword);
           const maBackup = yield* Backup("MaNightly", {
             database: { mariadbId: ma.mariadbId },
-            databaseRevision: ma.passwordRevision,
+            databaseRevision: heldRevision ?? ma.passwordRevision,
             destinationId: destination,
             schedule: "* * * * *",
           });
@@ -324,11 +335,22 @@ test.provider(
         expect(archive.includes("alchemy_notes")).toBe(true);
 
         // The scheduled MariaDB job runs with the password it was scheduled
-        // with; a new password rewrites the backup, so the next run uses it.
+        // with. Rotated while the backup holds the old revision, the job is
+        // not rewritten, and its next run fails.
         const before = yield* knownRuns(maBackup.backupId);
         expect(yield* awaitScheduledRun(maBackup.backupId, before)).toBe("done");
         const second = password();
+        const held = yield* stack.deploy(
+          withBackups(destinationId, second, maBackup.databaseRevision),
+        );
+        expect(held.maBackup.databaseRevision).toBe(maBackup.databaseRevision);
+        const stale = yield* knownRuns(maBackup.backupId);
+        expect(yield* awaitScheduledRun(maBackup.backupId, stale)).toBe("error");
+
+        // The database's new revision rewrites the same backup, so the next
+        // run logs in with the new password.
         const rotated = yield* stack.deploy(withBackups(destinationId, second));
+        expect(rotated.maBackup.backupId).toBe(maBackup.backupId);
         expect(rotated.maBackup.databaseRevision).not.toBe(maBackup.databaseRevision);
         const after = yield* knownRuns(maBackup.backupId);
         expect(yield* awaitScheduledRun(maBackup.backupId, after)).toBe("done");
