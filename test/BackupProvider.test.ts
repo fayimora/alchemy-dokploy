@@ -359,6 +359,28 @@ describe("Backup interruptions", () => {
     }),
   );
 
+  test.provider("writes again a backup saved enabled before its job was scheduled", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.backupState.stopBeforeJob = true;
+      yield* Effect.flip(stack.deploy(declare()));
+      expect(fake.backups.get("bk1")).toMatchObject({
+        enabled: true,
+        customName: markerOf(stack),
+      });
+      expect(fake.jobs.size).toBe(0);
+      yield* stack.deploy(declare());
+      expect([...fake.jobs]).toEqual(["bk1"]);
+      // The same after an update that stopped there.
+      fake.backupState.stopBeforeJob = true;
+      yield* Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" })));
+      expect(fake.backups.get("bk1")).toMatchObject({ schedule: "0 4 * * *" });
+      expect(fake.jobs.size).toBe(0);
+      yield* stack.deploy(declare({ schedule: "0 4 * * *" }));
+      expect([...fake.jobs]).toEqual(["bk1"]);
+    }),
+  );
+
   test.provider("finishes a backup whose marker write answer was lost", (stack) =>
     Effect.gen(function* () {
       reset();

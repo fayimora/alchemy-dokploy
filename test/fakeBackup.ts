@@ -112,6 +112,12 @@ export const fakeBackup = () => {
     /** How the next manual runs end. */
     runOutcome: "done" as "done" | "error",
     cloud: false,
+    /**
+     * Whether the next update stops once it has saved the row and
+     * cancelled the job, before it schedules the job again, and its answer
+     * is lost.
+     */
+    stopBeforeJob: false,
   };
 
   const database = (engine: BackupEngine, id: string) => {
@@ -289,7 +295,13 @@ export const fakeBackup = () => {
       ]);
       if (refused !== undefined) return refused;
       const { backupId: _, ...fields } = body;
+      // Dokploy saves the row, then cancels the job and schedules it again.
       Object.assign(row, fields);
+      if (state.stopBeforeJob) {
+        state.stopBeforeJob = false;
+        jobs.delete(row.backupId);
+        return lost;
+      }
       register(row);
       return fixtureReply("backups/backup/backup.update.null-keep-latest-count");
     },
@@ -461,7 +473,14 @@ export const fakeBackup = () => {
     files.clear();
     jobs.clear();
     webServerBackups.length = 0;
-    Object.assign(state, { ids: 0, runs: 0, role: "owner", runOutcome: "done", cloud: false });
+    Object.assign(state, {
+      ids: 0,
+      runs: 0,
+      role: "owner",
+      runOutcome: "done",
+      cloud: false,
+      stopBeforeJob: false,
+    });
   };
 
   return {
