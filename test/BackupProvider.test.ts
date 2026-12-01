@@ -759,6 +759,23 @@ describe("Backup refusals before any write", () => {
   );
 
   test.provider(
+    "refuses a deploy with nothing to change once the destination's endpoint holds a key",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        fake.destinations.get("dest1")!.endpoint = `http://minio.invalid:9000/?key=${CANARY}`;
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ reason: "destination-endpoint", id: "dest1" });
+        expect(String(error.message)).not.toContain(CANARY);
+        expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+        // Destroy stays open.
+        yield* stack.destroy();
+        expect([...fake.backups.keys()]).toEqual([]);
+      }),
+  );
+
+  test.provider(
     "leaves the backup disabled when a backup sharing the folder comes first",
     (stack) =>
       Effect.gen(function* () {

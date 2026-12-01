@@ -218,9 +218,9 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
       case "unmanaged":
         return `Dokploy database ${id} holds no ownership marker of an Alchemy stack, so no backup was written for it. A backup dumps only a database an Alchemy stack manages.`;
       case "destination-flags":
-        return `Dokploy destination ${id} appends extra rclone flags to every upload, which could make a run report success and upload nothing, so nothing was written or run. Use a destination without extra flags.`;
+        return `Dokploy destination ${id} appends extra rclone flags to every upload, which could make a run report success and upload nothing, so nothing was written or run. Use a destination without extra flags; a backup already scheduled on it keeps running until the destination is fixed or the backup destroyed.`;
       case "destination-endpoint":
-        return `Dokploy destination ${id} has user info, a query or a fragment in its endpoint, which Dokploy writes to its logs as they are, so nothing was written or run. Use a destination whose endpoint has none.`;
+        return `Dokploy destination ${id} has user info, a query or a fragment in its endpoint, which Dokploy writes to its logs as they are, so nothing was written or run. Use a destination whose endpoint has none; a backup already scheduled on it keeps running until the destination is fixed or the backup destroyed.`;
       case "retention":
         return `Dokploy backup ${id} keeps only its newest files, which deletes files it did not write, so it was not run. Clear its retention in the dashboard, or deploy, which clears it.`;
       case "move":
@@ -789,9 +789,10 @@ export const BackupProvider = () =>
       if (!isResolved(news)) return undefined;
       const desired = yield* checkProps(news as BackupProps);
       if (yield* drifted(recorded, desired)) return { action: "update" as const };
-      // Nothing to write, but a backup made since the last deploy could
-      // share the folder.
+      // Nothing to write, but the destination may have changed since the
+      // last deploy, and a backup made since then could share the folder.
       const destination = yield* DestinationApi.one(desired.destinationId);
+      yield* checkDestination(destination);
       yield* checkFolder(
         storageOf(destination),
         recorded.databaseAppName,
