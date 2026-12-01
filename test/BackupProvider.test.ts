@@ -994,6 +994,27 @@ describe("Backup actions", () => {
     );
   }
 
+  for (const [title, answer] of [
+    [
+      "after an upload that finished",
+      (_body: unknown, _url: URL, real: () => unknown) => {
+        real();
+        return refusal("backup.manualBackupPostgres", 400, "Audit failed");
+      },
+    ],
+    ["that left no run row", () => refusal("backup.manualBackupPostgres", 400, "Audit failed")],
+  ] as const) {
+    test.provider(`reports a refusal ${title} as unconfirmed`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* deployed(stack);
+        once("backup.manualBackupPostgres", answer as Intercept);
+        const error = yield* Effect.flip(act(runBackup(backup)));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed", backupId: "bk1" });
+      }),
+    );
+  }
+
   test.provider("reports a run row that did not finish done as unconfirmed", (stack) =>
     Effect.gen(function* () {
       reset();

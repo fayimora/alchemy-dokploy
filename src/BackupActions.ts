@@ -20,8 +20,8 @@ import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
 
 /**
  * A manual run was sent, but whether it uploaded a dump is not shown: its
- * answer was lost, or the run rows do not show exactly one new finished
- * run. It is not retried: a retry dumps again.
+ * answer was lost, or the run rows do not show exactly one new run that
+ * ended as the answer says. It is not retried: a retry dumps again.
  */
 export class BackupRunUnconfirmed extends Data.TaggedError("Dokploy.BackupRunUnconfirmed")<{
   readonly backupId: string;
@@ -79,9 +79,10 @@ const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
 /**
  * Dump the backup's database and upload it now, once. Succeeds only when
  * Dokploy answers that the run finished and the backup has exactly one new
- * run row, finished `done`. A refusal from Dokploy fails with
- * `BackupRunFailed`; anything else that is not that success fails with
- * {@link BackupRunUnconfirmed}. Never retried.
+ * run row, finished `done`. Fails with `BackupRunFailed` only when Dokploy
+ * refused the run and the one new run row ended in `error`: Dokploy
+ * answers a step that fails after a finished upload with the same refusal.
+ * Anything else fails with {@link BackupRunUnconfirmed}. Never retried.
  *
  * @example
  * ```typescript
@@ -94,8 +95,8 @@ export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: Backu
   const runs = DeploymentApi.allByType("backup", backupId);
   const before = new Set((yield* runs).map((row) => row.deploymentId));
   const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
-  if (Result.isFailure(sent)) {
-    if (sent.failure._tag === "Dokploy.BackupRunFailed") return yield* sent.failure;
+  const refused = Result.isFailure(sent) ? sent.failure : undefined;
+  if (refused !== undefined && refused._tag !== "Dokploy.BackupRunFailed") {
     return yield* new BackupRunUnconfirmed({ backupId });
   }
   const after = yield* Effect.result(runs);
@@ -103,9 +104,10 @@ export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: Backu
     ? after.success.filter((row) => !before.has(row.deploymentId))
     : [];
   const [run] = fresh;
-  if (fresh.length !== 1 || run?.status !== "done") {
+  if (fresh.length !== 1 || run?.status !== (refused === undefined ? "done" : "error")) {
     return yield* new BackupRunUnconfirmed({ backupId });
   }
+  if (refused !== undefined) return yield* refused;
   return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies BackupRun;
 });
 
