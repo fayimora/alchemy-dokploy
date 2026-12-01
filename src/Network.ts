@@ -192,7 +192,7 @@ export class NetworkOwnershipChanged extends Data.TaggedError("Dokploy.NetworkOw
       server: "the row is bound to a remote server",
       "docker-id": "Docker's network with its name has another id than state records",
     }[this.reason];
-    return `Dokploy network ${this.networkId} is not shown to be this resource's: ${what}. Nothing was changed. Check it in the dashboard; once you have deleted the row there, destroy forgets it.`;
+    return `Dokploy network ${this.networkId} is not shown to be this resource's: ${what}. Nothing was changed. Do not delete the row in the dashboard: Dokploy removes the Docker network by the row's name, which may be another stack's. Check which network is this resource's. If it is not this one, forget the resource with \`alchemy state delete <stack>/<stage>/<logical id>\`, which changes nothing in Dokploy or Docker.`;
   }
 }
 
@@ -204,7 +204,7 @@ export class NetworkOwnershipAmbiguous extends Data.TaggedError(
   readonly networkIds: ReadonlyArray<string>;
 }> {
   override get message() {
-    return `Several Dokploy networks are named ${this.networkName}: ${this.networkIds.join(", ")}. None was claimed. Delete the extra rows in the dashboard and deploy again.`;
+    return `Several Dokploy networks are named ${this.networkName}: ${this.networkIds.join(", ")}. None was claimed. Do not delete these rows in the dashboard: Dokploy removes the Docker network by name, and they share one. Check which network, if any, is this resource's. To go on without them, forget the resource with \`alchemy state delete <stack>/<stage>/<logical id>\`, which changes nothing in Dokploy or Docker, and deploy again to create a network under a new name.`;
   }
 }
 

@@ -1,6 +1,6 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
-import { describe, expect } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import * as State from "alchemy/State";
@@ -9,6 +9,8 @@ import { Target } from "../src/internal/Target.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import {
   Network,
+  NetworkOwnershipAmbiguous,
+  NetworkOwnershipChanged,
   NetworkProvider,
   type NetworkAttributes,
   type NetworkProps,
@@ -693,7 +695,7 @@ describe("Network delete", () => {
           reason,
         });
         expect(fake.writes().filter((write) => write.startsWith("network.remove"))).toEqual([]);
-        // Once the row is deleted by hand, destroy forgets it.
+        // Once the row is gone, destroy forgets it.
         fake.rows.delete(network.networkId);
         yield* stack.destroy();
       }),
@@ -710,6 +712,21 @@ describe("Network delete", () => {
       expect(fake.rows.size).toBe(0);
     }),
   );
+
+  it("tells the user to forget a network that is not shown to be theirs, never to delete it", () => {
+    const refusals = [
+      new NetworkOwnershipChanged({ networkId: "net1", reason: "docker-id" }),
+      new NetworkOwnershipAmbiguous({
+        networkName: "shared-1a2b3c4d",
+        networkIds: ["net1", "net2"],
+      }),
+    ];
+    for (const refusal of refusals) {
+      expect(refusal.message).toContain("Do not delete");
+      expect(refusal.message).toContain("alchemy state delete <stack>/<stage>/<logical id>");
+      expect(refusal.message).not.toMatch(/once you have deleted|Delete the extra rows/);
+    }
+  });
 
   test.provider("refuses while containers use it and keeps the row", (stack) =>
     Effect.gen(function* () {
