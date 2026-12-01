@@ -1411,12 +1411,21 @@ export const ComposeProvider = () =>
         yield* checkReplaceable(output, news);
         return { action: "replace" as const };
       }
-      if (output.rolloutPending === true) return { action: "update" as const };
-      if (!isResolved(news)) return undefined;
-      const desired = yield* checkProps(news);
-      return (yield* drifted(output, olds, news, desired))
-        ? { action: "update" as const }
-        : undefined;
+      // A rollout the volume backups refuse fails here, before the engine
+      // records the Compose as updating, and again right before the write.
+      if (isResolved(news)) {
+        const desired = yield* checkProps(news);
+        if (output.rolloutPending !== true && !(yield* drifted(output, olds, news, desired))) {
+          return undefined;
+        }
+        yield* checkVolumeBackups(output.composeId, output.appName, desired.model);
+        return { action: "update" as const };
+      }
+      const file = (news as Partial<ComposeProps>).composeFile;
+      if (file !== undefined && isResolved(file)) {
+        yield* checkVolumeBackups(output.composeId, output.appName, yield* parseComposeFile(file));
+      }
+      return output.rolloutPending === true ? { action: "update" as const } : undefined;
     }),
 
     read: Effect.fn(function* ({ id, fqn, instanceId, olds, output, previous }) {

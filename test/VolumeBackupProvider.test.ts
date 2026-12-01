@@ -421,6 +421,110 @@ describe("VolumeBackup create, update and destroy", () => {
         yield* stack.destroy();
       }),
   );
+
+  for (const retained of [false, true]) {
+    test.provider(
+      `refuses at plan a rollout that takes the volume${retained ? " of a retained volume backup" : ""}, so its revert changes nothing`,
+      (stack) =>
+        Effect.gen(function* () {
+          fake.reset();
+          fake.addDestination("dest1");
+          /** A file whose service `box` mounts `mounted`, declaring `data` and `other`. */
+          const file = (mounted: string) =>
+            [
+              "services:",
+              "  box:",
+              "    image: busybox:1.37",
+              "    volumes:",
+              `      - ${mounted}:/data`,
+              "volumes:",
+              "  data: {}",
+              "  other: {}",
+              "",
+            ].join("\n");
+          const declared = (composeFile: string) =>
+            Effect.gen(function* () {
+              const app = yield* Compose("App", {
+                environmentId: "e1",
+                composeFile,
+                rollout: { settle: "10 millis" },
+              });
+              const backup = VolumeBackup("Uploads", {
+                composeId: app.composeId,
+                service: "box",
+                volume: "data",
+                deploymentId: app.deploymentId,
+                destinationId: "dest1",
+                schedule: "0 3 * * *",
+              });
+              return yield* retained ? backup.pipe(RemovalPolicy.retain()) : backup;
+            });
+          const first = yield* stack.deploy(declared(file("data")));
+          const live = fake.rows.get(first.composeId)!.composeFile;
+          const refused = yield* Effect.flip(stack.deploy(declared(file("other"))));
+          expect(refused).toMatchObject({
+            _tag: "Dokploy.ComposeVolumeBackupsAtRisk",
+            volumeBackupIds: [first.volumeBackupId],
+          });
+          const state = yield* yield* State.State;
+          const app = yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "App" });
+          expect(app!.status).not.toBe("updating");
+          expect(fake.rows.get(first.composeId)!.composeFile).toBe(live);
+          const reverted = yield* stack.deploy(declared(file("data")));
+          expect(reverted).toEqual(first);
+          expect([...fake.volumeBackups.keys()]).toEqual([first.volumeBackupId]);
+        }),
+    );
+  }
+
+  test.provider("refuses at plan a rollout whose file is known before its other props", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addDestination("dest1");
+      const file = (service: string, image: string, mounted?: string) =>
+        [
+          "services:",
+          `  ${service}:`,
+          `    image: ${image}`,
+          ...(mounted === undefined ? [] : ["    volumes:", `      - ${mounted}:/data`]),
+          ...(mounted === undefined ? [] : ["volumes:", "  data: {}", "  other: {}"]),
+          "",
+        ].join("\n");
+      const declared = (upstreamImage: string, mounted: string) =>
+        Effect.gen(function* () {
+          const upstream = yield* Compose("Upstream", {
+            environmentId: "e1",
+            composeFile: file("web", upstreamImage),
+            rollout: { settle: "10 millis" },
+          });
+          // Known only once the upstream has rolled out.
+          const name = Output.map(upstream.deploymentId, () => "alchemy-test-app");
+          const app = yield* Compose("App", {
+            environmentId: "e1",
+            name,
+            composeFile: file("box", "busybox:1.37", mounted),
+            rollout: { settle: "10 millis" },
+          });
+          return yield* VolumeBackup("Uploads", {
+            composeId: app.composeId,
+            service: "box",
+            volume: "data",
+            deploymentId: app.deploymentId,
+            destinationId: "dest1",
+            schedule: "0 3 * * *",
+          });
+        });
+      const first = yield* stack.deploy(declared("busybox:1.37", "data"));
+      const refused = yield* Effect.flip(stack.deploy(declared("busybox:1.36", "other")));
+      expect(refused).toMatchObject({
+        _tag: "Dokploy.ComposeVolumeBackupsAtRisk",
+        volumeBackupIds: [first.volumeBackupId],
+      });
+      const state = yield* yield* State.State;
+      const app = yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "App" });
+      expect(app!.status).not.toBe("updating");
+    }),
+  );
 });
 
 describe("VolumeBackup interruptions", () => {
