@@ -81,6 +81,18 @@ describe("network rows", () => {
     }),
   );
 
+  it.effect("decodes an overlay network no container uses, whose Containers is null", () =>
+    Effect.gen(function* () {
+      const reply = fixture("network.inspect.overlay");
+      const docker = yield* against(
+        "network.inspect",
+        { ...reply, body: { ...(reply.body as object), EnableIPv6: false } },
+        NetworkApi.inspect(NETWORK_ID),
+      );
+      expect(docker).toMatchObject({ Driver: "overlay", Containers: null });
+    }),
+  );
+
   it.effect("decodes the row network.remove answers", () =>
     Effect.gen(function* () {
       const removed = yield* against(

@@ -1,0 +1,50 @@
+{
+  "operation": "network.inspect",
+  "variant": "overlay",
+  "method": "GET",
+  "path": "/api/network.inspect",
+  "request": {
+    "networkId": "9D_Br3N7D-H4jKfeQ9s7L"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 514,
+  "kept": ["$.Name", "$.Id", "$.Driver", "$.Scope", "$.Attachable", "$.Internal", "$.Containers"],
+  "sample": {
+    "Name": "alchemy-test-overlay-capbdcoofy5ul6rxi4hjjivyuqp-0766e79e",
+    "Id": "i531rp16ig0kvtddvyfu7qjwx",
+    "Driver": "overlay",
+    "Scope": "swarm",
+    "Attachable": true,
+    "Internal": false,
+    "Containers": null
+  },
+  "fields": {
+    "$": "object",
+    "$.Name": "string",
+    "$.Id": "string",
+    "$.Created": "string",
+    "$.Scope": "string",
+    "$.Driver": "string",
+    "$.EnableIPv4": "boolean",
+    "$.EnableIPv6": "boolean",
+    "$.IPAM": "object",
+    "$.IPAM.Driver": "string",
+    "$.IPAM.Options": "null",
+    "$.IPAM.Config": "array",
+    "$.IPAM.Config[]": "object",
+    "$.IPAM.Config[].Subnet": "string",
+    "$.IPAM.Config[].Gateway": "string",
+    "$.Internal": "boolean",
+    "$.Attachable": "boolean",
+    "$.Ingress": "boolean",
+    "$.ConfigFrom": "object",
+    "$.ConfigFrom.Network": "string",
+    "$.ConfigOnly": "boolean",
+    "$.Containers": "null",
+    "$.Options": "object",
+    "$.Options.com.docker.network.driver.overlay.vxlanid_list": "string",
+    "$.Labels": "null"
+  }
+}

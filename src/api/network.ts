@@ -54,7 +54,9 @@ export type NetworkRow = typeof NetworkRow.Type;
 /**
  * The Docker network, from `docker network inspect`
  * (`docker/network.inspect.bridge.json`). `Containers` holds the attached
- * containers by full id; their names are never shown.
+ * containers by full id; their names are never shown. It is `null` for an
+ * overlay network that no container on the server uses
+ * (`docker/network.inspect.overlay.json`).
  */
 export const DockerNetwork = Schema.Struct({
   Id: Schema.String,
@@ -63,7 +65,7 @@ export const DockerNetwork = Schema.Struct({
   Internal: Schema.Boolean,
   Attachable: Schema.Boolean,
   EnableIPv6: Schema.Boolean,
-  Containers: Schema.Record(Schema.String, Schema.Unknown),
+  Containers: Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown)),
 });
 export type DockerNetwork = typeof DockerNetwork.Type;
 

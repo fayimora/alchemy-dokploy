@@ -121,6 +121,11 @@ const fakeNetworks = () => {
           id,
           { Name: `box-${id.slice(0, 4)}` },
         ]);
+        // Docker answers `null` for an overlay network no container uses
+        // (`docker/network.inspect.overlay.json`).
+        if (network.Driver === "overlay" && containers.length === 0) {
+          return ok({ ...network, Containers: null });
+        }
         return ok({ ...network, Containers: Object.fromEntries(containers) });
       }),
     "docker.getConfig": (_body, url) => {
@@ -409,6 +414,17 @@ describe("Network create and replacement", () => {
       const first = yield* stack.deploy(declare());
       fake.attach(first.name, "a".repeat(64), composeLabels(ownerOf(stack), "cmp1"));
       const second = yield* stack.deploy(declare({ internal: true }));
+      expect(second.networkId).toBe("net2");
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+    }),
+  );
+
+  test.provider("creates and replaces an overlay network that no container uses", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(declare({ driver: "overlay" }));
+      expect(first.driver).toBe("overlay");
+      const second = yield* stack.deploy(declare({ driver: "overlay", internal: true }));
       expect(second.networkId).toBe("net2");
       expect(fake.writes().at(-1)).toBe("network.remove net1");
     }),

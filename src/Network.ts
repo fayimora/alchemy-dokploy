@@ -449,7 +449,7 @@ const checkAttached = Effect.fn(function* (
   const stack = yield* Stack;
   const stage = yield* Stage;
   const elsewhere: Array<string> = [];
-  for (const containerId of Object.keys(docker.Containers)) {
+  for (const containerId of Object.keys(docker.Containers ?? {})) {
     // No app name: only the marker and Compose labels are read.
     const labels = (yield* DockerApi.projectContainer(containerId, ""))?.labels ?? {};
     const marker = decodeMarker(labels[MARKER_LABEL] ?? "");
