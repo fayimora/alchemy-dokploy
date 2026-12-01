@@ -116,7 +116,7 @@ deployment.allByCompose	GET	listDeploymentsByCompose	action	yes	Observe Compose 
 deployment.allByServer	GET	listDeploymentsByServer	internal	yes	Server maintenance history, not service deploy waiter. `apps/dokploy/server/api/routers/deployment.ts:63`	missing
 deployment.allCentralized	GET	listDeploymentsCentralized	internal	yes	Dashboard cross-service aggregate, no stable per-resource selector. `apps/dokploy/server/api/routers/deployment.ts:75`	missing
 deployment.queueList	GET	getDeploymentQueueList	action	yes	Inspect transient deployment work. `apps/dokploy/server/api/routers/deployment.ts:89`	tested
-deployment.allByType	GET	listDeploymentsByType	action	yes	Observe selected service/job history. `apps/dokploy/server/api/routers/deployment.ts:148`	implemented
+deployment.allByType	GET	listDeploymentsByType	action	yes	Observe selected service/job history. `apps/dokploy/server/api/routers/deployment.ts:148`	tested
 deployment.killProcess	POST	killDeploymentProcess	action	yes	Signal running PID. `apps/dokploy/server/api/routers/deployment.ts:226`	missing
 deployment.removeDeployment	POST	removeDeployment	internal	yes	Delete history, not workload state. `apps/dokploy/server/api/routers/deployment.ts:262`	missing
 deployment.readLogs	GET	readDeploymentLogs	action	yes	Fetch deployment build/task log tail. `apps/dokploy/server/api/routers/deployment.ts:284`	missing
@@ -278,25 +278,25 @@ libsql.update	POST	updateLibsql	resource-lifecycle	yes	Partial row patch; deploy
 libsql.move	POST	moveLibsql	resource-lifecycle	yes	Set target Environment FK only.	missing
 libsql.rebuild	POST	rebuildLibsql	action	yes	Explicit destructive volume reset and deploy.	missing
 libsql.readLogs	GET	readLibsqlLogs	internal	yes	Container logs for diagnosis; not desired state.	missing
-backup.create	POST	createBackup	resource-lifecycle	yes	Register schedule; returns void, rediscover ID.	implemented
-backup.one	GET	getBackup	resource-lifecycle	yes	Read schedule by ID.	implemented
-backup.update	POST	updateBackup	resource-lifecycle	yes	Write fields and reschedule or cancel.	implemented
-backup.remove	POST	deleteBackup	resource-lifecycle	yes	Delete schedule and cancel job, retains files.	implemented
-backup.manualBackupPostgres	POST	manualBackupPostgres	action	yes	Run a logical backup now; check deployment outcome.	implemented
-backup.manualBackupMySql	POST	manualBackupMySql	action	yes	Run a logical backup now; check deployment outcome.	implemented
+backup.create	POST	createBackup	resource-lifecycle	yes	Register schedule; returns void, rediscover ID.	tested
+backup.one	GET	getBackup	resource-lifecycle	yes	Read schedule by ID.	tested
+backup.update	POST	updateBackup	resource-lifecycle	yes	Write fields and reschedule or cancel.	tested
+backup.remove	POST	deleteBackup	resource-lifecycle	yes	Delete schedule and cancel job, retains files.	tested
+backup.manualBackupPostgres	POST	manualBackupPostgres	action	yes	Run a logical backup now; check deployment outcome.	tested
+backup.manualBackupMySql	POST	manualBackupMySql	action	yes	Run a logical backup now; check deployment outcome.	tested
 backup.manualBackupMariadb	POST	manualBackupMariadb	action	yes	Run a logical backup now; check deployment outcome.	implemented
 backup.manualBackupCompose	POST	manualBackupCompose	action	yes	Run a logical backup now; check deployment outcome.	missing
-backup.manualBackupMongo	POST	manualBackupMongo	action	yes	Run a logical backup now; check deployment outcome.	implemented
+backup.manualBackupMongo	POST	manualBackupMongo	action	yes	Run a logical backup now; check deployment outcome.	tested
 backup.manualBackupLibsql	POST	manualBackupLibsql	action	yes	Run a logical backup now; check deployment outcome.	missing
 backup.manualBackupWebServer	POST	manualBackupWebServer	action	yes	Run a logical backup now; check deployment outcome.	missing
 backup.listBackupFiles	GET	listBackupFiles	binding	yes	Browse S3 folder in a destination.	missing
-backup.listBackupFilesByBackupId	GET	listBackupFilesByBackupId	binding	yes	List data artifacts for a schedule.	implemented
+backup.listBackupFilesByBackupId	GET	listBackupFilesByBackupId	binding	yes	List data artifacts for a schedule.	tested
 backup.getDownloadUrl	POST	getBackupDownloadUrl	binding	yes	Get expiring download link, not a config mutation.	missing
-destination.create	POST	createDestination	resource-lifecycle	yes	Save S3 configuration, not bucket provisioning.	implemented
+destination.create	POST	createDestination	resource-lifecycle	yes	Save S3 configuration, not bucket provisioning.	tested
 destination.testConnection	POST	testDestinationConnection	action	yes	Optional rclone reachability/credentials check.	missing
-destination.one	GET	getDestination	resource-lifecycle	yes	Read config with secrets.	implemented
-destination.all	GET	listDestinations	resource-lifecycle	yes	Enumerate active-org destinations.	implemented
-destination.remove	POST	deleteDestination	resource-lifecycle	yes	Delete config and cascade rows, retains files.	implemented
+destination.one	GET	getDestination	resource-lifecycle	yes	Read config with secrets.	tested
+destination.all	GET	listDestinations	resource-lifecycle	yes	Enumerate active-org destinations.	tested
+destination.remove	POST	deleteDestination	resource-lifecycle	yes	Delete config and cascade rows, retains files.	tested
 destination.update	POST	updateDestination	resource-lifecycle	yes	Replace stored S3 configuration fields.	missing
 volumeBackups.list	GET	listVolumeBackups	resource-lifecycle	yes	Enumerate schedules for one service.	tested
 volumeBackups.create	POST	createVolumeBackup	resource-lifecycle	yes	Create one volume schedule with optional job.	implemented
@@ -468,7 +468,7 @@ user.get	GET	getCurrentUser	resource-lifecycle	yes	Self profile/member and own k
 user.getPermissions	GET	getUserPermissions	internal	yes	Effective authorization discovery (`apps/dokploy/server/api/routers/user.ts:231`).	missing
 user.listPasskeys	GET	listUserPasskeys	internal	yes	WebAuthn management UI (`apps/dokploy/server/api/routers/user.ts:234`).	missing
 user.haveRootAccess	GET	haveRootAccess	internal	yes	Privilege capability check (`apps/dokploy/server/api/routers/user.ts:237`).	missing
-user.getBackups	GET	getUserBackups	internal	yes	Backup data/status for admin UI (`apps/dokploy/server/api/routers/user.ts:240`).	implemented
+user.getBackups	GET	getUserBackups	internal	yes	Backup data/status for admin UI (`apps/dokploy/server/api/routers/user.ts:240`).	tested
 user.getServerMetrics	GET	getUserServerMetrics	internal	yes	Runtime metrics (`apps/dokploy/server/api/routers/user.ts:271`).	missing
 user.update	POST	updateUser	resource-lifecycle	yes	Caller profile only; password rotation is opt-in (`apps/dokploy/server/api/routers/user.ts:286`).	missing
 user.listSessions	GET	listUserSessions	internal	yes	Browser session UI (`apps/dokploy/server/api/routers/user.ts:345`).	missing
