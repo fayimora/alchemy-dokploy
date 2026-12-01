@@ -312,6 +312,7 @@ export {
   ComposeTypeChanged,
   ComposeUnmanagedDomain,
   ComposeUnsupported,
+  ComposeVolumeBackupsAtRisk,
 } from "./Compose.ts";
 export { ComposeNotFound } from "./api/compose.ts";
 export { ComposeFileInvalid } from "./internal/ComposeFile.ts";

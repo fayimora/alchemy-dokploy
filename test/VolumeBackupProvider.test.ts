@@ -350,23 +350,35 @@ describe("VolumeBackup create, update and destroy", () => {
         volume: "data",
         volumeName: `${app}_data`,
       });
-      // A new volume and its backup in one deploy: the backup reads the
-      // containers the rollout started.
-      const moved = yield* stack.deploy(declared(file("fresh"), "fresh"));
-      expect(moved).toMatchObject({ volumeBackupId: "vb2", volumeName: `${app}_fresh` });
-      // A rollout that leaves the backup's props alone and its volume
-      // unmounted fails the backup, after the rollout.
-      const error = yield* Effect.flip(stack.deploy(declared(file("other", "fresh"), "fresh")));
-      expect(error).toMatchObject({
-        _tag: "Dokploy.VolumeBackupVolumeUndeclared",
-        reason: "mount",
+      const mounts = () => fake.project({ appName: app }).map((container) => container.mounts);
+      // The Compose writes and rolls out no file that takes the volume of
+      // an enabled volume backup from its service.
+      const refused = yield* Effect.flip(stack.deploy(declared(file("fresh"), "fresh")));
+      expect(refused).toMatchObject({
+        _tag: "Dokploy.ComposeVolumeBackupsAtRisk",
+        composeId: "cmp1",
+        volumeBackupIds: ["vb1"],
       });
-      expect(fake.project({ appName: app }).map((container) => container.mounts)).toEqual([
-        [{ Type: "volume", Name: `${app}_other`, Destination: "/data" }],
-      ]);
-      // Disabling stays open.
+      expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+      expect(mounts()).toEqual([[{ Type: "volume", Name: `${app}_data`, Destination: "/data" }]]);
+      // Disabled first, a new volume and its backup go in one deploy: the
+      // backup reads the containers the rollout started.
+      yield* stack.deploy(declared(file("data"), "data", false));
+      const moved = yield* stack.deploy(declared(file("fresh"), "fresh"));
+      expect(moved).toMatchObject({ volumeName: `${app}_fresh`, enabled: true });
+      expect([...fake.volumeBackups.keys()]).toEqual([moved.volumeBackupId]);
+      // The same for a file that keeps declaring the volume and no longer
+      // mounts it.
+      const unmounted = yield* Effect.flip(stack.deploy(declared(file("other", "fresh"), "fresh")));
+      expect(unmounted).toMatchObject({
+        _tag: "Dokploy.ComposeVolumeBackupsAtRisk",
+        volumeBackupIds: [moved.volumeBackupId],
+      });
+      expect(mounts()).toEqual([[{ Type: "volume", Name: `${app}_fresh`, Destination: "/data" }]]);
+      yield* stack.deploy(declared(file("fresh"), "fresh", false));
       const disabled = yield* stack.deploy(declared(file("other", "fresh"), "fresh", false));
-      expect(disabled).toMatchObject({ volumeBackupId: "vb2", enabled: false });
+      expect(disabled).toMatchObject({ volumeName: `${app}_fresh`, enabled: false });
+      expect(mounts()).toEqual([[{ Type: "volume", Name: `${app}_other`, Destination: "/data" }]]);
       expect(fake.jobs.size).toBe(0);
       yield* stack.destroy();
       const sent = fake.sent.map((call) => call.procedure);

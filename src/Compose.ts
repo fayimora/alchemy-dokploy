@@ -11,6 +11,7 @@ import * as DockerApi from "./api/docker.ts";
 import * as DomainApi from "./api/domain.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
+import * as VolumeBackupApi from "./api/volumeBackup.ts";
 import { desiredDomain } from "./Domain.ts";
 import {
   dokployComposeReads,
@@ -42,6 +43,7 @@ import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./in
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
+import { declaredVolume } from "./VolumeBackup.ts";
 
 const TYPE = "Dokploy.Compose";
 
@@ -409,6 +411,23 @@ export class ComposeHasDependents extends Data.TaggedError("Dokploy.ComposeHasDe
     return this.nuke
       ? `Dokploy Compose ${this.composeId} has ${listed}, which nuke cannot show the stack that made it also made, so nothing was deleted. Destroy that stack with alchemy destroy, whose state records its domains, or delete or move them in the dashboard first.`
       : `Dokploy Compose ${this.composeId} has ${listed}, which this resource does not manage, so nothing was deleted. Delete or move them in the dashboard first.`;
+  }
+}
+
+/**
+ * The new file no longer gives a volume that an enabled volume backup of
+ * the Compose tars the same Docker name, mounted by the volume backup's
+ * service, so after the rollout its job would tar a volume the service no
+ * longer uses. Nothing was written or deployed.
+ */
+export class ComposeVolumeBackupsAtRisk extends Data.TaggedError(
+  "Dokploy.ComposeVolumeBackupsAtRisk",
+)<{
+  readonly composeId: string;
+  readonly volumeBackupIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `The new file of Dokploy Compose ${this.composeId} no longer declares the Docker volume of enabled volume backups ${this.volumeBackupIds.join(", ")} under the same name, mounted by their service, so nothing was written or deployed: their jobs would tar a volume the service no longer uses. Disable or remove those volume backups first, then deploy again.`;
   }
 }
 
@@ -1039,6 +1058,9 @@ const converge = Effect.fn(function* (input: Converge) {
     markerValue: live.description === expected ? expected : undefined,
   };
   if (!writes && !deploying) return book;
+  // A volume backup that stays enabled must still find its volume once
+  // the file is saved and rolled out.
+  if (writesFile || deploying) yield* checkVolumeBackups(composeId, live.appName, desired.model);
 
   yield* checkSingleNode(composeId);
   yield* target.assertWritable;
@@ -1277,6 +1299,32 @@ const checkDependents = Effect.fn(function* (
   };
   if (Object.values(dependents).some((ids) => ids.length > 0)) {
     return yield* new ComposeHasDependents({ composeId, ...dependents, nuke });
+  }
+});
+
+/**
+ * Fail with {@link ComposeVolumeBackupsAtRisk} unless `model` gives the
+ * volume each enabled volume backup of the Compose tars the same Docker
+ * name, under some key that the volume backup's service mounts.
+ */
+const checkVolumeBackups = Effect.fn(function* (
+  composeId: string,
+  appName: string,
+  model: ComposeModel,
+) {
+  const volumes = Redacted.value(model.document).volumes;
+  const keys = isRecord(volumes) ? Object.keys(volumes) : [];
+  const kept = (row: VolumeBackupApi.ListedVolumeBackup) =>
+    keys.some((volume) => {
+      const service = row.serviceName ?? "";
+      const declared = declaredVolume(model, appName, { composeId, service, volume });
+      return "volumeName" in declared && declared.volumeName === row.volumeName;
+    });
+  const volumeBackupIds = (yield* VolumeBackupApi.list("compose", composeId))
+    .filter((row) => row.enabled === true && !kept(row))
+    .map((row) => row.volumeBackupId);
+  if (volumeBackupIds.length > 0) {
+    return yield* new ComposeVolumeBackupsAtRisk({ composeId, volumeBackupIds });
   }
 });
 
