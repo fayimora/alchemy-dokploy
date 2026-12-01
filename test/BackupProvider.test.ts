@@ -704,6 +704,19 @@ describe("Backup refusals before any write", () => {
     );
   }
 
+  test.provider("refuses a folder inside another backup's through a path in its bucket", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      // Theirs writes to `ma1-x1y2z3/` in the bucket; the bucket field of
+      // dest2 puts this backup's folder under it.
+      fake.addBackup("theirs", "mariadb", "ma1", { prefix: "/" });
+      fake.addDestination("dest2", { bucket: "alchemy-test-bucket/ma1-x1y2z3" });
+      const error = yield* Effect.flip(stack.deploy(declare({ destinationId: "dest2" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
   test.provider("allows the same folder name in another bucket", (stack) =>
     Effect.gen(function* () {
       reset();

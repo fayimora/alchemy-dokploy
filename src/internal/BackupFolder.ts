@@ -8,7 +8,7 @@
  * turns it on.
  */
 
-/** A folder in a bucket, as `<service appName>/<prefix>/`. */
+/** A folder in a bucket, as `<root><service appName>/<prefix>/`. */
 export interface Folder {
   /** The folder's key prefix, ending in `/`. */
   readonly path: string;
@@ -35,9 +35,10 @@ const segments = (path: string) => path.slice(0, -1).split("/");
  * The folder a backup with `prefix` writes to under `serviceAppName`: the
  * database's `appName` for a database backup, `<compose appName>_<service>`
  * for a Compose service, the row's own `appName` for a web-server backup.
+ * `root` is its destination's (see {@link storageOf}).
  */
-export const folderOf = (serviceAppName: string, prefix: string | null): Folder => {
-  const path = `${serviceAppName}/${normalizePrefix(prefix ?? "")}`;
+export const folderOf = (serviceAppName: string, prefix: string | null, root = ""): Folder => {
+  const path = `${root}${serviceAppName}/${normalizePrefix(prefix ?? "")}`;
   return {
     path,
     unbounded: segments(path).some((part) => part === "" || part === "." || part === ".."),
@@ -65,13 +66,31 @@ export const overlap = (
   return left.length < right.length ? "contains" : "inside";
 };
 
-/**
- * Which storage a destination writes to: its endpoint, as the destination
- * API decodes it (scheme and host lower-cased, no trailing slash), and its
- * bucket. Two destinations with the same key write to the same place;
- * region and keys play no part.
- */
-export const bucketKey = (destination: {
+/** Where a destination writes, as {@link storageOf} reads it. */
+export interface Storage {
+  /**
+   * Which bucket: the endpoint, as the destination API decodes it (scheme
+   * and host lower-cased, no trailing slash), and the bucket's name. Two
+   * destinations with the same key write to the same bucket; region and
+   * keys play no part.
+   */
+  readonly key: string;
+  /**
+   * The path the bucket field holds after the bucket's name, ending in
+   * `/`, or empty. Dokploy writes to `<bucket field>/<folder>`, and the
+   * first segment names the bucket, so this comes before every folder.
+   */
+  readonly root: string;
+}
+
+/** Split a destination's bucket field into the bucket it names and the path after it. */
+export const storageOf = (destination: {
   readonly endpoint: string;
   readonly bucket: string;
-}): string => JSON.stringify([destination.endpoint, destination.bucket]);
+}): Storage => {
+  const [name = "", ...path] = destination.bucket.split("/");
+  return {
+    key: JSON.stringify([destination.endpoint, name]),
+    root: path.length === 0 ? "" : `${path.join("/")}/`,
+  };
+};

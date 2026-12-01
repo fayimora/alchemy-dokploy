@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
-import { bucketKey } from "../src/internal/BackupFolder.ts";
+import { storageOf } from "../src/internal/BackupFolder.ts";
 import { readInventory } from "../src/internal/BackupInventory.ts";
 import { fakeDokploy, fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { ok } from "./recordingDokploy.ts";
@@ -13,7 +13,7 @@ import { ok } from "./recordingDokploy.ts";
 const CANARY = "alchemy-test-inventory-canary-0e4f";
 
 const ENDPOINT = "http://minio.invalid:9000";
-const KEY = bucketKey({ endpoint: ENDPOINT, bucket: "alchemy-test-bucket" });
+const KEY = storageOf({ endpoint: ENDPOINT, bucket: "alchemy-test-bucket" }).key;
 
 const environment = (lists: Partial<Record<string, Array<string>>>) => ({
   environmentId: "e1",
@@ -246,6 +246,28 @@ describe("readInventory", () => {
         "volumeBackups.list": refusal("volumeBackups.list", 404, "Service not found"),
       });
       expect((yield* read).map((row) => row.id)).toEqual(["b-web"]);
+    }),
+  );
+
+  it.effect("puts the path a bucket field names before every folder of its destination", () =>
+    Effect.gen(function* () {
+      const listed = routes()["destination.all"] as Reply;
+      const { read } = run({
+        "destination.all": ok(
+          (listed.body as Array<object>).map((row) => ({
+            ...row,
+            bucket: "alchemy-test-bucket/nested",
+          })),
+        ),
+      });
+      const rows = yield* read;
+      expect(rows.map((row) => [row.bucketKey, row.folder.path])).toEqual([
+        [KEY, "nested/db-x1y2z3/nightly/"],
+        [KEY, "nested/box-x1y2z3_db/dumps/"],
+        [KEY, "nested/box-x1y2z3_web/vols/"],
+        [KEY, "nested/cache-x1y2z3/"],
+        [KEY, "nested/webserver-x1y2z3/panel/"],
+      ]);
     }),
   );
 

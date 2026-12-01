@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { bucketKey, folderOf, normalizePrefix, overlap } from "../src/internal/BackupFolder.ts";
+import { folderOf, normalizePrefix, overlap, storageOf } from "../src/internal/BackupFolder.ts";
 
 // Names from the retention probe (`backups/retention/s3.list.before-keeper-runs.json`):
 // the keeper wrote to `<app>/<shared>/`, and kept the sibling folder
@@ -39,6 +39,13 @@ describe("folderOf", () => {
     ["an empty segment", "a//b"],
   ])("marks a prefix with %s unbounded", (_, prefix) => {
     expect(folderOf(APP, prefix).unbounded).toBe(true);
+  });
+
+  it("puts the destination's root before the app name", () => {
+    expect(folderOf(APP, "daily", "orders/")).toEqual({
+      path: `orders/${APP}/daily/`,
+      unbounded: false,
+    });
   });
 
   it("marks an empty app name unbounded", () => {
@@ -87,13 +94,33 @@ describe("overlap", () => {
   });
 });
 
-describe("bucketKey", () => {
-  it("is the endpoint and the bucket", () => {
-    const destination = { endpoint: "http://minio:9000", bucket: "backups" };
-    expect(bucketKey(destination)).toBe(bucketKey({ ...destination }));
-    expect(bucketKey(destination)).not.toBe(bucketKey({ ...destination, bucket: "other" }));
-    expect(bucketKey(destination)).not.toBe(
-      bucketKey({ ...destination, endpoint: "http://minio:9001" }),
+describe("storageOf", () => {
+  const destination = { endpoint: "http://minio:9000", bucket: "backups" };
+
+  it("keys the storage by the endpoint and the bucket", () => {
+    expect(storageOf(destination)).toEqual(storageOf({ ...destination }));
+    expect(storageOf(destination).key).not.toBe(storageOf({ ...destination, bucket: "other" }).key);
+    expect(storageOf(destination).key).not.toBe(
+      storageOf({ ...destination, endpoint: "http://minio:9001" }).key,
     );
+    expect(storageOf(destination).root).toBe("");
+  });
+
+  it("splits a path in the bucket field off the bucket's name", () => {
+    const nested = storageOf({ ...destination, bucket: "backups/orders/eu" });
+    expect(nested).toEqual({ key: storageOf(destination).key, root: "orders/eu/" });
+  });
+
+  it("finds a backup whose bucket field names a path inside another's folder", () => {
+    // Dokploy writes to `<bucket field>/<app>/<prefix>/`: one backup writes
+    // `orders/` straight into `backups`, the other names `backups/orders`.
+    const outer = folderOf("orders", "/", storageOf(destination).root);
+    const nested = storageOf({ ...destination, bucket: "backups/orders" });
+    expect(overlap(outer, folderOf(APP, "daily", nested.root))).toBe("contains");
+  });
+
+  it("makes a bucket field with an empty path segment unbounded", () => {
+    const root = storageOf({ ...destination, bucket: "backups/" }).root;
+    expect(folderOf(APP, "daily", root).unbounded).toBe(true);
   });
 });

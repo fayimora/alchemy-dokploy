@@ -10,7 +10,7 @@ import * as BackupApi from "./api/backup.ts";
 import * as DatabaseApi from "./api/database.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as ProjectApi from "./api/project.ts";
-import { bucketKey, folderOf, overlap, type Folder } from "./internal/BackupFolder.ts";
+import { folderOf, overlap, storageOf, type Storage } from "./internal/BackupFolder.ts";
 import { readInventory } from "./internal/BackupInventory.ts";
 import { backupRun } from "./internal/Cron.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
@@ -551,7 +551,7 @@ const witnessed = (customName: string | null, recorded: Recorded, expected: stri
 interface Admitted {
   readonly databaseAppName: string;
   readonly databaseName: string;
-  readonly bucketKey: string;
+  readonly storage: Storage;
 }
 
 /**
@@ -596,17 +596,24 @@ const admit = Effect.fn(function* (desired: DesiredBackup, stamp: TargetStamp) {
   return {
     databaseAppName: row.appName,
     databaseName,
-    bucketKey: bucketKey(destination),
+    storage: storageOf(destination),
   } satisfies Admitted;
 });
 
 /**
  * Fail unless no other backup or volume backup of the organization writes
- * to the same storage in a folder that overlaps `folder`, read fresh.
+ * to the same bucket in a folder that overlaps the one a backup of the
+ * database `appName` with `prefix` writes to, read fresh.
  */
-const checkFolder = Effect.fn(function* (folder: Folder, storage: string, own: string | undefined) {
+const checkFolder = Effect.fn(function* (
+  storage: Storage,
+  appName: string,
+  prefix: string,
+  own: string | undefined,
+) {
+  const folder = folderOf(appName, prefix, storage.root);
   const risky = (yield* readInventory()).filter(
-    (row) => row.id !== own && row.bucketKey === storage && overlap(folder, row.folder),
+    (row) => row.id !== own && row.bucketKey === storage.key && overlap(folder, row.folder),
   );
   if (risky.length > 0) {
     const ids = (kind: string) => risky.filter((row) => row.kind === kind).map((row) => row.id);
@@ -874,11 +881,7 @@ export const BackupProvider = () =>
       // was sent with.
       const prefix =
         current?.prefix ?? recorded?.prefix ?? (yield* createPhysicalName({ id, instanceId }));
-      yield* checkFolder(
-        folderOf(admitted.databaseAppName, prefix),
-        admitted.bucketKey,
-        current?.backupId,
-      );
+      yield* checkFolder(admitted.storage, admitted.databaseAppName, prefix, current?.backupId);
       if (current === undefined) {
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.

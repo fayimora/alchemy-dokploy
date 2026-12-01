@@ -6,7 +6,7 @@ import type { WorkloadList } from "../api/environment.ts";
 import * as ProjectApi from "../api/project.ts";
 import * as UserApi from "../api/user.ts";
 import * as VolumeBackupApi from "../api/volumeBackup.ts";
-import { bucketKey, folderOf, type Folder } from "./BackupFolder.ts";
+import { folderOf, storageOf, type Folder } from "./BackupFolder.ts";
 
 /**
  * The organization's backups could not all be read, so nothing that
@@ -33,8 +33,9 @@ export interface InventoryRow {
   readonly kind: "backup" | "volume-backup";
   readonly id: string;
   readonly destinationId: string;
-  /** The storage its destination writes to (see {@link bucketKey}). */
+  /** The bucket its destination writes to (see {@link storageOf}). */
   readonly bucketKey: string;
+  /** Its folder in that bucket, the destination's root included. */
   readonly folder: Folder;
   /** A volume backup's volume; its tars are named `<volumeName>-<time>.tar`. */
   readonly volumeName?: string;
@@ -42,7 +43,11 @@ export interface InventoryRow {
   readonly keepLatestCount: number | null;
 }
 
-type Found = Omit<InventoryRow, "bucketKey">;
+/** A row before its destination is known: the folder's service and prefix, without the root. */
+type Found = Omit<InventoryRow, "bucketKey" | "folder"> & {
+  readonly service: string;
+  readonly prefix: string | null;
+};
 
 const DATABASE_LISTS = ["postgres", "mysql", "mariadb", "mongo", "libsql"] as const;
 
@@ -61,20 +66,19 @@ const VOLUME_KINDS: Record<WorkloadList, VolumeBackupApi.VolumeBackupKind> = {
 const composeFolder = (appName: string, serviceName: string | null) =>
   serviceName ? `${appName}_${serviceName}` : appName;
 
-/** Where Dokploy puts a volume backup's tars, as `getVolumeServiceAppName` picks it. */
-const volumeFolder = (row: VolumeBackupApi.ListedVolumeBackup): Folder => {
-  if (row.compose?.appName) {
-    return folderOf(composeFolder(row.compose.appName, row.serviceName), row.prefix);
-  }
-  const service =
+/** The service folder Dokploy puts a volume backup's tars in, as `getVolumeServiceAppName` picks it. */
+const volumeService = (row: VolumeBackupApi.ListedVolumeBackup): string => {
+  if (row.compose?.appName) return composeFolder(row.compose.appName, row.serviceName);
+  return (
     row.application?.appName ||
     row.postgres?.appName ||
     row.mysql?.appName ||
     row.mariadb?.appName ||
     row.mongo?.appName ||
     row.redis?.appName ||
-    row.libsql?.appName;
-  return folderOf(service || row.appName, row.prefix);
+    row.libsql?.appName ||
+    row.appName
+  );
 };
 
 // A service deleted after `project.all` listed it took its backups with it,
@@ -112,7 +116,8 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
             kind: "backup",
             id: backup.backupId,
             destinationId: backup.destinationId,
-            folder: folderOf(appName, backup.prefix),
+            service: appName,
+            prefix: backup.prefix,
             keepLatestCount: backup.keepLatestCount,
           });
         }
@@ -130,7 +135,8 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
           kind: "backup",
           id: backup.backupId,
           destinationId: backup.destinationId,
-          folder: folderOf(composeFolder(appName, backup.serviceName), backup.prefix),
+          service: composeFolder(appName, backup.serviceName),
+          prefix: backup.prefix,
           keepLatestCount: backup.keepLatestCount,
         });
       }
@@ -150,7 +156,8 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
             kind: "volume-backup",
             id: row.volumeBackupId,
             destinationId: row.destinationId,
-            folder: volumeFolder(row),
+            service: volumeService(row),
+            prefix: row.prefix,
             volumeName: row.volumeName,
             keepLatestCount: row.keepLatestCount,
           });
@@ -163,21 +170,24 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
       kind: "backup",
       id: backup.backupId,
       destinationId: backup.destinationId,
-      folder: folderOf(backup.appName, backup.prefix),
+      service: backup.appName,
+      prefix: backup.prefix,
       keepLatestCount: backup.keepLatestCount,
     });
   }
-  const keys = new Map(
+  const storages = new Map(
     (yield* DestinationApi.all()).map((destination) => [
       destination.destinationId,
-      bucketKey(destination),
+      storageOf(destination),
     ]),
   );
   const rows: Array<InventoryRow> = [];
-  for (const row of found) {
-    const key = keys.get(row.destinationId);
-    if (key === undefined) return yield* new BackupInventoryIncomplete({ reason: "destination" });
-    rows.push({ ...row, bucketKey: key });
+  for (const { service, prefix, ...row } of found) {
+    const storage = storages.get(row.destinationId);
+    if (storage === undefined) {
+      return yield* new BackupInventoryIncomplete({ reason: "destination" });
+    }
+    rows.push({ ...row, bucketKey: storage.key, folder: folderOf(service, prefix, storage.root) });
   }
   return rows;
 });
