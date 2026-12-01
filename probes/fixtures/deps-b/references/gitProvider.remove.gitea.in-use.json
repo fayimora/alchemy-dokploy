@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitProvider.remove",
   "request": {
-    "gitProviderId": "H8EalAPWvAVUu_FHUSMWW"
+    "gitProviderId": "J8q3IRqiOSwe_7S9xfw25"
   },
   "status": 200,
   "contentType": "application/json",
@@ -20,7 +20,7 @@
     "$.providerType"
   ],
   "sample": {
-    "gitProviderId": "H8EalAPWvAVUu_FHUSMWW",
+    "gitProviderId": "J8q3IRqiOSwe_7S9xfw25",
     "providerType": "gitea"
   },
   "fields": {

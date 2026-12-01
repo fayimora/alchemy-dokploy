@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateCustom",
   "request": {
-    "notificationId": "oU3owaxJKrxNijfi73UzZ",
-    "customId": "vZSUq8x2viW4BxXJlIzwJ",
-    "name": "alchemy-test-depb-custom-91cb55c5-partial",
+    "notificationId": "wh0yLjQNDBqYCs1qircsX",
+    "customId": "dFTLDRcVWlY3oaQG0Argl",
+    "name": "alchemy-test-depb-custom-b8c0368d-partial",
     "endpoint": "https://alchemy-test-depb.invalid/custom-changed"
   },
   "status": 200,

@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateMattermost",
   "request": {
-    "notificationId": "WAVTwP80xgRnc5ePsnvii",
-    "mattermostId": "7oLfVr2a8Qq6MQS0kcKnK",
-    "name": "alchemy-test-depb-mattermost-2703dfbc-full",
+    "notificationId": "xAHE2nUA08ZW2lp9dnhvR",
+    "mattermostId": "lI8q7jthTirNLX4areuUp",
+    "name": "alchemy-test-depb-mattermost-82bf4644-full",
     "appDeploy": false,
     "appBuildError": true,
     "databaseBackup": false,

@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitProvider.remove",
   "request": {
-    "gitProviderId": "aqrGDPFpivv2dtHWN9yLj"
+    "gitProviderId": "9x-lqo_VyJv94ldcAuka9"
   },
   "status": 200,
   "contentType": "application/json",
@@ -20,7 +20,7 @@
     "$.providerType"
   ],
   "sample": {
-    "gitProviderId": "aqrGDPFpivv2dtHWN9yLj",
+    "gitProviderId": "9x-lqo_VyJv94ldcAuka9",
     "providerType": "bitbucket"
   },
   "fields": {

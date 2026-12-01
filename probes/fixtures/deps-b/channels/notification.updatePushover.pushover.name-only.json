@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updatePushover",
   "request": {
-    "notificationId": "HKE8C-v9Smj6LgZKnV2yD",
-    "pushoverId": "-c6c-JcWiJu_u-9CEoUtj",
-    "name": "alchemy-test-depb-pushover-f1143965-name"
+    "notificationId": "BltP9kUP8-zsWBK6hLZDB",
+    "pushoverId": "J_fRsqUWthADYdwdsxJpE",
+    "name": "alchemy-test-depb-pushover-fb1825fd-name"
   },
   "status": 500,
   "contentType": "application/json",

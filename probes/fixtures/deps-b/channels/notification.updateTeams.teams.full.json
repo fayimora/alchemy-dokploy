@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateTeams",
   "request": {
-    "notificationId": "R6zoP71YEEuNrQYo-YWiE",
-    "teamsId": "cvt_TwK-e_4ueLDLCX3Rg",
-    "name": "alchemy-test-depb-teams-dd83a04d-full",
+    "notificationId": "0QKvas9jEXaSsISvL1gba",
+    "teamsId": "NAP5LTcEL5gxqRbev--IL",
+    "name": "alchemy-test-depb-teams-b75cbf03-full",
     "appDeploy": false,
     "appBuildError": true,
     "databaseBackup": false,

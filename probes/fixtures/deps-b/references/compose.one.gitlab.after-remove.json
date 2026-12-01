@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/compose.one",
   "request": {
-    "composeId": "yEh5CcQ0X3w0peqi1FkFB"
+    "composeId": "nQ0B3Xssc3xDG5uLn3vD0"
   },
   "status": 200,
   "contentType": "application/json",
@@ -28,7 +28,7 @@
     "$.gitea"
   ],
   "sample": {
-    "composeId": "yEh5CcQ0X3w0peqi1FkFB",
+    "composeId": "nQ0B3Xssc3xDG5uLn3vD0",
     "sourceType": "gitlab",
     "gitlabId": null,
     "bitbucketId": null,

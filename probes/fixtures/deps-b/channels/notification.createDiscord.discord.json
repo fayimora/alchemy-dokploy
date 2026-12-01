@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createDiscord",
   "request": {
-    "name": "alchemy-test-depb-discord-ba7b1ba1",
+    "name": "alchemy-test-depb-discord-560e4a5c",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

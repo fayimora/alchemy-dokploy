@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/bitbucket.update",
   "request": {
-    "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7",
-    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1",
-    "name": "alchemy-test-depb-bitbucket-fd363a9a-renamed",
+    "bitbucketId": "2mH2MBssq3U_bOZ7Lbv-m",
+    "gitProviderId": "7AXs6gAQRDxDg6yR9xbLM",
+    "name": "alchemy-test-depb-bitbucket-93fd4dcb-renamed",
     "bitbucketUsername": "alchemy-test-changed"
   },
   "status": 200,
@@ -28,13 +28,13 @@
     "$.gitProviderId"
   ],
   "sample": {
-    "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7",
+    "bitbucketId": "2mH2MBssq3U_bOZ7Lbv-m",
     "bitbucketUsername": "alchemy-test-changed",
     "bitbucketEmail": "alchemy-test@example.invalid",
     "appPassword": "canary-<redacted>",
     "apiToken": "canary-<redacted>",
     "bitbucketWorkspaceName": "alchemy-test",
-    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1"
+    "gitProviderId": "7AXs6gAQRDxDg6yR9xbLM"
   },
   "fields": {
     "$": "object",

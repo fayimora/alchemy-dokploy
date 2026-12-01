@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/gitlab.one",
   "request": {
-    "gitlabId": "Td09XrPcq4xP4peBMxYsa"
+    "gitlabId": "ACvWf5Zlhh6ayf5JJRpcj"
   },
   "status": 200,
   "contentType": "application/json",
@@ -36,7 +36,7 @@
     "$.gitProvider.createdAt"
   ],
   "sample": {
-    "gitlabId": "Td09XrPcq4xP4peBMxYsa",
+    "gitlabId": "ACvWf5Zlhh6ayf5JJRpcj",
     "gitlabUrl": "https://gitlab.alchemy-test-depb.invalid",
     "gitlabInternalUrl": null,
     "applicationId": "alchemy-test-oauth-application",
@@ -46,15 +46,15 @@
     "refreshToken": null,
     "groupName": "alchemy-test-group",
     "expiresAt": null,
-    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR",
+    "gitProviderId": "XOkxqWT6LQ8RUp2HUXb05",
     "gitProvider": {
-      "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR",
-      "name": "alchemy-test-depb-gitlab-7989fb1b",
+      "gitProviderId": "XOkxqWT6LQ8RUp2HUXb05",
+      "name": "alchemy-test-depb-gitlab-bf13da90",
       "providerType": "gitlab",
       "userId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
       "organizationId": "Q0rhyolKxNbedLPQkai8I",
       "sharedWithOrganization": false,
-      "createdAt": "2026-12-01T18:38:33.828Z"
+      "createdAt": "2026-12-01T18:52:40.424Z"
     }
   },
   "fields": {

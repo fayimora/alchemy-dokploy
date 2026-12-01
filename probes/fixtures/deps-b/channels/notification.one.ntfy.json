@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "5-4d1D_D7IyfrMldXSyz4"
+    "notificationId": "pu3Z-qUoaiJdRPiPiMy_l"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.ntfy"
   ],
   "sample": {
-    "notificationId": "5-4d1D_D7IyfrMldXSyz4",
-    "name": "alchemy-test-depb-ntfy-5f74cafe",
+    "notificationId": "pu3Z-qUoaiJdRPiPiMy_l",
+    "name": "alchemy-test-depb-ntfy-aca83dde",
     "notificationType": "ntfy",
-    "createdAt": "2026-12-01T18:37:46.630Z",
+    "createdAt": "2026-12-01T18:51:52.808Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -63,14 +63,14 @@
     "emailId": null,
     "resendId": null,
     "gotifyId": null,
-    "ntfyId": "PYBy0GmTs7kyhMt2yn8Br",
+    "ntfyId": "4AxCpNfMyFh1wXJZYQyKv",
     "mattermostId": null,
     "pushoverId": null,
     "customId": null,
     "larkId": null,
     "teamsId": null,
     "ntfy": {
-      "ntfyId": "PYBy0GmTs7kyhMt2yn8Br",
+      "ntfyId": "4AxCpNfMyFh1wXJZYQyKv",
       "serverUrl": "https://ntfy.alchemy-test-depb.invalid",
       "topic": "alchemy-test",
       "accessToken": "canary-<redacted>",

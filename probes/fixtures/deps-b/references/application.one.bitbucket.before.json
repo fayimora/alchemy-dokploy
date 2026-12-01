@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.one",
   "request": {
-    "applicationId": "N6SFYyoAQGtWn_mnDfPd1"
+    "applicationId": "Zj3o52akUO_hgc3hGTOE6"
   },
   "status": 200,
   "contentType": "application/json",
@@ -28,19 +28,19 @@
     "$.gitea"
   ],
   "sample": {
-    "applicationId": "N6SFYyoAQGtWn_mnDfPd1",
+    "applicationId": "Zj3o52akUO_hgc3hGTOE6",
     "sourceType": "bitbucket",
     "gitlabId": null,
-    "bitbucketId": "5YSOmSeLaOxmlbkkzDA-y",
+    "bitbucketId": "E2XwijudgV7khzXbZsB0t",
     "giteaId": null,
     "githubId": null,
     "gitlab": null,
     "bitbucket": {
-      "bitbucketId": "5YSOmSeLaOxmlbkkzDA-y",
+      "bitbucketId": "E2XwijudgV7khzXbZsB0t",
       "bitbucketUsername": "alchemy-test",
       "bitbucketEmail": "alchemy-test@example.invalid",
       "bitbucketWorkspaceName": "alchemy-test",
-      "gitProviderId": "aqrGDPFpivv2dtHWN9yLj"
+      "gitProviderId": "9x-lqo_VyJv94ldcAuka9"
     },
     "gitea": null
   },

@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "WAVTwP80xgRnc5ePsnvii"
+    "notificationId": "xAHE2nUA08ZW2lp9dnhvR"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.mattermost"
   ],
   "sample": {
-    "notificationId": "WAVTwP80xgRnc5ePsnvii",
-    "name": "alchemy-test-depb-mattermost-2703dfbc",
+    "notificationId": "xAHE2nUA08ZW2lp9dnhvR",
+    "name": "alchemy-test-depb-mattermost-82bf4644",
     "notificationType": "mattermost",
-    "createdAt": "2026-12-01T18:37:47.532Z",
+    "createdAt": "2026-12-01T18:51:53.754Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -64,13 +64,13 @@
     "resendId": null,
     "gotifyId": null,
     "ntfyId": null,
-    "mattermostId": "7oLfVr2a8Qq6MQS0kcKnK",
+    "mattermostId": "lI8q7jthTirNLX4areuUp",
     "pushoverId": null,
     "customId": null,
     "larkId": null,
     "teamsId": null,
     "mattermost": {
-      "mattermostId": "7oLfVr2a8Qq6MQS0kcKnK",
+      "mattermostId": "lI8q7jthTirNLX4areuUp",
       "webhookUrl": "https://alchemy-test-depb.invalid/hooks/canary-<redacted>",
       "channel": "alchemy-test",
       "username": "alchemy-test"

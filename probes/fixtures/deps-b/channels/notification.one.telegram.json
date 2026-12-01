@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "DTCdJrw5HC3UZC8DmwqB0"
+    "notificationId": "fU12bdSz9c_B00opaWCA_"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.telegram"
   ],
   "sample": {
-    "notificationId": "DTCdJrw5HC3UZC8DmwqB0",
-    "name": "alchemy-test-depb-telegram-69c3b469",
+    "notificationId": "fU12bdSz9c_B00opaWCA_",
+    "name": "alchemy-test-depb-telegram-15869a7f",
     "notificationType": "telegram",
-    "createdAt": "2026-12-01T18:37:41.756Z",
+    "createdAt": "2026-12-01T18:51:48.200Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -58,7 +58,7 @@
     "dockerCleanup": true,
     "serverThreshold": false,
     "slackId": null,
-    "telegramId": "jlfrA40ZcOd32Fg_CD737",
+    "telegramId": "RYT_mEV3YP6lyCnlEjdTY",
     "discordId": null,
     "emailId": null,
     "resendId": null,
@@ -70,7 +70,7 @@
     "larkId": null,
     "teamsId": null,
     "telegram": {
-      "telegramId": "jlfrA40ZcOd32Fg_CD737",
+      "telegramId": "RYT_mEV3YP6lyCnlEjdTY",
       "botToken": "canary-<redacted>",
       "chatId": "-1000000000001",
       "messageThreadId": ""

@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/gitlab.update",
   "request": {
-    "gitlabId": "Td09XrPcq4xP4peBMxYsa",
+    "gitlabId": "ACvWf5Zlhh6ayf5JJRpcj",
     "gitProviderId": "alchemy-test-depb-missing-id",
-    "name": "alchemy-test-depb-gitlab-7989fb1b-renamed",
+    "name": "alchemy-test-depb-gitlab-bf13da90-renamed",
     "gitlabUrl": "https://gitlab-moved.alchemy-test-depb.invalid"
   },
   "status": 200,

@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createTelegram",
   "request": {
-    "name": "alchemy-test-depb-telegram-69c3b469",
+    "name": "alchemy-test-depb-telegram-15869a7f",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

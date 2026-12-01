@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createLark",
   "request": {
-    "name": "alchemy-test-depb-lark-358fe23a",
+    "name": "alchemy-test-depb-lark-ca5e56dc",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/bitbucket.one",
   "request": {
-    "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7"
+    "bitbucketId": "2mH2MBssq3U_bOZ7Lbv-m"
   },
   "status": 404,
   "contentType": "application/json",

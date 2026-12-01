@@ -4,8 +4,8 @@
   "method": "POST",
   "path": "/api/notification.testNtfyConnection",
   "request": {
-    "serverUrl": "http://alchemy-test-depb-ntfy-e000102f",
-    "topic": "alchemy-test-depb-test-60d9c137",
+    "serverUrl": "http://alchemy-test-depb-ntfy-4b6f5d9a",
+    "topic": "alchemy-test-depb-test-f3fa55b2",
     "accessToken": "canary-<redacted>",
     "priority": 3
   },

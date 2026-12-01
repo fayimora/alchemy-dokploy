@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/gitea.update",
   "request": {
-    "giteaId": "eeg8BqaBG-zxb0tlMR36L",
-    "gitProviderId": "6oSaALh3_RC-IFBekkT2O",
-    "name": "alchemy-test-depb-gitea-2048c3b7-renamed",
+    "giteaId": "1V8c74bckUEMGzKahCi7e",
+    "gitProviderId": "RWyWRee8i1kEofbsbROAP",
+    "name": "alchemy-test-depb-gitea-a242ac8a-renamed",
     "giteaUrl": "https://gitea.alchemy-test-depb.invalid"
   },
   "status": 200,

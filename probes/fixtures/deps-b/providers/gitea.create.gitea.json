@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitea.create",
   "request": {
-    "name": "alchemy-test-depb-gitea-2048c3b7",
+    "name": "alchemy-test-depb-gitea-a242ac8a",
     "giteaUrl": "https://gitea.alchemy-test-depb.invalid",
     "giteaInternalUrl": null,
     "redirectUri": "https://dokploy.alchemy-test-depb.invalid/api/providers/gitea/callback",
@@ -30,7 +30,7 @@
     "$.giteaUrl"
   ],
   "sample": {
-    "giteaId": "eeg8BqaBG-zxb0tlMR36L",
+    "giteaId": "1V8c74bckUEMGzKahCi7e",
     "clientId": "alchemy-test-client-id",
     "giteaUrl": "https://gitea.alchemy-test-depb.invalid"
   },

@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitProvider.remove",
   "request": {
-    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR"
+    "gitProviderId": "XOkxqWT6LQ8RUp2HUXb05"
   },
   "status": 200,
   "contentType": "application/json",
@@ -21,8 +21,8 @@
     "$.providerType"
   ],
   "sample": {
-    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR",
-    "name": "alchemy-test-depb-gitlab-7989fb1b-full",
+    "gitProviderId": "XOkxqWT6LQ8RUp2HUXb05",
+    "name": "alchemy-test-depb-gitlab-bf13da90-full",
     "providerType": "gitlab"
   },
   "fields": {

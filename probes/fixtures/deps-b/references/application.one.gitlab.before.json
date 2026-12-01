@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.one",
   "request": {
-    "applicationId": "4ofeQSxdG3HWgTdxVIn8W"
+    "applicationId": "vHQhW2ey-i_lvHjBU8jY9"
   },
   "status": 200,
   "contentType": "application/json",
@@ -28,21 +28,21 @@
     "$.gitea"
   ],
   "sample": {
-    "applicationId": "4ofeQSxdG3HWgTdxVIn8W",
+    "applicationId": "vHQhW2ey-i_lvHjBU8jY9",
     "sourceType": "gitlab",
-    "gitlabId": "NMz_-r5SmtRvq6MQX0ZWh",
+    "gitlabId": "zwmd5vMJ1apwIYcJiFwwb",
     "bitbucketId": null,
     "giteaId": null,
     "githubId": null,
     "gitlab": {
-      "gitlabId": "NMz_-r5SmtRvq6MQX0ZWh",
+      "gitlabId": "zwmd5vMJ1apwIYcJiFwwb",
       "gitlabUrl": "https://gitlab.alchemy-test-depb.invalid",
       "gitlabInternalUrl": null,
       "applicationId": "alchemy-test-oauth-application",
       "redirectUri": "https://dokploy.alchemy-test-depb.invalid/api/providers/gitlab/callback",
       "groupName": "alchemy-test-group",
       "expiresAt": null,
-      "gitProviderId": "X5dq-6cx9QwB0LqOgLnhp"
+      "gitProviderId": "-fPG-e1wu6z8Y4CZAxOfQ"
     },
     "bitbucket": null,
     "gitea": null

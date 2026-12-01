@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitProvider.remove",
   "request": {
-    "gitProviderId": "X5dq-6cx9QwB0LqOgLnhp"
+    "gitProviderId": "-fPG-e1wu6z8Y4CZAxOfQ"
   },
   "status": 200,
   "contentType": "application/json",
@@ -20,7 +20,7 @@
     "$.providerType"
   ],
   "sample": {
-    "gitProviderId": "X5dq-6cx9QwB0LqOgLnhp",
+    "gitProviderId": "-fPG-e1wu6z8Y4CZAxOfQ",
     "providerType": "gitlab"
   },
   "fields": {

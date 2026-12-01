@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateSlack",
   "request": {
-    "notificationId": "yGyj20n2b9U-imRVKT2UI",
-    "slackId": "qzGIdhTWSU7lce4kmWJcW",
-    "name": "alchemy-test-depb-slack-1a6163df-name"
+    "notificationId": "ZmrwGI5Q-av-75FF20j56",
+    "slackId": "XYR-Cav7cvvX1vvmw1pze",
+    "name": "alchemy-test-depb-slack-561bf846-name"
   },
   "status": 500,
   "contentType": "application/json",

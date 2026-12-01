@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitProvider.remove",
   "request": {
-    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1"
+    "gitProviderId": "7AXs6gAQRDxDg6yR9xbLM"
   },
   "status": 200,
   "contentType": "application/json",
@@ -21,8 +21,8 @@
     "$.providerType"
   ],
   "sample": {
-    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1",
-    "name": "alchemy-test-depb-bitbucket-fd363a9a-renamed",
+    "gitProviderId": "7AXs6gAQRDxDg6yR9xbLM",
+    "name": "alchemy-test-depb-bitbucket-93fd4dcb-renamed",
     "providerType": "bitbucket"
   },
   "fields": {

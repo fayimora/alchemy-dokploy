@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createNtfy",
   "request": {
-    "name": "alchemy-test-depb-ntfy-5f74cafe",
+    "name": "alchemy-test-depb-ntfy-aca83dde",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

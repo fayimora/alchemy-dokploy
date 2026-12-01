@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.one",
   "request": {
-    "applicationId": "apeQKMXRZ9V4cXFXmd4he"
+    "applicationId": "AH5lp5GKnWmX_k1izRgJ-"
   },
   "status": 200,
   "contentType": "application/json",
@@ -28,21 +28,21 @@
     "$.gitea"
   ],
   "sample": {
-    "applicationId": "apeQKMXRZ9V4cXFXmd4he",
+    "applicationId": "AH5lp5GKnWmX_k1izRgJ-",
     "sourceType": "gitea",
     "gitlabId": null,
     "bitbucketId": null,
-    "giteaId": "_vV-6NNT22089-A1vkhqS",
+    "giteaId": "gHfNiOW6fFxBgzUT81wOd",
     "githubId": null,
     "gitlab": null,
     "bitbucket": null,
     "gitea": {
-      "giteaId": "_vV-6NNT22089-A1vkhqS",
+      "giteaId": "gHfNiOW6fFxBgzUT81wOd",
       "giteaUrl": "https://gitea.alchemy-test-depb.invalid",
       "giteaInternalUrl": null,
       "redirectUri": "https://dokploy.alchemy-test-depb.invalid/api/providers/gitea/callback",
       "clientId": "alchemy-test-client-id",
-      "gitProviderId": "H8EalAPWvAVUu_FHUSMWW",
+      "gitProviderId": "J8q3IRqiOSwe_7S9xfw25",
       "expiresAt": 2000000000,
       "scopes": "repo",
       "lastAuthenticatedAt": null

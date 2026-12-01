@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitea.testConnection",
   "request": {
-    "giteaId": "eeg8BqaBG-zxb0tlMR36L"
+    "giteaId": "1V8c74bckUEMGzKahCi7e"
   },
   "status": 400,
   "contentType": "application/json",

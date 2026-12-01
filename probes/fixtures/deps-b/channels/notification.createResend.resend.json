@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createResend",
   "request": {
-    "name": "alchemy-test-depb-resend-f8038f99",
+    "name": "alchemy-test-depb-resend-eda96ed6",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

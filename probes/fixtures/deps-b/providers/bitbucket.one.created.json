@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/bitbucket.one",
   "request": {
-    "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7"
+    "bitbucketId": "2mH2MBssq3U_bOZ7Lbv-m"
   },
   "status": 200,
   "contentType": "application/json",
@@ -32,21 +32,21 @@
     "$.gitProvider.createdAt"
   ],
   "sample": {
-    "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7",
+    "bitbucketId": "2mH2MBssq3U_bOZ7Lbv-m",
     "bitbucketUsername": "alchemy-test",
     "bitbucketEmail": "alchemy-test@example.invalid",
     "appPassword": "canary-<redacted>",
     "apiToken": "canary-<redacted>",
     "bitbucketWorkspaceName": "alchemy-test",
-    "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1",
+    "gitProviderId": "7AXs6gAQRDxDg6yR9xbLM",
     "gitProvider": {
-      "gitProviderId": "2nw_Ie39NeLHZOeafCcJ1",
-      "name": "alchemy-test-depb-bitbucket-fd363a9a",
+      "gitProviderId": "7AXs6gAQRDxDg6yR9xbLM",
+      "name": "alchemy-test-depb-bitbucket-93fd4dcb",
       "providerType": "bitbucket",
       "userId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
       "organizationId": "Q0rhyolKxNbedLPQkai8I",
       "sharedWithOrganization": false,
-      "createdAt": "2026-12-01T18:38:34.116Z"
+      "createdAt": "2026-12-01T18:52:40.664Z"
     }
   },
   "fields": {

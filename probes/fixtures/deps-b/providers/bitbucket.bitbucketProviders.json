@@ -10,9 +10,9 @@
   "kept": ["$[].bitbucketId", "$[].gitlabUrl", "$[].githubUrl", "$[].gitProvider.name"],
   "sample": [
     {
-      "bitbucketId": "hQARE6i5oC0O_q0TXjbZ7",
+      "bitbucketId": "2mH2MBssq3U_bOZ7Lbv-m",
       "gitProvider": {
-        "name": "alchemy-test-depb-bitbucket-fd363a9a"
+        "name": "alchemy-test-depb-bitbucket-93fd4dcb"
       }
     }
   ],

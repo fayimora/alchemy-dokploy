@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateEmail",
   "request": {
-    "notificationId": "esgg_LjwuToAGF5WvKLfG",
-    "emailId": "6npcbg5AvWZUbNW206zeP",
-    "name": "alchemy-test-depb-email-d38e537c-full",
+    "notificationId": "ZRuv2j3V_XKNxTKvxh5Ot",
+    "emailId": "xPNZ3BsUcckhMyfpwzonr",
+    "name": "alchemy-test-depb-email-d5bd6e41-full",
     "appDeploy": false,
     "appBuildError": true,
     "databaseBackup": false,

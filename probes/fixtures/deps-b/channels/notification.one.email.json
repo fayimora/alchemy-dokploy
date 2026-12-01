@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "esgg_LjwuToAGF5WvKLfG"
+    "notificationId": "ZRuv2j3V_XKNxTKvxh5Ot"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.email"
   ],
   "sample": {
-    "notificationId": "esgg_LjwuToAGF5WvKLfG",
-    "name": "alchemy-test-depb-email-d38e537c",
+    "notificationId": "ZRuv2j3V_XKNxTKvxh5Ot",
+    "name": "alchemy-test-depb-email-d5bd6e41",
     "notificationType": "email",
-    "createdAt": "2026-12-01T18:37:43.708Z",
+    "createdAt": "2026-12-01T18:51:50.154Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -60,7 +60,7 @@
     "slackId": null,
     "telegramId": null,
     "discordId": null,
-    "emailId": "6npcbg5AvWZUbNW206zeP",
+    "emailId": "xPNZ3BsUcckhMyfpwzonr",
     "resendId": null,
     "gotifyId": null,
     "ntfyId": null,
@@ -70,7 +70,7 @@
     "larkId": null,
     "teamsId": null,
     "email": {
-      "emailId": "6npcbg5AvWZUbNW206zeP",
+      "emailId": "xPNZ3BsUcckhMyfpwzonr",
       "smtpServer": "smtp.alchemy-test-depb.invalid",
       "smtpPort": 2525,
       "username": "alchemy-test",

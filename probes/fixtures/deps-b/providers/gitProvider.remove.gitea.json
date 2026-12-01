@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitProvider.remove",
   "request": {
-    "gitProviderId": "6oSaALh3_RC-IFBekkT2O"
+    "gitProviderId": "RWyWRee8i1kEofbsbROAP"
   },
   "status": 200,
   "contentType": "application/json",
@@ -21,8 +21,8 @@
     "$.providerType"
   ],
   "sample": {
-    "gitProviderId": "6oSaALh3_RC-IFBekkT2O",
-    "name": "alchemy-test-depb-gitea-2048c3b7-renamed",
+    "gitProviderId": "RWyWRee8i1kEofbsbROAP",
+    "name": "alchemy-test-depb-gitea-a242ac8a-renamed",
     "providerType": "gitea"
   },
   "fields": {

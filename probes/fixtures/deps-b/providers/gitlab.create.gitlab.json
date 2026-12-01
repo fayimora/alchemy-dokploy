@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitlab.create",
   "request": {
-    "name": "alchemy-test-depb-gitlab-7989fb1b",
+    "name": "alchemy-test-depb-gitlab-bf13da90",
     "authId": "alchemy-test-auth-id",
     "gitlabUrl": "https://gitlab.alchemy-test-depb.invalid",
     "gitlabInternalUrl": null,

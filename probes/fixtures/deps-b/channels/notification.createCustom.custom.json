@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.createCustom",
   "request": {
-    "name": "alchemy-test-depb-custom-91cb55c5",
+    "name": "alchemy-test-depb-custom-b8c0368d",
     "appDeploy": true,
     "appBuildError": false,
     "databaseBackup": true,

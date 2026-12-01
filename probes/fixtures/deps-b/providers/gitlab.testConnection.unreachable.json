@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitlab.testConnection",
   "request": {
-    "gitlabId": "Td09XrPcq4xP4peBMxYsa"
+    "gitlabId": "ACvWf5Zlhh6ayf5JJRpcj"
   },
   "status": 400,
   "contentType": "application/json",

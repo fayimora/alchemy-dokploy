@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/bitbucket.create",
   "request": {
-    "name": "alchemy-test-depb-bitbucket-fd363a9a",
+    "name": "alchemy-test-depb-bitbucket-93fd4dcb",
     "authId": "alchemy-test-auth-id",
     "bitbucketUsername": "alchemy-test",
     "bitbucketEmail": "alchemy-test@example.invalid",

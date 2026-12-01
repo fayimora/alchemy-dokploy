@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/notification.testNtfyConnection",
   "request": {
-    "serverUrl": "http://alchemy-test-depb-ntfy-e000102f",
+    "serverUrl": "http://alchemy-test-depb-ntfy-4b6f5d9a",
     "topic": "alchemy-test/not-a-topic",
     "accessToken": "",
     "priority": 3

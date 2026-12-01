@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateTelegram",
   "request": {
-    "notificationId": "DTCdJrw5HC3UZC8DmwqB0",
-    "telegramId": "jlfrA40ZcOd32Fg_CD737",
-    "name": "alchemy-test-depb-telegram-69c3b469-full",
+    "notificationId": "fU12bdSz9c_B00opaWCA_",
+    "telegramId": "RYT_mEV3YP6lyCnlEjdTY",
+    "name": "alchemy-test-depb-telegram-15869a7f-full",
     "appDeploy": false,
     "appBuildError": true,
     "databaseBackup": false,

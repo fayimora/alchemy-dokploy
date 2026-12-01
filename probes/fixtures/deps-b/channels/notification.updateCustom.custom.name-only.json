@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateCustom",
   "request": {
-    "notificationId": "oU3owaxJKrxNijfi73UzZ",
-    "customId": "vZSUq8x2viW4BxXJlIzwJ",
-    "name": "alchemy-test-depb-custom-91cb55c5-name"
+    "notificationId": "wh0yLjQNDBqYCs1qircsX",
+    "customId": "dFTLDRcVWlY3oaQG0Argl",
+    "name": "alchemy-test-depb-custom-b8c0368d-name"
   },
   "status": 500,
   "contentType": "application/json",

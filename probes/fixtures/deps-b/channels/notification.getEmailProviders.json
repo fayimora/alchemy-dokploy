@@ -10,19 +10,16 @@
   "kept": ["$[].notificationId", "$[].name", "$[].notificationType", "$[].email", "$[].resend"],
   "sample": [
     {
-      "notificationId": "esgg_LjwuToAGF5WvKLfG",
-      "name": "alchemy-test-depb-email-d38e537c-full",
-      "notificationType": "email",
-      "email": {
-        "emailId": "6npcbg5AvWZUbNW206zeP",
-        "smtpServer": "smtp.alchemy-test-depb.invalid",
-        "smtpPort": 2525,
-        "username": "alchemy-test",
-        "password": "canary-<redacted>",
+      "notificationId": "H-T8a66YnHZ35u4kg065-",
+      "name": "alchemy-test-depb-resend-eda96ed6-full",
+      "notificationType": "resend",
+      "email": null,
+      "resend": {
+        "resendId": "Dray-_TXb1686WEbbEzWu",
+        "apiKey": "canary-<redacted>",
         "fromAddress": "alchemy-test@example.invalid",
         "toAddresses": ["alchemy-test@example.invalid"]
-      },
-      "resend": null
+      }
     }
   ],
   "fields": {
@@ -43,8 +40,8 @@
     "$[].slackId": "null",
     "$[].telegramId": "null",
     "$[].discordId": "null",
-    "$[].emailId": "string",
-    "$[].resendId": "null",
+    "$[].emailId": "null",
+    "$[].resendId": "string",
     "$[].gotifyId": "null",
     "$[].ntfyId": "null",
     "$[].mattermostId": "null",
@@ -53,15 +50,12 @@
     "$[].pushoverId": "null",
     "$[].teamsId": "null",
     "$[].organizationId": "string",
-    "$[].email": "object",
-    "$[].email.emailId": "string",
-    "$[].email.smtpServer": "string",
-    "$[].email.smtpPort": "number",
-    "$[].email.username": "string",
-    "$[].email.password": "string",
-    "$[].email.fromAddress": "string",
-    "$[].email.toAddresses": "array",
-    "$[].email.toAddresses[]": "string",
-    "$[].resend": "null"
+    "$[].email": "null",
+    "$[].resend": "object",
+    "$[].resend.resendId": "string",
+    "$[].resend.apiKey": "string",
+    "$[].resend.fromAddress": "string",
+    "$[].resend.toAddresses": "array",
+    "$[].resend.toAddresses[]": "string"
   }
 }

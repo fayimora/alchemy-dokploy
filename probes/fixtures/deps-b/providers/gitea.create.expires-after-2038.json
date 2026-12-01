@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitea.create",
   "request": {
-    "name": "alchemy-test-depb-gitea-overflow-49227747",
+    "name": "alchemy-test-depb-gitea-overflow-71a81385",
     "giteaUrl": "https://gitea.alchemy-test-depb.invalid",
     "giteaInternalUrl": null,
     "redirectUri": "https://dokploy.alchemy-test-depb.invalid/api/providers/gitea/callback",

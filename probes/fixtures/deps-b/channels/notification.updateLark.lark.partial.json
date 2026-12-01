@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateLark",
   "request": {
-    "notificationId": "PuhGUsQD_l0uZcuiaAyIW",
-    "larkId": "ycGW1jeU57spmmn23oYuu",
-    "name": "alchemy-test-depb-lark-358fe23a-partial",
+    "notificationId": "mlAQssjqMMYmmnG5t4-1I",
+    "larkId": "--qvem7LKsblp4YYLHvms",
+    "name": "alchemy-test-depb-lark-ca5e56dc-partial",
     "webhookUrl": "https://alchemy-test-depb.invalid/lark/canary-<redacted>"
   },
   "status": 200,

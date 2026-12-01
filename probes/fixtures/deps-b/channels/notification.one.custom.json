@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/notification.one",
   "request": {
-    "notificationId": "oU3owaxJKrxNijfi73UzZ"
+    "notificationId": "wh0yLjQNDBqYCs1qircsX"
   },
   "status": 200,
   "contentType": "application/json",
@@ -44,10 +44,10 @@
     "$.custom"
   ],
   "sample": {
-    "notificationId": "oU3owaxJKrxNijfi73UzZ",
-    "name": "alchemy-test-depb-custom-91cb55c5",
+    "notificationId": "wh0yLjQNDBqYCs1qircsX",
+    "name": "alchemy-test-depb-custom-b8c0368d",
     "notificationType": "custom",
-    "createdAt": "2026-12-01T18:37:49.486Z",
+    "createdAt": "2026-12-01T18:51:55.579Z",
     "organizationId": "Q0rhyolKxNbedLPQkai8I",
     "appDeploy": true,
     "appBuildError": false,
@@ -66,11 +66,11 @@
     "ntfyId": null,
     "mattermostId": null,
     "pushoverId": null,
-    "customId": "vZSUq8x2viW4BxXJlIzwJ",
+    "customId": "dFTLDRcVWlY3oaQG0Argl",
     "larkId": null,
     "teamsId": null,
     "custom": {
-      "customId": "vZSUq8x2viW4BxXJlIzwJ",
+      "customId": "dFTLDRcVWlY3oaQG0Argl",
       "endpoint": "https://alchemy-test-depb.invalid/custom",
       "headers": {
         "X-Alchemy-Test": "canary-<redacted>"

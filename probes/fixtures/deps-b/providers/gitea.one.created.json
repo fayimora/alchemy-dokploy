@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/gitea.one",
   "request": {
-    "giteaId": "eeg8BqaBG-zxb0tlMR36L"
+    "giteaId": "1V8c74bckUEMGzKahCi7e"
   },
   "status": 200,
   "contentType": "application/json",
@@ -37,7 +37,7 @@
     "$.gitProvider.createdAt"
   ],
   "sample": {
-    "giteaId": "eeg8BqaBG-zxb0tlMR36L",
+    "giteaId": "1V8c74bckUEMGzKahCi7e",
     "giteaUrl": "https://gitea.alchemy-test-depb.invalid",
     "giteaInternalUrl": null,
     "redirectUri": "https://dokploy.alchemy-test-depb.invalid/api/providers/gitea/callback",
@@ -48,15 +48,15 @@
     "expiresAt": 2000000000,
     "scopes": "repo",
     "lastAuthenticatedAt": null,
-    "gitProviderId": "6oSaALh3_RC-IFBekkT2O",
+    "gitProviderId": "RWyWRee8i1kEofbsbROAP",
     "gitProvider": {
-      "gitProviderId": "6oSaALh3_RC-IFBekkT2O",
-      "name": "alchemy-test-depb-gitea-2048c3b7",
+      "gitProviderId": "RWyWRee8i1kEofbsbROAP",
+      "name": "alchemy-test-depb-gitea-a242ac8a",
       "providerType": "gitea",
       "userId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
       "organizationId": "Q0rhyolKxNbedLPQkai8I",
       "sharedWithOrganization": false,
-      "createdAt": "2026-12-01T18:38:34.552Z"
+      "createdAt": "2026-12-01T18:52:40.989Z"
     }
   },
   "fields": {

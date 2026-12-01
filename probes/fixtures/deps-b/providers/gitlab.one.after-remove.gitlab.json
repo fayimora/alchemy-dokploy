@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/gitlab.one",
   "request": {
-    "gitlabId": "Td09XrPcq4xP4peBMxYsa"
+    "gitlabId": "ACvWf5Zlhh6ayf5JJRpcj"
   },
   "status": 404,
   "contentType": "application/json",

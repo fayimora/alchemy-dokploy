@@ -4,9 +4,9 @@
   "method": "POST",
   "path": "/api/notification.updateResend",
   "request": {
-    "notificationId": "68BDYCjdmMB2rdPSSY4Ab",
-    "resendId": "Sj3E9mz3uYfw4Ec_qZecd",
-    "name": "alchemy-test-depb-resend-f8038f99-full",
+    "notificationId": "H-T8a66YnHZ35u4kg065-",
+    "resendId": "Dray-_TXb1686WEbbEzWu",
+    "name": "alchemy-test-depb-resend-eda96ed6-full",
     "appDeploy": false,
     "appBuildError": true,
     "databaseBackup": false,

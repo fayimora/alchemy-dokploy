@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.one",
   "request": {
-    "applicationId": "N6SFYyoAQGtWn_mnDfPd1"
+    "applicationId": "Zj3o52akUO_hgc3hGTOE6"
   },
   "status": 200,
   "contentType": "application/json",
@@ -28,7 +28,7 @@
     "$.gitea"
   ],
   "sample": {
-    "applicationId": "N6SFYyoAQGtWn_mnDfPd1",
+    "applicationId": "Zj3o52akUO_hgc3hGTOE6",
     "sourceType": "bitbucket",
     "gitlabId": null,
     "bitbucketId": null,

@@ -3,7 +3,7 @@
   "method": "POST",
   "path": "/api/gitProvider.toggleShare",
   "request": {
-    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR",
+    "gitProviderId": "XOkxqWT6LQ8RUp2HUXb05",
     "sharedWithOrganization": true
   },
   "status": 200,
@@ -21,8 +21,8 @@
     "$.sharedWithOrganization"
   ],
   "sample": {
-    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR",
-    "name": "alchemy-test-depb-gitlab-7989fb1b-full",
+    "gitProviderId": "XOkxqWT6LQ8RUp2HUXb05",
+    "name": "alchemy-test-depb-gitlab-bf13da90-full",
     "sharedWithOrganization": true
   },
   "fields": {

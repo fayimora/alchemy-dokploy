@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/gitlab.update",
   "request": {
-    "name": "alchemy-test-depb-gitlab-7989fb1b-full",
+    "name": "alchemy-test-depb-gitlab-bf13da90-full",
     "authId": "alchemy-test-auth-id",
     "gitlabUrl": "https://gitlab.alchemy-test-depb.invalid",
     "gitlabInternalUrl": null,
@@ -12,8 +12,8 @@
     "secret": "canary-<redacted>",
     "redirectUri": "https://dokploy.alchemy-test-depb.invalid/api/providers/gitlab/callback",
     "groupName": "alchemy-test-group",
-    "gitlabId": "Td09XrPcq4xP4peBMxYsa",
-    "gitProviderId": "Z1Y4YZxtpHcYkrMQc7QdR"
+    "gitlabId": "ACvWf5Zlhh6ayf5JJRpcj",
+    "gitProviderId": "XOkxqWT6LQ8RUp2HUXb05"
   },
   "status": 200,
   "contentType": "application/json",
