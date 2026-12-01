@@ -27,7 +27,7 @@ export class BackupInventoryIncomplete extends Data.TaggedError(
   }
 }
 
-/** A backup or a volume backup of the organization: where it writes, and nothing else. */
+/** A backup or a volume backup of the organization: where it writes and what its runs delete, nothing else. */
 export interface InventoryRow {
   /** `backup` for a database, Compose or web-server backup. */
   readonly kind: "backup" | "volume-backup";
@@ -36,6 +36,10 @@ export interface InventoryRow {
   /** The storage its destination writes to (see {@link bucketKey}). */
   readonly bucketKey: string;
   readonly folder: Folder;
+  /** A volume backup's volume; its tars are named `<volumeName>-<time>.tar`. */
+  readonly volumeName?: string;
+  /** How many files the row's runs keep in its folder, deleting older ones; `null` keeps all. */
+  readonly keepLatestCount: number | null;
 }
 
 type Found = Omit<InventoryRow, "bucketKey">;
@@ -109,6 +113,7 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
             id: backup.backupId,
             destinationId: backup.destinationId,
             folder: folderOf(appName, backup.prefix),
+            keepLatestCount: backup.keepLatestCount,
           });
         }
       }
@@ -126,6 +131,7 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
           id: backup.backupId,
           destinationId: backup.destinationId,
           folder: folderOf(composeFolder(appName, backup.serviceName), backup.prefix),
+          keepLatestCount: backup.keepLatestCount,
         });
       }
     }
@@ -145,6 +151,8 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
             id: row.volumeBackupId,
             destinationId: row.destinationId,
             folder: volumeFolder(row),
+            volumeName: row.volumeName,
+            keepLatestCount: row.keepLatestCount,
           });
         }
       }
@@ -156,6 +164,7 @@ export const readInventory = Effect.fn("Dokploy.BackupInventory")(function* () {
       id: backup.backupId,
       destinationId: backup.destinationId,
       folder: folderOf(backup.appName, backup.prefix),
+      keepLatestCount: backup.keepLatestCount,
     });
   }
   const keys = new Map(

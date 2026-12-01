@@ -28,12 +28,17 @@ const environment = (lists: Partial<Record<string, Array<string>>>) => ({
   ),
 });
 
-const backup = (backupId: string, prefix: string, serviceName: string | null = null) => ({
+const backup = (
+  backupId: string,
+  prefix: string,
+  serviceName: string | null = null,
+  keepLatestCount: number | null = null,
+) => ({
   backupId,
   customName: null,
   prefix,
   enabled: true,
-  keepLatestCount: null,
+  keepLatestCount,
   destinationId: "dest-1",
   serviceName,
   metadata: { postgres: { databasePassword: CANARY } },
@@ -96,7 +101,7 @@ const routes = (change: Record<string, Reply | ((url: URL) => Reply)> = {}) => (
     databaseName: "app",
     databasePassword: CANARY,
     environment: { project: { organizationId: "org-1" } },
-    backups: [backup("b-pg", "nightly")],
+    backups: [backup("b-pg", "nightly", null, 2)],
   }),
   "compose.one": ok({
     composeId: "c-1",
@@ -118,6 +123,7 @@ const routes = (change: Record<string, Reply | ((url: URL) => Reply)> = {}) => (
     if (kind === "redis") {
       return ok([
         volumeRow("vb-redis", "", {
+          keepLatestCount: 4,
           redisId: "rd-1",
           redis: { redisId: "rd-1", appName: "cache-x1y2z3", serverId: null },
         }),
@@ -133,7 +139,7 @@ const routes = (change: Record<string, Reply | ((url: URL) => Reply)> = {}) => (
         backupId: "b-web",
         appName: "webserver-x1y2z3",
         prefix: "panel",
-        keepLatestCount: null,
+        keepLatestCount: 7,
         destinationId: "dest-1",
         destination: { accessKey: CANARY, secretAccessKey: CANARY },
       },
@@ -172,6 +178,7 @@ describe("readInventory", () => {
           id: "b-pg",
           destinationId: "dest-1",
           folder: { path: "db-x1y2z3/nightly/", unbounded: false },
+          keepLatestCount: 2,
           bucketKey: KEY,
         },
         {
@@ -179,6 +186,7 @@ describe("readInventory", () => {
           id: "b-compose",
           destinationId: "dest-1",
           folder: { path: "box-x1y2z3_db/dumps/", unbounded: false },
+          keepLatestCount: null,
           bucketKey: KEY,
         },
         {
@@ -186,6 +194,8 @@ describe("readInventory", () => {
           id: "vb-compose",
           destinationId: "dest-1",
           folder: { path: "box-x1y2z3_web/vols/", unbounded: false },
+          volumeName: "data",
+          keepLatestCount: null,
           bucketKey: KEY,
         },
         {
@@ -193,6 +203,8 @@ describe("readInventory", () => {
           id: "vb-redis",
           destinationId: "dest-1",
           folder: { path: "cache-x1y2z3/", unbounded: false },
+          volumeName: "data",
+          keepLatestCount: 4,
           bucketKey: KEY,
         },
         {
@@ -200,6 +212,7 @@ describe("readInventory", () => {
           id: "b-web",
           destinationId: "dest-1",
           folder: { path: "webserver-x1y2z3/panel/", unbounded: false },
+          keepLatestCount: 7,
           bucketKey: KEY,
         },
       ]);
