@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
+import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Data, Effect } from "effect";
 import * as NetworkApi from "./api/network.ts";
-import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { existsNow, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -134,18 +135,28 @@ export class NetworkRenameUnsupported extends Data.TaggedError("Dokploy.NetworkR
 }
 
 /**
- * The network would be replaced, and the props set its name: the new
- * network is created before the old one goes, so the two would have the
- * same name. Nothing was changed.
+ * The network would be replaced, and the props set its name. Nothing was
+ * changed.
+ *
+ * - `fixed-name`: the props changed. The new network is created before the
+ *   old one goes, so the two would have the same name.
+ * - `gone`: Dokploy has no row for it, or Docker no network by the row's
+ *   name. Dokploy removes a network by name, so removing the old row after
+ *   a new network took the name would remove the new one.
  */
 export class NetworkReplacementRefused extends Data.TaggedError(
   "Dokploy.NetworkReplacementRefused",
 )<{
   readonly networkName: string;
-  readonly reason: "fixed-name";
+  readonly reason: "fixed-name" | "gone";
 }> {
   override get message() {
-    return `Dokploy network ${this.networkName} would be replaced, because Docker cannot change a network or it is gone, and the props set a name, which the new network could not have while the old one exists. Nothing was changed. Leave name out to have a new name generated, or remove the declaration, deploy, then declare it again.`;
+    const why = {
+      "fixed-name":
+        "would be replaced, because Docker cannot change a network, and the props set a name, which the new network could not have while the old one exists",
+      gone: "is gone: Dokploy has no row for it, or Docker no network by its name, as after a cleanup that prunes unused networks. The props set its name, so it is not made again under that name: Dokploy removes the old row's network by name, which would then be the new one",
+    }[this.reason];
+    return `Dokploy network ${this.networkName} ${why}. Nothing was changed. Leave name out to have a new name generated, or remove the declaration, deploy, then declare it again.`;
   }
 }
 
@@ -156,14 +167,13 @@ export class NetworkReplacementRefused extends Data.TaggedError(
  */
 export class NetworkOwnershipChanged extends Data.TaggedError("Dokploy.NetworkOwnershipChanged")<{
   readonly networkId: string;
-  readonly reason: "name" | "server" | "docker-id" | "docker-missing";
+  readonly reason: "name" | "server" | "docker-id";
 }> {
   override get message() {
     const what = {
       name: "the row has another name than state records",
       server: "the row is bound to a remote server",
       "docker-id": "Docker's network with its name has another id than state records",
-      "docker-missing": "Docker has no network with its name, so its id cannot be checked",
     }[this.reason];
     return `Dokploy network ${this.networkId} is not shown to be this resource's: ${what}. Nothing was changed. Check it in the dashboard; once you have deleted the row there, destroy forgets it.`;
   }
@@ -285,20 +295,13 @@ const findRow = (networkId: string) =>
     Effect.catchTag("Dokploy.NetworkNotFound", () => Effect.undefined),
   );
 
-const inspectDocker = (networkId: string) =>
-  NetworkApi.inspect(networkId).pipe(
-    Effect.catchTag("Dokploy.DockerNetworkMissing", () =>
-      Effect.fail(new NetworkOwnershipChanged({ networkId, reason: "docker-missing" })),
-    ),
-  );
-
 /** The attributes of a row, with the Docker network that has its name. */
 const inspected = Effect.fn(function* (
   row: NetworkApi.NetworkRow,
   generatedName: boolean,
   target: TargetStamp,
 ) {
-  const docker = yield* inspectDocker(row.networkId);
+  const docker = yield* NetworkApi.inspect(row.networkId);
   return {
     networkId: row.networkId,
     name: row.name,
@@ -329,8 +332,9 @@ const recover = Effect.fn(function* (pending: PendingCreate) {
 });
 
 /**
- * Fail unless the row is on the Dokploy server itself, still has the
- * recorded name, and Docker's network with that name has the recorded id.
+ * Docker's network with the row's name, or `undefined` when Docker answers
+ * that it has none. Fails unless the row is on the Dokploy server itself
+ * and still has the recorded name, and Docker's network the recorded id.
  */
 const checkIdentity = Effect.fn(function* (
   recorded: NetworkAttributes,
@@ -343,10 +347,13 @@ const checkIdentity = Effect.fn(function* (
   if (row.name !== recorded.name) {
     return yield* new NetworkOwnershipChanged({ networkId, reason: "name" });
   }
-  const docker = yield* inspectDocker(networkId);
-  if (docker.Id !== recorded.dockerId) {
+  const docker = yield* NetworkApi.inspect(networkId).pipe(
+    Effect.catchTag("Dokploy.DockerNetworkMissing", () => Effect.undefined),
+  );
+  if (docker !== undefined && docker.Id !== recorded.dockerId) {
     return yield* new NetworkOwnershipChanged({ networkId, reason: "docker-id" });
   }
+  return docker;
 });
 
 const checkSettings = (recorded: NetworkAttributes, desired: Settings) => {
@@ -356,15 +363,42 @@ const checkSettings = (recorded: NetworkAttributes, desired: Settings) => {
     : Effect.fail(new NetworkConfigMismatch({ networkId: recorded.networkId, setting }));
 };
 
-/** Whether the row exists, with a reported absence confirmed by `network.all`. */
-const networkExists = (recorded: NetworkAttributes) =>
-  confirmedExists(
-    "network",
-    recorded.target,
-    recorded.networkId,
-    Effect.map(findRow(recorded.networkId), (row) => row !== undefined),
-    Effect.map(NetworkApi.all(), (rows) =>
-      rows.some((row) => row.networkId === recorded.networkId),
+/**
+ * Docker's network for the recorded row, or `undefined` once the network
+ * is shown gone: the row is gone, which `network.all` must confirm, or
+ * Docker answers that it has no network by the row's name, as after a
+ * cleanup that prunes unused networks. Fails as {@link checkIdentity} does.
+ */
+const liveNetwork = Effect.fn(function* (recorded: NetworkAttributes) {
+  const { networkId } = recorded;
+  const row = yield* findRow(networkId);
+  if (row === undefined) {
+    yield* existsNow(
+      "network",
+      networkId,
+      Effect.succeed(false),
+      Effect.map(NetworkApi.all(), (rows) => rows.some((entry) => entry.networkId === networkId)),
+    );
+    return undefined;
+  }
+  return yield* checkIdentity(recorded, row);
+});
+
+/**
+ * {@link liveNetwork}, read once for a deploy plan and its apply: the
+ * engine calls `diff` more than once in a plan, and every call must get
+ * the same answer.
+ */
+const plannedNetwork = (recorded: NetworkAttributes) =>
+  liveNetwork(recorded).pipe(
+    cached(
+      JSON.stringify([
+        "network",
+        recorded.target.origin,
+        recorded.target.organizationId,
+        recorded.target.instanceId,
+        recorded.networkId,
+      ]),
     ),
   );
 
@@ -397,13 +431,15 @@ export const NetworkProvider = () =>
           differingSetting(settingsOf(olds), settingsOf(news)) === undefined;
         return same ? undefined : yield* replace();
       }
+      if ((yield* plannedNetwork(recorded)) === undefined) {
+        // Dokploy's removal of the old row tolerates Docker's 404.
+        return named
+          ? yield* new NetworkReplacementRefused({ networkName: recorded.name, reason: "gone" })
+          : { action: "replace" as const };
+      }
       const sameName =
         news.name === undefined ? recorded.generatedName : news.name === recorded.name;
-      if (
-        !sameName ||
-        differingSetting(recorded, settingsOf(news)) !== undefined ||
-        !(yield* networkExists(recorded))
-      ) {
+      if (!sameName || differingSetting(recorded, settingsOf(news)) !== undefined) {
         return yield* replace();
       }
       return undefined;
@@ -438,15 +474,13 @@ export const NetworkProvider = () =>
         checkpointAttributes(fqn, TYPE, instanceId, attributes);
 
       if (recorded !== undefined && !isPending(recorded)) {
-        const row = yield* findRow(recorded.networkId);
-        if (row === undefined) {
+        if ((yield* liveNetwork(recorded)) === undefined) {
           return yield* new ObjectGone({
             object: "network",
             id: recorded.networkId,
             replaceable: recorded.generatedName,
           });
         }
-        yield* checkIdentity(recorded, row);
         yield* checkSettings(recorded, desired);
         return recorded;
       }
@@ -488,7 +522,8 @@ export const NetworkProvider = () =>
       if (current === undefined) return;
       const row = yield* findRow(current.networkId);
       if (row === undefined) return;
-      // Dokploy removes the Docker network by the row's name.
+      // Dokploy removes the Docker network by the row's name, and deletes
+      // the row when Docker has no network by that name.
       yield* checkIdentity(current, row);
       yield* target.assertDeletable;
       yield* NetworkApi.remove(current.networkId).pipe(

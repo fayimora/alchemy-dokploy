@@ -277,6 +277,64 @@ describe("Network create and replacement", () => {
     }),
   );
 
+  test.provider("replaces a network whose Docker network was pruned under its row", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const first = yield* stack.deploy(declare());
+      fake.docker.delete(first.name);
+      const second = yield* stack.deploy(declare());
+      expect(second.networkId).toBe("net2");
+      expect(fake.writes()).toEqual([
+        `network.create ${first.name}`,
+        `network.create ${second.name}`,
+        "network.remove net1",
+      ]);
+      expect([...fake.rows.keys()]).toEqual(["net2"]);
+    }),
+  );
+
+  test.provider("refuses to make a gone network again under the name the props set", (stack) =>
+    Effect.gen(function* () {
+      const name = "alchemy-test-shared";
+      const gone: ReadonlyArray<(network: NetworkAttributes) => void> = [
+        (network) => fake.docker.delete(network.name),
+        (network) => {
+          fake.docker.delete(network.name);
+          fake.rows.delete(network.networkId);
+        },
+      ];
+      for (const remove of gone) {
+        fake.reset();
+        remove(yield* stack.deploy(declare({ name })));
+        const error = yield* deployFailure(stack.deploy(declare({ name })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkReplacementRefused",
+          networkName: name,
+          reason: "gone",
+        });
+        expect(fake.writes()).toEqual([`network.create ${name}`]);
+        yield* stack.destroy();
+      }
+    }),
+  );
+
+  test.provider("fails the plan when Docker's network has another id", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const network = yield* stack.deploy(declare());
+      fake.docker.get(network.name)!.Id = "docker-other";
+      const error = yield* deployFailure(stack.deploy(declare({ internal: true })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkOwnershipChanged",
+        networkId: network.networkId,
+        reason: "docker-id",
+      });
+      expect(fake.writes()).toEqual([`network.create ${network.name}`]);
+      fake.rows.delete(network.networkId);
+      yield* stack.destroy();
+    }),
+  );
+
   test.provider("refuses to replace a network whose name the props set", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -476,13 +534,6 @@ describe("Network delete", () => {
         "name",
       ],
       [
-        "no Docker network with the name",
-        (network) => {
-          fake.docker.delete(network.name);
-        },
-        "docker-missing",
-      ],
-      [
         "a row on a remote server",
         (network) => {
           fake.rows.get(network.networkId)!.serverId = "server-1";
@@ -509,6 +560,17 @@ describe("Network delete", () => {
       }),
     );
   }
+
+  test.provider("deletes the row once Docker has no network by its name", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const network = yield* stack.deploy(declare());
+      fake.docker.delete(network.name);
+      yield* stack.destroy();
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
 
   test.provider("refuses while containers use it and keeps the row", (stack) =>
     Effect.gen(function* () {
