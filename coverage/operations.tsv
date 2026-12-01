@@ -372,8 +372,8 @@ sshKey.update	POST	updateSshKey	resource-lifecycle	yes	Update key metadata (`app
 registry.create	POST	createRegistry	resource-lifecycle	yes	Insert registry and conditionally log in (`apps/dokploy/server/api/routers/registry.ts:25`).	missing
 registry.remove	POST	deleteRegistry	resource-lifecycle	yes	Remove registry (`apps/dokploy/server/api/routers/registry.ts:37`).	missing
 registry.update	POST	updateRegistry	resource-lifecycle	yes	Update credentials/settings (`apps/dokploy/server/api/routers/registry.ts:55`).	missing
-registry.all	GET	listRegistries	resource-lifecycle	yes	Org list; sensitive (`apps/dokploy/server/api/routers/registry.ts:85`).	missing
-registry.one	GET	getRegistry	resource-lifecycle	yes	Read registry without password (`apps/dokploy/server/api/routers/registry.ts:91`).	missing
+registry.all	GET	listRegistries	resource-lifecycle	yes	Org list; sensitive (`apps/dokploy/server/api/routers/registry.ts:85`).	implemented
+registry.one	GET	getRegistry	resource-lifecycle	yes	Read registry without password (`apps/dokploy/server/api/routers/registry.ts:91`).	implemented
 registry.testRegistry	POST	testRegistry	action	yes	Try Docker login with input credentials (`apps/dokploy/server/api/routers/registry.ts:103`).	missing
 registry.testRegistryById	POST	testRegistryById	action	yes	Try Docker login with saved credentials (`apps/dokploy/server/api/routers/registry.ts:134`).	missing
 certificates.create	POST	createCertificate	resource-lifecycle	yes	Create TLS material and host files (`apps/dokploy/server/api/routers/certificate.ts:22`).	missing
