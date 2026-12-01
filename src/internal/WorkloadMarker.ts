@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { decodeMarker, encodeMarker, isOwner, type Owner } from "./ProjectMarker.ts";
 
 /**
@@ -57,6 +58,47 @@ export const withMarker = (
   labels: Readonly<Record<string, string>> | null,
   value: string,
 ): Readonly<Record<string, string>> => ({ ...labels, [MARKER_LABEL]: value });
+
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
+
+/** The first `length` characters of the lower-case RFC 4648 base32 encoding of `bytes`. */
+const base32 = (bytes: Uint8Array, length: number): string => {
+  let out = "";
+  for (let bit = 0; out.length < length; bit += 5) {
+    const byte = bit >> 3;
+    const pair = ((bytes[byte] ?? 0) << 8) | (bytes[byte + 1] ?? 0);
+    out += BASE32[(pair >> (11 - (bit & 7))) & 31];
+  }
+  return out;
+};
+
+const COMPACT = /^alchemy-o1-[a-z2-7]{20}-(.+)$/;
+
+/**
+ * The marker of a workload whose only free-text field refuses `/`, such as
+ * a backup's `customName`, which Dokploy limits to
+ * `^([a-zA-Z0-9][a-zA-Z0-9._-]*)?$` and 100 characters:
+ *
+ * ```
+ * alchemy-o1-<owner digest>-<id>
+ * ```
+ *
+ * The owner digest is the first 20 base32 characters of the SHA-256 of
+ * `[stack, stage, logical id]`, so the marker of a 21-character id is 53
+ * characters. It cannot be decoded back to an owner: compare a value with
+ * the marker computed for the current owner. Only a `created` origin
+ * exists.
+ */
+export const compactMarker = (owner: Owner, id: string): string => {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([owner.stack, owner.stage, owner.logicalId]))
+    .digest();
+  return `alchemy-o1-${base32(digest, 20)}-${id}`;
+};
+
+/** Whether `value` is the compact marker of some owner on the workload `id`. */
+export const isCompactMarkerOf = (value: string | null | undefined, id: string): boolean =>
+  value != null && COMPACT.exec(value)?.[1] === id;
 
 /** The labels without the marker, every other key kept. */
 export const withoutMarker = (

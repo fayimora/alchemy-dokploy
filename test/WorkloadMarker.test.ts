@@ -1,5 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
+  compactMarker,
+  isCompactMarkerOf,
   MARKER_LABEL,
   readMarker,
   withMarker,
@@ -44,5 +46,56 @@ describe("workload markers", () => {
   it("removes only the marker", () => {
     expect(withoutMarker({ team: "web", [MARKER_LABEL]: "x" })).toEqual({ team: "web" });
     expect(withoutMarker(null)).toEqual({});
+  });
+});
+
+describe("compact markers", () => {
+  // The id of the probed backup (`backups/backup/backup.one.json`).
+  const backupId = "lDSlAf2uRxLF4c-fXARyY";
+  // Dokploy's rule for a backup's `customName` (`db/schema/backups.ts`).
+  const CUSTOM_NAME = /^([a-zA-Z0-9][a-zA-Z0-9._-]*)?$/;
+
+  it("encodes a digest of the owner and the id", () => {
+    // The digest, worked out with Python's base64.b32encode of the SHA-256.
+    expect(compactMarker({ ...owner, logicalId: "Nightly" }, backupId)).toBe(
+      "alchemy-o1-bnm5fg6cgmtb7pk4tcmv-lDSlAf2uRxLF4c-fXARyY",
+    );
+  });
+
+  it("fits a backup's customName", () => {
+    const value = compactMarker(owner, backupId);
+    expect(value).toMatch(CUSTOM_NAME);
+    expect(value).toHaveLength(53);
+    expect(value).not.toContain("/");
+  });
+
+  it("differs for every part of the owner", () => {
+    const values = new Set([
+      compactMarker(owner, backupId),
+      compactMarker({ ...owner, stack: "other" }, backupId),
+      compactMarker({ ...owner, stage: "prod" }, backupId),
+      compactMarker({ ...owner, logicalId: "Api" }, backupId),
+      // Parts are kept apart: moving a character across a boundary changes it.
+      compactMarker({ stack: "my-stackd", stage: "ev", logicalId: "Web" }, backupId),
+    ]);
+    expect(values.size).toBe(5);
+  });
+
+  it("is a compact marker of the id it names, for any owner", () => {
+    expect(isCompactMarkerOf(compactMarker(owner, backupId), backupId)).toBe(true);
+    expect(isCompactMarkerOf(compactMarker({ ...owner, stage: "prod" }, backupId), backupId)).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["another id", compactMarker(owner, "other-id")],
+    ["no value", null],
+    ["a token", "alchemy-attempt-0123456789abcdef0123456789abcdef"],
+    ["a digest of the wrong length", `alchemy-o1-bnm5fg6cgmtb7pk4tcm-${backupId}`],
+    ["a digest outside base32", `alchemy-o1-bnm5fg6cgmtb7pk4tcm1-${backupId}`],
+    ["the long form", workloadMarker(owner, "created", backupId)],
+  ])("is not a compact marker of the id with %s", (_, value) => {
+    expect(isCompactMarkerOf(value, backupId)).toBe(false);
   });
 });
