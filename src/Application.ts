@@ -19,6 +19,7 @@ import * as RegistryApi from "./api/registry.ts";
 import * as SshKeyApi from "./api/sshKey.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import {
   DEFAULT_QUEUE_TIMEOUT,
   DEFAULT_SETTLE,
@@ -639,18 +640,9 @@ export type Application = Resource<
  * makes it die with `ApplicationInvalidProps` before the plan can print
  * or record it.
  */
-export const Application = new Proxy(Resource<Application>(TYPE), {
-  apply: (resource, self, args: Array<unknown>) => {
-    const [id, props] = args;
-    const declared: Effect.Effect<Application, never, Providers> = Reflect.apply(
-      resource,
-      self,
-      args,
-    );
-    if (typeof id !== "string" || isResolved(props)) return declared;
-    return checkSecrets(props).pipe(Effect.orDie, Effect.andThen(declared));
-  },
-});
+export const Application = guardDeclaration(Resource<Application>(TYPE), (props) =>
+  checkSecrets(props),
+);
 
 /** More than one application could be this resource, so none is claimed. */
 export class ApplicationOwnershipAmbiguous extends Data.TaggedError(

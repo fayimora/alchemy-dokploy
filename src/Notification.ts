@@ -8,6 +8,7 @@ import { Stage } from "alchemy/Stage";
 import { Data, Effect, Result } from "effect";
 import * as NotificationApi from "./api/notification.ts";
 import type { ChannelType, Event } from "./api/notification.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import {
   checkChannel,
   checkKnownChannel,
@@ -145,19 +146,9 @@ export type Notification = Resource<
  * makes it die with `NotificationInvalidProps` before the plan can
  * print it.
  */
-export const Notification = new Proxy(Resource<Notification>(TYPE), {
-  apply: (resource, self, args: Array<unknown>) => {
-    const [id, props] = args;
-    const declared: Effect.Effect<Notification, never, Providers> = Reflect.apply(
-      resource,
-      self,
-      args,
-    );
-    const channel = isRecord(props) ? props.channel : undefined;
-    if (typeof id !== "string" || isResolved(props)) return declared;
-    const refused = checkKnownChannel(channel);
-    return refused === undefined ? declared : Effect.die(new NotificationInvalidProps(refused));
-  },
+export const Notification = guardDeclaration(Resource<Notification>(TYPE), (props) => {
+  const refused = checkKnownChannel(isRecord(props) ? props.channel : undefined);
+  return refused === undefined ? Effect.void : Effect.fail(new NotificationInvalidProps(refused));
 });
 
 /** A prop is invalid or not supported. Nothing was sent. */

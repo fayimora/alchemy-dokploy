@@ -1172,6 +1172,36 @@ describe("Git connection declarations with props not known yet", () => {
         ),
       "auth.apiToken",
     ],
+    // The same, with the props given as an Effect.
+    [
+      "a Gitea URL with user info in props given as an Effect",
+      (upstream: GiteaConnection["Attributes"]) =>
+        GiteaConnection(
+          "Git",
+          Effect.succeed(gitea({ url: withCredential, internalUrl: upstream.url })) as never,
+        ),
+      "url",
+    ],
+    [
+      "a GitLab secret that is not Redacted in props given as an Effect",
+      (upstream: GiteaConnection["Attributes"]) =>
+        GitLabConnection(
+          "Git",
+          Effect.succeed(gitlab({ secret: CANARY as never, groupName: upstream.giteaId })) as never,
+        ),
+      "secret",
+    ],
+    [
+      "a Bitbucket API token that is not Redacted in props given as an Effect",
+      (upstream: GiteaConnection["Attributes"]) =>
+        BitbucketConnection(
+          "Git",
+          Effect.succeed(
+            bitbucket({ auth: { apiToken: CANARY as never }, workspace: upstream.giteaId }),
+          ) as never,
+        ),
+      "auth.apiToken",
+    ],
   ] as const;
   for (const [title, declared, field] of cases) {
     test.provider(`refuses ${title} at declaration, recording and showing nothing`, (stack) =>

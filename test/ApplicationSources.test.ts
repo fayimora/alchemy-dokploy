@@ -1,6 +1,7 @@
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Nuke from "alchemy/Nuke";
+import * as State from "alchemy/State";
 import { Cause, Context, Effect, Exit, Layer, Redacted } from "effect";
 import type { ApplicationDetail } from "../src/api/application.ts";
 import {
@@ -599,6 +600,50 @@ describe("declaration", () => {
           field: "source.credentials.password",
         });
         expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+      }),
+  );
+
+  test.provider(
+    "refuses a plain pull password in props given as an Effect, keeping it out of the plan and state",
+    (stack) =>
+      Effect.gen(function* () {
+        // The props are an Effect, and the environment an output of a tag
+        // this plan creates too.
+        const declare = (password: unknown) =>
+          Effect.gen(function* () {
+            const tag = yield* Tag("Team", { name: "alchemy-test-team", color: "#336699" });
+            return yield* Application(
+              "Web",
+              Effect.succeed({
+                environmentId: tag.tagId,
+                source: {
+                  type: "docker",
+                  image: IMAGE,
+                  credentials: { ...credentials, password },
+                },
+              }) as never,
+            );
+          });
+        expect(JSON.stringify(yield* stack.plan(declare(credentials.password)))).toContain("Web");
+        const runs: ReadonlyArray<Effect.Effect<unknown, unknown>> = [
+          stack.plan(declare(CANARY)),
+          stack.deploy(declare(CANARY)),
+        ];
+        for (const run of runs) {
+          const exit = yield* Effect.exit(run);
+          expect(Exit.isFailure(exit)).toBe(true);
+          const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as Error;
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ApplicationInvalidProps",
+            field: "source.credentials.password",
+          });
+          expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+        }
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Web" });
+        expect(JSON.stringify(row === undefined ? null : State.encodeState(row))).not.toContain(
+          CANARY,
+        );
       }),
   );
 });

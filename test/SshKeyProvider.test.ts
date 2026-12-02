@@ -1090,6 +1090,44 @@ describe("SshKey refusals at plan", () => {
     );
   }
 
+  test.provider(
+    "refuses a private key that is not Redacted in props given as an Effect, keeping it out of the plan and state",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const pair = ed25519Pair();
+        const canary = pair.privateKey.split("\n")[1]!;
+        // The props are an Effect, and the name an output of a key this plan
+        // creates too.
+        const deferred = Effect.gen(function* () {
+          const upstream = yield* SshKey("Upstream", { name: "alchemy-test-upstream" });
+          return yield* SshKey(
+            "Deploy",
+            Effect.succeed({
+              name: upstream.name,
+              key: { privateKey: pair.privateKey, publicKey: pair.publicKey },
+            }) as never,
+          );
+        });
+        const runs: ReadonlyArray<Effect.Effect<unknown, unknown>> = [
+          stack.plan(deferred),
+          stack.deploy(deferred),
+        ];
+        for (const run of runs) {
+          const exit = yield* Effect.exit(run);
+          expect(Exit.isFailure(exit)).toBe(true);
+          const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as any;
+          expect(error).toMatchObject({
+            _tag: "Dokploy.SshKeyInvalidProps",
+            field: "key.privateKey",
+          });
+          expect(JSON.stringify(error) + String(error.message)).not.toContain(canary);
+        }
+        expect(yield* recorded(stack)).toBeUndefined();
+        expect(fake.sent.filter((call) => call.procedure.startsWith("sshKey."))).toEqual([]);
+      }),
+  );
+
   test.provider("plans and destroys past a create recorded with props it refused", (stack) =>
     Effect.gen(function* () {
       reset();

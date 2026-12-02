@@ -16,6 +16,7 @@ import { Stage } from "alchemy/Stage";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as SshKeyApi from "./api/sshKey.ts";
 import * as UserApi from "./api/user.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { readInventory, sshKeyUsers } from "./internal/References.ts";
@@ -138,15 +139,9 @@ export type SshKey = Resource<"Dokploy.SshKey", SshKeyProps, SshKeyAttributes, n
  * or a public key that is not a public key line, makes it die with
  * `SshKeyInvalidProps` before the plan can print it.
  */
-export const SshKey = new Proxy(Resource<SshKey>(TYPE), {
-  apply: (resource, self, args: Array<unknown>) => {
-    const [id, props] = args;
-    const declared: Effect.Effect<SshKey, never, Providers> = Reflect.apply(resource, self, args);
-    const key = isRecord(props) ? props.key : undefined;
-    if (typeof id !== "string" || isResolved(props)) return declared;
-    return checkPendingMaterial(key).pipe(Effect.orDie, Effect.andThen(declared));
-  },
-});
+export const SshKey = guardDeclaration(Resource<SshKey>(TYPE), (props) =>
+  checkPendingMaterial(isRecord(props) ? props.key : undefined),
+);
 
 /** A prop is invalid or not supported. Nothing was sent. */
 export class SshKeyInvalidProps extends Data.TaggedError("Dokploy.SshKeyInvalidProps")<{

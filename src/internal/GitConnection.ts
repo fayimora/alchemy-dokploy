@@ -11,7 +11,7 @@ import { Data, Effect, Redacted, Result, Schema } from "effect";
 import type { ApiError } from "../api/errors.ts";
 import * as GitProviderApi from "../api/gitProvider.ts";
 import { query } from "../api/operation.ts";
-import type { Providers } from "../Providers.ts";
+import { guardDeclaration } from "./DeclarationGuard.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
 import { gitConnectionUsers, readInventory } from "./References.ts";
@@ -335,18 +335,7 @@ export const checkedAtDeclaration = <C extends object>(
       if (known(props, path)) yield* checkSecret(invalid, path, valueAt(props, path));
     }
   });
-  return new Proxy(resource, {
-    apply: (target, self, args: Array<unknown>) => {
-      const [id, props] = args;
-      const declared: Effect.Effect<unknown, never, Providers> = Reflect.apply(
-        target as never,
-        self,
-        args,
-      );
-      if (typeof id !== "string" || isResolved(props)) return declared;
-      return checkKnown(props).pipe(Effect.orDie, Effect.andThen(declared));
-    },
-  });
+  return guardDeclaration(resource, checkKnown);
 };
 
 /** Fail unless `value` is absent or a non-empty string. */

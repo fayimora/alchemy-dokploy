@@ -1035,6 +1035,47 @@ describe("Notification refusals before any write", () => {
     );
   }
 
+  test.provider(
+    "refuses a token that is not Redacted in props given as an Effect, keeping it out of the plan and state",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        // The props are an Effect, and the chat an output of a notification
+        // this plan creates too.
+        const deferred = Effect.gen(function* () {
+          const upstream = yield* Notification("Upstream", props());
+          return yield* Notification(
+            "Alerts",
+            Effect.succeed(
+              props({
+                channel: {
+                  ...CHANNELS.telegram,
+                  botToken: URL_CANARY as never,
+                  chatId: upstream.channelId as never,
+                },
+              }),
+            ) as never,
+          );
+        });
+        const runs: ReadonlyArray<Effect.Effect<unknown, unknown>> = [
+          stack.plan(deferred),
+          stack.deploy(deferred),
+        ];
+        for (const run of runs) {
+          const exit = yield* Effect.exit(run);
+          expect(Exit.isFailure(exit)).toBe(true);
+          const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as any;
+          expect(error).toMatchObject({
+            _tag: "Dokploy.NotificationInvalidProps",
+            field: "channel.botToken",
+          });
+          expect(JSON.stringify(error) + String(error.message)).not.toContain(URL_CANARY);
+        }
+        expect(yield* recorded(stack)).toBeUndefined();
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
   test.provider("refuses to adopt a notification", (stack) =>
     Effect.gen(function* () {
       fake.reset();
