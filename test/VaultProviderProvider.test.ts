@@ -18,6 +18,7 @@ import {
 } from "../src/VaultProvider.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeIntegrations, lost, type Intercept } from "./fakeIntegrations.ts";
+import { failure } from "./fakeOrg.ts";
 import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok, type Route } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
@@ -76,6 +77,9 @@ const orgRoutes: Record<string, Route> = {
   "project.all": () => ok([...org.projects.keys()].map(projectRow)),
   "project.one": (_body: unknown, url: URL) => {
     const projectId = url.searchParams.get("projectId") ?? "";
+    if (projectId === "p-other") {
+      return failure("project.one", 401, "You are not authorized to access this project");
+    }
     return org.projects.has(projectId)
       ? ok(projectRow(projectId))
       : refusal("project.one", 404, "Project not found");
@@ -440,6 +444,7 @@ describe("VaultProvider references", () => {
       reset();
       for (const [assignments, refused] of [
         [[{ projectId: "p9" }], "project"],
+        [[{ projectId: "p-other" }], "project"],
         [[{ projectId: "p1", environmentIds: ["e3"] }], "environment"],
       ] as const) {
         const error = yield* Effect.flip(stack.deploy(declare({ assignments })));
