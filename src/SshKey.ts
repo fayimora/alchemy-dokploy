@@ -408,11 +408,17 @@ const base64url = (value: bigint) => {
 
 /**
  * The RSA private key of these parts, or `undefined` unless the primes
- * make the modulus and `qi` is the inverse of `q` modulo `p`. The CRT
- * exponents are made from `d`, so a wrong `d` makes signatures that do
- * not verify.
+ * make the modulus, `qi` is the inverse of `q` modulo `p`, and the CRT
+ * exponents given, if any, are the ones `d` makes. The key signs with
+ * exponents made from `d`, so a wrong `d` makes signatures that do not
+ * verify.
  */
-const rsaPrivateKey = (parts: Record<"n" | "e" | "d" | "p" | "q" | "qi", Buffer>) => {
+const rsaPrivateKey = (
+  parts: Record<"n" | "e" | "d" | "p" | "q" | "qi", Buffer> & {
+    readonly dp?: Buffer;
+    readonly dq?: Buffer;
+  },
+) => {
   const n = integer(parts.n);
   const e = integer(parts.e);
   const d = integer(parts.d);
@@ -420,6 +426,9 @@ const rsaPrivateKey = (parts: Record<"n" | "e" | "d" | "p" | "q" | "qi", Buffer>
   const q = integer(parts.q);
   const qi = integer(parts.qi);
   if (e <= 1n || p <= 1n || q <= 1n || p * q !== n || (q * qi) % p !== 1n) return undefined;
+  const [dp, dq] = [d % (p - 1n), d % (q - 1n)];
+  if (parts.dp !== undefined && integer(parts.dp) !== dp) return undefined;
+  if (parts.dq !== undefined && integer(parts.dq) !== dq) return undefined;
   const jwk = {
     kty: "RSA",
     n: base64url(n),
@@ -428,8 +437,8 @@ const rsaPrivateKey = (parts: Record<"n" | "e" | "d" | "p" | "q" | "qi", Buffer>
     p: base64url(p),
     q: base64url(q),
     qi: base64url(qi),
-    dp: base64url(d % (p - 1n)),
-    dq: base64url(d % (q - 1n)),
+    dp: base64url(dp),
+    dq: base64url(dq),
   };
   return createPrivateKey({ key: jwk, format: "jwk" });
 };
@@ -508,6 +517,8 @@ const fromRsaPem = (pem: string): Derived => {
     p: part(jwk.p),
     q: part(jwk.q),
     qi: part(jwk.qi),
+    dp: part(jwk.dp),
+    dq: part(jwk.dq),
   });
   return key === undefined ? INCONSISTENT : { type: "ssh-rsa", blob: publicBlob.rsa(e, n), key };
 };

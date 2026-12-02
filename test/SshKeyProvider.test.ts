@@ -741,6 +741,14 @@ describe("SshKey refusals before any write", () => {
       () => given(rsaPemPair({ foreign: ["d"] })),
       "key.privateKey",
     ],
+    ...(["dp", "dq"] as const).map(
+      (exponent) =>
+        [
+          `a PKCS#1 RSA key whose CRT exponent ${exponent} is another key's`,
+          () => given(rsaPemPair({ foreign: [exponent] })),
+          "key.privateKey",
+        ] as const,
+    ),
     [
       "an OpenSSH key whose padding is not 1, 2, 3",
       () => given(ed25519Pair({ zeroPadding: true })),

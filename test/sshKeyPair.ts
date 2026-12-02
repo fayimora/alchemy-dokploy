@@ -39,8 +39,8 @@ export interface OpenSshOptions {
   readonly secretPublic?: Buffer;
   /** The public key blob of the header, instead of the true one. */
   readonly headerBlob?: Buffer;
-  /** RSA private parts taken from another key. */
-  readonly foreign?: ReadonlyArray<"d" | "p" | "q" | "qi">;
+  /** RSA private parts taken from another key. OpenSSH keys hold no `dp` or `dq`. */
+  readonly foreign?: ReadonlyArray<"d" | "p" | "q" | "qi" | "dp" | "dq">;
   /** Padding bytes of zero instead of 1, 2, 3 and on. */
   readonly zeroPadding?: boolean;
   /** Bytes after the private part. */
