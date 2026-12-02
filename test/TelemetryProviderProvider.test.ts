@@ -1,0 +1,865 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Test from "@alchemy.run/test/Vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Drift from "alchemy/Drift";
+import * as Provider from "alchemy/Provider";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
+import {
+  Cause,
+  Config,
+  ConfigProvider,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  Redacted,
+  References,
+} from "effect";
+import { Target } from "../src/internal/Target.ts";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { Providers } from "../src/Providers.ts";
+import {
+  OWNER_KEY,
+  TelemetryProvider,
+  TelemetryProviderProvider,
+  type TelemetryProviderAttributes,
+  type TelemetryProviderProps,
+} from "../src/TelemetryProvider.ts";
+import { fakeIntegrations, INTEGRATION_CANARY, lost, type Intercept } from "./fakeIntegrations.ts";
+import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { ok } from "./recordingDokploy.ts";
+import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+
+// The TelemetryProvider provider driven by the Alchemy engine, against a
+// fake Dokploy that keeps telemetry providers in memory, never returns
+// their endpoint or credentials, merges `extraConfig` key by key, and
+// reports a `warning` for a shipping change to a provider bound to an agent.
+
+const fake = fakeIntegrations();
+
+const layer = (dokploy: { readonly layer: Layer.Layer<any> } = fake) =>
+  Layer.effect(Providers, Provider.collection([TelemetryProvider])).pipe(
+    Layer.provide(TelemetryProviderProvider()),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(dokploy.layer),
+  );
+
+const { test } = Test.make({ providers: layer() as never });
+
+/** In every secret the props declare; never in attributes, errors, logs or spans. */
+const CANARY = "alchemy-test-telemetry-canary-71c0";
+
+const secret = (label: string) => Redacted.make(label + "-" + CANARY);
+
+const loki = (change: Partial<TelemetryProviderProps> = {}): TelemetryProviderProps => ({
+  name: "alchemy-test-logs",
+  providerType: "loki",
+  signals: ["logs"],
+  endpoint: "http://127.0.0.1:1/loki",
+  apiKey: secret("loki"),
+  extraConfig: { username: "alchemy-test", tenantId: "alchemy-test-tenant" },
+  ...change,
+});
+
+const declare = (props: TelemetryProviderProps = loki()) => TelemetryProvider("Logs", props);
+
+type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
+
+const recorded = (stack: ScratchStack, fqn = "Logs") =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({
+      stack: stack.name,
+      stage: stack.stage,
+      fqn,
+    })) as unknown as Row | undefined;
+  });
+
+const markerOf = (stack: ScratchStack, telemetryProviderId = "telemetry-1") =>
+  workloadMarker(
+    { stack: stack.name, stage: stack.stage, logicalId: "Logs" },
+    "created",
+    telemetryProviderId,
+  );
+
+const writes = () =>
+  fake.sent
+    .map((call) => call.procedure)
+    .filter((procedure) => /^telemetryProvider\.(create|update|remove)$/.test(procedure));
+
+const once = (procedure: string, answer: Intercept) => {
+  fake.intercepts[procedure] = (body, url, real) => {
+    delete fake.intercepts[procedure];
+    return answer(body, url, real);
+  };
+};
+
+const appliedThenLost: Intercept = (_body, _url, real) => {
+  real();
+  return lost;
+};
+
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
+
+const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
+
+describe("TelemetryProvider create and destroy", () => {
+  test.provider(
+    "creates it disabled under its token, then writes every field and the marker",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const logs = yield* stack.deploy(declare());
+        expect(writes()).toEqual(["telemetryProvider.create", "telemetryProvider.update"]);
+        const [create] = fake.bodies("telemetryProvider.create");
+        expect(create).toMatchObject({
+          name: "alchemy-test-logs",
+          providerType: "loki",
+          signals: ["logs"],
+          endpoint: "http://127.0.0.1:1/loki",
+          apiKey: "loki-" + CANARY,
+          enabled: false,
+        });
+        expect(create.extraConfig[OWNER_KEY]).toMatch(TOKEN);
+        expect(fake.bodies("telemetryProvider.update")).toEqual([
+          {
+            telemetryProviderId: "telemetry-1",
+            name: "alchemy-test-logs",
+            providerType: "loki",
+            signals: ["logs"],
+            endpoint: "http://127.0.0.1:1/loki",
+            apiKey: "loki-" + CANARY,
+            extraConfig: {
+              username: "alchemy-test",
+              tenantId: "alchemy-test-tenant",
+              [OWNER_KEY]: markerOf(stack),
+            },
+            enabled: true,
+          },
+        ]);
+        expect(logs).toMatchObject({
+          telemetryProviderId: "telemetry-1",
+          name: "alchemy-test-logs",
+          providerType: "loki",
+          signals: ["logs"],
+          extraConfig: { username: "alchemy-test", tenantId: "alchemy-test-tenant" },
+          enabled: true,
+          credentials: ["endpoint", "apiKey"],
+          endpointDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+          markerValue: markerOf(stack),
+          target: stamp,
+        });
+        expect(JSON.stringify(logs)).not.toContain(CANARY);
+        expect(JSON.stringify(logs)).not.toContain("127.0.0.1");
+        yield* stack.destroy();
+        expect(writes().at(-1)).toBe("telemetryProvider.remove");
+        expect(fake.telemetry.size).toBe(0);
+      }),
+  );
+
+  test.provider("sends the signals in Dokploy's order", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const metrics = yield* stack.deploy(
+        declare({
+          name: "alchemy-test-dd",
+          providerType: "datadog",
+          signals: ["metrics", "logs"],
+          apiKey: secret("dd"),
+          enabled: false,
+        }),
+      );
+      expect(fake.bodies("telemetryProvider.update")[0].signals).toEqual(["logs", "metrics"]);
+      expect(metrics).toMatchObject({ signals: ["logs", "metrics"], enabled: false });
+    }),
+  );
+});
+
+describe("TelemetryProvider updates", () => {
+  test.provider("writes nothing for unchanged props, and writes a changed secret", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      yield* stack.deploy(declare());
+      expect(writes()).toHaveLength(2);
+      yield* stack.deploy(declare(loki({ apiKey: secret("rotated") })));
+      expect(writes()).toHaveLength(3);
+      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBe("rotated-" + CANARY);
+    }),
+  );
+
+  test.provider("drops a setting by clearing the settings, then writing them back whole", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const logs = yield* stack.deploy(
+        declare(loki({ extraConfig: { username: "alchemy-test" } })),
+      );
+      const [, reset, full] = fake.bodies("telemetryProvider.update");
+      expect(reset).toEqual({ telemetryProviderId: "telemetry-1", extraConfig: null });
+      expect(full.extraConfig).toEqual({ username: "alchemy-test", [OWNER_KEY]: markerOf(stack) });
+      expect(fake.telemetry.get("telemetry-1")!.extraConfig).toEqual({
+        username: "alchemy-test",
+        [OWNER_KEY]: markerOf(stack),
+      });
+      expect(logs.extraConfig).toEqual({ username: "alchemy-test" });
+      expect(logs.extraConfigReset).toBeUndefined();
+    }),
+  );
+
+  test.provider(
+    "records the reset before it is sent, and finishes it on the next deploy",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        const atSend: Array<Row | undefined> = [];
+        once(
+          "telemetryProvider.update",
+          (_body, _url, real) =>
+            Effect.map(recorded(stack), (row) => {
+              atSend.push(row);
+              real();
+              return lost;
+            }) as never,
+        );
+        const dropped = loki({ extraConfig: { username: "alchemy-test" } });
+        yield* Effect.flip(stack.deploy(declare(dropped)));
+        expect(atSend[0]!.attr.extraConfigReset).toBe(true);
+        expect(fake.telemetry.get("telemetry-1")!.extraConfig).toBeNull();
+        const logs = yield* stack.deploy(declare(dropped));
+        expect(logs).toMatchObject({ extraConfig: { username: "alchemy-test" } });
+        expect(fake.telemetry.get("telemetry-1")!.extraConfig[OWNER_KEY]).toBe(markerOf(stack));
+      }),
+  );
+
+  test.provider("refuses to drop a setting of a type with required ones", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const splunk = (extraConfig: Record<string, string>): TelemetryProviderProps => ({
+        name: "alchemy-test-splunk",
+        providerType: "splunk_hec",
+        signals: ["logs", "metrics"],
+        endpoint: "http://127.0.0.1:1/",
+        apiKey: secret("hec"),
+        extraConfig,
+      });
+      yield* stack.deploy(declare(splunk({ metricsIndex: "m", index: "logs" })));
+      const error = yield* Effect.flip(stack.deploy(declare(splunk({ metricsIndex: "m" }))));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderInvalidProps",
+        field: "extraConfig.index",
+      });
+      expect(writes()).toHaveLength(2);
+    }),
+  );
+
+  test.provider("refuses to leave out a credential it sent before", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const error = yield* Effect.flip(stack.deploy(declare(loki({ apiKey: undefined }))));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderInvalidProps",
+        field: "apiKey",
+      });
+      expect(writes()).toHaveLength(2);
+    }),
+  );
+
+  test.provider("switches the type in place with every new field", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const datadog = yield* stack.deploy(
+        declare({
+          name: "alchemy-test-logs",
+          providerType: "datadog",
+          signals: ["logs"],
+          apiKey: secret("dd"),
+        }),
+      );
+      expect(fake.bodies("telemetryProvider.update").at(-1)).toEqual({
+        telemetryProviderId: "telemetry-1",
+        name: "alchemy-test-logs",
+        providerType: "datadog",
+        signals: ["logs"],
+        apiKey: "dd-" + CANARY,
+        extraConfig: { [OWNER_KEY]: markerOf(stack) },
+        enabled: true,
+      });
+      expect(datadog).toMatchObject({
+        telemetryProviderId: "telemetry-1",
+        providerType: "datadog",
+        credentials: ["apiKey"],
+        extraConfig: {},
+      });
+      expect(datadog.endpointDigest).toBeUndefined();
+    }),
+  );
+
+  test.provider(
+    "writes back a setting changed in the dashboard, and ignores keys no type reads",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        const row = fake.telemetry.get("telemetry-1")!;
+        row.extraConfig = { ...row.extraConfig, tenantId: "theirs", note: INTEGRATION_CANARY };
+        const logs = yield* stack.deploy(declare());
+        expect(fake.telemetry.get("telemetry-1")!.extraConfig.tenantId).toBe("alchemy-test-tenant");
+        expect(JSON.stringify(logs)).not.toContain(INTEGRATION_CANARY);
+      }),
+  );
+
+  test.provider("fails a write that does not read back as declared", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("telemetryProvider.update", (_body, _url, real) => {
+        const reply = real();
+        fake.telemetry.get("telemetry-1")!.enabled = false;
+        return reply;
+      });
+      const error = yield* Effect.flip(
+        stack.deploy(declare(loki({ name: "alchemy-test-renamed" }))),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderWriteNotApplied",
+        fields: ["enabled"],
+      });
+    }),
+  );
+
+  test.provider("writes nothing to a provider whose marker changed", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.telemetry.get("telemetry-1")!.extraConfig[OWNER_KEY] = "theirs";
+      const error = yield* Effect.flip(
+        stack.deploy(declare(loki({ name: "alchemy-test-renamed" }))),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderOwnershipChanged" });
+      expect(writes()).toHaveLength(2);
+    }),
+  );
+
+  test.provider("makes a provider removed outside the stack again", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.telemetry.clear();
+      const again = yield* stack.deploy(declare());
+      expect(again.telemetryProviderId).toBe("telemetry-2");
+    }),
+  );
+});
+
+describe("TelemetryProvider bound to an agent", () => {
+  test.provider("renames a bound provider, and refuses a change to what it ships", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.bound.add("telemetry-1");
+      const renamed = yield* stack.deploy(declare(loki({ name: "alchemy-test-renamed" })));
+      expect(renamed.name).toBe("alchemy-test-renamed");
+      for (const change of [
+        loki({ name: "alchemy-test-renamed", endpoint: "http://127.0.0.1:2/loki" }),
+        loki({ name: "alchemy-test-renamed", apiKey: secret("rotated") }),
+        loki({ name: "alchemy-test-renamed", enabled: false }),
+        loki({
+          name: "alchemy-test-renamed",
+          extraConfig: { username: "alchemy-test", tenantId: "t" },
+        }),
+      ]) {
+        const error = yield* Effect.flip(stack.deploy(declare(change)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.TelemetryProviderInUse",
+          operation: "update",
+          targets: ["dokploy-host"],
+        });
+      }
+      expect(writes()).toHaveLength(3);
+    }),
+  );
+
+  test.provider("checkpoints a write whose agent rewrite failed, then reports it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      // Bound in the dashboard between the check and the write.
+      once("telemetryProvider.update", (_body, _url, real) => {
+        fake.bound.add("telemetry-1");
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare(loki({ enabled: false }))));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.TelemetryAgentsNotReapplied",
+        telemetryProviderId: "telemetry-1",
+        targets: ["dokploy-host"],
+      });
+      expect(JSON.stringify(error) + String(error.message)).not.toContain(INTEGRATION_CANARY);
+      expect((yield* recorded(stack))!.attr).toMatchObject({ enabled: false });
+    }),
+  );
+
+  test.provider("removes nothing bound to an agent", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.bound.add("telemetry-1");
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderInUse",
+        operation: "delete",
+        targets: ["dokploy-host"],
+      });
+      expect(fake.telemetry.size).toBe(1);
+      // The refused destroy resumes as a write, settings reset included.
+      fake.bound.clear();
+      const logs = yield* stack.deploy(
+        declare(loki({ extraConfig: { username: "alchemy-test" } })),
+      );
+      expect(logs.extraConfig).toEqual({ username: "alchemy-test" });
+    }),
+  );
+
+  test.provider("reports a removal's agent warning once the row is gone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("telemetryProvider.remove", (_body, _url, real) => {
+        fake.bound.add("telemetry-1");
+        return real();
+      });
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.TelemetryAgentsNotReapplied", targets: [] });
+      expect(fake.telemetry.size).toBe(0);
+      yield* stack.destroy();
+    }),
+  );
+});
+
+describe("TelemetryProvider interruptions", () => {
+  test.provider("keeps the token in state before the create is sent, and retries it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const atSend: Array<Row | undefined> = [];
+      once(
+        "telemetryProvider.create",
+        () =>
+          Effect.map(recorded(stack), (row) => {
+            atSend.push(row);
+            return lost;
+          }) as never,
+      );
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error._tag).toBe("Dokploy.TelemetryProviderCreateUnconfirmed");
+      const attr = (yield* recorded(stack))!.attr;
+      expect(atSend).toEqual([expect.objectContaining({ attr })]);
+      expect(attr.telemetryProviderId).toBeUndefined();
+      const logs = yield* stack.deploy(declare());
+      expect(
+        fake.bodies("telemetryProvider.create").map((body) => body.extraConfig[OWNER_KEY]),
+      ).toEqual([
+        "alchemy-create-attempt/v1/" + attr.attempt,
+        "alchemy-create-attempt/v1/" + attr.attempt,
+      ]);
+      expect(logs.telemetryProviderId).toBe("telemetry-1");
+    }),
+  );
+
+  test.provider("claims the disabled row a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("telemetryProvider.create", appliedThenLost);
+      once("telemetryProvider.all", () => ok([]));
+      yield* Effect.flip(stack.deploy(declare()));
+      expect(fake.telemetry.get("telemetry-1")!.enabled).toBe(false);
+      const logs = yield* stack.deploy(declare());
+      expect(logs.telemetryProviderId).toBe("telemetry-1");
+      expect(writes().filter((write) => write === "telemetryProvider.create")).toHaveLength(1);
+    }),
+  );
+
+  test.provider("claims nothing when two rows hold its token", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("telemetryProvider.create", appliedThenLost);
+      once("telemetryProvider.all", () => ok([]));
+      yield* Effect.flip(stack.deploy(declare()));
+      const copy = { ...fake.telemetry.get("telemetry-1")!, telemetryProviderId: "copy" };
+      fake.telemetry.set("copy", copy);
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderOwnershipAmbiguous",
+        telemetryProviderIds: ["telemetry-1", "copy"],
+      });
+    }),
+  );
+
+  test.provider("finishes a row whose marker write answer was lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("telemetryProvider.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const logs = yield* stack.deploy(declare());
+      expect(logs.markerValue).toBe(markerOf(stack));
+    }),
+  );
+});
+
+describe("TelemetryProvider drift repair", () => {
+  const repair = (stack: ScratchStack): Effect.Effect<Drift.DriftResult, any> =>
+    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  test.provider("recreates nothing it cannot record, so a deploy makes one provider", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.telemetry.clear();
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.TelemetryProviderRepairNeedsDeploy" });
+      expect(writes()).toEqual(["telemetryProvider.create", "telemetryProvider.update"]);
+    }),
+  );
+});
+
+describe("TelemetryProvider refusals before any write", () => {
+  for (const [title, props, error] of [
+    [
+      "the marker key in extraConfig",
+      loki({ extraConfig: { [OWNER_KEY]: "mine" } }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "extraConfig." + OWNER_KEY },
+    ],
+    [
+      "a setting the type does not read",
+      loki({ extraConfig: { note: "x" } }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "extraConfig.note" },
+    ],
+    [
+      "an endpoint with user info",
+      loki({ endpoint: "http://user:" + CANARY + "@127.0.0.1:1/" }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "endpoint" },
+    ],
+    [
+      "an endpoint with a credential in its query",
+      loki({ endpoint: "http://127.0.0.1:1/?api_key=" + CANARY }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "endpoint" },
+    ],
+    [
+      "a secret that is not Redacted",
+      loki({ apiKey: CANARY as never }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "apiKey" },
+    ],
+    [
+      "Dokploy's mask as a secret",
+      loki({ apiKey: Redacted.make("********") }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "apiKey" },
+    ],
+    [
+      "a signal the type cannot send",
+      loki({ signals: ["metrics"] }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "signals" },
+    ],
+    [
+      "a field the type does not take",
+      loki({ apiSecret: secret("s") }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "apiSecret" },
+    ],
+    [
+      "a missing required field",
+      loki({ endpoint: undefined }),
+      { _tag: "Dokploy.TelemetryFieldsMissing", fields: ["endpoint"] },
+    ],
+    [
+      "a missing required setting of a declared signal",
+      {
+        name: "alchemy-test-cw",
+        providerType: "aws_cloudwatch",
+        signals: ["metrics"],
+        apiKey: secret("id"),
+        apiSecret: secret("secret"),
+        extraConfig: { region: "eu-west-1" },
+      },
+      { _tag: "Dokploy.TelemetryFieldsMissing", fields: ["extraConfig.metricsNamespace"] },
+    ],
+  ] as const) {
+    test.provider("refuses " + title, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const refused = yield* Effect.flip(stack.deploy(declare(props as TelemetryProviderProps)));
+        expect(refused).toMatchObject(error);
+        expect(JSON.stringify(refused) + String(refused.message)).not.toContain(CANARY);
+        expect(writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("refuses to adopt a telemetry provider", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(
+        stack.deploy(TelemetryProvider("Logs", { ...loki(), telemetryProviderId: "x" } as never)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderUnsupported",
+        reason: "adoption",
+      });
+    }),
+  );
+
+  const withCredential = "http://user:" + CANARY + "@127.0.0.1:1/";
+  const cases = [
+    [
+      "an endpoint with user info",
+      (later: string) => declare(loki({ endpoint: withCredential, name: later })),
+      "endpoint",
+    ],
+    [
+      "an endpoint with user info given as a Config",
+      (later: string) =>
+        declare(loki({ endpoint: Config.succeed(withCredential) as never, name: later })),
+      "endpoint",
+    ],
+    [
+      "a secret that is not Redacted",
+      (later: string) => declare(loki({ apiKey: CANARY as never, name: later })),
+      "apiKey",
+    ],
+    [
+      "Dokploy's mask",
+      (later: string) => declare(loki({ apiKey: Redacted.make("********"), name: later })),
+      "apiKey",
+    ],
+    [
+      "an endpoint with user info given to the constructor yielding it gives",
+      (later: string) =>
+        Effect.flatMap(TelemetryProvider, (make) =>
+          make("Logs", loki({ endpoint: withCredential, name: later }) as never),
+        ),
+      "endpoint",
+    ],
+    [
+      "an endpoint with user info in props given as an Effect",
+      (later: string) =>
+        TelemetryProvider(
+          "Logs",
+          Effect.succeed(loki({ endpoint: withCredential, name: later })) as never,
+        ),
+      "endpoint",
+    ],
+  ] as const;
+  for (const [title, declared, field] of cases) {
+    test.provider("refuses " + title + " at declaration, recording and showing nothing", (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const { logger, logged } = recordingLogger();
+        const exit = yield* Effect.exit(
+          stack.deploy(
+            Effect.gen(function* () {
+              const upstream = yield* TelemetryProvider("Upstream", loki());
+              return yield* declared(upstream.telemetryProviderId as never);
+            }),
+          ),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Logger.layer([logger]),
+              Layer.succeed(References.MinimumLogLevel, "Debug"),
+            ),
+          ),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as any;
+        expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderInvalidProps", field });
+        for (const text of [JSON.stringify(error), String(error.message), ...logged]) {
+          expect(text).not.toContain(CANARY);
+        }
+        expect(yield* recorded(stack)).toBeUndefined();
+        expect(writes()).toEqual([]);
+      }),
+    );
+  }
+});
+
+describe("TelemetryProvider admission", () => {
+  for (const [title, routes, reason] of [
+    ["on Dokploy Cloud", { "settings.isCloud": ok(true) }, "cloud"],
+    [
+      "with a member's API key",
+      { "user.get": ok({ organizationId: "org-1", role: "member" }) },
+      "role",
+    ],
+  ] as const) {
+    const other = fakeIntegrations(routes);
+    const { test: otherTest } = Test.make({ providers: layer(other) as never });
+    otherTest.provider("refuses " + title + " before any write", (stack) =>
+      Effect.gen(function* () {
+        other.reset();
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderUnsupported", reason });
+        expect(other.sent.filter((call) => /create|update|remove/.test(call.procedure))).toEqual(
+          [],
+        );
+      }),
+    );
+  }
+});
+
+describe("TelemetryProvider destroy", () => {
+  test.provider("removes nothing whose marker is not this resource's", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.telemetry.get("telemetry-1")!.extraConfig[OWNER_KEY] = "theirs";
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderOwnershipChanged" });
+      expect(fake.telemetry.size).toBe(1);
+    }),
+  );
+
+  test.provider("fails when the provider is still there after the removal", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("telemetryProvider.remove", (_body, _url) =>
+        ok({ ...fake.telemetry.get("telemetry-1")!, endpoint: undefined, apiKey: undefined }),
+      );
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderDeleteUnconfirmed" });
+    }),
+  );
+
+  test.provider("counts a provider removed outside the stack as deleted", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.telemetry.clear();
+      yield* stack.destroy();
+      expect(writes()).toEqual(["telemetryProvider.create", "telemetryProvider.update"]);
+    }),
+  );
+});
+
+describe("TelemetryProvider secrets", () => {
+  test.provider(
+    "keeps every secret and the endpoint out of attributes, checkpoints, errors, logs and spans",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const { logger, logged } = recordingLogger();
+        const traced = recordingTracer();
+        const debug = Layer.mergeAll(
+          Logger.layer([logger]),
+          Layer.succeed(References.MinimumLogLevel, "Debug"),
+          yield* telemetryDebug,
+        );
+        const telemetry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(Effect.withTracer(traced.tracer), Effect.provide(debug));
+        const props = loki({ endpoint: "http://127.0.0.1:1/" + CANARY });
+        once("telemetryProvider.create", () => lost);
+        const lostError = yield* telemetry(Effect.flip(stack.deploy(declare(props))));
+        const checkpoint = (yield* recorded(stack))!.attr;
+        const logs = yield* telemetry(stack.deploy(declare(props)));
+        once("telemetryProvider.update", (_body, _url, real) => {
+          fake.bound.add("telemetry-1");
+          return real();
+        });
+        const warned = yield* telemetry(
+          Effect.flip(stack.deploy(declare({ ...props, enabled: false }))),
+        );
+        expect(warned._tag).toBe("Dokploy.TelemetryAgentsNotReapplied");
+        fake.bound.clear();
+        yield* telemetry(stack.destroy());
+        for (const text of [
+          JSON.stringify(State.encodeState(logs)),
+          JSON.stringify(State.encodeState(checkpoint)),
+          ...[lostError, warned].flatMap((error) => [JSON.stringify(error), String(error.message)]),
+          ...logged,
+          ...traced.spans.map(exported),
+        ]) {
+          expect(text).not.toContain(CANARY);
+          expect(text).not.toContain(INTEGRATION_CANARY);
+        }
+        expect(traced.spans.map((span) => span.name)).toContain("Dokploy.telemetryProvider.one");
+      }),
+  );
+});
+
+const hooks = providerOf<TelemetryProvider>("Dokploy.TelemetryProvider");
+
+const provide = <A, E, R>(effect: Effect.Effect<A, E, R>, env: Record<string, string> = {}) =>
+  effect.pipe(
+    inPlan,
+    Effect.provide(layer()),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+    Effect.provideService(State.State, State.InMemoryService({} as never)),
+    Effect.provideService(Stack, { name: "nuke", resources: {} } as never),
+    Effect.provideService(Stage, "test"),
+  );
+
+describe("TelemetryProvider hooks", () => {
+  it.effect("lists only telemetry providers a stack created, for the nuke origin", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Logs" };
+      const add = (telemetryProviderId: string, marker: string) =>
+        fake.telemetry.set(telemetryProviderId, {
+          telemetryProviderId,
+          name: "alchemy-test",
+          providerType: "loki",
+          signals: ["logs"],
+          endpoint: "http://127.0.0.1:1/",
+          apiKey: INTEGRATION_CANARY,
+          apiSecret: null,
+          extraConfig: { [OWNER_KEY]: marker },
+          enabled: true,
+          organizationId: "org-1",
+        });
+      add("t1", workloadMarker(owner, "created", "t1"));
+      add("copy", workloadMarker(owner, "created", "t1"));
+      add("adopted", workloadMarker(owner, "adopted", "adopted"));
+      const listing = Effect.flatMap(hooks, (provider) => provider.list!());
+      expect((yield* Effect.flip(provide(listing)))._tag).toBe("Dokploy.NukeOriginMismatch");
+      const listed: Array<TelemetryProviderAttributes> = yield* provide(listing, {
+        DOKPLOY_NUKE_ORIGIN: stamp.origin,
+      });
+      expect(listed.map((item) => item.telemetryProviderId)).toEqual(["t1"]);
+      expect(JSON.stringify(listed)).not.toContain(INTEGRATION_CANARY);
+      const nuke = (output: TelemetryProviderAttributes) =>
+        provide(
+          Effect.flatMap(hooks, (provider) =>
+            provider.delete({
+              id: "Logs",
+              fqn: "Logs",
+              instanceId: "i",
+              olds: {} as never,
+              output,
+              session: {} as never,
+              bindings: [],
+              force: true,
+            } as never),
+          ),
+        );
+      const copy = { ...listed[0]!, telemetryProviderId: "copy" };
+      expect(yield* Effect.flip(nuke(copy))).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderOwnershipChanged",
+      });
+      yield* nuke(listed[0]!);
+      expect([...fake.telemetry.keys()].toSorted()).toEqual(["adopted", "copy"]);
+    }),
+  );
+});
