@@ -67,7 +67,11 @@ export interface NotificationAttributes {
   type: ChannelType;
   /** The id of the channel row, which every write names. */
   channelId: string;
-  events: { readonly [K in NotificationEvent]: boolean };
+  /**
+   * Every event's switch. Dokploy's `serverThreshold` shows only while the
+   * row has it on, which every write turns off.
+   */
+  events: { readonly [K in NotificationEvent]: boolean } & { readonly serverThreshold?: true };
   /** The channel's fields that are not secrets. */
   settings: ChannelSettings;
   /** The Dokploy instance and organization the notification lives in. */
@@ -377,15 +381,20 @@ const switches = (events: NotificationAttributes["events"]): NotificationApi.Eve
 });
 
 const SILENT = switches(
-  Object.fromEntries(
-    NOTIFICATION_EVENTS.map((event) => [event, false]),
-  ) as NotificationAttributes["events"],
+  Object.fromEntries(NOTIFICATION_EVENTS.map((event) => [event, false])) as Record<
+    NotificationEvent,
+    boolean
+  >,
 );
 
-const eventsOf = (live: NotificationApi.NotificationDetail): NotificationAttributes["events"] =>
-  Object.fromEntries(
-    NOTIFICATION_EVENTS.map((event) => [event, live[event]]),
-  ) as NotificationAttributes["events"];
+/** The row's switches, with `serverThreshold` only while it is on, so drift shows it. */
+const eventsOf = (live: NotificationApi.NotificationDetail): NotificationAttributes["events"] => ({
+  ...(Object.fromEntries(NOTIFICATION_EVENTS.map((event) => [event, live[event]])) as Record<
+    NotificationEvent,
+    boolean
+  >),
+  ...(live.serverThreshold ? { serverThreshold: true } : {}),
+});
 
 /** The switches of `events` the row does not hold. */
 const unappliedEvents = (

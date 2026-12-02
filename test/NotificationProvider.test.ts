@@ -621,6 +621,39 @@ describe("Notification drift repair", () => {
     }),
   );
 
+  test.provider("detects and repairs the server threshold switch turned on alone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.notifications.get("n1")!.serverThreshold = true;
+      expect((yield* detect(stack)).resources.Alerts).toMatchObject({
+        action: "drifted",
+        attr: { events: { appDeploy: true, serverThreshold: true } },
+      });
+      expect(fake.writes()).toHaveLength(2);
+      expect((yield* repair(stack)).resources.Alerts).toMatchObject({ action: "repaired" });
+      expect(fake.notifications.get("n1")!.serverThreshold).toBe(false);
+      expect((yield* detect(stack)).resources.Alerts).toMatchObject({ action: "unchanged" });
+    }),
+  );
+
+  test.provider("reports a notification whose channel row changed, and writes nothing", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.channels.set("ntfy-other", fake.channels.get("ntfy-n1")!);
+      fake.notifications.get("n1")!.ntfyId = "ntfy-other";
+      for (const run of [detect, repair]) {
+        const error: any = yield* Effect.flip(run(stack));
+        expect(error.cause).toMatchObject({
+          _tag: "Dokploy.NotificationOwnershipChanged",
+          reason: "channel",
+        });
+      }
+      expect(fake.writes()).toHaveLength(2);
+    }),
+  );
+
   test.provider("hides a live server URL with a password, and repairs it", (stack) =>
     Effect.gen(function* () {
       fake.reset();
