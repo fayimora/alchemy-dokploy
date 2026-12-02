@@ -30,6 +30,11 @@ export {
   Application,
   type ApplicationAttributes,
   type ApplicationBuildProps,
+  type ApplicationBuildSource,
+  type ApplicationDockerSource,
+  type ApplicationGiteaSource,
+  type ApplicationGitHubSource,
+  type ApplicationGitLabSource,
   type ApplicationGitSource,
   type ApplicationHealthCheck,
   type ApplicationLimits,
@@ -110,6 +115,7 @@ export {
 export {
   ApplicationAdoptionWithdrawn,
   ApplicationAdoptionWouldDropEnvKeys,
+  ApplicationConnectionNotConfigured,
   ApplicationDeleteUnconfirmed,
   ApplicationIdChanged,
   ApplicationInvalidProps,
@@ -125,6 +131,7 @@ export {
   ApplicationReplacementRefused,
   ApplicationSingleNodeRequired,
   ApplicationSourceChanged,
+  ApplicationSshBuildsConcurrency,
   ApplicationTypeChanged,
   ApplicationUnsupported,
 } from "./Application.ts";
@@ -350,3 +357,120 @@ export {
   type NetworkProps,
 } from "./Network.ts";
 export { NetworkInUse, NetworkNameTaken, NetworkNotFound } from "./api/network.ts";
+export {
+  SshKey,
+  SshKeyCreateUnconfirmed,
+  SshKeyDeleteUnconfirmed,
+  SshKeyInUse,
+  SshKeyInvalidProps,
+  SshKeyMaterialChanged,
+  SshKeyOwnershipAmbiguous,
+  SshKeyOwnershipChanged,
+  SshKeyRenameUnsupported,
+  SshKeyRepairNeedsDeploy,
+  SshKeyTypeChanged,
+  SshKeyUnsupported,
+  SshKeyWriteNotApplied,
+  type SshKeyAttributes,
+  type SshKeyMaterial,
+  type SshKeyProps,
+} from "./SshKey.ts";
+export { SshKeyInputRefused, SshKeyNotFound } from "./api/sshKey.ts";
+export {
+  Registry,
+  RegistryUnsupported,
+  type RegistryAttributes,
+  type RegistryLookup,
+} from "./Registry.ts";
+export { RegistryNotFound } from "./api/registry.ts";
+export {
+  Certificate,
+  CertificateCoverageUnknown,
+  CertificateDeleteUnconfirmed,
+  CertificateInUse,
+  CertificateInvalidProps,
+  CertificateOwnershipAmbiguous,
+  CertificateOwnershipChanged,
+  CertificateRenameUnsupported,
+  CertificateRepairNeedsDeploy,
+  CertificateTypeChanged,
+  CertificateUnsupported,
+  CertificateWriteNotApplied,
+  type CertificateAttributes,
+  type CertificateProps,
+} from "./Certificate.ts";
+export { CertificateInputRefused, CertificateNotFound } from "./api/certificate.ts";
+export {
+  Notification,
+  NotificationAbsenceNotConfirmed,
+  NotificationCreateUnconfirmed,
+  NotificationDeleteUnconfirmed,
+  NotificationGone,
+  NotificationInvalidProps,
+  NotificationOwnershipAmbiguous,
+  NotificationOwnershipChanged,
+  NotificationRenameUnsupported,
+  NotificationRepairNeedsDeploy,
+  NotificationScrubFailed,
+  NotificationTypeChanged,
+  NotificationUnsupported,
+  NotificationWriteNotApplied,
+  type CustomChannel,
+  type DiscordChannel,
+  type EmailChannel,
+  type GotifyChannel,
+  type LarkChannel,
+  type MattermostChannel,
+  type NotificationAttributes,
+  type NotificationChannel,
+  type NotificationEvent,
+  type NotificationProps,
+  type NtfyChannel,
+  type PushoverChannel,
+  type ResendChannel,
+  type SlackChannel,
+  type TeamsChannel,
+  type TelegramChannel,
+} from "./Notification.ts";
+export {
+  NotificationInputRefused,
+  NotificationNotFound,
+  NotificationTypeMismatch,
+} from "./api/notification.ts";
+export {
+  GiteaConnection,
+  type GiteaConnectionAttributes,
+  type GiteaConnectionProps,
+} from "./GiteaConnection.ts";
+export {
+  GitLabConnection,
+  type GitLabConnectionAttributes,
+  type GitLabConnectionProps,
+} from "./GitLabConnection.ts";
+export {
+  BitbucketConnection,
+  type BitbucketAuth,
+  type BitbucketConnectionAttributes,
+  type BitbucketConnectionProps,
+} from "./BitbucketConnection.ts";
+export {
+  GitHubConnection,
+  type GitHubConnectionAttributes,
+  type GitHubConnectionLookup,
+} from "./GitHubConnection.ts";
+export {
+  GitConnectionAuthorityChanged,
+  GitConnectionCreateUnconfirmed,
+  GitConnectionDeleteUnconfirmed,
+  GitConnectionInUse,
+  GitConnectionInvalidProps,
+  GitConnectionOwnershipAmbiguous,
+  GitConnectionOwnershipChanged,
+  GitConnectionRenameUnsupported,
+  GitConnectionRepairNeedsDeploy,
+  GitConnectionTypeChanged,
+  GitConnectionUnsupported,
+  GitConnectionWriteNotApplied,
+} from "./internal/GitConnection.ts";
+export { GitConnectionFailed, GitConnectionNotFound } from "./api/gitProvider.ts";
+export { ReferenceInventoryIncomplete } from "./internal/References.ts";

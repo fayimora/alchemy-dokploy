@@ -1,13 +1,20 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { Unowned } from "alchemy/AdoptPolicy";
+import { AuthProvidersLive } from "alchemy/Auth/AuthProvider";
 import type { ProviderService } from "alchemy/Provider";
-import { Effect } from "effect";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import { Effect, Layer } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import type { ApplicationAttributes } from "../src/Application.ts";
 import type { EnvironmentAttributes } from "../src/Environment.ts";
+import * as Dokploy from "../src/index.ts";
 import { encodeMarker } from "../src/internal/ProjectMarker.ts";
 import type { Project, ProjectAttributes } from "../src/Project.ts";
 import type { ProjectTag } from "../src/ProjectTag.ts";
+import { providers, Providers } from "../src/Providers.ts";
 import type { Tag, TagAttributes } from "../src/Tag.ts";
 import { DEFAULT_SWARM, DOCKER_APP_COLUMNS, fixtureReply, type Reply } from "./fakeDokploy.ts";
 import {
@@ -89,6 +96,30 @@ const listedProject = (projectId: string) => ({
   env: "",
   projectTags: [],
   environments: [],
+});
+
+describe("providers()", () => {
+  it.effect("holds a provider for every resource the package exports, and no other", () =>
+    Effect.gen(function* () {
+      const exported = Object.values(Dokploy).flatMap((value) => {
+        const type = (value as { readonly Type?: unknown }).Type;
+        return typeof type === "string" ? [type] : [];
+      });
+      const collection = yield* Providers;
+      expect(Object.keys(collection.providers).toSorted()).toEqual(exported.toSorted());
+      for (const type of exported) expect(collection.get(type)).toBeDefined();
+    }).pipe(
+      Effect.provide(
+        providers().pipe(
+          Layer.provide(
+            Layer.mergeAll(NodeServices.layer, AuthProvidersLive, SecureRandom.layerWebCrypto),
+          ),
+        ),
+      ),
+      Effect.provideService(Stack, { name: "test-stack", resources: {} } as never),
+      Effect.provideService(Stage, "test"),
+    ),
+  );
 });
 
 describe("diff on a stored object reported gone", () => {

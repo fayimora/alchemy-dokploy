@@ -5,22 +5,30 @@ import { Layer } from "effect";
 import { Application, ApplicationProvider } from "./Application.ts";
 import { DokployAuth } from "./AuthProvider.ts";
 import { Backup, BackupProvider } from "./Backup.ts";
+import { BitbucketConnection, BitbucketConnectionProvider } from "./BitbucketConnection.ts";
+import { Certificate, CertificateProvider } from "./Certificate.ts";
 import { Compose, ComposeProvider } from "./Compose.ts";
 import { fromAuthProvider } from "./Credentials.ts";
 import { Destination, DestinationProvider } from "./Destination.ts";
 import { Domain, DomainProvider } from "./Domain.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
+import { GiteaConnection, GiteaConnectionProvider } from "./GiteaConnection.ts";
+import { GitHubConnection, GitHubConnectionProvider } from "./GitHubConnection.ts";
+import { GitLabConnection, GitLabConnectionProvider } from "./GitLabConnection.ts";
 import { Target } from "./internal/Target.ts";
 import { transport } from "./internal/Transport.ts";
 import { MariaDB, MariaDBProvider } from "./MariaDB.ts";
 import { Mongo, MongoProvider } from "./Mongo.ts";
 import { MySQL, MySQLProvider } from "./MySQL.ts";
 import { Network, NetworkProvider } from "./Network.ts";
+import { Notification, NotificationProvider } from "./Notification.ts";
 import { Postgres, PostgresProvider } from "./Postgres.ts";
 import { Project, ProjectProvider } from "./Project.ts";
 import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
 import { Redis, RedisProvider } from "./Redis.ts";
+import { Registry, RegistryProvider } from "./Registry.ts";
 import { Schedule, ScheduleProvider } from "./Schedule.ts";
+import { SshKey, SshKeyProvider } from "./SshKey.ts";
 import { Tag, TagProvider } from "./Tag.ts";
 import { VolumeBackup, VolumeBackupProvider } from "./VolumeBackup.ts";
 
@@ -70,6 +78,14 @@ export const providers = () =>
       Backup,
       VolumeBackup,
       Network,
+      SshKey,
+      Registry,
+      Certificate,
+      Notification,
+      GiteaConnection,
+      GitLabConnection,
+      BitbucketConnection,
+      GitHubConnection,
     ]),
   ).pipe(
     Layer.provide(
@@ -91,6 +107,14 @@ export const providers = () =>
         BackupProvider(),
         VolumeBackupProvider(),
         NetworkProvider(),
+        SshKeyProvider(),
+        RegistryProvider(),
+        CertificateProvider(),
+        NotificationProvider(),
+        GiteaConnectionProvider(),
+        GitLabConnectionProvider(),
+        BitbucketConnectionProvider(),
+        GitHubConnectionProvider(),
       ),
     ),
     Layer.provideMerge(apiClients()),
