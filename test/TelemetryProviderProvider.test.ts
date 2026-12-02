@@ -403,6 +403,66 @@ describe("TelemetryProvider updates", () => {
   );
 });
 
+describe("TelemetryProvider credentials at a new destination", () => {
+  test.provider("refuses another endpoint origin with the same key", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const moved = loki({ endpoint: "http://127.0.0.2:1/loki" });
+      const error = yield* Effect.flip(stack.deploy(declare(moved)));
+      expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderCredentialAtNewUrl" });
+      expect(JSON.stringify(error) + String(error.message)).not.toContain("127.0.0");
+      expect(writes()).toHaveLength(2);
+      // A new key, or the explicit opt-in, goes through.
+      yield* stack.deploy(declare({ ...moved, reuseCredentialAtNewUrl: true }));
+      yield* stack.deploy(
+        declare(loki({ endpoint: "http://127.0.0.3:1/loki", apiKey: secret("new") })),
+      );
+      expect(writes()).toHaveLength(4);
+    }),
+  );
+
+  test.provider("refuses another Datadog site with the same key", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(datadog({ site: "datadoghq.com" })));
+      const error = yield* Effect.flip(stack.deploy(declare(datadog({ site: "datadoghq.eu" }))));
+      expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderCredentialAtNewUrl" });
+      expect(writes()).toHaveLength(2);
+    }),
+  );
+
+  test.provider("compares with where a write whose answer was lost sent the key", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("telemetryProvider.update", appliedThenLost);
+      yield* Effect.flip(
+        stack.deploy(declare(loki({ endpoint: "http://127.0.0.2:1/loki", apiKey: secret("b") }))),
+      );
+      // Dokploy may hold the first key at the first origin or the second
+      // key at the second: neither moves without a new key.
+      const error = yield* Effect.flip(
+        stack.deploy(declare(loki({ endpoint: "http://127.0.0.2:1/loki" }))),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderCredentialAtNewUrl" });
+    }),
+  );
+
+  test.provider("refuses the same key at a new origin for a provider made again", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.telemetry.clear();
+      const error = yield* Effect.flip(
+        stack.deploy(declare(loki({ endpoint: "http://127.0.0.2:1/loki" }))),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderCredentialAtNewUrl" });
+      expect(writes()).toHaveLength(2);
+    }),
+  );
+});
+
 describe("TelemetryProvider bound to an agent", () => {
   test.provider("renames a bound provider, and refuses a change to what it ships", (stack) =>
     Effect.gen(function* () {
@@ -412,7 +472,7 @@ describe("TelemetryProvider bound to an agent", () => {
       const renamed = yield* stack.deploy(declare(loki({ name: "alchemy-test-renamed" })));
       expect(renamed.name).toBe("alchemy-test-renamed");
       for (const change of [
-        loki({ name: "alchemy-test-renamed", endpoint: "http://127.0.0.1:2/loki" }),
+        loki({ name: "alchemy-test-renamed", endpoint: "http://127.0.0.1:1/loki2" }),
         loki({ name: "alchemy-test-renamed", apiKey: secret("rotated") }),
         loki({ name: "alchemy-test-renamed", enabled: false }),
         loki({

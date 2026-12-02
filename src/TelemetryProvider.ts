@@ -4,6 +4,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
+import type { ResourceState } from "alchemy/State";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as TelemetryApi from "./api/telemetryProvider.ts";
 import {
@@ -60,6 +61,13 @@ export interface TelemetryProviderProps {
   extraConfig?: Readonly<Record<string, string>>;
   /** Default `true`. A disabled provider ships nothing. */
   enabled?: boolean;
+  /**
+   * Allow a change of where the credentials go (the endpoint's scheme,
+   * host or port, Datadog's `site`, or the type) that keeps the same
+   * `apiKey` and `apiSecret`. Without it such a change is refused, so a
+   * credential never follows a destination change alone. Default `false`.
+   */
+  reuseCredentialAtNewUrl?: boolean;
 }
 
 export interface TelemetryProviderAttributes {
@@ -85,6 +93,23 @@ export interface TelemetryProviderAttributes {
    * the row may hold no marker.
    */
   extraConfigReset?: boolean;
+  /**
+   * Where the credentials may sit: each destination a write sent them to
+   * since the last write Dokploy confirmed, with their SHA-256 digest. A
+   * declared destination is compared with these, never with the props,
+   * which the engine records before they are applied.
+   */
+  keySentTo?: ReadonlyArray<KeySent>;
+}
+
+/**
+ * The SHA-256 digests of a destination a write sent credentials to (an
+ * endpoint's origin, Datadog's site, or the type's own service) and of
+ * the credentials.
+ */
+export interface KeySent {
+  readonly destinationDigest: string;
+  readonly keyDigest: string;
 }
 
 /**
@@ -95,6 +120,7 @@ export interface TelemetryProviderAttributes {
 interface TelemetryProviderAttempt {
   readonly attempt: string;
   readonly target: TargetStamp;
+  readonly keySentTo: ReadonlyArray<KeySent>;
   readonly telemetryProviderId?: undefined;
   readonly markerValue?: undefined;
   readonly extraConfigReset?: undefined;
@@ -187,6 +213,21 @@ export class TelemetryProviderUnsupported extends Data.TaggedError(
       case "role":
         return "A Dokploy telemetry provider needs an owner's or an admin's API key. Nothing was written.";
     }
+  }
+}
+
+/**
+ * The declared destination differs from the one the credentials were last
+ * sent to, with the same `apiKey` and `apiSecret`. Nothing was written.
+ * Neither destination is named, since the endpoint is kept out of errors.
+ */
+export class TelemetryProviderCredentialAtNewUrl extends Data.TaggedError(
+  "Dokploy.TelemetryProviderCredentialAtNewUrl",
+)<{
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `The Dokploy telemetry provider of ${this.fqn} moves to another endpoint origin, Datadog site or type with the same credentials, which would ship them to the new destination. Nothing was written. Declare the credentials for the new destination in the same change, or set reuseCredentialAtNewUrl: true.`;
   }
 }
 
@@ -425,6 +466,7 @@ interface Desired {
   readonly apiSecret?: Redacted.Redacted<string>;
   readonly extraConfig: Readonly<Record<string, string>>;
   readonly enabled: boolean;
+  readonly reuseCredentialAtNewUrl: boolean;
 }
 
 /** Signals in Dokploy's order, which is the order it stores them in. */
@@ -482,8 +524,10 @@ export const checkProps = Effect.fn(function* (props: TelemetryProviderProps) {
     if (!isText(value)) return yield* invalid(`extraConfig.${key}`, "must be a non-empty string.");
     if (key === "site") yield* checkSite(value);
   }
-  if (props.enabled !== undefined && typeof props.enabled !== "boolean") {
-    return yield* invalid("enabled", "must be a boolean.");
+  for (const field of ["enabled", "reuseCredentialAtNewUrl"] as const) {
+    if (props[field] !== undefined && typeof props[field] !== "boolean") {
+      return yield* invalid(field, "must be a boolean.");
+    }
   }
   const settings = extraConfig as Readonly<Record<string, string>>;
   const missing = [
@@ -526,6 +570,7 @@ export const checkProps = Effect.fn(function* (props: TelemetryProviderProps) {
     ...(props.apiSecret === undefined ? {} : { apiSecret: props.apiSecret }),
     extraConfig: settings,
     enabled: props.enabled ?? true,
+    reuseCredentialAtNewUrl: props.reuseCredentialAtNewUrl ?? false,
   } satisfies Desired;
 });
 
@@ -654,6 +699,76 @@ const admit = Effect.fn(function* (stamp: TargetStamp) {
   }
 });
 
+/** Where a write of `desired` sends the credentials: the endpoint's origin, Datadog's site, or the type's service. */
+const destinationOf = (desired: Desired) => {
+  if (desired.endpoint !== undefined) return new URL(desired.endpoint).origin;
+  if (desired.providerType === "datadog") {
+    return `datadog site ${desired.extraConfig.site ?? "(default)"}`;
+  }
+  return desired.providerType;
+};
+
+/** Where a write of `desired` sends its credentials, and their digest; none without one. */
+const keySent = (desired: Desired): KeySent | undefined => {
+  if (desired.apiKey === undefined && desired.apiSecret === undefined) return undefined;
+  const values = [desired.apiKey, desired.apiSecret].map((value) =>
+    value === undefined ? null : Redacted.value(value),
+  );
+  return {
+    destinationDigest: digest(destinationOf(desired)),
+    keyDigest: digest(JSON.stringify(values)),
+  };
+};
+
+/** `sent` with where a write of `desired` sends the credentials, recorded before it is sent. */
+const sending = (sent: ReadonlyArray<KeySent> | undefined, desired: Desired) => {
+  const next = keySent(desired);
+  const others = (sent ?? []).filter(
+    (entry) =>
+      entry.destinationDigest !== next?.destinationDigest || entry.keyDigest !== next.keyDigest,
+  );
+  return next === undefined ? others : [...others, next];
+};
+
+/**
+ * Where the generations a replacement of the resource at `fqn` replaces
+ * sent the credentials, while that replacement, generation `instanceId`,
+ * runs. The engine passes the replacement no olds, so only the state row
+ * holds them.
+ */
+const replacedKeySentTo = Effect.fn(function* (fqn: string, instanceId: string) {
+  const row = yield* stateRow(fqn, TYPE);
+  if (row?.status !== "replacing" || row.instanceId !== instanceId) return undefined;
+  const sent: Array<KeySent> = [];
+  let old: ResourceState | undefined = row.old;
+  while (old !== undefined) {
+    sent.push(...((old.attr as Recorded | undefined)?.keySentTo ?? []));
+    old = old.status === "replacing" || old.status === "replaced" ? old.old : undefined;
+  }
+  return sent;
+});
+
+/**
+ * Fail before any write when the declared credentials may sit at another
+ * destination than the declared one: Dokploy would ship the stored ones
+ * there once the provider is bound.
+ */
+const refuseCredentialAtNewUrl = (
+  fqn: string,
+  sent: ReadonlyArray<KeySent> | undefined,
+  desired: Desired,
+) => {
+  const next = keySent(desired);
+  if (next === undefined || desired.reuseCredentialAtNewUrl) return Effect.void;
+  const elsewhere = sent?.some(
+    (entry) =>
+      entry.keyDigest === next.keyDigest && entry.destinationDigest !== next.destinationDigest,
+  );
+  return elsewhere === true
+    ? Effect.fail(new TelemetryProviderCredentialAtNewUrl({ fqn }))
+    : Effect.void;
+};
+
 const sameSecret = (a: unknown, b: unknown) =>
   a === undefined || b === undefined
     ? a === b
@@ -747,6 +862,7 @@ const converge = Effect.fn(function* (input: {
     target: current.target,
     markerValue: expected,
     ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
+    keySentTo: sending([], desired),
   };
   /** Send a write; a bound agent Dokploy could not rewrite is reported once `written` is in state. */
   const write = Effect.fn(function* (
@@ -907,6 +1023,12 @@ export const TelemetryProviderProvider = () =>
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
       yield* admit(stamp);
+      // Compared with where writes sent the credentials, never with the
+      // props the engine wrote into the row. A replacement that recorded
+      // nothing yet compares with the generations it replaces.
+      const sent = recorded?.keySentTo ?? (yield* replacedKeySentTo(fqn, instanceId));
+      yield* refuseCredentialAtNewUrl(fqn, sent, desired);
+      const keySentTo = sending(sent, desired);
       const owner = yield* currentOwner(fqn);
       const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       let current =
@@ -917,7 +1039,7 @@ export const TelemetryProviderProvider = () =>
       if (current === undefined && recorded !== undefined) {
         const found = yield* findAttempt(recorded);
         if (found !== undefined) {
-          current = { ...attributesOf(found, recorded), attempt: recorded.attempt };
+          current = { ...attributesOf(found, recorded), attempt: recorded.attempt, keySentTo };
           yield* checkpoint(current);
           created = true;
         }
@@ -926,7 +1048,7 @@ export const TelemetryProviderProvider = () =>
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = recorded?.attempt ?? randomUUID();
-        const attempt: TelemetryProviderAttempt = { attempt: token, target: stamp };
+        const attempt: TelemetryProviderAttempt = { attempt: token, target: stamp, keySentTo };
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) {
           return yield* new TelemetryProviderRepairNeedsDeploy({ fqn, step: "create" });
@@ -957,9 +1079,14 @@ export const TelemetryProviderProvider = () =>
           ...attributesOf(made, { target: stamp, credentials: credentialsOf(desired) }),
           ...(desired.endpoint === undefined ? {} : { endpointDigest: digest(desired.endpoint) }),
           attempt: token,
+          keySentTo,
         };
         yield* checkpoint(current);
         created = true;
+      } else if (!created) {
+        // Recorded before the write that sends the credentials.
+        current = { ...current, keySentTo };
+        yield* checkpoint(current);
       }
       const secretsChanged =
         created ||
