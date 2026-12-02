@@ -1,5 +1,5 @@
 import * as Test from "@alchemy.run/test/Vitest";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import * as Nuke from "alchemy/Nuke";
 import * as State from "alchemy/State";
 import { Cause, Context, Effect, Exit, Layer, Redacted } from "effect";
@@ -11,7 +11,7 @@ import {
   type ApplicationProps,
 } from "../src/Application.ts";
 import type { Compose } from "../src/Compose.ts";
-import { liveSource, refsOf, sourceChange } from "../src/internal/Source.ts";
+import { gitRollout, liveSource, refsOf, sourceChange } from "../src/internal/Source.ts";
 import { Tag } from "../src/Tag.ts";
 import { instance, provide, providerOf, providersLayer } from "./providerHarness.ts";
 
@@ -483,6 +483,28 @@ const supported = {
   rollbackRegistryId: null,
   buildServerId: null,
 } as const;
+
+describe("gitRollout", () => {
+  it.effect("records a Git URL's rollout in the shape it had before other sources", () =>
+    Effect.gen(function* () {
+      const url = "https://gitea.invalid/alchemy-test/repo.git";
+      const desired = yield* desiredOf({ type: "git", url, branch: "main", build });
+      const rollout = gitRollout(desired.git!, false, null);
+      expect(rollout).toEqual({
+        url,
+        branch: "main",
+        buildPath: "/",
+        submodules: false,
+        build: DOCKERFILE,
+        envFile: false,
+        revision: null,
+      });
+      expectTypeOf(rollout.branch).toEqualTypeOf<string>();
+      expectTypeOf(rollout.envFile).toEqualTypeOf<boolean>();
+      if (rollout.type === undefined) expectTypeOf(rollout.url).toEqualTypeOf<string>();
+    }),
+  );
+});
 
 describe("liveSource", () => {
   it("hides a registry URL a write would refuse, which may hold a credential", () => {

@@ -66,13 +66,47 @@ export interface GitSource {
   readonly registryId: string | null;
 }
 
+/** What a rollout of any build source built besides its repository. */
+interface RolloutBuild {
+  readonly branch: string;
+  readonly buildPath: string;
+  readonly submodules: boolean;
+  readonly build: ApplicationBuild;
+  /** Whether the build writes the env to a `.env` file. */
+  readonly envFile: boolean;
+  readonly revision: string | null;
+  /** Present only when the built image is pushed to a registry. */
+  readonly registryId?: string;
+}
+
 /**
  * What a rollout of a build source built: the repository, branch, build
- * path, submodules, build, env-file setting, opaque revision, SSH key and
- * push registry. A Git URL's has no `type`, and the key and registry are
- * present only when set.
+ * path, submodules, build, env-file setting and opaque revision, with the
+ * push registry when set. A Git URL's has no `type`, as before other
+ * sources were supported, and its SSH key only when set.
  */
-export type GitRollout = Readonly<Record<string, unknown>>;
+export type GitRollout =
+  | (RolloutBuild & { readonly type?: never; readonly url: string; readonly sshKeyId?: string })
+  | (RolloutBuild & {
+      readonly type: "gitea";
+      readonly giteaId: string;
+      readonly owner: string;
+      readonly repository: string;
+    })
+  | (RolloutBuild & {
+      readonly type: "gitlab";
+      readonly gitlabId: string;
+      readonly projectId: number;
+      readonly pathNamespace: string;
+      readonly owner: string;
+      readonly repository: string;
+    })
+  | (RolloutBuild & {
+      readonly type: "github";
+      readonly githubId: string;
+      readonly owner: string;
+      readonly repository: string;
+    });
 
 /** A build source, checked and in the form Dokploy stores it. */
 export interface DesiredGit extends GitSource {
@@ -542,22 +576,19 @@ const dockerSourceOf = (credentials: DesiredCredentials | undefined): Applicatio
       };
 
 /** The rollout component of a build source. */
-export const gitRollout = (
-  git: GitSource,
-  envFile: boolean,
-  revision: string | null,
-): GitRollout => ({
-  ...(git.repo.type === "git" ? {} : { type: git.repo.type }),
-  ...repoKeys(git.repo),
-  branch: git.branch,
-  buildPath: git.buildPath,
-  submodules: git.submodules,
-  build: buildOf(git.build),
-  envFile,
-  revision,
-  ...sshKeyOf(git.repo),
-  ...registryOf(git.registryId),
-});
+export const gitRollout = (git: GitSource, envFile: boolean, revision: string | null): GitRollout =>
+  ({
+    ...(git.repo.type === "git" ? {} : { type: git.repo.type }),
+    ...repoKeys(git.repo),
+    branch: git.branch,
+    buildPath: git.buildPath,
+    submodules: git.submodules,
+    build: buildOf(git.build),
+    envFile,
+    revision,
+    ...sshKeyOf(git.repo),
+    ...registryOf(git.registryId),
+  }) as GitRollout;
 
 const OTHER: ApplicationSource = { type: "other" };
 
