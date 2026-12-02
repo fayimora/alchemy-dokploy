@@ -1,0 +1,55 @@
+{
+  "operation": "auth.sign-in.email",
+  "variant": "probe-user",
+  "method": "POST",
+  "path": "/api/auth/sign-in/email",
+  "request": {
+    "email": "alchemy-test-org-a-p1-bdefde52@example.com",
+    "password": "canary-<redacted>A1"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 469,
+  "kept": [
+    "$.redirect",
+    "$.user.email",
+    "$.user.role",
+    "$.user.emailVerified",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "redirect": false,
+    "user": {
+      "email": "alchemy-test-org-a-p1-bdefde52@example.com",
+      "role": "user",
+      "emailVerified": true
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.redirect": "boolean",
+    "$.token": "string",
+    "$.user": "object",
+    "$.user.name": "string",
+    "$.user.email": "string",
+    "$.user.emailVerified": "boolean",
+    "$.user.image": "null",
+    "$.user.createdAt": "string",
+    "$.user.updatedAt": "string",
+    "$.user.twoFactorEnabled": "boolean",
+    "$.user.role": "string",
+    "$.user.banned": "null",
+    "$.user.banReason": "null",
+    "$.user.banExpires": "null",
+    "$.user.allowImpersonation": "boolean",
+    "$.user.lastName": "string",
+    "$.user.enableEnterpriseFeatures": "boolean",
+    "$.user.isValidEnterpriseLicense": "boolean",
+    "$.user.id": "string"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "operation": "organization.active",
+  "variant": "suite-key",
+  "method": "GET",
+  "path": "/api/organization.active",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 216,
+  "kept": ["$.id"],
+  "sample": {
+    "id": "Q0rhyolKxNbedLPQkai8I"
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.name": "string",
+    "$.slug": "null",
+    "$.logo": "null",
+    "$.createdAt": "string",
+    "$.metadata": "null",
+    "$.defaultRole": "null",
+    "$.ownerId": "string"
+  }
+}

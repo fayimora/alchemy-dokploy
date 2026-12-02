@@ -1,0 +1,53 @@
+{
+  "operation": "organization.inviteMember",
+  "variant": "after-remove",
+  "method": "POST",
+  "path": "/api/organization.inviteMember",
+  "request": {
+    "email": "alchemy-test-org-a-invitee-90ffef35@example.com",
+    "role": "member"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 303,
+  "kept": [
+    "$.id",
+    "$.organizationId",
+    "$.email",
+    "$.role",
+    "$.status",
+    "$.expiresAt",
+    "$.createdAt",
+    "$.inviterId",
+    "$.teamId",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "id": "<invitation id>",
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "email": "alchemy-test-org-a-invitee-90ffef35@example.com",
+    "role": "member",
+    "status": "pending",
+    "expiresAt": "2026-12-04T15:04:35.000Z",
+    "createdAt": "2026-12-02T15:04:35.001Z",
+    "inviterId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
+    "teamId": null
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.organizationId": "string",
+    "$.email": "string",
+    "$.role": "string",
+    "$.status": "string",
+    "$.expiresAt": "string",
+    "$.inviterId": "string",
+    "$.teamId": "null",
+    "$.createdAt": "string"
+  }
+}

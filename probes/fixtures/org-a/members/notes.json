@@ -1,0 +1,92 @@
+{
+  "part": "members",
+  "date": "2026-12-02",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q5",
+      "claim": "`organization.updateMemberRole` takes the member id and moves a member between `member` and `admin`; it refuses `owner`, a role that does not exist and the caller's own row. `user.assignPermissions` takes the user id and every permission field, replaces the member's permissions with what it is sent, and keeps the server and Git provider lists empty without a license. An id that names no user in the organization, a member id included, answers 200 and writes nothing.",
+      "verdict": "confirmed",
+      "evidence": "Roles, on a probe member, with the suite key. To `admin`: 200 with `true` (`members/organization.updateMemberRole.admin.json`), read back `admin`; back to `member`: 200 with `true`, read back `member`; to `owner`: 403 `The owner role is nontransferable` (`members/organization.updateMemberRole.owner.json`); to a role that does not exist: 404 `Custom role \"alchemy-test-org-a-no-such-role\" not found` (`members/organization.updateMemberRole.unknown-role.json`); an id that names nothing: 404 `Member not found` (`members/organization.updateMemberRole.not-found.json`); the user id in place of the member id: 404 `Member not found` (`members/organization.updateMemberRole.user-id.json`), role then `member`. The caller's own row is in Q6. Permissions. `{id, canCreateProjects: true}` alone: 400 `Input validation failed`, 15 fields missing (`members/user.assignPermissions.one-flag.json`). Every field, with only `canCreateProjects` on: 200 with an empty body (`members/user.assignPermissions.all-fields.json`), read back `canCreateProjects` `true`. Every field again, with only `canAccessToAPI` on and lists naming a project, a server and a Git provider that do not exist (200 with an empty body): `canCreateProjects` `false`, `canAccessToAPI` `true`, `accessedProjects` `[\"alchemy-test-org-a-project\"]`, `accessedServers` `[]`, `accessedGitProviders` `[]` (`members/user.all.after-assign-permissions.json`). The member id in place of the user id: 200 with an empty body (`members/user.assignPermissions.member-id.json`), `canDeleteProjects` then `false`. A user id that names nothing: 200 with an empty body (`members/user.assignPermissions.not-found.json`). Every field off: 200 with an empty body, `accessedProjects` then `[]`."
+    },
+    {
+      "id": "Q3",
+      "claim": "An API key acts in the organization in its own `metadata.organizationId`: every router that takes no organization id reads that one, and neither `organization.setDefault` nor Better Auth's `set-active` moves a key, while a session cookie follows them. A key can mint a key for any other organization its user belongs to.",
+      "verdict": "confirmed",
+      "evidence": "A probe admin of the suite organization, signed in with its password (200 with an object, `members/auth.sign-in.email.probe-user.json`), minted a key bound to the suite organization with its session cookie (200 with an object, `members/user.createApiKey.session-cookie.json`), created an organization with that key (200 with an object, owner is the probe user: yes, `members/organization.create.admin-member.json`) and, with the same key, minted a key bound to the new organization (200 with an object, `members/user.createApiKey.minted-by-key.json`). Active organization as `organization.active` reports it, for the first key and for the session cookie: at first the suite organization and the suite organization. After `organization.setDefault` to the new organization (200 with an object, `members/organization.setDefault.json`): the key the suite organization, and its `project.all` does not list the new organization's project; the cookie the suite organization. After Better Auth's `/organization/set-active` with the cookie (200 with an object, `members/auth.organization.set-active.json`): the cookie the new organization, the key the suite organization, and the key's `user.get` answers for the suite organization."
+    },
+    {
+      "id": "Q4",
+      "claim": "On self-hosted a member is added in two ways: `user.createUserWithCredentials` creates a new account and its membership at once and answers `userId` (not the member id), refusing an existing email and the `owner` role. It checks neither the password's strength nor that the role exists. An existing account joins through an invitation it accepts with its own session through Better Auth. Either way the member row is found in `user.all` by `userId`.",
+      "verdict": "confirmed",
+      "evidence": "Direct create with the suite key. No fields: 400 `Input validation failed`, failing `email`, `password`, `role` (`members/user.createUserWithCredentials.missing-fields.json`); a password with no upper case letter: 200 with an object (`members/user.createUserWithCredentials.weak-password.json`), a user that was removed at once; role `owner`: 403 `Cannot create a user with the owner role` (`members/user.createUserWithCredentials.owner-role.json`); role `admin`: 200 with an object, keys `userId`, `email`, `role`, role `admin` (`members/user.createUserWithCredentials.json`); an email that already has an account: 400 `This email already has an account. Use the invitation link flow for existing users.` (`members/user.createUserWithCredentials.existing-email.json`); a role that does not exist: 200 with an object (`members/user.createUserWithCredentials.unknown-role.json`), and the member row holds role `alchemy-test-org-a-no-such-role`; that user was removed at once too. `user.all` lists the new rows with `id` (the member id), `userId`, `role`, `isDefault` `true`, every flag off, and the user with `emailVerified` `true` (`members/user.all.json`). `user.one` by user id: 200 with an object (`members/user.one.json`); by member id: 404 `User not found in this organization` (`members/user.one.member-id.json`). Invitation. A key bound to the probe admin's organization invited the second probe user, who already had an account, as `admin` (200 with an object, `members/organization.inviteMember.existing-user.json`). Signed in, the invitee saw it in `user.getInvitations` (200 with an array of 1, `members/user.getInvitations.json`) and accepted it with Better Auth's `/organization/accept-invitation`: 200 with an object, keys `invitation`, `member` (`members/auth.organization.accept-invitation.json`). `user.all` in that organization then lists the invitee with role `admin` (`members/user.all.invited-organization.json`), and the invitation's status is `accepted`."
+    },
+    {
+      "id": "Q6",
+      "claim": "Better Auth's `/organization/remove-member` (session cookie only) deletes just the membership; the account stays, and its keys for that organization stay on the user but stop working. `user.remove` deletes the global account with its keys and the organizations it owns, and refuses the owner, an admin removing themselves and a user outside the caller's organization.",
+      "verdict": "confirmed",
+      "evidence": "Refusals. The probe admin's own role change through its key: 403 `You cannot change your own role` (`members/organization.updateMemberRole.own-role.json`). Deleting the only organization the probe admin owns: 403 `You must maintain at least one organization where you are the owner` (`members/organization.delete.last-owned-organization.json`). With a key of the invited admin of that organization: `user.remove` of the owner 403 `You cannot delete the organization owner` (`members/user.remove.owner.json`); of itself 403 `Admins cannot delete themselves. Ask the owner or another admin.` (`members/user.remove.own-admin.json`); `updateMemberRole` on the owner 403 `The owner role is nontransferable` (`members/organization.updateMemberRole.owner-target.json`). The suite key changing that member's role in another organization: 403 `You are not allowed to update this member's role` (`members/organization.updateMemberRole.other-organization.json`). `user.remove` of a user outside the caller's organization: 404 `Target user is not a member of this organization` (`members/user.remove.not-a-member.json`). Membership removal with Better Auth: the invited admin removing the owner 400 `You cannot leave the organization as the only owner` (`members/auth.organization.remove-member.owner.json`); the owner removing the invited admin 200 with an object, keys `member` (`members/auth.organization.remove-member.json`). Afterwards that user's key for the organization answered 401 `Unauthorized` (`members/user.get.membership-removed.json`) while Better Auth's `/api-key/list` with its cookie (200 with an object) still lists it: yes; `user.all` there no longer lists the user: yes; the account is still a member of the suite organization: yes. Global removal. A member without `canAccessToAPI` minting a key: 401 `unauthorized to access resource \"api\"` (`members/user.createApiKey.member-without-api-access.json`); with it, a key answered 200 with an object. `user.remove` of that member with the suite key: 200 with an empty body (`members/user.remove.json`); its key then answered 401 `Unauthorized` (`members/user.get.key-of-removed-user.json`), its session cookie 401 `Unauthorized`, signing in again 401 `Invalid email or password` (`members/auth.sign-in.email.removed-user.json`), and `user.all` lists it: no. `user.remove` of the probe admin, which owned an organization with a project (`project.one` 200 with an object before): 200 with an empty body; its key for that organization then answered 401 `Unauthorized`, and `user.checkUserOrganizations` for the user removed from that organization answered 200 with `1`. The last probe user: 200 with an empty body."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Active organization",
+      "items": [
+        {
+          "topic": "Where each router reads the organization",
+          "evidence": "From source: for an API key Dokploy's request context sets `activeOrganizationId` from the key's `metadata.organizationId` and refuses the key (401) when its user is not a member there. For a session cookie it uses the session's active organization, or, when none is set, the user's default membership (`isDefault`, then the newest). Every procedure reads `ctx.session.activeOrganizationId` except `organization.one`, `update`, `delete` and `setDefault`, which take `organizationId`, `organization.all`, which lists every organization the user is a member of, and `user.createApiKey`, which takes `metadata.organizationId`. No tRPC procedure changes a key's metadata, and Better Auth's `/api-key/update` is disabled."
+        }
+      ]
+    },
+    {
+      "name": "Members",
+      "items": [
+        {
+          "topic": "What user.remove deletes",
+          "evidence": "From source: on self-hosted `user.remove` deletes the `user` row. Accounts, sessions, API keys, memberships, invitations the user sent and the organizations it owns (`organization.ownerId`) go by foreign-key cascade, and each owned organization takes its projects and every other organization-scoped row with it, in every organization the user belonged to, not only the caller's. On Dokploy Cloud it answers `true` and deletes nothing. The checks are: caller is owner or admin, target is a member of the caller's organization and not its owner, an admin cannot remove themselves and only the owner removes an admin."
+        },
+        {
+          "topic": "Membership removal",
+          "evidence": "From source: Dokploy has no tRPC procedure that removes a membership; its UI calls Better Auth's `/organization/remove-member`, which needs a session cookie and an `Origin` header the instance trusts. Better Auth checks the caller's role in that organization and refuses to remove the owner."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "notification.all",
+    "organization.active",
+    "organization.all",
+    "organization.allInvitations",
+    "organization.create",
+    "organization.delete",
+    "organization.inviteMember",
+    "organization.one",
+    "organization.setDefault",
+    "organization.updateMemberRole",
+    "project.all",
+    "project.create",
+    "project.one",
+    "tag.all",
+    "user.all",
+    "user.assignPermissions",
+    "user.checkUserOrganizations",
+    "user.createApiKey",
+    "user.createUserWithCredentials",
+    "user.get",
+    "user.getInvitations",
+    "user.one",
+    "user.remove"
+  ],
+  "authPaths": [
+    "/api-key/list",
+    "/organization/accept-invitation",
+    "/organization/remove-member",
+    "/organization/set-active",
+    "/sign-in/email"
+  ],
+  "sdk": [
+    "`user.assignPermissions` requires `id` and all 16 permission fields, as Dokploy does: `{id, canCreateProjects: true}` alone answered 400 `Input validation failed` (Q5)",
+    "`user.createUserWithCredentials` answers `userId`, `email`, `role`, and the SDK has no response type for it (Q4)"
+  ],
+  "cleanup": "Rows named `alchemy-test-*` left: `project.all` 0, `tag.all` 0, `organization.all` 0, `user.all` 0, `organization.allInvitations` 0, `notification.all` 0, `user.get apiKeys` 0 (`members/*.after-cleanup.json`). The final sweep removed 0 user(s), 0 invitation(s), 0 notification channel(s), 0 organization(s) and 0 key(s) of the suite user. The suite key still answers `user.get` as the owner of the recorded organization, whose name still holds the marker, with the same keys as before the run: yes."
+}

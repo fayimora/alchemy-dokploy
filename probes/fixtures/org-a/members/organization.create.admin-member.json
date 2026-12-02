@@ -1,0 +1,49 @@
+{
+  "operation": "organization.create",
+  "variant": "admin-member",
+  "method": "POST",
+  "path": "/api/organization.create",
+  "request": {
+    "name": "alchemy-test-org-a-d-2aab8b47"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 220,
+  "kept": [
+    "$.id",
+    "$.name",
+    "$.slug",
+    "$.logo",
+    "$.createdAt",
+    "$.metadata",
+    "$.defaultRole",
+    "$.ownerId",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "id": "12oKfVV0h-yFp_JJGU0Ch",
+    "name": "alchemy-test-org-a-d-2aab8b47",
+    "slug": "E3S32C-nIh4v0aioPXfW5",
+    "logo": null,
+    "createdAt": "2026-12-02T15:04:15.579Z",
+    "metadata": null,
+    "defaultRole": null,
+    "ownerId": "iiFfZDcTOJfHuIquNpJlc"
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.name": "string",
+    "$.slug": "string",
+    "$.logo": "null",
+    "$.createdAt": "string",
+    "$.metadata": "null",
+    "$.defaultRole": "null",
+    "$.ownerId": "string"
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "operation": "organization.one",
+  "variant": "after-delete",
+  "method": "GET",
+  "path": "/api/organization.one",
+  "request": {
+    "organizationId": "2JH-2z33ir-HnXlv6hhM6"
+  },
+  "status": 403,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 161,
+  "kept": [
+    "$.id",
+    "$.name",
+    "$.slug",
+    "$.logo",
+    "$.createdAt",
+    "$.metadata",
+    "$.defaultRole",
+    "$.ownerId",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "message": "You are not a member of this organization",
+    "code": "FORBIDDEN",
+    "data": {
+      "code": "FORBIDDEN",
+      "httpStatus": 403,
+      "path": "organization.one"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

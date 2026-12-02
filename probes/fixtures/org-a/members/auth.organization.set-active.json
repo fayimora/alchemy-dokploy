@@ -1,0 +1,34 @@
+{
+  "operation": "auth.organization.set-active",
+  "method": "POST",
+  "path": "/api/auth/organization/set-active",
+  "request": {
+    "organizationId": "12oKfVV0h-yFp_JJGU0Ch"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 167,
+  "kept": [
+    "$.id",
+    "$.name",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "id": "12oKfVV0h-yFp_JJGU0Ch",
+    "name": "alchemy-test-org-a-d-2aab8b47"
+  },
+  "fields": {
+    "$": "object",
+    "$.name": "string",
+    "$.slug": "string",
+    "$.logo": "null",
+    "$.createdAt": "string",
+    "$.metadata": "null",
+    "$.id": "string"
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "operation": "user.createApiKey",
+  "variant": "long-name",
+  "method": "POST",
+  "path": "/api/user.createApiKey",
+  "request": {
+    "name": "alchemy-test-org-a-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "metadata": {
+      "organizationId": "Q0rhyolKxNbedLPQkai8I"
+    },
+    "rateLimitEnabled": false
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 364,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "user.createApiKey",
+      "zodError": {
+        "fieldErrors": {
+          "name": ["Name must be at most 32 characters"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.name": "array",
+    "$.data.zodError.fieldErrors.name[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].origin": "string",
+    "$.issues[].code": "string",
+    "$.issues[].maximum": "number",
+    "$.issues[].inclusive": "boolean",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

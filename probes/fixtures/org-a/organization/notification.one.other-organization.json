@@ -1,0 +1,42 @@
+{
+  "operation": "notification.one",
+  "variant": "other-organization",
+  "method": "GET",
+  "path": "/api/notification.one",
+  "request": {
+    "notificationId": "IeVxuncihGwqVccUUVhz9"
+  },
+  "status": 401,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 176,
+  "kept": [
+    "$.notificationId",
+    "$.name",
+    "$.organizationId",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "message": "You are not authorized to access this notification",
+    "code": "UNAUTHORIZED",
+    "data": {
+      "code": "UNAUTHORIZED",
+      "httpStatus": 401,
+      "path": "notification.one"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

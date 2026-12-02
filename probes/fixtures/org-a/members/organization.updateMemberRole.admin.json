@@ -1,0 +1,19 @@
+{
+  "operation": "organization.updateMemberRole",
+  "variant": "admin",
+  "method": "POST",
+  "path": "/api/organization.updateMemberRole",
+  "request": {
+    "memberId": "RKrGOl3bueL1DVSPHtFLV",
+    "role": "admin"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

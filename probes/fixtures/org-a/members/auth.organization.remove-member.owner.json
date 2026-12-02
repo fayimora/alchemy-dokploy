@@ -1,0 +1,24 @@
+{
+  "operation": "auth.organization.remove-member",
+  "variant": "owner",
+  "method": "POST",
+  "path": "/api/auth/organization/remove-member",
+  "request": {
+    "memberIdOrEmail": "0UGUs2zOHJqg_twpAeGms",
+    "organizationId": "12oKfVV0h-yFp_JJGU0Ch"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 126,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "You cannot leave the organization as the only owner",
+    "code": "YOU_CANNOT_LEAVE_THE_ORGANIZATION_AS_THE_ONLY_OWNER"
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string"
+  }
+}

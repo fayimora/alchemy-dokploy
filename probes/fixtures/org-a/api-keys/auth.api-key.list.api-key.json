@@ -1,0 +1,21 @@
+{
+  "operation": "auth.api-key.list",
+  "variant": "api-key",
+  "method": "GET",
+  "path": "/api/auth/api-key/list",
+  "request": {},
+  "status": 401,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 48,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Unauthorized",
+    "code": "UNAUTHORIZED"
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string"
+  }
+}

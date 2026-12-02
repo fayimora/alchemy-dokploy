@@ -1,0 +1,57 @@
+{
+  "operation": "auth.organization.accept-invitation",
+  "method": "POST",
+  "path": "/api/auth/organization/accept-invitation",
+  "request": {
+    "invitationId": "<invitation id>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 467,
+  "kept": [
+    "$.invitation.id",
+    "$.invitation.status",
+    "$.invitation.role",
+    "$.member.id",
+    "$.member.organizationId",
+    "$.member.userId",
+    "$.member.role",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "invitation": {
+      "id": "<invitation id>",
+      "status": "accepted",
+      "role": "admin"
+    },
+    "member": {
+      "id": "5djDHQSaAdwd1nY1Z8YLpTGdNrbGL4LT",
+      "organizationId": "12oKfVV0h-yFp_JJGU0Ch",
+      "userId": "cHMX8lMXU83UkvXCXAjin",
+      "role": "admin"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.invitation": "object",
+    "$.invitation.organizationId": "string",
+    "$.invitation.email": "string",
+    "$.invitation.role": "string",
+    "$.invitation.status": "string",
+    "$.invitation.expiresAt": "string",
+    "$.invitation.createdAt": "string",
+    "$.invitation.inviterId": "string",
+    "$.invitation.id": "string",
+    "$.member": "object",
+    "$.member.organizationId": "string",
+    "$.member.userId": "string",
+    "$.member.role": "string",
+    "$.member.createdAt": "string",
+    "$.member.id": "string"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "operation": "user.assignPermissions",
+  "variant": "all-fields",
+  "method": "POST",
+  "path": "/api/user.assignPermissions",
+  "request": {
+    "id": "cHMX8lMXU83UkvXCXAjin",
+    "accessedProjects": [],
+    "accessedEnvironments": [],
+    "accessedServices": [],
+    "accessedGitProviders": [],
+    "accessedServers": [],
+    "canCreateProjects": true,
+    "canCreateServices": false,
+    "canDeleteProjects": false,
+    "canDeleteServices": false,
+    "canAccessToDocker": false,
+    "canAccessToTraefikFiles": false,
+    "canAccessToAPI": false,
+    "canAccessToSSHKeys": false,
+    "canAccessToGitProviders": false,
+    "canDeleteEnvironments": false,
+    "canCreateEnvironments": false
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": null,
+  "fields": {}
+}

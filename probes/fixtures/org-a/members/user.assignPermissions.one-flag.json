@@ -1,0 +1,193 @@
+{
+  "operation": "user.assignPermissions",
+  "variant": "one-flag",
+  "method": "POST",
+  "path": "/api/user.assignPermissions",
+  "request": {
+    "id": "cHMX8lMXU83UkvXCXAjin",
+    "canCreateProjects": true
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 3623,
+  "kept": [
+    "$",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "user.assignPermissions",
+      "zodError": {
+        "formErrors": [],
+        "fieldErrors": {
+          "accessedProjects": ["Invalid input: expected nonoptional, received undefined"],
+          "accessedEnvironments": ["Invalid input: expected nonoptional, received undefined"],
+          "accessedServices": ["Invalid input: expected nonoptional, received undefined"],
+          "accessedGitProviders": ["Invalid input: expected nonoptional, received undefined"],
+          "accessedServers": ["Invalid input: expected nonoptional, received undefined"],
+          "canCreateServices": ["Invalid input: expected nonoptional, received undefined"],
+          "canDeleteProjects": ["Invalid input: expected nonoptional, received undefined"],
+          "canDeleteServices": ["Invalid input: expected nonoptional, received undefined"],
+          "canAccessToDocker": ["Invalid input: expected nonoptional, received undefined"],
+          "canAccessToTraefikFiles": ["Invalid input: expected nonoptional, received undefined"],
+          "canAccessToAPI": ["Invalid input: expected nonoptional, received undefined"],
+          "canAccessToSSHKeys": ["Invalid input: expected nonoptional, received undefined"],
+          "canAccessToGitProviders": ["Invalid input: expected nonoptional, received undefined"],
+          "canDeleteEnvironments": ["Invalid input: expected nonoptional, received undefined"],
+          "canCreateEnvironments": ["Invalid input: expected nonoptional, received undefined"]
+        }
+      }
+    },
+    "issues": [
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["accessedProjects"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["accessedEnvironments"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["accessedServices"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["accessedGitProviders"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["accessedServers"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canCreateServices"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canDeleteProjects"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canDeleteServices"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canAccessToDocker"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canAccessToTraefikFiles"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canAccessToAPI"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canAccessToSSHKeys"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canAccessToGitProviders"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canDeleteEnvironments"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      },
+      {
+        "code": "invalid_type",
+        "expected": "nonoptional",
+        "path": ["canCreateEnvironments"],
+        "message": "Invalid input: expected nonoptional, received undefined"
+      }
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.accessedProjects": "array",
+    "$.data.zodError.fieldErrors.accessedProjects[]": "string",
+    "$.data.zodError.fieldErrors.accessedEnvironments": "array",
+    "$.data.zodError.fieldErrors.accessedEnvironments[]": "string",
+    "$.data.zodError.fieldErrors.accessedServices": "array",
+    "$.data.zodError.fieldErrors.accessedServices[]": "string",
+    "$.data.zodError.fieldErrors.accessedGitProviders": "array",
+    "$.data.zodError.fieldErrors.accessedGitProviders[]": "string",
+    "$.data.zodError.fieldErrors.accessedServers": "array",
+    "$.data.zodError.fieldErrors.accessedServers[]": "string",
+    "$.data.zodError.fieldErrors.canCreateServices": "array",
+    "$.data.zodError.fieldErrors.canCreateServices[]": "string",
+    "$.data.zodError.fieldErrors.canDeleteProjects": "array",
+    "$.data.zodError.fieldErrors.canDeleteProjects[]": "string",
+    "$.data.zodError.fieldErrors.canDeleteServices": "array",
+    "$.data.zodError.fieldErrors.canDeleteServices[]": "string",
+    "$.data.zodError.fieldErrors.canAccessToDocker": "array",
+    "$.data.zodError.fieldErrors.canAccessToDocker[]": "string",
+    "$.data.zodError.fieldErrors.canAccessToTraefikFiles": "array",
+    "$.data.zodError.fieldErrors.canAccessToTraefikFiles[]": "string",
+    "$.data.zodError.fieldErrors.canAccessToAPI": "array",
+    "$.data.zodError.fieldErrors.canAccessToAPI[]": "string",
+    "$.data.zodError.fieldErrors.canAccessToSSHKeys": "array",
+    "$.data.zodError.fieldErrors.canAccessToSSHKeys[]": "string",
+    "$.data.zodError.fieldErrors.canAccessToGitProviders": "array",
+    "$.data.zodError.fieldErrors.canAccessToGitProviders[]": "string",
+    "$.data.zodError.fieldErrors.canDeleteEnvironments": "array",
+    "$.data.zodError.fieldErrors.canDeleteEnvironments[]": "string",
+    "$.data.zodError.fieldErrors.canCreateEnvironments": "array",
+    "$.data.zodError.fieldErrors.canCreateEnvironments[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].expected": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

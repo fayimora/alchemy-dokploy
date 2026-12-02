@@ -1,0 +1,33 @@
+{
+  "operation": "organization.delete",
+  "variant": "last-owned-organization",
+  "method": "POST",
+  "path": "/api/organization.delete",
+  "request": {
+    "organizationId": "12oKfVV0h-yFp_JJGU0Ch"
+  },
+  "status": 403,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 190,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "You must maintain at least one organization where you are the owner",
+    "code": "FORBIDDEN",
+    "data": {
+      "code": "FORBIDDEN",
+      "httpStatus": 403,
+      "path": "organization.delete"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

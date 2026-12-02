@@ -1,0 +1,24 @@
+{
+  "operation": "auth.sign-in.email",
+  "variant": "removed-user",
+  "method": "POST",
+  "path": "/api/auth/sign-in/email",
+  "request": {
+    "email": "alchemy-test-org-a-p3-adff3ad2@example.com",
+    "password": "canary-<redacted>A1"
+  },
+  "status": 401,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 74,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Invalid email or password",
+    "code": "INVALID_EMAIL_OR_PASSWORD"
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string"
+  }
+}

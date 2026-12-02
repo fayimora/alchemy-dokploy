@@ -1,0 +1,34 @@
+{
+  "operation": "organization.inviteMember",
+  "variant": "existing-member",
+  "method": "POST",
+  "path": "/api/organization.inviteMember",
+  "request": {
+    "email": "alchemy-test-org-a-member-171ff656@example.com",
+    "role": "member"
+  },
+  "status": 409,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 172,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "User is already a member of this organization",
+    "code": "CONFLICT",
+    "data": {
+      "code": "CONFLICT",
+      "httpStatus": 409,
+      "path": "organization.inviteMember"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

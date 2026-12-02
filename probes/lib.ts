@@ -22,8 +22,9 @@ export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
  * probes/databases.ts the part from {@link DATABASES_HEADING},
  * probes/compose.ts the part from {@link COMPOSE_HEADING},
  * probes/backups.ts the part from {@link BACKUPS_HEADING},
- * probes/deps-b.ts the part from {@link DEPS_B_HEADING} and
- * probes/deps-a.ts the part from {@link DEPS_A_HEADING}; each keeps the
+ * probes/deps-b.ts the part from {@link DEPS_B_HEADING},
+ * probes/deps-a.ts the part from {@link DEPS_A_HEADING} and
+ * probes/org-a.ts the part from {@link ORG_A_HEADING}; each keeps the
  * others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
@@ -34,6 +35,7 @@ export const COMPOSE_HEADING = "## Compose probes";
 export const BACKUPS_HEADING = "## Backup probes";
 export const DEPS_B_HEADING = "## Notification and Git provider probes";
 export const DEPS_A_HEADING = "## SSH key, registry, certificate and server probes";
+export const ORG_A_HEADING = "## Organization, member, invitation and API key probes";
 
 export interface Results {
   readonly main: string;
@@ -45,6 +47,7 @@ export interface Results {
   readonly backups: string;
   readonly depsB: string;
   readonly depsA: string;
+  readonly orgA: string;
 }
 
 const PARTS = [
@@ -56,6 +59,7 @@ const PARTS = [
   ["backups", BACKUPS_HEADING],
   ["depsB", DEPS_B_HEADING],
   ["depsA", DEPS_A_HEADING],
+  ["orgA", ORG_A_HEADING],
 ] as const;
 
 /** The current `RESULTS.md`, split at the part headings. */
@@ -74,6 +78,7 @@ export const readResults = (): Results => {
       backups: "",
       depsB: "",
       depsA: "",
+      orgA: "",
     };
   }
   const starts = PARTS.map(([name, heading]) => {
@@ -97,6 +102,7 @@ export const readResults = (): Results => {
     backups: part("backups"),
     depsB: part("depsB"),
     depsA: part("depsA"),
+    orgA: part("orgA"),
   };
 };
 
@@ -112,6 +118,7 @@ export const joinResults = (results: Results): string =>
     results.backups,
     results.depsB,
     results.depsA,
+    results.orgA,
   ]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")
@@ -166,7 +173,7 @@ export const registerPublic = (value: string): void => {
 const SECRET_KEY = /token|secret|password|privatekey|apikey|^key$|hash/i;
 
 /** Remember every string under a credential-looking key, so no file can carry it. */
-const collectSecrets = (value: unknown, key = ""): void => {
+export const collectSecrets = (value: unknown, key = ""): void => {
   if (typeof value === "string") {
     if (SECRET_KEY.test(key) && value.length >= 8 && !publicValues.has(value)) {
       strictSecrets.add(value);

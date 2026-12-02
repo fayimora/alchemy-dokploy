@@ -1,0 +1,60 @@
+{
+  "operation": "user.getInvitations",
+  "method": "GET",
+  "path": "/api/user.getInvitations",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 524,
+  "kept": [
+    "$[].id",
+    "$[].organizationId",
+    "$[].email",
+    "$[].role",
+    "$[].status",
+    "$[].expiresAt",
+    "$[].createdAt",
+    "$[].inviterId",
+    "$[].teamId",
+    "$[].organization.name"
+  ],
+  "sample": [
+    {
+      "id": "<invitation id>",
+      "organizationId": "12oKfVV0h-yFp_JJGU0Ch",
+      "email": "alchemy-test-org-a-p2-b24fe279@example.com",
+      "role": "admin",
+      "status": "pending",
+      "expiresAt": "2026-12-04T15:04:16.271Z",
+      "createdAt": "2026-12-02T15:04:16.272Z",
+      "inviterId": "iiFfZDcTOJfHuIquNpJlc",
+      "teamId": null,
+      "organization": {
+        "name": "alchemy-test-org-a-d-2aab8b47"
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].id": "string",
+    "$[].organizationId": "string",
+    "$[].email": "string",
+    "$[].role": "string",
+    "$[].status": "string",
+    "$[].expiresAt": "string",
+    "$[].inviterId": "string",
+    "$[].teamId": "null",
+    "$[].createdAt": "string",
+    "$[].organization": "object",
+    "$[].organization.id": "string",
+    "$[].organization.name": "string",
+    "$[].organization.slug": "string",
+    "$[].organization.logo": "null",
+    "$[].organization.createdAt": "string",
+    "$[].organization.metadata": "null",
+    "$[].organization.defaultRole": "null",
+    "$[].organization.ownerId": "string"
+  }
+}

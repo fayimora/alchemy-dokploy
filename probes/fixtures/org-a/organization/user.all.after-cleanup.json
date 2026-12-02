@@ -1,0 +1,16 @@
+{
+  "operation": "user.all",
+  "variant": "after-cleanup",
+  "method": "GET",
+  "path": "/api/user.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 888783,
+  "kept": ["$[].userId", "$[].user.email"],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

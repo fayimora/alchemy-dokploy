@@ -1,0 +1,19 @@
+{
+  "operation": "user.get",
+  "variant": "rate-limited",
+  "method": "GET",
+  "path": "/api/user.get",
+  "request": {},
+  "status": 429,
+  "contentType": "application/json; charset=utf-8",
+  "emptyBody": false,
+  "bodyBytes": 33,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Rate limit exceeded"
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string"
+  }
+}

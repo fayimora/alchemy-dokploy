@@ -1,0 +1,19 @@
+{
+  "operation": "user.get",
+  "variant": "key-of-removed-user",
+  "method": "GET",
+  "path": "/api/user.get",
+  "request": {},
+  "status": 401,
+  "contentType": "application/json; charset=utf-8",
+  "emptyBody": false,
+  "bodyBytes": 26,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Unauthorized"
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string"
+  }
+}

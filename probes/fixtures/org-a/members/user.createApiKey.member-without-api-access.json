@@ -1,0 +1,36 @@
+{
+  "operation": "user.createApiKey",
+  "variant": "member-without-api-access",
+  "method": "POST",
+  "path": "/api/user.createApiKey",
+  "request": {
+    "name": "alchemy-test-org-a-p3",
+    "metadata": {
+      "organizationId": "Q0rhyolKxNbedLPQkai8I"
+    }
+  },
+  "status": 401,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 166,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "unauthorized to access resource \"api\"",
+    "code": "UNAUTHORIZED",
+    "data": {
+      "code": "UNAUTHORIZED",
+      "httpStatus": 401,
+      "path": "user.createApiKey"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

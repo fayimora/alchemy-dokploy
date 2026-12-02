@@ -1,0 +1,16 @@
+{
+  "operation": "auth.api-key.update",
+  "method": "POST",
+  "path": "/api/auth/api-key/update",
+  "request": {
+    "keyId": "9UtKJMIodVbF6GtMFwHB7fIaCpua2w6K",
+    "name": "alchemy-test-org-a-k-renamed"
+  },
+  "status": 404,
+  "contentType": "text/plain;charset=UTF-8",
+  "emptyBody": false,
+  "bodyBytes": 9,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

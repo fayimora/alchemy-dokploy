@@ -1,0 +1,52 @@
+{
+  "part": "api-keys",
+  "date": "2026-12-02",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q8",
+      "claim": "`user.createApiKey` creates a key for the caller's own user, bound to `metadata.organizationId` (a membership is required), and answers the key once; no read returns it again. Expiry and rate limits are set at creation only: there is no update. A key made with only `name` and `metadata` gets Better Auth's default rate limit, 10 uses a day, and each tRPC call spends two of them, so such a key stops after 5 calls; `rateLimitEnabled: false` lifts it. Turning `canAccessToAPI` off stops new keys, not existing ones. `user.deleteApiKey` deletes any key of the caller's own user, including the key sending it and the key that minted it, and nothing of another user's.",
+      "verdict": "confirmed",
+      "evidence": "Create, with a probe member's session cookie. Without `metadata`: 400 `Input validation failed`, failing `metadata` (`api-keys/user.createApiKey.missing-metadata.json`); a name of 51 characters: 400 `Input validation failed` (`api-keys/user.createApiKey.long-name.json`); bound to an organization the user is not in: 403 `You are not a member of this organization` (`api-keys/user.createApiKey.not-a-member.json`); `expiresIn: 60`: 500 `The expiresIn is smaller than the predefined minimum value.` (`api-keys/user.createApiKey.expires-in-60.json`). With only `name` and `metadata`: 200 with an object, keys `configId`, `name`, `start`, `referenceId`, `prefix`, `key`, `refillInterval`, `refillAmount`, `lastRefillAt`, `enabled`, `rateLimitEnabled`, `rateLimitTimeWindow`, `rateLimitMax`, `requestCount`, `remaining`, `lastRequest`, `expiresAt`, `createdAt`, `updatedAt`, `permissions`, `metadata`, `id`; `rateLimitEnabled` `true`, `rateLimitTimeWindow` `86400000`, `rateLimitMax` `10`, `expiresAt` `null`, `metadata` `null` (`api-keys/user.createApiKey.defaults.json`). With `prefix`, a two-day `expiresIn` and `rateLimitEnabled: false`: 200 with an object, the key starts with the prefix: yes, `expiresAt` 2.00 days after `createdAt` (`api-keys/user.createApiKey.prefix-expiry.json`). Limits. `rateLimitMax: 2` in a minute (`api-keys/user.createApiKey.rate-limited.json`): three calls answered 200, 429, 429, a fourth 429 `Rate limit exceeded` (`api-keys/user.get.rate-limited.json`). `remaining: 1`: its first two calls answered 401, 401. The key created with the defaults, called 11 times: 200, 200, 200, 200, 200, 429, 429, 429, 429, 429, 429. Reads. Reads that return the key itself: none; reads with a `key` field (Better Auth's stored hash): none. `user.get` lists 3 key(s) with `id`, `name`, `prefix`, `enabled`, `expiresAt`, `createdAt` (`api-keys/user.get.probe-user-key.json`); Better Auth's `/api-key/list` with the cookie: 200 with an object, 3 row(s) with `configId`, `name`, `start`, `referenceId`, `prefix`, `refillInterval`, `refillAmount`, `lastRefillAt`, `enabled`, `rateLimitEnabled`, `rateLimitTimeWindow`, `rateLimitMax`, `requestCount`, `remaining`, `lastRequest`, `expiresAt`, `createdAt`, `updatedAt`, `permissions`, `metadata`, `id` (`api-keys/auth.api-key.list.json`); `/api-key/get`: 200 with an object, `metadata.organizationId` is the suite organization: yes (`api-keys/auth.api-key.get.json`). Better Auth with the API key and no cookie: `/get-session` 200 with `null` (`api-keys/auth.get-session.api-key.json`), `/api-key/list` 401 `Unauthorized` (`api-keys/auth.api-key.list.api-key.json`). Update: Better Auth's `/api-key/update` 404 with a body that is not JSON (`api-keys/auth.api-key.update.json`); tRPC has no update. Delete. The suite key deleting the probe user's key: 401 `You are not authorized to delete this API key` (`api-keys/user.deleteApiKey.other-user.json`). A key minted by the probe key (200 with an object, `api-keys/user.createApiKey.minted-by-key.json`) deleting the key that minted it: 200 with `true` (`api-keys/user.deleteApiKey.key-that-minted-it.json`), which then answered 401 `Unauthorized`; deleting itself: 200 with `true` (`api-keys/user.deleteApiKey.itself.json`), and its next call 401 `Unauthorized` (`api-keys/user.get.deleted-key.json`). An id that names nothing: 404 `API key not found` (`api-keys/user.deleteApiKey.not-found.json`). Better Auth's `/api-key/delete` with the cookie: 200 with an object (`api-keys/auth.api-key.delete.json`). After `canAccessToAPI` was turned off, a key made before answered `project.all` 200 with an array of 0 and minting another 401 `unauthorized to access resource \"api\"` (`api-keys/user.createApiKey.api-access-withdrawn.json`). `user.remove` of the probe user (200 with an empty body) then left that key answering 401 `Unauthorized`."
+    }
+  ],
+  "sections": [
+    {
+      "name": "API keys",
+      "items": [
+        {
+          "topic": "How a key is bound and checked",
+          "evidence": "From source: Better Auth stores a hash of the key in `apikey.key`; `metadata` is written by Dokploy after Better Auth creates the row, which is why the create answer can show it empty. Each request verifies the key, reads `metadata.organizationId`, and refuses with 401 when the key has none or its user is no longer a member there. The rate limit counts per key in Better Auth's own table. `user.get` lists the user's keys with `id`, `name`, `prefix`, `enabled`, `expiresAt` and `createdAt` only, without the organization a key is bound to."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "notification.all",
+    "organization.all",
+    "organization.allInvitations",
+    "organization.one",
+    "project.all",
+    "tag.all",
+    "user.all",
+    "user.assignPermissions",
+    "user.createApiKey",
+    "user.createUserWithCredentials",
+    "user.deleteApiKey",
+    "user.get",
+    "user.one",
+    "user.remove"
+  ],
+  "authPaths": [
+    "/api-key/delete",
+    "/api-key/get",
+    "/api-key/list",
+    "/api-key/update",
+    "/get-session",
+    "/sign-in/email"
+  ],
+  "sdk": [
+    "`user.createApiKey` request matches Dokploy's; its answer (`configId`, `name`, `start`, `referenceId`, `prefix`, `key`, `refillInterval`, `refillAmount`, `lastRefillAt`, `enabled`, `rateLimitEnabled`, `rateLimitTimeWindow`, `rateLimitMax`, `requestCount`, `remaining`, `lastRequest`, `expiresAt`, `createdAt`, `updatedAt`, `permissions`, `metadata`, `id`) carries the key once and is not marked sensitive (Q8)"
+  ],
+  "cleanup": "Rows named `alchemy-test-*` left: `project.all` 0, `tag.all` 0, `organization.all` 0, `user.all` 0, `organization.allInvitations` 0, `notification.all` 0, `user.get apiKeys` 0 (`api-keys/*.after-cleanup.json`). The final sweep removed 0 user(s), 0 invitation(s), 0 notification channel(s), 0 organization(s) and 0 key(s) of the suite user. The suite key still answers `user.get` as the owner of the recorded organization, whose name still holds the marker, with the same keys as before the run: yes."
+}

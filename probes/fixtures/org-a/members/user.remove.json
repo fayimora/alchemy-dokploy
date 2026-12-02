@@ -1,0 +1,15 @@
+{
+  "operation": "user.remove",
+  "method": "POST",
+  "path": "/api/user.remove",
+  "request": {
+    "userId": "GYytI8zwb-N9nKlIh6mu4"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

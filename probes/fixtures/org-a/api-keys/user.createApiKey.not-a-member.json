@@ -1,0 +1,37 @@
+{
+  "operation": "user.createApiKey",
+  "variant": "not-a-member",
+  "method": "POST",
+  "path": "/api/user.createApiKey",
+  "request": {
+    "name": "alchemy-test-org-a-k",
+    "metadata": {
+      "organizationId": "alchemy-test-org-a-missing-id"
+    },
+    "rateLimitEnabled": false
+  },
+  "status": 403,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 162,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "You are not a member of this organization",
+    "code": "FORBIDDEN",
+    "data": {
+      "code": "FORBIDDEN",
+      "httpStatus": 403,
+      "path": "user.createApiKey"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

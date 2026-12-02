@@ -1,0 +1,17 @@
+{
+  "operation": "organization.delete",
+  "method": "POST",
+  "path": "/api/organization.delete",
+  "request": {
+    "organizationId": "2JH-2z33ir-HnXlv6hhM6"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": [],
+  "fields": {
+    "$": "array (empty)"
+  }
+}

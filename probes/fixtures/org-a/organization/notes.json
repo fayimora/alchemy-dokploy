@@ -1,0 +1,57 @@
+{
+  "part": "organization",
+  "date": "2026-12-02",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q1",
+      "claim": "`organization.create` needs only `name`, answers the new row and makes the caller its owner. A key bound to another organization can create one and see it in `organization.all` and `organization.one`, while its own active organization and `project.all` stay the same; acting inside the new organization takes a key bound to it.",
+      "verdict": "confirmed",
+      "evidence": "With no fields: 400 `Input validation failed`, failing `name` (`organization/organization.create.missing-fields.json`). With `name` and `logo`: 200 with an object after 0.1 s, keys `id`, `name`, `slug`, `logo`, `createdAt`, `metadata`, `defaultRole`, `ownerId`; `ownerId` is the suite user: yes; `slug` a generated string (`organization/organization.create.json`). `organization.all` with the suite key lists it with 1 member row(s), the suite user's, role `owner` and `isDefault` `false` (`organization/organization.all.json`); `organization.one` 200 with an object (`organization/organization.one.json`). The suite key's `organization.active` is still the recorded organization: yes (`organization/organization.active.suite-key.json`); `user.get` still answers for it: yes; `project.all` unchanged: yes. A key the suite key minted with `metadata.organizationId` set to the new organization (200 with an object, `organization/user.createApiKey.other-organization.json`): `user.get` 200 with an object for that organization: yes, role `owner` (`organization/user.get.key-of-new-organization.json`); `organization.active` is the new one: yes; `project.all` 200 with an array of 0. That key created a project, an ntfy channel and an invitation there (200 with an object). With the suite key, `project.one` of that project answered 401 `You are not authorized to access this project` (`organization/project.one.other-organization.json`), `project.all` does not list it: yes, `organization.allInvitations` lists the invitation: no, and `notification.one` of the channel answered 401 `You are not authorized to access this notification` (`organization/notification.one.other-organization.json`)."
+    },
+    {
+      "id": "Q2",
+      "claim": "`organization.update` requires `name` and leaves an omitted `logo` or `defaultRole` alone. `organization.delete` does not refuse the organization of the key that sends it, removes the organization's projects, invitations, notification channels and memberships with it, and leaves the other organizations and their projects alone; keys bound to a deleted organization stop working but stay on their user until deleted.",
+      "verdict": "confirmed",
+      "evidence": "Update. Without `name`: 400 `Input validation failed`, failing `name` (`organization/organization.update.name-missing.json`). With `name` only: 200 with an object, keys `id`, `name`, `slug`, `logo`, `createdAt`, `metadata`, `defaultRole`, `ownerId` (`organization/organization.update.name-only.json`); the logo set at create read back unchanged: yes. `logo: \"\"` (200 with an object) read back `\"\"`. `defaultRole: \"admin\"`: 200 with an object (`organization/organization.update.default-role-admin.json`); a later update without `defaultRole` (200 with an object) read back `admin`; `\"owner\"`: 403 `Cannot set owner as the default role` (`organization/organization.update.default-role-owner.json`); a role that does not exist: 404 `Role \"alchemy-test-org-a-no-such-role\" not found` (`organization/organization.update.default-role-unknown.json`); `null` (200 with an object) read back `null`. The key bound to that organization renaming it: 200 with an object (`organization/organization.update.own-organization.json`). An id that names nothing: 404 `Organization not found` (`organization/organization.update.not-found.json`). Delete. A key bound to a second probe organization deleting that organization: 200 with an array of 0 (`organization/organization.delete.own-organization.json`); the key then answered 401 `Unauthorized` (`organization/user.get.key-of-deleted-organization.json`). An id that names nothing: 404 `Organization not found` (`organization/organization.delete.not-found.json`). The first probe organization, holding a project, an ntfy channel and a pending invitation, deleted with the suite key: 200 with an array of 0 after 0.1 s (`organization/organization.delete.json`). Afterwards `organization.one` answered 403 `You are not a member of this organization` (`organization/organization.one.after-delete.json`); `project.one` of its project 404 `Project not found` (`organization/project.one.after-organization-delete.json`); its invitation token through `user.getUserByToken` 200 with an object before and 404 `Invitation not found` after (`organization/user.getUserByToken.after-organization-delete.json`); `notification.one` of its channel 404 `Notification not found` (`organization/notification.one.after-organization-delete.json`); the key bound to it 401 `Unauthorized`. `organization.all` lists neither probe organization: yes. The suite organization's projects are unchanged: yes, and its name still holds the marker: yes. Keys bound to the deleted organizations still on the suite user: 2 of 2; `user.deleteApiKey` then answered 200 with `true`, 200 with `true` (`organization/user.deleteApiKey.key-of-deleted-organization.json`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Organizations",
+      "items": [
+        {
+          "topic": "What protects the organization a key belongs to",
+          "evidence": "From source: `organization.delete` checks that the caller is a member and the owner (by `ownerId` or role) and that the caller owns at least two organizations; nothing compares the target with the key's own organization. Any owner key can therefore delete its own organization once its user owns a second one. The delete is a plain row delete; projects, members, invitations, notification channels, servers, SSH keys and the other organization-scoped rows go by foreign-key cascade, so Dokploy's own clean-up for them (containers, Traefik files, schedules) does not run. API keys reference the user, not the organization, so they stay."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "notification.all",
+    "notification.createNtfy",
+    "notification.one",
+    "organization.active",
+    "organization.all",
+    "organization.allInvitations",
+    "organization.create",
+    "organization.delete",
+    "organization.inviteMember",
+    "organization.one",
+    "organization.update",
+    "project.all",
+    "project.create",
+    "project.one",
+    "tag.all",
+    "user.all",
+    "user.createApiKey",
+    "user.deleteApiKey",
+    "user.get",
+    "user.getUserByToken"
+  ],
+  "authPaths": [],
+  "sdk": [
+    "`organization.create`, `update` and `delete` request types match Dokploy's (`name` required, `logo` and `defaultRole` optional); `organization.delete` answers 200 with an array of 0, a database result rather than the row (Q2)"
+  ],
+  "cleanup": "Rows named `alchemy-test-*` left: `project.all` 0, `tag.all` 0, `organization.all` 0, `user.all` 0, `organization.allInvitations` 0, `notification.all` 0, `user.get apiKeys` 0 (`organization/*.after-cleanup.json`). The final sweep removed 0 user(s), 0 invitation(s), 0 notification channel(s), 0 organization(s) and 0 key(s) of the suite user. The suite key still answers `user.get` as the owner of the recorded organization, whose name still holds the marker, with the same keys as before the run: yes."
+}

@@ -1,0 +1,24 @@
+{
+  "operation": "auth.get-session",
+  "variant": "api-key",
+  "method": "GET",
+  "path": "/api/auth/get-session",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": [
+    "$.user.email",
+    "$.session.userId",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": null,
+  "fields": {
+    "$": "null"
+  }
+}

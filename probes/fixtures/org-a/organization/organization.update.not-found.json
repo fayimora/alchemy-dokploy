@@ -1,0 +1,34 @@
+{
+  "operation": "organization.update",
+  "variant": "not-found",
+  "method": "POST",
+  "path": "/api/organization.update",
+  "request": {
+    "organizationId": "alchemy-test-org-a-missing-id",
+    "name": "alchemy-test-org-a-b-4ac5b3ca"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 145,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Organization not found",
+    "code": "NOT_FOUND",
+    "data": {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "path": "organization.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

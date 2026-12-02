@@ -1,0 +1,48 @@
+{
+  "part": "invitations",
+  "date": "2026-12-02",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q7",
+      "claim": "`organization.inviteMember` answers the invitation row and sends no mail on self-hosted; the row's `id` is the token of the invite link, listed by `organization.allInvitations` and readable through `user.getUserByToken`, a public procedure that the dashboard's own tRPC endpoint answers with no credential. It expires after 48 hours and a second pending invitation for the same email is refused. `user.sendInvitation` is the only delivery, through an email or Resend channel; `organization.removeInvitation` deletes the row.",
+      "verdict": "confirmed",
+      "evidence": "Create, with the suite key. No fields: 400 `Input validation failed`, failing `email`, `role` (`invitations/organization.inviteMember.missing-fields.json`); a malformed email: 400 `Input validation failed` (`invitations/organization.inviteMember.invalid-email.json`). A new email as `member`: 200 with an object after 0.1 s, keys `id`, `organizationId`, `email`, `role`, `status`, `expiresAt`, `inviterId`, `teamId`, `createdAt`, status `pending`, `expiresAt` 48.0 hours after `createdAt`, `inviterId` the suite user: yes (`invitations/organization.inviteMember.json`). The same email again as `admin`: 409 `An invitation has already been sent to this email` (`invitations/organization.inviteMember.duplicate.json`); in upper case: 409 `An invitation has already been sent to this email` (`invitations/organization.inviteMember.duplicate-upper-case.json`); role `owner`: 403 `Cannot invite a user with the owner role` (`invitations/organization.inviteMember.owner-role.json`); a role that does not exist: 404 `Role \"alchemy-test-org-a-no-such-role\" not found` (`invitations/organization.inviteMember.unknown-role.json`); the email of a member: 409 `User is already a member of this organization` (`invitations/organization.inviteMember.existing-member.json`). Reads. `organization.allInvitations` lists the id, which is the token: yes (`invitations/organization.allInvitations.json`). `user.getUserByToken` with that id and the suite key: 200 with an object, keys `id`, `email`, `status`, `role`, `inviterId`, `isExpired`, `userAlreadyExists` (`invitations/user.getUserByToken.json`); with no credential on `/api`: 401 `Unauthorized` (`invitations/user.getUserByToken.no-credentials.json`); with no credential on `/api/trpc`, the endpoint the invitation page calls: 200 with an object, keys `id`, `email`, `status`, `role`, `inviterId`, `isExpired`, `userAlreadyExists`, the invited email: yes (`invitations/trpc.user.getUserByToken.no-credentials.json`); an unknown token: 404 `Invitation not found` (`invitations/user.getUserByToken.not-found.json`). Delivery. Through an ntfy channel: 404 `Email provider not found` (`invitations/user.sendInvitation.ntfy-channel.json`); through an email channel whose SMTP server refuses connections: 500 `Failed to send email notification connect ECONNREFUSED 127.0.0.1:1` after 0.1 s (`invitations/user.sendInvitation.unreachable-smtp.json`); a channel id that names nothing: 404 `Notification not found` (`invitations/user.sendInvitation.notification-not-found.json`); an invitation id that names nothing, through the email channel: 500 `Failed to send email notification connect ECONNREFUSED 127.0.0.1:1` (`invitations/user.sendInvitation.invitation-not-found.json`). `user.createUserWithCredentials` for an email with a pending invitation (200 with an object) left that invitation with status `canceled`. Remove: 200 with an array of 0 (`invitations/organization.removeInvitation.json`); again: 404 `Invitation not found` (`invitations/organization.removeInvitation.not-found.json`); `user.getUserByToken` then 404 `Invitation not found` (`invitations/user.getUserByToken.after-remove.json`). Inviting the same email again: 200 with an object, same id: no (`invitations/organization.inviteMember.after-remove.json`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Invitations",
+      "items": [
+        {
+          "topic": "Mail and links",
+          "evidence": "From source: `inviteMember` mails the invite only when `IS_CLOUD` is set; on self-hosted nothing is sent and the row is the only result. The invite link is `<panel>/invitation?token=<invitation id>`, built by `user.sendInvitation` (and answered by it on success) from the panel's host, or its IP and port when no host is set. `user.getUserByToken` is a public procedure; live, the `/api` route refused it without a key while `/api/trpc`, the route the invitation page uses, answered (Q7). The token is the row id, so anyone who can read `organization.allInvitations` (permission `member.create`) holds every pending invitation's token. Nothing expires a row: `expiresAt` is checked when the link is opened and accepted, and old rows stay listed with status `pending` until removed."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "notification.all",
+    "notification.createEmail",
+    "notification.createNtfy",
+    "notification.remove",
+    "organization.all",
+    "organization.allInvitations",
+    "organization.inviteMember",
+    "organization.one",
+    "organization.removeInvitation",
+    "project.all",
+    "tag.all",
+    "user.all",
+    "user.createUserWithCredentials",
+    "user.get",
+    "user.getUserByToken",
+    "user.remove",
+    "user.sendInvitation"
+  ],
+  "authPaths": [],
+  "sdk": [
+    "`organization.inviteMember` answers the invitation row and `user.sendInvitation` the invite link as a string; neither response is typed (Q7)"
+  ],
+  "cleanup": "Rows named `alchemy-test-*` left: `project.all` 0, `tag.all` 0, `organization.all` 0, `user.all` 0, `organization.allInvitations` 0, `notification.all` 0, `user.get apiKeys` 0 (`invitations/*.after-cleanup.json`). The final sweep removed 2 user(s), 2 invitation(s), 2 notification channel(s), 0 organization(s) and 0 key(s) of the suite user. The suite key still answers `user.get` as the owner of the recorded organization, whose name still holds the marker, with the same keys as before the run: yes."
+}

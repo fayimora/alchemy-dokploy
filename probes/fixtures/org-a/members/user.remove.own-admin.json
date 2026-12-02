@@ -1,0 +1,33 @@
+{
+  "operation": "user.remove",
+  "variant": "own-admin",
+  "method": "POST",
+  "path": "/api/user.remove",
+  "request": {
+    "userId": "cHMX8lMXU83UkvXCXAjin"
+  },
+  "status": 403,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 179,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Admins cannot delete themselves. Ask the owner or another admin.",
+    "code": "FORBIDDEN",
+    "data": {
+      "code": "FORBIDDEN",
+      "httpStatus": 403,
+      "path": "user.remove"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "operation": "user.getUserByToken",
+  "method": "GET",
+  "path": "/api/user.getUserByToken",
+  "request": {
+    "token": "<invitation id>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 214,
+  "kept": [
+    "$.id",
+    "$.email",
+    "$.status",
+    "$.role",
+    "$.inviterId",
+    "$.isExpired",
+    "$.userAlreadyExists",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "id": "<invitation id>",
+    "email": "alchemy-test-org-a-invitee-90ffef35@example.com",
+    "status": "pending",
+    "role": "member",
+    "inviterId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
+    "isExpired": false,
+    "userAlreadyExists": false
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.email": "string",
+    "$.status": "string",
+    "$.role": "string",
+    "$.inviterId": "string",
+    "$.isExpired": "boolean",
+    "$.userAlreadyExists": "boolean"
+  }
+}

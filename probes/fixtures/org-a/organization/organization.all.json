@@ -1,0 +1,73 @@
+{
+  "operation": "organization.all",
+  "method": "GET",
+  "path": "/api/organization.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 888987,
+  "kept": [
+    "$[].id",
+    "$[].name",
+    "$[].ownerId",
+    "$[].defaultRole",
+    "$[].members[].id",
+    "$[].members[].userId",
+    "$[].members[].role",
+    "$[].members[].isDefault"
+  ],
+  "sample": [
+    {
+      "id": "2JH-2z33ir-HnXlv6hhM6",
+      "name": "alchemy-test-org-a-b-4ac5b3ca",
+      "ownerId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
+      "defaultRole": null,
+      "members": [
+        {
+          "id": "IwQ49I5JbDZyI-zMp0dez",
+          "userId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf",
+          "role": "owner",
+          "isDefault": false
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].id": "string",
+    "$[].name": "string",
+    "$[].slug": "string",
+    "$[].logo": "string",
+    "$[].createdAt": "string",
+    "$[].metadata": "null",
+    "$[].defaultRole": "null",
+    "$[].ownerId": "string",
+    "$[].members": "array",
+    "$[].members[]": "object",
+    "$[].members[].id": "string",
+    "$[].members[].organizationId": "string",
+    "$[].members[].userId": "string",
+    "$[].members[].role": "string",
+    "$[].members[].createdAt": "string",
+    "$[].members[].teamId": "null",
+    "$[].members[].isDefault": "boolean",
+    "$[].members[].canCreateProjects": "boolean",
+    "$[].members[].canAccessToSSHKeys": "boolean",
+    "$[].members[].canCreateServices": "boolean",
+    "$[].members[].canDeleteProjects": "boolean",
+    "$[].members[].canDeleteServices": "boolean",
+    "$[].members[].canAccessToDocker": "boolean",
+    "$[].members[].canAccessToAPI": "boolean",
+    "$[].members[].canAccessToGitProviders": "boolean",
+    "$[].members[].canAccessToTraefikFiles": "boolean",
+    "$[].members[].canDeleteEnvironments": "boolean",
+    "$[].members[].canCreateEnvironments": "boolean",
+    "$[].members[].accessedProjects": "array (empty)",
+    "$[].members[].accessedEnvironments": "array (empty)",
+    "$[].members[].accessedServices": "array (empty)",
+    "$[].members[].accessedGitProviders": "array (empty)",
+    "$[].members[].accessedServers": "array (empty)"
+  }
+}

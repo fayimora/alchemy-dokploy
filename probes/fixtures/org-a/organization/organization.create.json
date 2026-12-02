@@ -1,0 +1,49 @@
+{
+  "operation": "organization.create",
+  "method": "POST",
+  "path": "/api/organization.create",
+  "request": {
+    "name": "alchemy-test-org-a-b-4ac5b3ca",
+    "logo": "https://example.com/alchemy-test-logo.png"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 270,
+  "kept": [
+    "$.id",
+    "$.name",
+    "$.slug",
+    "$.logo",
+    "$.createdAt",
+    "$.metadata",
+    "$.defaultRole",
+    "$.ownerId",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "id": "2JH-2z33ir-HnXlv6hhM6",
+    "name": "alchemy-test-org-a-b-4ac5b3ca",
+    "slug": "n6kKCyETobAAcqN6NPjAG",
+    "logo": "https://example.com/alchemy-test-logo.png",
+    "createdAt": "2026-12-02T15:04:04.687Z",
+    "metadata": null,
+    "defaultRole": null,
+    "ownerId": "X20bQi9UhcjIaWno4T9nUBrfg18yJLLf"
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.name": "string",
+    "$.slug": "string",
+    "$.logo": "string",
+    "$.createdAt": "string",
+    "$.metadata": "null",
+    "$.defaultRole": "null",
+    "$.ownerId": "string"
+  }
+}

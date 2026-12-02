@@ -1,0 +1,20 @@
+{
+  "operation": "auth.api-key.delete",
+  "method": "POST",
+  "path": "/api/auth/api-key/delete",
+  "request": {
+    "keyId": "NEM50og5nwu8wL7wHbvOkablQ7UI9BfS"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 16,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean"
+  }
+}

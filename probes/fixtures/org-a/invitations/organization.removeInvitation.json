@@ -1,0 +1,17 @@
+{
+  "operation": "organization.removeInvitation",
+  "method": "POST",
+  "path": "/api/organization.removeInvitation",
+  "request": {
+    "invitationId": "<invitation id>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": [],
+  "fields": {
+    "$": "array (empty)"
+  }
+}

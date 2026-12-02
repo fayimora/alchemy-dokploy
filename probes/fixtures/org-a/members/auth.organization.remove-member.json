@@ -1,0 +1,41 @@
+{
+  "operation": "auth.organization.remove-member",
+  "method": "POST",
+  "path": "/api/auth/organization/remove-member",
+  "request": {
+    "memberIdOrEmail": "5djDHQSaAdwd1nY1Z8YLpTGdNrbGL4LT",
+    "organizationId": "12oKfVV0h-yFp_JJGU0Ch"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 180,
+  "kept": [
+    "$.member.id",
+    "$.member.userId",
+    "$.member.organizationId",
+    "$.member.role",
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "member": {
+      "id": "5djDHQSaAdwd1nY1Z8YLpTGdNrbGL4LT",
+      "userId": "cHMX8lMXU83UkvXCXAjin",
+      "organizationId": "12oKfVV0h-yFp_JJGU0Ch",
+      "role": "admin"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.member": "object",
+    "$.member.organizationId": "string",
+    "$.member.userId": "string",
+    "$.member.role": "string",
+    "$.member.createdAt": "string",
+    "$.member.id": "string"
+  }
+}

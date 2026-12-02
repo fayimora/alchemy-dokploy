@@ -1,0 +1,35 @@
+{
+  "operation": "organization.update",
+  "variant": "default-role-owner",
+  "method": "POST",
+  "path": "/api/organization.update",
+  "request": {
+    "organizationId": "2JH-2z33ir-HnXlv6hhM6",
+    "name": "alchemy-test-org-a-b-4ac5b3ca-renamed",
+    "defaultRole": "owner"
+  },
+  "status": 403,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 159,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Cannot set owner as the default role",
+    "code": "FORBIDDEN",
+    "data": {
+      "code": "FORBIDDEN",
+      "httpStatus": 403,
+      "path": "organization.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

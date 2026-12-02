@@ -1,0 +1,20 @@
+{
+  "operation": "organization.setDefault",
+  "method": "POST",
+  "path": "/api/organization.setDefault",
+  "request": {
+    "organizationId": "12oKfVV0h-yFp_JJGU0Ch"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 16,
+  "kept": ["$", "$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "success": true
+  },
+  "fields": {
+    "$": "object",
+    "$.success": "boolean"
+  }
+}
