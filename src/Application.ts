@@ -780,6 +780,7 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
     | "registry"
     | "customGitUrl"
     | "customGitSSHKeyId"
+    | "gitConnection"
     | "buildServerId"
     | "createEnvFile"
     | "patches"
@@ -795,6 +796,7 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
       customGitUrl:
         "has a Git URL that is neither https with a host and no user info, query or fragment, nor an SSH URL with no password",
       customGitSSHKeyId: "clones with an SSH key the props do not declare",
+      gitConnection: "names a Git connection the props do not declare",
       buildServerId: "builds on a build server",
       createEnvFile:
         "writes its env to a .env file in a build that publishes the checkout (set envFile to false)",
@@ -1685,11 +1687,13 @@ const checkPlacement = (
   return Effect.void;
 };
 
+const CONNECTION_IDS = ["giteaId", "gitlabId", "githubId"] as const;
+
 /**
  * Fail unless this provider can manage the live application: on the
  * Dokploy server itself, from a Docker image, a Git URL it accepts or a
- * source `allowed` names, with no SSH key, registry or registry
- * credentials but those `allowed` names, no build server, in replicated
+ * source `allowed` names, with no SSH key, Git connection, registry or
+ * registry credentials but those `allowed` names, no build server, in replicated
  * mode derived from `replicas`, and with the port rows in effect.
  * `allowed` holds the refs the props set and those this resource wrote
  * last. `unconfigured` allows the source Dokploy gives a new
@@ -1709,6 +1713,9 @@ export const checkSupported = (
     | "hasPassword"
     | "customGitUrl"
     | "customGitSSHKeyId"
+    | "giteaId"
+    | "gitlabId"
+    | "githubId"
     | "registryId"
     | "buildRegistryId"
     | "rollbackRegistryId"
@@ -1729,6 +1736,15 @@ export const checkSupported = (
     !allowed.some((refs) => refs.sourceType === live.sourceType)
   ) {
     return unsupported("sourceType");
+  }
+  // A write would overwrite or clear a connection id, so each one the row
+  // holds, whatever its source, must be one the props or this resource set.
+  if (
+    CONNECTION_IDS.some(
+      (key) => live[key] !== null && !allowed.some((refs) => refs[key] === live[key]),
+    )
+  ) {
+    return unsupported("gitConnection");
   }
   // A URL the provider does not accept may hold a credential: only the
   // field is named, and the text was dropped when the row was read.

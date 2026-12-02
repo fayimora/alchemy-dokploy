@@ -437,6 +437,9 @@ const supported = {
   hasPassword: false,
   customGitUrl: null,
   customGitSSHKeyId: null,
+  giteaId: null,
+  gitlabId: null,
+  githubId: null,
   registryId: null,
   buildRegistryId: null,
   rollbackRegistryId: null,
@@ -523,6 +526,24 @@ describe("checkSupported with refs", () => {
       yield* checkSupported({ ...supported, sourceType: "gitea" }, false, [gitea]);
       expect(yield* field({ sourceType: "gitea" }, [])).toBe("sourceType");
       expect(yield* field({ sourceType: "bitbucket" }, [gitea])).toBe("sourceType");
+    }),
+  );
+
+  it.effect("takes a connection id only when the props or this resource set it", () =>
+    Effect.gen(function* () {
+      const repo = { owner: "o", repository: "r", branch: "main", build };
+      const gitea = yield* refsFor({ type: "gitea", giteaId: "g1", ...repo });
+      const docker = yield* refsFor({ type: "docker", image: IMAGE });
+      const live = { sourceType: "gitea", giteaId: "g1" } as const;
+      yield* checkSupported({ ...supported, ...live }, false, [gitea]);
+      // Another connection of the same type.
+      expect(yield* field({ ...live, giteaId: "g2" }, [gitea])).toBe("gitConnection");
+      // Left by an earlier source the row no longer builds from.
+      expect(yield* field({ gitlabId: "l1" }, [docker])).toBe("gitConnection");
+      expect(yield* field({ githubId: "h1" }, [docker])).toBe("gitConnection");
+      // Switching away from the one this resource recorded.
+      yield* checkSupported({ ...supported, ...live }, false, [docker, gitea]);
+      expect(yield* field(live, [docker])).toBe("sourceType");
     }),
   );
 });
