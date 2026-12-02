@@ -57,7 +57,7 @@ import {
   ApplicationInvalidProps,
   checkCredentials,
   checkGit,
-  checkPassword,
+  checkKnownSource,
   gitRollout,
   invalid,
   isBuildSource,
@@ -636,9 +636,10 @@ export type Application = Resource<
  * ```
  *
  * While some props wait on another resource, the plan does not check
- * them, so the declaration does: a pull password that is not `Redacted`
- * makes it die with `ApplicationInvalidProps` before the plan can print
- * or record it.
+ * them, so the declaration does: a pull password that is not `Redacted`,
+ * a registry URL that is not a host, or a Git URL with a password, query
+ * or fragment makes it die with `ApplicationInvalidProps` before the plan
+ * can print or record it.
  */
 export const Application = guardDeclaration(Resource<Application>(TYPE), (props) =>
   checkSecrets(props),
@@ -2385,17 +2386,12 @@ const sameCredentials = (olds: unknown, desired: DesiredCredentials) => {
 };
 
 /**
- * Fail unless a password the props give is `Redacted`, before the plan
- * or state can hold it in clear. A value not known yet is checked later.
+ * Fail on a known source value that would put a credential in the plan or
+ * state in clear, before either can hold it. A value not known yet is
+ * checked later.
  */
-const checkSecrets = (props: unknown) => {
-  const credentials = (
-    props as { readonly source?: { readonly credentials?: unknown } } | undefined
-  )?.source?.credentials as { readonly password?: unknown } | undefined;
-  return credentials === undefined || !isResolved(credentials.password)
-    ? Effect.void
-    : Effect.asVoid(checkPassword(credentials.password));
-};
+const checkSecrets = (props: unknown) =>
+  checkKnownSource((props as { readonly source?: unknown } | undefined)?.source);
 
 /** The web server's `buildsConcurrency`, or `undefined` when it cannot be read. */
 const buildsConcurrency = Dokploy.settings.getWebServerSettings({}).pipe(

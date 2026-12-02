@@ -1,3 +1,4 @@
+import { isResolved } from "alchemy/Diff";
 import { Data, Effect, Redacted } from "effect";
 import {
   isAcceptedGitUrl,
@@ -115,7 +116,8 @@ export type ApplicationSource =
       readonly type: "docker";
       /** Present only when the row holds pull credentials. */
       readonly credentials?: {
-        readonly registryUrl: string;
+        /** `null` when the row has none, or one the provider does not accept. */
+        readonly registryUrl: string | null;
         readonly username: string;
         readonly hasPassword: boolean;
       };
@@ -395,6 +397,14 @@ export const checkPassword = (value: unknown) =>
     ? Effect.succeed(value as Redacted.Redacted<string>)
     : Effect.fail(invalid("source.credentials.password", "must be a Redacted, non-empty string"));
 
+const REGISTRY_URL_REASON = "must be a registry host or host:port, without a scheme";
+
+/** Fail unless `value` is a registry host or `host:port`, which has no room for a credential. */
+const checkRegistryUrl = (value: unknown) =>
+  typeof value === "string" && REGISTRY_HOST.test(value)
+    ? Effect.succeed(value)
+    : Effect.fail(invalid("source.credentials.registryUrl", REGISTRY_URL_REASON));
+
 /** The registry host Docker pulls `image` from. */
 const imageHost = (image: string) => {
   const slash = image.indexOf("/");
@@ -417,13 +427,8 @@ export const checkCredentials = Effect.fn(function* (image: string, value: unkno
   }
   const credentials = value as Readonly<Record<string, unknown>>;
   const password = yield* checkPassword(credentials.password);
-  const { registryUrl, username } = credentials;
-  if (typeof registryUrl !== "string" || !REGISTRY_HOST.test(registryUrl)) {
-    return yield* invalid(
-      "source.credentials.registryUrl",
-      "must be a registry host or host:port, without a scheme",
-    );
-  }
+  const registryUrl = yield* checkRegistryUrl(credentials.registryUrl);
+  const { username } = credentials;
   if (typeof username !== "string" || username === "" || /\s/.test(username)) {
     return yield* invalid(
       "source.credentials.username",
@@ -437,6 +442,38 @@ export const checkCredentials = Effect.fn(function* (image: string, value: unkno
     );
   }
   return { registryUrl, username, password } satisfies DesiredCredentials;
+});
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Fail on the first value of the source props, among those known
+ * already, that could put a credential in the plan or state in clear: a
+ * pull password that is not `Redacted`, a registry URL that is not a
+ * host, or a Git URL that is neither an accepted https URL nor an SSH URL
+ * with no password. A value not known yet is checked once it is.
+ */
+export const checkKnownSource = Effect.fn(function* (source: unknown) {
+  if (!isRecord(source)) return;
+  const { credentials, url } = source;
+  if (isRecord(credentials)) {
+    if (isResolved(credentials.password)) yield* checkPassword(credentials.password);
+    if (credentials.registryUrl !== undefined && isResolved(credentials.registryUrl)) {
+      yield* checkRegistryUrl(credentials.registryUrl);
+    }
+  }
+  if (
+    source.type === "git" &&
+    url !== undefined &&
+    isResolved(url) &&
+    !(typeof url === "string" && (isAcceptedGitUrl(url) || isAcceptedSshUrl(url)))
+  ) {
+    return yield* invalid(
+      "source.url",
+      "must be an https URL with no user info, or an SSH URL with no password, and no query, fragment or whitespace",
+    );
+  }
 });
 
 // Each object is built with its keys in one order, so equal values give
@@ -551,7 +588,9 @@ export const liveSource = (live: ApplicationDetail): ApplicationSource => {
       return {
         type: "docker",
         credentials: {
-          registryUrl: registryUrl ?? "",
+          // Dokploy stores any text here, which may hold a credential: only
+          // a host is kept.
+          registryUrl: registryUrl !== null && REGISTRY_HOST.test(registryUrl) ? registryUrl : null,
           username: username ?? "",
           hasPassword: live.hasPassword,
         },

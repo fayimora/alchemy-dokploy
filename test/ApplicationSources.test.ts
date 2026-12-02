@@ -11,7 +11,7 @@ import {
   type ApplicationProps,
 } from "../src/Application.ts";
 import type { Compose } from "../src/Compose.ts";
-import { refsOf, sourceChange } from "../src/internal/Source.ts";
+import { liveSource, refsOf, sourceChange } from "../src/internal/Source.ts";
 import { Tag } from "../src/Tag.ts";
 import { instance, provide, providerOf, providersLayer } from "./providerHarness.ts";
 
@@ -443,6 +443,23 @@ const supported = {
   buildServerId: null,
 } as const;
 
+describe("liveSource", () => {
+  it("hides a registry URL a write would refuse, which may hold a credential", () => {
+    const live = row({
+      username: "alchemy-test-user",
+      registryUrl: `alchemy-test:${CANARY}@127.0.0.1:30081`,
+      hasPassword: true,
+    });
+    expect(liveSource(live)).toEqual({
+      type: "docker",
+      credentials: { registryUrl: null, username: "alchemy-test-user", hasPassword: true },
+    });
+    expect(liveSource(row({ ...live, registryUrl: "127.0.0.1:30081" }))).toMatchObject({
+      credentials: { registryUrl: "127.0.0.1:30081" },
+    });
+  });
+});
+
 describe("checkSupported with refs", () => {
   const refsFor = (source: unknown) => Effect.map(desiredOf(source), refsOf);
   const field = (live: object, allowed: ReadonlyArray<ReturnType<typeof refsOf>>) =>
@@ -602,6 +619,48 @@ describe("declaration", () => {
         expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
       }),
   );
+
+  for (const [title, source, field] of [
+    [
+      "a registry URL with a credential",
+      {
+        type: "docker",
+        image: IMAGE,
+        credentials: { ...credentials, registryUrl: `alchemy-test:${CANARY}@127.0.0.1:30081` },
+      },
+      "source.credentials.registryUrl",
+    ],
+    [
+      "an SSH URL with a password",
+      {
+        type: "git",
+        url: `ssh://git:${CANARY}@gitea.invalid/alchemy-test/repo.git`,
+        sshKeyId: "k1",
+        branch: "main",
+        build,
+      },
+      "source.url",
+    ],
+  ] as const) {
+    test.provider(
+      `refuses ${title} of a new app whose environment waits on another resource`,
+      (stack) =>
+        Effect.gen(function* () {
+          const exit = yield* Effect.exit(
+            stack.plan(
+              Effect.gen(function* () {
+                const tag = yield* Tag("Team", { name: "alchemy-test-team", color: "#336699" });
+                return yield* Application("Web", { environmentId: tag.tagId, source } as never);
+              }),
+            ),
+          );
+          expect(Exit.isFailure(exit)).toBe(true);
+          const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as Error;
+          expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
+          expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+        }),
+    );
+  }
 
   test.provider(
     "refuses a plain pull password in props given as an Effect, keeping it out of the plan and state",

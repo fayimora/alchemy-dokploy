@@ -1789,13 +1789,33 @@ describe("Application sources", () => {
     }),
   );
 
-  it.effect("refuses a pull password that is not Redacted before a fresh create is planned", () =>
+  it.effect.each([
+    [
+      "a pull password that is not Redacted",
+      { type: "docker", image: PRIVATE, credentials: { ...pull, password: CANARY } },
+      "source.credentials.password",
+    ],
+    [
+      "a registry URL with a credential",
+      {
+        type: "docker",
+        image: PRIVATE,
+        credentials: { ...pull, registryUrl: `alchemy-test:${CANARY}@127.0.0.1:30081` },
+      },
+      "source.credentials.registryUrl",
+    ],
+    [
+      "an SSH URL with a password",
+      {
+        ...sshProps.source,
+        url: `ssh://git:${CANARY}@gitea.invalid/alchemy-test/repo.git`,
+      },
+      "source.url",
+    ],
+  ] as const)("refuses %s before a fresh create or an update is planned", ([, source, field]) =>
     Effect.gen(function* () {
-      const news = {
-        ...props,
-        source: { type: "docker", image: PRIVATE, credentials: { ...pull, password: CANARY } },
-      };
-      const error = yield* Effect.flip(
+      const news = { ...props, source };
+      const read = yield* Effect.flip(
         Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
           provider.read!({
             id: "Res",
@@ -1807,8 +1827,16 @@ describe("Application sources", () => {
           } as never),
         ).pipe(provide(instance(routes()))),
       );
-      expect(error).toMatchObject({ field: "source.credentials.password" });
-      expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+      // An update whose environment is not known yet is checked no further.
+      const updated = yield* Effect.flip(
+        diff(output, { ...news, environmentId: Effect.succeed("e1") }).pipe(
+          provide(instance(routes())),
+        ),
+      );
+      for (const error of [read, updated]) {
+        expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
+        expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+      }
     }),
   );
 });
