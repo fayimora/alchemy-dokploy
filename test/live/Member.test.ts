@@ -1,13 +1,15 @@
 import { randomBytes } from "node:crypto";
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as Provider from "alchemy/Provider";
+import * as State from "alchemy/State";
 import { Effect, Layer, Redacted } from "effect";
 import * as UserApi from "../../src/api/user.ts";
 import { Target } from "../../src/internal/Target.ts";
 import { Member, MemberProvider } from "../../src/Member.ts";
 import { apiClients, Providers } from "../../src/Providers.ts";
-import { liveTest, TEST_PREFIX } from "./helpers.ts";
+import { liveTest, stateKey, TEST_PREFIX } from "./helpers.ts";
 import { inSecondOrganization } from "./secondOrganizationLayer.ts";
 
 // Every member here is in a second `alchemy-test-` organization; the
@@ -31,6 +33,29 @@ const password = () => Redacted.make(`Alchemy-test-${suffix()}!9`);
 const rowOf = (userId: string) =>
   Effect.map(UserApi.all(), (rows) => rows.find((row) => row.userId === userId));
 
+/**
+ * Deploy, then pass the fixture the user id state holds for `fqn`, which
+ * the provider records as soon as the create answers, also when a later
+ * write fails.
+ */
+const deployRecording = <A, E, R>(
+  stack: ScratchStack,
+  fqn: string,
+  deploy: Effect.Effect<A, E, R>,
+) =>
+  deploy.pipe(
+    Effect.ensuring(
+      Effect.gen(function* () {
+        const state = yield* yield* State.State;
+        const row = (yield* state.get(stateKey(stack, fqn))) as
+          | { readonly attr?: { readonly userId?: unknown } }
+          | undefined;
+        const userId = row?.attr?.userId;
+        if (typeof userId === "string") second.madeAccount(userId);
+      }).pipe(Effect.orDie),
+    ),
+  );
+
 test.provider(
   "makes an account with a permission, changes it to admin, and keeps it on destroy",
   (stack) =>
@@ -44,8 +69,7 @@ test.provider(
           role,
           ...(role === "member" ? { permissions: { canCreateProjects: true } } : {}),
         });
-      const first = yield* stack.deploy(declare("member"));
-      second.madeAccount(first.userId);
+      const first = yield* deployRecording(stack, "Ops", stack.deploy(declare("member")));
       expect(first).toMatchObject({ email: address, role: "member", origin: "created" });
       expect(JSON.stringify(first)).not.toContain(Redacted.value(secret));
       const made = yield* rowOf(first.userId);
