@@ -1,8 +1,16 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Redacted } from "effect";
+import * as Nuke from "alchemy/Nuke";
+import { Context, Effect, Redacted } from "effect";
 import type { ApplicationDetail } from "../src/api/application.ts";
-import { checkProps, checkSupported, type ApplicationProps } from "../src/Application.ts";
+import {
+  checkProps,
+  checkSupported,
+  type Application,
+  type ApplicationProps,
+} from "../src/Application.ts";
+import type { Compose } from "../src/Compose.ts";
 import { refsOf, sourceChange } from "../src/internal/Source.ts";
+import { instance, provide, providerOf } from "./providerHarness.ts";
 
 // The sources an application builds or pulls from, as props are checked,
 // as their columns are written, and as a live row is admitted.
@@ -495,6 +503,68 @@ describe("checkSupported with refs", () => {
       yield* checkSupported({ ...supported, sourceType: "gitea" }, false, [gitea]);
       expect(yield* field({ sourceType: "gitea" }, [])).toBe("sourceType");
       expect(yield* field({ sourceType: "bitbucket" }, [gitea])).toBe("sourceType");
+    }),
+  );
+});
+
+describe("nuke order", () => {
+  /** The order nuke deletes one row of each type in, the first type's delete taking a moment. */
+  const nukeOrder = (
+    first: { readonly nuke?: unknown },
+    firstType: string,
+    others: ReadonlyArray<string>,
+  ) =>
+    Effect.gen(function* () {
+      const order: Array<string> = [];
+      const target = (providerId: string, provider: object) => ({
+        key: providerId,
+        providerId,
+        displayName: providerId,
+        attributes: {},
+        provider: provider as never,
+      });
+      const record = (providerId: string) => Effect.sync(() => void order.push(providerId));
+      yield* Nuke.destroy({
+        targets: [
+          target(firstType, {
+            nuke: first.nuke,
+            delete: () => Effect.sleep("20 millis").pipe(Effect.andThen(record(firstType))),
+          }),
+          ...others.map((other) => target(other, { delete: () => record(other) })),
+        ],
+        context: Context.empty() as Context.Context<never>,
+        strategy: { type: "coordinated" },
+      });
+      return order;
+    });
+
+  it.live("deletes applications before the keys, certificates and connections they use", () =>
+    Effect.gen(function* () {
+      const provider = yield* providerOf<Application>("Dokploy.Application").pipe(
+        provide(instance({})),
+      );
+      const others = [
+        "Dokploy.SshKey",
+        "Dokploy.Certificate",
+        "Dokploy.GiteaConnection",
+        "Dokploy.GitLabConnection",
+        "Dokploy.BitbucketConnection",
+      ];
+      const order = yield* nukeOrder(provider, "Dokploy.Application", others);
+      expect(order[0]).toBe("Dokploy.Application");
+      expect(order).toHaveLength(6);
+    }),
+  );
+
+  it.live("deletes Compose services before the keys and certificates they use", () =>
+    Effect.gen(function* () {
+      const provider = yield* providerOf<Compose>("Dokploy.Compose").pipe(provide(instance({})));
+      const order = yield* nukeOrder(provider, "Dokploy.Compose", [
+        "Dokploy.SshKey",
+        "Dokploy.Certificate",
+      ]);
+      expect(order[0]).toBe("Dokploy.Compose");
+      expect(order).toHaveLength(3);
     }),
   );
 });

@@ -2803,8 +2803,20 @@ export const ApplicationProvider = () =>
       });
     }),
 
-    // Applications go before the environments and projects that hold them.
-    nuke: { dependsOn: ["Dokploy.Project", "Dokploy.Environment"] },
+    // Applications go before the environments and projects that hold them,
+    // and before the keys and connections they clone with and the
+    // certificates their domains serve.
+    nuke: {
+      dependsOn: [
+        "Dokploy.Project",
+        "Dokploy.Environment",
+        "Dokploy.SshKey",
+        "Dokploy.Certificate",
+        "Dokploy.GiteaConnection",
+        "Dokploy.GitLabConnection",
+        "Dokploy.BitbucketConnection",
+      ],
+    },
 
     reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, olds, output, session }) {
       yield* refuseRename(

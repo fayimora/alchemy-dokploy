@@ -1501,7 +1501,14 @@ export const ComposeProvider = () =>
     }),
 
     // Compose services go before the environments and projects that hold them.
-    nuke: { dependsOn: ["Dokploy.Project", "Dokploy.Environment"] },
+    nuke: {
+      dependsOn: [
+        "Dokploy.Project",
+        "Dokploy.Environment",
+        "Dokploy.SshKey",
+        "Dokploy.Certificate",
+      ],
+    },
 
     reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, olds, output }) {
       yield* refuseRename(fqn, (formerFqns) => new ComposeRenameUnsupported({ fqn, formerFqns }));
