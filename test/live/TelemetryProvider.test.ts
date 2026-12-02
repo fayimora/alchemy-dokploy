@@ -1,11 +1,9 @@
 import { expect } from "@effect/vitest";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as TelemetryApi from "../../src/api/telemetryProvider.ts";
-import { providers } from "../../src/Providers.ts";
 import {
   OWNER_KEY,
   TelemetryProvider,
-  TelemetryProviderProvider,
   type TelemetryProviderProps,
 } from "../../src/TelemetryProvider.ts";
 import { failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
@@ -16,9 +14,7 @@ import { secondOrganization } from "./orgFixtures.ts";
 // Whatever fails, the scratch stack's own destroy removes what the test
 // made, through the provider's ownership and binding checks.
 
-const { test } = liveTest({
-  providers: TelemetryProviderProvider().pipe(Layer.provideMerge(providers())) as never,
-});
+const { test } = liveTest();
 
 const loki = (change: Partial<TelemetryProviderProps> = {}): TelemetryProviderProps => ({
   name: TEST_PREFIX + "telemetry",

@@ -2,13 +2,12 @@ import { randomBytes } from "node:crypto";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
 import * as State from "alchemy/State";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { mutation, whenNotFound } from "../../src/api/operation.ts";
 import * as OrganizationApi from "../../src/api/organization.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as UserApi from "../../src/api/user.ts";
-import { Organization, OrganizationProvider } from "../../src/Organization.ts";
-import { providers } from "../../src/Providers.ts";
+import { Organization } from "../../src/Organization.ts";
 import {
   guardResolvedCredentials,
   liveTest,
@@ -18,9 +17,7 @@ import {
 } from "./helpers.ts";
 import { secondOrganization } from "./orgFixtures.ts";
 
-const { test } = liveTest({
-  providers: OrganizationProvider().pipe(Layer.provideMerge(providers())) as never,
-});
+const { test } = liveTest();
 
 const suffix = () => randomBytes(4).toString("hex");
 

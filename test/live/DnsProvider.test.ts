@@ -1,8 +1,7 @@
 import { expect } from "@effect/vitest";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as DnsApi from "../../src/api/dnsProvider.ts";
-import { DnsProvider, DnsProviderProvider, type DnsProviderConfig } from "../../src/DnsProvider.ts";
-import { providers } from "../../src/Providers.ts";
+import { DnsProvider, type DnsProviderConfig } from "../../src/DnsProvider.ts";
 import { failureTag, guardResolvedCredentials, liveTest } from "./helpers.ts";
 import { secondOrganization } from "./orgFixtures.ts";
 
@@ -11,9 +10,7 @@ import { secondOrganization } from "./orgFixtures.ts";
 // fails, the scratch stack's own destroy removes what the test made,
 // through the provider's ownership check.
 
-const { test } = liveTest({
-  providers: DnsProviderProvider().pipe(Layer.provideMerge(providers())) as never,
-});
+const { test } = liveTest();
 
 const canary = (label: string) => Redacted.make("canary-" + label);
 

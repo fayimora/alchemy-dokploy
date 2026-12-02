@@ -178,6 +178,19 @@ describe("providers()", () => {
         const type = (value as { readonly Type?: unknown }).Type;
         return typeof type === "string" ? [type] : [];
       });
+      expect(exported).toEqual(
+        expect.arrayContaining([
+          "Dokploy.Organization",
+          "Dokploy.ApiKey",
+          "Dokploy.Member",
+          "Dokploy.OrganizationInvitation",
+          "Dokploy.AiProvider",
+          "Dokploy.AiProviderAllowlist",
+          "Dokploy.DnsProvider",
+          "Dokploy.VaultProvider",
+          "Dokploy.TelemetryProvider",
+        ]),
+      );
       const collection = yield* Providers;
       expect(Object.keys(collection.providers).toSorted()).toEqual(exported.toSorted());
       for (const type of exported) expect(collection.get(type)).toBeDefined();

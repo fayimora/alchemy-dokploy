@@ -1,22 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { expect } from "@effect/vitest";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as VaultApi from "../../src/api/vaultProvider.ts";
-import { providers } from "../../src/Providers.ts";
-import {
-  VaultProvider,
-  VaultProviderProvider,
-  type VaultAssignment,
-} from "../../src/VaultProvider.ts";
+import { VaultProvider, type VaultAssignment } from "../../src/VaultProvider.ts";
 import { failure, failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 import { secondOrganization } from "./orgFixtures.ts";
 
-const { test } = liveTest({
-  providers: VaultProviderProvider().pipe(Layer.provideMerge(providers())) as never,
-});
+const { test } = liveTest();
 
 // Vault providers pointing at nothing that answers, with made-up
 // credentials, assigned to test projects. Nothing is deployed, so no vault

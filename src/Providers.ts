@@ -2,6 +2,9 @@ import { CredentialsStoreLive } from "alchemy/Auth/Credentials";
 import { ProfileStoreLive } from "alchemy/Auth/Profile";
 import * as Provider from "alchemy/Provider";
 import { Layer } from "effect";
+import { AiProvider, AiProviderProvider } from "./AiProvider.ts";
+import { AiProviderAllowlist, AiProviderAllowlistProvider } from "./AiProviderAllowlist.ts";
+import { ApiKey, ApiKeyProvider } from "./ApiKey.ts";
 import { Application, ApplicationProvider } from "./Application.ts";
 import { DokployAuth } from "./AuthProvider.ts";
 import { Backup, BackupProvider } from "./Backup.ts";
@@ -10,6 +13,7 @@ import { Certificate, CertificateProvider } from "./Certificate.ts";
 import { Compose, ComposeProvider } from "./Compose.ts";
 import { fromAuthProvider } from "./Credentials.ts";
 import { Destination, DestinationProvider } from "./Destination.ts";
+import { DnsProvider, DnsProviderProvider } from "./DnsProvider.ts";
 import { Domain, DomainProvider } from "./Domain.ts";
 import { Environment, EnvironmentProvider } from "./Environment.ts";
 import { GiteaConnection, GiteaConnectionProvider } from "./GiteaConnection.ts";
@@ -18,10 +22,16 @@ import { GitLabConnection, GitLabConnectionProvider } from "./GitLabConnection.t
 import { Target } from "./internal/Target.ts";
 import { transport } from "./internal/Transport.ts";
 import { MariaDB, MariaDBProvider } from "./MariaDB.ts";
+import { Member, MemberProvider } from "./Member.ts";
 import { Mongo, MongoProvider } from "./Mongo.ts";
 import { MySQL, MySQLProvider } from "./MySQL.ts";
 import { Network, NetworkProvider } from "./Network.ts";
 import { Notification, NotificationProvider } from "./Notification.ts";
+import { Organization, OrganizationProvider } from "./Organization.ts";
+import {
+  OrganizationInvitation,
+  OrganizationInvitationProvider,
+} from "./OrganizationInvitation.ts";
 import { Postgres, PostgresProvider } from "./Postgres.ts";
 import { Project, ProjectProvider } from "./Project.ts";
 import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
@@ -30,6 +40,8 @@ import { Registry, RegistryProvider } from "./Registry.ts";
 import { Schedule, ScheduleProvider } from "./Schedule.ts";
 import { SshKey, SshKeyProvider } from "./SshKey.ts";
 import { Tag, TagProvider } from "./Tag.ts";
+import { TelemetryProvider, TelemetryProviderProvider } from "./TelemetryProvider.ts";
+import { VaultProvider, VaultProviderProvider } from "./VaultProvider.ts";
 import { VolumeBackup, VolumeBackupProvider } from "./VolumeBackup.ts";
 
 export class Providers extends Provider.ProviderCollection<Providers>()("Dokploy") {}
@@ -86,6 +98,15 @@ export const providers = () =>
       GitLabConnection,
       BitbucketConnection,
       GitHubConnection,
+      Organization,
+      ApiKey,
+      Member,
+      OrganizationInvitation,
+      AiProvider,
+      AiProviderAllowlist,
+      DnsProvider,
+      VaultProvider,
+      TelemetryProvider,
     ]),
   ).pipe(
     Layer.provide(
@@ -115,6 +136,15 @@ export const providers = () =>
         GitLabConnectionProvider(),
         BitbucketConnectionProvider(),
         GitHubConnectionProvider(),
+        OrganizationProvider(),
+        ApiKeyProvider(),
+        MemberProvider(),
+        OrganizationInvitationProvider(),
+        AiProviderProvider(),
+        AiProviderAllowlistProvider(),
+        DnsProviderProvider(),
+        VaultProviderProvider(),
+        TelemetryProviderProvider(),
       ),
     ),
     Layer.provideMerge(apiClients()),
