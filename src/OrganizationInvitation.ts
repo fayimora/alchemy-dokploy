@@ -230,15 +230,18 @@ export class InvitationRevisionLowered extends Data.TaggedError(
 }
 
 /**
- * The declared role is not known yet, because it comes from a resource this
- * deploy changes. Another role replaces the invitation, removing the old one
- * first, so nothing was planned until it is known.
+ * The declared email or role is not known yet, because it comes from a
+ * resource this deploy changes. Another one replaces the invitation, so
+ * nothing was planned until it is known.
  */
-export class InvitationRoleUnresolved extends Data.TaggedError("Dokploy.InvitationRoleUnresolved")<{
+export class InvitationIdentityUnresolved extends Data.TaggedError(
+  "Dokploy.InvitationIdentityUnresolved",
+)<{
   readonly email: string;
+  readonly field: "email" | "role";
 }> {
   override get message() {
-    return `The role of the Dokploy invitation of ${this.email} comes from a resource this deploy changes, so it is not known whether it changes, and another role would remove the invitation first. Nothing was changed. Deploy that resource first, or declare the role literally.`;
+    return `The ${this.field} of the Dokploy invitation of ${this.email} comes from a resource this deploy changes, so it is not known whether it changes, and another one would replace the invitation. Nothing was changed. Deploy that resource first, or declare the ${this.field} literally.`;
   }
 }
 
@@ -559,10 +562,10 @@ export const OrganizationInvitationProvider = () =>
       yield* (yield* Target).bind(recorded.target);
       const declared = news as Record<string, unknown>;
       const field = identityChange(recorded, declared);
-      // An unknown role may well be the same one, and replacing would
-      // remove a working invitation.
-      if (field === "role" && !isResolved(declared.role)) {
-        return yield* new InvitationRoleUnresolved({ email: recorded.email });
+      // An unknown email or role may well be the same one, and replacing
+      // would remove a working invitation or invite again.
+      if (field !== undefined && !isResolved(declared[field])) {
+        return yield* new InvitationIdentityUnresolved({ email: recorded.email, field });
       }
       // Dokploy allows one pending invitation per email, so the old one
       // goes first when the email stays.

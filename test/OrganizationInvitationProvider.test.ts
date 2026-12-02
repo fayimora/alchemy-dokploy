@@ -492,26 +492,33 @@ describe("OrganizationInvitation hooks called directly", () => {
     }),
   );
 
-  it.effect("refuses to plan a replacement for a role not known yet", () =>
-    Effect.gen(function* () {
-      fake.reset();
-      const error = yield* Effect.flip(
-        run((provider) =>
-          provider.diff!({
-            id: "Res",
-            fqn: "Res",
-            instanceId: "instance",
-            olds: props(),
-            news: { ...props(), role: Effect.succeed("member") as never },
-            oldBindings: [],
-            newBindings: [],
-            output,
-          }),
-        ),
-      );
-      expect(error).toMatchObject({ _tag: "Dokploy.InvitationRoleUnresolved", email: EMAIL });
-      expect(writes()).toEqual([]);
-    }),
+  it.effect.each(["email", "role"] as const)(
+    "refuses to plan a replacement for an %s not known yet",
+    (field) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const error = yield* Effect.flip(
+          run((provider) =>
+            provider.diff!({
+              id: "Res",
+              fqn: "Res",
+              instanceId: "instance",
+              olds: props(),
+              // Resolves to the recorded value, as an upstream update can.
+              news: { ...props(), [field]: Effect.succeed(props()[field]) as never },
+              oldBindings: [],
+              newBindings: [],
+              output,
+            }),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.InvitationIdentityUnresolved",
+          email: EMAIL,
+          field,
+        });
+        expect(writes()).toEqual([]);
+      }),
   );
 
   it.effect("invites nothing where state cannot record the attempt, as in drift repair", () =>
