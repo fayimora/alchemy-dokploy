@@ -1,16 +1,18 @@
+import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Nuke from "alchemy/Nuke";
-import { Context, Effect, Redacted } from "effect";
+import { Cause, Context, Effect, Exit, Layer, Redacted } from "effect";
 import type { ApplicationDetail } from "../src/api/application.ts";
 import {
+  Application,
   checkProps,
   checkSupported,
-  type Application,
   type ApplicationProps,
 } from "../src/Application.ts";
 import type { Compose } from "../src/Compose.ts";
 import { refsOf, sourceChange } from "../src/internal/Source.ts";
-import { instance, provide, providerOf } from "./providerHarness.ts";
+import { Tag } from "../src/Tag.ts";
+import { instance, provide, providerOf, providersLayer } from "./providerHarness.ts";
 
 // The sources an application builds or pulls from, as props are checked,
 // as their columns are written, and as a live row is admitted.
@@ -566,5 +568,37 @@ describe("nuke order", () => {
       expect(order[0]).toBe("Dokploy.Compose");
       expect(order).toHaveLength(3);
     }),
+  );
+});
+
+const planned = instance({ "tag.all": { status: 200, body: [] } });
+const { test } = Test.make({
+  providers: providersLayer().pipe(Layer.provideMerge(planned.layer)) as never,
+});
+
+describe("declaration", () => {
+  test.provider(
+    "refuses a plain pull password of a new app whose environment waits on another resource",
+    (stack) =>
+      Effect.gen(function* () {
+        // The environment is an output of a tag this plan creates too.
+        const declare = (password: unknown) =>
+          Effect.gen(function* () {
+            const tag = yield* Tag("Team", { name: "alchemy-test-team", color: "#336699" });
+            return yield* Application("Web", {
+              environmentId: tag.tagId,
+              source: { type: "docker", image: IMAGE, credentials: { ...credentials, password } },
+            } as never);
+          });
+        expect(JSON.stringify(yield* stack.plan(declare(credentials.password)))).toContain("Web");
+        const exit = yield* Effect.exit(stack.plan(declare(CANARY)));
+        expect(Exit.isFailure(exit)).toBe(true);
+        const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as Error;
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationInvalidProps",
+          field: "source.credentials.password",
+        });
+        expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+      }),
   );
 });

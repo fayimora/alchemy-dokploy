@@ -633,8 +633,24 @@ export type Application = Resource<
  *   ports: [{ published: 8080, target: 80 }],
  * });
  * ```
+ *
+ * While some props wait on another resource, the plan does not check
+ * them, so the declaration does: a pull password that is not `Redacted`
+ * makes it die with `ApplicationInvalidProps` before the plan can print
+ * or record it.
  */
-export const Application = Resource<Application>(TYPE);
+export const Application = new Proxy(Resource<Application>(TYPE), {
+  apply: (resource, self, args: Array<unknown>) => {
+    const [id, props] = args;
+    const declared: Effect.Effect<Application, never, Providers> = Reflect.apply(
+      resource,
+      self,
+      args,
+    );
+    if (typeof id !== "string" || isResolved(props)) return declared;
+    return checkSecrets(props).pipe(Effect.orDie, Effect.andThen(declared));
+  },
+});
 
 /** More than one application could be this resource, so none is claimed. */
 export class ApplicationOwnershipAmbiguous extends Data.TaggedError(
