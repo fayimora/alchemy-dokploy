@@ -11,18 +11,18 @@ import { liveTest, TEST_PREFIX } from "./helpers.ts";
 import { inSecondOrganization } from "./secondOrganizationLayer.ts";
 
 // Every member here is in a second `alchemy-test-` organization; the
-// accounts are removed after the last test, since a Member destroy keeps
-// them.
+// accounts are removed after the last test, by the user ids their creates
+// answered, since a Member destroy keeps them.
 
-const { test } = liveTest({
-  providers: inSecondOrganization((clients) =>
-    Layer.effect(Providers, Provider.collection([Member])).pipe(
-      Layer.provide(MemberProvider()),
-      Layer.provideMerge(Target.layer),
-      Layer.provideMerge(clients),
-    ),
-  ) as never,
-});
+const second = inSecondOrganization((clients) =>
+  Layer.effect(Providers, Provider.collection([Member])).pipe(
+    Layer.provide(MemberProvider()),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(clients),
+  ),
+);
+
+const { test } = liveTest({ providers: second.providers as never });
 
 const suffix = () => randomBytes(4).toString("hex");
 const email = (name: string) => `${TEST_PREFIX}${name}-${suffix()}@example.com`;
@@ -45,6 +45,7 @@ test.provider(
           ...(role === "member" ? { permissions: { canCreateProjects: true } } : {}),
         });
       const first = yield* stack.deploy(declare("member"));
+      second.madeAccount(first.userId);
       expect(first).toMatchObject({ email: address, role: "member", origin: "created" });
       expect(JSON.stringify(first)).not.toContain(Redacted.value(secret));
       const made = yield* rowOf(first.userId);
@@ -69,12 +70,13 @@ test.provider(
 test.provider("adopts an existing member by user id only with adopt(true)", (stack) =>
   Effect.gen(function* () {
     const address = email("adopted");
-    yield* UserApi.createUserWithCredentials({
+    const userId = yield* UserApi.createUserWithCredentials({
       email: address,
       password: password(),
       role: "member",
     });
-    const existing = (yield* UserApi.all()).find((row) => row.email === address)!;
+    second.madeAccount(userId);
+    const existing = (yield* UserApi.all()).find((row) => row.userId === userId)!;
     const declared = Member("Adopted", { userId: existing.userId, role: "admin" });
 
     const refused = yield* Effect.flip(stack.deploy(declared));

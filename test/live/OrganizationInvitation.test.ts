@@ -26,7 +26,7 @@ const { test } = liveTest({
       Layer.provideMerge(Target.layer),
       Layer.provideMerge(clients),
     ),
-  ) as never,
+  ).providers as never,
 });
 
 const suffix = () => randomBytes(4).toString("hex");
