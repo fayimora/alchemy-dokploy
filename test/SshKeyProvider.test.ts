@@ -868,6 +868,52 @@ describe("SshKey refusals at plan", () => {
     }),
   );
 
+  for (const [title, olds, key, field] of [
+    ["a generated type", undefined, { generate: Effect.succeed("ed25519") }, "key.generate"],
+    ["a key", { generate: "rsa" }, Effect.succeed({ generate: "rsa" }), "key"],
+  ] as const) {
+    it.effect(`refuses to replace a generated key for ${title} not known at plan`, () =>
+      Effect.gen(function* () {
+        reset();
+        const error = yield* Effect.flip(
+          Effect.flatMap(hooks, (provider) =>
+            provider.diff!({
+              ...diffArgs(existingKey, { name: "alchemy-test-deploy", key }),
+              olds: { name: "alchemy-test-deploy", key: olds } as never,
+            } as never),
+          ).pipe(provide),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.SshKeyInvalidProps", field });
+      }),
+    );
+  }
+
+  for (const [title, olds, key] of [
+    [
+      "a generated key for a given pair not known at plan",
+      undefined,
+      { privateKey: Effect.succeed(""), publicKey: Effect.succeed("") },
+    ],
+    [
+      "a given pair for a key not known at plan",
+      { privateKey: Redacted.make(""), publicKey: PUBLIC_KEY },
+      Effect.succeed({ generate: "ed25519" }),
+    ],
+  ] as const) {
+    it.effect(`plans to replace ${title}`, () =>
+      Effect.gen(function* () {
+        reset();
+        const diff = yield* Effect.flatMap(hooks, (provider) =>
+          provider.diff!({
+            ...diffArgs(existingKey, { name: "alchemy-test-deploy", key }),
+            olds: { name: "alchemy-test-deploy", key: olds } as never,
+          } as never),
+        ).pipe(provide);
+        expect(diff).toEqual({ action: "replace" });
+      }),
+    );
+  }
+
   for (const [title, key, field] of [
     [
       "a private key that is not Redacted beside a public key not known yet",

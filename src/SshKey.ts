@@ -829,6 +829,16 @@ export const SshKeyProvider = () =>
       const material = (news as { readonly key?: unknown }).key;
       if (!isResolved(material)) {
         yield* checkPendingMaterial(material);
+        // A generated key is replaced only for a type known to differ, so
+        // it is never generated again for the type it has.
+        const old = (olds as SshKeyProps | undefined)?.key ?? GENERATED;
+        const keys = isRecord(material) ? Object.keys(material).sort().join(",") : "";
+        if ("generate" in old && keys !== "privateKey,publicKey") {
+          return yield* invalid(
+            keys === "generate" ? "key.generate" : "key",
+            "is not known at plan, and the key is a generated one, which is replaced only for another type. Declare the type as a literal.",
+          );
+        }
         return { action: "replace" } as const;
       }
       const desired = isResolved(news) ? yield* checkProps(news as SshKeyProps) : undefined;
