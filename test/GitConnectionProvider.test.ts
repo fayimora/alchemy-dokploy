@@ -756,6 +756,43 @@ describe("BitbucketConnection", () => {
     }),
   );
 
+  // An email from an upstream output, unknown at plan, that resolves to
+  // something Dokploy would refuse.
+  const fromUpstream = Effect.gen(function* () {
+    const upstream = yield* GiteaConnection("Upstream", gitea());
+    return yield* BitbucketConnection("Git", bitbucket({ email: upstream.url as never }));
+  });
+
+  test.provider("deploys a corrected declaration after a resolved prop was refused", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(stack.deploy(fromUpstream));
+      expect(error).toMatchObject({ _tag: "Dokploy.GitConnectionInvalidProps", field: "email" });
+      expect((yield* recorded(stack))!.attr).toBeUndefined();
+      expect(fake.count("bitbucket.create")).toBe(0);
+      const created = yield* stack.deploy(
+        Effect.andThen(
+          GiteaConnection("Upstream", gitea()),
+          BitbucketConnection("Git", bitbucket()),
+        ),
+      );
+      expect(created).toMatchObject({ bitbucketId: "bitbucket2", email: bitbucket().email });
+    }),
+  );
+
+  test.provider("destroys a refused generation without a write", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* Effect.flip(stack.deploy(fromUpstream));
+      const before = fake.writes().length;
+      yield* stack.destroy();
+      // Only the upstream Gitea connection is deleted.
+      expect(fake.writes().slice(before)).toEqual(["gitProvider.remove"]);
+      expect(fake.bodies("gitProvider.remove")).toEqual([{ gitProviderId: "gp-gitea1" }]);
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
   test.provider("refuses an email Dokploy would refuse", (stack) =>
     Effect.gen(function* () {
       fake.reset();

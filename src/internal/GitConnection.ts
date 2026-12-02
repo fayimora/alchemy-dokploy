@@ -15,7 +15,12 @@ import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
 import { gitConnectionUsers, readInventory } from "./References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./Rename.ts";
-import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./StateRow.ts";
+import {
+  checkpointAttributes,
+  refuseTypeChange,
+  stateRow,
+  typeChangedMessage,
+} from "./StateRow.ts";
 import { Target, type TargetStamp } from "./Target.ts";
 import { workloadMarker } from "./WorkloadMarker.ts";
 
@@ -579,10 +584,15 @@ export const connectionProvider = <
         if (typedId === undefined) return kept;
         return (yield* exists(stamp, typedId)) ? kept : undefined;
       }
-      // Refused here, at plan, so a URL with a credential is never
-      // recorded. A create is sent only once its token is in state, so a
-      // row without attributes sent nothing, and nothing is claimed by name.
-      yield* checkProps(olds as Props);
+      // With no state row, the engine admits a fresh declaration before it
+      // records it, so its props are refused here and a URL with a
+      // credential is never recorded. With a row, it recovers a generation
+      // with no attributes, whose props may be ones since corrected: a
+      // create is sent only once its token is in state, so that generation
+      // sent nothing, and nothing is claimed by name.
+      if (previous === undefined && (yield* stateRow(fqn, TYPE)) === undefined) {
+        yield* checkProps(olds as Props);
+      }
       return undefined;
     }),
 
