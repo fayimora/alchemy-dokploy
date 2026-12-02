@@ -23,6 +23,7 @@ export class ObjectGone extends Data.TaggedError("Dokploy.ObjectGone")<{
     | "network"
     | "notification"
     | "ssh-key"
+    | "ai-provider"
     | Engine;
   readonly id: string;
   /**
