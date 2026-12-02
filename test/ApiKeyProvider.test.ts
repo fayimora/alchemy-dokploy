@@ -1,5 +1,6 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
+import { credentials } from "@distilled.cloud/dokploy/Credentials";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
@@ -671,6 +672,34 @@ describe("ApiKey hooks", () => {
       }),
     );
   }
+
+  it.effect("delete refuses the key the provider acts with, sent with surrounding spaces", () =>
+    Effect.gen(function* () {
+      reset();
+      fake.apiKeys.set(output.apiKeyId, {
+        id: output.apiKeyId,
+        name: output.name,
+        prefix: null,
+        enabled: true,
+        expiresAt: null,
+        createdAt: "2026-12-02T00:00:00.000Z",
+        organizationId: SCOPE.organizationId,
+      });
+      // `fetch` sends the padded credential as `fake-key`, the recorded key.
+      const padded = credentials({
+        url: "https://dokploy.test",
+        apiKey: Redacted.make(" fake-key\t"),
+      });
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf("Dokploy.ApiKey"), (provider: any): Effect.Effect<unknown, any> =>
+          provider.delete({ ...args, output: { ...output, key: Redacted.make("fake-key") } }),
+        ).pipe(Effect.provide(padded), run()),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApiKeyIsCredential", apiKeyId: "key-1" });
+      expect(fake.count("user.deleteApiKey")).toBe(0);
+      expect(fake.apiKeys.has(output.apiKeyId)).toBe(true);
+    }),
+  );
 
   it.effect("lists nothing for nuke", () =>
     Effect.gen(function* () {

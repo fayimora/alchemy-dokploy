@@ -390,12 +390,13 @@ const refuseLostAttempt = Effect.fn(function* (fqn: string, attempt: ApiKeyAttem
 
 /**
  * Fail unless the key is not the one the provider acts with, compared in
- * memory: Dokploy lets a key delete itself.
+ * memory: Dokploy lets a key delete itself. The credential is compared as
+ * Dokploy receives it: `fetch` strips surrounding whitespace from a header.
  */
 const refuseOwnCredential = Effect.fn(function* (recorded: ApiKeyAttributes) {
   const { apiKey } = yield* yield* Credentials;
   const key = Redacted.isRedacted(recorded.key) ? Redacted.value(recorded.key) : undefined;
-  if (typeof key !== "string" || key === "" || key === Redacted.value(apiKey)) {
+  if (typeof key !== "string" || key === "" || key === Redacted.value(apiKey).trim()) {
     return yield* new ApiKeyIsCredential({ apiKeyId: recorded.apiKeyId });
   }
 });
