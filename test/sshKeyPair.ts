@@ -1,0 +1,107 @@
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
+
+// Key pairs for SSH key tests, made in process: the private key in the
+// OpenSSH format `ssh-keygen` writes, or as PKCS#1 RSA PEM, and the
+// public key as an OpenSSH line.
+
+const sshString = (data: Buffer) => {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  return Buffer.concat([length, data]);
+};
+const text = (value: string) => sshString(Buffer.from(value));
+const uint32 = (value: number) => {
+  const out = Buffer.alloc(4);
+  out.writeUInt32BE(value);
+  return out;
+};
+const mpint = (data: Buffer) =>
+  sshString((data[0] ?? 0) & 0x80 ? Buffer.concat([Buffer.from([0]), data]) : data);
+const field = (jwk: Record<string, unknown>, name: string) =>
+  Buffer.from(String(jwk[name]), "base64url");
+
+export interface TestPair {
+  readonly privateKey: string;
+  readonly publicKey: string;
+}
+
+/** Overrides for an OpenSSH private key that is not what `ssh-keygen` writes. */
+export interface OpenSshOptions {
+  readonly cipher?: string;
+  /** The public key the private part repeats, for Ed25519, instead of the true one. */
+  readonly innerPublic?: Buffer;
+}
+
+const openSshPem = (publicBlob: Buffer, inner: Buffer, options: OpenSshOptions) => {
+  const check = uint32(0x5eed1234);
+  let body = Buffer.concat([check, check, inner, text("alchemy-test")]);
+  for (let pad = 1; body.length % 8 !== 0; pad++) body = Buffer.concat([body, Buffer.from([pad])]);
+  const cipher = options.cipher ?? "none";
+  const bytes = Buffer.concat([
+    Buffer.from("openssh-key-v1\0"),
+    text(cipher),
+    text(cipher === "none" ? "none" : "bcrypt"),
+    sshString(Buffer.alloc(0)),
+    uint32(1),
+    sshString(publicBlob),
+    sshString(body),
+  ]);
+  const lines = bytes.toString("base64").match(/.{1,70}/g) ?? [];
+  return `-----BEGIN OPENSSH PRIVATE KEY-----\n${lines.join("\n")}\n-----END OPENSSH PRIVATE KEY-----\n`;
+};
+
+const rsaPublic = (jwk: Record<string, unknown>) =>
+  Buffer.concat([text("ssh-rsa"), mpint(field(jwk, "e")), mpint(field(jwk, "n"))]);
+
+const line = (blob: Buffer) => {
+  const type = blob.subarray(4, 4 + blob.readUInt32BE(0)).toString();
+  return `${type} ${blob.toString("base64")} alchemy-test`;
+};
+
+/** A fresh Ed25519 pair, the private key in OpenSSH format. */
+export const ed25519Pair = (options: OpenSshOptions = {}): TestPair => {
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const jwk = privateKey.export({ format: "jwk" }) as Record<string, unknown>;
+  const seed = field(jwk, "d");
+  const pub = field(jwk, "x");
+  const blob = Buffer.concat([text("ssh-ed25519"), sshString(pub)]);
+  const inner = Buffer.concat([
+    text("ssh-ed25519"),
+    sshString(options.innerPublic ?? pub),
+    sshString(Buffer.concat([seed, options.innerPublic ?? pub])),
+  ]);
+  return { privateKey: openSshPem(blob, inner, options), publicKey: line(blob) };
+};
+
+const rsaKey = (): KeyObject => generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+
+/** A fresh RSA pair, the private key in OpenSSH format. */
+export const rsaOpenSshPair = (options: OpenSshOptions = {}): TestPair => {
+  const jwk = rsaKey().export({ format: "jwk" }) as Record<string, unknown>;
+  const blob = rsaPublic(jwk);
+  const inner = Buffer.concat([
+    text("ssh-rsa"),
+    ...["n", "e", "d", "qi", "p", "q"].map((name) => mpint(field(jwk, name))),
+  ]);
+  return { privateKey: openSshPem(blob, inner, options), publicKey: line(blob) };
+};
+
+/** A fresh RSA pair, the private key as PKCS#1 PEM (`BEGIN RSA PRIVATE KEY`). */
+export const rsaPemPair = (): TestPair => {
+  const key = rsaKey();
+  const jwk = key.export({ format: "jwk" }) as Record<string, unknown>;
+  return {
+    privateKey: key.export({ type: "pkcs1", format: "pem" }).toString(),
+    publicKey: line(rsaPublic(jwk)),
+  };
+};
+
+/** The same RSA key as {@link rsaPemPair}, but as PKCS#8 PEM, which Dokploy refuses. */
+export const rsaPkcs8Pair = (): TestPair => {
+  const key = rsaKey();
+  const jwk = key.export({ format: "jwk" }) as Record<string, unknown>;
+  return {
+    privateKey: key.export({ type: "pkcs8", format: "pem" }).toString(),
+    publicKey: line(rsaPublic(jwk)),
+  };
+};

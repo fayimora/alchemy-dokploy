@@ -1,0 +1,920 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Test from "@alchemy.run/test/Vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Drift from "alchemy/Drift";
+import * as Provider from "alchemy/Provider";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
+import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
+import { Target } from "../src/internal/Target.ts";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { Providers } from "../src/Providers.ts";
+import {
+  checkPair,
+  SshKey,
+  SshKeyProvider,
+  type SshKeyAttributes,
+  type SshKeyProps,
+} from "../src/SshKey.ts";
+import { refusal } from "./fakeDokploy.ts";
+import { fakeSshKey, lost, PUBLIC_KEY, SSH_CANARY, type Intercept } from "./fakeSshKey.ts";
+import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { ok } from "./recordingDokploy.ts";
+import {
+  ed25519Pair,
+  rsaOpenSshPair,
+  rsaPemPair,
+  rsaPkcs8Pair,
+  type TestPair,
+} from "./sshKeyPair.ts";
+import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+
+// The SshKey provider driven by the Alchemy engine, against a fake Dokploy
+// that keeps SSH keys, and the services and servers that use them, in
+// memory, and answers every private key with a secret canary.
+
+const instance = { cloud: false };
+const fake = fakeSshKey({ "settings.isCloud": () => ok(instance.cloud) });
+
+const layer = () =>
+  Layer.effect(Providers, Provider.collection([SshKey])).pipe(
+    Layer.provide(SshKeyProvider()),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(fake.layer),
+  );
+
+const { test } = Test.make({ providers: layer() as never });
+
+const reset = () => {
+  fake.reset();
+  instance.cloud = false;
+};
+
+const given = (pair: TestPair) => ({
+  privateKey: Redacted.make(pair.privateKey),
+  publicKey: pair.publicKey,
+});
+
+const declare = (props: SshKeyProps = {}) =>
+  SshKey("Deploy", { name: "alchemy-test-deploy", ...props });
+
+type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
+
+/** The state row of `Deploy`. */
+const recorded = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({
+      stack: stack.name,
+      stage: stack.stage,
+      fqn: "Deploy",
+    })) as unknown as Row | undefined;
+  });
+
+const markerOf = (stack: ScratchStack, sshKeyId = "key1") =>
+  workloadMarker(
+    { stack: stack.name, stage: stack.stage, logicalId: "Deploy" },
+    "created",
+    sshKeyId,
+  );
+
+/** Answer the next request to `procedure` with `answer`. */
+const once = (procedure: string, answer: Intercept) => {
+  fake.intercepts[procedure] = (body, url, real) => {
+    delete fake.intercepts[procedure];
+    return answer(body, url, real);
+  };
+};
+
+/** Dokploy applied the request, and its answer was lost. */
+const appliedThenLost: Intercept = (_body, _url, real) => {
+  real();
+  return lost;
+};
+
+/** The error the delete of `Deploy` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
+
+const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
+
+describe("SshKey create, update and destroy", () => {
+  test.provider(
+    "generates an ed25519 pair, creates with a token, then writes the marker",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const key = yield* stack.deploy(declare());
+        expect(fake.bodies("sshKey.generate")).toEqual([{ type: "ed25519" }]);
+        expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+        const [create] = fake.bodies("sshKey.create");
+        expect(create).toMatchObject({
+          name: "alchemy-test-deploy",
+          publicKey: PUBLIC_KEY,
+          organizationId: "org-1",
+        });
+        expect(create.description).toMatch(TOKEN);
+        expect(fake.bodies("sshKey.update")).toEqual([
+          { sshKeyId: "key1", name: "alchemy-test-deploy", description: markerOf(stack) },
+        ]);
+        expect(key).toEqual({
+          sshKeyId: "key1",
+          name: "alchemy-test-deploy",
+          publicKey: PUBLIC_KEY,
+          target: stamp,
+          markerValue: markerOf(stack),
+          attempt: create.description.split("/").at(-1),
+        });
+        // Deployed again unchanged, it writes nothing.
+        yield* stack.deploy(declare());
+        expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+        yield* stack.destroy();
+        expect(fake.keys.size).toBe(0);
+        expect(fake.count("sshKey.one")).toBe(0);
+      }),
+  );
+
+  test.provider("generates an RSA pair when asked", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const key = yield* stack.deploy(declare({ key: { generate: "rsa" } }));
+      expect(fake.bodies("sshKey.generate")).toEqual([{ type: "rsa" }]);
+      expect(key.publicKey).toMatch(/^ssh-rsa /);
+    }),
+  );
+
+  test.provider("sends a given pair as it is, without generating one", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const pair = ed25519Pair();
+      const key = yield* stack.deploy(declare({ key: given(pair) }));
+      expect(fake.count("sshKey.generate")).toBe(0);
+      expect(fake.bodies("sshKey.create")[0]).toMatchObject(pair);
+      expect(key.publicKey).toBe(pair.publicKey);
+      expect(JSON.stringify(key)).not.toContain(pair.privateKey.split("\n")[1]);
+    }),
+  );
+
+  test.provider("renames in place", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const renamed = yield* stack.deploy(declare({ name: "alchemy-test-renamed" }));
+      expect(renamed.sshKeyId).toBe("key1");
+      expect(fake.keys.get("key1")).toMatchObject({ name: "alchemy-test-renamed" });
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update", "sshKey.update"]);
+    }),
+  );
+
+  test.provider("writes back a name changed in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.keys.get("key1")!.name = "changed";
+      yield* stack.deploy(declare());
+      expect(fake.keys.get("key1")).toMatchObject({ name: "alchemy-test-deploy" });
+    }),
+  );
+
+  test.provider("writes nothing to a key whose description is not this resource's", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.keys.get("key1")!.description = "theirs";
+      const error = yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-renamed" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.SshKeyOwnershipChanged",
+        reason: "description",
+      });
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+    }),
+  );
+
+  test.provider("writes nothing to a key holding another public key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.keys.get("key1")!.publicKey = ed25519Pair().publicKey;
+      const error = yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-renamed" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyOwnershipChanged", reason: "publicKey" });
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+    }),
+  );
+
+  test.provider("makes a key deleted outside the stack again", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.keys.delete("key1");
+      const key = yield* stack.deploy(declare());
+      expect(key.sshKeyId).toBe("key2");
+      expect(fake.keys.get("key2")).toMatchObject({ description: markerOf(stack, "key2") });
+    }),
+  );
+
+  test.provider("never reads a 400 from the update as the key being gone", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("sshKey.update", () => refusal("sshKey.update", 400, "Error updating this SSH key"));
+      const error = yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-renamed" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update", "sshKey.update"]);
+      expect([...fake.keys.keys()]).toEqual(["key1"]);
+    }),
+  );
+
+  test.provider("fails a write a read right after does not show", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("sshKey.update", () => ok({ ...fake.keys.get("key1"), privateKey: SSH_CANARY }));
+      const error = yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-renamed" })));
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyWriteNotApplied", fields: ["name"] });
+    }),
+  );
+});
+
+describe("SshKey key material changes", () => {
+  for (const [title, before, after] of [
+    ["another given pair", () => given(ed25519Pair()), () => given(ed25519Pair())],
+    ["another generated type", () => ({ generate: "ed25519" }), () => ({ generate: "rsa" })],
+    ["a given pair after a generated one", () => undefined, () => given(rsaPemPair())],
+    [
+      "a generated pair after a given one",
+      () => given(ed25519Pair()),
+      () => ({ generate: "ed25519" }),
+    ],
+  ] as const) {
+    test.provider(`replaces the key for ${title}, the new one first`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const first = yield* stack.deploy(declare({ key: before() as never }));
+        const second = yield* stack.deploy(declare({ key: after() as never }));
+        expect(second.sshKeyId).not.toBe(first.sshKeyId);
+        expect([...fake.keys.keys()]).toEqual([second.sshKeyId]);
+        expect(fake.writes()).toEqual([
+          "sshKey.create",
+          "sshKey.update",
+          "sshKey.create",
+          "sshKey.update",
+          "sshKey.remove",
+        ]);
+      }),
+    );
+  }
+
+  test.provider("keeps the key for the same given pair in a new Redacted", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const pair = ed25519Pair();
+      const first = yield* stack.deploy(declare({ key: given(pair) }));
+      const second = yield* stack.deploy(
+        declare({ key: given(pair), name: "alchemy-test-renamed" }),
+      );
+      expect(second.sshKeyId).toBe(first.sshKeyId);
+    }),
+  );
+
+  test.provider("keeps the old key while a service outside the stack uses it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.addApplication("a1", { sourceType: "git", customGitSSHKeyId: "key1" });
+      const error = yield* Effect.flip(stack.deploy(declare({ key: { generate: "rsa" } })));
+      expect(JSON.stringify(error)).toContain("Dokploy.SshKeyInUse");
+      expect([...fake.keys.keys()]).toEqual(["key1", "key2"]);
+      expect(fake.applications.get("a1")!.customGitSSHKeyId).toBe("key1");
+    }),
+  );
+});
+
+describe("SshKey interruptions", () => {
+  test.provider("keeps the token and public key in state before the create is sent", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const pair = ed25519Pair();
+      once("sshKey.create", () => lost);
+      const error = yield* Effect.flip(stack.deploy(declare({ key: given(pair) })));
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyCreateUnconfirmed" });
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toEqual({ attempt: attr.attempt, target: stamp, publicKey: pair.publicKey });
+      const key = yield* stack.deploy(declare({ key: given(pair) }));
+      expect(fake.bodies("sshKey.create").map((body) => body.description)).toEqual([
+        `alchemy-create-attempt/v1/${attr.attempt}`,
+        `alchemy-create-attempt/v1/${attr.attempt}`,
+      ]);
+      expect(key.sshKeyId).toBe("key1");
+    }),
+  );
+
+  test.provider("claims the key a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("sshKey.create", appliedThenLost);
+      const key = yield* stack.deploy(declare());
+      expect(key.sshKeyId).toBe("key1");
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+      expect(fake.keys.get("key1")!.description).toBe(markerOf(stack));
+    }),
+  );
+
+  test.provider("claims the key a lost create made on the next deploy", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("sshKey.create", (_body, _url, real) => {
+        real();
+        fake.intercepts["sshKey.all"] = () => refusal("sshKey.all", 400, "Unreadable");
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      delete fake.intercepts["sshKey.all"];
+      expect((yield* recorded(stack))!.attr.sshKeyId).toBeUndefined();
+      const key = yield* stack.deploy(declare());
+      expect(key.sshKeyId).toBe("key1");
+      expect(fake.count("sshKey.generate")).toBe(1);
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+    }),
+  );
+
+  test.provider("fails a create Dokploy refused, with nothing made", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("sshKey.create", () => refusal("sshKey.create", 400, "Error creating the SSH key"));
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect(fake.keys.size).toBe(0);
+    }),
+  );
+
+  test.provider("never claims a key holding the token with another public key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const pair = ed25519Pair();
+      once("sshKey.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare({ key: given(pair) })));
+      const { attempt } = (yield* recorded(stack))!.attr;
+      fake.addKey("theirs", {
+        description: `alchemy-create-attempt/v1/${attempt}`,
+        publicKey: PUBLIC_KEY,
+      });
+      const key = yield* stack.deploy(declare({ key: given(pair) }));
+      expect(key.sshKeyId).toBe("key1");
+      // It holds this resource's token, so a lost create of this resource made it.
+      expect([...fake.keys.keys()]).toEqual(["key1"]);
+    }),
+  );
+
+  test.provider("claims none of two keys holding the token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("sshKey.create", (_body, _url, real) => {
+        real();
+        real();
+        return lost;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.SshKeyOwnershipAmbiguous",
+        sshKeyIds: ["key2", "key1"],
+      });
+    }),
+  );
+
+  test.provider("finishes a key whose marker write answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("sshKey.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const key = yield* stack.deploy(declare());
+      expect(key.markerValue).toBe(markerOf(stack));
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+    }),
+  );
+
+  test.provider("destroys nothing at the token checkpoint when nothing was made", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("sshKey.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+      expect(fake.writes()).toEqual(["sshKey.create"]);
+    }),
+  );
+
+  test.provider("destroys the key a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("sshKey.create", (_body, _url, real) => {
+        real();
+        fake.intercepts["sshKey.all"] = () => refusal("sshKey.all", 400, "Unreadable");
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      delete fake.intercepts["sshKey.all"];
+      yield* stack.destroy();
+      expect(fake.keys.size).toBe(0);
+    }),
+  );
+
+  test.provider("destroys a key whose marker write answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("sshKey.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.destroy();
+      expect(fake.keys.size).toBe(0);
+    }),
+  );
+
+  /**
+   * Deploy `Deploy` after a first create whose answer was lost, and insert
+   * that create's row, with the pair generated first, once the retry has
+   * made its own.
+   */
+  const lateDuplicate = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      let late: (() => unknown) | undefined;
+      once("sshKey.create", (_body, _url, real) => {
+        late = real;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      const key = yield* stack.deploy(declare());
+      expect(key.sshKeyId).toBe("key1");
+      late!();
+      expect(fake.keys.get("key2")).toMatchObject({
+        description: fake.bodies("sshKey.create")[0].description,
+      });
+      fake.sent.length = 0;
+    });
+
+  test.provider("deletes a key a lost create made after its retry, on the next deploy", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* lateDuplicate(stack);
+      yield* stack.deploy(declare());
+      expect([...fake.keys.keys()]).toEqual(["key1"]);
+      expect(fake.writes()).toEqual(["sshKey.remove"]);
+    }),
+  );
+
+  test.provider("deletes a key a lost create made after its retry, on destroy", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* lateDuplicate(stack);
+      yield* stack.destroy();
+      expect(fake.keys.size).toBe(0);
+      expect(fake.writes()).toEqual(["sshKey.remove", "sshKey.remove"]);
+    }),
+  );
+
+  test.provider("keeps a key a lost create made while a service uses it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* lateDuplicate(stack);
+      fake.addCompose("c1", { sourceType: "git", customGitSSHKeyId: "key2" });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.SshKeyInUse",
+        sshKeyId: "key2",
+        composeIds: ["c1"],
+      });
+      expect([...fake.keys.keys()]).toEqual(["key1", "key2"]);
+    }),
+  );
+
+  test.provider("destroys nothing recorded on another target", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const state = yield* yield* State.State;
+      const row = (yield* recorded(stack))!;
+      yield* state.set({
+        stack: stack.name,
+        stage: stack.stage,
+        fqn: "Deploy",
+        value: {
+          ...row,
+          attr: { ...row.attr, target: { ...stamp, organizationId: "org-2" } },
+        } as never,
+      });
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.TargetMismatch", part: "organizationId" });
+      expect(fake.keys.size).toBe(1);
+    }),
+  );
+});
+
+describe("SshKey drift repair", () => {
+  /** Drift repair of `stack`, with the providers the deploys use. */
+  const repair = (stack: ScratchStack) =>
+    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  test.provider("creates nothing it cannot record, so a deploy makes one key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.keys.delete("key1");
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error._tag).toBe("DriftResourceError");
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.SshKeyRepairNeedsDeploy" });
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+      const key = yield* stack.deploy(declare());
+      expect(key.sshKeyId).toBe("key2");
+    }),
+  );
+});
+
+describe("SshKey refusals before any write", () => {
+  for (const [title, key, field] of [
+    [
+      "a public key that is not the private key's",
+      () => given({ ...ed25519Pair(), publicKey: ed25519Pair().publicKey }),
+      "key.publicKey",
+    ],
+    [
+      "an RSA public key that is not the private key's",
+      () => given({ ...rsaOpenSshPair(), publicKey: rsaPemPair().publicKey }),
+      "key.publicKey",
+    ],
+    [
+      "a PEM public key that is not the private key's",
+      () => given({ ...rsaPemPair(), publicKey: rsaPemPair().publicKey }),
+      "key.publicKey",
+    ],
+    [
+      "a public key line of another type",
+      () => {
+        const pair = rsaOpenSshPair();
+        return given({ ...pair, publicKey: pair.publicKey.replace("ssh-rsa", "ssh-ed25519") });
+      },
+      "key.publicKey",
+    ],
+    [
+      "an Ed25519 key whose private part repeats another public key",
+      () => {
+        const other = Buffer.from(ed25519Pair().publicKey.split(" ")[1]!, "base64").subarray(19);
+        const pair = ed25519Pair({ innerPublic: other });
+        return given({
+          ...pair,
+          publicKey: `ssh-ed25519 ${Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"), other]).toString("base64")}`,
+        });
+      },
+      "key.publicKey",
+    ],
+    [
+      "an ECDSA public key",
+      () => given({ ...ed25519Pair(), publicKey: "ecdsa-sha2-nistp256 AAAAE2VjZHNh alchemy-test" }),
+      "key.publicKey",
+    ],
+    [
+      "a public key line with a second line",
+      () => {
+        const pair = ed25519Pair();
+        return given({ ...pair, publicKey: `${pair.publicKey}\nssh-ed25519 AAAA` });
+      },
+      "key.publicKey",
+    ],
+    ["a PKCS#8 private key", () => given(rsaPkcs8Pair()), "key.privateKey"],
+    [
+      "a private key with CRLF line ends",
+      () => {
+        const pair = ed25519Pair();
+        return given({ ...pair, privateKey: pair.privateKey.replaceAll("\n", "\r\n") });
+      },
+      "key.privateKey",
+    ],
+    [
+      "a private key encrypted with a passphrase",
+      () => given(ed25519Pair({ cipher: "aes256-ctr" })),
+      "key.privateKey",
+    ],
+    ["a private key that is not Redacted", () => ed25519Pair(), "key.privateKey"],
+    ["an unknown generated type", () => ({ generate: "ecdsa" }), "key"],
+  ] as const) {
+    test.provider(`refuses ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const error = yield* Effect.flip(stack.deploy(declare({ key: key() as never })));
+        expect(error).toMatchObject({ _tag: "Dokploy.SshKeyInvalidProps", field });
+        expect(fake.sent.filter((call) => call.procedure.startsWith("sshKey."))).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("refuses an empty name", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const error = yield* Effect.flip(stack.deploy(declare({ name: " " })));
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyInvalidProps", field: "name" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a member's API key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.serviceState.role = "member";
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyUnsupported", reason: "role" });
+      expect(fake.count("sshKey.generate")).toBe(0);
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses Dokploy Cloud", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      instance.cloud = true;
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyUnsupported", reason: "cloud" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses to adopt a key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addKey("theirs");
+      const error = yield* Effect.flip(
+        stack.deploy(SshKey("Deploy", { sshKeyId: "theirs" } as never)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyUnsupported", reason: "adoption" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses an sshKeyId added to a key it created", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const error = yield* Effect.flip(
+        stack.deploy(
+          SshKey("Deploy", { name: "alchemy-test-deploy", sshKeyId: "theirs" } as never),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyUnsupported", reason: "adoption" });
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+    }),
+  );
+
+  test.provider("refuses a given pair at plan, before replacing the key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const pair = ed25519Pair();
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ key: given({ ...pair, publicKey: ed25519Pair().publicKey }) })),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyInvalidProps", field: "key.publicKey" });
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+    }),
+  );
+});
+
+describe("SshKey pair check", () => {
+  it.effect.each([
+    ["an OpenSSH Ed25519 pair", ed25519Pair],
+    ["an OpenSSH RSA pair", rsaOpenSshPair],
+    ["a PKCS#1 RSA pair", rsaPemPair],
+  ] as const)("accepts %s", ([, make]) =>
+    Effect.gen(function* () {
+      const pair = make();
+      yield* checkPair(pair.privateKey, pair.publicKey);
+      // The comment of the public key line is free.
+      yield* checkPair(pair.privateKey, pair.publicKey.replace(/ alchemy-test$/, ""));
+    }),
+  );
+
+  it.effect("names no key material when it refuses", () =>
+    Effect.gen(function* () {
+      const pair = ed25519Pair();
+      const other = ed25519Pair();
+      const error = yield* Effect.flip(checkPair(pair.privateKey, other.publicKey));
+      for (const text of [JSON.stringify(error), error.message]) {
+        expect(text).not.toContain(pair.privateKey.split("\n")[1]);
+        expect(text).not.toContain(other.publicKey.split(" ")[1]);
+      }
+    }),
+  );
+});
+
+describe("SshKey destroy", () => {
+  for (const [title, add, ids] of [
+    [
+      "an application",
+      () => fake.addApplication("a1", { sourceType: "git", customGitSSHKeyId: "key1" }),
+      { applicationIds: ["a1"], composeIds: [], serverIds: [] },
+    ],
+    [
+      "a Compose service",
+      () => fake.addCompose("c1", { sourceType: "git", customGitSSHKeyId: "key1" }),
+      { applicationIds: [], composeIds: ["c1"], serverIds: [] },
+    ],
+    [
+      "a server",
+      () => fake.addServer("s1", "key1"),
+      { applicationIds: [], composeIds: [], serverIds: ["s1"] },
+    ],
+  ] as const) {
+    test.provider(`refuses while ${title} uses the key, and deletes it once none does`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        add();
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject({ _tag: "Dokploy.SshKeyInUse", sshKeyId: "key1", ...ids });
+        expect(fake.keys.has("key1")).toBe(true);
+        expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+        fake.reset();
+        fake.addKey("key1", { description: markerOf(stack), publicKey: PUBLIC_KEY });
+        yield* stack.destroy();
+        expect(fake.keys.size).toBe(0);
+      }),
+    );
+  }
+
+  test.provider("refuses a member's API key, which cannot see every user of the key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.serviceState.role = "member";
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.ReferenceInventoryIncomplete", reason: "role" });
+      expect(fake.keys.has("key1")).toBe(true);
+    }),
+  );
+
+  test.provider("deletes nothing whose description is not this resource's marker", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.keys.get("key1")!.description = "theirs";
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.SshKeyOwnershipChanged",
+        reason: "description",
+      });
+      expect(fake.keys.has("key1")).toBe(true);
+    }),
+  );
+
+  test.provider("deletes nothing holding another public key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.keys.get("key1")!.publicKey = ed25519Pair().publicKey;
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyOwnershipChanged", reason: "publicKey" });
+      expect(fake.keys.has("key1")).toBe(true);
+    }),
+  );
+
+  test.provider("fails when the key is still there after the delete", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("sshKey.remove", () => ok({ ...fake.keys.get("key1") }));
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyDeleteUnconfirmed", sshKeyId: "key1" });
+    }),
+  );
+
+  test.provider("counts a 404 from the delete as gone once the list agrees", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("sshKey.remove", (_body, _url, real) => {
+        real();
+        return refusal("sshKey.remove", 404, "SSH Key not found");
+      });
+      yield* stack.destroy();
+      expect(fake.keys.size).toBe(0);
+    }),
+  );
+});
+
+describe("SshKey secrets", () => {
+  test.provider("keeps private keys out of state, errors, logs and spans", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const { logger, logged } = recordingLogger();
+      const traced = recordingTracer();
+      const debug = Layer.mergeAll(
+        Logger.layer([logger]),
+        Layer.succeed(References.MinimumLogLevel, "Debug"),
+        yield* telemetryDebug,
+      );
+      const telemetry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(Effect.withTracer(traced.tracer), Effect.provide(debug));
+      once("sshKey.update", () => lost);
+      const lostError = yield* telemetry(Effect.flip(stack.deploy(declare())));
+      const checkpoint = (yield* recorded(stack))!.attr;
+      const key = yield* telemetry(stack.deploy(declare()));
+      once("sshKey.update", () => ok({ ...fake.keys.get("key1") }));
+      const notApplied = yield* telemetry(
+        Effect.flip(stack.deploy(declare({ name: "alchemy-test-renamed" }))),
+      );
+      expect(notApplied._tag).toBe("Dokploy.SshKeyWriteNotApplied");
+      fake.addApplication("a1", { sourceType: "git", customGitSSHKeyId: "key1" });
+      const inUse = yield* telemetry(destroyFailure(stack));
+      expect(inUse._tag).toBe("Dokploy.SshKeyInUse");
+      fake.applications.clear();
+      yield* telemetry(stack.destroy());
+      expect(fake.bodies("sshKey.create")[0].privateKey).toContain(SSH_CANARY);
+      for (const text of [
+        JSON.stringify(State.encodeState(key)),
+        JSON.stringify(State.encodeState(checkpoint)),
+        ...[lostError, notApplied, inUse].flatMap((error) => [
+          JSON.stringify(error),
+          String(error.message),
+        ]),
+        ...logged,
+        ...traced.spans.map(exported),
+      ]) {
+        expect(text).not.toContain(SSH_CANARY);
+      }
+      expect(traced.spans.length).toBeGreaterThan(0);
+      expect(fake.count("sshKey.one")).toBe(0);
+    }),
+  );
+});
+
+// Hooks called directly, for what the engine's own runs cannot show in a
+// unit test: the nuke listing.
+
+const hooks = providerOf<SshKey>("Dokploy.SshKey");
+
+/** Run a hook as the engine runs it, against the fake, with no state. */
+const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    inPlan,
+    Effect.provide(layer()),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+    Effect.provideService(State.State, State.InMemoryService({} as never)),
+    Effect.provideService(Stack, { name: "nuke", resources: {} } as never),
+    Effect.provideService(Stage, "test"),
+  );
+
+describe("SshKey hooks", () => {
+  it.effect("lists only keys a stack created, and only for the nuke origin", () =>
+    Effect.gen(function* () {
+      reset();
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Deploy" };
+      fake.addKey("k1", { description: workloadMarker(owner, "created", "k1") });
+      fake.addKey("k2", { description: workloadMarker(owner, "created", "k1") });
+      fake.addKey("k3", { description: null });
+      fake.addKey("k4", { description: workloadMarker(owner, "adopted", "k4") });
+      const listing = Effect.flatMap(hooks, (provider) => provider.list!());
+      const refused = yield* Effect.flip(provide(listing));
+      expect(refused._tag).toBe("Dokploy.NukeOriginMismatch");
+      const listed = yield* listing.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+        ),
+        provide,
+      );
+      expect(listed.map((item: SshKeyAttributes) => item.sshKeyId)).toEqual(["k1"]);
+      expect(JSON.stringify(listed)).not.toContain(SSH_CANARY);
+      // Nuke deletes what it listed while the row still holds that marker
+      // and nothing uses it.
+      const nuke = (output: SshKeyAttributes) =>
+        Effect.flatMap(hooks, (provider) =>
+          provider.delete({
+            id: "Deploy",
+            fqn: "Deploy",
+            instanceId: "i",
+            olds: {} as never,
+            output,
+            session: {} as never,
+            bindings: [],
+            force: true,
+          } as never),
+        ).pipe(provide);
+      const other = yield* Effect.flip(nuke({ ...listed[0]!, markerValue: "theirs" }));
+      expect(other).toMatchObject({
+        _tag: "Dokploy.SshKeyOwnershipChanged",
+        reason: "description",
+      });
+      fake.addServer("s1", "k1");
+      const used = yield* Effect.flip(nuke(listed[0]!));
+      expect(used).toMatchObject({ _tag: "Dokploy.SshKeyInUse", serverIds: ["s1"] });
+      fake.servers.clear();
+      yield* nuke(listed[0]!);
+      expect([...fake.keys.keys()]).toEqual(["k2", "k3", "k4"]);
+    }),
+  );
+});
