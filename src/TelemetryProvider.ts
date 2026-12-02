@@ -749,7 +749,14 @@ const converge = Effect.fn(function* (input: {
     if (!(yield* checkpoint(reset))) {
       return yield* new TelemetryProviderRepairNeedsDeploy({ fqn: input.fqn, step: "reset" });
     }
-    yield* write({ extraConfig: null }, reset);
+    // Dokploy checks the required settings of the signals the row ends up
+    // with, so a signal dropped in the same change goes with the reset.
+    yield* write(
+      sameSignals(live.signals, desired.signals)
+        ? { extraConfig: null }
+        : { extraConfig: null, signals: desired.signals },
+      reset,
+    );
   }
   yield* write(fieldsOf(desired, expected), attributes);
   const fields = unapplied(yield* readLive, desired, expected);

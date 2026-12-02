@@ -28,6 +28,7 @@ import {
   type TelemetryProviderProps,
 } from "../src/TelemetryProvider.ts";
 import { fakeIntegrations, INTEGRATION_CANARY, lost, type Intercept } from "./fakeIntegrations.ts";
+import { failure } from "./fakeOrg.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
@@ -257,6 +258,38 @@ describe("TelemetryProvider updates", () => {
         field: "extraConfig.index",
       });
       expect(writes()).toHaveLength(2);
+    }),
+  );
+
+  test.provider("drops a signal and the setting only it needs in one change", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const splunk = (
+        signals: TelemetryProviderProps["signals"],
+        extraConfig: Record<string, string>,
+      ): TelemetryProviderProps => ({
+        name: "alchemy-test-splunk",
+        providerType: "splunk_hec",
+        signals,
+        endpoint: "http://127.0.0.1:1/",
+        apiKey: secret("hec"),
+        extraConfig,
+      });
+      yield* stack.deploy(declare(splunk(["logs", "metrics"], { metricsIndex: "m", index: "l" })));
+      // Dokploy refuses a write that leaves the row's signals without their required settings.
+      once("telemetryProvider.update", (body, url, real) => {
+        const row = fake.telemetry.get("telemetry-1")!;
+        return body.extraConfig === null && (body.signals ?? row.signals).includes("metrics")
+          ? failure("telemetryProvider.update", 400, "metricsIndex is required for metrics")
+          : real();
+      });
+      const logs = yield* stack.deploy(declare(splunk(["logs"], { index: "l" })));
+      expect(logs).toMatchObject({ signals: ["logs"], extraConfig: { index: "l" } });
+      expect(fake.bodies("telemetryProvider.update").at(-2)).toEqual({
+        telemetryProviderId: "telemetry-1",
+        signals: ["logs"],
+        extraConfig: null,
+      });
     }),
   );
 
