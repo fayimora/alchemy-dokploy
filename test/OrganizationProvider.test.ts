@@ -751,6 +751,21 @@ describe("Organization hooks", () => {
     }),
   );
 
+  test.provider("resolves a lookup in a deploy, writing nothing", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const found = yield* stack.deploy(
+        Effect.succeed(Organization.lookup({ organizationId: SCOPE.organizationId })),
+      );
+      expect(found).toMatchObject({
+        organizationId: SCOPE.organizationId,
+        name: "alchemy-test-scope",
+        ownerId: SCOPE.userId,
+      });
+      expect(writes()).toEqual([]);
+    }),
+  );
+
   it.effect("lists nothing for the nuke scan", () =>
     Effect.gen(function* () {
       fake.reset();
