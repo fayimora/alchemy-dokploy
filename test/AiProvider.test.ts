@@ -591,6 +591,47 @@ describe("AiProvider key at a new URL", () => {
     }),
   );
 
+  test.provider("refuses to replace a removed row at another origin with the same key", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.ais.delete("ai-1");
+      const error = yield* Effect.flip(stack.deploy(declare({ apiUrl: OTHER_URL })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.AiProviderCredentialAtNewUrl",
+        from: "http://127.0.0.1:1",
+        to: "http://192.0.2.10:8080",
+      });
+      expect(writes()).toEqual(["ai.create", "ai.update"]);
+      const replaced = yield* stack.deploy(declare({ apiUrl: OTHER_URL, apiKey: key("other") }));
+      expect(replaced).toMatchObject({ aiId: "ai-2", apiUrl: OTHER_URL });
+    }),
+  );
+
+  test.provider(
+    "refuses to replace a removed row with the same key at a URL known only at apply",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        fake.ais.delete("ai-1");
+        const error = yield* Effect.flip(
+          stack.deploy(
+            Effect.gen(function* () {
+              const upstream = yield* AiProvider("Upstream", props({ apiUrl: OTHER_URL }));
+              return yield* declare({ apiUrl: upstream.apiUrl as never });
+            }),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.AiProviderCredentialAtNewUrl",
+          to: "http://192.0.2.10:8080",
+        });
+        // The first create is the replaced row's, the second Upstream's.
+        expect(fake.bodies("ai.create").map((body) => body.apiUrl)).toEqual([URL, OTHER_URL]);
+      }),
+  );
+
   test.provider("asks to finish a resumed destroy whose row is gone", (stack) =>
     Effect.gen(function* () {
       fake.reset();

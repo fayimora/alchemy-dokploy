@@ -4,6 +4,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
+import type { ResourceState } from "alchemy/State";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as AiApi from "./api/ai.ts";
 import * as UserApi from "./api/user.ts";
@@ -522,6 +523,24 @@ const sending = (sent: ReadonlyArray<KeySent> | undefined, desired: DesiredAi) =
 };
 
 /**
+ * Where the generations a replacement of the resource at `fqn` replaces
+ * sent the key, while that replacement, generation `instanceId`, runs.
+ * The engine passes the replacement no olds, so only the state row holds
+ * them.
+ */
+const replacedKeySentTo = Effect.fn(function* (fqn: string, instanceId: string) {
+  const row = yield* stateRow(fqn, TYPE);
+  if (row?.status !== "replacing" || row.instanceId !== instanceId) return undefined;
+  const sent: Array<KeySent> = [];
+  let old: ResourceState | undefined = row.old;
+  while (old !== undefined) {
+    sent.push(...((old.attr as Recorded | undefined)?.keySentTo ?? []));
+    old = old.status === "replacing" || old.status === "replaced" ? old.old : undefined;
+  }
+  return sent;
+});
+
+/**
  * Fail before any write when the declared key may sit at another origin
  * than the declared URL's: Dokploy would send the stored key to the new
  * server.
@@ -712,8 +731,11 @@ export const AiProviderProvider = () =>
       const owner = yield* currentOwner(fqn);
       // Compared with where writes sent the key, never with the props the
       // engine wrote into the row, which a resumed destroy may hold unapplied.
-      yield* refuseKeyAtNewUrl(fqn, output?.keySentTo, desired);
-      const keySentTo = sending(output?.keySentTo, desired);
+      // A replacement that recorded nothing yet compares with the
+      // generations it replaces.
+      const sent = output?.keySentTo ?? (yield* replacedKeySentTo(fqn, instanceId));
+      yield* refuseKeyAtNewUrl(fqn, sent, desired);
+      const keySentTo = sending(sent, desired);
       const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       let current = output?.aiId === undefined ? undefined : { ...output, aiId: output.aiId };
       if (current === undefined && output !== undefined) {
