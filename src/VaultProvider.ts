@@ -288,6 +288,20 @@ export class VaultProviderCreateUnconfirmed extends Data.TaggedError(
   }
 }
 
+/**
+ * The row's config URL carries user info, a query or a fragment, set
+ * outside the stack, so it was not read: state, plans and drift reports
+ * would show it in clear. Nothing was changed.
+ */
+export class VaultProviderUnsafeUrl extends Data.TaggedError("Dokploy.VaultProviderUnsafeUrl")<{
+  readonly vaultProviderId: string;
+  readonly field: string;
+}> {
+  override get message() {
+    return `Dokploy vault provider ${this.vaultProviderId} holds a ${this.field} with user info, a query or a fragment, which state and plans would show in clear, so it was not read. Nothing was changed. Remove them in the dashboard, or deploy, which writes the declared URL.`;
+  }
+}
+
 /** Dokploy accepted the write, but a read right after it does not hold every declared field. */
 export class VaultProviderWriteNotApplied extends Data.TaggedError(
   "Dokploy.VaultProviderWriteNotApplied",
@@ -767,6 +781,13 @@ const unapplied = (row: VaultApi.VaultProviderRow, desired: DesiredVault) => [
     : ["assignments"]),
 ];
 
+/** The config field whose URL carries user info, a query or a fragment, if any. */
+const unsafeUrl = (config: PlainConfig) => {
+  const field = URL_FIELDS[config.providerType];
+  const value = field === undefined ? undefined : config[field];
+  return typeof value === "string" && /[@?#]/.test(value) ? `config.${field}` : undefined;
+};
+
 const toAttributes = (
   row: VaultApi.VaultProviderRow,
   target: TargetStamp,
@@ -950,6 +971,13 @@ export const VaultProviderProvider = () =>
         if (!witnessed(live.name, recorded, (olds as VaultProviderProps | undefined)?.name)) {
           return yield* new VaultProviderOwnershipChanged({
             vaultProviderId: live.vaultProviderId,
+          });
+        }
+        const field = unsafeUrl(live.config);
+        if (field !== undefined) {
+          return yield* new VaultProviderUnsafeUrl({
+            vaultProviderId: live.vaultProviderId,
+            field,
           });
         }
         return toAttributes(live, recorded.target, recorded.attempt);

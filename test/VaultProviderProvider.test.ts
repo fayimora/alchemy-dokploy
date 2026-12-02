@@ -798,6 +798,33 @@ describe("VaultProvider drift repair", () => {
     }),
   );
 
+  test.provider("reads no URL with user info or a query set in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const URL_CANARY = "alchemy-test-url-canary-0b4c";
+      for (const url of [
+        `https://u:${URL_CANARY}@vault.invalid`,
+        `https://vault.invalid/?token=${URL_CANARY}`,
+      ]) {
+        fake.vaults.get("vault-1")!.config.url = url;
+        for (const run of [detect, repair]) {
+          const error: any = yield* Effect.flip(run(stack));
+          expect(error.cause).toMatchObject({
+            _tag: "Dokploy.VaultProviderUnsafeUrl",
+            vaultProviderId: "vault-1",
+            field: "config.url",
+          });
+          expect(JSON.stringify(error) + String(error.cause.message)).not.toContain(URL_CANARY);
+        }
+      }
+      expect(writes()).toHaveLength(2);
+      // A deploy writes the declared URL back.
+      yield* stack.deploy(declare());
+      expect(fake.vaults.get("vault-1")!.config.url).toBe(hashicorp().url);
+    }),
+  );
+
   test.provider("recreates nothing it cannot record, so a deploy makes one provider", (stack) =>
     Effect.gen(function* () {
       reset();
