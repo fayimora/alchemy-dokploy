@@ -122,8 +122,9 @@ export type Certificate = Resource<
  * names the live leaf covers and every application and Compose domain of
  * the organization, and fails with {@link CertificateInUse} when a domain
  * it covers would be left with no certificate covering it. A certificate
- * that has expired does not count as cover. That read needs an owner's or
- * an admin's API key, and a user in only one organization
+ * an Alchemy stack made, or one that has expired, does not count as
+ * cover. That read needs an owner's or an admin's API key, and a user in
+ * only one organization
  * ({@link CertificateCoverageUnknown} otherwise). Existing certificates
  * cannot be adopted, and none is made on a remote server.
  *
@@ -384,8 +385,10 @@ export const checkProps = Effect.fn(function* (props: CertificateProps) {
   } satisfies DesiredCertificate;
 });
 
+const ATTEMPT_PREFIX = "alchemy-create-attempt/v1/";
+
 /** The name a create sends: a random token only this attempt knows. */
-const attemptName = (token: string) => `alchemy-create-attempt/v1/${token}`;
+const attemptName = (token: string) => `${ATTEMPT_PREFIX}${token}`;
 
 /**
  * Whether the row's name is this resource's witness: the marker state
@@ -468,10 +471,17 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 
 /**
  * Whether another certificate can be counted on to keep serving a host:
- * it is on the Dokploy server, and its leaf parses and has not expired.
+ * it is on the Dokploy server, its leaf parses and has not expired, and no
+ * Alchemy run may delete it, as it may one whose name holds a marker or a
+ * create token. A token row may also be one whose files Dokploy never
+ * wrote.
  */
-const fallback = (row: ServedRow, now: number) =>
-  row.serverId === null && row.leaf !== undefined && Date.parse(row.leaf.notAfter) > now;
+const fallback = (row: ServedRow, now: number, stays: string | undefined) =>
+  row.serverId === null &&
+  row.leaf !== undefined &&
+  Date.parse(row.leaf.notAfter) > now &&
+  (row.certificateId === stays ||
+    (decodeMarker(row.name) === undefined && !row.name.startsWith(ATTEMPT_PREFIX)));
 
 /**
  * Fail with {@link CertificateInUse} when changing the chain of
@@ -480,7 +490,8 @@ const fallback = (row: ServedRow, now: number) =>
  * its host. Reads the leaves Dokploy holds now and every application and
  * Compose domain, whatever its HTTPS setting or resolver: Traefik serves a
  * certificate by SNI alone. Only a {@link fallback} counts as another
- * certificate.
+ * certificate, and `stays`, the certificate a stray is deleted next to,
+ * counts too.
  *
  * Fails with {@link CertificateCoverageUnknown} when the user belongs to
  * several organizations, whose domains this key cannot read, or when the
@@ -490,6 +501,7 @@ const checkCoverage = Effect.fn(function* (
   certificateId: string,
   kept: ReadonlyArray<string>,
   action: CertificateInUse["action"],
+  stays?: string,
 ) {
   if ((yield* organizationCount()) > 1) {
     return yield* new CertificateCoverageUnknown({
@@ -505,7 +517,7 @@ const checkCoverage = Effect.fn(function* (
   }
   const now = yield* Clock.currentTimeMillis;
   const others = rows
-    .filter((row) => row.certificateId !== certificateId && fallback(row, now))
+    .filter((row) => row.certificateId !== certificateId && fallback(row, now, stays))
     .flatMap((row) => row.leaf!.names);
   const inventory = yield* References.readInventory();
   const losing = References.domains(inventory).filter(
@@ -542,12 +554,16 @@ const removeCertificate = Effect.fn(function* (certificateId: string) {
   }
 });
 
-/** Delete each of {@link strays}, each only while no domain would lose its certificate. */
+/**
+ * Delete each of {@link strays}, each only while no domain would lose its
+ * certificate; `own`, which this resource keeps until it checks its own
+ * delete, counts as cover.
+ */
 const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
   const certificateIds = yield* strays(recorded, own);
   if (certificateIds.length > 0) yield* (yield* Target).assertDeletable;
   for (const certificateId of certificateIds) {
-    yield* checkCoverage(certificateId, [], "delete");
+    yield* checkCoverage(certificateId, [], "delete", own);
     yield* removeCertificate(certificateId);
   }
 });

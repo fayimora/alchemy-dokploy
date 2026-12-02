@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
@@ -381,6 +382,27 @@ describe("Certificate create, update and destroy", () => {
       }),
   );
 
+  test.provider(
+    "counts no certificate an Alchemy stack made as cover, so one destroy keeps both",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(
+          Effect.gen(function* () {
+            yield* Certificate("Tls", pairOf(first));
+            yield* Certificate("Spare", pairOf(second));
+          }),
+        );
+        fake.addApplication("a1", { domains: [domainRow("d1", HOST)] });
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject({ _tag: "Dokploy.CertificateInUse", action: "delete" });
+        expect(fake.certificates.size).toBe(2);
+        fake.applications.clear();
+        yield* stack.destroy();
+        expect(fake.certificates.size).toBe(0);
+      }),
+  );
+
   test.provider("refuses a delete when its live chain does not parse", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -397,7 +419,7 @@ describe("Certificate create, update and destroy", () => {
     }),
   );
 
-  test.provider("counts no expired certificate as cover", (stack) =>
+  test.provider("counts no expired certificate, nor one a create left, as cover", (stack) =>
     Effect.gen(function* () {
       reset();
       yield* stack.deploy(declare());
@@ -407,6 +429,12 @@ describe("Certificate create, update and destroy", () => {
         _tag: "Dokploy.CertificateInUse",
         domains: [{ domainId: "d1", host: HOST }],
       });
+      fake.certificates.delete("cert9");
+      fake.addCertificate("cert8", {
+        name: `alchemy-create-attempt/v1/${randomUUID()}`,
+        certificateData: second.certificate,
+      });
+      expect(yield* destroyFailure(stack)).toMatchObject({ _tag: "Dokploy.CertificateInUse" });
       expect(fake.certificates.has("cert1")).toBe(true);
       fake.applications.clear();
       yield* stack.destroy();
