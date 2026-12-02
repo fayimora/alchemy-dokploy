@@ -1,0 +1,34 @@
+{
+  "operation": "telemetryProvider.update",
+  "variant": "not-found",
+  "method": "POST",
+  "path": "/api/telemetryProvider.update",
+  "request": {
+    "telemetryProviderId": "alchemy-test-org-b-missing-id",
+    "name": "alchemy-test-org-b-telemetry-41b127d0"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 146,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Provider not found",
+    "code": "NOT_FOUND",
+    "data": {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "path": "telemetryProvider.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

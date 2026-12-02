@@ -1,0 +1,94 @@
+{
+  "part": "vault",
+  "date": "2026-12-02",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "VAULT-1",
+      "claim": "Vault providers (router `vaultProvider`, eight types) exist in v0.31.4 and answer an owner key without a license.",
+      "verdict": "confirmed",
+      "evidence": "`vaultProvider.create` (HashiCorp) 200 with an object after 0.1 s (`vault/vaultProvider.create.json`); (AWS Secrets Manager) 200 with an object (`vault/vaultProvider.create.aws.json`); `vaultProvider.all` 200 with an array of 2 (`vault/vaultProvider.all.json`); `vaultProvider.one` 200 with an object (`vault/vaultProvider.one.json`). No license is installed; from source the router checks the `vaultProvider` permission, which owners and admins hold. The eight types are HashiCorp, Infisical, AWS Secrets Manager, AWS Parameter Store, Doppler, Azure Key Vault, Scaleway and Phase."
+    },
+    {
+      "id": "VAULT-2",
+      "claim": "`vaultProvider.create` needs `name` (unique per organization), a typed `config` and `assignments` (projects and environments of the caller's organization), answers the masked row with its id and fills config defaults; a duplicate name is a 500 whose message quotes the query parameters, secret included; unknown config keys are dropped, so only `name` can hold a marker.",
+      "verdict": "confirmed",
+      "evidence": "With no fields: 400 `Input validation failed`, failing `name`, `config`, `assignments` (`vault/vaultProvider.create.missing-fields.json`). The created row has keys `vaultProviderId`, `name`, `providerType`, `config`, `assignments`, `organizationId`, `createdAt`; HashiCorp's `mount`, not sent, came back `secret`. An assignment to a project id that does not exist: 400 `Assignment references a project outside this organization` (`vault/vaultProvider.create.unknown-project.json`); to an environment outside the project: 400 `Assignment references an environment outside the selected project` (`vault/vaultProvider.create.unknown-environment.json`). The same name again, with another made-up token: 500 `Failed query: insert into \"vault_provider\" (\"vaultProviderId\", \"name\", \"providerType\", \"config\", \"assignments\", \"organizationId\", \"createdAt\") values ($1, $2, $…` (`vault/vaultProvider.create.duplicate-name.json`); the message holds that token: yes. An extra `note` in the AWS config kept: no (`vault/vaultProvider.create.aws.json`). Assignments came back as `[{\"projectId\":\"cfHv4nDNKEg1tyhnhhhc5\",\"environmentIds\":[]}]`: `environmentIds` defaults to `[]`, which means every environment of the project."
+    },
+    {
+      "id": "VAULT-3",
+      "claim": "Vault reads mask the secret config field as `********` and return the rest in plain text, AWS's access key id included.",
+      "verdict": "confirmed",
+      "evidence": "`vaultProvider.one` config `{\"url\":\"http://127.0.0.1:1\",\"mount\":\"secret\",\"token\":\"********\",\"namespace\":\"alchemy-test-namespace\",\"providerType\":\"hashicorp\"}` (`vault/vaultProvider.one.json`). Answers that held the made-up HashiCorp token: none; the AWS secret access key: none; the AWS access key id: `vaultProvider.create`, `vaultProvider.all`, `vaultProvider.one`. From source the masked field per type is `token` (HashiCorp, Phase), `clientSecret` (Infisical, Azure), `secretAccessKey` (both AWS types), `serviceToken` (Doppler) and `secretKey` (Scaleway); the column is plain `jsonb`."
+    },
+    {
+      "id": "VAULT-4",
+      "claim": "`vaultProvider.update` is a full write of `name`, `config` and `assignments` that answers the masked row; `********` keeps the stored secret only while every other connection setting is unchanged; nothing contacts the vault.",
+      "verdict": "confirmed",
+      "evidence": "With `name` only: 400 `Input validation failed`, failing `config`, `assignments` (`vault/vaultProvider.update.name-only.json`). With `********` and an assignment: 200 with an object after 0.1 s, assignments now `[{\"projectId\":\"cfHv4nDNKEg1tyhnhhhc5\",\"environmentIds\":[\"J1lmAq6h4qwO2mgbpyfbV\"]}]` (`vault/vaultProvider.update.mask-assign.json`). `********` with a new URL: 400 `Credentials must be re-entered when changing the connection settings` (`vault/vaultProvider.update.url-with-mask.json`). A new made-up token: 200 with an object after 0.1 s (`vault/vaultProvider.update.new-token.json`). An id that does not exist: 404 `Vault provider not found` (`vault/vaultProvider.update.not-found.json`)."
+    },
+    {
+      "id": "VAULT-5",
+      "claim": "`vaultProvider.remove` does not refuse a provider that an environment references: it answers `true`, the reference stays in the env, and the next deploy fails.",
+      "verdict": "confirmed",
+      "evidence": "An application's env held `ALCHEMY_TEST_SECRET=${{vault.alchemy-test-org-b-vault-c4eb6220.alchemy-test/app:TOKEN}}`. Deploy with the provider assigned and its URL on a closed port: went `error`, `errorMessage` `null`, log ends `Initializing deployment`, `fetch failed`, `Error occurred ❌, check the logs for details.`. Deploy after `assignments` was emptied: went `error`, `errorMessage` `null`, log ends `Initializing deployment`, `Vault provider \"alchemy-test-org-b-vault-c4eb6220\" is not enabled for this project/environment. Assign it in Settings -> Secrets Providers.`, `Error occurred ❌, check the logs for details.`. `vaultProvider.remove`: 200 with `true` (`vault/vaultProvider.remove.in-use.json`); the env afterwards still holds the reference: yes (`vault/application.one.after-vault-remove.json`). Deploy after the remove: went `error`, `errorMessage` `null`, log ends `Initializing deployment`, `Vault provider \"alchemy-test-org-b-vault-c4eb6220\" not found. Configure it in Settings -> Secrets Providers.`, `Error occurred ❌, check the logs for details.`. `vaultProvider.one` then 404 `Vault provider not found` (`vault/vaultProvider.one.after-remove.json`); a second remove 404 `Vault provider not found` (`vault/vaultProvider.remove.not-found.json`). References name the provider by `name` (`${{vault.<name>.<ref>}}`), not by id, so from source a rename breaks them the same way. Answers that held the second made-up token: none."
+    },
+    {
+      "id": "VAULT-7",
+      "claim": "Create and update store the config without contacting the vault; `testConnection`, `listSecretNames` and every deploy that resolves a reference call it; `listSecretNames` answers `[]` for any failure.",
+      "verdict": "confirmed",
+      "evidence": "`testConnection` with neither id nor config: 400 `Provide a config or a vaultProviderId to test` (`vault/vaultProvider.testConnection.empty.json`); with the stored row (URL on a closed port): 400 `fetch failed` after 0.1 s (`vault/vaultProvider.testConnection.refused.json`); with a config on `192.0.2.10`: 400 `fetch failed` after 10.6 s (`vault/vaultProvider.testConnection.unreachable.json`). `listSecretNames` for the assigned project: 200 with an array of 0 after 0.1 s (`vault/vaultProvider.listSecretNames.assigned.json`); for a project the provider is not assigned to: 403 `This vault provider is not enabled for the given project/environment` (`vault/vaultProvider.listSecretNames.not-assigned.json`). The deploys in VAULT-5 show the deploy-time call. Dokploy gives each vault request 15 s (from source), but a connection to a silent host gives up after 10 s first. Answers that held the first made-up token: none; the one sent to the test: none."
+    },
+    {
+      "id": "VAULT-6",
+      "claim": "Vault providers belong to one organization: names are unique per organization only, another organization's key cannot read them or assign its provider to this organization's projects, and deleting the organization deletes them.",
+      "verdict": "confirmed",
+      "evidence": "A key for a second organization: `vaultProvider.all` listed the first organization's row: no (`vault/vaultProvider.all.second.json`); `vaultProvider.one` on it 401 `You are not allowed to access this vault provider` (`vault/vaultProvider.one.other-organization.json`); a create assigned to the first organization's project 400 `Assignment references a project outside this organization` (`vault/vaultProvider.create.other-organization-project.json`); a create with the name of a first-organization row 200 with an object (`vault/vaultProvider.create.second-same-name.json`). The admin key's `vaultProvider.one` on that row: 401 `You are not allowed to access this vault provider` (`vault/vaultProvider.one.admin-on-second-organization.json`). After `organization.delete` (200 with an array of 0): 404 `Vault provider not found` (`vault/vaultProvider.one.after-organization-delete.json`). From source a deploy looks references up among the providers of the project's organization only."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Vault providers",
+      "items": [
+        {
+          "topic": "Where resolved secrets go",
+          "evidence": "From source: a deploy of an application, Compose service or database resolves `${{vault.<name>.<ref>}}` in the service, environment and project env (and build args and build secrets) just before it builds the container spec, so the resolved value lands in the Swarm service's env or the Compose `.env` file, not in Dokploy's database."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "ai.getAll",
+    "application.create",
+    "application.delete",
+    "application.deploy",
+    "application.one",
+    "application.saveDockerProvider",
+    "application.saveEnvironment",
+    "deployment.all",
+    "deployment.readLogs",
+    "dnsProvider.all",
+    "organization.all",
+    "organization.create",
+    "organization.delete",
+    "project.all",
+    "project.create",
+    "project.one",
+    "project.remove",
+    "server.all",
+    "sshKey.all",
+    "tag.all",
+    "telemetryProvider.all",
+    "user.createApiKey",
+    "user.deleteApiKey",
+    "user.get",
+    "vaultProvider.all",
+    "vaultProvider.create",
+    "vaultProvider.listSecretNames",
+    "vaultProvider.one",
+    "vaultProvider.remove",
+    "vaultProvider.testConnection",
+    "vaultProvider.update"
+  ],
+  "cleanup": "Rows named `alchemy-test-org-b-*` left: `project.all` 0, `tag.all` 0, `ai.getAll` 0, `dnsProvider.all` 0, `vaultProvider.all` 0, `telemetryProvider.all` 0, `server.all` 0, `sshKey.all` 0, `organization.all` 0, `user.get apiKeys` 0 (`vault/*.after-cleanup.json`). The final sweep removed 1 application(s), 2 project(s), 1 vault provider(s). The admin key still reads `user.get` in its organization: yes."
+}

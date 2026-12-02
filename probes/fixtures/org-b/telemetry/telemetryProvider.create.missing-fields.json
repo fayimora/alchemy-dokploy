@@ -1,0 +1,62 @@
+{
+  "operation": "telemetryProvider.create",
+  "variant": "missing-fields",
+  "method": "POST",
+  "path": "/api/telemetryProvider.create",
+  "request": {},
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1137,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "telemetryProvider.create",
+      "zodError": {
+        "fieldErrors": {
+          "name": ["Invalid input: expected string, received undefined"],
+          "providerType": [
+            "Invalid option: expected one of \"loki\"|\"datadog\"|\"betterstack\"|\"elasticsearch\"|\"splunk_hec\"|\"aws_cloudwatch\"|\"prometheus_remote_write\"|\"new_relic\"|\"influxdb\""
+          ],
+          "signals": ["Invalid input: expected array, received undefined"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.name": "array",
+    "$.data.zodError.fieldErrors.name[]": "string",
+    "$.data.zodError.fieldErrors.providerType": "array",
+    "$.data.zodError.fieldErrors.providerType[]": "string",
+    "$.data.zodError.fieldErrors.signals": "array",
+    "$.data.zodError.fieldErrors.signals[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].expected": "string",
+    "$.issues[].code": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

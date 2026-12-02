@@ -1,0 +1,40 @@
+{
+  "operation": "vaultProvider.create",
+  "variant": "duplicate-name",
+  "method": "POST",
+  "path": "/api/vaultProvider.create",
+  "request": {
+    "name": "alchemy-test-org-b-vault-c4eb6220",
+    "config": {
+      "providerType": "hashicorp",
+      "url": "http://127.0.0.1:1",
+      "token": "canary-<redacted>",
+      "namespace": "alchemy-test-namespace"
+    },
+    "assignments": []
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 753,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Failed query: insert into \"vault_provider\" (\"vaultProviderId\", \"name\", \"providerType\", \"config\", \"assignments\", \"organizationId\", \"createdAt\") values ($1, $2, $3, $4, $5, $6, $7) returning \"vaultProviderId\", \"name\", \"providerType\", \"config\", \"assignments\", \"organizationId\", \"createdAt\"\nparams: Q_C0_jZgqhHkNQxW3BdcJ,alchemy-test-org-b-vault-c4eb6220,hashicorp,{\"providerType\":\"hashicorp\",\"url\":\"http://127.0.0.1:1\",\"token\":\"canary-<redacted>\",\"namespace\":\"alchemy-test-namespace\",\"mount\":\"secret\"},[],Q0rhyolKxNbedLPQkai8I,2026-12-02T15:13:28.949Z",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "vaultProvider.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

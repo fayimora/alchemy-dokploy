@@ -1,0 +1,35 @@
+{
+  "operation": "telemetryProvider.testConnection",
+  "variant": "unreachable",
+  "method": "POST",
+  "path": "/api/telemetryProvider.testConnection",
+  "request": {
+    "providerType": "loki",
+    "signals": ["logs"],
+    "endpoint": "http://192.0.2.10:3100"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 152,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "fetch failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "telemetryProvider.testConnection"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

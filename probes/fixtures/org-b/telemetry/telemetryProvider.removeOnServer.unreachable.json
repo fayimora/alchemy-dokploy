@@ -1,0 +1,54 @@
+{
+  "operation": "telemetryProvider.removeOnServer",
+  "variant": "unreachable",
+  "method": "POST",
+  "path": "/api/telemetryProvider.removeOnServer",
+  "request": {
+    "serverId": "jh0X6APW7FEveOPamRPxE"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 197,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.telemetryProviderId",
+    "$.name",
+    "$.providerType",
+    "$.signals",
+    "$.endpoint",
+    "$.apiKey",
+    "$.apiSecret",
+    "$.extraConfig",
+    "$.enabled",
+    "$.organizationId",
+    "$.createdAt",
+    "$.warning",
+    "$.reapplied",
+    "$.success",
+    "$.installed"
+  ],
+  "sample": {
+    "message": "Timed out while waiting for handshake",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "telemetryProvider.removeOnServer"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

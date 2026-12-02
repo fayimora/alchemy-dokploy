@@ -1,0 +1,24 @@
+{
+  "operation": "vaultProvider.all",
+  "variant": "second",
+  "method": "GET",
+  "path": "/api/vaultProvider.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": [
+    "$[].vaultProviderId",
+    "$[].name",
+    "$[].providerType",
+    "$[].config",
+    "$[].assignments",
+    "$[].organizationId",
+    "$[].createdAt"
+  ],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

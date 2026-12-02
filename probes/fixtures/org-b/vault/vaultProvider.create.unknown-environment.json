@@ -1,0 +1,45 @@
+{
+  "operation": "vaultProvider.create",
+  "variant": "unknown-environment",
+  "method": "POST",
+  "path": "/api/vaultProvider.create",
+  "request": {
+    "name": "alchemy-test-org-b-vault-bad-c0f019d7",
+    "config": {
+      "providerType": "hashicorp",
+      "url": "http://127.0.0.1:1",
+      "token": "********",
+      "namespace": "alchemy-test-namespace"
+    },
+    "assignments": [
+      {
+        "projectId": "cfHv4nDNKEg1tyhnhhhc5",
+        "environmentIds": ["alchemy-test-org-b-missing-id"]
+      }
+    ]
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 193,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Assignment references an environment outside the selected project",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "vaultProvider.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "operation": "vaultProvider.update",
+  "variant": "mask-assign",
+  "method": "POST",
+  "path": "/api/vaultProvider.update",
+  "request": {
+    "vaultProviderId": "l534g3s9DQbXbnfzbmvED",
+    "name": "alchemy-test-org-b-vault-c4eb6220",
+    "config": {
+      "providerType": "hashicorp",
+      "url": "http://127.0.0.1:1",
+      "token": "********",
+      "namespace": "alchemy-test-namespace"
+    },
+    "assignments": [
+      {
+        "projectId": "cfHv4nDNKEg1tyhnhhhc5",
+        "environmentIds": ["J1lmAq6h4qwO2mgbpyfbV"]
+      }
+    ]
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 428,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.vaultProviderId",
+    "$.name",
+    "$.providerType",
+    "$.config",
+    "$.assignments",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "vaultProviderId": "l534g3s9DQbXbnfzbmvED",
+    "name": "alchemy-test-org-b-vault-c4eb6220",
+    "providerType": "hashicorp",
+    "config": {
+      "url": "http://127.0.0.1:1",
+      "mount": "secret",
+      "token": "********",
+      "namespace": "alchemy-test-namespace",
+      "providerType": "hashicorp"
+    },
+    "assignments": [
+      {
+        "projectId": "cfHv4nDNKEg1tyhnhhhc5",
+        "environmentIds": ["J1lmAq6h4qwO2mgbpyfbV"]
+      }
+    ],
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "createdAt": "2026-12-02T15:13:28.509Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.vaultProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.config": "object",
+    "$.config.url": "string",
+    "$.config.mount": "string",
+    "$.config.token": "string",
+    "$.config.namespace": "string",
+    "$.config.providerType": "string",
+    "$.assignments": "array",
+    "$.assignments[]": "object",
+    "$.assignments[].projectId": "string",
+    "$.assignments[].environmentIds": "array",
+    "$.assignments[].environmentIds[]": "string",
+    "$.organizationId": "string",
+    "$.createdAt": "string"
+  }
+}

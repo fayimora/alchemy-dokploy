@@ -1,0 +1,33 @@
+{
+  "operation": "vaultProvider.testConnection",
+  "variant": "refused",
+  "method": "POST",
+  "path": "/api/vaultProvider.testConnection",
+  "request": {
+    "vaultProviderId": "l534g3s9DQbXbnfzbmvED"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 148,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "fetch failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "vaultProvider.testConnection"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

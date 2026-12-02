@@ -1,0 +1,61 @@
+{
+  "operation": "telemetryProvider.one",
+  "method": "GET",
+  "path": "/api/telemetryProvider.one",
+  "request": {
+    "telemetryProviderId": "cIDY9xmKTAmQKBOFpIIqm"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 312,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.telemetryProviderId",
+    "$.name",
+    "$.providerType",
+    "$.signals",
+    "$.endpoint",
+    "$.apiKey",
+    "$.apiSecret",
+    "$.extraConfig",
+    "$.enabled",
+    "$.organizationId",
+    "$.createdAt",
+    "$.warning",
+    "$.reapplied",
+    "$.success",
+    "$.installed"
+  ],
+  "sample": {
+    "telemetryProviderId": "cIDY9xmKTAmQKBOFpIIqm",
+    "name": "alchemy-test-org-b-telemetry-41b127d0",
+    "providerType": "loki",
+    "signals": ["logs"],
+    "extraConfig": {
+      "note": "alchemy-test-org-b-marker",
+      "username": "alchemy-test-user"
+    },
+    "enabled": true,
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "createdAt": "2026-12-02T15:13:49.600Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.telemetryProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.signals": "array",
+    "$.signals[]": "string",
+    "$.extraConfig": "object",
+    "$.extraConfig.note": "string",
+    "$.extraConfig.username": "string",
+    "$.enabled": "boolean",
+    "$.createdAt": "string",
+    "$.organizationId": "string"
+  }
+}

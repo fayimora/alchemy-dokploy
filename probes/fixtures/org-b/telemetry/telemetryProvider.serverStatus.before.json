@@ -1,0 +1,29 @@
+{
+  "operation": "telemetryProvider.serverStatus",
+  "variant": "before",
+  "method": "GET",
+  "path": "/api/telemetryProvider.serverStatus",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 113,
+  "kept": ["$[].serverId", "$[].name", "$[].telemetryProviderIds", "$[].status"],
+  "sample": [
+    {
+      "serverId": null,
+      "name": "Dokploy Server (local)",
+      "telemetryProviderIds": [],
+      "status": "stopped"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].serverId": "null",
+    "$[].name": "string",
+    "$[].ipAddress": "null",
+    "$[].telemetryProviderIds": "array (empty)",
+    "$[].status": "string"
+  }
+}

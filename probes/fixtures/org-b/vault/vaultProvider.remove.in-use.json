@@ -1,0 +1,18 @@
+{
+  "operation": "vaultProvider.remove",
+  "variant": "in-use",
+  "method": "POST",
+  "path": "/api/vaultProvider.remove",
+  "request": {
+    "vaultProviderId": "l534g3s9DQbXbnfzbmvED"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

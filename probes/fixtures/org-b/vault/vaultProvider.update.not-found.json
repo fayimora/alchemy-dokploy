@@ -1,0 +1,41 @@
+{
+  "operation": "vaultProvider.update",
+  "variant": "not-found",
+  "method": "POST",
+  "path": "/api/vaultProvider.update",
+  "request": {
+    "vaultProviderId": "alchemy-test-org-b-missing-id",
+    "name": "alchemy-test-org-b-vault-c4eb6220",
+    "config": {
+      "providerType": "hashicorp",
+      "url": "http://127.0.0.1:1",
+      "token": "********",
+      "namespace": "alchemy-test-namespace"
+    },
+    "assignments": []
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 148,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Vault provider not found",
+    "code": "NOT_FOUND",
+    "data": {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "path": "vaultProvider.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

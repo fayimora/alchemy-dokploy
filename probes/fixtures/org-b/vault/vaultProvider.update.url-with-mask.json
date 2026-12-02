@@ -1,0 +1,45 @@
+{
+  "operation": "vaultProvider.update",
+  "variant": "url-with-mask",
+  "method": "POST",
+  "path": "/api/vaultProvider.update",
+  "request": {
+    "vaultProviderId": "l534g3s9DQbXbnfzbmvED",
+    "name": "alchemy-test-org-b-vault-c4eb6220",
+    "config": {
+      "providerType": "hashicorp",
+      "url": "http://192.0.2.10:8200",
+      "token": "********",
+      "namespace": "alchemy-test-namespace"
+    },
+    "assignments": [
+      {
+        "projectId": "cfHv4nDNKEg1tyhnhhhc5"
+      }
+    ]
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 196,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Credentials must be re-entered when changing the connection settings",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "vaultProvider.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

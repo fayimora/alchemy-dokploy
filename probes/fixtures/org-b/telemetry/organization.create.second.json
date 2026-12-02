@@ -1,0 +1,41 @@
+{
+  "operation": "organization.create",
+  "variant": "second",
+  "method": "POST",
+  "path": "/api/organization.create",
+  "request": {
+    "name": "alchemy-test-org-b-org-9dbfceac"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 233,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.id",
+    "$.name",
+    "$.createdAt",
+    "$.metadata"
+  ],
+  "sample": {
+    "id": "Ms06Yoj-TjYSKDV2_k9Kl",
+    "name": "alchemy-test-org-b-org-9dbfceac",
+    "createdAt": "2026-12-02T15:16:28.612Z",
+    "metadata": null
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.name": "string",
+    "$.slug": "string",
+    "$.logo": "null",
+    "$.createdAt": "string",
+    "$.metadata": "null",
+    "$.defaultRole": "null",
+    "$.ownerId": "string"
+  }
+}

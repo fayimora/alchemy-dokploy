@@ -1,0 +1,33 @@
+{
+  "operation": "telemetryProvider.one",
+  "variant": "admin-on-second-organization",
+  "method": "GET",
+  "path": "/api/telemetryProvider.one",
+  "request": {
+    "telemetryProviderId": "Bi78KSPPhgzkem-Od1qLN"
+  },
+  "status": 401,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 174,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "You are not allowed to access this provider",
+    "code": "UNAUTHORIZED",
+    "data": {
+      "code": "UNAUTHORIZED",
+      "httpStatus": 401,
+      "path": "telemetryProvider.one"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

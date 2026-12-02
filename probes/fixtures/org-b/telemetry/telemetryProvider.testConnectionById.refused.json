@@ -1,0 +1,33 @@
+{
+  "operation": "telemetryProvider.testConnectionById",
+  "variant": "refused",
+  "method": "POST",
+  "path": "/api/telemetryProvider.testConnectionById",
+  "request": {
+    "telemetryProviderId": "cIDY9xmKTAmQKBOFpIIqm"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 156,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "fetch failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "telemetryProvider.testConnectionById"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

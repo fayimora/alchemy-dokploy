@@ -1,0 +1,98 @@
+{
+  "part": "telemetry",
+  "date": "2026-12-02",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "TEL-1",
+      "claim": "Telemetry providers (router `telemetryProvider`) exist in v0.31.4 and answer an owner key without a license.",
+      "verdict": "confirmed",
+      "evidence": "`telemetryProvider.availableTypes` lists `loki (logs)`, `prometheus_remote_write (metrics)`, `new_relic (metrics)`, `influxdb (metrics)`, `datadog (logs, metrics)`, `aws_cloudwatch (logs, metrics)`, `splunk_hec (logs, metrics)`, `elasticsearch (logs, metrics)`, `betterstack (logs, metrics)` (`telemetry/telemetryProvider.availableTypes.json`). `telemetryProvider.create` 200 with an object after 0.1 s (`telemetry/telemetryProvider.create.json`); `all` 200 with an array of 2 (`telemetry/telemetryProvider.all.json`); `one` 200 with an object (`telemetry/telemetryProvider.one.json`). No license is installed; from source the router checks the `telemetryProvider` permission, which owners and admins hold. That permission has no `update` action: update and the server binding need `create`."
+    },
+    {
+      "id": "TEL-2",
+      "claim": "`telemetryProvider.create` needs `name`, `providerType`, `signals` the type supports and the type's required credentials; it answers the row without `endpoint`, `apiKey` and `apiSecret`, allows duplicate names, and keeps any key in `extraConfig`, which can hold a marker.",
+      "verdict": "confirmed",
+      "evidence": "With no fields: 400 `Input validation failed`, failing `name`, `providerType`, `signals` (`telemetry/telemetryProvider.create.missing-fields.json`). Loki without an endpoint: 400 `Missing required field(s) for Grafana Loki: Endpoint` (`telemetry/telemetryProvider.create.no-endpoint.json`); with the `metrics` signal: 400 `Grafana Loki cannot send metrics` (`telemetry/telemetryProvider.create.unsupported-signal.json`). The created row's keys: `telemetryProviderId`, `name`, `providerType`, `signals`, `extraConfig`, `enabled`, `createdAt`, `organizationId`. The same name again, disabled: 200 with an object (`telemetry/telemetryProvider.create.duplicate-name-disabled.json`). `extraConfig` read back: `{\"note\":\"alchemy-test-org-b-marker\",\"username\":\"alchemy-test-user\"}` (`telemetry/telemetryProvider.one.json`). The SDK's create request has no `organizationId`, and none is needed: the row takes the caller's organization."
+    },
+    {
+      "id": "TEL-3",
+      "claim": "No telemetry read returns `endpoint`, `apiKey` or `apiSecret`; `extraConfig` is returned whole.",
+      "verdict": "confirmed",
+      "evidence": "`one` and `all` rows have one of those keys: no; answers that held the made-up key: none, the made-up secret: none. From source the three columns are encrypted at rest and every read leaves them out; the adapters keep no secret in `extraConfig`, but a caller can put anything there and it is read back."
+    },
+    {
+      "id": "TEL-4",
+      "claim": "`telemetryProvider.update` is a partial write that answers the row with `reapplied` (and `warning` when a bound agent could not be rewritten); `extraConfig` is merged key by key; changing `providerType` clears the credentials; nothing contacts the endpoint.",
+      "verdict": "confirmed",
+      "evidence": "With `name` only: 200 with an object after 0.1 s, keys `telemetryProviderId`, `name`, `providerType`, `signals`, `extraConfig`, `enabled`, `createdAt`, `organizationId`, `reapplied`; `reapplied` is `false` (`telemetry/telemetryProvider.update.name-only.json`). `extraConfig` with only `tenantId`: 200 with an object, now `{\"note\":\"alchemy-test-org-b-marker\",\"tenantId\":\"alchemy-test-tenant\",\"username\":\"alchemy-test-user\"}` (`telemetry/telemetryProvider.update.extra-config-merge.json`). `providerType` `datadog` without its API key: 400 `Missing required field(s) for Datadog: API Key` (`telemetry/telemetryProvider.update.type-change-without-credentials.json`). An id that does not exist: 404 `Provider not found` (`telemetry/telemetryProvider.update.not-found.json`). From source, an `extraConfig` of `null` replaces it, and an update that changes a shipping field (type, enabled, credentials, `extraConfig`, signals) rewrites the Vector agent on every target bound to the provider (BIND-2)."
+    },
+    {
+      "id": "TEL-7",
+      "claim": "Create and update of an unbound provider store made-up values without contacting the endpoint; `testConnection` and `testConnectionById` call it and fail with a 400: at once on a refused port, after about 10 s on a silent host, where the connection gives up before Dokploy's 15 s timeout.",
+      "verdict": "confirmed",
+      "evidence": "`create` answered after 0.1 s and the name-only `update` after 0.1 s. `testConnection` to a closed port: 400 `fetch failed` after 0.1 s (`telemetry/telemetryProvider.testConnection.refused.json`); `testConnectionById` on the stored row: 400 `fetch failed` after 0.1 s (`telemetry/telemetryProvider.testConnectionById.refused.json`); `testConnection` to `192.0.2.10`: 400 `fetch failed` after 10.6 s (`telemetry/telemetryProvider.testConnection.unreachable.json`). From source, Loki's test pushes one log line; Vector, not Dokploy, ships the data once a target is bound."
+    },
+    {
+      "id": "BIND-1",
+      "claim": "The binding is the server row's `telemetryProviderIds`, replaced whole: `telemetryProvider.deployOnServer` needs at least one enabled provider of the organization, saves the set before it reaches the server over SSH, so with an unreachable server it fails and the set stays saved; `removeOnServer` saves an empty set the same way.",
+      "verdict": "confirmed",
+      "evidence": "A server row on `192.0.2.10` with a made-up SSH key. With only a disabled provider: 400 `Select at least one enabled provider — a disabled one ships nothing.` (`telemetry/telemetryProvider.deployOnServer.disabled-provider.json`). With no provider: 400 `Input validation failed`, failing `providerIds` (`telemetry/telemetryProvider.deployOnServer.no-providers.json`). With the enabled provider: 500 `Failed to write the Vector config: SSH connection error: Timed out while waiting for handshake` after 20.1 s (`telemetry/telemetryProvider.deployOnServer.unreachable.json`); `server.one` then `telemetryProviderIds` `[\"cIDY9xmKTAmQKBOFpIIqm\"]`, the provider in it: yes (`telemetry/server.one.bound.json`); `serverStatus` for the server: status `unknown`, ids `[\"cIDY9xmKTAmQKBOFpIIqm\"]` (`telemetry/telemetryProvider.serverStatus.bound.json`). With another provider bound, `removeOnServer`: 500 `Timed out while waiting for handshake` after 40.1 s (`telemetry/telemetryProvider.removeOnServer.unreachable.json`); `telemetryProviderIds` then `[]` (`telemetry/server.one.after-remove-on-server.json`). For the Dokploy host the set is `telemetryProviderIds` and `vectorAgentOrganizationId` on the instance's one settings row (from source)."
+    },
+    {
+      "id": "BIND-2",
+      "claim": "`telemetryProvider.remove` does not refuse a provider bound to a server: it removes the id from every server and the Dokploy host, tries to rewrite their Vector agents and reports a failure in `warning`; a shipping change on a bound provider does the same and answers `reapplied: true`.",
+      "verdict": "confirmed",
+      "evidence": "A new `endpoint` on the bound provider: 200 with an object after 20.1 s, `reapplied` `true`, `warning` `The Vector agent could not be re-applied on jh0X6APW7FEveOPamRPxE: Failed to write the Vector config: SSH connection error: Timed out while waiting for handshak…` (`telemetry/telemetryProvider.update.bound-shipping-change.json`). `telemetryProvider.remove` while bound: 200 with an object after 40.1 s, keys `telemetryProviderId`, `name`, `providerType`, `signals`, `extraConfig`, `enabled`, `createdAt`, `organizationId`, `warning`; its `warning`: `The Vector agent could not be re-applied on jh0X6APW7FEveOPamRPxE: Timed out while waiting for handshake` (`telemetry/telemetryProvider.remove.bound.json`); the server's `telemetryProviderIds` then `[]` (`telemetry/server.one.after-provider-remove.json`). `telemetryProvider.one` then 404 `Provider not found` (`telemetry/telemetryProvider.one.after-remove.json`); a second remove 404 `Provider not found` (`telemetry/telemetryProvider.remove.not-found.json`)."
+    },
+    {
+      "id": "TEL-6",
+      "claim": "Telemetry providers belong to one organization: another organization's key cannot read them, bind its providers to this organization's servers or have them bound here; deleting the organization deletes its providers.",
+      "verdict": "confirmed",
+      "evidence": "A key for a second organization: `all` listed the first organization's row: no (`telemetry/telemetryProvider.all.second.json`); `one` on it 401 `You are not allowed to access this provider` (`telemetry/telemetryProvider.one.other-organization.json`); `deployOnServer` on the first organization's server 401 `You are not authorized to access this server` (`telemetry/telemetryProvider.deployOnServer.other-organization-server.json`). The admin key binding the second organization's provider to its own server: 401 `One of the selected providers is not in this organization` (`telemetry/telemetryProvider.deployOnServer.other-organization-provider.json`). The second organization's `serverStatus`: 1 target(s), the Dokploy host among them: yes (`telemetry/telemetryProvider.serverStatus.second.json`). The admin key's `one` on the second organization's row: 401 `You are not allowed to access this provider` (`telemetry/telemetryProvider.one.admin-on-second-organization.json`); after `organization.delete` (200 with an array of 0): 404 `Provider not found` (`telemetry/telemetryProvider.one.after-organization-delete.json`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Telemetry providers",
+      "items": [
+        {
+          "topic": "The Dokploy host's agent",
+          "evidence": "Before the run the admin organization's `serverStatus` listed the Dokploy host: yes, status `stopped`, ids `[]` (`telemetry/telemetryProvider.serverStatus.before.json`); a fresh organization's listed it: yes. From source the host has one agent per instance: the first organization to bind it claims it through `vectorAgentOrganizationId`, the host is then listed only to that organization, and another organization's bind is refused with `CONFLICT`. Deleting the claiming organization removes the agent and releases the claim. The probe client refuses `deployOnServer` and `removeOnServer` without one of its own servers, so the host was not bound: binding it would pull `timberio/vector:0.58.0-alpine` and start a `dokploy-vector` service with the Docker socket on the test server."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "ai.getAll",
+    "dnsProvider.all",
+    "organization.all",
+    "organization.create",
+    "organization.delete",
+    "project.all",
+    "server.all",
+    "server.create",
+    "server.one",
+    "server.remove",
+    "sshKey.all",
+    "sshKey.create",
+    "sshKey.remove",
+    "tag.all",
+    "telemetryProvider.all",
+    "telemetryProvider.availableTypes",
+    "telemetryProvider.create",
+    "telemetryProvider.deployOnServer",
+    "telemetryProvider.one",
+    "telemetryProvider.remove",
+    "telemetryProvider.removeOnServer",
+    "telemetryProvider.serverStatus",
+    "telemetryProvider.testConnection",
+    "telemetryProvider.testConnectionById",
+    "telemetryProvider.update",
+    "user.createApiKey",
+    "user.deleteApiKey",
+    "user.get",
+    "vaultProvider.all"
+  ],
+  "cleanup": "Rows named `alchemy-test-org-b-*` left: `project.all` 0, `tag.all` 0, `ai.getAll` 0, `dnsProvider.all` 0, `vaultProvider.all` 0, `telemetryProvider.all` 0, `server.all` 0, `sshKey.all` 0, `organization.all` 0, `user.get apiKeys` 0 (`telemetry/*.after-cleanup.json`). The final sweep removed 2 telemetry provider(s), 1 server(s), 1 SSH key(s). The admin key still reads `user.get` in its organization: yes."
+}

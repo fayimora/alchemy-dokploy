@@ -1,0 +1,34 @@
+{
+  "operation": "telemetryProvider.deployOnServer",
+  "variant": "disabled-provider",
+  "method": "POST",
+  "path": "/api/telemetryProvider.deployOnServer",
+  "request": {
+    "serverId": "jh0X6APW7FEveOPamRPxE",
+    "providerIds": ["UjO9ObcjkZstR-E-fncAM"]
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 210,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Select at least one enabled provider — a disabled one ships nothing.",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "telemetryProvider.deployOnServer"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

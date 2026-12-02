@@ -1,0 +1,64 @@
+{
+  "operation": "vaultProvider.create",
+  "variant": "second-same-name",
+  "method": "POST",
+  "path": "/api/vaultProvider.create",
+  "request": {
+    "name": "alchemy-test-org-b-vault-aws-bbccbca3",
+    "config": {
+      "providerType": "hashicorp",
+      "url": "http://127.0.0.1:1",
+      "token": "********",
+      "namespace": "alchemy-test-namespace"
+    },
+    "assignments": []
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 352,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.vaultProviderId",
+    "$.name",
+    "$.providerType",
+    "$.config",
+    "$.assignments",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "vaultProviderId": "K2qqiCJlK6-dRZrW5_bAw",
+    "name": "alchemy-test-org-b-vault-aws-bbccbca3",
+    "providerType": "hashicorp",
+    "config": {
+      "url": "http://127.0.0.1:1",
+      "mount": "secret",
+      "token": "********",
+      "namespace": "alchemy-test-namespace",
+      "providerType": "hashicorp"
+    },
+    "assignments": [],
+    "organizationId": "8GmjSHnIhjcuf3zDthECa",
+    "createdAt": "2026-12-02T15:13:44.439Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.vaultProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.config": "object",
+    "$.config.url": "string",
+    "$.config.mount": "string",
+    "$.config.token": "string",
+    "$.config.namespace": "string",
+    "$.config.providerType": "string",
+    "$.assignments": "array (empty)",
+    "$.organizationId": "string",
+    "$.createdAt": "string"
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "operation": "telemetryProvider.availableTypes",
+  "method": "GET",
+  "path": "/api/telemetryProvider.availableTypes",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 7871,
+  "kept": [
+    "$[].type",
+    "$[].label",
+    "$[].signals",
+    "$[].credentialFields[].key",
+    "$[].credentialFields[].required"
+  ],
+  "sample": [
+    {
+      "type": "loki",
+      "label": "Grafana Loki",
+      "signals": ["logs"],
+      "credentialFields": [
+        {
+          "key": "endpoint",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].type": "string",
+    "$[].label": "string",
+    "$[].docsUrl": "string",
+    "$[].credentialFields": "array",
+    "$[].credentialFields[]": "object",
+    "$[].credentialFields[].key": "string",
+    "$[].credentialFields[].label": "string",
+    "$[].credentialFields[].type": "string",
+    "$[].credentialFields[].required": "boolean",
+    "$[].credentialFields[].placeholder": "string",
+    "$[].credentialFields[].helpText": "string",
+    "$[].signals": "array",
+    "$[].signals[]": "string"
+  }
+}

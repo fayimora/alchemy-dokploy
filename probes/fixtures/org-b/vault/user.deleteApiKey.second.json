@@ -1,0 +1,18 @@
+{
+  "operation": "user.deleteApiKey",
+  "variant": "second",
+  "method": "POST",
+  "path": "/api/user.deleteApiKey",
+  "request": {
+    "apiKeyId": "88ogIAiGlc3ekawzQFtFjZg8eG10mjOH"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

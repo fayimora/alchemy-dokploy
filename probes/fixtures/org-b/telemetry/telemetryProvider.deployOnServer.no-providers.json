@@ -1,0 +1,59 @@
+{
+  "operation": "telemetryProvider.deployOnServer",
+  "variant": "no-providers",
+  "method": "POST",
+  "path": "/api/telemetryProvider.deployOnServer",
+  "request": {
+    "serverId": "jh0X6APW7FEveOPamRPxE",
+    "providerIds": []
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 411,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "telemetryProvider.deployOnServer",
+      "zodError": {
+        "fieldErrors": {
+          "providerIds": ["Too small: expected array to have >=1 items"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.providerIds": "array",
+    "$.data.zodError.fieldErrors.providerIds[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].origin": "string",
+    "$.issues[].code": "string",
+    "$.issues[].minimum": "number",
+    "$.issues[].inclusive": "boolean",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

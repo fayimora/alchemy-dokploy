@@ -1,0 +1,30 @@
+{
+  "operation": "telemetryProvider.serverStatus",
+  "variant": "bound",
+  "method": "GET",
+  "path": "/api/telemetryProvider.serverStatus",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 287,
+  "kept": ["$[].serverId", "$[].name", "$[].telemetryProviderIds", "$[].status"],
+  "sample": [
+    {
+      "serverId": "jh0X6APW7FEveOPamRPxE",
+      "name": "alchemy-test-org-b-server-7157368a",
+      "telemetryProviderIds": ["cIDY9xmKTAmQKBOFpIIqm"],
+      "status": "unknown"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].serverId": "string",
+    "$[].name": "string",
+    "$[].ipAddress": "string",
+    "$[].telemetryProviderIds": "array",
+    "$[].telemetryProviderIds[]": "string",
+    "$[].status": "string"
+  }
+}

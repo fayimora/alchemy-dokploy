@@ -1,0 +1,65 @@
+{
+  "operation": "vaultProvider.one",
+  "variant": "aws",
+  "method": "GET",
+  "path": "/api/vaultProvider.one",
+  "request": {
+    "vaultProviderId": "OfPRR08riKRGoZwtKzFMW"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 419,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.vaultProviderId",
+    "$.name",
+    "$.providerType",
+    "$.config",
+    "$.assignments",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "vaultProviderId": "OfPRR08riKRGoZwtKzFMW",
+    "name": "alchemy-test-org-b-vault-aws-bbccbca3",
+    "providerType": "aws",
+    "config": {
+      "region": "us-east-1",
+      "endpoint": "http://127.0.0.1:1",
+      "accessKeyId": "canary-<redacted>",
+      "providerType": "aws",
+      "secretAccessKey": "********"
+    },
+    "assignments": [
+      {
+        "projectId": "cfHv4nDNKEg1tyhnhhhc5",
+        "environmentIds": []
+      }
+    ],
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "createdAt": "2026-12-02T15:13:28.607Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.vaultProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.config": "object",
+    "$.config.region": "string",
+    "$.config.endpoint": "string",
+    "$.config.accessKeyId": "string",
+    "$.config.providerType": "string",
+    "$.config.secretAccessKey": "string",
+    "$.assignments": "array",
+    "$.assignments[]": "object",
+    "$.assignments[].projectId": "string",
+    "$.assignments[].environmentIds": "array (empty)",
+    "$.organizationId": "string",
+    "$.createdAt": "string"
+  }
+}

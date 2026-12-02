@@ -1,0 +1,55 @@
+{
+  "operation": "telemetryProvider.deployOnServer",
+  "variant": "unreachable",
+  "method": "POST",
+  "path": "/api/telemetryProvider.deployOnServer",
+  "request": {
+    "serverId": "jh0X6APW7FEveOPamRPxE",
+    "providerIds": ["cIDY9xmKTAmQKBOFpIIqm"]
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 254,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.telemetryProviderId",
+    "$.name",
+    "$.providerType",
+    "$.signals",
+    "$.endpoint",
+    "$.apiKey",
+    "$.apiSecret",
+    "$.extraConfig",
+    "$.enabled",
+    "$.organizationId",
+    "$.createdAt",
+    "$.warning",
+    "$.reapplied",
+    "$.success",
+    "$.installed"
+  ],
+  "sample": {
+    "message": "Failed to write the Vector config: SSH connection error: Timed out while waiting for handshake",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "telemetryProvider.deployOnServer"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}
