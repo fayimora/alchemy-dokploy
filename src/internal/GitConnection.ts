@@ -11,6 +11,7 @@ import { Data, Effect, Redacted, Result, Schema } from "effect";
 import type { ApiError } from "../api/errors.ts";
 import * as GitProviderApi from "../api/gitProvider.ts";
 import { query } from "../api/operation.ts";
+import type { Providers } from "../Providers.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
 import { gitConnectionUsers, readInventory } from "./References.ts";
@@ -286,6 +287,61 @@ export const checkSecret = (invalid: Invalid, field: string, value: unknown) =>
     : Effect.fail(
         invalid(field, "must be a Redacted non-empty string, so it never shows in logs or plans."),
       );
+
+/** The props of a connection that hold URLs, and the paths of those that hold secrets. */
+export interface SensitiveProps {
+  readonly urls: ReadonlyArray<string>;
+  readonly secrets: ReadonlyArray<string>;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The value at a dotted path of plain objects, or `undefined`. */
+const valueAt = (props: unknown, path: string) =>
+  path
+    .split(".")
+    .reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), props);
+
+/**
+ * The constructor of a connection, which, while some props wait on another
+ * resource, checks the URLs and secrets already known. The plan checks no
+ * prop of a new connection until every prop is known, and would print and
+ * record a URL with a credential, or a secret given as a plain string, so
+ * the declaration dies with the field's refusal first.
+ */
+export const checkedAtDeclaration = <C extends object>(
+  resource: C,
+  provider: ManagedProvider,
+  sensitive: SensitiveProps,
+): C => {
+  const invalid: Invalid = (field, reason) =>
+    new GitConnectionInvalidProps({ provider, field, reason });
+  const known = (props: unknown, path: string) => {
+    const value = valueAt(props, path);
+    return value !== undefined && isResolved(value);
+  };
+  const checkKnown = Effect.fn(function* (props: unknown) {
+    for (const field of sensitive.urls) {
+      if (known(props, field)) yield* checkUrl(invalid, field, valueAt(props, field));
+    }
+    for (const path of sensitive.secrets) {
+      if (known(props, path)) yield* checkSecret(invalid, path, valueAt(props, path));
+    }
+  });
+  return new Proxy(resource, {
+    apply: (target, self, args: Array<unknown>) => {
+      const [id, props] = args;
+      const declared: Effect.Effect<unknown, never, Providers> = Reflect.apply(
+        target as never,
+        self,
+        args,
+      );
+      if (typeof id !== "string" || isResolved(props)) return declared;
+      return checkKnown(props).pipe(Effect.orDie, Effect.andThen(declared));
+    },
+  });
+};
 
 /** Fail unless `value` is absent or a non-empty string. */
 export const checkOptionalText = (invalid: Invalid, field: string, value: unknown) =>

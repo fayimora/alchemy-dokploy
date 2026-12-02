@@ -9,9 +9,11 @@ import {
   checkOptionalText,
   checkSecret,
   checkUrl,
+  checkedAtDeclaration,
   connectionProvider,
   isText,
   type ConnectionAttributes,
+  type SensitiveProps,
 } from "./internal/GitConnection.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -55,6 +57,11 @@ export interface GitLabConnectionAttributes extends ConnectionAttributes {
   configured: boolean;
 }
 
+const SENSITIVE = {
+  urls: ["url", "internalUrl", "redirectUri"],
+  secrets: ["secret"],
+} as const satisfies SensitiveProps;
+
 export type GitLabConnection = Resource<
   "Dokploy.GitLabConnection",
   GitLabConnectionProps,
@@ -89,8 +96,17 @@ export type GitLabConnection = Resource<
  *   redirectUri: "https://dokploy.example.com/api/providers/gitlab/callback",
  * });
  * ```
+ *
+ * While some props wait on another resource, the plan does not check
+ * them, so the declaration does: a URL with user info, a query or a
+ * fragment, or a secret that is not `Redacted`, makes it die with
+ * `GitConnectionInvalidProps` before the plan can print it.
  */
-export const GitLabConnection = Resource<GitLabConnection>("Dokploy.GitLabConnection");
+export const GitLabConnection = checkedAtDeclaration(
+  Resource<GitLabConnection>("Dokploy.GitLabConnection"),
+  "gitlab",
+  SENSITIVE,
+);
 
 /** The props, checked. */
 export interface DesiredGitLab {
@@ -153,7 +169,7 @@ export const GitLabConnectionProvider = () =>
     type: "Dokploy.GitLabConnection",
     provider: "gitlab",
     idKey: "gitlabId",
-    urls: ["url", "internalUrl", "redirectUri"],
+    urls: SENSITIVE.urls,
     check: (props: GitLabConnectionProps, invalid) =>
       Effect.gen(function* () {
         const url = yield* checkUrl(invalid, "url", props.url);

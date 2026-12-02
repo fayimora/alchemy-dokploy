@@ -6,7 +6,7 @@ import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Layer, Logger, Redacted, References } from "effect";
 import {
   BitbucketConnection,
   BitbucketConnectionProvider,
@@ -872,12 +872,13 @@ describe("GitLabConnection", () => {
     }),
   );
 
-  test.provider("refuses a URL with user info at plan while another prop is unknown", (stack) =>
+  test.provider("refuses a URL with user info while another prop is unknown", (stack) =>
     Effect.gen(function* () {
       fake.reset();
       yield* stack.deploy(GitLabConnection("Git", gitlab()));
       const before = yield* encodedRow(stack);
-      const error = yield* Effect.flip(
+      // The declaration refuses it, before the plan.
+      const exit = yield* Effect.exit(
         stack.deploy(
           Effect.gen(function* () {
             const upstream = yield* GiteaConnection("Upstream", gitea());
@@ -888,6 +889,8 @@ describe("GitLabConnection", () => {
           }),
         ),
       );
+      expect(Exit.isFailure(exit)).toBe(true);
+      const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause);
       expect(error).toMatchObject({
         _tag: "Dokploy.GitConnectionInvalidProps",
         field: "internalUrl",
@@ -1109,6 +1112,75 @@ describe("BitbucketConnection", () => {
       expect(fake.writes()).toEqual([]);
     }),
   );
+});
+
+describe("Git connection declarations with props not known yet", () => {
+  /** In the refused value only: never in errors, logs or state. */
+  const CANARY = "alchemy-test-declared-canary-8a3f";
+  const withCredential = `https://user:${CANARY}@git.alchemy-test.invalid`;
+  // Each new connection has a prop that is an output of a connection this
+  // deploy creates too, so the plan checks none of its props.
+  const cases = [
+    [
+      "a Gitea URL with user info",
+      (upstream: GiteaConnection["Attributes"]) =>
+        GiteaConnection("Git", gitea({ url: withCredential, internalUrl: upstream.url })),
+      "url",
+    ],
+    [
+      "a GitLab URL with user info",
+      (upstream: GiteaConnection["Attributes"]) =>
+        GitLabConnection("Git", gitlab({ url: withCredential, groupName: upstream.giteaId })),
+      "url",
+    ],
+    [
+      "a GitLab secret that is not Redacted",
+      (upstream: GiteaConnection["Attributes"]) =>
+        GitLabConnection("Git", gitlab({ secret: CANARY as never, groupName: upstream.giteaId })),
+      "secret",
+    ],
+    [
+      "a Bitbucket API token that is not Redacted",
+      (upstream: GiteaConnection["Attributes"]) =>
+        BitbucketConnection(
+          "Git",
+          bitbucket({ auth: { apiToken: CANARY as never }, workspace: upstream.giteaId }),
+        ),
+      "auth.apiToken",
+    ],
+  ] as const;
+  for (const [title, declared, field] of cases) {
+    test.provider(`refuses ${title} at declaration, recording and showing nothing`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const { logger, logged } = recordingLogger();
+        const exit = yield* Effect.exit(
+          stack.deploy(
+            Effect.gen(function* () {
+              const upstream = yield* GiteaConnection("Upstream", gitea());
+              return yield* declared(upstream as never);
+            }),
+          ),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Logger.layer([logger]),
+              Layer.succeed(References.MinimumLogLevel, "Debug"),
+            ),
+          ),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as any;
+        expect(error).toMatchObject({ _tag: "Dokploy.GitConnectionInvalidProps", field });
+        for (const text of [JSON.stringify(error), String(error.message), ...logged]) {
+          expect(text).not.toContain(CANARY);
+        }
+        expect(yield* recorded(stack)).toBeUndefined();
+        expect(yield* recorded(stack, "Upstream")).toBeUndefined();
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
 });
 
 // Hooks called directly, for what the engine's own runs cannot show in a

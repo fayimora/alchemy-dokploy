@@ -7,6 +7,7 @@ import { query, whenNotFound } from "./api/operation.ts";
 import {
   checkOptionalText,
   checkSecret,
+  checkedAtDeclaration,
   connectionProvider,
   isText,
   type ConnectionAttributes,
@@ -77,8 +78,17 @@ export type BitbucketConnection = Resource<
  *   auth: { apiToken: Redacted.make(process.env.BITBUCKET_TOKEN!) },
  * });
  * ```
+ *
+ * While some props wait on another resource, the plan does not check
+ * them, so the declaration does: a credential that is not `Redacted`
+ * makes it die with `GitConnectionInvalidProps` before the plan can
+ * print it.
  */
-export const BitbucketConnection = Resource<BitbucketConnection>("Dokploy.BitbucketConnection");
+export const BitbucketConnection = checkedAtDeclaration(
+  Resource<BitbucketConnection>("Dokploy.BitbucketConnection"),
+  "bitbucket",
+  { urls: [], secrets: ["auth.apiToken", "auth.appPassword"] },
+);
 
 /** The props, checked. */
 export interface DesiredBitbucket {

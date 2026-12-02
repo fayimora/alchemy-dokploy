@@ -5,9 +5,11 @@ import {
   checkOptionalText,
   checkSecret,
   checkUrl,
+  checkedAtDeclaration,
   connectionProvider,
   GitConnectionUnsupported,
   type ConnectionAttributes,
+  type SensitiveProps,
 } from "./internal/GitConnection.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -33,6 +35,11 @@ export interface GiteaConnectionAttributes extends ConnectionAttributes {
   url: string;
   internalUrl: string | null;
 }
+
+const SENSITIVE = {
+  urls: ["url", "internalUrl"],
+  secrets: ["accessToken"],
+} as const satisfies SensitiveProps;
 
 export type GiteaConnection = Resource<
   "Dokploy.GiteaConnection",
@@ -67,8 +74,17 @@ export type GiteaConnection = Resource<
  *   accessToken: Redacted.make(process.env.GITEA_TOKEN!),
  * });
  * ```
+ *
+ * While some props wait on another resource, the plan does not check
+ * them, so the declaration does: a URL with user info, a query or a
+ * fragment, or an access token that is not `Redacted`, makes it die with
+ * `GitConnectionInvalidProps` before the plan can print it.
  */
-export const GiteaConnection = Resource<GiteaConnection>("Dokploy.GiteaConnection");
+export const GiteaConnection = checkedAtDeclaration(
+  Resource<GiteaConnection>("Dokploy.GiteaConnection"),
+  "gitea",
+  SENSITIVE,
+);
 
 /** The props, checked. */
 export interface DesiredGitea {
@@ -85,7 +101,7 @@ export const GiteaConnectionProvider = () =>
     type: "Dokploy.GiteaConnection",
     provider: "gitea",
     idKey: "giteaId",
-    urls: ["url", "internalUrl"],
+    urls: SENSITIVE.urls,
     check: (props: GiteaConnectionProps, invalid) =>
       Effect.gen(function* () {
         if (OAUTH_FIELDS.some((field) => field in (props as object))) {
