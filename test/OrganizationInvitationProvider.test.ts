@@ -389,6 +389,10 @@ describe("OrganizationInvitation", () => {
         );
         expect(error).toMatchObject({ _tag: "Dokploy.InvitationChannelNotEmail" });
         expect(invitationDigest(Redacted.make(only().id))).toBe(first.digest);
+        // The original declaration again leaves the old invitation alone.
+        const restored = yield* stack.deploy(declare());
+        expect(restored.digest).toBe(first.digest);
+        expect(invitationDigest(Redacted.make(only().id))).toBe(first.digest);
         expect(writes()).toEqual(["organization.inviteMember"]);
       }),
   );
@@ -519,6 +523,37 @@ describe("OrganizationInvitation hooks called directly", () => {
         });
         expect(writes()).toEqual([]);
       }),
+  );
+
+  it.effect("refuses to resume a replacement whose declaration is the old invitation again", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(
+        run((provider) =>
+          provider.read!({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: props(),
+            output: undefined,
+            previous: output,
+          }),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.InvitationReplacementWithdrawn", email: EMAIL });
+      const raised = yield* run((provider) =>
+        provider.read!({
+          id: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          olds: props({ reissue: 1 }),
+          output: undefined,
+          previous: output,
+        }),
+      );
+      expect(raised).toBeUndefined();
+      expect(writes()).toEqual([]);
+    }),
   );
 
   it.effect("invites nothing where state cannot record the attempt, as in drift repair", () =>

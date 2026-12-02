@@ -230,6 +230,21 @@ export class InvitationRevisionLowered extends Data.TaggedError(
 }
 
 /**
+ * A replacement of the invitation started and did not finish, and the
+ * declaration names the old invitation again. Finishing it would remove that
+ * invitation and invite again, so nothing was changed.
+ */
+export class InvitationReplacementWithdrawn extends Data.TaggedError(
+  "Dokploy.InvitationReplacementWithdrawn",
+)<{
+  readonly email: string;
+}> {
+  override get message() {
+    return `A replacement of the Dokploy invitation of ${this.email} did not finish, and the declaration names that invitation's email, role and reissue again. Finishing the replacement would remove it and invite again, so nothing was changed. Declare the replacement's email or role again to finish it, or raise reissue for a new invitation.`;
+  }
+}
+
+/**
  * The declared email or role is not known yet, because it comes from a
  * resource this deploy changes. Another one replaces the invitation, so
  * nothing was planned until it is known.
@@ -570,6 +585,9 @@ export const OrganizationInvitationProvider = () =>
       // Dokploy allows one pending invitation per email, so the old one
       // goes first when the email stays.
       if (field !== undefined) {
+        // Before the engine records the replacement, so a channel that cannot
+        // deliver leaves the old invitation in place.
+        if (desired?.sendWith !== undefined) yield* checkChannel(desired.sendWith);
         return { action: "replace", deleteFirst: declared.email === recorded.email } as const;
       }
       if (recorded.invitationId === undefined || desired === undefined) return undefined;
@@ -602,6 +620,16 @@ export const OrganizationInvitationProvider = () =>
         // Admitted before a replacement for the same email removes the old
         // invitation, so a channel that cannot deliver leaves it in place.
         const desired = yield* checkProps(olds as OrganizationInvitationProps);
+        const replaced = previous as Recorded | undefined;
+        // A replacement resumed after its declaration went back to the old
+        // invitation would remove that invitation for nothing.
+        if (
+          replaced !== undefined &&
+          identityChange(replaced, { ...desired }) === undefined &&
+          desired.reissue === replaced.reissue
+        ) {
+          return yield* new InvitationReplacementWithdrawn({ email: replaced.email });
+        }
         if (desired.sendWith !== undefined) yield* checkChannel(desired.sendWith);
       } else if ((yield* stateRow(fqn, TYPE)) === undefined) {
         yield* checkProps(olds as OrganizationInvitationProps);
