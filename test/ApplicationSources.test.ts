@@ -1,6 +1,7 @@
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import * as Nuke from "alchemy/Nuke";
+import { Stack } from "alchemy/Stack";
 import * as State from "alchemy/State";
 import { Cause, Context, Effect, Exit, Layer, Redacted } from "effect";
 import type { ApplicationDetail } from "../src/api/application.ts";
@@ -749,6 +750,30 @@ describe("declaration", () => {
         }),
     );
   }
+
+  test.provider("registers no app whose props the declaration refuses", (stack) =>
+    Effect.gen(function* () {
+      let registered: ReadonlyArray<string> = [];
+      yield* stack.plan(
+        Effect.gen(function* () {
+          const tag = yield* Tag("Team", { name: "alchemy-test-team", color: "#336699" });
+          const exit = yield* Effect.exit(
+            Application("Web", {
+              environmentId: tag.tagId,
+              source: {
+                type: "docker",
+                image: IMAGE,
+                credentials: { ...credentials, password: CANARY },
+              },
+            } as never),
+          );
+          expect(Exit.isFailure(exit)).toBe(true);
+          registered = Object.keys((yield* Stack).resources);
+        }),
+      );
+      expect(registered).toEqual(["Team"]);
+    }),
+  );
 
   test.provider(
     "refuses a plain pull password in props given as an Effect, keeping it out of the plan and state",
