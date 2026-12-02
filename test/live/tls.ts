@@ -60,17 +60,20 @@ export interface SelfSigned {
 
 /**
  * A self-signed P-256 certificate whose subject alternative names are
- * `hosts`, valid from an hour ago until `notAfter` (a day from now by
- * default). With no hosts it has no subject alternative names at all.
+ * `hosts`, valid from `notBefore` (an hour ago by default) until
+ * `notAfter` (a day after now or `notBefore` by default). With no hosts
+ * it has no subject alternative names at all.
  */
 export const selfSigned = (
   hosts: ReadonlyArray<string>,
-  options: { readonly notAfter?: Date } = {},
+  options: { readonly notBefore?: Date; readonly notAfter?: Date } = {},
 ): SelfSigned => {
   const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const algorithm = seq(oid("1.2.840.10045.4.3.2"));
   const now = Date.now();
-  const notAfter = options.notAfter ?? new Date(now + 86_400_000);
+  const notAfter =
+    options.notAfter ?? new Date(Math.max(now, options.notBefore?.getTime() ?? now) + 86_400_000);
+  const notBefore = options.notBefore ?? new Date(Math.min(now, notAfter.getTime()) - 3_600_000);
   const subject = commonName(hosts[0] ?? `${TEST_PREFIX}no-names`);
   const names =
     hosts.length === 0
@@ -91,7 +94,7 @@ export const selfSigned = (
     der(0x02, Buffer.concat([Buffer.from([1]), randomBytes(15)])),
     algorithm,
     subject,
-    seq(utcTime(new Date(Math.min(now, notAfter.getTime()) - 3_600_000)), utcTime(notAfter)),
+    seq(utcTime(notBefore), utcTime(notAfter)),
     subject,
     publicKey.export({ type: "spki", format: "der" }),
     ...names,

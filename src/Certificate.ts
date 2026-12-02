@@ -122,7 +122,7 @@ export type Certificate = Resource<
  * domain of the organization and the panel's host, and fails with
  * {@link CertificateInUse} when a host it covers would be left with no
  * certificate covering it. A certificate an Alchemy stack made, or one
- * that has expired, does not count as cover. That read needs an owner's
+ * that has expired or is not valid yet, does not count as cover. That read needs an owner's
  * or an admin's API key, a user in only one organization, and a linked
  * domain on every preview deployment ({@link CertificateCoverageUnknown}
  * otherwise). Existing certificates
@@ -478,7 +478,7 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 
 /**
  * Whether another certificate can be counted on to keep serving a host:
- * it is on the Dokploy server, its leaf parses and has not expired, and no
+ * it is on the Dokploy server, its leaf parses and is valid now, and no
  * Alchemy run may delete it, as it may one whose name holds a marker or a
  * create token. A token row may also be one whose files Dokploy never
  * wrote.
@@ -486,6 +486,7 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 const fallback = (row: ServedRow, now: number, stays: string | undefined) =>
   row.serverId === null &&
   row.leaf !== undefined &&
+  Date.parse(row.leaf.validFrom) <= now &&
   Date.parse(row.leaf.notAfter) > now &&
   (row.certificateId === stays ||
     (decodeMarker(row.name) === undefined && !row.name.startsWith(ATTEMPT_PREFIX)));

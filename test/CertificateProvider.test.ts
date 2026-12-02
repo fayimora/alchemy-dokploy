@@ -135,6 +135,7 @@ const second = selfSigned([HOST]);
 const elsewhere = selfSigned([OTHER_HOST]);
 const intermediate = selfSigned(["alchemy-test-intermediate.invalid"]);
 const expired = selfSigned([HOST], { notAfter: new Date(Date.now() - 60_000) });
+const tomorrow = selfSigned([HOST], { notBefore: new Date(Date.now() + 86_400_000) });
 
 const pairOf = (pair: SelfSigned, chain = pair.certificate): CertificateProps => ({
   certificateData: Redacted.make(chain),
@@ -524,26 +525,34 @@ describe("Certificate create, update and destroy", () => {
     }),
   );
 
-  test.provider("counts no expired certificate, nor one a create left, as cover", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      fake.addCertificate("cert9", { certificateData: expired.certificate });
-      fake.addApplication("a1", { domains: [domainRow("d1", HOST)] });
-      expect(yield* destroyFailure(stack)).toMatchObject({
-        _tag: "Dokploy.CertificateInUse",
-        domains: [{ domainId: "d1", host: HOST }],
-      });
-      fake.certificates.delete("cert9");
-      fake.addCertificate("cert8", {
-        name: `alchemy-create-attempt/v1/${randomUUID()}`,
-        certificateData: second.certificate,
-      });
-      expect(yield* destroyFailure(stack)).toMatchObject({ _tag: "Dokploy.CertificateInUse" });
-      expect(fake.certificates.has("cert1")).toBe(true);
-      fake.applications.clear();
-      yield* stack.destroy();
-    }),
+  test.provider(
+    "counts no expired certificate, nor one valid only from tomorrow, nor one a create left, as cover",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        fake.addCertificate("cert9", { certificateData: expired.certificate });
+        fake.addApplication("a1", { domains: [domainRow("d1", HOST)] });
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateInUse",
+          domains: [{ domainId: "d1", host: HOST }],
+        });
+        fake.certificates.delete("cert9");
+        fake.addCertificate("cert7", { certificateData: tomorrow.certificate });
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateInUse",
+          domains: [{ domainId: "d1", host: HOST }],
+        });
+        fake.certificates.delete("cert7");
+        fake.addCertificate("cert8", {
+          name: `alchemy-create-attempt/v1/${randomUUID()}`,
+          certificateData: second.certificate,
+        });
+        expect(yield* destroyFailure(stack)).toMatchObject({ _tag: "Dokploy.CertificateInUse" });
+        expect(fake.certificates.has("cert1")).toBe(true);
+        fake.applications.clear();
+        yield* stack.destroy();
+      }),
   );
 
   test.provider("fails a delete Dokploy answers but does not apply", (stack) =>

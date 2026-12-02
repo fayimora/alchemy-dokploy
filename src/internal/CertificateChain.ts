@@ -12,6 +12,8 @@ import { query } from "../api/operation.ts";
 export interface Leaf {
   /** Its DNS subject alternative names, lowercase; `*.` covers one label. */
   readonly names: ReadonlyArray<string>;
+  /** When it becomes valid, as an ISO timestamp. */
+  readonly validFrom: string;
   /** When it expires, as an ISO timestamp. */
   readonly notAfter: string;
   /** SHA-256 of its DER, in lowercase hex. */
@@ -36,6 +38,7 @@ export const leafOf = (certificate: X509Certificate): Leaf => ({
     .split(", ")
     .filter((entry) => entry.startsWith("DNS:"))
     .map((entry) => entry.slice("DNS:".length).toLowerCase()),
+  validFrom: new Date(certificate.validFrom).toISOString(),
   notAfter: new Date(certificate.validTo).toISOString(),
   fingerprint: certificate.fingerprint256.replaceAll(":", "").toLowerCase(),
 });
