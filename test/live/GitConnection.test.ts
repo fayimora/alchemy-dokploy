@@ -10,8 +10,10 @@ import { Compose, ComposeProvider } from "../../src/Compose.ts";
 import { GiteaConnection, GiteaConnectionProvider } from "../../src/GiteaConnection.ts";
 import { GitLabConnection, GitLabConnectionProvider } from "../../src/GitLabConnection.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
+import { readInventory } from "../../src/internal/References.ts";
 import { Project, ProjectProvider } from "../../src/Project.ts";
 import { apiClients, Providers } from "../../src/Providers.ts";
+import { leftoverConnections, type RecordedConnection } from "./gitConnectionLeftovers.ts";
 import {
   createRepository,
   createToken,
@@ -60,7 +62,7 @@ const connectionsOf = (stack: StackName) =>
 interface Left {
   applicationId?: string;
   gitea?: string;
-  readonly connections: Array<{ readonly gitProviderId: string; readonly markerValue: string }>;
+  readonly connections: Array<RecordedConnection>;
 }
 
 /** Record the connections a deploy returned, with the markers their names hold. */
@@ -76,8 +78,9 @@ const recordConnections = (
 /**
  * Remove what a test leaves after its stack is destroyed: the application
  * first, so the connection's delete is not refused. A connection is
- * removed only when it is one this run recorded and its name still holds
- * the marker recorded.
+ * removed only as {@link leftoverConnections} selects it: one this run
+ * recorded, whose name still holds the marker recorded, and that nothing
+ * uses, read again right before.
  */
 const removeLeft = (stack: ScratchStack, left: Left) =>
   Effect.gen(function* () {
@@ -85,9 +88,12 @@ const removeLeft = (stack: ScratchStack, left: Left) =>
       yield* ApplicationApi.remove(left.applicationId).pipe(Effect.ignore);
     }
     yield* stack.destroy().pipe(Effect.ignore);
-    const rows = yield* GitProviderApi.all().pipe(Effect.orElseSucceed(() => []));
-    for (const { gitProviderId, markerValue } of left.connections) {
-      if (rows.some((row) => row.gitProviderId === gitProviderId && row.name === markerValue)) {
+    if (left.connections.length > 0) {
+      const rows = yield* GitProviderApi.all().pipe(Effect.orElseSucceed(() => []));
+      const inventory = yield* readInventory().pipe(Effect.orElseSucceed(() => undefined));
+      const leftover =
+        inventory === undefined ? [] : leftoverConnections(rows, left.connections, inventory);
+      for (const { gitProviderId } of leftover) {
         yield* GitProviderApi.remove(gitProviderId).pipe(Effect.ignore);
       }
     }
