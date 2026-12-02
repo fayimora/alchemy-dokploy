@@ -20,7 +20,7 @@ import { covers } from "../src/internal/CertificateChain.ts";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
-import { fakeCertificate, lost, type Intercept } from "./fakeCertificate.ts";
+import { CHAIN, fakeCertificate, lost, type Intercept } from "./fakeCertificate.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { domainRow } from "./fakeReferences.ts";
 import { selfSigned, type SelfSigned } from "./live/tls.ts";
@@ -69,7 +69,14 @@ const domainRoutes: Record<string, (body: any, url: URL) => Reply> = {
   },
 };
 
-const fake = fakeCertificate(domainRoutes);
+// The organizations the user belongs to.
+const instance = { organizations: ["org-1"] };
+const instanceRoutes: Record<string, (body: any, url: URL) => Reply> = {
+  "organization.all": () =>
+    ok(instance.organizations.map((id) => ({ id, name: id, members: [{ role: "owner" }] }))),
+};
+
+const fake = fakeCertificate({ ...domainRoutes, ...instanceRoutes });
 
 const layerOf = (dokploy: { readonly layer: Layer.Layer<any> }) =>
   Layer.effect(Providers, Provider.collection([Certificate, Domain])).pipe(
@@ -84,12 +91,14 @@ const { test } = Test.make({ providers: layer() as never });
 const reset = () => {
   fake.reset();
   domains.clear();
+  instance.organizations = ["org-1"];
 };
 
 const first = selfSigned([HOST]);
 const second = selfSigned([HOST]);
 const elsewhere = selfSigned([OTHER_HOST]);
 const intermediate = selfSigned(["alchemy-test-intermediate.invalid"]);
+const expired = selfSigned([HOST], { notAfter: new Date(Date.now() - 60_000) });
 
 const pairOf = (pair: SelfSigned, chain = pair.certificate): CertificateProps => ({
   certificateData: Redacted.make(chain),
@@ -345,6 +354,62 @@ describe("Certificate create, update and destroy", () => {
       yield* stack.destroy();
       expect(fake.certificates.size).toBe(0);
       expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider(
+    "refuses a rotation or a delete when the user is in several organizations",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        instance.organizations = ["org-1", "org-2"];
+        fake.sent.length = 0;
+        const rotation = yield* Effect.flip(stack.deploy(declare(pairOf(second))));
+        expect(rotation).toMatchObject({
+          _tag: "Dokploy.CertificateCoverageUnknown",
+          certificateId: "cert1",
+          action: "rotate",
+          reason: "organizations",
+        });
+        const deletion = yield* destroyFailure(stack);
+        expect(deletion).toMatchObject({ action: "delete", reason: "organizations" });
+        expect(fake.writes()).toEqual([]);
+        instance.organizations = ["org-1"];
+        yield* stack.destroy();
+        expect(fake.certificates.size).toBe(0);
+      }),
+  );
+
+  test.provider("refuses a delete when its live chain does not parse", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.certificates.get("cert1")!.certificateData = CHAIN;
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.CertificateCoverageUnknown",
+        action: "delete",
+        reason: "leaf",
+      });
+      expect(fake.certificates.has("cert1")).toBe(true);
+      fake.certificates.get("cert1")!.certificateData = first.certificate;
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("counts no expired certificate as cover", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.addCertificate("cert9", { certificateData: expired.certificate });
+      fake.addApplication("a1", { domains: [domainRow("d1", HOST)] });
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.CertificateInUse",
+        domains: [{ domainId: "d1", host: HOST }],
+      });
+      expect(fake.certificates.has("cert1")).toBe(true);
+      fake.applications.clear();
+      yield* stack.destroy();
     }),
   );
 

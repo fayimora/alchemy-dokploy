@@ -8,7 +8,15 @@ import { Stage } from "alchemy/Stage";
 import { Clock, Data, Effect, Redacted } from "effect";
 import * as CertificateApi from "./api/certificate.ts";
 import * as UserApi from "./api/user.ts";
-import { covers, leafOf, parseChain, served, type Leaf } from "./internal/CertificateChain.ts";
+import {
+  covers,
+  leafOf,
+  parseChain,
+  served,
+  type Leaf,
+  type ServedRow,
+} from "./internal/CertificateChain.ts";
+import { organizationCount } from "./internal/CertificateCoverage.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import * as References from "./internal/References.ts";
@@ -113,9 +121,11 @@ export type Certificate = Resource<
  * that changes the chain, and before a delete, the provider reads the
  * names the live leaf covers and every application and Compose domain of
  * the organization, and fails with {@link CertificateInUse} when a domain
- * it covers would be left with no certificate covering it. That read
- * needs an owner's or an admin's API key. Existing certificates cannot be
- * adopted, and none is made on a remote server.
+ * it covers would be left with no certificate covering it. A certificate
+ * that has expired does not count as cover. That read needs an owner's or
+ * an admin's API key, and a user in only one organization
+ * ({@link CertificateCoverageUnknown} otherwise). Existing certificates
+ * cannot be adopted, and none is made on a remote server.
  *
  * @example
  * ```typescript
@@ -224,8 +234,8 @@ export class CertificateWriteNotApplied extends Data.TaggedError(
 /**
  * A rotation or a delete would leave these domains with no certificate
  * covering their host: the live leaf covers them, and neither the new
- * leaf nor another certificate of the organization does. Nothing was
- * changed.
+ * leaf nor another certificate of the organization that can serve them
+ * does. Nothing was changed.
  */
 export class CertificateInUse extends Data.TaggedError("Dokploy.CertificateInUse")<{
   readonly certificateId: string;
@@ -239,6 +249,32 @@ export class CertificateInUse extends Data.TaggedError("Dokploy.CertificateInUse
         ? "The new certificate would not cover"
         : "Deleting it would leave uncovered";
     return `Dokploy certificate ${this.certificateId} serves domains no other certificate covers. ${what}: ${list}. Nothing was changed. Move or delete those domains, or add a certificate that covers them, and deploy again.`;
+  }
+}
+
+/**
+ * Which domains a rotation or a delete would leave uncovered cannot be
+ * known, so nothing was changed.
+ *
+ * - `organizations`: the API key's user belongs to several organizations.
+ *   They share the Traefik of the Dokploy server, and Dokploy shows a key
+ *   only the domains of its active organization.
+ * - `leaf`: the certificate's live chain does not parse, or it was not
+ *   listed, so the hosts it serves now are unknown.
+ */
+export class CertificateCoverageUnknown extends Data.TaggedError(
+  "Dokploy.CertificateCoverageUnknown",
+)<{
+  readonly certificateId: string;
+  readonly action: "rotate" | "delete";
+  readonly reason: "organizations" | "leaf";
+}> {
+  override get message() {
+    const why =
+      this.reason === "organizations"
+        ? "the API key's user belongs to several Dokploy organizations, which share one Traefik, and the key sees the domains of only one"
+        : "the chain Dokploy holds for it does not parse, or it was not listed";
+    return `Which domains Dokploy certificate ${this.certificateId} serves cannot be known: ${why}. Nothing was changed. Check the domains in the dashboard, then ${this.action === "rotate" ? "change" : "delete"} it there.`;
   }
 }
 
@@ -431,28 +467,50 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 });
 
 /**
+ * Whether another certificate can be counted on to keep serving a host:
+ * it is on the Dokploy server, and its leaf parses and has not expired.
+ */
+const fallback = (row: ServedRow, now: number) =>
+  row.serverId === null && row.leaf !== undefined && Date.parse(row.leaf.notAfter) > now;
+
+/**
  * Fail with {@link CertificateInUse} when changing the chain of
  * `certificateId` to one whose leaf covers `kept` (none, for a delete)
  * would leave a domain of the organization with no certificate covering
  * its host. Reads the leaves Dokploy holds now and every application and
  * Compose domain, whatever its HTTPS setting or resolver: Traefik serves a
- * certificate by SNI alone. A certificate on a remote server serves no
- * domain here.
+ * certificate by SNI alone. Only a {@link fallback} counts as another
+ * certificate.
+ *
+ * Fails with {@link CertificateCoverageUnknown} when the user belongs to
+ * several organizations, whose domains this key cannot read, or when the
+ * live leaf is unknown.
  */
 const checkCoverage = Effect.fn(function* (
   certificateId: string,
   kept: ReadonlyArray<string>,
   action: CertificateInUse["action"],
 ) {
+  if ((yield* organizationCount()) > 1) {
+    return yield* new CertificateCoverageUnknown({
+      certificateId,
+      action,
+      reason: "organizations",
+    });
+  }
   const rows = yield* served();
-  const own = rows.find((row) => row.certificateId === certificateId)?.leaf?.names ?? [];
+  const own = rows.find((row) => row.certificateId === certificateId)?.leaf;
+  if (own === undefined) {
+    return yield* new CertificateCoverageUnknown({ certificateId, action, reason: "leaf" });
+  }
+  const now = yield* Clock.currentTimeMillis;
   const others = rows
-    .filter((row) => row.certificateId !== certificateId && row.serverId === null)
-    .flatMap((row) => row.leaf?.names ?? []);
+    .filter((row) => row.certificateId !== certificateId && fallback(row, now))
+    .flatMap((row) => row.leaf!.names);
   const inventory = yield* References.readInventory();
   const losing = References.domains(inventory).filter(
     (domain) =>
-      covers(own, domain.host) && !covers(kept, domain.host) && !covers(others, domain.host),
+      covers(own.names, domain.host) && !covers(kept, domain.host) && !covers(others, domain.host),
   );
   if (losing.length > 0) {
     return yield* new CertificateInUse({
