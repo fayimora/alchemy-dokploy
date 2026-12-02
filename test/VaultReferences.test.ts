@@ -191,7 +191,7 @@ describe("vaultUsers", () => {
     }),
   );
 
-  it.effect("reads only the environments within, and a project's env where any is", () =>
+  it.effect("reads the env only within, a project's where any is, and every application", () =>
     Effect.gen(function* () {
       reset();
       addProject("p1", { e1: ref("team"), e2: ref("team") }, ref("team"));
@@ -211,6 +211,8 @@ describe("vaultUsers", () => {
       expect(procedures()).toEqual([
         "user.get",
         "project.all",
+        // a1, outside, only for its saved rollback contexts.
+        "application.one",
         "environment.one",
         "application.one",
       ]);
@@ -240,6 +242,20 @@ describe("vaultUsers", () => {
       // A reference found refuses the change already, rollbacks or not.
       addApplication("a3", "e1", { env: ref("team") });
       expect(yield* scan("team")).toEqual([{ kind: "application", id: "a3" }]);
+    }),
+  );
+
+  it.effect("refuses on saved rollback contexts of an application outside the scan", () =>
+    Effect.gen(function* () {
+      reset();
+      addProject("p1", { e1: "", e2: "" });
+      addProject("p2", { e3: "" });
+      // Saved in e1, then moved to e3, which keeps the provider.
+      addApplication("a1", "e3", { deployments: [{ rollbackId: "rb-1" }] });
+      const within: Within = (projectId, environmentId) =>
+        projectId === "p1" && environmentId === "e1";
+      const error = yield* Effect.flip(scan("team", within));
+      expect(error).toMatchObject({ reason: "rollback", applicationIds: ["a1"] });
     }),
   );
 

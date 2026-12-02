@@ -160,14 +160,16 @@ const databaseEnv = (kind: DatabaseKind, databaseId: string) =>
  * The rows within `within` whose env text names the vault provider
  * `name`, read fresh: `user.get` must give an owner's or an admin's role,
  * then `project.all`, and `environment.one` and each service's `one`
- * per environment within, empty environments included. A project's env
- * counts when any of its environments is within, or the project itself is
- * when it has none. One request per environment and per service.
+ * per environment within, empty environments included, and every other
+ * application's `one`. A project's env counts when any of its environments
+ * is within, or the project itself is when it has none. One request per
+ * environment within, per service within and per application.
  *
- * Fails with {@link VaultInventoryIncomplete} when an application within
- * keeps saved rollback contexts and nothing else names the provider. A
- * reference a dashboard user adds after this read and before the caller
- * acts on it is not seen.
+ * Fails with {@link VaultInventoryIncomplete} when any application of the
+ * organization keeps saved rollback contexts and nothing else names the
+ * provider: a rollback redeploys the env of the environment it was saved
+ * in, which the application may have left since. A reference a dashboard
+ * user adds after this read and before the caller acts on it is not seen.
  */
 export const vaultUsers = Effect.fn("Dokploy.VaultReferences")(function* (
   name: string,
@@ -193,24 +195,31 @@ export const vaultUsers = Effect.fn("Dokploy.VaultReferences")(function* (
     ) {
       names("project", project.projectId, project.env);
     }
-    for (const environment of environments) {
-      const row = yield* environmentEnv(environment.environmentId);
-      if (row !== undefined) names("environment", environment.environmentId, row.env);
+    for (const environment of project.environments) {
+      const scoped = environments.includes(environment);
+      if (scoped) {
+        const row = yield* environmentEnv(environment.environmentId);
+        if (row !== undefined) names("environment", environment.environmentId, row.env);
+      }
+      // Rollbacks are checked everywhere: one saved elsewhere may resolve here.
       for (const applicationId of environment.applications) {
         const app = yield* applicationEnv(applicationId);
         if (app === undefined) continue;
-        names("application", applicationId, [
-          ...app.env,
-          ...app.buildArgs,
-          ...app.buildSecrets,
-          ...app.previewEnv,
-          ...app.previewBuildArgs,
-          ...app.previewBuildSecrets,
-        ]);
+        if (scoped) {
+          names("application", applicationId, [
+            ...app.env,
+            ...app.buildArgs,
+            ...app.buildSecrets,
+            ...app.previewEnv,
+            ...app.previewBuildArgs,
+            ...app.previewBuildSecrets,
+          ]);
+        }
         if (app.deployments.some((deployment) => deployment.rollbackId !== null)) {
           rollbacks.push(applicationId);
         }
       }
+      if (!scoped) continue;
       for (const composeId of environment.compose) {
         const compose = yield* composeEnv(composeId);
         if (compose !== undefined) names("compose", composeId, compose.env);
