@@ -608,6 +608,28 @@ describe("Domain replacement", () => {
     }),
   );
 
+  it.effect("makes no new domain for a resumed destroy whose domain is gone", () =>
+    Effect.gen(function* () {
+      const fake = instance({
+        "domain.one": notFound("domain.one", "Domain not found"),
+        "domain.create": ok(row({ domainId: "d2" })),
+      });
+      const deleting = attemptRow("Dokploy.Domain", { status: "deleting", props, attr: output });
+      const error = yield* Effect.flip(
+        Effect.flatMap(provider, (domain) =>
+          domain.reconcile(hookArgs(props, output, { olds: undefined })),
+        ).pipe(provide(fake, { Res: deleting })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DestroyUnfinished",
+        object: "domain",
+        id: "d1",
+      });
+      expect(error.message).toContain("Finish the destroy first");
+      expect(fake.count("domain.create")).toBe(0);
+    }),
+  );
+
   it.effect("offers nothing for adoption during a replacement", () =>
     Effect.gen(function* () {
       const fake = instance(exists);

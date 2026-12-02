@@ -81,6 +81,7 @@ import {
   appliedProps,
   checkpointAttributes,
   duringReplacement,
+  failGone,
   refuseTypeChange,
   stateRow,
   typeChangedMessage,
@@ -2929,7 +2930,10 @@ export const ApplicationProvider = () =>
       const claimed = current.claimed === true;
       return yield* Effect.gen(function* () {
         return claimed ? yield* converge(input) : yield* claim(input);
-      }).pipe(withApplicationLock(stamp.origin, current.applicationId));
+      }).pipe(
+        withApplicationLock(stamp.origin, current.applicationId),
+        Effect.catchTag("Dokploy.ObjectGone", (gone) => failGone(fqn, TYPE, instanceId, gone)),
+      );
     }),
 
     delete: Effect.fn(function* ({ id, fqn, instanceId, output, session, force }) {

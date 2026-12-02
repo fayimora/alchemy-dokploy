@@ -11,6 +11,7 @@ import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   duringReplacement,
+  failGone,
   refuseTypeChange,
   stateRow,
   typeChangedMessage,
@@ -658,7 +659,7 @@ export const DomainProvider = () =>
     // Domains go before the applications that hold them.
     nuke: { dependsOn: ["Dokploy.Application"] },
 
-    reconcile: Effect.fn(function* ({ fqn, news, output }) {
+    reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new DomainRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, "Dokploy.Domain", DomainTypeChanged);
       const target = yield* Target;
@@ -713,11 +714,12 @@ export const DomainProvider = () =>
 
           const live = yield* findDomain(output.domainId);
           if (live === undefined) {
-            return yield* new ObjectGone({
+            const gone = new ObjectGone({
               object: "domain",
               id: output.domainId,
               replaceable: !output.adopted && news.domainId === undefined,
             });
+            return yield* failGone(fqn, "Dokploy.Domain", instanceId, gone);
           }
           if (live.applicationId !== applicationId) {
             return yield* new DomainNotInApplication({ domainId: live.domainId, applicationId });

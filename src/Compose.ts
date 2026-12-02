@@ -42,6 +42,7 @@ import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   appliedProps,
   checkpointAttributes,
+  failGone,
   refuseTypeChange,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -1566,7 +1567,10 @@ export const ComposeProvider = () =>
         owner,
         stamp,
       };
-      return yield* converge(input).pipe(withComposeLock(stamp.origin, current.composeId));
+      return yield* converge(input).pipe(
+        withComposeLock(stamp.origin, current.composeId),
+        Effect.catchTag("Dokploy.ObjectGone", (gone) => failGone(fqn, TYPE, instanceId, gone)),
+      );
     }),
 
     delete: Effect.fn(function* ({ id, fqn, instanceId, output, session, force }) {

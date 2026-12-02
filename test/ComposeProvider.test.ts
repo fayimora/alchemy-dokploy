@@ -754,6 +754,32 @@ describe("Compose interruptions", () => {
     }),
   );
 
+  test.provider("makes no new Compose for a resumed destroy whose Compose is gone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      // A Compose with no volumes may be replaced when it is gone.
+      const plain = declare({
+        composeFile: "services:\n  web:\n    image: traefik/whoami:v1.11\n",
+      });
+      yield* stack.deploy(plain);
+      fake.dependents.schedules.set("cmp1", ["sch1"]);
+      yield* destroyFailure(stack);
+      fake.dependents.schedules.clear();
+      fake.rows.delete("cmp1");
+      fake.containers.clear();
+      const error = yield* Effect.flip(stack.deploy(plain));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DestroyUnfinished",
+        object: "compose",
+        id: "cmp1",
+      });
+      expect(fake.writes().filter((write) => write === "compose.create")).toHaveLength(1);
+      yield* stack.destroy();
+      const web = yield* stack.deploy(plain);
+      expect(web.composeId).not.toBe("cmp1");
+    }),
+  );
+
   test.provider("fails a deploy whose containers crash, and deploys again next time", (stack) =>
     Effect.gen(function* () {
       fake.reset();

@@ -897,6 +897,28 @@ describe("Application reconcile", () => {
     }),
   );
 
+  it.effect("makes no new app for a resumed destroy whose app is gone", () =>
+    Effect.gen(function* () {
+      const fake = instance({
+        ...routes(),
+        "application.one": notFound("application.one", "Service not found"),
+      });
+      const error = yield* Effect.flip(
+        resume(output, props).pipe(
+          provide(fake, { Res: { ...engineRow(output), status: "deleting" } }),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DestroyUnfinished",
+        object: "application",
+        id: "a1",
+      });
+      expect(error.message).toContain("Finish the destroy first");
+      expect(written(fake.calls)).toEqual({});
+      expect(fake.calls["application.create"]).toBeUndefined();
+    }),
+  );
+
   it.live("still checks that a removed port is gone on the retry of a port move", () =>
     Effect.gen(function* () {
       const moved = { ...port, portId: "p2", publishedPort: 30081 };

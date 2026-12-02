@@ -28,6 +28,7 @@ import {
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   duringReplacement,
+  failGone,
   refuseTypeChange,
   stateRow,
   typeChangedMessage,
@@ -821,11 +822,12 @@ export const ProjectProvider = () =>
       } else {
         const found = yield* findProject(output.projectId);
         if (found === undefined) {
-          return yield* new ObjectGone({
+          const gone = new ObjectGone({
             object: "project",
             id: output.projectId,
             replaceable: !output.adopted && props.projectId === undefined,
           });
+          return yield* failGone(fqn, "Dokploy.Project", instanceId, gone);
         }
         live = found;
       }

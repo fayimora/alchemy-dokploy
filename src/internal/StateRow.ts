@@ -1,7 +1,8 @@
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { isActionState, State, type ResourceState } from "alchemy/State";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
+import type { ObjectGone } from "./Gone.ts";
 
 /**
  * The state row the engine keeps for a resource of `resourceType` at `fqn`,
@@ -95,6 +96,35 @@ export const appliedProps = Effect.fn(function* <P>(
   const row = yield* resumedDestroy(fqn, resourceType, instanceId);
   return row === undefined || row.propsIncomplete === true ? undefined : (row.props as P);
 });
+
+/**
+ * The Dokploy object the state records no longer exists, and its destroy
+ * did not finish. A deploy that declares it again resumes that destroyed
+ * generation, with the same id, so nothing is created in its place.
+ */
+export class DestroyUnfinished extends Data.TaggedError("Dokploy.DestroyUnfinished")<{
+  readonly object: ObjectGone["object"];
+  readonly id: string;
+}> {
+  override get message() {
+    return `Dokploy ${this.object} ${this.id}, which the state records, no longer exists, and its destroy did not finish, so nothing was created in its place: every deploy resumes it with that id. Finish the destroy first, by running it again or by deploying once without this declaration, then declare the ${this.object} again.`;
+  }
+}
+
+/**
+ * Fail with `gone`, or with {@link DestroyUnfinished} when the object could
+ * be replaced and the engine resumes the generation `instanceId` of the
+ * resource at `fqn` after a destroy that did not finish. Another deploy
+ * would then resume the same id again, not replace it.
+ */
+export const failGone = (fqn: string, resourceType: string, instanceId: string, gone: ObjectGone) =>
+  Effect.flatMap(resumedDestroy(fqn, resourceType, instanceId), (row) =>
+    Effect.fail(
+      gone.replaceable && row !== undefined
+        ? new DestroyUnfinished({ object: gone.object, id: gone.id })
+        : gone,
+    ),
+  );
 
 /** Every row of a resource of `resourceType` in this stack and stage. */
 export const stateRows = Effect.fn(function* (resourceType: string) {

@@ -66,6 +66,7 @@ import {
   appliedProps,
   checkpointAttributes,
   duringReplacement,
+  failGone,
   refuseTypeChange,
   stateRow,
 } from "./StateRow.ts";
@@ -1217,7 +1218,12 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       const claimed = current.claimed === true;
       return yield* Effect.gen(function* () {
         return claimed ? yield* converge(converging) : yield* claim(converging);
-      }).pipe(withDatabaseLock(stamp.origin, kind, idOf(engine, current)));
+      }).pipe(
+        withDatabaseLock(stamp.origin, kind, idOf(engine, current)),
+        Effect.catchTag("Dokploy.ObjectGone", (gone) =>
+          failGone(fqn, engine.type, instanceId, gone),
+        ),
+      );
     }),
 
     delete: Effect.fn(function* (input: {

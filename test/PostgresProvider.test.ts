@@ -675,6 +675,39 @@ describe("Postgres password", () => {
 });
 
 describe("Postgres interruptions", () => {
+  test.provider(
+    "makes no new database for a resumed destroy whose database is gone, until the destroy ends",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const first = yield* stack.deploy(declare());
+        once("postgres.remove", () => ({
+          status: 400,
+          body: {
+            message: "refused",
+            code: "BAD_REQUEST",
+            data: { code: "BAD_REQUEST", httpStatus: 400, path: "postgres.remove" },
+          },
+        }));
+        yield* destroyFailure(stack);
+        // The database and its service go anyway, as when a remove that
+        // went through fails its service check.
+        fake.rows.delete("pg1");
+        fake.services.delete(first.appName);
+        const error = yield* Effect.flip(stack.deploy(declare({ name: "orders" })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DestroyUnfinished",
+          object: "postgres",
+          id: "pg1",
+        });
+        expect(fake.writes().filter((write) => write === "postgres.create")).toHaveLength(1);
+        expect((yield* recorded(stack))!.status).toBe("deleting");
+        yield* stack.destroy();
+        const db = yield* stack.deploy(declare({ name: "orders" }));
+        expect(db.postgresId).not.toBe("pg1");
+      }),
+  );
+
   test.provider("deploys nothing that did not change when resuming a refused destroy", (stack) =>
     Effect.gen(function* () {
       fake.reset();
