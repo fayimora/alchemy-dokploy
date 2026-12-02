@@ -115,10 +115,11 @@ export interface KeySent {
 /**
  * What state holds from right before the create is sent until the row is
  * known: the random token the create puts in `extraConfig`, which is the
- * only thing a retry claims a row by.
+ * only thing a retry claims a row by. A replacement records where the
+ * generations it replaces sent the credentials before it has a token.
  */
 interface TelemetryProviderAttempt {
-  readonly attempt: string;
+  readonly attempt?: string;
   readonly target: TargetStamp;
   readonly keySentTo: ReadonlyArray<KeySent>;
   readonly telemetryProviderId?: undefined;
@@ -1056,10 +1057,15 @@ export const TelemetryProviderProvider = () =>
       // props the engine wrote into the row. A replacement that recorded
       // nothing yet compares with the generations it replaces.
       const sent = recorded?.keySentTo ?? (yield* replacedKeySentTo(fqn, instanceId));
+      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
+      // Recorded before anything can refuse, so a destroy that drains the
+      // generations it replaces leaves a row that still holds their record.
+      if (recorded === undefined && sent !== undefined) {
+        yield* checkpoint({ target: stamp, keySentTo: sent });
+      }
       yield* refuseCredentialAtNewUrl(fqn, sent, desired);
       const keySentTo = sending(sent, desired);
       const owner = yield* currentOwner(fqn);
-      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       // Recorded before the write that sends the credentials. Where state
       // cannot record it, as in drift repair, they go only where it records
       // they were sent.

@@ -462,6 +462,33 @@ describe("TelemetryProvider credentials at a new destination", () => {
       expect(writes()).toHaveLength(2);
     }),
   );
+
+  test.provider(
+    "refuses the same replacement after a destroy that stopped once the removed row was drained",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        fake.telemetry.clear();
+        const moved = loki({ endpoint: "http://127.0.0.2:1/loki" });
+        const refused = yield* Effect.flip(stack.deploy(declare(moved)));
+        expect(refused._tag).toBe("Dokploy.TelemetryProviderCredentialAtNewUrl");
+        // The destroy stops after it drains the removed generation, before
+        // it drops the replacement's row.
+        const state = yield* yield* State.State;
+        const drop = state.delete;
+        state.delete = () => Effect.die("stopped");
+        yield* Effect.flip(stack.destroy()).pipe(
+          Effect.ensuring(Effect.sync(() => (state.delete = drop))),
+        );
+        const row = (yield* recorded(stack))!;
+        expect(row.status).toBe("deleting");
+        expect((row as any).old).toBeUndefined();
+        const error = yield* Effect.flip(stack.deploy(declare(moved)));
+        expect(error._tag).toBe("Dokploy.TelemetryProviderCredentialAtNewUrl");
+        expect(writes()).toEqual(["telemetryProvider.create", "telemetryProvider.update"]);
+      }),
+  );
 });
 
 describe("TelemetryProvider bound to an agent", () => {
