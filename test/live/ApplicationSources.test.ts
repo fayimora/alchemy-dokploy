@@ -43,6 +43,7 @@ import {
   removeRegistryRow,
   removeRegistryVolumes,
 } from "./registry.ts";
+import { leftoverKeys } from "./sourceKeyLeftovers.ts";
 
 // Application sources against the registry and Gitea fixtures, one at a
 // time, since both publish 30081: a private pull with the application's own
@@ -330,24 +331,23 @@ interface GiteaLeft {
 /**
  * Remove what the Gitea test leaves after its stack is destroyed: a
  * connection or key this run recorded that still holds the marker
- * recorded and that nothing uses, then Gitea's data volume.
+ * recorded and that nothing uses, by one fresh inventory, then Gitea's
+ * data volume. When the inventory cannot be read, both stay.
  */
 const removeGiteaLeft = (stack: ScratchStack, left: GiteaLeft) =>
   Effect.gen(function* () {
     yield* stack.destroy().pipe(Effect.ignore);
-    if (left.connections.length > 0) {
+    if (left.connections.length > 0 || left.keys.size > 0) {
       const rows = yield* GitProviderApi.all().pipe(Effect.orElseSucceed(() => []));
+      const keys = yield* SshKeyApi.all().pipe(Effect.orElseSucceed(() => []));
       const inventory = yield* readInventory().pipe(Effect.orElseSucceed(() => undefined));
-      const leftover =
-        inventory === undefined ? [] : leftoverConnections(rows, left.connections, inventory);
-      for (const { gitProviderId } of leftover) {
-        yield* GitProviderApi.remove(gitProviderId).pipe(Effect.ignore);
-      }
-    }
-    const keys = yield* SshKeyApi.all().pipe(Effect.orElseSucceed(() => []));
-    for (const key of keys) {
-      if (left.keys.get(key.sshKeyId) === key.description) {
-        yield* SshKeyApi.remove(key.sshKeyId).pipe(Effect.ignore);
+      if (inventory !== undefined) {
+        for (const { gitProviderId } of leftoverConnections(rows, left.connections, inventory)) {
+          yield* GitProviderApi.remove(gitProviderId).pipe(Effect.ignore);
+        }
+        for (const { sshKeyId } of leftoverKeys(keys, left.keys, inventory)) {
+          yield* SshKeyApi.remove(sshKeyId).pipe(Effect.ignore);
+        }
       }
     }
     if (left.gitea !== undefined) {
