@@ -643,6 +643,36 @@ describe("AiProvider key at a new URL", () => {
       }),
   );
 
+  test.provider(
+    "refuses the same replacement after a destroy that stopped once the removed row was drained",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        fake.ais.delete("ai-1");
+        const refused = yield* Effect.flip(stack.deploy(declare({ apiUrl: OTHER_URL })));
+        expect(refused._tag).toBe("Dokploy.AiProviderCredentialAtNewUrl");
+        // The destroy stops after it drains the removed generation, before
+        // it drops the replacement's row.
+        const state = yield* yield* State.State;
+        const drop = state.delete;
+        state.delete = () => Effect.die("stopped");
+        yield* Effect.flip(stack.destroy()).pipe(
+          Effect.ensuring(Effect.sync(() => (state.delete = drop))),
+        );
+        const row = (yield* recorded(stack))!;
+        expect(row.status).toBe("deleting");
+        expect((row as any).old).toBeUndefined();
+        const error = yield* Effect.flip(stack.deploy(declare({ apiUrl: OTHER_URL })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.AiProviderCredentialAtNewUrl",
+          from: "http://127.0.0.1:1",
+          to: "http://192.0.2.10:8080",
+        });
+        expect(writes()).toEqual(["ai.create", "ai.update"]);
+      }),
+  );
+
   test.provider("asks to finish a resumed destroy whose row is gone", (stack) =>
     Effect.gen(function* () {
       fake.reset();

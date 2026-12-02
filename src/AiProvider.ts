@@ -86,10 +86,12 @@ export interface KeySent {
 /**
  * What state holds from right before the create is sent until the row is
  * found: the random token the create puts in `name`, which is the only
- * thing a retry claims a row by, and where the create sent the key.
+ * thing a retry claims a row by, and where the create sent the key. A
+ * replacement records where the generations it replaces sent the key
+ * before it has a token.
  */
 interface AiProviderAttempt {
-  readonly attempt: string;
+  readonly attempt?: string;
   readonly target: TargetStamp;
   readonly keySentTo: ReadonlyArray<KeySent>;
   readonly aiId?: string;
@@ -755,9 +757,14 @@ export const AiProviderProvider = () =>
       // A replacement that recorded nothing yet compares with the
       // generations it replaces.
       const sent = output?.keySentTo ?? (yield* replacedKeySentTo(fqn, instanceId));
+      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
+      // Recorded before anything can refuse, so a destroy that drains the
+      // generations it replaces leaves a row that still holds their record.
+      if (output === undefined && sent !== undefined) {
+        yield* checkpoint({ target: stamp, keySentTo: sent });
+      }
       yield* refuseKeyAtNewUrl(fqn, sent, desired);
       const keySentTo = sending(sent, desired);
-      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       let current = output?.aiId === undefined ? undefined : { ...output, aiId: output.aiId };
       if (current === undefined && output !== undefined) {
         const found = yield* findAttempt(output);
