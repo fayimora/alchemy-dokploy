@@ -2,7 +2,12 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
-import type { DatabaseEngine, DatabaseProps } from "./internal/DatabaseChecks.ts";
+import {
+  checkSecrets,
+  type DatabaseEngine,
+  type DatabaseProps,
+} from "./internal/DatabaseChecks.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import type { Providers } from "./Providers.ts";
 
 export interface RedisProps extends DatabaseProps {
@@ -53,7 +58,11 @@ export type Redis = Resource<
  * });
  * ```
  */
-export const Redis = Resource<Redis>("Dokploy.Redis");
+export const Redis = guardDeclaration(
+  Resource<Redis>("Dokploy.Redis"),
+  (props) => checkSecrets(REDIS, props),
+  { resolved: true },
+);
 
 export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   engine: "redis",

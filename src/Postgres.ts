@@ -2,7 +2,12 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
-import type { DatabaseEngine, DatabaseProps } from "./internal/DatabaseChecks.ts";
+import {
+  checkSecrets,
+  type DatabaseEngine,
+  type DatabaseProps,
+} from "./internal/DatabaseChecks.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import type { Providers } from "./Providers.ts";
 
 export interface PostgresProps extends DatabaseProps {
@@ -65,7 +70,11 @@ export type Postgres = Resource<
  * });
  * ```
  */
-export const Postgres = Resource<Postgres>("Dokploy.Postgres");
+export const Postgres = guardDeclaration(
+  Resource<Postgres>("Dokploy.Postgres"),
+  (props) => checkSecrets(POSTGRES, props),
+  { resolved: true },
+);
 
 export const POSTGRES: DatabaseEngine<"postgres", "postgresId", PostgresProps> = {
   engine: "postgres",

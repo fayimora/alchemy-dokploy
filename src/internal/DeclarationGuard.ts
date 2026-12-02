@@ -37,14 +37,18 @@ const withConfigs = (
  * refuses first. A `Config` is checked as the value it resolves to. Props
  * given as an object are checked before the resource is registered; props
  * given as an Effect, as it produced them. Yielding the resource gives
- * the same checked constructor.
+ * the same checked constructor. With `resolved`, props that are all known
+ * are checked too, for a refusal that must come before anything reads them.
  */
 export const guardDeclaration = <C extends object, E>(
   resource: C,
   check: (props: unknown) => Effect.Effect<void, E>,
+  options: { readonly resolved?: boolean } = {},
 ): C => {
   const verify = (props: unknown) =>
-    isResolved(props) ? Effect.void : Effect.orDie(Effect.flatMap(withConfigs(props), check));
+    options.resolved !== true && isResolved(props)
+      ? Effect.void
+      : Effect.orDie(Effect.flatMap(withConfigs(props), check));
   const declare = (self: unknown, args: Array<unknown>) => {
     const declared: Effect.Effect<{ readonly Props: unknown }> = Reflect.apply(
       resource as never,

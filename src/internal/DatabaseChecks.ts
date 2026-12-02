@@ -28,7 +28,8 @@ export interface DatabaseProps {
   image: string;
   /**
    * The database user's password: 16 to 128 letters, digits, `_` or `-`,
-   * starting with a letter or digit. It sits in state as a prop.
+   * starting with a letter or digit. A plain string is refused, since the
+   * plan would print it. It sits in state as a prop.
    */
   password: Redacted.Redacted<string>;
   /**
@@ -606,6 +607,32 @@ const checkDuration = (
       );
 };
 
+/**
+ * Fails when a password prop of `engine` that `props` already know is a
+ * plain string, which the plan would print and state would record. A value
+ * still waiting on another resource is left for the later checks.
+ */
+export const checkSecrets = <E extends Engine, Id extends string, P extends DatabaseProps>(
+  engine: DatabaseEngine<E, Id, P>,
+  props: unknown,
+) => {
+  if (typeof props !== "object" || props === null) return Effect.void;
+  const declared = props as Readonly<Record<string, unknown>>;
+  const fields =
+    "rootPassword" in engine.identity(props as P) ? ["password", "rootPassword"] : ["password"];
+  const plainField = fields.find((field) => typeof declared[field] === "string");
+  return plainField === undefined
+    ? Effect.void
+    : Effect.fail(
+        new DatabaseInvalidProps({
+          engine: engine.engine,
+          field: plainField,
+          reason:
+            "must be Redacted, such as Redacted.make(process.env.DB_PASSWORD!), so it never shows in plans or logs",
+        }),
+      );
+};
+
 /** Check the props without any request. Fails with {@link DatabaseInvalidProps} naming the field. */
 export const checkProps = Effect.fn(function* <
   E extends Engine,
@@ -638,11 +665,9 @@ export const checkProps = Effect.fn(function* <
   if (props.name !== undefined && (typeof props.name !== "string" || props.name.trim() === "")) {
     return yield* invalid("name", "must not be empty");
   }
+  yield* checkSecrets(engine, props);
   const password = props.password as unknown;
-  if (
-    !(typeof password === "string" || Redacted.isRedacted(password)) ||
-    !PASSWORD.test(plain(password as string | Redacted.Redacted<string>))
-  ) {
+  if (!Redacted.isRedacted(password) || !PASSWORD.test(String(Redacted.value(password)))) {
     return yield* invalid(
       "password",
       "must be 16 to 128 letters, digits, _ or -, starting with a letter or digit",
@@ -671,8 +696,8 @@ export const checkProps = Effect.fn(function* <
   if (
     "rootPassword" in identity &&
     !(
-      identity.rootPassword !== undefined &&
-      PASSWORD.test(plain(identity.rootPassword as string | Redacted.Redacted<string>))
+      Redacted.isRedacted(identity.rootPassword) &&
+      PASSWORD.test(String(Redacted.value(identity.rootPassword)))
     )
   ) {
     return yield* invalid(
@@ -706,9 +731,7 @@ export const checkProps = Effect.fn(function* <
   return {
     image: props.image,
     parsed,
-    password: Redacted.isRedacted(password)
-      ? (password as Redacted.Redacted<string>)
-      : Redacted.make(password as string),
+    password: password as Redacted.Redacted<string>,
     externalPort: port,
     identity,
     timeout: yield* checkDuration(

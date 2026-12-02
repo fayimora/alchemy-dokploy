@@ -2,7 +2,12 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
-import type { DatabaseEngine, DatabaseProps } from "./internal/DatabaseChecks.ts";
+import {
+  checkSecrets,
+  type DatabaseEngine,
+  type DatabaseProps,
+} from "./internal/DatabaseChecks.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import type { Providers } from "./Providers.ts";
 
 export interface MariaDBProps extends DatabaseProps {
@@ -70,7 +75,11 @@ export type MariaDB = Resource<
  * });
  * ```
  */
-export const MariaDB = Resource<MariaDB>("Dokploy.MariaDB");
+export const MariaDB = guardDeclaration(
+  Resource<MariaDB>("Dokploy.MariaDB"),
+  (props) => checkSecrets(MARIADB, props),
+  { resolved: true },
+);
 
 export const MARIADB: DatabaseEngine<"mariadb", "mariadbId", MariaDBProps> = {
   engine: "mariadb",

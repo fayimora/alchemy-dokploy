@@ -16,6 +16,7 @@ import {
   checkAdmission,
   checkEnvKeysNamed,
   checkProps,
+  checkSecrets,
   checkRow,
   checkSupport,
   DatabaseAdoptionWithdrawn,
@@ -943,6 +944,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
     }) {
       const { fqn, olds, output } = input;
       yield* refusals(fqn);
+      yield* checkSecrets(engine, input.news);
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       const databaseId = idOf(engine, output);
@@ -1018,6 +1020,8 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
     }) {
       const { id, fqn, instanceId, olds, output, previous } = input;
       yield* refusals(fqn);
+      // A fresh read gets the declared props, which the plan shows next.
+      if (output === undefined) yield* checkSecrets(engine, olds);
       const target = yield* Target;
       // A replacement reads its new identity with the generation it replaces.
       if (previous !== undefined) yield* target.bind(previous.target);

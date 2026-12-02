@@ -2,7 +2,12 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
-import type { DatabaseEngine, DatabaseProps } from "./internal/DatabaseChecks.ts";
+import {
+  checkSecrets,
+  type DatabaseEngine,
+  type DatabaseProps,
+} from "./internal/DatabaseChecks.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import type { Providers } from "./Providers.ts";
 
 export interface MongoProps extends DatabaseProps {
@@ -59,7 +64,11 @@ export type Mongo = Resource<
  * });
  * ```
  */
-export const Mongo = Resource<Mongo>("Dokploy.Mongo");
+export const Mongo = guardDeclaration(
+  Resource<Mongo>("Dokploy.Mongo"),
+  (props) => checkSecrets(MONGO, props),
+  { resolved: true },
+);
 
 export const MONGO: DatabaseEngine<"mongo", "mongoId", MongoProps> = {
   engine: "mongo",

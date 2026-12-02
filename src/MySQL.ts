@@ -2,7 +2,12 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
-import type { DatabaseEngine, DatabaseProps } from "./internal/DatabaseChecks.ts";
+import {
+  checkSecrets,
+  type DatabaseEngine,
+  type DatabaseProps,
+} from "./internal/DatabaseChecks.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import type { Providers } from "./Providers.ts";
 
 export interface MySQLProps extends DatabaseProps {
@@ -70,7 +75,11 @@ export type MySQL = Resource<
  * });
  * ```
  */
-export const MySQL = Resource<MySQL>("Dokploy.MySQL");
+export const MySQL = guardDeclaration(
+  Resource<MySQL>("Dokploy.MySQL"),
+  (props) => checkSecrets(MYSQL, props),
+  { resolved: true },
+);
 
 export const MYSQL: DatabaseEngine<"mysql", "mysqlId", MySQLProps> = {
   engine: "mysql",
