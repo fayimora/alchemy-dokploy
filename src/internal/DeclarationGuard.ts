@@ -1,19 +1,49 @@
 import { isResolved } from "alchemy/Diff";
-import { Effect } from "effect";
+import { isResource } from "alchemy/Resource";
+import { Config, Effect } from "effect";
+
+const isPlainObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" &&
+  value !== null &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value));
+
+/**
+ * `value` with each `Config` in its plain data replaced by the value the
+ * plan will resolve it to. A `Config` that does not resolve is kept, for
+ * the plan to report.
+ */
+const withConfigs = (
+  value: unknown,
+  ancestors: ReadonlySet<unknown> = new Set(),
+): Effect.Effect<unknown> => {
+  if (Config.isConfig(value)) return Effect.orElseSucceed(value, () => value);
+  if (ancestors.has(value) || isResource(value)) return Effect.succeed(value);
+  const nested = new Set(ancestors).add(value);
+  if (Array.isArray(value)) return Effect.forEach(value, (item) => withConfigs(item, nested));
+  if (!isPlainObject(value)) return Effect.succeed(value);
+  return Effect.map(
+    Effect.forEach(Object.entries(value), ([key, item]) =>
+      Effect.map(withConfigs(item, nested), (resolved) => [key, resolved] as const),
+    ),
+    Object.fromEntries,
+  );
+};
 
 /**
  * `resource`'s constructor, which checks the props a declaration gives
  * while some of them wait on another resource. The plan checks no prop of
  * a new resource until every prop is known, and would print and record a
  * secret given in clear, so the declaration dies with what `check`
- * refuses first. Props given as an object are checked before the resource
- * is registered; props given as an Effect, as it produced them.
+ * refuses first. A `Config` is checked as the value it resolves to. Props
+ * given as an object are checked before the resource is registered; props
+ * given as an Effect, as it produced them.
  */
 export const guardDeclaration = <C extends object, E>(
   resource: C,
   check: (props: unknown) => Effect.Effect<void, E>,
 ): C => {
-  const verify = (props: unknown) => (isResolved(props) ? Effect.void : Effect.orDie(check(props)));
+  const verify = (props: unknown) =>
+    isResolved(props) ? Effect.void : Effect.orDie(Effect.flatMap(withConfigs(props), check));
   return new Proxy(resource, {
     apply: (target, self, args: Array<unknown>) => {
       const declared: Effect.Effect<{ readonly Props: unknown }> = Reflect.apply(

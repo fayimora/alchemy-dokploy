@@ -6,7 +6,17 @@ import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Exit, Layer, Logger, Redacted, References } from "effect";
+import {
+  Cause,
+  Config,
+  ConfigProvider,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  Redacted,
+  References,
+} from "effect";
 import {
   BitbucketConnection,
   BitbucketConnectionProvider,
@@ -1171,6 +1181,15 @@ describe("Git connection declarations with props not known yet", () => {
           bitbucket({ auth: { apiToken: CANARY as never }, workspace: upstream.giteaId }),
         ),
       "auth.apiToken",
+    ],
+    [
+      "a Gitea URL with user info given as a Config",
+      (upstream: GiteaConnection["Attributes"]) =>
+        GiteaConnection(
+          "Git",
+          gitea({ url: Config.succeed(withCredential) as never, internalUrl: upstream.url }),
+        ),
+      "url",
     ],
     // The same, with the props given as an Effect.
     [

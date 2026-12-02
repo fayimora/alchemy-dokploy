@@ -3,7 +3,7 @@ import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import * as Nuke from "alchemy/Nuke";
 import { Stack } from "alchemy/Stack";
 import * as State from "alchemy/State";
-import { Cause, Context, Effect, Exit, Layer, Redacted } from "effect";
+import { Cause, Config, Context, Effect, Exit, Layer, Redacted } from "effect";
 import type { ApplicationDetail } from "../src/api/application.ts";
 import {
   Application,
@@ -747,6 +747,55 @@ describe("declaration", () => {
           const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as Error;
           expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
           expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+        }),
+    );
+  }
+
+  for (const [title, source, field] of [
+    [
+      "a registry URL with a credential",
+      {
+        type: "docker",
+        image: IMAGE,
+        credentials: {
+          ...credentials,
+          registryUrl: Config.succeed(`alchemy-test:${CANARY}@127.0.0.1:30081`),
+        },
+      },
+      "source.credentials.registryUrl",
+    ],
+    [
+      "a Git URL with a password",
+      {
+        type: "git",
+        url: Config.succeed(`https://git:${CANARY}@gitea.invalid/alchemy-test/repo.git`),
+        branch: "main",
+        build,
+      },
+      "source.url",
+    ],
+  ] as const) {
+    test.provider(
+      `refuses ${title} given as a Config, keeping it out of the plan and state`,
+      (stack) =>
+        Effect.gen(function* () {
+          // The environment is an output of a tag this plan creates too.
+          const declare = Effect.gen(function* () {
+            const tag = yield* Tag("Team", { name: "alchemy-test-team", color: "#336699" });
+            return yield* Application("Web", { environmentId: tag.tagId, source } as never);
+          });
+          for (const run of [stack.plan(declare), stack.deploy(declare)]) {
+            const exit = yield* Effect.exit(run as Effect.Effect<unknown, unknown>);
+            expect(Exit.isFailure(exit)).toBe(true);
+            const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as Error;
+            expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
+            expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+          }
+          const state = yield* yield* State.State;
+          const row = yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Web" });
+          expect(JSON.stringify(row === undefined ? null : State.encodeState(row))).not.toContain(
+            CANARY,
+          );
         }),
     );
   }
