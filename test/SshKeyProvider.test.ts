@@ -26,6 +26,7 @@ import {
   rsaOpenSshPair,
   rsaPemPair,
   rsaPkcs8Pair,
+  rsaReencoded,
   type TestPair,
 } from "./sshKeyPair.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
@@ -267,6 +268,35 @@ describe("SshKey key material changes", () => {
       }),
     );
   }
+
+  test.provider("keeps the key, and its public key line, for a new comment", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const pair = ed25519Pair();
+      const first = yield* stack.deploy(declare({ key: given(pair) }));
+      const commented = { ...pair, publicKey: pair.publicKey.replace(/alchemy-test$/, "ci@host") };
+      const second = yield* stack.deploy(declare({ key: given(commented) }));
+      expect(second.sshKeyId).toBe(first.sshKeyId);
+      expect(second.publicKey).toBe(pair.publicKey);
+      expect(fake.keys.get(first.sshKeyId)!.publicKey).toBe(pair.publicKey);
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+      // Deployed again, the new comment still asks for nothing.
+      yield* stack.deploy(declare({ key: given(commented) }));
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+    }),
+  );
+
+  test.provider("keeps the key for its private key in another encoding", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const [pem, openSsh] = rsaReencoded();
+      expect(openSsh.privateKey).not.toBe(pem.privateKey);
+      const first = yield* stack.deploy(declare({ key: given(pem) }));
+      const second = yield* stack.deploy(declare({ key: given(openSsh) }));
+      expect(second.sshKeyId).toBe(first.sshKeyId);
+      expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+    }),
+  );
 
   test.provider("keeps the key for the same given pair in a new Redacted", (stack) =>
     Effect.gen(function* () {

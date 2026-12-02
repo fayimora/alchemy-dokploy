@@ -101,9 +101,7 @@ const rsaJwk = (foreign: OpenSshOptions["foreign"] = []) => {
   return { ...jwk, ...Object.fromEntries(foreign.map((name) => [name, other[name]])) };
 };
 
-/** A fresh RSA pair, the private key in OpenSSH format. */
-export const rsaOpenSshPair = (options: OpenSshOptions = {}): TestPair => {
-  const jwk = rsaJwk(options.foreign);
+const rsaOpenSshOf = (jwk: Record<string, unknown>, options: OpenSshOptions): TestPair => {
   const blob = rsaPublic(jwk);
   const inner = Buffer.concat([
     text("ssh-rsa"),
@@ -112,17 +110,29 @@ export const rsaOpenSshPair = (options: OpenSshOptions = {}): TestPair => {
   return { privateKey: openSshPem(blob, inner, options), publicKey: line(blob) };
 };
 
-/**
- * A fresh RSA pair, the private key as PKCS#1 PEM (`BEGIN RSA PRIVATE KEY`).
- * A foreign `d` keeps the key's own CRT exponents.
- */
-export const rsaPemPair = (options: Pick<OpenSshOptions, "foreign"> = {}): TestPair => {
-  const jwk = rsaJwk(options.foreign);
+const rsaPemOf = (jwk: Record<string, unknown>): TestPair => {
   const key = createPrivateKey({ key: jwk as JsonWebKey, format: "jwk" });
   return {
     privateKey: key.export({ type: "pkcs1", format: "pem" }).toString(),
     publicKey: line(rsaPublic(jwk)),
   };
+};
+
+/** A fresh RSA pair, the private key in OpenSSH format. */
+export const rsaOpenSshPair = (options: OpenSshOptions = {}): TestPair =>
+  rsaOpenSshOf(rsaJwk(options.foreign), options);
+
+/**
+ * A fresh RSA pair, the private key as PKCS#1 PEM (`BEGIN RSA PRIVATE KEY`).
+ * A foreign `d` keeps the key's own CRT exponents.
+ */
+export const rsaPemPair = (options: Pick<OpenSshOptions, "foreign"> = {}): TestPair =>
+  rsaPemOf(rsaJwk(options.foreign));
+
+/** One fresh RSA key as two pairs with one public key: PKCS#1 PEM, then OpenSSH format. */
+export const rsaReencoded = (): readonly [TestPair, TestPair] => {
+  const jwk = rsaJwk();
+  return [rsaPemOf(jwk), rsaOpenSshOf(jwk, {})];
 };
 
 /** The same RSA key as {@link rsaPemPair}, but as PKCS#8 PEM, which Dokploy refuses. */

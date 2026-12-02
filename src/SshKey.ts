@@ -632,8 +632,8 @@ export const checkProps = Effect.fn(function* (props: SshKeyProps) {
 
 /**
  * Whether two key material props name the same pair, compared in memory.
- * A given public key is checked to be its private key's, so it names the
- * pair.
+ * A given public key is checked to be its private key's, so its key names
+ * the pair; its comment and the private key's encoding do not.
  */
 const sameMaterial = (a: SshKeyMaterial | undefined, b: SshKeyMaterial | undefined) => {
   const old = a ?? GENERATED;
@@ -641,7 +641,8 @@ const sameMaterial = (a: SshKeyMaterial | undefined, b: SshKeyMaterial | undefin
   if ("generate" in old || "generate" in next) {
     return "generate" in old && "generate" in next && old.generate === next.generate;
   }
-  return old.publicKey === next.publicKey;
+  const [oldLine, nextLine] = [parsePublicLine(old.publicKey), parsePublicLine(next.publicKey)];
+  return oldLine !== undefined && nextLine !== undefined && oldLine.blob.equals(nextLine.blob);
 };
 
 /** The description a create sends: a random token only this attempt knows. */
