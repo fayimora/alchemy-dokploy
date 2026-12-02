@@ -169,6 +169,25 @@ export class GitConnectionInUse extends Data.TaggedError("Dokploy.GitConnectionI
   }
 }
 
+/**
+ * The connection holds other values than the declared ones in fields that
+ * change only by replacing it, and this deploy would write them in place:
+ * it resumes the connection after a destroy that did not finish, which the
+ * engine does instead of replacing it, or the fields were changed in the
+ * dashboard. Nothing was changed.
+ */
+export class GitConnectionAuthorityChanged extends Data.TaggedError(
+  "Dokploy.GitConnectionAuthorityChanged",
+)<{
+  readonly provider: GitProviderApi.GitProviderType;
+  readonly gitProviderId: string;
+  readonly fields: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Dokploy ${LABEL[this.provider]} connection ${this.gitProviderId} holds another ${this.fields.join(", ")} than declared, which change only by replacing the connection, and this deploy would write them in place, as when it resumes the connection after a destroy that did not finish. Nothing was changed. Deploy it with the values it holds, then change them in a later deploy.`;
+  }
+}
+
 /** Dokploy answered the delete, but the connection is still there. */
 export class GitConnectionDeleteUnconfirmed extends Data.TaggedError(
   "Dokploy.GitConnectionDeleteUnconfirmed",
@@ -353,6 +372,11 @@ export interface ConnectionKind<Props, Desired, Row extends TypedRow, F extends 
    * changed.
    */
   readonly replaces?: (olds: Props, news: unknown) => boolean;
+  /**
+   * The fields that change only by replacement in which the row differs
+   * from the props. Every in-place write is refused while any does.
+   */
+  readonly authority?: (row: Row, desired: Desired) => ReadonlyArray<string>;
   readonly typedIdOf: (row: GitProviderApi.GitProviderRow) => string | undefined;
   readonly create: (desired: Desired, name: string, authId: string) => Api<unknown>;
   readonly one: (typedId: string) => Api<Row, GitProviderApi.GitConnectionNotFound>;
@@ -541,6 +565,12 @@ export const connectionProvider = <
     }
     if (!witnessed(live.gitProvider.name, current, expected)) {
       return yield* new GitConnectionOwnershipChanged({ provider, gitProviderId, reason: "name" });
+    }
+    // The engine resumes a connection it was deleting with the props
+    // declared now, even where every other run would replace it.
+    const changed = kind.authority?.(live, desired) ?? [];
+    if (changed.length > 0) {
+      return yield* new GitConnectionAuthorityChanged({ provider, gitProviderId, fields: changed });
     }
     const declared = kind.fields(desired);
     yield* target.assertWritable;

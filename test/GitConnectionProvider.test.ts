@@ -799,6 +799,34 @@ describe("GitLabConnection", () => {
     }),
   );
 
+  test.provider(
+    "refuses another internal URL after a destroy that stopped, and keeps it",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(GitLabConnection("Git", gitlab()));
+        fake.addApplication("a1", { sourceType: "gitlab", gitlabId: "gitlab1" });
+        expect((yield* destroyFailure(stack))._tag).toBe("Dokploy.GitConnectionInUse");
+        expect((yield* recorded(stack))!.status).toBe("deleting");
+        const error = yield* Effect.flip(
+          stack.deploy(
+            GitLabConnection("Git", gitlab({ internalUrl: "http://alchemy-test-gitlab" })),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.GitConnectionAuthorityChanged",
+          gitProviderId: "gp-gitlab1",
+          fields: ["internalUrl"],
+        });
+        expect(fake.writes()).toEqual(["gitlab.create", "gitlab.update"]);
+        expect(fake.typed.gitlab.get("gitlab1")!.gitlabInternalUrl).toBeNull();
+        // Deployed with the values it holds, it resumes.
+        const resumed = yield* stack.deploy(GitLabConnection("Git", gitlab()));
+        expect(resumed.gitlabId).toBe("gitlab1");
+        fake.applications.delete("a1");
+      }),
+  );
+
   test.provider("refuses a redirect URI with user info at plan", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -882,6 +910,28 @@ describe("BitbucketConnection", () => {
       expect(fake.typed.bitbucket.size).toBe(0);
     }),
   );
+
+  for (const [title, change, fields] of [
+    ["another kind of credential", { auth: { appPassword: Redacted.make("pw") } }, ["auth"]],
+    ["no workspace", { workspace: undefined }, ["workspace"]],
+  ] as const) {
+    test.provider(`refuses ${title} after a destroy that stopped, and keeps it`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(BitbucketConnection("Git", bitbucket({ workspace: "alchemy-test" })));
+        fake.addApplication("a1", { sourceType: "bitbucket", bitbucketId: "bitbucket1" });
+        expect((yield* destroyFailure(stack))._tag).toBe("Dokploy.GitConnectionInUse");
+        const error = yield* Effect.flip(
+          stack.deploy(
+            BitbucketConnection("Git", bitbucket({ workspace: "alchemy-test", ...change })),
+          ),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.GitConnectionAuthorityChanged", fields });
+        expect(fake.writes()).toEqual(["bitbucket.create", "bitbucket.update"]);
+        fake.applications.delete("a1");
+      }),
+    );
+  }
 
   test.provider("refuses an API token without an email, recording nothing", (stack) =>
     Effect.gen(function* () {

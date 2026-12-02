@@ -158,6 +158,14 @@ export const GitLabConnectionProvider = () =>
         const value = (news as Record<string, unknown>)[key];
         return !isResolved(value) || value !== olds[key];
       }),
+    authority: (row, desired) => {
+      const live = {
+        url: row.gitlabUrl,
+        internalUrl: row.gitlabInternalUrl,
+        applicationId: row.applicationId,
+      };
+      return AUTHORITY.filter((key) => live[key] !== desired[key]);
+    },
     typedIdOf: (row) => row.gitlab?.gitlabId,
     create: (desired, name, authId) =>
       GitProviderApi.createGitLab({ ...writeOf(desired, name), authId }),

@@ -1,6 +1,9 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { Resource } from "alchemy/Resource";
-import { Effect, type Redacted } from "effect";
+import { Effect, Schema, type Redacted } from "effect";
+import { Present } from "./api/application.ts";
 import * as GitProviderApi from "./api/gitProvider.ts";
+import { query, whenNotFound } from "./api/operation.ts";
 import {
   checkOptionalText,
   checkSecret,
@@ -85,6 +88,29 @@ export interface DesiredBitbucket {
   readonly auth: GitProviderApi.BitbucketAuth;
 }
 
+/**
+ * A Bitbucket connection with which credentials it holds, as present or
+ * not; the credentials themselves are dropped while decoding.
+ */
+const BitbucketCredentialRow = Schema.Struct({
+  ...GitProviderApi.BitbucketRow.fields,
+  hasApiToken: Present,
+  hasAppPassword: Present,
+}).pipe(Schema.encodeKeys({ hasApiToken: "apiToken", hasAppPassword: "appPassword" }));
+type BitbucketCredentialRow = typeof BitbucketCredentialRow.Type;
+
+const oneBitbucket = (bitbucketId: string) =>
+  Dokploy.bitbucket.getBitbucket({ bitbucketId }).pipe(
+    query(
+      "bitbucket.one",
+      BitbucketCredentialRow,
+      whenNotFound(
+        /^Bitbucket Provider not found$/,
+        () => new GitProviderApi.GitConnectionNotFound({ provider: "bitbucket", id: bitbucketId }),
+      ),
+    ),
+  );
+
 /** Which credential `auth` holds, or `undefined` while it is not known at plan. */
 const authKind = (auth: unknown) =>
   typeof auth === "object" && auth !== null
@@ -139,7 +165,7 @@ export const BitbucketConnectionProvider = () =>
       email: desired.email,
       workspace: desired.workspace,
     }),
-    read: (row: GitProviderApi.BitbucketRow) => ({
+    read: (row: BitbucketCredentialRow) => ({
       username: row.bitbucketUsername,
       email: row.bitbucketEmail,
       workspace: row.bitbucketWorkspaceName,
@@ -155,10 +181,17 @@ export const BitbucketConnectionProvider = () =>
         (olds.workspace !== undefined && next.workspace === undefined)
       );
     },
+    // Dokploy keeps a credential an update leaves out, and lists with the
+    // API token while it holds one.
+    authority: (row, desired) => [
+      ...(("apiToken" in desired.auth ? row.hasAppPassword : row.hasApiToken) ? ["auth"] : []),
+      ...(desired.email === null && row.bitbucketEmail !== null ? ["email"] : []),
+      ...(desired.workspace === null && row.bitbucketWorkspaceName !== null ? ["workspace"] : []),
+    ],
     typedIdOf: (row) => row.bitbucket?.bitbucketId,
     create: (desired, name, authId) =>
       GitProviderApi.createBitbucket({ ...writeOf(desired, name), authId }),
-    one: GitProviderApi.oneBitbucket,
+    one: oneBitbucket,
     write: (desired, name, ids) =>
       GitProviderApi.updateBitbucket({
         ...writeOf(desired, name),
