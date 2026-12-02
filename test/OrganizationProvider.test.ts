@@ -89,12 +89,17 @@ const attemptOf = (token: string) => `alchemy-create-attempt/v1/${token}`;
 /** The organization the fake made first. */
 const ORG = "organization-1";
 
-/** Remove an organization and its members, as Dokploy's delete cascades. */
-const deleteOrganization = (organizationId: string) => {
-  fake.organizations.delete(organizationId);
+/** Remove the members of an organization, as if they left it. */
+const leaveOrganization = (organizationId: string) => {
   for (const [id, member] of fake.members) {
     if (member.organizationId === organizationId) fake.members.delete(id);
   }
+};
+
+/** Remove an organization and its members, as Dokploy's delete cascades. */
+const deleteOrganization = (organizationId: string) => {
+  fake.organizations.delete(organizationId);
+  leaveOrganization(organizationId);
 };
 
 describe("Organization lifecycle", () => {
@@ -195,21 +200,29 @@ describe("Organization lifecycle", () => {
     }),
   );
 
-  test.provider("makes an organization deleted outside the stack again", (stack) =>
-    Effect.gen(function* () {
-      fake.reset();
-      yield* stack.deploy(declare());
-      deleteOrganization(ORG);
-      const org = yield* stack.deploy(declare());
-      expect(org.organizationId).toBe("organization-3");
-      expect(writes()).toEqual([
-        "organization.create",
-        "organization.update",
-        "organization.create",
-        "organization.update",
-      ]);
-    }),
-  );
+  for (const [title, lose] of [
+    ["deleted outside the stack", () => deleteOrganization(ORG)],
+    ["the key's user no longer belongs to", () => leaveOrganization(ORG)],
+  ] as const) {
+    test.provider(`makes no organization in place of one ${title}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        lose();
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.OrganizationNotReachable",
+          organizationId: ORG,
+        });
+        expect(writes()).toEqual(["organization.create", "organization.update"]);
+        // A destroy forgets it, and declaring it again makes a new one.
+        yield* stack.destroy();
+        expect(yield* recorded(stack)).toBeUndefined();
+        const org = yield* stack.deploy(declare());
+        expect(org.organizationId).toBe("organization-3");
+      }),
+    );
+  }
 });
 
 describe("Organization ownership", () => {
@@ -506,16 +519,19 @@ describe("Organization drift", () => {
     }),
   );
 
-  test.provider("recreates nothing it cannot record, so a deploy makes one organization", (stack) =>
+  test.provider("detects and repairs nothing for an organization that no longer answers", (stack) =>
     Effect.gen(function* () {
       fake.reset();
       yield* stack.deploy(declare());
       deleteOrganization(ORG);
-      const error: any = yield* Effect.flip(repair(stack));
-      expect(error.cause).toMatchObject({ _tag: "Dokploy.OrganizationRepairNeedsDeploy" });
+      for (const run of [detect, repair]) {
+        const error: any = yield* Effect.flip(run(stack));
+        expect(error.cause).toMatchObject({
+          _tag: "Dokploy.OrganizationNotReachable",
+          organizationId: ORG,
+        });
+      }
       expect(writes()).toEqual(["organization.create", "organization.update"]);
-      const org = yield* stack.deploy(declare());
-      expect(org.organizationId).toBe("organization-3");
     }),
   );
 
@@ -541,6 +557,23 @@ describe("Organization drift", () => {
       for (const value of [drifted, org, found, yield* recorded(stack)]) {
         expect(JSON.stringify(value)).not.toContain(LIVE_CANARY);
       }
+    }),
+  );
+
+  it.effect("creates nothing where state cannot record the token first", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf(), (provider) =>
+          provider.reconcile({
+            ...diffArgs(undefined, props()),
+            bindings: [],
+            session: undefined as never,
+          }),
+        ).pipe(direct()),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.OrganizationRepairNeedsDeploy", fqn: "Res" });
+      expect(writes()).toEqual([]);
     }),
   );
 });

@@ -188,6 +188,19 @@ export class OrganizationCreateUnconfirmed extends Data.TaggedError(
   }
 }
 
+/**
+ * The organization state records does not answer the API key. Dokploy
+ * answers the same way when it was deleted and when the key's user is no
+ * longer a member, so it is not made again. Nothing was written.
+ */
+export class OrganizationNotReachable extends Data.TaggedError("Dokploy.OrganizationNotReachable")<{
+  readonly organizationId: string;
+}> {
+  override get message() {
+    return `Dokploy organization ${this.organizationId} does not answer the API key: it was deleted, or the key's user is no longer a member of it, and Dokploy answers both the same way. Nothing was written, and no organization is made in its place. Check it in the dashboard. If it was deleted, destroy this resource, then declare it again.`;
+  }
+}
+
 /** Dokploy accepted the write, but a read right after it does not hold every declared field. */
 export class OrganizationWriteNotApplied extends Data.TaggedError(
   "Dokploy.OrganizationWriteNotApplied",
@@ -202,8 +215,8 @@ export class OrganizationWriteNotApplied extends Data.TaggedError(
 
 /**
  * The organization would be created where state cannot record its create
- * token first, as in drift repair, so a create whose answer is lost could
- * not be found again. Nothing was written.
+ * token first, so a create whose answer is lost could not be found again.
+ * Nothing was written.
  */
 export class OrganizationRepairNeedsDeploy extends Data.TaggedError(
   "Dokploy.OrganizationRepairNeedsDeploy",
@@ -211,7 +224,7 @@ export class OrganizationRepairNeedsDeploy extends Data.TaggedError(
   readonly fqn: string;
 }> {
   override get message() {
-    return `The Dokploy organization of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`;
+    return `The Dokploy organization of ${this.fqn} would be created where state cannot record the attempt first, so nothing was written. Run a deploy, which creates it.`;
   }
 }
 
@@ -398,6 +411,15 @@ const refuseOtherUser = (recorded: Identified, scope: Scope) =>
         }),
       );
 
+/**
+ * The organization state records, or a failure when it does not answer:
+ * a deleted organization reads the same as one the key's user left.
+ */
+const reachable = (organizationId: string, live: OrganizationApi.Organization | undefined) =>
+  live === undefined
+    ? Effect.fail(new OrganizationNotReachable({ organizationId }))
+    : Effect.succeed(live);
+
 /** Fail unless the live organization is still owned by the API key's user. */
 const refuseOtherOwner = (live: { readonly id: string; readonly ownerId: string }, scope: Scope) =>
   live.ownerId === scope.userId
@@ -514,8 +536,7 @@ export const OrganizationProvider = () =>
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
       if (recorded.organizationId === undefined) return undefined;
-      const live = yield* readOnce(recorded);
-      if (live === undefined) return { action: "replace" } as const;
+      const live = yield* reachable(recorded.organizationId, yield* readOnce(recorded));
       if (desired === undefined) return undefined;
       // Undefined leaves the engine to compare the props.
       const drifted = live.ownerId !== recorded.ownerId || unapplied(live, desired).length > 0;
@@ -534,8 +555,10 @@ export const OrganizationProvider = () =>
         if (recorded.organizationId === undefined) return output;
         const scope = yield* currentScope;
         yield* refuseOtherUser(recorded, scope);
-        const live = yield* findOrganization(recorded.organizationId);
-        if (live === undefined) return undefined;
+        const live = yield* reachable(
+          recorded.organizationId,
+          yield* findOrganization(recorded.organizationId),
+        );
         yield* refuseOtherOwner(live, scope);
         return toAttributes(live, recorded.target, recorded.createdBy);
       }
