@@ -158,15 +158,15 @@ export class ApiKeyCreateLost extends Data.TaggedError("Dokploy.ApiKeyCreateLost
   readonly fqn: string;
   /** The name the create sent. */
   readonly keyName: string;
-  /** Keys of the user that hold the name now, if any. */
-  readonly apiKeyIds: ReadonlyArray<string>;
+  /** Keys of the user that hold the name now, or undefined when they were not listed. */
+  readonly apiKeyIds?: ReadonlyArray<string>;
 }> {
   override get message() {
     const found =
-      this.apiKeyIds.length === 0
-        ? "No key holds that name now."
+      this.apiKeyIds === undefined
+        ? "Which keys hold that name was not checked."
         : `Keys holding it: ${this.apiKeyIds.join(", ")}.`;
-    return `The answer to the create of the Dokploy API key of ${this.fqn}, named ${this.keyName}, was lost, so its secret is unknown and nothing claims the key. ${found} Delete any key named ${this.keyName} in the dashboard (Settings, Profile, API keys), then deploy or destroy again: both refuse while a key holds that name.`;
+    return `The answer to the create of the Dokploy API key of ${this.fqn}, named ${this.keyName}, was lost, so its secret is unknown and nothing claims the key. ${found} In the dashboard (Settings, Profile, API keys), check that each key named ${this.keyName} is the one that create made before you delete it, and leave any you are not sure of. Deploy and destroy both refuse while a key holds that name.`;
   }
 }
 
@@ -529,7 +529,7 @@ export const ApiKeyProvider = () =>
       );
       if (Result.isFailure(sent)) {
         if (refusedBeforeCreate(sent.failure)) return yield* sent.failure;
-        return yield* new ApiKeyCreateLost({ fqn, keyName: attempt.name, apiKeyIds: [] });
+        return yield* new ApiKeyCreateLost({ fqn, keyName: attempt.name });
       }
       const created = sent.success;
       // The id and the secret are in state together, before anything else

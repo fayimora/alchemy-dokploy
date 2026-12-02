@@ -314,17 +314,18 @@ describe("ApiKey interruptions", () => {
       once("user.createApiKey", appliedThenLost);
       const error = yield* deployFailure(stack.deploy(declare()));
       const { attr } = (yield* recorded(stack))!;
-      expect(error).toMatchObject({
-        _tag: "Dokploy.ApiKeyCreateLost",
-        keyName: attr.name,
-        apiKeyIds: [],
-      });
+      expect(error).toMatchObject({ _tag: "Dokploy.ApiKeyCreateLost", keyName: attr.name });
+      // The keys were not listed, so the error claims no result.
+      expect(error.apiKeyIds).toBeUndefined();
+      expect(error.message).toContain("Which keys hold that name was not checked.");
+      expect(error.message).toContain("leave any you are not sure of");
       expect(attr.apiKeyId).toBeUndefined();
       expect([...fake.apiKeys.values()].map((key) => key.name)).toEqual([attr.name]);
 
       // A key holds the lost attempt's name: deploy and destroy refuse.
       const again = yield* deployFailure(stack.deploy(declare()));
       expect(again).toMatchObject({ _tag: "Dokploy.ApiKeyCreateLost", apiKeyIds: ["key-1"] });
+      expect(again.message).toContain("Keys holding it: key-1.");
       const destroyed = yield* destroyFailure(stack);
       expect(destroyed).toMatchObject({ _tag: "Dokploy.ApiKeyCreateLost", apiKeyIds: ["key-1"] });
       expect(writes()).toEqual(["user.createApiKey"]);
