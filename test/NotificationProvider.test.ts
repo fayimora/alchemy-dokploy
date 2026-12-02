@@ -1,0 +1,893 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Test from "@alchemy.run/test/Vitest";
+import { describe, expect, it } from "@effect/vitest";
+import * as Drift from "alchemy/Drift";
+import * as Provider from "alchemy/Provider";
+import * as RemovalPolicy from "alchemy/RemovalPolicy";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
+import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
+import { CHANNEL_TYPES, EVENTS, type ChannelType } from "../src/api/notification.ts";
+import {
+  PLACEHOLDER_TOKEN,
+  PLACEHOLDER_URL,
+  type NotificationChannel,
+} from "../src/internal/NotificationChannels.ts";
+import { Target } from "../src/internal/Target.ts";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import {
+  checkProps,
+  Notification,
+  NotificationProvider,
+  type NotificationAttributes,
+  type NotificationProps,
+} from "../src/Notification.ts";
+import { Providers } from "../src/Providers.ts";
+import { fakeNotification, lost, NOTIFY_CANARY, type Intercept } from "./fakeNotification.ts";
+import { EMPTY } from "./fakeReferences.ts";
+import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { ok } from "./recordingDokploy.ts";
+import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+
+// The Notification provider driven by the Alchemy engine, against a fake
+// Dokploy that keeps notifications and their channel rows in memory and
+// answers every read with the channel's secrets, as Dokploy does.
+
+const fake = fakeNotification();
+
+const layer = (dokploy: { readonly layer: Layer.Layer<any> } = fake) =>
+  Layer.effect(Providers, Provider.collection([Notification])).pipe(
+    Layer.provide(NotificationProvider()),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(dokploy.layer),
+  );
+
+const { test } = Test.make({ providers: layer() as never });
+
+/** In every secret the props declare; never in attributes, errors, logs or spans. */
+const CANARY = "alchemy-test-prop-canary-3b8e";
+
+const secret = (label: string) => Redacted.make(`${label}-${CANARY}`);
+const hook = (label: string) => Redacted.make(`https://${label}.alchemy-test.invalid/${CANARY}`);
+
+/** A channel of each type, every field set. */
+const CHANNELS: { readonly [T in ChannelType]: Extract<NotificationChannel, { type: T }> } = {
+  slack: { type: "slack", webhookUrl: hook("slack"), channel: "#alchemy-test" },
+  telegram: { type: "telegram", botToken: secret("bot"), chatId: "-100", messageThreadId: "7" },
+  discord: { type: "discord", webhookUrl: hook("discord"), decoration: false },
+  email: {
+    type: "email",
+    smtpServer: "smtp.alchemy-test.invalid",
+    smtpPort: 2525,
+    username: "alchemy-test",
+    password: secret("password"),
+    fromAddress: "from@alchemy-test.invalid",
+    toAddresses: ["to@alchemy-test.invalid"],
+  },
+  resend: {
+    type: "resend",
+    apiKey: secret("key"),
+    fromAddress: "from@alchemy-test.invalid",
+    toAddresses: ["to@alchemy-test.invalid"],
+  },
+  gotify: {
+    type: "gotify",
+    serverUrl: "https://gotify.alchemy-test.invalid",
+    appToken: secret("gotify"),
+    priority: 7,
+    decoration: false,
+  },
+  ntfy: {
+    type: "ntfy",
+    serverUrl: "https://ntfy.alchemy-test.invalid",
+    topic: "alchemy-test",
+    accessToken: secret("ntfy"),
+    priority: 4,
+  },
+  mattermost: {
+    type: "mattermost",
+    webhookUrl: hook("mattermost"),
+    channel: "alchemy-test",
+    username: "alchemy-test",
+  },
+  pushover: {
+    type: "pushover",
+    userKey: secret("user"),
+    apiToken: secret("api"),
+    priority: 2,
+    retry: 60,
+    expire: 600,
+  },
+  custom: {
+    type: "custom",
+    endpoint: hook("custom"),
+    headers: Redacted.make({ Authorization: `Bearer ${CANARY}` }),
+  },
+  lark: { type: "lark", webhookUrl: hook("lark") },
+  teams: { type: "teams", webhookUrl: hook("teams") },
+};
+
+/** The request fields of a channel, secrets unwrapped. */
+const sent = (channel: NotificationChannel) =>
+  Object.fromEntries(
+    Object.entries(channel)
+      .filter(([key]) => key !== "type")
+      .map(([key, value]) => [key, Redacted.isRedacted(value) ? Redacted.value(value) : value]),
+  );
+
+const ntfy = (change: Partial<typeof CHANNELS.ntfy> = {}) => ({ ...CHANNELS.ntfy, ...change });
+
+const props = (change: Partial<NotificationProps> = {}): NotificationProps => ({
+  events: { appDeploy: true },
+  channel: ntfy(),
+  ...change,
+});
+
+const declare = (change: Partial<NotificationProps> = {}) => Notification("Alerts", props(change));
+
+type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
+
+/** The state row of `Alerts`. */
+const recorded = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({
+      stack: stack.name,
+      stage: stack.stage,
+      fqn: "Alerts",
+    })) as unknown as Row | undefined;
+  });
+
+const markerOf = (stack: ScratchStack, notificationId = "n1") =>
+  workloadMarker(
+    { stack: stack.name, stage: stack.stage, logicalId: "Alerts" },
+    "created",
+    notificationId,
+  );
+
+/** Answer the next request to `procedure` with `answer`. */
+const once = (procedure: string, answer: Intercept) => {
+  fake.intercepts[procedure] = (body, url, real) => {
+    delete fake.intercepts[procedure];
+    return answer(body, url, real);
+  };
+};
+
+/** Dokploy applied the request, and its answer was lost. */
+const appliedThenLost: Intercept = (_body, _url, real) => {
+  real();
+  return lost;
+};
+
+/** The error the delete of `Alerts` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
+
+const capitalized = (type: ChannelType) => `${type[0]!.toUpperCase()}${type.slice(1)}`;
+
+const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
+const attemptOf = (token: string) => `alchemy-create-attempt/v1/${token}`;
+
+const silent = Object.fromEntries(EVENTS.map((event) => [event, false]));
+
+describe("Notification of each channel type", () => {
+  for (const type of CHANNEL_TYPES) {
+    test.provider(
+      `creates a silent ${type} notification, writes it whole, scrubs it on destroy`,
+      (stack) =>
+        Effect.gen(function* () {
+          fake.reset();
+          const channel = CHANNELS[type];
+          const alerts = yield* stack.deploy(declare({ channel }));
+          const procedure = capitalized(type);
+          expect(fake.writes()).toEqual([
+            `notification.create${procedure}`,
+            `notification.update${procedure}`,
+          ]);
+          const [create] = fake.bodies(`notification.create${procedure}`);
+          expect(create.name).toMatch(TOKEN);
+          expect(create).toMatchObject({ ...silent, ...sent(channel) });
+          expect(fake.bodies(`notification.update${procedure}`)).toEqual([
+            {
+              notificationId: "n1",
+              [`${type}Id`]: `${type}-n1`,
+              name: markerOf(stack),
+              ...silent,
+              appDeploy: true,
+              ...sent(channel),
+            },
+          ]);
+          expect(alerts).toMatchObject({
+            notificationId: "n1",
+            type,
+            channelId: `${type}-n1`,
+            events: { appDeploy: true, appBuildError: false },
+            markerValue: markerOf(stack),
+            target: stamp,
+          });
+          expect(JSON.stringify(alerts)).not.toContain(CANARY);
+
+          yield* stack.destroy();
+          const scrub = fake.bodies(`notification.update${procedure}`).at(-1);
+          expect(scrub).toMatchObject({ notificationId: "n1", name: markerOf(stack), ...silent });
+          expect(JSON.stringify(scrub)).not.toContain(CANARY);
+          expect(fake.writes().slice(2)).toEqual([
+            `notification.update${procedure}`,
+            "notification.remove",
+          ]);
+          expect(fake.notifications.size).toBe(0);
+          // Dokploy keeps the channel row; it holds placeholders only.
+          const left = fake.channels.get(`${type}-n1`)!;
+          expect(JSON.stringify(left)).not.toContain(CANARY);
+          for (const [key, value] of Object.entries(sent(channel))) {
+            if (Redacted.isRedacted((channel as any)[key])) {
+              expect([PLACEHOLDER_URL, PLACEHOLDER_TOKEN, {}, null]).toContainEqual(
+                left[key] ?? null,
+              );
+            } else {
+              expect(left[key]).toEqual(value);
+            }
+          }
+        }),
+    );
+  }
+
+  test.provider("writes the default or the clear value of each optional field left out", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const cases: ReadonlyArray<[NotificationChannel, Record<string, unknown>]> = [
+        [{ type: "slack", webhookUrl: hook("slack") }, { channel: "" }],
+        [{ type: "telegram", botToken: secret("bot"), chatId: "-1" }, { messageThreadId: "" }],
+        [{ type: "discord", webhookUrl: hook("discord") }, { decoration: true }],
+        [
+          { type: "gotify", serverUrl: "https://g.invalid", appToken: secret("g") },
+          { priority: 5, decoration: true },
+        ],
+        [
+          { type: "mattermost", webhookUrl: hook("mm") },
+          { channel: "", username: "" },
+        ],
+        [
+          { type: "pushover", userKey: secret("u"), apiToken: secret("a") },
+          { priority: 0, retry: null, expire: null },
+        ],
+        [{ type: "custom", endpoint: hook("custom") }, { headers: {} }],
+      ];
+      for (const [channel, expected] of cases) {
+        yield* stack.deploy(declare({ channel }));
+        const update = fake.bodies(`notification.update${capitalized(channel.type)}`).at(-1);
+        expect(update).toMatchObject(expected);
+      }
+    }),
+  );
+});
+
+describe("Notification updates", () => {
+  test.provider(
+    "sends the ntfy token as declared with every write, and none once dropped",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        yield* stack.deploy(declare({ events: { appDeploy: true, appBuildError: true } }));
+        const updates = fake.bodies("notification.updateNtfy");
+        expect(updates.map((body) => body.accessToken)).toEqual([
+          `ntfy-${CANARY}`,
+          `ntfy-${CANARY}`,
+        ]);
+        expect(fake.channels.get("ntfy-n1")!.accessToken).toBe(`ntfy-${CANARY}`);
+        const { accessToken: _, ...tokenless } = ntfy();
+        yield* stack.deploy(declare({ channel: tokenless as never }));
+        expect(fake.bodies("notification.updateNtfy").at(-1)).not.toHaveProperty("accessToken");
+        expect(fake.channels.get("ntfy-n1")!.accessToken).toBeNull();
+      }),
+  );
+
+  test.provider("writes nothing for unchanged props, and writes a changed secret", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      yield* stack.deploy(declare());
+      expect(fake.writes()).toHaveLength(2);
+      yield* stack.deploy(declare({ channel: ntfy({ accessToken: secret("rotated") }) }));
+      expect(fake.writes()).toHaveLength(3);
+      expect(fake.channels.get("ntfy-n1")!.accessToken).toBe(`rotated-${CANARY}`);
+    }),
+  );
+
+  test.provider("writes back a switch or a field changed in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.notifications.get("n1")!.appBuildError = true;
+      yield* stack.deploy(declare());
+      expect(fake.notifications.get("n1")!.appBuildError).toBe(false);
+      fake.channels.get("ntfy-n1")!.topic = "theirs";
+      yield* stack.deploy(declare());
+      expect(fake.channels.get("ntfy-n1")!.topic).toBe("alchemy-test");
+      expect(fake.writes()).toHaveLength(4);
+    }),
+  );
+
+  test.provider("fails a write that does not read back as declared", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("notification.updateNtfy", (_body, _url, real) => {
+        const reply = real();
+        fake.channels.get("ntfy-n1")!.priority = 1;
+        fake.notifications.get("n1")!.serverThreshold = true;
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ channel: ntfy({ priority: 5 }) })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationWriteNotApplied",
+        notificationId: "n1",
+        fields: ["events.serverThreshold", "channel.priority"],
+      });
+    }),
+  );
+
+  test.provider("fails with the type mismatch Dokploy answers", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("notification.updateNtfy", () => ({
+        status: 401,
+        body: {
+          message: "You are not authorized to update this notification",
+          code: "UNAUTHORIZED",
+          data: { code: "UNAUTHORIZED", httpStatus: 401, path: "notification.updateNtfy" },
+        },
+      }));
+      const error = yield* Effect.flip(stack.deploy(declare({ channel: ntfy({ priority: 5 }) })));
+      expect(error).toMatchObject({ _tag: "Dokploy.NotificationTypeMismatch", type: "ntfy" });
+    }),
+  );
+
+  test.provider("makes a notification removed outside the stack again", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.notifications.delete("n1");
+      const again = yield* stack.deploy(declare());
+      expect(again.notificationId).toBe("n2");
+    }),
+  );
+
+  test.provider("writes nothing to a notification whose name changed", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.notifications.get("n1")!.name = "theirs";
+      const error = yield* Effect.flip(stack.deploy(declare({ channel: ntfy({ priority: 5 }) })));
+      expect(error).toMatchObject({ _tag: "Dokploy.NotificationOwnershipChanged", reason: "name" });
+      expect(fake.writes()).toHaveLength(2);
+    }),
+  );
+
+  test.provider("writes nothing to a notification whose channel row changed", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const row = fake.notifications.get("n1")!;
+      fake.channels.set("ntfy-other", fake.channels.get("ntfy-n1")!);
+      row.ntfyId = "ntfy-other";
+      const error = yield* Effect.flip(stack.deploy(declare({ channel: ntfy({ priority: 5 }) })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationOwnershipChanged",
+        reason: "channel",
+      });
+      expect(fake.writes()).toHaveLength(2);
+    }),
+  );
+});
+
+describe("Notification interruptions", () => {
+  test.provider("keeps the token in state before the create is sent", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.createNtfy", () => lost);
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error._tag).toBe("Dokploy.NotificationCreateUnconfirmed");
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toMatchObject({ type: "ntfy", target: stamp });
+      expect(attr.notificationId).toBeUndefined();
+      expect(attemptOf(attr.attempt)).toMatch(TOKEN);
+      expect(fake.notifications.size).toBe(0);
+      const alerts = yield* stack.deploy(declare());
+      expect(fake.bodies("notification.createNtfy").map((body) => body.name)).toEqual([
+        attemptOf(attr.attempt),
+        attemptOf(attr.attempt),
+      ]);
+      expect(alerts.notificationId).toBe("n1");
+    }),
+  );
+
+  test.provider("claims the silent notification a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.createNtfy", appliedThenLost);
+      once("notification.all", () => ok([]));
+      yield* Effect.flip(stack.deploy(declare()));
+      expect(fake.notifications.get("n1")).toMatchObject(silent);
+      const alerts = yield* stack.deploy(declare());
+      expect(alerts.notificationId).toBe("n1");
+      expect(fake.writes().filter((write) => write === "notification.createNtfy")).toHaveLength(1);
+      expect(fake.notifications.get("n1")!.name).toBe(markerOf(stack));
+    }),
+  );
+
+  test.provider("claims the row of a create that answered with an error", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.createNtfy", appliedThenLost);
+      const alerts = yield* stack.deploy(declare());
+      expect(alerts.notificationId).toBe("n1");
+      expect(fake.notifications.size).toBe(1);
+    }),
+  );
+
+  test.provider("fails a create that answered and made nothing, and retries its token", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.createNtfy", () => EMPTY);
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.NotificationCreateUnconfirmed", fqn: "Alerts" });
+      const token = (yield* recorded(stack))!.attr.attempt;
+      yield* stack.deploy(declare());
+      expect(fake.bodies("notification.createNtfy").at(-1).name).toBe(attemptOf(token));
+    }),
+  );
+
+  test.provider("claims nothing when two rows hold its token", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.createNtfy", (_body, _url, real) => {
+        real();
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationOwnershipAmbiguous",
+        notificationIds: ["n2", "n1"],
+      });
+      expect([...fake.notifications.values()].map((row) => row.name)).toEqual([
+        expect.stringMatching(TOKEN),
+        expect.stringMatching(TOKEN),
+      ]);
+    }),
+  );
+
+  test.provider("never claims a notification of another type, or by its name", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.createNtfy", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const token = attemptOf((yield* recorded(stack))!.attr.attempt);
+      fake.addNotification("gotify", "theirs", { name: token });
+      fake.addNotification("ntfy", "named", { name: "Alerts" });
+      const alerts = yield* stack.deploy(declare());
+      expect(alerts.notificationId).toBe("n1");
+      expect(fake.notifications.get("theirs")!.name).toBe(token);
+      expect(fake.notifications.get("named")!.name).toBe("Alerts");
+    }),
+  );
+
+  test.provider("scrubs and removes a late duplicate of its create", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.createNtfy", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const token = attemptOf((yield* recorded(stack))!.attr.attempt);
+      const alerts = yield* stack.deploy(declare());
+      expect(alerts.attempt).toBeDefined();
+      // The lost create lands after the retry made its own.
+      fake.addNotification("ntfy", "late", { name: token }, sent(ntfy()));
+      fake.addNotification("ntfy", "loud", { name: token, appDeploy: true }, sent(ntfy()));
+      yield* stack.deploy(declare());
+      expect(fake.notifications.has("late")).toBe(false);
+      expect(JSON.stringify(fake.channels.get("ntfy-late"))).not.toContain(CANARY);
+      // One with an event on was changed since: it is not this create's.
+      expect(fake.notifications.has("loud")).toBe(true);
+      expect(fake.notifications.has("n1")).toBe(true);
+    }),
+  );
+
+  test.provider("destroys the notification a lost create made, by its token", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.createNtfy", appliedThenLost);
+      once("notification.all", () => ok([]));
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.destroy();
+      expect(fake.notifications.size).toBe(0);
+      expect(JSON.stringify(fake.channels.get("ntfy-n1"))).not.toContain(CANARY);
+    }),
+  );
+
+  test.provider("finishes a notification whose marker write answer was lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.updateNtfy", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const alerts = yield* stack.deploy(declare());
+      expect(alerts.markerValue).toBe(markerOf(stack));
+      expect(fake.writes()).toEqual([
+        "notification.createNtfy",
+        "notification.updateNtfy",
+        "notification.updateNtfy",
+      ]);
+    }),
+  );
+});
+
+describe("Notification drift repair", () => {
+  /** Drift repair of `stack`, with the providers the deploys use. */
+  const repair = (stack: ScratchStack) =>
+    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  test.provider("recreates nothing it cannot record, so a deploy makes one notification", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.notifications.delete("n1");
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error._tag).toBe("DriftResourceError");
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.NotificationRepairNeedsDeploy" });
+      expect(fake.writes()).toEqual(["notification.createNtfy", "notification.updateNtfy"]);
+      const alerts = yield* stack.deploy(declare());
+      expect(alerts.notificationId).toBe("n2");
+    }),
+  );
+});
+
+describe("Notification channel type changes", () => {
+  test.provider("makes the new notification, then scrubs and removes the old one", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare({ channel: CHANNELS.custom }));
+      const moved = yield* stack.deploy(declare());
+      expect(moved).toMatchObject({ notificationId: "n2", type: "ntfy" });
+      expect(fake.writes()).toEqual([
+        "notification.createCustom",
+        "notification.updateCustom",
+        "notification.createNtfy",
+        "notification.updateNtfy",
+        "notification.updateCustom",
+        "notification.remove",
+      ]);
+      expect([...fake.notifications.keys()]).toEqual(["n2"]);
+      expect(JSON.stringify(fake.channels.get("custom-n1"))).not.toContain(CANARY);
+    }),
+  );
+
+  test.provider("refuses at plan a type change under retain()", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare({ channel: CHANNELS.custom }));
+      const error = yield* Effect.flip(stack.deploy(declare().pipe(RemovalPolicy.retain())));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationUnsupported",
+        reason: "retained",
+        notificationId: "n1",
+      });
+      expect(fake.writes()).toEqual(["notification.createCustom", "notification.updateCustom"]);
+      expect(yield* recorded(stack)).toMatchObject({ status: "created" });
+    }),
+  );
+
+  test.provider("updates a retained notification of the same type", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare().pipe(RemovalPolicy.retain()));
+      const alerts = yield* stack.deploy(
+        declare({ channel: ntfy({ topic: "other" }) }).pipe(RemovalPolicy.retain()),
+      );
+      expect(alerts).toMatchObject({ notificationId: "n1", settings: { topic: "other" } });
+    }),
+  );
+});
+
+describe("Notification refusals before any write", () => {
+  for (const [title, change, field] of [
+    ["no event on", { events: { appDeploy: false } }, "events"],
+    [
+      "the server threshold event",
+      { events: { serverThreshold: true } as never },
+      "events.serverThreshold",
+    ],
+    ["an unknown event", { events: { appDeploy: true, other: true } as never }, "events.other"],
+    ["an unknown channel type", { channel: { type: "sms" } as never }, "channel.type"],
+    [
+      "a secret that is not Redacted",
+      { channel: ntfy({ accessToken: "plain" as never }) },
+      "channel.accessToken",
+    ],
+    [
+      "a webhook that is no URL",
+      { channel: { type: "lark", webhookUrl: secret("x") } },
+      "channel.webhookUrl",
+    ],
+    [
+      "a field of another type",
+      { channel: { ...CHANNELS.lark, topic: "x" } as never },
+      "channel.topic",
+    ],
+    ["an empty required field", { channel: ntfy({ topic: " " }) }, "channel.topic"],
+    ["a priority out of range", { channel: ntfy({ priority: 9 }) }, "channel.priority"],
+    [
+      "an emergency priority without retry",
+      {
+        channel: {
+          type: "pushover",
+          userKey: secret("u"),
+          apiToken: secret("a"),
+          priority: 2,
+          expire: 60,
+        },
+      },
+      "channel.retry",
+    ],
+    ["no addresses", { channel: { ...CHANNELS.resend, toAddresses: [] } }, "channel.toAddresses"],
+    [
+      "headers that are not strings",
+      { channel: { ...CHANNELS.custom, headers: Redacted.make({ a: 1 } as never) } },
+      "channel.headers",
+    ],
+  ] as const) {
+    test.provider(`refuses ${title}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const error = yield* Effect.flip(stack.deploy(declare(change as never)));
+        expect(error).toMatchObject({ _tag: "Dokploy.NotificationInvalidProps", field });
+        expect(error.message).not.toContain(CANARY);
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("refuses to adopt a notification", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(
+        stack.deploy(Notification("Alerts", { ...props(), notificationId: "theirs" } as never)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.NotificationUnsupported", reason: "adoption" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  it.effect("fills in the events left out", () =>
+    Effect.gen(function* () {
+      const desired = yield* checkProps(props({ events: { dockerCleanup: true } }));
+      expect(desired.events).toEqual({
+        appDeploy: false,
+        appBuildError: false,
+        databaseBackup: false,
+        volumeBackup: false,
+        dokployRestart: false,
+        dokployBackup: false,
+        dockerCleanup: true,
+      });
+    }),
+  );
+});
+
+describe("Notification on Dokploy Cloud", () => {
+  const cloud = fakeNotification({ "settings.isCloud": ok(true) });
+  const { test: cloudTest } = Test.make({ providers: layer(cloud) as never });
+
+  cloudTest.provider("refuses before any write", (stack) =>
+    Effect.gen(function* () {
+      cloud.reset();
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.NotificationUnsupported", reason: "cloud" });
+      expect(cloud.writes()).toEqual([]);
+    }),
+  );
+});
+
+describe("Notification destroy", () => {
+  test.provider("removes nothing whose name is not this resource's marker", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.notifications.get("n1")!.name = "theirs";
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.NotificationOwnershipChanged", reason: "name" });
+      expect(fake.writes()).toHaveLength(2);
+      fake.notifications.get("n1")!.name = markerOf(stack);
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("removes nothing whose scrub failed", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("notification.updateNtfy", () => lost);
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationScrubFailed",
+        notificationId: "n1",
+      });
+      expect(fake.notifications.has("n1")).toBe(true);
+      once("notification.updateNtfy", (_body, _url, real) => {
+        const reply = real();
+        fake.notifications.get("n1")!.appDeploy = true;
+        return reply;
+      });
+      const loud = yield* destroyFailure(stack);
+      expect(loud).toMatchObject({ _tag: "Dokploy.NotificationScrubFailed", reason: "events" });
+      expect(fake.notifications.has("n1")).toBe(true);
+      yield* stack.destroy();
+      expect(fake.notifications.size).toBe(0);
+    }),
+  );
+
+  test.provider("fails when the notification is still there after the removal", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("notification.remove", () =>
+        ok({ notificationId: "n1", name: "x", notificationType: "ntfy" }),
+      );
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationDeleteUnconfirmed",
+        notificationId: "n1",
+      });
+      yield* stack.destroy();
+      expect(fake.notifications.size).toBe(0);
+    }),
+  );
+
+  test.provider("counts a notification removed outside the stack as deleted", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.notifications.delete("n1");
+      yield* stack.destroy();
+      expect(fake.writes()).toHaveLength(2);
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+});
+
+describe("Notification secrets", () => {
+  test.provider(
+    "keeps every secret out of attributes, checkpoints, errors, logs and spans",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const { logger, logged } = recordingLogger();
+        const traced = recordingTracer();
+        const debug = Layer.mergeAll(
+          Logger.layer([logger]),
+          Layer.succeed(References.MinimumLogLevel, "Debug"),
+          yield* telemetryDebug,
+        );
+        const telemetry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(Effect.withTracer(traced.tracer), Effect.provide(debug));
+        const custom = declare({ channel: CHANNELS.custom });
+        once("notification.createCustom", () => lost);
+        const lostError = yield* telemetry(Effect.flip(stack.deploy(custom)));
+        const checkpoint = (yield* recorded(stack))!.attr;
+        const alerts = yield* telemetry(stack.deploy(custom));
+        once("notification.updateCustom", (_body, _url, real) => {
+          const reply = real();
+          fake.notifications.get("n1")!.appDeploy = false;
+          return reply;
+        });
+        const notApplied = yield* telemetry(
+          Effect.flip(
+            stack.deploy(declare({ channel: { ...CHANNELS.custom, endpoint: hook("x") } })),
+          ),
+        );
+        expect(notApplied._tag).toBe("Dokploy.NotificationWriteNotApplied");
+        yield* telemetry(stack.deploy(declare({ channel: CHANNELS.custom })));
+        yield* telemetry(stack.destroy());
+        for (const text of [
+          JSON.stringify(State.encodeState(alerts)),
+          JSON.stringify(State.encodeState(checkpoint)),
+          ...[lostError, notApplied].flatMap((error) => [
+            JSON.stringify(error),
+            String(error.message),
+          ]),
+          ...logged,
+          ...traced.spans.map(exported),
+        ]) {
+          expect(text).not.toContain(CANARY);
+        }
+        expect(traced.spans.map((span) => span.name)).toContain("Dokploy.notification.one");
+      }),
+  );
+});
+
+// Hooks called directly, for what the engine's own runs cannot show in a
+// unit test: the nuke listing.
+
+const hooks = providerOf<Notification>("Dokploy.Notification");
+
+/** Run a hook as the engine runs it, against the fake, with no state. */
+const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    inPlan,
+    Effect.provide(layer()),
+    Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+    Effect.provideService(State.State, State.InMemoryService({} as never)),
+    Effect.provideService(Stack, { name: "nuke", resources: {} } as never),
+    Effect.provideService(Stage, "test"),
+  );
+
+describe("Notification hooks", () => {
+  it.effect("lists only notifications a stack created, without a secret, for the nuke origin", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Alerts" };
+      for (const type of CHANNEL_TYPES) {
+        fake.addNotification(type, `${type}1`, {
+          name: workloadMarker(owner, "created", `${type}1`),
+          appDeploy: true,
+        });
+      }
+      fake.addNotification("ntfy", "copy", { name: workloadMarker(owner, "created", "ntfy1") });
+      fake.addNotification("ntfy", "plain", { name: "alchemy-test-plain" });
+      fake.addNotification("ntfy", "adopted", {
+        name: workloadMarker(owner, "adopted", "adopted"),
+      });
+      const listing = Effect.flatMap(hooks, (provider) => provider.list!());
+      const refused = yield* Effect.flip(provide(listing));
+      expect(refused._tag).toBe("Dokploy.NukeOriginMismatch");
+      const listed: Array<NotificationAttributes> = yield* listing.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+        ),
+        provide,
+      );
+      expect(listed.map((item) => item.notificationId).toSorted()).toEqual(
+        CHANNEL_TYPES.map((type) => `${type}1`).toSorted(),
+      );
+      expect(listed.find((item) => item.type === "email")).toMatchObject({
+        channelId: "email-email1",
+        events: { appDeploy: true },
+        settings: { smtpPort: expect.any(Number) },
+      });
+      expect(JSON.stringify(listed)).not.toContain(NOTIFY_CANARY);
+      const nuke = (output: NotificationAttributes) =>
+        Effect.flatMap(hooks, (provider) =>
+          provider.delete({
+            id: "Alerts",
+            fqn: "Alerts",
+            instanceId: "i",
+            olds: {} as never,
+            output,
+            session: {} as never,
+            bindings: [],
+            force: true,
+          } as never),
+        ).pipe(provide);
+      const ntfy1 = listed.find((item) => item.notificationId === "ntfy1")!;
+      const moved = yield* Effect.flip(nuke({ ...ntfy1, channelId: "ntfy-elsewhere" }));
+      expect(moved).toMatchObject({ reason: "channel" });
+      expect(fake.notifications.has("ntfy1")).toBe(true);
+      for (const item of listed) yield* nuke(item);
+      expect([...fake.notifications.keys()].toSorted()).toEqual(["adopted", "copy", "plain"]);
+      for (const type of CHANNEL_TYPES) {
+        expect(JSON.stringify(fake.channels.get(`${type}-${type}1`))).not.toContain(NOTIFY_CANARY);
+      }
+    }),
+  );
+});
