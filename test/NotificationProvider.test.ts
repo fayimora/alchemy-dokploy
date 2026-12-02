@@ -382,8 +382,9 @@ describe("Notification updates", () => {
       const error = yield* Effect.flip(stack.deploy(declare()));
       delete fake.intercepts["notification.one"];
       expect(error).toMatchObject({
-        _tag: "Dokploy.NotificationAbsenceNotConfirmed",
-        notificationId: "n1",
+        _tag: "Dokploy.AbsenceNotConfirmed",
+        object: "notification",
+        id: "n1",
       });
       expect(fake.writes()).toHaveLength(2);
     }),
@@ -1352,6 +1353,34 @@ const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 
 describe("Notification hooks", () => {
+  it.effect("fails a write to a notification gone since the plan as gone", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const output: NotificationAttributes = {
+        notificationId: "gone",
+        type: "ntfy",
+        channelId: "ntfy-gone",
+        events: (yield* checkProps(props())).events,
+        settings: {},
+        target: stamp,
+        markerValue: "alchemy-test-marker",
+      };
+      const error = yield* Effect.flatMap(hooks, (provider) =>
+        provider.reconcile({
+          ...diffArgs(output, props()),
+          bindings: [],
+          session: undefined as never,
+        }),
+      ).pipe(provide, Effect.flip);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ObjectGone",
+        object: "notification",
+        id: "gone",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
   it.effect("asks Dokploy once per plan whether a notification exists", () =>
     Effect.gen(function* () {
       fake.reset();

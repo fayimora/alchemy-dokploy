@@ -17,6 +17,7 @@ import { Data, Effect, Redacted, Result } from "effect";
 import * as SshKeyApi from "./api/sshKey.ts";
 import * as UserApi from "./api/user.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
+import { ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { readInventory, sshKeyUsers } from "./internal/References.ts";
@@ -883,7 +884,7 @@ const converge = Effect.fn(function* (input: {
   const expected = workloadMarker(input.owner, "created", sshKeyId);
   const readLive = Effect.flatMap(findKey(sshKeyId), (live) =>
     live === undefined
-      ? Effect.fail(new SshKeyApi.SshKeyNotFound({ sshKeyId }))
+      ? Effect.fail(new ObjectGone({ object: "ssh-key", id: sshKeyId, replaceable: true }))
       : Effect.succeed(live),
   );
   const live = yield* readLive;

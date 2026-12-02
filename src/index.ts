@@ -402,10 +402,8 @@ export {
 export { CertificateInputRefused, CertificateNotFound } from "./api/certificate.ts";
 export {
   Notification,
-  NotificationAbsenceNotConfirmed,
   NotificationCreateUnconfirmed,
   NotificationDeleteUnconfirmed,
-  NotificationGone,
   NotificationInvalidProps,
   NotificationOwnershipAmbiguous,
   NotificationOwnershipChanged,

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
@@ -9,6 +8,7 @@ import { Data, Effect, Result } from "effect";
 import * as NotificationApi from "./api/notification.ts";
 import type { ChannelType, Event } from "./api/notification.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
+import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import {
   checkChannel,
   checkKnownChannel,
@@ -283,32 +283,6 @@ export class NotificationRepairNeedsDeploy extends Data.TaggedError(
   }
 }
 
-/**
- * The notification the state records no longer exists. Deploy again: the
- * plan then replaces it.
- */
-export class NotificationGone extends Data.TaggedError("Dokploy.NotificationGone")<{
-  readonly notificationId: string;
-}> {
-  override get message() {
-    return `Dokploy notification ${this.notificationId}, which the state records, no longer exists. Deploy again: the plan then replaces it with a new notification.`;
-  }
-}
-
-/**
- * A read of the notification said it is gone, and the list of every
- * notification still shows it. Nothing is planned on either answer.
- */
-export class NotificationAbsenceNotConfirmed extends Data.TaggedError(
-  "Dokploy.NotificationAbsenceNotConfirmed",
-)<{
-  readonly notificationId: string;
-}> {
-  override get message() {
-    return `Dokploy reported notification ${this.notificationId} as missing, but its list still shows it, so nothing was planned for it. Run the deploy again.`;
-  }
-}
-
 /** The state at this logical id records another resource type. Nothing was changed. */
 export class NotificationTypeChanged extends Data.TaggedError("Dokploy.NotificationTypeChanged")<{
   readonly fqn: string;
@@ -492,36 +466,21 @@ const toAttributes = (
   target,
 });
 
-/**
- * Whether the notification exists. A read that finds it settles it; one
- * that reports it gone is checked against the list of every notification,
- * which has no 404 to misread. Kept for the deploy plan and its apply, so
- * every `diff` of one plan gets the same answer.
- */
+/** Whether the notification exists, with a reported absence confirmed by the list of every notification. */
 const notificationExists = (recorded: NotificationAttributes) =>
-  Effect.gen(function* () {
-    if ((yield* findNotification(recorded.notificationId)) !== undefined) return true;
-    const listed = (yield* NotificationApi.all()).some(
-      (row) => row.notificationId === recorded.notificationId,
-    );
-    if (listed) {
-      return yield* new NotificationAbsenceNotConfirmed({
-        notificationId: recorded.notificationId,
-      });
-    }
-    return false;
-  }).pipe(
-    cached(
-      JSON.stringify([
-        "exists",
-        "notification",
-        recorded.target.origin,
-        recorded.target.organizationId,
-        recorded.target.instanceId,
-        recorded.notificationId,
-      ]),
+  confirmedExists(
+    "notification",
+    recorded.target,
+    recorded.notificationId,
+    Effect.map(findNotification(recorded.notificationId), (live) => live !== undefined),
+    Effect.map(NotificationApi.all(), (rows) =>
+      rows.some((row) => row.notificationId === recorded.notificationId),
     ),
   );
+
+/** The notification is gone; a deploy replaces it. */
+const gone = (notificationId: string) =>
+  new ObjectGone({ object: "notification", id: notificationId, replaceable: true });
 
 /**
  * Turn every event off and overwrite the channel's secrets with fixed
@@ -627,9 +586,7 @@ const converge = Effect.fn(function* (input: {
   const target = yield* Target;
   const expected = workloadMarker(input.owner, "created", notificationId);
   const readLive = Effect.flatMap(findNotification(notificationId), (live) =>
-    live === undefined
-      ? Effect.fail(new NotificationGone({ notificationId }))
-      : Effect.succeed(live),
+    live === undefined ? Effect.fail(gone(notificationId)) : Effect.succeed(live),
   );
   const live = yield* readLive;
   if (!witnessed(live.name, current, expected)) {
@@ -676,7 +633,7 @@ const converge = Effect.fn(function* (input: {
 const observe = Effect.fn(function* (fqn: string, recorded: NotificationAttributes) {
   const { notificationId } = recorded;
   const live = yield* findNotification(notificationId);
-  if (live === undefined) return yield* new NotificationGone({ notificationId });
+  if (live === undefined) return yield* gone(notificationId);
   const expected = workloadMarker(yield* currentOwner(fqn), "created", notificationId);
   if (!witnessed(live.name, recorded, expected)) {
     return yield* new NotificationOwnershipChanged({ notificationId, reason: "name" });

@@ -1497,6 +1497,21 @@ const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 
 describe("SshKey hooks", () => {
+  it.effect("fails a write to a key gone since the plan as gone", () =>
+    Effect.gen(function* () {
+      reset();
+      const error = yield* Effect.flatMap(hooks, (provider) =>
+        provider.reconcile({
+          ...diffArgs(existingKey, { name: existingKey.name }),
+          bindings: [],
+          session: undefined as never,
+        }),
+      ).pipe(provide, Effect.flip);
+      expect(error).toMatchObject({ _tag: "Dokploy.ObjectGone", object: "ssh-key", id: "key1" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
   it.effect("lists only keys a stack created, and only for the nuke origin", () =>
     Effect.gen(function* () {
       reset();
