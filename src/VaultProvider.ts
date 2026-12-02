@@ -262,14 +262,15 @@ export class VaultProviderOwnershipChanged extends Data.TaggedError(
 
 /**
  * The provider has another name than the one declared, and this deploy
- * resumes it after a destroy that did not finish, which the engine does
- * instead of replacing it. Nothing was changed.
+ * updates it instead of replacing it: the name was not known when the
+ * deploy was planned, or the deploy resumes a destroy that did not finish.
+ * Nothing was changed.
  */
 export class VaultProviderNameChanged extends Data.TaggedError("Dokploy.VaultProviderNameChanged")<{
   readonly vaultProviderId: string;
 }> {
   override get message() {
-    return `Dokploy vault provider ${this.vaultProviderId} has another name than the one declared, which changes only by replacing it, and this deploy resumes it after a destroy that did not finish. Nothing was changed. Deploy it with the name it has, then change the name in a later deploy.`;
+    return `Dokploy vault provider ${this.vaultProviderId} has another name than the one declared, which changes only by replacing it, and this deploy did not plan a replacement: the name was not known when it was planned, or it resumes a destroy that did not finish. Nothing was changed. Deploy again once the name is known, or, after a destroy that did not finish, deploy it with the name it has first.`;
   }
 }
 
@@ -863,11 +864,6 @@ const converge = Effect.fn(function* (input: {
   if (!witnessed(live.name, current, desired.name)) {
     return yield* new VaultProviderOwnershipChanged({ vaultProviderId });
   }
-  // The engine resumes a provider it was deleting with the props declared
-  // now, even where every other run would replace it.
-  if (current.name !== undefined && current.name !== desired.name) {
-    return yield* new VaultProviderNameChanged({ vaultProviderId });
-  }
   if (live.name !== desired.name) {
     // A taken name fails the write with a 500 that quotes the credential.
     const holder = (yield* VaultApi.all()).find(
@@ -919,8 +915,11 @@ export const VaultProviderProvider = () =>
       }
       if (recorded.vaultProviderId === undefined) return undefined;
       const replace = { action: "replace" } as const;
+      // A name not known yet is no change: the update refuses one that
+      // resolves to another, before any write. The name state records is
+      // compared, so the next deploy replaces after such a refusal.
       const name = (news as { readonly name?: unknown }).name;
-      if (!isResolved(name) || name !== olds.name) return replace;
+      if (isResolved(name) && name !== (recorded.name ?? olds.name)) return replace;
       if (!(yield* providerExists(stamp, recorded.vaultProviderId))) return replace;
       if (desired === undefined) return undefined;
       const live = yield* findProvider(recorded.vaultProviderId);
@@ -989,6 +988,12 @@ export const VaultProviderProvider = () =>
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
+      // A name changes only by a replacement. The engine updates instead
+      // when the name was not known at plan, and when it resumes a provider
+      // it was deleting.
+      if (recorded?.name !== undefined && recorded.name !== desired.name) {
+        return yield* new VaultProviderNameChanged({ vaultProviderId: recorded.vaultProviderId });
+      }
       yield* admit(stamp);
       yield* checkAssigned(desired.assignments);
       yield* checkAuthority(

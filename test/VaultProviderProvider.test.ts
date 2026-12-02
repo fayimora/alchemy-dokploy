@@ -2,7 +2,9 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
+import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
@@ -381,6 +383,74 @@ describe("VaultProvider names", () => {
       ]) {
         expect(text).not.toContain(CANARY);
       }
+    }),
+  );
+});
+
+describe("VaultProvider name not known when planned", () => {
+  /**
+   * A resource with no diff, whose attributes are therefore not known while
+   * a deploy that changes its description is planned.
+   */
+  type Upstream = Resource<
+    "Test.Upstream",
+    { readonly description: string },
+    { readonly description: string },
+    never,
+    Providers
+  >;
+  const Upstream = Resource<Upstream>("Test.Upstream");
+  const UpstreamProvider = () =>
+    Provider.succeed(Upstream, {
+      reconcile: ({ news }) => Effect.succeed({ description: news.description }),
+      delete: () => Effect.void,
+    });
+
+  const { test: upstreamTest } = Test.make({
+    providers: Layer.effect(Providers, Provider.collection([VaultProvider, Upstream])).pipe(
+      Layer.provide(Layer.mergeAll(VaultProviderProvider(), UpstreamProvider())),
+      Layer.provideMerge(Target.layer),
+      Layer.provideMerge(fake.layer),
+    ) as never,
+  });
+
+  /** `Vault`, whose name resolves to `name` once `Upstream`'s description does. */
+  const named = (description: string, name: string) =>
+    Effect.gen(function* () {
+      const upstream = yield* Upstream("Upstream", { description });
+      const resolved = Output.map(upstream.description, () => name);
+      return yield* declare({ name: resolved as unknown as string });
+    });
+
+  upstreamTest.provider("updates a provider whose name resolves to what state records", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(named("first", "alchemy-test-vault"));
+      const vault = yield* stack.deploy(named("second", "alchemy-test-vault"));
+      expect(vault).toMatchObject({ vaultProviderId: "vault-1", name: "alchemy-test-vault" });
+      expect(writes()).toEqual([
+        "vaultProvider.create",
+        "vaultProvider.update",
+        "vaultProvider.update",
+      ]);
+      expect([...fake.vaults.keys()]).toEqual(["vault-1"]);
+    }),
+  );
+
+  upstreamTest.provider("refuses a name that resolves to another, before any write", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(named("first", "alchemy-test-vault"));
+      const error = yield* Effect.flip(stack.deploy(named("second", "alchemy-test-renamed")));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VaultProviderNameChanged",
+        vaultProviderId: "vault-1",
+      });
+      expect(writes()).toHaveLength(2);
+      // Now that the name is known, the plan replaces the provider.
+      const renamed = yield* stack.deploy(named("second", "alchemy-test-renamed"));
+      expect(renamed).toMatchObject({ vaultProviderId: "vault-2", name: "alchemy-test-renamed" });
+      expect([...fake.vaults.keys()]).toEqual(["vault-2"]);
     }),
   );
 });
