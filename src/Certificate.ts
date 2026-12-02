@@ -424,16 +424,16 @@ const findCertificate = (certificateId: string) =>
   );
 
 /**
- * Whether the certificate exists, read from the organization's list, which
- * has no 404 to misread. Kept for the rest of the deploy plan and its
- * apply, so every diff of it gets the same answer.
+ * The certificate's row, or `undefined` when it is gone, read from the
+ * organization's list, which has no 404 to misread. Kept for the rest of
+ * the deploy plan and its apply, so every diff of it gets the same answer.
  */
-const certificateExists = (recorded: Claimed) =>
+const listedRow = (recorded: Claimed) =>
   CertificateApi.all().pipe(
-    Effect.map((rows) => rows.some((row) => row.certificateId === recorded.certificateId)),
+    Effect.map((rows) => rows.find((row) => row.certificateId === recorded.certificateId)),
     cached(
       JSON.stringify([
-        "exists",
+        "listed",
         "certificate",
         recorded.target.origin,
         recorded.target.organizationId,
@@ -648,7 +648,7 @@ export const CertificateProvider = () =>
       const claimed = recorded as Claimed;
       // The id is stable, so a certificate that is gone is replaced, not
       // recreated by an update; there is nothing left to delete first.
-      if (!(yield* certificateExists(claimed))) return { action: "replace" as const };
+      if ((yield* listedRow(claimed)) === undefined) return { action: "replace" as const };
       const live = yield* findCertificate(claimed.certificateId);
       if (
         live === undefined ||
@@ -674,7 +674,12 @@ export const CertificateProvider = () =>
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         if (recorded.certificateId === undefined) return output;
-        return (yield* certificateExists(recorded as Claimed)) ? output : undefined;
+        // The chain Dokploy holds, so drift detection sees a changed one;
+        // the rest, the ownership witness included, is what state records.
+        const live = yield* listedRow(recorded as Claimed);
+        return live === undefined
+          ? undefined
+          : { ...(output as CertificateAttributes), chainSha256: live.certificateDataSha256 };
       }
       const certificateId = (olds as { readonly certificateId?: unknown } | undefined)
         ?.certificateId;

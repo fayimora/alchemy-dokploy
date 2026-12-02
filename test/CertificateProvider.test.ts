@@ -712,16 +712,19 @@ describe("Certificate interrupted creates and writes", () => {
   );
 });
 
-describe("Certificate drift repair", () => {
-  const repair = (stack: ScratchStack) =>
-    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+/** Run a drift pass over the state of `stack`, as the CLI does. */
+const drift = (run: typeof Drift.detect | typeof Drift.repair) => (stack: ScratchStack) =>
+  run({ name: stack.name, stage: stack.stage }).pipe(
+    Effect.provide(stack.state),
+    Effect.provide(layer()),
+    Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+    Effect.provideService(Stage, stack.stage),
+    inPlan,
+  );
+const repair = drift(Drift.repair);
+const detect = drift(Drift.detect);
 
+describe("Certificate drift repair", () => {
   test.provider("creates nothing it cannot record, so a deploy makes one certificate", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -776,6 +779,23 @@ describe("Certificate and the domains it serves", () => {
       yield* stack.destroy();
       expect(domains.size).toBe(0);
       expect(fake.certificates.size).toBe(0);
+    }),
+  );
+
+  test.provider("detects a chain changed in the dashboard, and no drift on the domain", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(served(pairOf(first)));
+      const actions = (result: Drift.DriftResult) =>
+        Object.fromEntries(Object.values(result.resources).map((row) => [row.fqn, row.action]));
+      expect(actions(yield* detect(stack))).toEqual({ Tls: "unchanged", Web: "unchanged" });
+      fake.certificates.get("cert1")!.certificateData = second.certificate;
+      expect(actions(yield* detect(stack))).toEqual({ Tls: "drifted", Web: "unchanged" });
+      fake.sent.length = 0;
+      yield* repair(stack);
+      expect(fake.writes()).toEqual(["certificates.update"]);
+      expect(fake.certificates.get("cert1")!.certificateData).toBe(first.certificate);
+      expect(fake.count("domain.update")).toBe(0);
     }),
   );
 });

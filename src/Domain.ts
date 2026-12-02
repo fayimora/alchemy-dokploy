@@ -577,7 +577,10 @@ export const DomainProvider = () =>
       if (output !== undefined) {
         const live = yield* findDomain(output.domainId);
         if (live === undefined) return undefined;
-        return toAttributes(live, output);
+        // The revision the last write was for is only in state.
+        return output.certificateRevision === undefined
+          ? toAttributes(live, output)
+          : { ...toAttributes(live, output), certificateRevision: output.certificateRevision };
       }
       // A domain has no marker, so nothing proves who made a domain the
       // state does not record, even one with these exact props: an
