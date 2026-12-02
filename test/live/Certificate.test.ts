@@ -49,22 +49,26 @@ const pairOf = (pair: SelfSigned, chain = pair.certificate) => ({
 });
 
 /**
- * Remove the certificates whose leaf names only made-up test hosts: the
- * shared leftover sweep does not know certificates.
+ * Remove what this run left, as the shared leftover sweep does not know
+ * certificates: each certificate `markers` records, by id, while its name
+ * still holds that marker, and any whose leaf names only `host`, this
+ * run's random host, such as one a create whose answer was lost made.
  */
-const removeTestCertificates = Effect.gen(function* () {
-  const rows = (yield* served()).filter(
-    (row) =>
-      row.leaf !== undefined &&
-      row.leaf.names.length > 0 &&
-      row.leaf.names.every((name) => name.startsWith(TEST_PREFIX) && name.endsWith(".invalid")),
-  );
-  yield* Effect.forEach(rows, (row) =>
-    CertificateApi.remove(row.certificateId).pipe(
-      Effect.catchTag("Dokploy.CertificateNotFound", () => Effect.void),
-    ),
-  );
-});
+const removeLeftovers = (host: string, markers: ReadonlyMap<string, string>) =>
+  Effect.gen(function* () {
+    const rows = (yield* served()).filter(
+      (row) =>
+        markers.get(row.certificateId) === row.name ||
+        (row.leaf !== undefined &&
+          row.leaf.names.length > 0 &&
+          row.leaf.names.every((name) => name === host)),
+    );
+    yield* Effect.forEach(rows, (row) =>
+      CertificateApi.remove(row.certificateId).pipe(
+        Effect.catchTag("Dokploy.CertificateNotFound", () => Effect.void),
+      ),
+    );
+  });
 
 /** A project with one application, made outside the stack, removed whatever happens. */
 const withOutsideApplication = <A, E, R>(body: (applicationId: string) => Effect.Effect<A, E, R>) =>
@@ -105,6 +109,7 @@ test.provider(
       const first = selfSigned([host]);
       const second = selfSigned([host]);
       const intermediate = selfSigned([`${TEST_PREFIX}intermediate.invalid`]);
+      const markers = new Map<string, string>();
 
       const declared = (pair: ReturnType<typeof pairOf>) =>
         Effect.gen(function* () {
@@ -132,6 +137,7 @@ test.provider(
       return yield* Effect.gen(function* () {
         // The new pair is created before the domain that makes Traefik load it.
         const created = yield* stack.deploy(declared(pairOf(first)));
+        markers.set(created.certificate.certificateId, created.certificate.markerValue!);
         expect(created.certificate).toMatchObject({
           names: [host],
           fingerprint: first.fingerprint,
@@ -196,7 +202,7 @@ test.provider(
             _tag: "Dokploy.CertificateNotFound",
           },
         );
-      }).pipe(Effect.ensuring(removeTestCertificates.pipe(Effect.orDie)));
+      }).pipe(Effect.ensuring(removeLeftovers(host, markers).pipe(Effect.orDie)));
     }),
   LIVE_TIMEOUT,
 );
