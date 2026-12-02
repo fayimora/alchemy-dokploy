@@ -731,6 +731,31 @@ describe("Notification refusals before any write", () => {
       { channel: { ...CHANNELS.custom, headers: Redacted.make({ a: 1 } as never) } },
       "channel.headers",
     ],
+    [
+      "a header value with a line break",
+      {
+        channel: {
+          ...CHANNELS.custom,
+          headers: Redacted.make({ Authorization: `Bearer ${CANARY}\r\nX-Injected: 1` }),
+        },
+      },
+      "channel.headers",
+    ],
+    [
+      "a header value with a character beyond Latin-1",
+      {
+        channel: {
+          ...CHANNELS.custom,
+          headers: Redacted.make({ Authorization: `${CANARY}\u2028` }),
+        },
+      },
+      "channel.headers",
+    ],
+    [
+      "a header name that is no token",
+      { channel: { ...CHANNELS.custom, headers: Redacted.make({ [`X ${CANARY}`]: "1" }) } },
+      "channel.headers",
+    ],
   ] as const) {
     test.provider(`refuses ${title}`, (stack) =>
       Effect.gen(function* () {

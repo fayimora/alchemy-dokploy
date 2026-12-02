@@ -246,6 +246,20 @@ const isPlainUrl = (value: unknown) => {
   return (protocol === "http:" || protocol === "https:") && username === "" && password === "";
 };
 
+/**
+ * Whether `fetch` takes every header of `map`. Its error quotes the
+ * refused value, so the error is dropped.
+ */
+const isSendable = (map: Readonly<Record<string, string>>) => {
+  try {
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(map)) headers.append(name, value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Why `value` does not fit `spec`, or `undefined` when it does. */
 const refusal = (spec: FieldSpec, value: unknown): string | undefined => {
   const { kind } = spec;
@@ -284,9 +298,12 @@ const refusal = (spec: FieldSpec, value: unknown): string | undefined => {
         : "must be a Redacted http or https URL without a user name or password.";
     case "headers": {
       const map = Redacted.isRedacted(value) ? Redacted.value(value) : undefined;
-      return isRecord(map) && Object.values(map).every((item) => typeof item === "string")
+      if (!isRecord(map) || !Object.values(map).every((item) => typeof item === "string")) {
+        return "must be a Redacted map of header names to strings.";
+      }
+      return isSendable(map as Record<string, string>)
         ? undefined
-        : "must be a Redacted map of header names to strings.";
+        : "must hold only header names and values an HTTP request can carry.";
     }
   }
 };
