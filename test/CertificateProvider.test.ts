@@ -70,11 +70,29 @@ const domainRoutes: Record<string, (body: any, url: URL) => Reply> = {
   },
 };
 
-// The organizations the user belongs to.
-const instance = { organizations: ["org-1"] };
+// The rest of what the instance's Traefik routes, and the user's organizations.
+const instance = {
+  organizations: ["org-1"],
+  panelHost: null as string | null,
+  previews: new Map<string, Array<{ domainId: string; host: string }>>(),
+};
 const instanceRoutes: Record<string, (body: any, url: URL) => Reply> = {
   "organization.all": () =>
     ok(instance.organizations.map((id) => ({ id, name: id, members: [{ role: "owner" }] }))),
+  "previewDeployment.all": (_body, url) => {
+    const applicationId = url.searchParams.get("applicationId") ?? "";
+    if (!fake.applications.has(applicationId)) {
+      return refusal("previewDeployment.all", 404, "Service not found");
+    }
+    return ok(
+      (instance.previews.get(applicationId) ?? []).map((domain, index) => ({
+        previewDeploymentId: `pv${index}`,
+        applicationId,
+        domain: domainRow(domain.domainId, domain.host, { previewDeploymentId: `pv${index}` }),
+      })),
+    );
+  },
+  "settings.getWebServerSettings": () => ok({ id: "instance-1", host: instance.panelHost }),
 };
 
 const fake = fakeCertificate({ ...domainRoutes, ...instanceRoutes });
@@ -93,6 +111,8 @@ const reset = () => {
   fake.reset();
   domains.clear();
   instance.organizations = ["org-1"];
+  instance.panelHost = null;
+  instance.previews.clear();
 };
 
 const first = selfSigned([HOST]);
@@ -380,6 +400,31 @@ describe("Certificate create, update and destroy", () => {
         yield* stack.destroy();
         expect(fake.certificates.size).toBe(0);
       }),
+  );
+
+  test.provider("refuses a delete while it serves a preview domain or the panel's host", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.addApplication("a1");
+      instance.previews.set("a1", [{ domainId: "pd1", host: HOST }]);
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.CertificateInUse",
+        domains: [{ domainId: "pd1", host: HOST }],
+      });
+      instance.previews.clear();
+      instance.panelHost = HOST;
+      const panel = yield* destroyFailure(stack);
+      expect(panel).toMatchObject({
+        _tag: "Dokploy.CertificateInUse",
+        domains: [{ domainId: null, host: HOST }],
+      });
+      expect(panel.message).toContain(`${HOST} (the Dokploy panel)`);
+      expect(fake.certificates.has("cert1")).toBe(true);
+      instance.panelHost = null;
+      yield* stack.destroy();
+      expect(fake.certificates.size).toBe(0);
+    }),
   );
 
   test.provider(

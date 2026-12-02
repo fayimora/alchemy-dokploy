@@ -16,10 +16,9 @@ import {
   type Leaf,
   type ServedRow,
 } from "./internal/CertificateChain.ts";
-import { organizationCount } from "./internal/CertificateCoverage.ts";
+import { organizationCount, servedHosts } from "./internal/CertificateCoverage.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
-import * as References from "./internal/References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -119,12 +118,12 @@ export type Certificate = Resource<
  *
  * Ownership is the row's `name`, which holds the marker. Before a write
  * that changes the chain, and before a delete, the provider reads the
- * names the live leaf covers and every application and Compose domain of
- * the organization, and fails with {@link CertificateInUse} when a domain
- * it covers would be left with no certificate covering it. A certificate
- * an Alchemy stack made, or one that has expired, does not count as
- * cover. That read needs an owner's or an admin's API key, and a user in
- * only one organization
+ * names the live leaf covers, every application, Compose and preview
+ * domain of the organization and the panel's host, and fails with
+ * {@link CertificateInUse} when a host it covers would be left with no
+ * certificate covering it. A certificate an Alchemy stack made, or one
+ * that has expired, does not count as cover. That read needs an owner's
+ * or an admin's API key, and a user in only one organization
  * ({@link CertificateCoverageUnknown} otherwise). Existing certificates
  * cannot be adopted, and none is made on a remote server.
  *
@@ -241,10 +240,13 @@ export class CertificateWriteNotApplied extends Data.TaggedError(
 export class CertificateInUse extends Data.TaggedError("Dokploy.CertificateInUse")<{
   readonly certificateId: string;
   readonly action: "rotate" | "delete";
-  readonly domains: ReadonlyArray<{ readonly domainId: string; readonly host: string }>;
+  /** Each host with its domain's id; `null` for the panel's own host. */
+  readonly domains: ReadonlyArray<{ readonly domainId: string | null; readonly host: string }>;
 }> {
   override get message() {
-    const list = this.domains.map((domain) => `${domain.host} (${domain.domainId})`).join(", ");
+    const list = this.domains
+      .map((domain) => `${domain.host} (${domain.domainId ?? "the Dokploy panel"})`)
+      .join(", ");
     const what =
       this.action === "rotate"
         ? "The new certificate would not cover"
@@ -486,12 +488,12 @@ const fallback = (row: ServedRow, now: number, stays: string | undefined) =>
 /**
  * Fail with {@link CertificateInUse} when changing the chain of
  * `certificateId` to one whose leaf covers `kept` (none, for a delete)
- * would leave a domain of the organization with no certificate covering
- * its host. Reads the leaves Dokploy holds now and every application and
- * Compose domain, whatever its HTTPS setting or resolver: Traefik serves a
- * certificate by SNI alone. Only a {@link fallback} counts as another
- * certificate, and `stays`, the certificate a stray is deleted next to,
- * counts too.
+ * would leave a host Traefik routes for the organization with no
+ * certificate covering it. Reads the leaves Dokploy holds now and every
+ * application, Compose and preview domain and the panel's host, whatever
+ * its HTTPS setting or resolver: Traefik serves a certificate by SNI
+ * alone. Only a {@link fallback} counts as another certificate, and
+ * `stays`, the certificate a stray is deleted next to, counts too.
  *
  * Fails with {@link CertificateCoverageUnknown} when the user belongs to
  * several organizations, whose domains this key cannot read, or when the
@@ -519,8 +521,7 @@ const checkCoverage = Effect.fn(function* (
   const others = rows
     .filter((row) => row.certificateId !== certificateId && fallback(row, now, stays))
     .flatMap((row) => row.leaf!.names);
-  const inventory = yield* References.readInventory();
-  const losing = References.domains(inventory).filter(
+  const losing = (yield* servedHosts()).filter(
     (domain) =>
       covers(own.names, domain.host) && !covers(kept, domain.host) && !covers(others, domain.host),
   );
