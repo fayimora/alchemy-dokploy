@@ -247,13 +247,17 @@ const isPlainUrl = (value: unknown) => {
 };
 
 /**
- * Whether `fetch` takes every header of `map`. Its error quotes the
- * refused value, so the error is dropped.
+ * Whether `fetch` takes every header of `map` as it is. `Headers` strips a
+ * line break at either end of a value before it checks it, so a raw one is
+ * refused first. Its error quotes the refused value, so the error is dropped.
  */
 const isSendable = (map: Readonly<Record<string, string>>) => {
   try {
     const headers = new Headers();
-    for (const [name, value] of Object.entries(map)) headers.append(name, value);
+    for (const [name, value] of Object.entries(map)) {
+      if (/[\r\n]/.test(name) || /[\r\n]/.test(value)) return false;
+      headers.append(name, value);
+    }
     return true;
   } catch {
     return false;

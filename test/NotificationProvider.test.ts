@@ -812,6 +812,16 @@ describe("Notification refusals before any write", () => {
       "channel.headers",
     ],
     [
+      "a header value ending in a line break",
+      {
+        channel: {
+          ...CHANNELS.custom,
+          headers: Redacted.make({ Authorization: `Bearer ${CANARY}\n` }),
+        },
+      },
+      "channel.headers",
+    ],
+    [
       "a header value with a character beyond Latin-1",
       {
         channel: {
