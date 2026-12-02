@@ -378,7 +378,8 @@ export interface ConnectionKind<Props, Desired, Row extends TypedRow, F extends 
    */
   readonly authority?: (row: Row, desired: Desired) => ReadonlyArray<string>;
   readonly typedIdOf: (row: GitProviderApi.GitProviderRow) => string | undefined;
-  readonly create: (desired: Desired, name: string, authId: string) => Api<unknown>;
+  /** Create the connection; the typed id when Dokploy answers it. */
+  readonly create: (desired: Desired, name: string, authId: string) => Api<string | void>;
   readonly one: (typedId: string) => Api<Row, GitProviderApi.GitConnectionNotFound>;
   readonly write: (
     desired: Desired,
@@ -803,6 +804,15 @@ export const connectionProvider = <
               return yield* refused;
             }
             return yield* new GitConnectionCreateUnconfirmed({ provider, fqn });
+          }
+          // Where Dokploy answers the typed id, the row found must be that one.
+          const answered = Result.isSuccess(sent) ? sent.success : undefined;
+          if (typeof answered === "string" && answered !== found.typedId) {
+            return yield* new GitConnectionOwnershipChanged({
+              provider,
+              gitProviderId: found.gitProviderId,
+              reason: "identity",
+            });
           }
         }
         // Both ids are in state before the marker replaces the token in the

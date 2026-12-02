@@ -295,12 +295,25 @@ describe("GiteaConnection interruptions", () => {
   test.provider("keeps the token in state before the create is sent", (stack) =>
     Effect.gen(function* () {
       fake.reset();
-      once("gitea.create", () => lost);
+      let held: Row | undefined;
+      // The state row as it is while the create request is open.
+      once(
+        "gitea.create",
+        () =>
+          recorded(stack).pipe(
+            Effect.provide(stack.state),
+            Effect.map((row) => {
+              held = row;
+              return lost;
+            }),
+          ) as never,
+      );
       const error = yield* Effect.flip(stack.deploy(declare()));
       expect(error._tag).toBe("Dokploy.GitConnectionCreateUnconfirmed");
-      const attr = (yield* recorded(stack))!.attr;
-      expect(attr.gitProviderId).toBeUndefined();
+      const attr = held!.attr;
+      expect(attr).toEqual({ attempt: attr.attempt, target: stamp });
       expect(attemptOf(attr.attempt)).toMatch(TOKEN);
+      expect((yield* recorded(stack))!.attr).toEqual(attr);
       yield* stack.deploy(declare());
       expect(fake.bodies("gitea.create").map((body) => body.name)).toEqual([
         attemptOf(attr.attempt),
@@ -364,6 +377,51 @@ describe("GiteaConnection interruptions", () => {
       expect(created.giteaId).toBe("gitea1");
       expect(fake.count("gitea.create")).toBe(1);
       expect([...fake.typed.gitea.keys()]).toEqual(["gitea1"]);
+    }),
+  );
+
+  const lostCreates: ReadonlyArray<
+    readonly ["gitlab" | "bitbucket", () => Effect.Effect<unknown, never, Providers>]
+  > = [
+    ["gitlab", () => GitLabConnection("Git", gitlab())],
+    ["bitbucket", () => BitbucketConnection("Git", bitbucket())],
+  ];
+  for (const [provider, declaration] of lostCreates) {
+    test.provider(`claims the ${provider} connection a lost create made, by its token`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        once(`${provider}.create`, (body, url, real) => {
+          real();
+          once("gitProvider.getAll", () => refusal("gitProvider.getAll", 400, "stopped"));
+          return lost;
+        });
+        yield* Effect.flip(stack.deploy(declaration()));
+        expect(fake.shared.get(`gp-${provider}1`)!.name).toMatch(TOKEN);
+        const created = yield* stack.deploy(declaration());
+        expect(created).toMatchObject({
+          gitProviderId: `gp-${provider}1`,
+          markerValue: markerOf(stack, `gp-${provider}1`),
+        });
+        expect(fake.count(`${provider}.create`)).toBe(1);
+        expect(fake.typed[provider].size).toBe(1);
+      }),
+    );
+  }
+
+  test.provider("claims no row other than the typed id Gitea answered", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("gitea.create", (body, url, real) => {
+        real();
+        return ok({ giteaId: "gitea-other", clientId: null, giteaUrl: body.giteaUrl });
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.GitConnectionOwnershipChanged",
+        gitProviderId: "gp-gitea1",
+        reason: "identity",
+      });
+      expect(fake.writes()).toEqual(["gitea.create"]);
     }),
   );
 
