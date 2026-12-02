@@ -349,7 +349,9 @@ type Inspected =
   | { readonly kind: "service"; readonly service: Service; readonly name: string }
   | { readonly kind: "task"; readonly spec: Omit<TaskSpec, "taskId"> }
   | { readonly kind: "nothing" }
-  // An image, a container or anything else `docker inspect` finds by that name.
+  // An image tagged `<name>:latest`, as a build tags one with the app name.
+  | { readonly kind: "image" }
+  // A container or anything else `docker inspect` finds by that name.
   | { readonly kind: "other" };
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -395,7 +397,11 @@ const inspect = (containerId: string) =>
           })),
         );
       }
-      return Effect.succeed({ kind: "other" });
+      return Effect.succeed(
+        Array.isArray(body.RepoTags) && body.RepoTags.includes(`${containerId}:latest`)
+          ? { kind: "image" }
+          : { kind: "other" },
+      );
     }),
   );
 
@@ -689,12 +695,13 @@ export interface ServiceQuery {
  * full `ID` is, or starts with, the id asked for. A service found must carry
  * the application id in its {@link OWNER_LABEL} label, or the resolution
  * fails with {@link ServiceOwnershipUnclear}. Absence is concluded only
- * when the name inspects as nothing and no task is listed, and either the
- * provider created the application and never deployed it, or the listing
- * worked, which its entry for Dokploy's own service `dokploy` shows, and
- * has no entry for the name. The listing drops every name that starts
- * `dokploy-`, so such a name is never absent. Every other miss is
- * `Unverifiable`.
+ * when no task is listed, and either the provider created the application
+ * and never deployed it and the name inspects as nothing, or the listing
+ * worked, which its entry for Dokploy's own service `dokploy` shows, has
+ * no entry for the name, and the name inspects as nothing or as the image
+ * `<appName>:latest`, which a build tags before it pushes. The listing
+ * drops every name that starts `dokploy-`, so such a name is never absent.
+ * Every other miss is `Unverifiable`.
  */
 export const resolveService = (input: ServiceQuery) =>
   Effect.gen(function* () {
@@ -744,9 +751,11 @@ export const resolveService = (input: ServiceQuery) =>
       if (service !== undefined) return yield* found(service);
       return { _tag: "Unverifiable", reason: "id-mismatch" } satisfies ServiceResolution;
     }
+    // A build tags the image before it pushes it and creates the service,
+    // so a push that failed leaves the name inspecting as the image.
     if (
       named.length === 0 &&
-      byName.kind === "nothing" &&
+      (byName.kind === "nothing" || byName.kind === "image") &&
       listed.length === 0 &&
       !appName.startsWith("dokploy-") &&
       listing.some((line) => line.Name === "dokploy")

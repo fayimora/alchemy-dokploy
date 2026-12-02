@@ -381,11 +381,12 @@ describe("Application reconcile", () => {
     "writes nothing for a port move when the service can be neither found nor shown absent",
     () =>
       Effect.gen(function* () {
-        // A built Git image answers for the name, and no task or listing
-        // leads to the service.
+        // A built Git image answers for the name, no task leads to the
+        // service, and the listing shows nothing, not even Dokploy's own.
         const fake = instance({
           ...routes(),
           "docker.getConfig": ok({ RepoTags: [`${output.appName}:latest`] }),
+          "swarm.getNodeApps": ok([]),
         });
         const error = yield* Effect.flip(
           reconcile(output, { ...props, ports: [{ published: 30080, target: 8080 }] }).pipe(
@@ -411,7 +412,12 @@ describe("Application reconcile", () => {
     ["is another application's", swarmService(0, [], null), "Dokploy.ServiceOwnershipUnclear"],
   ] as const)("writes nothing, not even a description, when the service %s", ([, answer, tag]) =>
     Effect.gen(function* () {
-      const fake = instance({ ...routes(), "docker.getConfig": ok(answer) });
+      // A listing that shows nothing, not even Dokploy's own, proves nothing.
+      const fake = instance({
+        ...routes(),
+        "docker.getConfig": ok(answer),
+        "swarm.getNodeApps": ok([]),
+      });
       const error = yield* Effect.flip(
         reconcile(output, { ...props, description: "new" }).pipe(provide(fake)),
       );
@@ -1552,6 +1558,31 @@ describe("Application sources", () => {
     }),
   );
 
+  it.effect(
+    "retries and destroys an app whose first push failed, which left its built image and no service",
+    () =>
+      Effect.gen(function* () {
+        // The build tagged the image with the app name before the push was
+        // refused, and the listing, which works, shows no service.
+        let deleted = false;
+        const fake = instance({
+          ...routes(),
+          "application.one": () =>
+            deleted ? notFound("application.one", "Service not found") : ok(detail()),
+          "application.delete": () => {
+            deleted = true;
+            return ok({ applicationId: "a1", name: "web" });
+          },
+          "docker.getConfig": ok({ RepoTags: [BUILT] }),
+        });
+        const pushFailed = { ...output, serviceId: undefined };
+        yield* reconcile(pushFailed, { ...props, description: "new" }).pipe(provide(fake));
+        expect(written(fake.calls)).toEqual({ "application.update": 1 });
+        yield* destroy(pushFailed).pipe(provide(fake));
+        expect(written(fake.calls)).toEqual({ "application.update": 1, "application.delete": 1 });
+      }),
+  );
+
   it.live("writes the declared password again after a failed rotation is rolled back", () =>
     Effect.gen(function* () {
       const bad = `${CANARY}-bad`;
@@ -2608,9 +2639,10 @@ describe("Application adoption", () => {
       { _tag: "Dokploy.ServiceOwnershipUnclear" },
     ],
     [
-      // The name reads the built image, and no task names the service.
+      // The name reads the built image, no task names the service, and the
+      // listing shows nothing, not even Dokploy's own.
       "its service can be neither found nor shown absent",
-      { "docker.getConfig": ok({ RepoTags: [BUILT] }) },
+      { "docker.getConfig": ok({ RepoTags: [BUILT] }), "swarm.getNodeApps": ok([]) },
       { _tag: "Dokploy.ServiceUnverifiable", withheld: "writes" },
     ],
   ] as const)(
