@@ -10,6 +10,7 @@ import * as State from "alchemy/State";
 import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
 import { CHANNEL_TYPES, EVENTS, type ChannelType } from "../src/api/notification.ts";
 import {
+  HIDDEN_URL,
   PLACEHOLDER_TOKEN,
   PLACEHOLDER_URL,
   type NotificationChannel,
@@ -48,6 +49,9 @@ const { test } = Test.make({ providers: layer() as never });
 
 /** In every secret the props declare; never in attributes, errors, logs or spans. */
 const CANARY = "alchemy-test-prop-canary-3b8e";
+
+/** In a server URL's password that only the live row holds, never the declaration. */
+const LIVE_CANARY = "alchemy-test-live-canary-9c41";
 
 const secret = (label: string) => Redacted.make(`${label}-${CANARY}`);
 const hook = (label: string) => Redacted.make(`https://${label}.alchemy-test.invalid/${CANARY}`);
@@ -617,6 +621,28 @@ describe("Notification drift repair", () => {
     }),
   );
 
+  test.provider("hides a live server URL with a password, and repairs it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.channels.get("ntfy-n1")!.serverUrl =
+        `https://alchemy-test:${LIVE_CANARY}@ntfy.alchemy-test.invalid`;
+      const detected = yield* detect(stack);
+      expect(detected.resources.Alerts).toMatchObject({
+        action: "drifted",
+        attr: { settings: { serverUrl: HIDDEN_URL } },
+      });
+      expect(JSON.stringify(detected)).not.toContain(LIVE_CANARY);
+      const repaired = yield* repair(stack);
+      expect(repaired.resources.Alerts).toMatchObject({ action: "repaired" });
+      expect(JSON.stringify(repaired)).not.toContain(LIVE_CANARY);
+      expect(fake.channels.get("ntfy-n1")!.serverUrl).toBe("https://ntfy.alchemy-test.invalid");
+      expect(JSON.stringify(State.encodeState((yield* recorded(stack))!))).not.toContain(
+        LIVE_CANARY,
+      );
+    }),
+  );
+
   test.provider("reports a notification whose name changed, and writes nothing", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -991,6 +1017,21 @@ describe("Notification destroy", () => {
       expect(fake.writes()).toHaveLength(2);
       fake.notifications.get("n1")!.name = markerOf(stack);
       yield* stack.destroy();
+    }),
+  );
+
+  test.provider("overwrites a live server URL with a password before the removal", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.channels.get("ntfy-n1")!.serverUrl =
+        `https://alchemy-test:${LIVE_CANARY}@ntfy.alchemy-test.invalid`;
+      yield* stack.destroy();
+      expect(fake.bodies("notification.updateNtfy").at(-1)).toMatchObject({
+        serverUrl: PLACEHOLDER_URL,
+      });
+      expect(fake.notifications.size).toBe(0);
+      expect(JSON.stringify(fake.channels.get("ntfy-n1"))).not.toContain(LIVE_CANARY);
     }),
   );
 

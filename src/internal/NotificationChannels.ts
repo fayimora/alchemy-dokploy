@@ -363,9 +363,20 @@ export const settingsOf = (channel: Channel): ChannelSettings =>
       .map(([key]) => [key, (channel as unknown as Record<string, unknown>)[key]]),
   ) as ChannelSettings;
 
-/** A live value as a full write would have sent it: a null optional text is the empty string. */
-const normalized = (spec: FieldSpec, value: unknown) =>
-  spec.kind === "text" && spec.optional === true && value === null ? "" : value;
+/**
+ * What attributes show in place of a live server URL that is not one a
+ * write would send, since it may hold a user name and password.
+ */
+export const HIDDEN_URL = "(hidden: not an http or https URL without a user name or password)";
+
+/**
+ * A live value as a full write would have sent it: a null optional text is
+ * the empty string, and a URL a write would refuse is {@link HIDDEN_URL}.
+ */
+const normalized = (spec: FieldSpec, value: unknown) => {
+  if (spec.kind === "url" && !isPlainUrl(value)) return HIDDEN_URL;
+  return spec.kind === "text" && spec.optional === true && value === null ? "" : value;
+};
 
 /**
  * The live channel's fields that are not secrets, as a full write would
@@ -409,7 +420,8 @@ export const PLACEHOLDER_TOKEN = "alchemy-removed";
 
 /**
  * The live channel with every secret overwritten by a fixed placeholder, an
- * empty header map and no ntfy token, and every other field as it is:
+ * empty header map and no ntfy token, a hidden server URL overwritten by the
+ * placeholder URL, and every other field as it is:
  * what a write sends before the notification is removed, since Dokploy
  * keeps the channel row after the removal. `undefined` when the live row
  * has no channel of its type.
@@ -423,6 +435,7 @@ export const scrubbedChannel = (live: NotificationDetail): Channel | undefined =
     if (spec.kind === "headers") return [[key, Redacted.make({})]];
     if (spec.kind === "token")
       return spec.optional ? [] : [[key, Redacted.make(PLACEHOLDER_TOKEN)]];
+    if (spec.kind === "url" && held[key] === HIDDEN_URL) return [[key, PLACEHOLDER_URL]];
     return [[key, held[key] ?? DEFAULTS[type][key] ?? null]];
   });
   return { type, ...Object.fromEntries(fields) } as Channel;
