@@ -85,6 +85,7 @@ export const GiteaConnectionProvider = () =>
     type: "Dokploy.GiteaConnection",
     provider: "gitea",
     idKey: "giteaId",
+    urls: ["url", "internalUrl"],
     check: (props: GiteaConnectionProps, invalid) =>
       Effect.gen(function* () {
         if (OAUTH_FIELDS.some((field) => field in (props as object))) {

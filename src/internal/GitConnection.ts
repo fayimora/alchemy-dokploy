@@ -335,6 +335,8 @@ export interface ConnectionKind<Props, Desired, Row extends TypedRow, F extends 
     props: Props,
     invalid: Invalid,
   ) => Effect.Effect<Desired, GitConnectionInvalidProps | GitConnectionUnsupported>;
+  /** The props that hold URLs, which {@link checkUrl} checks. */
+  readonly urls: ReadonlyArray<string>;
   /** The managed fields the props declare. */
   readonly fields: (desired: Desired) => F;
   /** The managed fields the row holds. */
@@ -479,6 +481,20 @@ export const connectionProvider = <
       : kind.check(props, invalid);
   };
 
+  /**
+   * The props checked when they are all known, and otherwise each URL
+   * that is, so that one with a credential fails at plan, before the
+   * engine records the props of an update or a replacement.
+   */
+  const checkKnown = Effect.fn(function* (news: unknown) {
+    if (isResolved(news)) return yield* checkProps(news as Props);
+    for (const field of kind.urls) {
+      const value = (news as Record<string, unknown> | undefined)?.[field];
+      if (value !== undefined && isResolved(value)) yield* checkUrl(invalid, field, value);
+    }
+    return undefined;
+  });
+
   /** Refuse an owner or admin role or Dokploy Cloud before any write. */
   const admit = Effect.fn(function* (stamp: TargetStamp) {
     if (stamp.instanceId === undefined) {
@@ -553,6 +569,7 @@ export const connectionProvider = <
     diff: Effect.fn(function* ({ fqn, olds, news, output }: HookInput) {
       yield* renamed(fqn);
       yield* typeChanged(fqn);
+      const desired = yield* checkKnown(news);
       if (output === undefined) return undefined;
       const recorded = output as unknown as Recorded;
       const stamp = yield* (yield* Target).bind(recorded.target);
@@ -560,7 +577,6 @@ export const connectionProvider = <
       if (typedId === undefined) return undefined;
       const replace = { action: "replace" } as const;
       if (kind.replaces?.(olds as Props, news) === true) return replace;
-      const desired = isResolved(news) ? yield* checkProps(news as Props) : undefined;
       if (!(yield* exists(stamp, typedId))) return replace;
       if (desired === undefined || recorded.markerValue === undefined) return undefined;
       const live = yield* find(typedId);

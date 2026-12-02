@@ -117,6 +117,7 @@ export const GitLabConnectionProvider = () =>
     type: "Dokploy.GitLabConnection",
     provider: "gitlab",
     idKey: "gitlabId",
+    urls: ["url", "internalUrl", "redirectUri"],
     check: (props: GitLabConnectionProps, invalid) =>
       Effect.gen(function* () {
         const url = yield* checkUrl(invalid, "url", props.url);

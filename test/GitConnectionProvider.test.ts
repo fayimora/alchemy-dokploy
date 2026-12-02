@@ -660,6 +660,52 @@ describe("GitLabConnection", () => {
     );
   }
 
+  // Not the secret canary: the secret props are in state as given.
+  const URL_CANARY = "alchemy-test-url-canary-5d2e";
+  const withCredential = `https://user:${URL_CANARY}@gitlab-moved.alchemy-test.invalid`;
+  const encodedRow = (stack: ScratchStack) =>
+    Effect.map(recorded(stack), (row) => JSON.stringify(State.encodeState(row)));
+
+  test.provider("refuses a replacement URL with user info before state records it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(GitLabConnection("Git", gitlab()));
+      const before = yield* encodedRow(stack);
+      const error = yield* Effect.flip(
+        stack.deploy(GitLabConnection("Git", gitlab({ url: withCredential }))),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.GitConnectionInvalidProps", field: "url" });
+      expect(String(error.message)).not.toContain(URL_CANARY);
+      expect(yield* encodedRow(stack)).toBe(before);
+      expect(fake.writes()).toEqual(["gitlab.create", "gitlab.update"]);
+    }),
+  );
+
+  test.provider("refuses a URL with user info at plan while another prop is unknown", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(GitLabConnection("Git", gitlab()));
+      const before = yield* encodedRow(stack);
+      const error = yield* Effect.flip(
+        stack.deploy(
+          Effect.gen(function* () {
+            const upstream = yield* GiteaConnection("Upstream", gitea());
+            return yield* GitLabConnection(
+              "Git",
+              gitlab({ internalUrl: withCredential, groupName: upstream.giteaId as never }),
+            );
+          }),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.GitConnectionInvalidProps",
+        field: "internalUrl",
+      });
+      expect(yield* encodedRow(stack)).toBe(before);
+      expect(fake.writes()).toEqual(["gitlab.create", "gitlab.update"]);
+    }),
+  );
+
   test.provider("refuses a redirect URI with user info at plan", (stack) =>
     Effect.gen(function* () {
       fake.reset();

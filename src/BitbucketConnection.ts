@@ -106,6 +106,7 @@ export const BitbucketConnectionProvider = () =>
     type: "Dokploy.BitbucketConnection",
     provider: "bitbucket",
     idKey: "bitbucketId",
+    urls: [],
     check: (props: BitbucketConnectionProps, invalid) =>
       Effect.gen(function* () {
         if (!isText(props.username))
