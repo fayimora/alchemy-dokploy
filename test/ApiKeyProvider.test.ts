@@ -214,6 +214,21 @@ describe("ApiKey create", () => {
     }),
   );
 
+  test.provider(
+    "sends a rate window and maximum of 2147483647, the largest Dokploy stores",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(
+          declare({ rateLimit: { timeWindowMs: 2_147_483_647, max: 2_147_483_647 } }),
+        );
+        expect(fake.bodies("user.createApiKey")[0]).toMatchObject({
+          rateLimitTimeWindow: 2_147_483_647,
+          rateLimitMax: 2_147_483_647,
+        });
+      }),
+  );
+
   test.provider("binds a key to another organization the user belongs to", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -267,6 +282,16 @@ describe("ApiKey create", () => {
     ["a prefix of 33 characters", { prefix: "a".repeat(33) }, { field: "prefix" }],
     ["a prefix with a space", { prefix: "a b" }, { field: "prefix" }],
     ["a rate limit of zero", { rateLimit: { timeWindowMs: 1000, max: 0 } }, { field: "rateLimit" }],
+    [
+      "a rate window over 2147483647 ms",
+      { rateLimit: { timeWindowMs: 2_147_483_648, max: 1 } },
+      { field: "rateLimit" },
+    ],
+    [
+      "a rate maximum over 2147483647",
+      { rateLimit: { timeWindowMs: 1000, max: 2_147_483_648 } },
+      { field: "rateLimit" },
+    ],
     ["an empty organization id", { organizationId: "" }, { field: "organizationId" }],
   ];
   for (const [title, props, expected] of refusals) {

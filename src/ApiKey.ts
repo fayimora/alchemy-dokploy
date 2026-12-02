@@ -268,6 +268,8 @@ const DAY = 24 * 60 * 60;
 const MIN_EXPIRY = DAY;
 const MAX_EXPIRY = 365 * DAY;
 const PREFIX = /^[A-Za-z0-9_-]{1,32}$/;
+// Dokploy stores a rate limit's window and maximum in PostgreSQL integer columns.
+const MAX_INTEGER = 2_147_483_647;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -307,9 +309,14 @@ export const checkProps = Effect.fn(function* (props: ApiKeyProps) {
     rateLimit !== undefined &&
     (!isRecord(rateLimit) ||
       !isPositiveInteger(rateLimit.timeWindowMs) ||
-      !isPositiveInteger(rateLimit.max))
+      !isPositiveInteger(rateLimit.max) ||
+      rateLimit.timeWindowMs > MAX_INTEGER ||
+      rateLimit.max > MAX_INTEGER)
   ) {
-    return yield* invalid("rateLimit", "must hold a positive whole timeWindowMs and max.");
+    return yield* invalid(
+      "rateLimit",
+      `must hold a whole timeWindowMs and max, each from 1 to ${MAX_INTEGER}, the largest Dokploy stores.`,
+    );
   }
   return {
     organizationId,
