@@ -1,0 +1,170 @@
+import { isResolved } from "alchemy/Diff";
+import { Resource } from "alchemy/Resource";
+import { Effect, type Redacted } from "effect";
+import * as GitProviderApi from "./api/gitProvider.ts";
+import {
+  checkOptionalText,
+  checkSecret,
+  checkUrl,
+  connectionProvider,
+  isText,
+  type ConnectionAttributes,
+} from "./internal/GitConnection.ts";
+import type { Providers } from "./Providers.ts";
+
+export interface GitLabConnectionProps {
+  /**
+   * GitLab's URL, where people sign in to complete the connection. No user
+   * info, query or fragment. Changing it replaces the connection.
+   */
+  url: string;
+  /**
+   * The URL Dokploy clones from and calls GitLab's API at, when it differs
+   * from `url`. Changing it replaces the connection.
+   */
+  internalUrl?: string;
+  /** The GitLab OAuth application's id. Changing it replaces the connection. */
+  applicationId: string;
+  /**
+   * The OAuth application's secret. It sits in state as given, `Redacted`,
+   * unless the state store encrypts it.
+   */
+  secret: Redacted.Redacted<string>;
+  /** The OAuth application's redirect URI: Dokploy's `/api/providers/gitlab/callback`. */
+  redirectUri: string;
+  /** Only repositories of this group are listed. */
+  groupName?: string;
+}
+
+export interface GitLabConnectionAttributes extends ConnectionAttributes {
+  /** The id an application's GitLab source takes. */
+  gitlabId: string;
+  url: string;
+  internalUrl: string | null;
+  applicationId: string;
+  redirectUri: string;
+  groupName: string | null;
+  /**
+   * Whether a person had completed the OAuth step in the dashboard, which
+   * stores the tokens, when the connection was last deployed.
+   */
+  configured: boolean;
+}
+
+export type GitLabConnection = Resource<
+  "Dokploy.GitLabConnection",
+  GitLabConnectionProps,
+  GitLabConnectionAttributes,
+  never,
+  Providers
+>;
+
+/**
+ * A Dokploy connection to GitLab through a GitLab OAuth application. A new
+ * connection holds no token: it works only once a person opens it in the
+ * dashboard and completes GitLab's OAuth step, after which Dokploy refreshes
+ * the tokens itself.
+ *
+ * Changing `url`, `internalUrl` or `applicationId` replaces the
+ * connection, because Dokploy would send the tokens it holds to the new
+ * host or application; the new connection needs the OAuth step again. The
+ * connection's name in the dashboard is its ownership marker. It belongs to
+ * the API key's user. Destroy refuses while an application or Compose
+ * service uses it. Existing connections cannot be adopted. Needs an
+ * owner's or an admin's API key.
+ *
+ * @example
+ * ```typescript
+ * import * as Dokploy from "alchemy-dokploy";
+ * import { Redacted } from "effect";
+ *
+ * const gitlab = yield* Dokploy.GitLabConnection("GitLab", {
+ *   url: "https://gitlab.example.com",
+ *   applicationId: "4f1c...",
+ *   secret: Redacted.make(process.env.GITLAB_APP_SECRET!),
+ *   redirectUri: "https://dokploy.example.com/api/providers/gitlab/callback",
+ * });
+ * ```
+ */
+export const GitLabConnection = Resource<GitLabConnection>("Dokploy.GitLabConnection");
+
+/** The props, checked. */
+export interface DesiredGitLab {
+  readonly url: string;
+  readonly internalUrl: string | null;
+  readonly applicationId: string;
+  readonly secret: Redacted.Redacted<string>;
+  readonly redirectUri: string;
+  readonly groupName: string | null;
+}
+
+// Dokploy sends the tokens it holds to these, so they never change in place.
+const AUTHORITY = ["url", "internalUrl", "applicationId"] as const;
+
+const writeOf = (desired: DesiredGitLab, name: string) => ({
+  name,
+  gitlabUrl: desired.url,
+  gitlabInternalUrl: desired.internalUrl,
+  applicationId: desired.applicationId,
+  secret: desired.secret,
+  redirectUri: desired.redirectUri,
+  // An empty group clears one set before: an omitted field keeps its value.
+  groupName: desired.groupName ?? "",
+});
+
+export const GitLabConnectionProvider = () =>
+  connectionProvider(GitLabConnection, {
+    type: "Dokploy.GitLabConnection",
+    provider: "gitlab",
+    idKey: "gitlabId",
+    check: (props: GitLabConnectionProps, invalid) =>
+      Effect.gen(function* () {
+        const url = yield* checkUrl(invalid, "url", props.url);
+        const internalUrl = yield* checkOptionalText(invalid, "internalUrl", props.internalUrl);
+        if (internalUrl !== null) yield* checkUrl(invalid, "internalUrl", internalUrl);
+        if (!isText(props.applicationId)) {
+          return yield* invalid("applicationId", "must be a non-empty string.");
+        }
+        const secret = yield* checkSecret(invalid, "secret", props.secret);
+        const redirectUri = yield* checkUrl(invalid, "redirectUri", props.redirectUri);
+        const groupName = yield* checkOptionalText(invalid, "groupName", props.groupName);
+        return {
+          url,
+          internalUrl,
+          applicationId: props.applicationId,
+          secret,
+          redirectUri,
+          groupName,
+        } satisfies DesiredGitLab;
+      }),
+    fields: (desired) => ({
+      url: desired.url,
+      internalUrl: desired.internalUrl,
+      applicationId: desired.applicationId,
+      redirectUri: desired.redirectUri,
+      groupName: desired.groupName,
+    }),
+    read: (row: GitProviderApi.GitLabRow) => ({
+      url: row.gitlabUrl,
+      internalUrl: row.gitlabInternalUrl,
+      applicationId: row.applicationId,
+      redirectUri: row.redirectUri,
+      groupName: row.groupName === "" ? null : row.groupName,
+    }),
+    extra: (row) => ({ configured: row.hasAccessToken }),
+    replaces: (olds, news) =>
+      AUTHORITY.some((key) => {
+        const value = (news as Record<string, unknown>)[key];
+        return !isResolved(value) || value !== olds[key];
+      }),
+    typedIdOf: (row) => row.gitlab?.gitlabId,
+    create: (desired, name, authId) =>
+      GitProviderApi.createGitLab({ ...writeOf(desired, name), authId }),
+    one: GitProviderApi.oneGitLab,
+    write: (desired, name, ids) =>
+      GitProviderApi.updateGitLab({
+        ...writeOf(desired, name),
+        gitlabId: ids.typedId,
+        gitProviderId: ids.gitProviderId,
+      }),
+  });
