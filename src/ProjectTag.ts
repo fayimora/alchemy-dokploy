@@ -10,8 +10,10 @@ import { keptOnDestroy } from "./internal/Adoption.ts";
 import { isMarkerName } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
+  destroyUnfinishedAdvice,
   duringReplacement,
   refuseTypeChange,
+  resumedDestroy,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -166,6 +168,28 @@ export class ProjectTagCleanupPending extends Data.TaggedError("Dokploy.ProjectT
 }
 
 /**
+ * The declaration names another pair than the link this reconcile resumes,
+ * as when a deploy after a destroy that did not finish declares a new
+ * pair. A link cannot change in place, and attaching the new pair would
+ * leave the recorded link unmanaged, so nothing was changed.
+ */
+export class ProjectTagPairChanged extends Data.TaggedError("Dokploy.ProjectTagPairChanged")<{
+  /** The recorded link, as `<project id>/<tag id>`. */
+  readonly recorded: string;
+  /** The declared pair, as `<project id>/<tag id>`. */
+  readonly declared: string;
+  /** The engine resumes this generation after a destroy that did not finish. */
+  readonly destroyUnfinished: boolean;
+}> {
+  override get message() {
+    const next = this.destroyUnfinished
+      ? destroyUnfinishedAdvice("link")
+      : "Deploy again: the plan then replaces the link.";
+    return `State records the link ${this.recorded}, and the declaration names ${this.declared}. A link cannot change in place, so nothing was changed. ${next}`;
+  }
+}
+
+/**
  * Every claimed link the state row at `fqn` records: its own, and that of
  * each generation it still replaces. Cleanup after a replacement detaches
  * each of them. A generation without a claimed link is only looked up by
@@ -293,12 +317,22 @@ export const ProjectTagProvider = () =>
 
     nuke: { dependsOn: ["Dokploy.Project", "Dokploy.Tag"] },
 
-    reconcile: Effect.fn(function* ({ fqn, news, output }) {
+    reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
       yield* refuseRename(
         fqn,
         (formerFqns) => new ProjectTagRenameUnsupported({ fqn, formerFqns }),
       );
       yield* refuseTypeChange(fqn, "Dokploy.ProjectTag", ProjectTagTypeChanged);
+      // The engine hands over the recorded link even for another pair when
+      // it resumes a destroy that did not finish.
+      if (output !== undefined && !samePair(output, news)) {
+        return yield* new ProjectTagPairChanged({
+          recorded: `${output.projectId}/${output.tagId}`,
+          declared: `${news.projectId}/${news.tagId}`,
+          destroyUnfinished:
+            (yield* resumedDestroy(fqn, "Dokploy.ProjectTag", instanceId)) !== undefined,
+        });
+      }
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const tag = yield* TagApi.one(news.tagId);
