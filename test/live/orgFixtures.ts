@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials, credentials } from "@distilled.cloud/dokploy/Credentials";
-import { Data, Effect, Layer, Redacted, Schema } from "effect";
-import { mutation, whenNotFound } from "../../src/api/operation.ts";
+import { Data, Effect, Layer, Redacted } from "effect";
 import * as OrganizationApi from "../../src/api/organization.ts";
 import * as UserApi from "../../src/api/user.ts";
 import { transport } from "../../src/internal/Transport.ts";
 import { guardResolvedCredentials, TEST_PREFIX } from "./helpers.ts";
+import { deleteOrganization } from "./organizations.ts";
 
 // A second `alchemy-test-` organization and an API key of the suite's user
 // bound to it, made through the API for tests that need another
@@ -37,22 +37,6 @@ export interface SecondOrganization {
 }
 
 const suffix = () => randomBytes(4).toString("hex");
-
-// `organization.delete` has no function in the API layer, which never
-// deletes an organization; the helper deletes only its own, which holds
-// nothing.
-const deleteOrganization = (organizationId: string) =>
-  Dokploy.organization.deleteOrganization({ organizationId }).pipe(
-    mutation(
-      "organization.delete",
-      Schema.Unknown,
-      whenNotFound(
-        /^Organization not found$/,
-        () => new OrganizationApi.OrganizationNotFound({ organizationId }),
-      ),
-    ),
-    Effect.catchTag("Dokploy.OrganizationNotFound", () => Effect.void),
-  );
 
 const deleteKey = (apiKeyId: string) =>
   UserApi.deleteApiKey(apiKeyId).pipe(Effect.catchTag("Dokploy.ApiKeyNotFound", () => Effect.void));

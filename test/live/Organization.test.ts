@@ -1,9 +1,7 @@
 import { randomBytes } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
 import * as State from "alchemy/State";
-import { Effect, Schema } from "effect";
-import { mutation, whenNotFound } from "../../src/api/operation.ts";
+import { Effect } from "effect";
 import * as OrganizationApi from "../../src/api/organization.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as UserApi from "../../src/api/user.ts";
@@ -15,6 +13,7 @@ import {
   TEST_PREFIX,
   type StackName,
 } from "./helpers.ts";
+import { deleteOrganization } from "./organizations.ts";
 import { secondOrganization } from "./orgFixtures.ts";
 
 const { test } = liveTest();
@@ -23,22 +22,6 @@ const suffix = () => randomBytes(4).toString("hex");
 
 /** The name an organization holds between its create and its first write. */
 const ATTEMPT_PREFIX = "alchemy-create-attempt/v1/";
-
-// `organization.delete` has no function in the API layer, and the resource
-// never deletes an organization; the test removes the ones it made, which
-// hold nothing.
-const deleteOrganization = (organizationId: string) =>
-  Dokploy.organization.deleteOrganization({ organizationId }).pipe(
-    mutation(
-      "organization.delete",
-      Schema.Unknown,
-      whenNotFound(
-        /^Organization not found$/,
-        () => new OrganizationApi.OrganizationNotFound({ organizationId }),
-      ),
-    ),
-    Effect.catchTag("Dokploy.OrganizationNotFound", () => Effect.void),
-  );
 
 /**
  * Delete the organizations this run is shown to have made: an id a deploy

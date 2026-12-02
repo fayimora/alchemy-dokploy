@@ -1,10 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
+import { Effect } from "effect";
 import type { GitProviderRow } from "../src/api/gitProvider.ts";
 import type { NotificationDetail } from "../src/api/notification.ts";
 import type { RegistryRow } from "../src/api/registry.ts";
 import type { SshKeyRow } from "../src/api/sshKey.ts";
 import type { ServedRow } from "../src/internal/CertificateChain.ts";
 import type { Inventory } from "../src/internal/References.ts";
+import { fakeDokploy } from "./fakeDokploy.ts";
+import { deleteOrganization } from "./live/organizations.ts";
 import {
   isTestCertificate,
   isTestConnection,
@@ -117,4 +120,32 @@ describe("isTestConnection", () => {
       isTestConnection(gitea("g-used", "https://alchemy-test-gitea.invalid"), inventory, null),
     ).toBe(false);
   });
+});
+
+describe("deleteOrganization", () => {
+  const fake = () =>
+    fakeDokploy({
+      "user.get": {
+        status: 200,
+        body: { id: "m1", organizationId: "org-suite", userId: "u1", role: "owner" },
+      },
+      "organization.delete": { status: 200, body: { success: true } },
+    });
+  it.effect("refuses the suite's own organization before any delete", () =>
+    Effect.gen(function* () {
+      const dokploy = fake();
+      const error = yield* Effect.flip(
+        deleteOrganization("org-suite").pipe(Effect.provide(dokploy.layer)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.OrganizationIsCredentialScope" });
+      expect(dokploy.calls["organization.delete"]).toBe(undefined);
+    }),
+  );
+  it.effect("deletes another organization", () =>
+    Effect.gen(function* () {
+      const dokploy = fake();
+      yield* deleteOrganization("org-test").pipe(Effect.provide(dokploy.layer));
+      expect(dokploy.bodies["organization.delete"]).toEqual([{ organizationId: "org-test" }]);
+    }),
+  );
 });
