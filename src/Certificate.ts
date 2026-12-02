@@ -573,12 +573,15 @@ const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
  * Bring the certificate to the props: read it and check the witness, then,
  * unless it already holds them and state records them, write the marker
  * and the pair and read it back. A write that changes the chain runs the
- * coverage check first and gets a new `revision`.
+ * coverage check first and gets a new `revision`. A private key that is
+ * not the one last written, such as the same key in another encoding, is
+ * sent too: Dokploy never answers it, so only the props can show it.
  */
 const converge = Effect.fn(function* (input: {
   readonly current: Claimed;
   readonly desired: DesiredCertificate;
   readonly owner: Owner;
+  readonly keyChanged: boolean;
 }) {
   const { current, desired } = input;
   const { certificateId } = current;
@@ -600,6 +603,7 @@ const converge = Effect.fn(function* (input: {
   const chainChanged = rotating || current.chainSha256 !== desired.chainSha256;
   if (
     chainChanged ||
+    input.keyChanged ||
     current.markerValue === undefined ||
     unapplied(live, expected, desired.chainSha256).length > 0
   ) {
@@ -725,7 +729,7 @@ export const CertificateProvider = () =>
 
     // Certificates go after the domains they serve; `Domain` names this
     // type in its own `dependsOn`.
-    reconcile: Effect.fn(function* ({ fqn, instanceId, news, output }) {
+    reconcile: Effect.fn(function* ({ fqn, instanceId, news, olds, output }) {
       yield* refuseRename(
         fqn,
         (formerFqns) => new CertificateRenameUnsupported({ fqn, formerFqns }),
@@ -780,7 +784,9 @@ export const CertificateProvider = () =>
         yield* checkpoint(current);
       }
       yield* removeStrays(current, current.certificateId);
-      return yield* converge({ current, desired, owner });
+      const keyChanged =
+        olds !== undefined && redactedText(olds.privateKey) !== redactedText(news.privateKey);
+      return yield* converge({ current, desired, owner, keyChanged });
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {

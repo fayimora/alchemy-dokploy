@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createPrivateKey, randomUUID } from "node:crypto";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
@@ -319,6 +319,25 @@ describe("Certificate create, update and destroy", () => {
       expect(after.fingerprint).toBe(first.fingerprint);
       expect(after.chainSha256).toBe(CertificateApi.certificateDataSha256(renewed));
       expect(after.revision).not.toBe(before.revision);
+    }),
+  );
+
+  test.provider("sends the pair when only the private key's encoding changes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const before = yield* stack.deploy(declare());
+      const sec1 = createPrivateKey(first.privateKey)
+        .export({ type: "sec1", format: "pem" })
+        .toString();
+      const reencoded = { ...pairOf(first), privateKey: Redacted.make(sec1) };
+      fake.sent.length = 0;
+      const after = yield* stack.deploy(declare(reencoded));
+      expect(fake.writes()).toEqual(["certificates.update"]);
+      expect(fake.certificates.get("cert1")!.privateKey).toBe(sec1);
+      expect(after.revision).toBe(before.revision);
+      fake.sent.length = 0;
+      yield* stack.deploy(declare(reencoded));
+      expect(fake.writes()).toEqual([]);
     }),
   );
 
