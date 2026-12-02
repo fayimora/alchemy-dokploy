@@ -1142,6 +1142,7 @@ const payloadsPart = async (): Promise<void> => {
   const scrubbed: Array<string> = [];
   const scrubFixtures: Array<string> = [];
   const refusedScrubs: Array<string> = [];
+  const unclearedTypes: Array<string> = [];
   const removed: Array<string> = [];
 
   for (const spec of CHANNELS) {
@@ -1192,6 +1193,11 @@ const payloadsPart = async (): Promise<void> => {
     clearFixtures.push(fixture(clear, ERROR_KEEP, `${spec.type}.clear`));
     const afterClear = await readNotification(made.notificationId);
     fixture(afterClear, notificationKeep(spec.type), `${spec.type}.clear`);
+    const clearedAsSent =
+      clear.status === 200 &&
+      mismatches(payload.clears, field(afterClear.body, spec.type)).length === 0 &&
+      omitted.every((key) => field(afterClear.body, spec.type, key) === null);
+    if (!clearedAsSent) unclearedTypes.push(spec.type);
     const clearedFields = [...Object.keys(payload.clears), ...omitted];
     const clearedText = clearedFields
       .map(
@@ -1249,8 +1255,8 @@ const payloadsPart = async (): Promise<void> => {
     id: "Q12",
     claim:
       "A full update clears each optional channel field with an explicit value: an empty string for text, null for pushover's retry and expire, an empty map for custom headers; ntfy's token is cleared by leaving it out.",
-    verdict: "confirmed",
-    evidence: `After an update that set every field: ${cleared.join("; ")} (${fxs(clearFixtures)}).`,
+    verdict: unclearedTypes.length === 0 ? "confirmed" : "partly",
+    evidence: `After an update that set every field: ${cleared.join("; ")} (${fxs(clearFixtures)}). ${unclearedTypes.length === 0 ? "Every type answered 200 and read each field back cleared." : `Refused the clear or read a field back not cleared: ${unclearedTypes.join(", ")}.`}`,
   });
   rows.push({
     id: "Q13",
