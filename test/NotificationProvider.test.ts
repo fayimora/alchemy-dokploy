@@ -359,6 +359,31 @@ describe("Notification updates", () => {
     }),
   );
 
+  test.provider("plans nothing while the list still shows a notification reported gone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.intercepts["notification.one"] = (_body, url, real) =>
+        url.searchParams.get("notificationId") === "n1"
+          ? {
+              status: 404,
+              body: {
+                message: "Notification not found",
+                code: "NOT_FOUND",
+                data: { code: "NOT_FOUND", httpStatus: 404, path: "notification.one" },
+              },
+            }
+          : real();
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      delete fake.intercepts["notification.one"];
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationAbsenceNotConfirmed",
+        notificationId: "n1",
+      });
+      expect(fake.writes()).toHaveLength(2);
+    }),
+  );
+
   test.provider("writes nothing to a notification whose name changed", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -587,6 +612,26 @@ describe("Notification channel type changes", () => {
     }),
   );
 
+  test.provider("creates nothing while a retained old notification is still there", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare({ channel: CHANNELS.custom }));
+      once("notification.remove", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      expect([...fake.notifications.keys()]).toEqual(["n1", "n2"]);
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ channel: ntfy({ topic: "other" }) }).pipe(RemovalPolicy.retain())),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationUnsupported",
+        reason: "retained",
+        notificationId: "n1",
+      });
+      yield* stack.deploy(declare());
+      expect([...fake.notifications.keys()]).toEqual(["n2"]);
+    }),
+  );
+
   test.provider("updates a retained notification of the same type", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -665,6 +710,27 @@ describe("Notification refusals before any write", () => {
       );
       expect(error).toMatchObject({ _tag: "Dokploy.NotificationUnsupported", reason: "adoption" });
       expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a notificationId added to a notification it created", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      const error = yield* Effect.flip(
+        stack.deploy(Notification("Alerts", { ...props(), notificationId: "theirs" } as never)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.NotificationUnsupported", reason: "adoption" });
+      expect(fake.writes()).toHaveLength(2);
+    }),
+  );
+
+  it.effect("explains why the server threshold event is not offered", () =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        checkProps(props({ events: { appDeploy: true, serverThreshold: true } as never })),
+      );
+      expect(error.message).toContain("never fires for Dokploy's server");
     }),
   );
 
@@ -880,6 +946,9 @@ describe("Notification hooks", () => {
           } as never),
         ).pipe(provide);
       const ntfy1 = listed.find((item) => item.notificationId === "ntfy1")!;
+      // A copy whose name is the marker of another notification is not listed, nor deleted.
+      const copy = { ...ntfy1, notificationId: "copy", channelId: "ntfy-copy" };
+      expect(yield* Effect.flip(nuke(copy))).toMatchObject({ reason: "name" });
       const moved = yield* Effect.flip(nuke({ ...ntfy1, channelId: "ntfy-elsewhere" }));
       expect(moved).toMatchObject({ reason: "channel" });
       expect(fake.notifications.has("ntfy1")).toBe(true);

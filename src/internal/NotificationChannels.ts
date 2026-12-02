@@ -382,17 +382,3 @@ export const scrubbedChannel = (live: NotificationDetail): Channel | undefined =
   });
   return { type, ...Object.fromEntries(fields) } as Channel;
 };
-
-/**
- * The channel's secrets, unwrapped, as one text: only for comparing the
- * secrets of two declarations in memory. Never log or record it.
- */
-export const secretsOf = (channel: Channel): string =>
-  JSON.stringify(
-    Object.entries(FIELDS[channel.type])
-      .filter(([, spec]) => isSecret(spec))
-      .map(([key]) => {
-        const value = (channel as unknown as Record<string, unknown>)[key];
-        return Redacted.isRedacted(value) ? Redacted.value(value) : null;
-      }),
-  );

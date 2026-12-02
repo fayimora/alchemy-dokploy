@@ -12,7 +12,6 @@ import {
   checkChannel,
   liveSettings,
   scrubbedChannel,
-  secretsOf,
   settingsOf,
   unappliedSettings,
   type ChannelSettings,
@@ -656,24 +655,13 @@ const drifted = Effect.fn(function* (output: NotificationAttributes, desired: De
   return !sameChannel(live, output) || unapplied(live, output.markerValue, desired).length > 0;
 });
 
-/** Whether the declared secrets differ from those of the last deploy, compared in memory. */
-const secretsChanged = (olds: NotificationProps | undefined, desired: DesiredNotification) => {
-  const previous = olds === undefined ? undefined : checkChannel(olds.channel);
-  return (
-    previous === undefined ||
-    !("channel" in previous) ||
-    previous.channel.type !== desired.channel.type ||
-    secretsOf(previous.channel) !== secretsOf(desired.channel)
-  );
-};
-
 export const NotificationProvider = () =>
   Provider.succeed(Notification, {
     // Physical ids only: the engine finds a lookup of a managed resource by
     // comparing each one with ===.
     stables: ["notificationId", "channelId"],
 
-    diff: Effect.fn(function* ({ fqn, olds, news, output }) {
+    diff: Effect.fn(function* ({ fqn, news, output }) {
       yield* refuseRename(
         fqn,
         (formerFqns) => new NotificationRenameUnsupported({ fqn, formerFqns }),
@@ -709,8 +697,9 @@ export const NotificationProvider = () =>
       if (!(yield* notificationExists(recorded))) return replace;
       if (!isResolved(news)) return undefined;
       const desired = yield* checkProps(news as NotificationProps);
+      // Undefined leaves the engine to compare the props, Redacted values
+      // included, so a changed secret is written without being read.
       const changed =
-        secretsChanged(olds, desired) ||
         (yield* drifted(recorded, desired)) ||
         (yield* strays(recorded, recorded.notificationId)).length > 0;
       return changed ? { action: "update" as const } : undefined;
