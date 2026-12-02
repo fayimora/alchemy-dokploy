@@ -802,22 +802,29 @@ const toAttributes = (
 });
 
 /**
- * Remove the providers other than `own` that still hold this resource's
- * create token and no assignment: made by a create whose answer was lost,
- * landing after a retry made and renamed its own. No env can name a token.
+ * The providers other than `own` that still hold this resource's create
+ * token and no assignment: made by a create whose answer was lost, landing
+ * after a retry made and renamed its own. No env can name a token.
  */
-const removeStrays = Effect.fn(function* (recorded: Recorded, own: string | undefined) {
-  if (recorded.attempt === undefined) return;
+const strays = Effect.fn(function* (recorded: Recorded, own: string | undefined) {
+  if (recorded.attempt === undefined) return [];
   const name = attemptName(recorded.attempt);
-  const strays = (yield* VaultApi.all()).filter(
+  return (yield* VaultApi.all()).filter(
     (row) => row.name === name && row.vaultProviderId !== own && row.assignments.length === 0,
   );
-  if (strays.length === 0) return;
-  yield* (yield* Target).assertDeletable;
-  for (const row of strays) {
-    yield* VaultApi.remove(row.vaultProviderId).pipe(
+});
+
+/** Remove each of {@link strays}, and read it gone. */
+const removeStrays = Effect.fn(function* (recorded: Recorded, own: string | undefined) {
+  const found = yield* strays(recorded, own);
+  if (found.length > 0) yield* (yield* Target).assertDeletable;
+  for (const { vaultProviderId } of found) {
+    yield* VaultApi.remove(vaultProviderId).pipe(
       Effect.catchTag("Dokploy.VaultProviderNotFound", () => Effect.void),
     );
+    if ((yield* findProvider(vaultProviderId)) !== undefined) {
+      return yield* new VaultProviderDeleteUnconfirmed({ vaultProviderId });
+    }
   }
 });
 
@@ -946,7 +953,10 @@ export const VaultProviderProvider = () =>
       const live = yield* findProvider(recorded.vaultProviderId);
       // Undefined leaves the engine to compare the props, Redacted values
       // included, so a changed credential is written without being read.
-      return live === undefined || unapplied(live, desired).length > 0
+      // A late duplicate of the create is removed by an update.
+      return live === undefined ||
+        unapplied(live, desired).length > 0 ||
+        (yield* strays(recorded, recorded.vaultProviderId)).length > 0
         ? ({ action: "update" } as const)
         : undefined;
     }),

@@ -659,7 +659,7 @@ describe("VaultProvider interruptions", () => {
     }),
   );
 
-  test.provider("removes a late duplicate of its create", (stack) =>
+  test.provider("removes a late duplicate of its create on an unchanged deploy", (stack) =>
     Effect.gen(function* () {
       reset();
       once("vaultProvider.create", () => lost);
@@ -668,7 +668,30 @@ describe("VaultProvider interruptions", () => {
       yield* stack.deploy(declare());
       // The lost create lands after the retry made its own.
       addForeign("late", token);
-      yield* stack.deploy(declare({ config: hashicorp({ mount: "kv" }) }));
+      // One with an assignment is not inert, so it is left alone.
+      addForeign("assigned", token);
+      fake.vaults.get("assigned")!.assignments = [{ projectId: "p1", environmentIds: [] }];
+      yield* stack.deploy(declare());
+      expect([...fake.vaults.keys()]).toEqual(["vault-1", "assigned"]);
+      expect(fake.bodies("vaultProvider.remove")).toEqual([{ vaultProviderId: "late" }]);
+    }),
+  );
+
+  test.provider("fails when a late duplicate is still there after its delete", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("vaultProvider.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const token = `alchemy-attempt-${(yield* recorded(stack))!.attr.attempt}`;
+      yield* stack.deploy(declare());
+      addForeign("late", token);
+      once("vaultProvider.remove", () => ok(true));
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VaultProviderDeleteUnconfirmed",
+        vaultProviderId: "late",
+      });
+      yield* stack.deploy(declare());
       expect([...fake.vaults.keys()]).toEqual(["vault-1"]);
     }),
   );
