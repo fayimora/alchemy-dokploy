@@ -250,17 +250,21 @@ export class TelemetryProviderDeleteUnconfirmed extends Data.TaggedError(
 }
 
 /**
- * The telemetry provider would be created where state cannot record its
- * create token first, as in drift repair, so a create whose answer is lost
- * could not be found again. Nothing was written.
+ * The telemetry provider would be created, or its settings cleared to drop
+ * a key, where state cannot record that step first, as in drift repair:
+ * a create whose answer is lost could not be found again, and a cleared
+ * row holds no marker. Nothing was written.
  */
 export class TelemetryProviderRepairNeedsDeploy extends Data.TaggedError(
   "Dokploy.TelemetryProviderRepairNeedsDeploy",
 )<{
   readonly fqn: string;
+  readonly step: "create" | "reset";
 }> {
   override get message() {
-    return `The Dokploy telemetry provider of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`;
+    return this.step === "create"
+      ? `The Dokploy telemetry provider of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`
+      : `The settings of the Dokploy telemetry provider of ${this.fqn} would be cleared to drop a key where state cannot record that first, as in drift repair, so nothing was written. Run a deploy, which drops it.`;
   }
 }
 
@@ -741,7 +745,10 @@ const converge = Effect.fn(function* (input: {
   yield* target.assertWritable;
   if (dropped.length > 0) {
     const reset = { ...current, extraConfigReset: true } as TelemetryProviderAttributes;
-    yield* checkpoint(reset);
+    // The cleared row holds no marker: only the recorded reset witnesses it.
+    if (!(yield* checkpoint(reset))) {
+      return yield* new TelemetryProviderRepairNeedsDeploy({ fqn: input.fqn, step: "reset" });
+    }
     yield* write({ extraConfig: null }, reset);
   }
   yield* write(fieldsOf(desired, expected), attributes);
@@ -891,7 +898,7 @@ export const TelemetryProviderProvider = () =>
         const attempt: TelemetryProviderAttempt = { attempt: token, target: stamp };
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) {
-          return yield* new TelemetryProviderRepairNeedsDeploy({ fqn });
+          return yield* new TelemetryProviderRepairNeedsDeploy({ fqn, step: "create" });
         }
         // Disabled until the full write, so nothing bound to it ships yet.
         const sent = yield* Effect.result(

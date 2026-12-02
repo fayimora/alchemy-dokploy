@@ -535,6 +535,25 @@ describe("TelemetryProvider drift repair", () => {
       expect(writes()).toEqual(["telemetryProvider.create", "telemetryProvider.update"]);
     }),
   );
+
+  test.provider("clears no settings it cannot record, so the marker stays", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare(loki({ extraConfig: { username: "alchemy-test" } })));
+      fake.telemetry.get("telemetry-1")!.extraConfig.tenantId = "theirs";
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error.cause).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderRepairNeedsDeploy",
+        step: "reset",
+      });
+      expect(writes()).toEqual(["telemetryProvider.create", "telemetryProvider.update"]);
+      expect(fake.telemetry.get("telemetry-1")!.extraConfig[OWNER_KEY]).toBe(markerOf(stack));
+      const logs = yield* stack.deploy(
+        declare(loki({ extraConfig: { username: "alchemy-test" } })),
+      );
+      expect(logs.extraConfig).toEqual({ username: "alchemy-test" });
+    }),
+  );
 });
 
 describe("TelemetryProvider refusals before any write", () => {
