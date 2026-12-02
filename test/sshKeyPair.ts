@@ -45,6 +45,8 @@ export interface OpenSshOptions {
   readonly zeroPadding?: boolean;
   /** Bytes after the private part. */
   readonly trailing?: Buffer;
+  /** RSA parts instead of the key's own, the modulus in the public key too. */
+  readonly parts?: Partial<Record<"n" | "d", Buffer>>;
 }
 
 const openSshPem = (publicBlob: Buffer, inner: Buffer, options: OpenSshOptions) => {
@@ -101,7 +103,13 @@ const rsaJwk = (foreign: OpenSshOptions["foreign"] = []) => {
   return { ...jwk, ...Object.fromEntries(foreign.map((name) => [name, other[name]])) };
 };
 
-const rsaOpenSshOf = (jwk: Record<string, unknown>, options: OpenSshOptions): TestPair => {
+const rsaOpenSshOf = (key: Record<string, unknown>, options: OpenSshOptions): TestPair => {
+  const jwk = {
+    ...key,
+    ...Object.fromEntries(
+      Object.entries(options.parts ?? {}).map(([name, part]) => [name, part.toString("base64url")]),
+    ),
+  };
   const blob = rsaPublic(jwk);
   const inner = Buffer.concat([
     text("ssh-rsa"),

@@ -300,6 +300,9 @@ const RSA_PEM =
 const OPENSSH_PEM =
   /^-----BEGIN OPENSSH PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+\n)-----END OPENSSH PRIVATE KEY-----\s*$/;
 
+// Far longer than the PEM of any key OpenSSH makes, a 16384-bit RSA key's included.
+const MAX_PRIVATE_KEY = 16_384;
+
 const PUBLIC_KEY_TYPES = ["ssh-rsa", "ssh-ed25519"] as const;
 // Far longer than the line of any RSA key OpenSSH makes.
 const MAX_PUBLIC_LINE = 16_384;
@@ -406,29 +409,41 @@ const base64url = (value: bigint) => {
   return Buffer.from(hex.length % 2 === 0 ? hex : `0${hex}`, "hex").toString("base64url");
 };
 
+// The largest RSA key OpenSSH makes, 16384 bits.
+const MAX_RSA_BYTES = 2048;
+
 /**
- * The RSA private key of these parts, or `undefined` unless the primes
- * make the modulus, `qi` is the inverse of `q` modulo `p`, and the CRT
- * exponents given, if any, are the ones `d` makes. The key signs with
- * exponents made from `d`, so a wrong `d` makes signatures that do not
- * verify.
+ * The RSA private key of these parts, or a refusal unless the modulus is
+ * at most 16384 bits and every other part no longer, the primes make the
+ * modulus, `qi` is the inverse of `q` modulo `p`, and the CRT exponents
+ * given, if any, are the ones `d` makes. The sizes are checked before
+ * any arithmetic. The key signs with exponents made from `d`, so a wrong
+ * `d` makes signatures that do not verify.
  */
 const rsaPrivateKey = (
   parts: Record<"n" | "e" | "d" | "p" | "q" | "qi", Buffer> & {
     readonly dp?: Buffer;
     readonly dq?: Buffer;
   },
-) => {
+): KeyObject | { readonly refused: string } => {
+  if (
+    parts.n.length > MAX_RSA_BYTES ||
+    Object.values(parts).some((part) => part !== undefined && part.length > parts.n.length)
+  ) {
+    return {
+      refused: "holds an RSA key larger than 16384 bits, the largest OpenSSH makes.",
+    };
+  }
   const n = integer(parts.n);
   const e = integer(parts.e);
   const d = integer(parts.d);
   const p = integer(parts.p);
   const q = integer(parts.q);
   const qi = integer(parts.qi);
-  if (e <= 1n || p <= 1n || q <= 1n || p * q !== n || (q * qi) % p !== 1n) return undefined;
+  if (e <= 1n || p <= 1n || q <= 1n || p * q !== n || (q * qi) % p !== 1n) return INCONSISTENT;
   const [dp, dq] = [d % (p - 1n), d % (q - 1n)];
-  if (parts.dp !== undefined && integer(parts.dp) !== dp) return undefined;
-  if (parts.dq !== undefined && integer(parts.dq) !== dq) return undefined;
+  if (parts.dp !== undefined && integer(parts.dp) !== dp) return INCONSISTENT;
+  if (parts.dq !== undefined && integer(parts.dq) !== dq) return INCONSISTENT;
   const jwk = {
     kty: "RSA",
     n: base64url(n),
@@ -494,7 +509,7 @@ const fromOpenSsh = (base64: string): Derived => {
     const p = inner.mpint();
     const q = inner.mpint();
     const key = rsaPrivateKey({ n, e, d, p, q, qi });
-    if (key === undefined) return INCONSISTENT;
+    if ("refused" in key) return key;
     derived = { type, blob: publicBlob.rsa(e, n), key };
   } else {
     return { refused: "must be an ssh-ed25519 or ssh-rsa key, the types Dokploy accepts." };
@@ -520,7 +535,7 @@ const fromRsaPem = (pem: string): Derived => {
     dp: part(jwk.dp),
     dq: part(jwk.dq),
   });
-  return key === undefined ? INCONSISTENT : { type: "ssh-rsa", blob: publicBlob.rsa(e, n), key };
+  return "refused" in key ? key : { type: "ssh-rsa", blob: publicBlob.rsa(e, n), key };
 };
 
 const NOT_PUBLIC_LINE =
@@ -559,6 +574,14 @@ export const checkPair = (
 ): Effect.Effect<void, SshKeyInvalidProps> => {
   const line = parsePublicLine(publicKey);
   if (line === undefined) return Effect.fail(invalid("key.publicKey", NOT_PUBLIC_LINE));
+  if (privateKey.length > MAX_PRIVATE_KEY) {
+    return Effect.fail(
+      invalid(
+        "key.privateKey",
+        "is longer than 16384 characters, more than any private key of the types Dokploy accepts.",
+      ),
+    );
+  }
   const openSsh = OPENSSH_PEM.exec(privateKey);
   if (openSsh === null && !RSA_PEM.test(privateKey)) {
     return Effect.fail(

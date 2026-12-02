@@ -1107,6 +1107,39 @@ describe("SshKey pair check", () => {
     }),
   );
 
+  it.effect.each([
+    [
+      "a private key longer than any key's",
+      () => {
+        const body = `${"A".repeat(70)}\n`.repeat(60_000);
+        return {
+          ...ed25519Pair(),
+          privateKey: `-----BEGIN OPENSSH PRIVATE KEY-----\n${body}-----END OPENSSH PRIVATE KEY-----\n`,
+        };
+      },
+      "is longer than 16384 characters",
+    ],
+    [
+      "an RSA key longer than 16384 bits",
+      () => rsaOpenSshPair({ parts: { n: Buffer.alloc(2049, 0x7f) } }),
+      "larger than 16384 bits",
+    ],
+    [
+      "an RSA key whose private exponent is longer than its modulus",
+      () => rsaOpenSshPair({ parts: { d: Buffer.alloc(257, 0x7f) } }),
+      "larger than 16384 bits",
+    ],
+  ] as const)("refuses %s quickly, before reading it", ([, make, reason]) =>
+    Effect.gen(function* () {
+      const pair = make();
+      const started = performance.now();
+      const error = yield* Effect.flip(checkPair(pair.privateKey, pair.publicKey));
+      expect(performance.now() - started).toBeLessThan(100);
+      expect(error.field).toBe("key.privateKey");
+      expect(error.reason).toContain(reason);
+    }),
+  );
+
   it.effect("names no key material when it refuses", () =>
     Effect.gen(function* () {
       const pair = ed25519Pair();
