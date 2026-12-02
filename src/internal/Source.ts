@@ -1,12 +1,21 @@
-import { Data, Effect } from "effect";
-import { isAcceptedGitUrl, type ApplicationDetail, type UpdateBuild } from "../api/application.ts";
-import type { ApplicationBuildProps, ApplicationGitSource } from "../Application.ts";
+import { Data, Effect, Redacted } from "effect";
+import {
+  isAcceptedGitUrl,
+  isAcceptedSshUrl,
+  type ApplicationDetail,
+  type UpdateBuild,
+} from "../api/application.ts";
+import type { ApplicationBuildProps } from "../Application.ts";
 
 // Dokploy keeps an application's source and build in columns of its row.
-// A Git source is the public `customGit` one: a URL, a branch, a build
-// path and a build type with its settings. The provider writes every
-// column of a Git source together, and compares them the same way. The
-// props are checked here too, into that form.
+// A build source is a Git URL, optionally cloned with an SSH key, or a
+// repository of a Gitea, GitLab or GitHub connection, with a branch, a
+// build path, a build type with its settings and, optionally, a registry
+// the built image is pushed to. A Docker image may carry the
+// application's own pull credentials. The provider writes every column of
+// a source together, clears the ids and credentials another source left,
+// and compares them the same way. The props are checked here too, into
+// that form.
 
 /** A build as Dokploy stores it in the application row. */
 export interface ApplicationBuild {
@@ -21,48 +30,141 @@ export interface ApplicationBuild {
   readonly isStaticSpa: boolean;
 }
 
-/** A public Git source as Dokploy stores it. */
+/** Where a build source's code comes from. */
+export type Repository =
+  | { readonly type: "git"; readonly url: string; readonly sshKeyId: string | null }
+  | {
+      readonly type: "gitea";
+      readonly giteaId: string;
+      readonly owner: string;
+      readonly repository: string;
+    }
+  | {
+      readonly type: "gitlab";
+      readonly gitlabId: string;
+      readonly projectId: number;
+      readonly pathNamespace: string;
+      readonly owner: string;
+      readonly repository: string;
+    }
+  | {
+      readonly type: "github";
+      readonly githubId: string;
+      readonly owner: string;
+      readonly repository: string;
+    };
+
+/** A source Dokploy builds, as it stores it. */
 export interface GitSource {
-  readonly url: string;
+  readonly repo: Repository;
   readonly branch: string;
   readonly buildPath: string;
   readonly submodules: boolean;
   readonly build: ApplicationBuild;
+  /** The registry the built image is pushed to, or `null`. */
+  readonly registryId: string | null;
 }
 
-/** What a Git rollout builds: the source, the env-file setting and the opaque revision. */
-export interface GitRollout extends GitSource {
-  /** Whether the build writes the env to a `.env` file. */
-  readonly envFile: boolean;
-  readonly revision: string | null;
-}
+/**
+ * What a rollout of a build source built: the repository, branch, build
+ * path, submodules, build, env-file setting, opaque revision, SSH key and
+ * push registry. A Git URL's has no `type`, and the key and registry are
+ * present only when set.
+ */
+export type GitRollout = Readonly<Record<string, unknown>>;
 
-/** A Git source, checked and in the form Dokploy stores it. */
+/** A build source, checked and in the form Dokploy stores it. */
 export interface DesiredGit extends GitSource {
   readonly revision: string | null;
 }
 
-/** The source the props name: a Docker image, or a Git source with an empty image. */
+/** The application's own credentials for pulling a private image. */
+export interface DesiredCredentials {
+  /** A host or `host:port`, the image's own host. */
+  readonly registryUrl: string;
+  readonly username: string;
+  readonly password: Redacted.Redacted<string>;
+}
+
+/** The source the props name: a Docker image, or a build source with an empty image. */
 export interface DesiredSource {
-  /** The Docker image, or `""` for a Git source. */
+  /** The Docker image, or `""` for a build source. */
   readonly image: string;
-  /** The Git source, or `undefined` for a Docker image. */
+  /** The image's pull credentials, or `undefined`. */
+  readonly credentials: DesiredCredentials | undefined;
+  /** The build source, or `undefined` for a Docker image. */
   readonly git: DesiredGit | undefined;
 }
 
-/** The source of the live row, without the text of a URL the provider does not accept. */
+interface LiveBuild {
+  readonly branch: string | null;
+  readonly buildPath: string | null;
+  readonly submodules: boolean;
+  readonly build: ApplicationBuild;
+  /** Present only when the row pushes to a registry. */
+  readonly registryId?: string;
+}
+
+/**
+ * The source of the live row, without the text of a URL the provider does
+ * not accept and without any password. A provider source whose connection
+ * id is gone counts as `other`.
+ */
 export type ApplicationSource =
-  | { readonly type: "docker" }
   | {
+      readonly type: "docker";
+      /** Present only when the row holds pull credentials. */
+      readonly credentials?: {
+        readonly registryUrl: string;
+        readonly username: string;
+        readonly hasPassword: boolean;
+      };
+    }
+  | (LiveBuild & {
       readonly type: "git";
       /** `null` when the row has none, or one the provider does not accept. */
       readonly url: string | null;
-      readonly branch: string | null;
-      readonly buildPath: string | null;
-      readonly submodules: boolean;
-      readonly build: ApplicationBuild;
-    }
+      /** Present only when the row clones with an SSH key. */
+      readonly sshKeyId?: string;
+    })
+  | (LiveBuild & {
+      readonly type: "gitea";
+      readonly giteaId: string;
+      readonly owner: string | null;
+      readonly repository: string | null;
+    })
+  | (LiveBuild & {
+      readonly type: "gitlab";
+      readonly gitlabId: string;
+      readonly projectId: number | null;
+      readonly pathNamespace: string | null;
+      readonly owner: string | null;
+      readonly repository: string | null;
+    })
+  | (LiveBuild & {
+      readonly type: "github";
+      readonly githubId: string;
+      readonly owner: string | null;
+      readonly repository: string | null;
+    })
   | { readonly type: "other" };
+
+/**
+ * The columns of a source that name other rows or hold credentials, as a
+ * source sets them; the password only as present or not. Admission takes
+ * a live row holding these values, and a write clears the others.
+ */
+export interface SourceRefs {
+  readonly sourceType: string;
+  readonly username: string | null;
+  readonly registryUrl: string | null;
+  readonly password: boolean;
+  readonly customGitSSHKeyId: string | null;
+  readonly registryId: string | null;
+  readonly giteaId: string | null;
+  readonly gitlabId: string | null;
+  readonly githubId: string | null;
+}
 
 /** A prop is invalid. Nothing was written. */
 export class ApplicationInvalidProps extends Data.TaggedError("Dokploy.ApplicationInvalidProps")<{
@@ -83,6 +185,11 @@ export const invalid = (field: string, reason: string) =>
 const BRANCH = /^[a-zA-Z0-9._\-/#]+$/;
 const BUILD_PATH = /^[a-zA-Z0-9._@+/][a-zA-Z0-9._@+/-]*$/;
 const BUILD_TOKEN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+// An owner or repository name; a GitLab namespace may hold `/` too.
+const NAME = /^[a-zA-Z0-9_][a-zA-Z0-9._-]*$/;
+const NAMESPACE = /^[a-zA-Z0-9_][a-zA-Z0-9._/-]*$/;
+// A registry host or `host:port`, without a scheme, as Docker logs in to it.
+const REGISTRY_HOST = /^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?$/;
 
 /** A path Dokploy builds from: letters, digits and `. _ - @ + /`, with no `..` part. */
 const buildPath = (field: string, value: unknown) => {
@@ -165,17 +272,90 @@ const checkBuild = Effect.fn(function* (build: ApplicationBuildProps | undefined
   }
 });
 
-/** The Git source props, unchecked. */
-export type GitInput = Omit<Partial<ApplicationGitSource>, "type">;
+/** An id another row is known by: a non-empty string with no whitespace. */
+const checkId = (field: string, value: unknown) =>
+  typeof value === "string" && value !== "" && !/\s/.test(value)
+    ? Effect.succeed(value)
+    : Effect.fail(invalid(field, "must be a non-empty id with no whitespace"));
 
-/** A Git source in the form Dokploy stores it, or the first invalid field. */
-export const checkGit = Effect.fn(function* (source: GitInput) {
-  if (typeof source.url !== "string" || !isAcceptedGitUrl(source.url)) {
-    return yield* invalid(
-      "source.url",
-      "must be an https URL with a host and no user info, query, fragment or whitespace",
-    );
+/** A name of letters, digits and `. _ -`, or of a namespace, which may hold `/` too. */
+const checkName = (field: string, value: unknown, pattern = NAME) =>
+  typeof value === "string" && pattern.test(value)
+    ? Effect.succeed(value)
+    : Effect.fail(
+        invalid(
+          field,
+          pattern === NAME
+            ? "must be a name of letters, digits and . _ -"
+            : "must be a path of letters, digits and . _ - /",
+        ),
+      );
+
+/** A source's props, unchecked. */
+export type SourceInput = { readonly type?: unknown } & Readonly<Record<string, unknown>>;
+
+/** Where the source's code comes from, or the first invalid field. */
+const checkRepository = Effect.fn(function* (source: SourceInput) {
+  switch (source.type) {
+    case "git": {
+      const sshKeyId =
+        source.sshKeyId === undefined ? null : yield* checkId("source.sshKeyId", source.sshKeyId);
+      const url = source.url;
+      if (sshKeyId === null && (typeof url !== "string" || !isAcceptedGitUrl(url))) {
+        return yield* invalid(
+          "source.url",
+          "must be an https URL with a host and no user info, query, fragment or whitespace",
+        );
+      }
+      if (sshKeyId !== null && (typeof url !== "string" || !isAcceptedSshUrl(url))) {
+        return yield* invalid(
+          "source.url",
+          "must be an SSH URL, ssh://user@host[:port]/path or user@host:path, with no password, query, fragment or whitespace, when sshKeyId is set",
+        );
+      }
+      return { type: "git", url: url as string, sshKeyId } satisfies Repository;
+    }
+    case "gitea":
+      return {
+        type: "gitea",
+        giteaId: yield* checkId("source.giteaId", source.giteaId),
+        owner: yield* checkName("source.owner", source.owner),
+        repository: yield* checkName("source.repository", source.repository),
+      } satisfies Repository;
+    case "gitlab": {
+      const gitlabId = yield* checkId("source.gitlabId", source.gitlabId);
+      const projectId = source.projectId;
+      if (typeof projectId !== "number" || !Number.isSafeInteger(projectId) || projectId < 1) {
+        return yield* invalid("source.projectId", "must be a whole number of at least 1");
+      }
+      return {
+        type: "gitlab",
+        gitlabId,
+        projectId,
+        pathNamespace: yield* checkName("source.pathNamespace", source.pathNamespace, NAMESPACE),
+        owner: yield* checkName("source.owner", source.owner, NAMESPACE),
+        repository: yield* checkName("source.repository", source.repository),
+      } satisfies Repository;
+    }
+    case "github":
+      return {
+        type: "github",
+        githubId: yield* checkId("source.githubId", source.githubId),
+        owner: yield* checkName("source.owner", source.owner),
+        repository: yield* checkName("source.repository", source.repository),
+      } satisfies Repository;
+    default:
+      return yield* invalid("source.type", "must be docker, git, gitea, gitlab or github");
   }
+});
+
+/** Whether `type` names a source Dokploy builds. */
+export const isBuildSource = (type: unknown) =>
+  type === "git" || type === "gitea" || type === "gitlab" || type === "github";
+
+/** A build source in the form Dokploy stores it, or the first invalid field. */
+export const checkGit = Effect.fn(function* (source: SourceInput) {
+  const repo = yield* checkRepository(source);
   if (typeof source.branch !== "string" || !BRANCH.test(source.branch)) {
     return yield* invalid("source.branch", "must be a branch of letters, digits and . _ - / #");
   }
@@ -185,14 +365,78 @@ export const checkGit = Effect.fn(function* (source: GitInput) {
   if (source.revision !== undefined && typeof source.revision !== "string") {
     return yield* invalid("source.revision", "must be a string");
   }
+  let registryId: string | null = null;
+  if (source.push !== undefined) {
+    const push = source.push as { readonly registryId?: unknown } | null;
+    if (typeof push !== "object" || push === null) {
+      return yield* invalid("source.push", "must be an object with a registryId");
+    }
+    registryId = yield* checkId("source.push.registryId", push.registryId);
+  }
   return {
-    url: source.url,
+    repo,
     branch: source.branch,
     buildPath: (yield* buildPath("source.buildPath", source.buildPath)) ?? "/",
     submodules: source.submodules ?? false,
-    build: yield* checkBuild(source.build),
+    build: yield* checkBuild(source.build as ApplicationBuildProps | undefined),
+    registryId,
     revision: source.revision ?? null,
   } satisfies DesiredGit;
+});
+
+/**
+ * Fail unless `value` is a `Redacted`, non-empty string. A password given
+ * as plain text would reach the plan and state in clear.
+ */
+export const checkPassword = (value: unknown) =>
+  Redacted.isRedacted(value) &&
+  typeof Redacted.value(value) === "string" &&
+  Redacted.value(value) !== ""
+    ? Effect.succeed(value as Redacted.Redacted<string>)
+    : Effect.fail(invalid("source.credentials.password", "must be a Redacted, non-empty string"));
+
+/** The registry host Docker pulls `image` from. */
+const imageHost = (image: string) => {
+  const slash = image.indexOf("/");
+  const first = slash < 0 ? "" : image.slice(0, slash);
+  return first.includes(".") || first.includes(":") || first === "localhost" ? first : "docker.io";
+};
+
+/**
+ * An image's pull credentials, or the first invalid field. Dokploy logs in
+ * to `registryUrl`, then pulls the image by its own name, so the image's
+ * host must be `registryUrl`.
+ */
+export const checkCredentials = Effect.fn(function* (image: string, value: unknown) {
+  if (value === undefined) return undefined;
+  if (typeof value !== "object" || value === null) {
+    return yield* invalid(
+      "source.credentials",
+      "must be an object with registryUrl, username and password",
+    );
+  }
+  const credentials = value as Readonly<Record<string, unknown>>;
+  const password = yield* checkPassword(credentials.password);
+  const { registryUrl, username } = credentials;
+  if (typeof registryUrl !== "string" || !REGISTRY_HOST.test(registryUrl)) {
+    return yield* invalid(
+      "source.credentials.registryUrl",
+      "must be a registry host or host:port, without a scheme",
+    );
+  }
+  if (typeof username !== "string" || username === "" || /\s/.test(username)) {
+    return yield* invalid(
+      "source.credentials.username",
+      "must be a non-empty name with no whitespace",
+    );
+  }
+  if (imageHost(image) !== registryUrl) {
+    return yield* invalid(
+      "source.credentials.registryUrl",
+      "must be the host of the image, which Dokploy pulls by its own name after it logs in",
+    );
+  }
+  return { registryUrl, username, password } satisfies DesiredCredentials;
 });
 
 // Each object is built with its keys in one order, so equal values give
@@ -209,54 +453,302 @@ const buildOf = (build: ApplicationBuild): ApplicationBuild => ({
   isStaticSpa: build.isStaticSpa,
 });
 
-/** The source in the attributes' form. */
-export const sourceOf = (git: GitSource): ApplicationSource => ({
-  type: "git",
-  url: git.url,
-  branch: git.branch,
-  buildPath: git.buildPath,
-  submodules: git.submodules,
-  build: buildOf(git.build),
-});
+/** The keys of a repository besides its type and SSH key, in one order. */
+const repoKeys = (repo: Repository) => {
+  switch (repo.type) {
+    case "git":
+      return { url: repo.url };
+    case "gitea":
+      return { giteaId: repo.giteaId, owner: repo.owner, repository: repo.repository };
+    case "gitlab":
+      return {
+        gitlabId: repo.gitlabId,
+        projectId: repo.projectId,
+        pathNamespace: repo.pathNamespace,
+        owner: repo.owner,
+        repository: repo.repository,
+      };
+    case "github":
+      return { githubId: repo.githubId, owner: repo.owner, repository: repo.repository };
+  }
+};
 
-/** The rollout component of a Git source. */
+const sshKeyOf = (repo: Repository) =>
+  repo.type === "git" && repo.sshKeyId !== null ? { sshKeyId: repo.sshKeyId } : {};
+
+const registryOf = (registryId: string | null) => (registryId === null ? {} : { registryId });
+
+/** The source in the attributes' form. */
+export const sourceOf = (git: GitSource): ApplicationSource =>
+  ({
+    type: git.repo.type,
+    ...repoKeys(git.repo),
+    branch: git.branch,
+    buildPath: git.buildPath,
+    submodules: git.submodules,
+    build: buildOf(git.build),
+    ...registryOf(git.registryId),
+    ...sshKeyOf(git.repo),
+  }) as ApplicationSource;
+
+/** A Docker source in the attributes' form. */
+const dockerSourceOf = (credentials: DesiredCredentials | undefined): ApplicationSource =>
+  credentials === undefined
+    ? { type: "docker" }
+    : {
+        type: "docker",
+        credentials: {
+          registryUrl: credentials.registryUrl,
+          username: credentials.username,
+          hasPassword: true,
+        },
+      };
+
+/** The rollout component of a build source. */
 export const gitRollout = (
   git: GitSource,
   envFile: boolean,
   revision: string | null,
 ): GitRollout => ({
-  url: git.url,
+  ...(git.repo.type === "git" ? {} : { type: git.repo.type }),
+  ...repoKeys(git.repo),
   branch: git.branch,
   buildPath: git.buildPath,
   submodules: git.submodules,
   build: buildOf(git.build),
   envFile,
   revision,
+  ...sshKeyOf(git.repo),
+  ...registryOf(git.registryId),
 });
 
-/** The live row's source. An unset `isStaticSpa` reads as `false`, as Dokploy builds it. */
+const OTHER: ApplicationSource = { type: "other" };
+
+/** `null` for an empty text, which Dokploy stores for a cleared field. */
+const blank = (value: string | null) => (value === "" ? null : value);
+
+/** The branch, build path, submodules, build and push registry of the live row. */
+const liveBuild = (
+  live: ApplicationDetail,
+  branch: string | null,
+  buildPath: string | null,
+): LiveBuild => ({
+  branch,
+  buildPath,
+  submodules: live.enableSubmodules,
+  // An unset `isStaticSpa` reads as `false`, as Dokploy builds it.
+  build: buildOf({ ...live, isStaticSpa: live.isStaticSpa ?? false }),
+  ...registryOf(live.registryId),
+});
+
+/** The live row's source. */
 export const liveSource = (live: ApplicationDetail): ApplicationSource => {
-  if (live.sourceType === "docker") return { type: "docker" };
-  if (live.sourceType !== "git") return { type: "other" };
+  switch (live.sourceType) {
+    case "docker": {
+      const username = blank(live.username);
+      const registryUrl = blank(live.registryUrl);
+      if (username === null && registryUrl === null && !live.hasPassword) return { type: "docker" };
+      return {
+        type: "docker",
+        credentials: {
+          registryUrl: registryUrl ?? "",
+          username: username ?? "",
+          hasPassword: live.hasPassword,
+        },
+      };
+    }
+    case "git":
+      return {
+        type: "git",
+        url: live.customGitUrl?._tag === "Accepted" ? live.customGitUrl.url : null,
+        ...liveBuild(live, live.customGitBranch, live.customGitBuildPath),
+        ...(live.customGitSSHKeyId === null ? {} : { sshKeyId: live.customGitSSHKeyId }),
+      };
+    case "gitea":
+      return live.giteaId === null
+        ? OTHER
+        : {
+            type: "gitea",
+            giteaId: live.giteaId,
+            owner: live.giteaOwner,
+            repository: live.giteaRepository,
+            ...liveBuild(live, live.giteaBranch, live.giteaBuildPath),
+          };
+    case "gitlab":
+      return live.gitlabId === null
+        ? OTHER
+        : {
+            type: "gitlab",
+            gitlabId: live.gitlabId,
+            projectId: live.gitlabProjectId,
+            pathNamespace: live.gitlabPathNamespace,
+            owner: live.gitlabOwner,
+            repository: live.gitlabRepository,
+            ...liveBuild(live, live.gitlabBranch, live.gitlabBuildPath),
+          };
+    case "github":
+      return live.githubId === null
+        ? OTHER
+        : {
+            type: "github",
+            githubId: live.githubId,
+            owner: live.owner,
+            repository: live.repository,
+            ...liveBuild(live, live.branch, live.buildPath),
+          };
+    default:
+      return OTHER;
+  }
+};
+
+/** The live row's build source, or `undefined` when it holds no complete one. */
+export const liveGit = (live: ApplicationDetail): GitSource | undefined => {
+  const source = liveSource(live);
+  if (source.type === "docker" || source.type === "other") return undefined;
+  if (source.branch === null || source.buildPath === null) return undefined;
+  const base = {
+    branch: source.branch,
+    buildPath: source.buildPath,
+    submodules: source.submodules,
+    build: source.build,
+    registryId: source.registryId ?? null,
+  };
+  switch (source.type) {
+    case "git":
+      return source.url === null
+        ? undefined
+        : { ...base, repo: { type: "git", url: source.url, sshKeyId: source.sshKeyId ?? null } };
+    case "gitea":
+      return source.owner === null || source.repository === null
+        ? undefined
+        : {
+            ...base,
+            repo: {
+              type: "gitea",
+              giteaId: source.giteaId,
+              owner: source.owner,
+              repository: source.repository,
+            },
+          };
+    case "gitlab":
+      return source.projectId === null ||
+        source.pathNamespace === null ||
+        source.owner === null ||
+        source.repository === null
+        ? undefined
+        : {
+            ...base,
+            repo: {
+              type: "gitlab",
+              gitlabId: source.gitlabId,
+              projectId: source.projectId,
+              pathNamespace: source.pathNamespace,
+              owner: source.owner,
+              repository: source.repository,
+            },
+          };
+    case "github":
+      return source.owner === null || source.repository === null
+        ? undefined
+        : {
+            ...base,
+            repo: {
+              type: "github",
+              githubId: source.githubId,
+              owner: source.owner,
+              repository: source.repository,
+            },
+          };
+  }
+};
+
+/** The refs `desired` sets. */
+export const refsOf = (desired: DesiredSource): SourceRefs => {
+  const repo = desired.git?.repo;
   return {
-    type: "git",
-    url: live.customGitUrl?._tag === "Accepted" ? live.customGitUrl.url : null,
-    branch: live.customGitBranch,
-    buildPath: live.customGitBuildPath,
-    submodules: live.enableSubmodules,
-    build: buildOf({ ...live, isStaticSpa: live.isStaticSpa ?? false }),
+    sourceType: repo?.type ?? "docker",
+    username: desired.credentials?.username ?? null,
+    registryUrl: desired.credentials?.registryUrl ?? null,
+    password: desired.credentials !== undefined,
+    customGitSSHKeyId: repo?.type === "git" ? repo.sshKeyId : null,
+    registryId: desired.git?.registryId ?? null,
+    giteaId: repo?.type === "gitea" ? repo.giteaId : null,
+    gitlabId: repo?.type === "gitlab" ? repo.gitlabId : null,
+    githubId: repo?.type === "github" ? repo.githubId : null,
   };
 };
 
-/** The live row's Git source, or `undefined` when it holds no complete one. */
-export const liveGit = (live: ApplicationDetail): GitSource | undefined => {
-  const source = liveSource(live);
-  return source.type === "git" &&
-    source.url !== null &&
-    source.branch !== null &&
-    source.buildPath !== null
-    ? { ...source, url: source.url, branch: source.branch, buildPath: source.buildPath }
-    : undefined;
+/** The refs the live row holds. */
+const liveRefs = (live: ApplicationDetail): SourceRefs => ({
+  sourceType: live.sourceType,
+  username: blank(live.username),
+  registryUrl: blank(live.registryUrl),
+  password: live.hasPassword,
+  customGitSSHKeyId: live.customGitSSHKeyId,
+  registryId: live.registryId,
+  giteaId: live.giteaId,
+  gitlabId: live.gitlabId,
+  githubId: live.githubId,
+});
+
+const REF_COLUMNS = [
+  "username",
+  "registryUrl",
+  "customGitSSHKeyId",
+  "registryId",
+  "giteaId",
+  "gitlabId",
+  "githubId",
+] as const;
+
+/**
+ * The ref columns to write so that the row holds the refs `desired` sets:
+ * each one that differs, with `null` for one another source left, and
+ * the password when whether one is set differs.
+ */
+const refsChange = (live: ApplicationDetail, desired: DesiredSource): UpdateBuild => {
+  const want = refsOf(desired);
+  const have = liveRefs(live);
+  const change: Record<string, unknown> = {};
+  for (const key of REF_COLUMNS) {
+    if (want[key] !== have[key]) change[key] = want[key];
+  }
+  if (want.password !== have.password) change.password = desired.credentials?.password ?? null;
+  return change as UpdateBuild;
+};
+
+/** The columns of a build source's repository, branch and build path. */
+const repoColumns = ({ repo, branch, buildPath }: GitSource): UpdateBuild => {
+  switch (repo.type) {
+    case "git":
+      return { customGitUrl: repo.url, customGitBranch: branch, customGitBuildPath: buildPath };
+    case "gitea":
+      return {
+        giteaId: repo.giteaId,
+        giteaOwner: repo.owner,
+        giteaRepository: repo.repository,
+        giteaBranch: branch,
+        giteaBuildPath: buildPath,
+      };
+    case "gitlab":
+      return {
+        gitlabId: repo.gitlabId,
+        gitlabProjectId: repo.projectId,
+        gitlabPathNamespace: repo.pathNamespace,
+        gitlabOwner: repo.owner,
+        gitlabRepository: repo.repository,
+        gitlabBranch: branch,
+        gitlabBuildPath: buildPath,
+      };
+    case "github":
+      return {
+        githubId: repo.githubId,
+        owner: repo.owner,
+        repository: repo.repository,
+        branch,
+        buildPath,
+      };
+  }
 };
 
 /**
@@ -271,38 +763,47 @@ export const publishesCheckout = (build: ApplicationBuild) =>
 const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * The source, build and env-file columns to write so that the row holds
- * what `desired` names, or none when it already does. A Git source is
- * written whole, with the env-file setting, so the row never holds a
- * buildable source with another one.
+ * The source, build, ref and env-file columns to write so that the row
+ * holds what `desired` names, or none when it already does. A build
+ * source is written whole, with the env-file setting, so the row never
+ * holds a buildable source with another one. A password is written only
+ * when whether one is set differs; a changed one is the caller's to add.
  */
 export const sourceChange = (
   live: ApplicationDetail,
   desired: DesiredSource,
   envFile: boolean,
 ): UpdateBuild => {
+  const refs = refsChange(live, desired);
   const { git } = desired;
   if (git === undefined) {
-    return live.sourceType === "docker" && live.dockerImage === desired.image
-      ? {}
-      : { sourceType: "docker", dockerImage: desired.image };
+    const image =
+      live.sourceType === "docker" && live.dockerImage === desired.image
+        ? {}
+        : { sourceType: "docker" as const, dockerImage: desired.image };
+    return { ...image, ...refs };
   }
-  if (sameJson(liveSource(live), sourceOf(git)) && live.createEnvFile === envFile) return {};
+  if (
+    sameJson(liveSource(live), sourceOf(git)) &&
+    live.createEnvFile === envFile &&
+    Object.keys(refs).length === 0
+  ) {
+    return {};
+  }
   return {
-    sourceType: "git",
-    customGitUrl: git.url,
-    customGitBranch: git.branch,
-    customGitBuildPath: git.buildPath,
+    sourceType: git.repo.type,
+    ...repoColumns(git),
     enableSubmodules: git.submodules,
     ...git.build,
     createEnvFile: envFile,
+    ...refs,
   };
 };
 
 /**
  * Whether a deploy must write the source or roll it out again: state holds
- * another source, or, for a Git source, the last rollout built another one
- * or with another env-file setting.
+ * another source, or, for a build source, the last rollout built another
+ * one or with another env-file setting.
  */
 export const sourceChanged = (
   state: {
@@ -314,6 +815,6 @@ export const sourceChanged = (
   envFile: boolean,
 ) =>
   desired.git === undefined
-    ? desired.image !== state.image || !sameJson(state.source, { type: "docker" })
+    ? desired.image !== state.image || !sameJson(state.source, dockerSourceOf(desired.credentials))
     : !sameJson(state.source, sourceOf(desired.git)) ||
       !sameJson(state.rollout, gitRollout(desired.git, envFile, desired.git.revision));

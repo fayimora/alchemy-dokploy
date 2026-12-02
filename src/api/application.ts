@@ -71,6 +71,20 @@ export const isAcceptedGitUrl = (text: string): boolean => {
   );
 };
 
+// `ssh://user@host[:port]/path`, with no password, query or fragment.
+const SSH_URL =
+  /^ssh:\/\/[a-zA-Z0-9_][a-zA-Z0-9._-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]{1,5})?\/[a-zA-Z0-9._~][a-zA-Z0-9._~/-]*$/;
+// `user@host:path`, the form scp uses.
+const SCP_URL =
+  /^[a-zA-Z0-9_][a-zA-Z0-9._-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*:[a-zA-Z0-9._~][a-zA-Z0-9._~/-]*$/;
+
+/**
+ * Whether `text` is an SSH Git URL the provider accepts:
+ * `ssh://user@host[:port]/path` or `user@host:path`. Neither form has
+ * room for a password, query or fragment.
+ */
+export const isAcceptedSshUrl = (text: string): boolean => SSH_URL.test(text) || SCP_URL.test(text);
+
 /** A live `customGitUrl`: accepted, or rejected with its text dropped. */
 export type LiveGitUrl =
   | { readonly _tag: "Accepted"; readonly url: string }
@@ -90,7 +104,7 @@ const GitUrl = Schema.NullOr(Schema.String).pipe(
       decode: SchemaGetter.transform((text): LiveGitUrl | null =>
         text === null || text === ""
           ? null
-          : isAcceptedGitUrl(text)
+          : isAcceptedGitUrl(text) || isAcceptedSshUrl(text)
             ? { _tag: "Accepted", url: text }
             : { _tag: "Rejected" },
       ),
@@ -105,6 +119,11 @@ const MountCount = Schema.Array(Schema.Unknown).pipe(
     decode: SchemaGetter.transform((mounts) => mounts.length),
     encode: SchemaGetter.transform(() => []),
   }),
+);
+
+// Columns the older fixtures predate read as `null` when absent.
+const NullOrString = Schema.NullOr(Schema.String).pipe(
+  Schema.withDecodingDefault(Effect.succeed(null)),
 );
 
 /** A Swarm setting column, in Docker's spelling, or `null` for Dokploy's default. */
@@ -149,6 +168,26 @@ export const ApplicationDetail = Schema.Struct({
   customGitBuildPath: Schema.NullOr(Schema.String),
   customGitSSHKeyId: Schema.NullOr(Schema.String),
   enableSubmodules: Schema.Boolean,
+  giteaId: NullOrString,
+  giteaOwner: NullOrString,
+  giteaRepository: NullOrString,
+  giteaBranch: NullOrString,
+  giteaBuildPath: NullOrString,
+  gitlabId: NullOrString,
+  gitlabProjectId: Schema.NullOr(Schema.Number).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  gitlabPathNamespace: NullOrString,
+  gitlabOwner: NullOrString,
+  gitlabRepository: NullOrString,
+  gitlabBranch: NullOrString,
+  gitlabBuildPath: NullOrString,
+  githubId: NullOrString,
+  /** The GitHub source's columns. */
+  owner: NullOrString,
+  repository: NullOrString,
+  branch: NullOrString,
+  buildPath: NullOrString,
   buildType: Schema.String,
   dockerfile: Schema.NullOr(Schema.String),
   dockerContextPath: Schema.NullOr(Schema.String),
@@ -267,13 +306,38 @@ type UpdateRequest = Dokploy.application.UpdateApplicationRequest;
 /**
  * The source, build and Swarm columns `application.update` also takes.
  * `dockerImage` with `sourceType: "docker"` is what `saveDockerProvider`
- * writes for a public image.
+ * writes, and each source's columns what its own save call writes; one
+ * update writes them with the build and the rest of the config, and sets
+ * the ids and credentials of other sources to `null` in the same write.
+ * The password is sent as given and never read back.
  */
 export interface UpdateBuild {
-  readonly sourceType?: "docker" | "git";
+  readonly sourceType?: "docker" | "git" | "gitea" | "gitlab" | "github";
+  readonly username?: string | null;
+  readonly password?: Redacted.Redacted<string> | null;
+  readonly registryUrl?: string | null;
+  readonly registryId?: string | null;
   readonly customGitUrl?: string | null;
   readonly customGitBranch?: string | null;
   readonly customGitBuildPath?: string | null;
+  readonly customGitSSHKeyId?: string | null;
+  readonly giteaId?: string | null;
+  readonly giteaOwner?: string | null;
+  readonly giteaRepository?: string | null;
+  readonly giteaBranch?: string | null;
+  readonly giteaBuildPath?: string | null;
+  readonly gitlabId?: string | null;
+  readonly gitlabProjectId?: number | null;
+  readonly gitlabPathNamespace?: string | null;
+  readonly gitlabOwner?: string | null;
+  readonly gitlabRepository?: string | null;
+  readonly gitlabBranch?: string | null;
+  readonly gitlabBuildPath?: string | null;
+  readonly githubId?: string | null;
+  readonly owner?: string | null;
+  readonly repository?: string | null;
+  readonly branch?: string | null;
+  readonly buildPath?: string | null;
   readonly enableSubmodules?: boolean;
   readonly dockerImage?: string;
   readonly buildType?: string;

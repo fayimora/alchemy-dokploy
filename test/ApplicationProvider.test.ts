@@ -1,10 +1,15 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ResourceContext } from "alchemy/ResourceContext";
 import * as State from "alchemy/State";
-import { ConfigProvider, Effect, Fiber } from "effect";
+import { ConfigProvider, Effect, Fiber, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
-import type { Application, ApplicationAttributes, ApplicationProps } from "../src/Application.ts";
+import type {
+  Application,
+  ApplicationAttributes,
+  ApplicationGitSource,
+  ApplicationProps,
+} from "../src/Application.ts";
 import { appNameBase, fingerprintOf, swarmComponent } from "../src/Application.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import {
@@ -976,6 +981,8 @@ const candidate: ApplicationAttributes = {
 
 const GIT_URL = "https://github.com/traefik/whoami.git";
 const BUILT = `${output.appName}:latest`;
+/** {@link BUILT} as Dokploy tags it for the registry `r1` of {@link sourceRoutes}. */
+const PUSHED = `127.0.0.1:30081/alchemy-test-user/${BUILT}`;
 
 /** The live columns of {@link GIT_URL} on `master`, built with its Dockerfile, env file off. */
 const gitColumns = {
@@ -1064,7 +1071,8 @@ const gitDokploy = (
   let row: Record<string, unknown> = detail(start);
   let applied = apply(row);
   let deploys = 0;
-  const image = () => (row.sourceType === "docker" ? String(row.dockerImage) : BUILT);
+  const image = () =>
+    row.sourceType === "docker" ? String(row.dockerImage) : row.registryId ? PUSHED : BUILT;
   const time = "2026-11-30T02:46:27.570Z";
   const later = "2026-11-30T02:46:28.570Z";
   const fake = instance({
@@ -1123,7 +1131,7 @@ const gitDokploy = (
           Spec: { ForceUpdate: deploys, ContainerSpec: { Image: image() } },
         });
       }
-      if (asked !== SERVICE_ID) return ok({ RepoTags: [BUILT] });
+      if (asked !== SERVICE_ID) return ok({ RepoTags: [image()] });
       const service = swarmService(deploys, [{ PublishedPort: 30080 }]);
       const template = service.Spec.TaskTemplate;
       // What `generateConfigContainer` sends for the row, as Docker reports it.
@@ -1398,6 +1406,332 @@ describe("Application Git source", () => {
       );
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationSourceChanged", at: "success" });
       expect(written(fake.calls)).toEqual({ "application.deploy": 1 });
+    }),
+  );
+});
+
+const CANARY = "alchemy-test-password-canary-27c4";
+const PRIVATE = "127.0.0.1:30081/alchemy-test-seed/whoami:v1.11";
+const pull = {
+  registryUrl: "127.0.0.1:30081",
+  username: "alchemy-test-user",
+  password: Redacted.make(CANARY),
+};
+const SSH_URL = "git@gitea.invalid:alchemy-test/repo.git";
+const sshProps: ApplicationProps = {
+  ...props,
+  source: {
+    type: "git",
+    url: SSH_URL,
+    sshKeyId: "k1",
+    branch: "main",
+    build: { type: "dockerfile" },
+  },
+  ...quickly,
+};
+
+/** A connection as `gitProvider.getAll` lists it. */
+const connection = (providerType: string, typed: Record<string, unknown>) => ({
+  gitProviderId: `gp-${providerType}`,
+  name: "alchemy-test-connection",
+  providerType,
+  userId: "u1",
+  organizationId: "org-1",
+  sharedWithOrganization: false,
+  gitlab: null,
+  bitbucket: null,
+  gitea: null,
+  github: null,
+  [providerType]: typed,
+});
+
+/** What the sources' admission reads: one key, one registry and a connection of each type. */
+const sourceRoutes = (change: Record<string, Route> = {}): Record<string, Route> => ({
+  "settings.getWebServerSettings": ok({ id: "instance-1", buildsConcurrency: 1 }),
+  "sshKey.all": ok([
+    { sshKeyId: "k1", name: "alchemy-test-k1", description: null, publicKey: "ssh-ed25519 AAAA" },
+  ]),
+  "gitProvider.getAll": ok([
+    connection("gitea", { giteaId: "g1", giteaUrl: "https://gitea.invalid", isConfigured: false }),
+    connection("gitlab", {
+      gitlabId: "l1",
+      gitlabUrl: "https://gitlab.invalid",
+      isConfigured: false,
+    }),
+    connection("github", {
+      githubId: "h1",
+      githubAppName: null,
+      githubInstallationId: "1",
+      githubUrl: "https://github.com",
+      isConfigured: true,
+    }),
+  ]),
+  "gitea.testConnection": ok("Found 1 repositories"),
+  "registry.one": ok({
+    registryId: "r1",
+    registryName: "alchemy-test-r1",
+    imagePrefix: null,
+    username: "alchemy-test-user",
+    registryUrl: "127.0.0.1:30081",
+    registryType: "cloud",
+    organizationId: "org-1",
+  }),
+  ...change,
+});
+
+/** Reconcile `current` to `news`, as a deploy after one of `olds`. */
+const reconcileFrom = (
+  current: ApplicationAttributes,
+  news: ApplicationProps,
+  olds: ApplicationProps,
+) =>
+  Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+    provider.reconcile({
+      id: "Res",
+      fqn: "Res",
+      instanceId: "instance",
+      news,
+      olds,
+      output: current,
+      session: noteTaker().session,
+      bindings: [],
+    }),
+  );
+
+describe("Application sources", () => {
+  const privateProps: ApplicationProps = {
+    ...props,
+    source: { type: "docker", image: PRIVATE, credentials: pull },
+    ...quickly,
+  };
+  const onPrivate: ApplicationAttributes = {
+    ...output,
+    image: PRIVATE,
+    serviceId: SERVICE_ID,
+    rollout: { ...output.rollout!, image: PRIVATE },
+  };
+
+  it.live("writes pull credentials and deploys, which pulls with them, keeping no password", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({ dockerImage: PRIVATE });
+      const result = yield* reconcile(onPrivate, privateProps).pipe(provide(fake));
+      expect(fake.bodies["application.update"]).toEqual([
+        { applicationId: "a1", ...pull, password: CANARY },
+      ]);
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+      expect(result.source).toEqual({
+        type: "docker",
+        credentials: { registryUrl: pull.registryUrl, username: pull.username, hasPassword: true },
+      });
+      expect(result.sourceRefs).toMatchObject([{ username: pull.username, password: true }]);
+      expect(JSON.stringify(result)).not.toContain(CANARY);
+    }),
+  );
+
+  it.live("writes a changed password alone and deploys, and nothing for the same one", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({ dockerImage: PRIVATE });
+      const first = yield* reconcile(onPrivate, privateProps).pipe(provide(fake));
+      const rotated = { ...pull, password: Redacted.make(`${CANARY}-2`) };
+      const news = {
+        ...privateProps,
+        source: { type: "docker", image: PRIVATE, credentials: rotated },
+      };
+      yield* reconcileFrom(first, news as ApplicationProps, privateProps).pipe(provide(fake));
+      expect(fake.bodies["application.update"]?.[1]).toEqual({
+        applicationId: "a1",
+        ...pull,
+        password: `${CANARY}-2`,
+      });
+      expect(written(fake.calls)).toEqual({ "application.update": 2, "application.deploy": 2 });
+      const plan = yield* diff(first, news, news).pipe(provide(fake));
+      expect(plan).toBeUndefined();
+      expect(yield* diff(first, news, privateProps).pipe(provide(fake))).toEqual({
+        action: "update",
+      });
+    }),
+  );
+
+  it.live.each([
+    ["is 2", { id: "instance-1", buildsConcurrency: 2 }, 2],
+    ["cannot be read", { id: "instance-1" }, undefined],
+  ] as const)(
+    "refuses an SSH source while buildsConcurrency %s, writing nothing",
+    ([, settings, value]) =>
+      Effect.gen(function* () {
+        const fake = gitDokploy(
+          {},
+          sourceRoutes({ "settings.getWebServerSettings": ok(settings) }),
+        );
+        const error = yield* Effect.flip(
+          reconcile({ ...output, serviceId: SERVICE_ID }, sshProps).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationSshBuildsConcurrency",
+          applicationId: "a1",
+          buildsConcurrency: value,
+        });
+        expect(error.message).toContain("buildsConcurrency");
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  it.live("refuses an SSH key the organization does not hold, writing nothing", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({}, sourceRoutes({ "sshKey.all": ok([]) }));
+      const error = yield* Effect.flip(
+        reconcile({ ...output, serviceId: SERVICE_ID }, sshProps).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.SshKeyNotFound", sshKeyId: "k1" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.live("switches to an SSH source and away again, clearing the key it wrote", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({}, sourceRoutes());
+      const ssh = yield* reconcile({ ...output, serviceId: SERVICE_ID }, sshProps).pipe(
+        provide(fake),
+      );
+      expect(fake.bodies["application.update"]?.[0]).toMatchObject({
+        sourceType: "git",
+        customGitUrl: SSH_URL,
+        customGitSSHKeyId: "k1",
+      });
+      expect(ssh.source).toMatchObject({ type: "git", url: SSH_URL, sshKeyId: "k1" });
+      expect(ssh.rollout?.source).toMatchObject({ url: SSH_URL, sshKeyId: "k1" });
+
+      // A row holding a key this resource cannot show it wrote is refused.
+      const unproven = yield* Effect.flip(
+        reconcileFrom({ ...ssh, sourceRefs: undefined }, { ...props, ...quickly }, sshProps).pipe(
+          provide(fake),
+        ),
+      );
+      expect(unproven).toMatchObject({
+        _tag: "Dokploy.ApplicationUnsupported",
+        field: "customGitSSHKeyId",
+      });
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+
+      const docker = yield* reconcileFrom(ssh, { ...props, ...quickly }, sshProps).pipe(
+        provide(fake),
+      );
+      expect(fake.bodies["application.update"]?.[1]).toEqual({
+        applicationId: "a1",
+        sourceType: "docker",
+        dockerImage: "traefik/whoami:v1.10",
+        customGitSSHKeyId: null,
+      });
+      expect(docker.source).toEqual({ type: "docker" });
+      expect(docker.sourceRefs).toMatchObject([{ sourceType: "docker", customGitSSHKeyId: null }]);
+    }),
+  );
+
+  it.live("pushes a build to a registry and checks the service runs the pushed image", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({}, sourceRoutes());
+      const result = yield* reconcile(
+        { ...output, serviceId: SERVICE_ID },
+        {
+          ...gitProps,
+          source: { ...(gitProps.source as ApplicationGitSource), push: { registryId: "r1" } },
+          ...quickly,
+        },
+      ).pipe(provide(fake));
+      expect(fake.bodies["application.update"]?.[0]).toMatchObject({ registryId: "r1" });
+      expect(fake.calls["registry.one"]).toBeGreaterThan(0);
+      expect(result.source).toMatchObject({ type: "git", registryId: "r1" });
+      expect(result.rollout?.source).toMatchObject({ registryId: "r1" });
+    }),
+  );
+
+  it.live("deploys a Gitea source once Gitea lists repositories with the connection", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({}, sourceRoutes());
+      const source = {
+        type: "gitea",
+        giteaId: "g1",
+        owner: "alchemy-test",
+        repository: "repo",
+        branch: "main",
+        build: { type: "dockerfile" },
+      } as const;
+      const result = yield* reconcile(
+        { ...output, serviceId: SERVICE_ID },
+        { ...props, source, ...quickly },
+      ).pipe(provide(fake));
+      expect(fake.calls["gitea.testConnection"]).toBe(1);
+      expect(fake.bodies["application.update"]?.[0]).toMatchObject({
+        sourceType: "gitea",
+        giteaId: "g1",
+        giteaOwner: "alchemy-test",
+      });
+      expect(result.source).toMatchObject({ type: "gitea", giteaId: "g1" });
+      expect(result.rollout?.source).toMatchObject({ type: "gitea", giteaId: "g1" });
+    }),
+  );
+
+  it.live.each([
+    [
+      "a GitLab connection before its OAuth step",
+      {
+        type: "gitlab",
+        gitlabId: "l1",
+        projectId: 7,
+        pathNamespace: "o/r",
+        owner: "o",
+        repository: "r",
+      },
+      {},
+      { _tag: "Dokploy.ApplicationConnectionNotConfigured", provider: "gitlab", id: "l1" },
+    ],
+    [
+      "a Gitea connection whose token Gitea refuses",
+      { type: "gitea", giteaId: "g1", owner: "o", repository: "r" },
+      { "gitea.testConnection": refusal("gitea.testConnection", 400, "Gitea API error: 401") },
+      { _tag: "Dokploy.GitConnectionFailed", giteaId: "g1", reason: "unauthorized" },
+    ],
+    [
+      "a GitHub connection that does not exist",
+      { type: "github", githubId: "h2", owner: "o", repository: "r" },
+      {},
+      { _tag: "Dokploy.GitConnectionNotFound", provider: "github", id: "h2" },
+    ],
+  ] as const)("refuses %s, writing nothing", ([, repo, extra, expected]) =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({}, sourceRoutes(extra as Record<string, Route>));
+      const source = { ...repo, branch: "main", build: { type: "dockerfile" } };
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...output, serviceId: SERVICE_ID },
+          { ...props, source: source as ApplicationProps["source"], ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject(expected);
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses a pull password that is not Redacted before a fresh create is planned", () =>
+    Effect.gen(function* () {
+      const news = {
+        ...props,
+        source: { type: "docker", image: PRIVATE, credentials: { ...pull, password: CANARY } },
+      };
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+          provider.read!({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: news as never,
+            output: undefined,
+            bindings: [],
+          } as never),
+        ).pipe(provide(instance(routes()))),
+      );
+      expect(error).toMatchObject({ field: "source.credentials.password" });
+      expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
     }),
   );
 });

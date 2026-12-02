@@ -1,0 +1,500 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Redacted } from "effect";
+import type { ApplicationDetail } from "../src/api/application.ts";
+import { checkProps, checkSupported, type ApplicationProps } from "../src/Application.ts";
+import { refsOf, sourceChange } from "../src/internal/Source.ts";
+
+// The sources an application builds or pulls from, as props are checked,
+// as their columns are written, and as a live row is admitted.
+
+const CANARY = "alchemy-test-password-canary-6f1d";
+const IMAGE = "127.0.0.1:30081/alchemy-test-seed/whoami:v1.11";
+const credentials = {
+  registryUrl: "127.0.0.1:30081",
+  username: "alchemy-test-user",
+  password: Redacted.make(CANARY),
+};
+const build = { type: "dockerfile" } as const;
+
+const desiredOf = (source: unknown) =>
+  checkProps({ environmentId: "e1", source } as unknown as ApplicationProps);
+
+/** What `checkProps` fails with for `source`. */
+const refusedSource = (source: unknown) => Effect.flip(desiredOf(source));
+
+describe("source props", () => {
+  it.effect("takes pull credentials whose registry is the image's host", () =>
+    Effect.gen(function* () {
+      const desired = yield* desiredOf({ type: "docker", image: IMAGE, credentials });
+      expect(desired.credentials).toEqual(credentials);
+      expect(desired.git).toBeUndefined();
+    }),
+  );
+
+  it.effect.each([
+    ["source.credentials.registryUrl", { ...credentials, registryUrl: "registry.invalid" }],
+    ["source.credentials.registryUrl", { ...credentials, registryUrl: "https://127.0.0.1:30081" }],
+    ["source.credentials.username", { ...credentials, username: "" }],
+    ["source.credentials.password", { ...credentials, password: CANARY }],
+    ["source.credentials.password", { ...credentials, password: Redacted.make("") }],
+  ] as const)("refuses %s of pull credentials, quoting no value", ([field, value]) =>
+    Effect.gen(function* () {
+      const error = yield* refusedSource({ type: "docker", image: IMAGE, credentials: value });
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationInvalidProps", field });
+      expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+    }),
+  );
+
+  it.effect("compares an image on Docker Hub with docker.io", () =>
+    Effect.gen(function* () {
+      const hub = { ...credentials, registryUrl: "docker.io" };
+      yield* desiredOf({ type: "docker", image: "alchemy-test/private:1", credentials: hub });
+      const error = yield* refusedSource({
+        type: "docker",
+        image: "alchemy-test/private:1",
+        credentials,
+      });
+      expect(error).toMatchObject({ field: "source.credentials.registryUrl" });
+    }),
+  );
+
+  it.effect("refuses a push registry on a Docker image", () =>
+    Effect.gen(function* () {
+      const error = yield* refusedSource({
+        type: "docker",
+        image: IMAGE,
+        push: { registryId: "r1" },
+      });
+      expect(error).toMatchObject({ field: "source.push" });
+    }),
+  );
+
+  it.effect.each([
+    "ssh://git@gitea.invalid/alchemy-test/repo.git",
+    "ssh://git@gitea.invalid:2222/alchemy-test/repo.git",
+    "git@gitea.invalid:alchemy-test/repo.git",
+  ])("clones %s with an SSH key", (url) =>
+    Effect.gen(function* () {
+      const desired = yield* desiredOf({ type: "git", url, sshKeyId: "k1", branch: "main", build });
+      expect(desired.git?.repo).toEqual({ type: "git", url, sshKeyId: "k1" });
+    }),
+  );
+
+  it.effect.each([
+    ["an https URL", "https://gitea.invalid/alchemy-test/repo.git"],
+    ["a password", "ssh://git:secret@gitea.invalid/alchemy-test/repo.git"],
+    ["a query", "ssh://git@gitea.invalid/alchemy-test/repo.git?x=1"],
+    ["a fragment", "git@gitea.invalid:alchemy-test/repo.git#x"],
+    ["no user", "ssh://gitea.invalid/alchemy-test/repo.git"],
+    ["an option for a user", "-oProxyCommand=x@gitea.invalid:repo.git"],
+  ])("refuses an SSH key with %s", (_, url) =>
+    Effect.gen(function* () {
+      const error = yield* refusedSource({
+        type: "git",
+        url,
+        sshKeyId: "k1",
+        branch: "main",
+        build,
+      });
+      expect(error).toMatchObject({ field: "source.url" });
+    }),
+  );
+
+  it.effect("refuses an SSH URL without a key", () =>
+    Effect.gen(function* () {
+      const url = "git@gitea.invalid:alchemy-test/repo.git";
+      const error = yield* refusedSource({ type: "git", url, branch: "main", build });
+      expect(error).toMatchObject({ field: "source.url" });
+    }),
+  );
+
+  it.effect("checks each provider source into its repository and push registry", () =>
+    Effect.gen(function* () {
+      const common = { branch: "main", build, push: { registryId: "r1" } };
+      const gitea = yield* desiredOf({
+        type: "gitea",
+        giteaId: "g1",
+        owner: "alchemy-test",
+        repository: "repo",
+        ...common,
+      });
+      expect(gitea.git).toMatchObject({
+        repo: { type: "gitea", giteaId: "g1", owner: "alchemy-test", repository: "repo" },
+        registryId: "r1",
+      });
+      const gitlab = yield* desiredOf({
+        type: "gitlab",
+        gitlabId: "l1",
+        projectId: 7,
+        pathNamespace: "alchemy-test/sub/repo",
+        owner: "alchemy-test",
+        repository: "repo",
+        ...common,
+      });
+      expect(gitlab.git?.repo).toMatchObject({ type: "gitlab", projectId: 7 });
+      const github = yield* desiredOf({
+        type: "github",
+        githubId: "h1",
+        owner: "alchemy-test",
+        repository: "repo",
+        branch: "main",
+        build,
+      });
+      expect(github.git).toMatchObject({ repo: { type: "github" }, registryId: null });
+    }),
+  );
+
+  it.effect.each([
+    ["source.type", { type: "bitbucket", owner: "o", repository: "r" }],
+    ["source.giteaId", { type: "gitea", owner: "o", repository: "r" }],
+    ["source.owner", { type: "gitea", giteaId: "g1", owner: "o/x", repository: "r" }],
+    ["source.repository", { type: "github", githubId: "h1", owner: "o", repository: "" }],
+    [
+      "source.projectId",
+      {
+        type: "gitlab",
+        gitlabId: "l1",
+        projectId: 1.5,
+        pathNamespace: "o/r",
+        owner: "o",
+        repository: "r",
+      },
+    ],
+    [
+      "source.pathNamespace",
+      {
+        type: "gitlab",
+        gitlabId: "l1",
+        projectId: 1,
+        pathNamespace: "o r",
+        owner: "o",
+        repository: "r",
+      },
+    ],
+    [
+      "source.push.registryId",
+      { type: "github", githubId: "h1", owner: "o", repository: "r", push: { registryId: "" } },
+    ],
+  ] as const)("refuses %s", ([field, source]) =>
+    Effect.gen(function* () {
+      const error = yield* refusedSource({ branch: "main", build, ...source });
+      expect(error).toMatchObject({ field });
+    }),
+  );
+});
+
+/** A live row with every source column empty, as the provider reads it, with `change`. */
+const row = (change: Partial<ApplicationDetail> = {}): ApplicationDetail =>
+  ({
+    applicationId: "a1",
+    sourceType: "docker",
+    dockerImage: IMAGE,
+    username: null,
+    registryUrl: null,
+    hasPassword: false,
+    customGitUrl: null,
+    customGitBranch: null,
+    customGitBuildPath: null,
+    customGitSSHKeyId: null,
+    enableSubmodules: false,
+    giteaId: null,
+    giteaOwner: null,
+    giteaRepository: null,
+    giteaBranch: null,
+    giteaBuildPath: null,
+    gitlabId: null,
+    gitlabProjectId: null,
+    gitlabPathNamespace: null,
+    gitlabOwner: null,
+    gitlabRepository: null,
+    gitlabBranch: null,
+    gitlabBuildPath: null,
+    githubId: null,
+    owner: null,
+    repository: null,
+    branch: null,
+    buildPath: null,
+    buildType: "nixpacks",
+    dockerfile: null,
+    dockerContextPath: null,
+    dockerBuildStage: null,
+    herokuVersion: null,
+    railpackVersion: null,
+    publishDirectory: null,
+    isStaticSpa: false,
+    createEnvFile: false,
+    registryId: null,
+    buildRegistryId: null,
+    rollbackRegistryId: null,
+    ...change,
+  }) as ApplicationDetail;
+
+const DOCKERFILE = {
+  buildType: "dockerfile",
+  dockerfile: "Dockerfile",
+  dockerContextPath: null,
+  dockerBuildStage: null,
+  herokuVersion: null,
+  railpackVersion: null,
+  publishDirectory: null,
+  isStaticSpa: false,
+};
+const SSH_URL = "git@gitea.invalid:alchemy-test/repo.git";
+const sshRow = row({
+  sourceType: "git",
+  dockerImage: null,
+  customGitUrl: { _tag: "Accepted", url: SSH_URL },
+  customGitBranch: "main",
+  customGitBuildPath: "/",
+  customGitSSHKeyId: "k1",
+  registryId: "r1",
+  ...DOCKERFILE,
+});
+const sshSource = {
+  type: "git",
+  url: SSH_URL,
+  sshKeyId: "k1",
+  branch: "main",
+  build,
+  push: { registryId: "r1" },
+};
+
+/** The columns a deploy of `source` writes to `live`. */
+const change = (live: ApplicationDetail, source: unknown) =>
+  Effect.map(desiredOf(source), (desired) => sourceChange(live, desired, false));
+
+describe("sourceChange", () => {
+  it.effect("adds pull credentials to the same image without writing the image", () =>
+    Effect.gen(function* () {
+      const written = yield* change(row(), { type: "docker", image: IMAGE, credentials });
+      expect(written).toEqual(credentials);
+    }),
+  );
+
+  it.effect("clears pull credentials the props drop", () =>
+    Effect.gen(function* () {
+      const live = row({
+        username: "alchemy-test-user",
+        registryUrl: "127.0.0.1:30081",
+        hasPassword: true,
+      });
+      expect(yield* change(live, { type: "docker", image: IMAGE })).toEqual({
+        username: null,
+        registryUrl: null,
+        password: null,
+      });
+    }),
+  );
+
+  it.effect("writes nothing while the row holds the source, a password included", () =>
+    Effect.gen(function* () {
+      const live = row({
+        username: "alchemy-test-user",
+        registryUrl: "127.0.0.1:30081",
+        hasPassword: true,
+      });
+      expect(yield* change(live, { type: "docker", image: IMAGE, credentials })).toEqual({});
+      expect(yield* change(sshRow, sshSource)).toEqual({});
+    }),
+  );
+
+  it.effect("clears the SSH key and push registry of a Git source it switches away from", () =>
+    Effect.gen(function* () {
+      expect(yield* change(sshRow, { type: "docker", image: "traefik/whoami:v1.11" })).toEqual({
+        sourceType: "docker",
+        dockerImage: "traefik/whoami:v1.11",
+        customGitSSHKeyId: null,
+        registryId: null,
+      });
+    }),
+  );
+
+  it.effect("writes an SSH source whole, with its key and push registry", () =>
+    Effect.gen(function* () {
+      expect(yield* change(row(), sshSource)).toEqual({
+        sourceType: "git",
+        customGitUrl: SSH_URL,
+        customGitBranch: "main",
+        customGitBuildPath: "/",
+        enableSubmodules: false,
+        ...DOCKERFILE,
+        createEnvFile: false,
+        customGitSSHKeyId: "k1",
+        registryId: "r1",
+      });
+    }),
+  );
+
+  it.effect("writes a Gitea source whole and clears the pull credentials", () =>
+    Effect.gen(function* () {
+      const live = row({
+        username: "alchemy-test-user",
+        registryUrl: "127.0.0.1:30081",
+        hasPassword: true,
+      });
+      const source = {
+        type: "gitea",
+        giteaId: "g1",
+        owner: "o",
+        repository: "r",
+        branch: "main",
+        build,
+      };
+      expect(yield* change(live, source)).toEqual({
+        sourceType: "gitea",
+        giteaId: "g1",
+        giteaOwner: "o",
+        giteaRepository: "r",
+        giteaBranch: "main",
+        giteaBuildPath: "/",
+        enableSubmodules: false,
+        ...DOCKERFILE,
+        createEnvFile: false,
+        username: null,
+        registryUrl: null,
+        password: null,
+      });
+    }),
+  );
+
+  it.effect("writes GitLab and GitHub sources whole and clears another connection's id", () =>
+    Effect.gen(function* () {
+      const gitea = row({
+        sourceType: "gitea",
+        giteaId: "g1",
+        giteaOwner: "o",
+        giteaRepository: "r",
+        giteaBranch: "main",
+        giteaBuildPath: "/",
+      });
+      const gitlab = {
+        type: "gitlab",
+        gitlabId: "l1",
+        projectId: 7,
+        pathNamespace: "o/r",
+        owner: "o",
+        repository: "r",
+        branch: "main",
+        build,
+      };
+      expect(yield* change(gitea, gitlab)).toEqual({
+        sourceType: "gitlab",
+        gitlabId: "l1",
+        gitlabProjectId: 7,
+        gitlabPathNamespace: "o/r",
+        gitlabOwner: "o",
+        gitlabRepository: "r",
+        gitlabBranch: "main",
+        gitlabBuildPath: "/",
+        enableSubmodules: false,
+        ...DOCKERFILE,
+        createEnvFile: false,
+        giteaId: null,
+      });
+      const github = {
+        type: "github",
+        githubId: "h1",
+        owner: "o",
+        repository: "r",
+        branch: "main",
+        build,
+      };
+      expect(yield* change(row(), github)).toEqual({
+        sourceType: "github",
+        githubId: "h1",
+        owner: "o",
+        repository: "r",
+        branch: "main",
+        buildPath: "/",
+        enableSubmodules: false,
+        ...DOCKERFILE,
+        createEnvFile: false,
+      });
+    }),
+  );
+});
+
+const supported = {
+  applicationId: "a1",
+  serverId: null,
+  sourceType: "docker",
+  dockerImage: IMAGE,
+  modeSwarm: null,
+  hasEndpointSpec: false,
+  username: null,
+  registryUrl: null,
+  hasPassword: false,
+  customGitUrl: null,
+  customGitSSHKeyId: null,
+  registryId: null,
+  buildRegistryId: null,
+  rollbackRegistryId: null,
+  buildServerId: null,
+} as const;
+
+describe("checkSupported with refs", () => {
+  const refsFor = (source: unknown) => Effect.map(desiredOf(source), refsOf);
+  const field = (live: object, allowed: ReadonlyArray<ReturnType<typeof refsOf>>) =>
+    Effect.map(
+      Effect.flip(checkSupported({ ...supported, ...live }, false, allowed)),
+      (error) => (error as { readonly field?: string }).field,
+    );
+
+  it.effect("takes the SSH key, push registry and credentials the props set, and no other", () =>
+    Effect.gen(function* () {
+      const ssh = yield* refsFor(sshSource);
+      const live = {
+        sourceType: "git",
+        customGitUrl: { _tag: "Accepted", url: SSH_URL },
+        customGitSSHKeyId: "k1",
+        registryId: "r1",
+      } as const;
+      yield* checkSupported({ ...supported, ...live }, false, [ssh]);
+      expect(yield* field(live, [])).toBe("customGitSSHKeyId");
+      expect(yield* field({ ...live, customGitSSHKeyId: "k2" }, [ssh])).toBe("customGitSSHKeyId");
+      expect(yield* field({ ...live, registryId: "r2" }, [ssh])).toBe("registry");
+
+      const pull = yield* refsFor({ type: "docker", image: IMAGE, credentials });
+      const own = {
+        username: "alchemy-test-user",
+        registryUrl: "127.0.0.1:30081",
+        hasPassword: true,
+      };
+      yield* checkSupported({ ...supported, ...own }, false, [pull]);
+      expect(yield* field(own, [])).toBe("registry");
+      expect(yield* field({ ...own, username: "alchemy-test-other" }, [pull])).toBe("registry");
+      expect(yield* field({ buildRegistryId: "r1" }, [pull])).toBe("registry");
+    }),
+  );
+
+  it.effect("takes the refs this resource wrote last while the props switch away", () =>
+    Effect.gen(function* () {
+      const docker = yield* refsFor({ type: "docker", image: IMAGE });
+      const ssh = yield* refsFor(sshSource);
+      const live = {
+        sourceType: "git",
+        customGitUrl: { _tag: "Accepted", url: SSH_URL },
+        customGitSSHKeyId: "k1",
+        registryId: "r1",
+      } as const;
+      yield* checkSupported({ ...supported, ...live }, false, [docker, ssh]);
+      expect(yield* field(live, [docker])).toBe("customGitSSHKeyId");
+    }),
+  );
+
+  it.effect("takes a provider source type only when the props or this resource set it", () =>
+    Effect.gen(function* () {
+      const gitea = yield* refsFor({
+        type: "gitea",
+        giteaId: "g1",
+        owner: "o",
+        repository: "r",
+        branch: "main",
+        build,
+      });
+      yield* checkSupported({ ...supported, sourceType: "gitea" }, false, [gitea]);
+      expect(yield* field({ sourceType: "gitea" }, [])).toBe("sourceType");
+      expect(yield* field({ sourceType: "bitbucket" }, [gitea])).toBe("sourceType");
+    }),
+  );
+});

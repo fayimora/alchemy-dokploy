@@ -1,3 +1,4 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
@@ -5,13 +6,17 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Data, Duration, Effect, Option, Redacted } from "effect";
+import { Data, Duration, Effect, Option, Redacted, Schema } from "effect";
 import * as ApplicationApi from "./api/application.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
+import * as GitProviderApi from "./api/gitProvider.ts";
+import { query } from "./api/operation.ts";
 import * as PatchApi from "./api/patch.ts";
 import * as PortApi from "./api/port.ts";
 import * as ProjectApi from "./api/project.ts";
+import * as RegistryApi from "./api/registry.ts";
+import * as SshKeyApi from "./api/sshKey.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
 import {
@@ -49,19 +54,25 @@ import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   ApplicationInvalidProps,
+  checkCredentials,
   checkGit,
+  checkPassword,
   gitRollout,
-  type GitInput,
   invalid,
+  isBuildSource,
   liveGit,
   liveSource,
   publishesCheckout,
+  refsOf,
   sourceChange,
   sourceChanged,
   type ApplicationSource,
+  type DesiredCredentials,
   type DesiredGit,
   type DesiredSource,
   type GitRollout,
+  type SourceInput,
+  type SourceRefs,
 } from "./internal/Source.ts";
 
 export { ApplicationInvalidProps };
@@ -166,11 +177,8 @@ export type ApplicationBuildProps =
       spa?: boolean;
     };
 
-/** A public Git repository Dokploy clones and builds on its own server. */
-export interface ApplicationGitSource {
-  type: "git";
-  /** An `https` URL with no user info, query or fragment: credentials never belong in it. */
-  url: string;
+/** What every source Dokploy clones and builds on its own server has. */
+export interface ApplicationBuildSource {
   /** The branch, or tag, to clone. Every deploy builds its newest commit. */
   branch: string;
   /** The directory in the repository to build. Default `/`. */
@@ -183,10 +191,83 @@ export interface ApplicationGitSource {
    * builds the branch's newest commit.
    */
   revision?: string;
+  /**
+   * Push the built image to a registry made in the dashboard, such as
+   * `{ registryId: Dokploy.Registry.lookup({ registryId }).registryId }`.
+   * The service then runs the pushed image.
+   */
+  push?: { registryId: string };
 }
 
-/** A public Docker image, or a public Git repository Dokploy builds. */
-export type ApplicationSourceProps = { type: "docker"; image: string } | ApplicationGitSource;
+/** A Git repository Dokploy clones by URL. */
+export interface ApplicationGitSource extends ApplicationBuildSource {
+  type: "git";
+  /**
+   * Without `sshKeyId`, an `https` URL with no user info, query or
+   * fragment: credentials never belong in it. With it,
+   * `ssh://user@host[:port]/path` or `user@host:path`.
+   */
+  url: string;
+  /**
+   * The SSH key Dokploy clones with, such as `key.sshKeyId` of a
+   * `Dokploy.SshKey`. Dokploy writes every key to the same file for each
+   * clone, so the `buildsConcurrency` web server setting must be 1.
+   */
+  sshKeyId?: string;
+}
+
+/** A repository of a `Dokploy.GiteaConnection`. */
+export interface ApplicationGiteaSource extends ApplicationBuildSource {
+  type: "gitea";
+  giteaId: string;
+  owner: string;
+  repository: string;
+}
+
+/** A project of a `Dokploy.GitLabConnection` whose OAuth step is done. */
+export interface ApplicationGitLabSource extends ApplicationBuildSource {
+  type: "gitlab";
+  gitlabId: string;
+  /** GitLab's numeric project id. */
+  projectId: number;
+  /** The project's full path, such as `group/project`. */
+  pathNamespace: string;
+  owner: string;
+  repository: string;
+}
+
+/** A repository of a GitHub App connection, from `Dokploy.GitHubConnection.lookup`. */
+export interface ApplicationGitHubSource extends ApplicationBuildSource {
+  type: "github";
+  githubId: string;
+  owner: string;
+  repository: string;
+}
+
+/** A Docker image, optionally pulled with the application's own credentials. */
+export interface ApplicationDockerSource {
+  type: "docker";
+  image: string;
+  /**
+   * Credentials for a private image. Dokploy logs the whole server in to
+   * `registryUrl` before it pulls, so the image's host must be
+   * `registryUrl`, and the login stays for every application there.
+   */
+  credentials?: {
+    /** A host or `host:port`, without a scheme. */
+    registryUrl: string;
+    username: string;
+    password: Redacted.Redacted<string>;
+  };
+}
+
+/** A Docker image, or a repository Dokploy builds. */
+export type ApplicationSourceProps =
+  | ApplicationDockerSource
+  | ApplicationGitSource
+  | ApplicationGiteaSource
+  | ApplicationGitLabSource
+  | ApplicationGitHubSource;
 
 /** Swarm's health check of each task. Durations are sent as whole nanoseconds. */
 export interface ApplicationHealthCheck {
@@ -253,8 +334,10 @@ export interface ApplicationProps {
    */
   applicationId?: string;
   /**
-   * A public Docker image, or a public Git repository Dokploy builds.
-   * Private registries and Git providers are not supported.
+   * A Docker image, with pull credentials for a private one, or a
+   * repository Dokploy builds: by Git URL, over SSH with a key, or through
+   * a Gitea, GitLab or GitHub connection. A change of source clears the
+   * ids and credentials the old one set.
    */
   source: ApplicationSourceProps;
   /**
@@ -485,6 +568,12 @@ export interface ApplicationAttributes {
    * while the label still has it.
    */
   markerValue?: string;
+  /**
+   * The ids and credentials of the sources this resource wrote and has
+   * not yet seen replaced: a deploy accepts a row still holding them, and
+   * clears them when the source changes.
+   */
+  sourceRefs?: ReadonlyArray<SourceRefs>;
   /** The Dokploy instance and organization the application lives in. */
   target: TargetStamp;
   /** Whether this stack adopted an existing application rather than creating it. */
@@ -689,13 +778,13 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
   override get message() {
     const what = {
       serverId: "runs on a remote server",
-      sourceType: "is not built from a Docker image or a public Git URL",
+      sourceType: "is not built from a source the props declare",
       modeSwarm: "is not in replicated mode",
       endpointSpecSwarm: "sets endpointSpecSwarm, which overrides its ports",
-      registry: "uses registry credentials or a registry",
+      registry: "uses registry credentials or a registry the props do not declare",
       customGitUrl:
-        "has a Git URL that is not https with a host and no user info, query or fragment",
-      customGitSSHKeyId: "clones with an SSH key",
+        "has a Git URL that is neither https with a host and no user info, query or fragment, nor an SSH URL with no password",
+      customGitSSHKeyId: "clones with an SSH key the props do not declare",
       buildServerId: "builds on a build server",
       createEnvFile:
         "writes its env to a .env file in a build that publishes the checkout (set envFile to false)",
@@ -708,9 +797,49 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
 }
 
 /**
- * A Git build leaves its image only on the node that built it, and no
- * registry is allowed, so a Git source needs a Swarm of exactly one node.
- * Nothing was written.
+ * A Git source with an SSH key clones with a key file Dokploy shares
+ * between all clones, so it needs builds to run one at a time: the
+ * `buildsConcurrency` web server setting must read 1. Nothing was written.
+ */
+export class ApplicationSshBuildsConcurrency extends Data.TaggedError(
+  "Dokploy.ApplicationSshBuildsConcurrency",
+)<{
+  /** `undefined` for an application this resource has not created yet. */
+  readonly applicationId: string | undefined;
+  /** The setting's value, or `undefined` when it could not be read. */
+  readonly buildsConcurrency: number | undefined;
+}> {
+  override get message() {
+    const found =
+      this.buildsConcurrency === undefined ? "could not be read" : `is ${this.buildsConcurrency}`;
+    const application =
+      this.applicationId === undefined
+        ? "The Dokploy application"
+        : `Dokploy application ${this.applicationId}`;
+    return `${application} clones with an SSH key, which Dokploy writes to the same file for every clone, so builds must run one at a time: the buildsConcurrency web server setting must be 1. It ${found}, so nothing was written.`;
+  }
+}
+
+/** A connection a source names cannot clone yet. Nothing was written. */
+export class ApplicationConnectionNotConfigured extends Data.TaggedError(
+  "Dokploy.ApplicationConnectionNotConfigured",
+)<{
+  readonly provider: "gitlab" | "github";
+  /** The typed id: `gitlabId` or `githubId`. */
+  readonly id: string;
+}> {
+  override get message() {
+    const missing =
+      this.provider === "gitlab"
+        ? "holds no OAuth tokens yet; complete its OAuth step in the dashboard"
+        : "lacks its GitHub App's private key, app id or installation id";
+    return `The ${this.provider} connection ${this.id} ${missing}, so nothing was written.`;
+  }
+}
+
+/**
+ * A Git build leaves its image only on the node that built it, so a Git
+ * source needs a Swarm of exactly one node. Nothing was written.
  */
 export class ApplicationSingleNodeRequired extends Data.TaggedError(
   "Dokploy.ApplicationSingleNodeRequired",
@@ -1098,20 +1227,26 @@ const checkLabels = Effect.fn(function* (labels: unknown) {
  * stores. Fails with {@link ApplicationInvalidProps} naming the field.
  */
 export const checkProps = Effect.fn(function* (props: ApplicationProps) {
-  const source = props.source as
-    | ({ readonly type?: unknown; readonly image?: unknown } & GitInput)
-    | undefined;
+  const source = props.source as unknown as SourceInput | undefined;
   let image = "";
+  let credentials: DesiredCredentials | undefined;
   let git: DesiredGit | undefined;
   if (source?.type === "docker") {
     if (typeof source.image !== "string" || source.image === "" || /\s/.test(source.image)) {
       return yield* invalid("source.image", "must be an image name with no whitespace");
     }
     image = source.image;
-  } else if (source?.type === "git") {
-    git = yield* checkGit(source);
+    credentials = yield* checkCredentials(image, source.credentials);
+    if (source.push !== undefined) {
+      return yield* invalid(
+        "source.push",
+        "is only for a source Dokploy builds: a pushed copy of an image changes nothing that runs",
+      );
+    }
+  } else if (isBuildSource(source?.type)) {
+    git = yield* checkGit(source!);
   } else {
-    return yield* invalid("source.type", "must be docker or git");
+    return yield* invalid("source.type", "must be docker, git, gitea, gitlab or github");
   }
   if (props.envFile !== undefined && typeof props.envFile !== "boolean") {
     return yield* invalid("envFile", "must be a boolean");
@@ -1172,6 +1307,7 @@ export const checkProps = Effect.fn(function* (props: ApplicationProps) {
   }
   return {
     image,
+    credentials,
     git,
     envFile: props.envFile,
     command: props.command === undefined ? null : props.command.join(" "),
@@ -1416,6 +1552,7 @@ type Bookkeeping = Pick<
   | "labelsPending"
   | "labelsUnsettled"
   | "markerValue"
+  | "sourceRefs"
   | "target"
   | "adopted"
   | "claimed"
@@ -1436,6 +1573,7 @@ const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
   labelsPending: attributes.labelsPending,
   labelsUnsettled: attributes.labelsUnsettled,
   markerValue: attributes.markerValue,
+  sourceRefs: attributes.sourceRefs,
   target: attributes.target,
   adopted: attributes.adopted,
   claimed: attributes.claimed,
@@ -1539,10 +1677,12 @@ const checkPlacement = (
 
 /**
  * Fail unless this provider can manage the live application: on the
- * Dokploy server itself, from a Docker image or a public Git URL it
- * accepts, with no registry, registry credentials, SSH key or build
- * server, in replicated mode derived from `replicas`, and with the port
- * rows in effect. `unconfigured` allows the source Dokploy gives a new
+ * Dokploy server itself, from a Docker image, a Git URL it accepts or a
+ * source `allowed` names, with no SSH key, registry or registry
+ * credentials but those `allowed` names, no build server, in replicated
+ * mode derived from `replicas`, and with the port rows in effect.
+ * `allowed` holds the refs the props set and those this resource wrote
+ * last. `unconfigured` allows the source Dokploy gives a new
  * application, for one this resource created before it set the source.
  */
 export const checkSupported = (
@@ -1565,13 +1705,19 @@ export const checkSupported = (
     | "buildServerId"
   >,
   unconfigured: boolean,
+  allowed: ReadonlyArray<SourceRefs> = [],
 ): Effect.Effect<void, ApplicationUnsupported | ApplicationLiveSettingOverridesProps> => {
   const { applicationId } = live;
   const unsupported = (field: ApplicationUnsupported["field"]) =>
     Effect.fail(new ApplicationUnsupported({ applicationId, field }));
   if (live.serverId !== null) return unsupported("serverId");
   const fresh = unconfigured && live.sourceType === "github" && live.dockerImage === null;
-  if (live.sourceType !== "docker" && live.sourceType !== "git" && !fresh) {
+  if (
+    live.sourceType !== "docker" &&
+    live.sourceType !== "git" &&
+    !fresh &&
+    !allowed.some((refs) => refs.sourceType === live.sourceType)
+  ) {
     return unsupported("sourceType");
   }
   // A URL the provider does not accept may hold a credential: only the
@@ -1582,16 +1728,26 @@ export const checkSupported = (
   ) {
     return unsupported("customGitUrl");
   }
-  if (live.customGitSSHKeyId !== null) return unsupported("customGitSSHKeyId");
+  if (
+    live.customGitSSHKeyId !== null &&
+    !allowed.some((refs) => refs.customGitSSHKeyId === live.customGitSSHKeyId)
+  ) {
+    return unsupported("customGitSSHKeyId");
+  }
   if (live.buildServerId !== null) return unsupported("buildServerId");
   if (live.modeSwarm !== null && live.modeSwarm !== "replicated") return unsupported("modeSwarm");
   if (live.hasEndpointSpec) return unsupported("endpointSpecSwarm");
-  // Any registry makes a build push its image, a rollback registry included.
+  // Any registry makes a build push its image, a rollback registry
+  // included, and pull credentials log the server in; only the ones the
+  // props or this resource set are taken. A password is only seen set.
+  const username = (live.username ?? "") === "" ? null : live.username;
+  const registryUrl = (live.registryUrl ?? "") === "" ? null : live.registryUrl;
+  const ownCredentials = allowed.some(
+    (refs) => refs.password && refs.username === username && refs.registryUrl === registryUrl,
+  );
   if (
-    (live.username ?? "") !== "" ||
-    (live.registryUrl ?? "") !== "" ||
-    live.hasPassword ||
-    live.registryId !== null ||
+    ((username !== null || registryUrl !== null || live.hasPassword) && !ownCredentials) ||
+    (live.registryId !== null && !allowed.some((refs) => refs.registryId === live.registryId)) ||
     live.buildRegistryId !== null ||
     live.rollbackRegistryId !== null
   ) {
@@ -1719,7 +1875,7 @@ const claim = Effect.fn(function* (input: Converge) {
   const { current, news, owner, stamp } = input;
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
-  yield* checkSupported(live, false);
+  yield* checkSupported(live, false, [refsOf(input.desired)]);
   const reading = readMarker(markerLabel(live.labelsSwarm), live.applicationId, owner);
   if (reading.kind === "foreign") {
     return yield* new ApplicationOwnedElsewhere({
@@ -1855,7 +2011,13 @@ const converge = Effect.fn(function* (input: Converge) {
   const drained = yield* drain(dokployReads, { applicationId, queueTimeout: desired.queueTimeout });
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
-  yield* checkSupported(live, !current.adopted && current.rollout === undefined);
+  // The row may still hold the refs this resource wrote last, which the
+  // source write below clears when the props no longer set them.
+  const ownRefs = refsOf(desired);
+  yield* checkSupported(live, !current.adopted && current.rollout === undefined, [
+    ownRefs,
+    ...(current.sourceRefs ?? []),
+  ]);
   const envFile = desired.envFile ?? (current.adopted ? live.createEnvFile : false);
   if (desired.git !== undefined) yield* checkGitTarget(applicationId, desired.git, envFile);
 
@@ -1922,6 +2084,13 @@ const converge = Effect.fn(function* (input: Converge) {
     ...(live.replicas === desired.replicas ? {} : { replicas: desired.replicas }),
     ...changedLimits(limitsOf(live), desired.resources),
     ...sourceChange(live, desired, envFile),
+    // A password cannot be read back, so new credentials are written
+    // whenever the props change them, and the deploy that follows pulls
+    // with them.
+    ...(desired.credentials !== undefined &&
+    !sameCredentials(input.olds?.source, desired.credentials)
+      ? { ...desired.credentials }
+      : {}),
     ...changedSwarm(swarmOf(live, swarmKeys), desired.swarm),
   };
   const config = {
@@ -1988,6 +2157,9 @@ const converge = Effect.fn(function* (input: Converge) {
       : undefined;
   const deploying = rollouts(service !== undefined);
   yield* checkMountedPlacement(live, desired.swarm.placement, service);
+  // What the source names must be usable before it is written or built.
+  const pushed =
+    writes || deploying > 0 ? yield* admitSource(applicationId, desired, stamp) : undefined;
 
   // State records the marker the row carries now; the new one only once
   // the row is seen to carry it.
@@ -2012,6 +2184,15 @@ const converge = Effect.fn(function* (input: Converge) {
         portsUnsettled: settling.length > 0 ? settling : undefined,
       };
     }
+    // Until this reconcile returns, the refs it writes count as its own
+    // too, with the ones it may still have to clear.
+    const refs = [...(current.sourceRefs ?? []), ownRefs];
+    book = {
+      ...book,
+      sourceRefs: refs.filter(
+        (one, index) => refs.findIndex((other) => sameJson(one, other)) === index,
+      ),
+    };
     yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
   }
   if (relabel) {
@@ -2109,8 +2290,13 @@ const converge = Effect.fn(function* (input: Converge) {
         serviceId: deployed?.serviceId ?? service?.id,
         neverDeployed: book.neverDeployed === true,
         logicalId: input.fqn,
-        // Every build tags this image.
-        image: desired.git === undefined ? desired.image : `${live.appName}:latest`,
+        // Every build tags this image, or the registry's name for it.
+        image:
+          desired.git === undefined
+            ? desired.image
+            : pushed === undefined
+              ? `${live.appName}:latest`
+              : pushedImage(pushed, live.appName),
         replicas: desired.replicas,
         config: {
           command: desired.command,
@@ -2157,6 +2343,7 @@ const converge = Effect.fn(function* (input: Converge) {
     ),
     labelsPending: nonEmpty(labelsPending),
     labelsUnsettled: undefined,
+    sourceRefs: writes || deploying > 0 ? [ownRefs] : current.sourceRefs,
   });
 });
 
@@ -2175,6 +2362,109 @@ const checkGitTarget = Effect.fn(function* (
     return yield* new ApplicationUnsupported({ applicationId, field: "createEnvFile" });
   }
   yield* checkGitHost(applicationId);
+});
+
+/** Whether the source props `olds` held give the same credentials as `desired`. */
+const sameCredentials = (olds: unknown, desired: DesiredCredentials) => {
+  const credentials = (olds as { readonly credentials?: Partial<DesiredCredentials> } | undefined)
+    ?.credentials;
+  return (
+    credentials?.registryUrl === desired.registryUrl &&
+    credentials.username === desired.username &&
+    Redacted.isRedacted(credentials.password) &&
+    Redacted.value(credentials.password) === Redacted.value(desired.password)
+  );
+};
+
+/**
+ * Fail unless a password the props give is `Redacted`, before the plan
+ * or state can hold it in clear. A value not known yet is checked later.
+ */
+const checkSecrets = (props: unknown) => {
+  const credentials = (
+    props as { readonly source?: { readonly credentials?: unknown } } | undefined
+  )?.source?.credentials as { readonly password?: unknown } | undefined;
+  return credentials === undefined || !isResolved(credentials.password)
+    ? Effect.void
+    : Effect.asVoid(checkPassword(credentials.password));
+};
+
+/** The web server's `buildsConcurrency`, or `undefined` when it cannot be read. */
+const buildsConcurrency = Dokploy.settings.getWebServerSettings({}).pipe(
+  query(
+    "settings.getWebServerSettings",
+    Schema.NullOr(
+      Schema.Struct({ buildsConcurrency: Schema.optional(Schema.NullOr(Schema.Number)) }),
+    ),
+  ),
+  // Dokploy builds one at a time when the column is null.
+  Effect.map((settings) =>
+    settings === null || settings.buildsConcurrency === undefined
+      ? undefined
+      : (settings.buildsConcurrency ?? 1),
+  ),
+  Effect.orElseSucceed(() => undefined),
+);
+
+/** The name the service runs a build pushed to `registry` under, as Dokploy tags it. */
+const pushedImage = (registry: RegistryApi.RegistryRow, appName: string) => {
+  const prefix = (registry.imagePrefix || registry.username).toLowerCase();
+  const name = `${prefix}/${appName}:latest`;
+  return registry.registryUrl === "" ? name : `${registry.registryUrl}/${name}`;
+};
+
+/**
+ * Fail before anything is written unless what the source names is
+ * usable: an SSH key in the organization, with builds running one at a
+ * time; a connection that exists and can clone; a push registry in the
+ * organization, which it answers.
+ */
+const admitSource = Effect.fn(function* (
+  applicationId: string | undefined,
+  desired: DesiredSource,
+  stamp: TargetStamp,
+) {
+  const { git } = desired;
+  if (git === undefined) return undefined;
+  const { repo } = git;
+  if (repo.type === "git" && repo.sshKeyId !== null) {
+    const sshKeyId = repo.sshKeyId;
+    if (!(yield* SshKeyApi.all()).some((key) => key.sshKeyId === sshKeyId)) {
+      return yield* new SshKeyApi.SshKeyNotFound({ sshKeyId });
+    }
+    const concurrency = yield* buildsConcurrency;
+    if (concurrency !== 1) {
+      return yield* new ApplicationSshBuildsConcurrency({
+        applicationId,
+        buildsConcurrency: concurrency,
+      });
+    }
+  }
+  if (repo.type !== "git") {
+    const id =
+      repo.type === "gitea" ? repo.giteaId : repo.type === "gitlab" ? repo.gitlabId : repo.githubId;
+    const row = (yield* GitProviderApi.all()).find(
+      (item) =>
+        item.organizationId === stamp.organizationId &&
+        (item.gitea?.giteaId ?? item.gitlab?.gitlabId ?? item.github?.githubId) === id &&
+        item.providerType === repo.type,
+    );
+    if (row === undefined) {
+      return yield* new GitProviderApi.GitConnectionNotFound({ provider: repo.type, id });
+    }
+    // Dokploy's own readiness flag wants a Gitea refresh token, which a
+    // token connection has not, so Gitea is asked to list repositories.
+    if (repo.type === "gitea") yield* GitProviderApi.testGitea(id);
+    else if (!(row.gitlab?.isConfigured ?? row.github?.isConfigured ?? false)) {
+      return yield* new ApplicationConnectionNotConfigured({ provider: repo.type, id });
+    }
+  }
+  if (git.registryId === null) return undefined;
+  const registry = yield* RegistryApi.one(git.registryId);
+  if (registry.organizationId !== stamp.organizationId) {
+    return yield* new RegistryApi.RegistryNotFound({ registryId: git.registryId });
+  }
+  return registry;
 });
 
 /** Fail unless the application's Git source builds on one node, with no enabled patch. */
@@ -2230,7 +2520,8 @@ const checkBuilt = Effect.fn(function* (
   envFile: boolean,
   at: ApplicationSourceChanged["at"],
 ) {
-  const refused = (yield* Effect.result(checkSupported(live, false)))._tag === "Failure";
+  const refused =
+    (yield* Effect.result(checkSupported(live, false, [refsOf(desired)])))._tag === "Failure";
   const changed =
     refused ||
     Object.keys(sourceChange(live, desired, envFile)).length > 0 ||
@@ -2299,6 +2590,7 @@ export const ApplicationProvider = () =>
         (formerFqns) => new ApplicationRenameUnsupported({ fqn, formerFqns }),
       );
       yield* refuseTypeChange(fqn, TYPE, ApplicationTypeChanged);
+      yield* checkSecrets(news);
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);
       const applicationId = (news as { readonly applicationId?: unknown }).applicationId;
@@ -2375,6 +2667,8 @@ export const ApplicationProvider = () =>
           desired,
           envFile,
         ) ||
+        (desired.credentials !== undefined &&
+          !sameCredentials(olds?.source, desired.credentials)) ||
         output.envFile !== envFile ||
         desired.command !== output.command ||
         !sameJson(desired.args, output.args) ||
@@ -2410,6 +2704,7 @@ export const ApplicationProvider = () =>
             });
       }
       if (olds === undefined) return undefined;
+      yield* checkSecrets(olds);
       const owner = yield* currentOwner(fqn);
 
       if (olds.applicationId !== undefined) {
@@ -2452,7 +2747,8 @@ export const ApplicationProvider = () =>
         // Anything else is a candidate, unless this provider cannot manage
         // it. Reconcile refuses another organization, environment or owner
         // before it writes anything.
-        yield* checkSupported(live, false);
+        const declared = yield* Effect.option(checkProps(olds));
+        yield* checkSupported(live, false, Option.isSome(declared) ? [refsOf(declared.value)] : []);
         return Unowned(toAttributes(live, unmanaged(stamp, true)));
       }
 
@@ -2563,8 +2859,10 @@ export const ApplicationProvider = () =>
         });
       }
       if (current === undefined) {
-        // A Git source needs one node, so none is created on another Swarm.
+        // A Git source needs one node, so none is created on another Swarm,
+        // nor for a source that names something unusable.
         if (desired.git !== undefined) yield* checkSingleNode(undefined);
+        yield* admitSource(undefined, desired, stamp);
         const base = yield* appNameBase(id, instanceId);
         yield* target.assertWritable;
         const created = yield* ApplicationApi.create({

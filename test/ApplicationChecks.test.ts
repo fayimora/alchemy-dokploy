@@ -110,7 +110,7 @@ describe("checkProps", () => {
       });
       expect(desired.image).toBe("");
       expect(desired.git).toMatchObject({
-        url: "https://github.com/a/b.git",
+        repo: { type: "git", url: "https://github.com/a/b.git", sshKeyId: null },
         branch: "main",
         buildPath: "/",
         submodules: false,

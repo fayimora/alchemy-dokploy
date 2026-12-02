@@ -200,7 +200,7 @@ describe("application", () => {
     "https://github.com/o/r.git?token-canary",
     "https://github.com/o/r.git#token-canary",
     "http://github.com/o/token-canary.git",
-    "git@github.com:o/token-canary.git",
+    "ssh://git:token-canary@github.com/o/r.git",
     "https://github.com/o/token canary.git",
   ])("rejects the live Git URL %s and keeps none of its text", (url) =>
     Effect.gen(function* () {
