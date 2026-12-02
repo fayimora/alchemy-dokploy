@@ -11,21 +11,32 @@ import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
 import { ConfigProvider, Effect, Layer } from "effect";
+import { AiProvider, AiProviderProvider } from "../src/AiProvider.ts";
+import { ApiKey, ApiKeyProvider } from "../src/ApiKey.ts";
 import { Application, ApplicationProvider } from "../src/Application.ts";
 import { BitbucketConnection, BitbucketConnectionProvider } from "../src/BitbucketConnection.ts";
 import { Certificate, CertificateProvider } from "../src/Certificate.ts";
 import { Compose, ComposeProvider } from "../src/Compose.ts";
+import { DnsProvider, DnsProviderProvider } from "../src/DnsProvider.ts";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
 import { GiteaConnection, GiteaConnectionProvider } from "../src/GiteaConnection.ts";
 import { GitLabConnection, GitLabConnectionProvider } from "../src/GitLabConnection.ts";
 import { Target, type TargetStamp } from "../src/internal/Target.ts";
+import { Member, MemberProvider } from "../src/Member.ts";
 import { Notification, NotificationProvider } from "../src/Notification.ts";
+import { Organization, OrganizationProvider } from "../src/Organization.ts";
+import {
+  OrganizationInvitation,
+  OrganizationInvitationProvider,
+} from "../src/OrganizationInvitation.ts";
 import { Postgres, PostgresProvider } from "../src/Postgres.ts";
 import { Project, ProjectProvider } from "../src/Project.ts";
 import { ProjectTag, ProjectTagProvider } from "../src/ProjectTag.ts";
 import { Providers } from "../src/Providers.ts";
 import { SshKey, SshKeyProvider } from "../src/SshKey.ts";
 import { Tag, TagProvider } from "../src/Tag.ts";
+import { TelemetryProvider, TelemetryProviderProvider } from "../src/TelemetryProvider.ts";
+import { VaultProvider, VaultProviderProvider } from "../src/VaultProvider.ts";
 import { fakeDokploy, fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 
 // The resource providers wired as `providers()` wires them, against a fake
@@ -65,6 +76,14 @@ export const providersLayer = () =>
       GiteaConnection,
       GitLabConnection,
       BitbucketConnection,
+      Organization,
+      ApiKey,
+      Member,
+      OrganizationInvitation,
+      AiProvider,
+      DnsProvider,
+      VaultProvider,
+      TelemetryProvider,
     ]),
   ).pipe(
     Layer.provide(
@@ -82,6 +101,14 @@ export const providersLayer = () =>
         GiteaConnectionProvider(),
         GitLabConnectionProvider(),
         BitbucketConnectionProvider(),
+        OrganizationProvider(),
+        ApiKeyProvider(),
+        MemberProvider(),
+        OrganizationInvitationProvider(),
+        AiProviderProvider(),
+        DnsProviderProvider(),
+        VaultProviderProvider(),
+        TelemetryProviderProvider(),
       ),
     ),
     Layer.provideMerge(Target.layer),

@@ -5,23 +5,31 @@ import { AuthProvidersLive } from "alchemy/Auth/AuthProvider";
 import type { ProviderService } from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import type { AiProviderAttributes } from "../src/AiProvider.ts";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
+import type { ApiKeyAttributes } from "../src/ApiKey.ts";
 import type { ApplicationAttributes } from "../src/Application.ts";
 import type { BitbucketConnectionAttributes } from "../src/BitbucketConnection.ts";
 import type { CertificateAttributes } from "../src/Certificate.ts";
+import type { DnsProviderAttributes } from "../src/DnsProvider.ts";
 import type { EnvironmentAttributes } from "../src/Environment.ts";
 import type { GiteaConnectionAttributes } from "../src/GiteaConnection.ts";
 import type { GitLabConnectionAttributes } from "../src/GitLabConnection.ts";
 import * as Dokploy from "../src/index.ts";
 import { encodeMarker } from "../src/internal/ProjectMarker.ts";
+import type { MemberAttributes } from "../src/Member.ts";
 import type { NotificationAttributes } from "../src/Notification.ts";
+import type { OrganizationAttributes } from "../src/Organization.ts";
+import type { OrganizationInvitationAttributes } from "../src/OrganizationInvitation.ts";
 import type { Project, ProjectAttributes } from "../src/Project.ts";
 import type { ProjectTag } from "../src/ProjectTag.ts";
 import { providers, Providers } from "../src/Providers.ts";
 import type { SshKeyAttributes } from "../src/SshKey.ts";
 import type { Tag, TagAttributes } from "../src/Tag.ts";
+import type { TelemetryProviderAttributes } from "../src/TelemetryProvider.ts";
+import type { VaultProviderAttributes } from "../src/VaultProvider.ts";
 import { DEFAULT_SWARM, DOCKER_APP_COLUMNS, fixtureReply, type Reply } from "./fakeDokploy.ts";
 import {
   diffArgs,
@@ -157,8 +165,116 @@ const bitbucketOutput: BitbucketConnectionAttributes = {
   target: stamp,
 };
 
-/** The prefix of a resource type's own errors: the Git connections share theirs. */
-const errorsOf = (type: string) => (type.endsWith("Connection") ? "Dokploy.GitConnection" : type);
+const organizationOutput: OrganizationAttributes = {
+  organizationId: "org-2",
+  slug: "slug-org-2",
+  name: "alchemy-test-staging",
+  logo: "",
+  defaultRole: null,
+  ownerId: "user-1",
+  target: stamp,
+  createdBy: "answered",
+};
+
+const apiKeyOutput: ApiKeyAttributes = {
+  apiKeyId: "key-1",
+  name: "alchemy-k-0123456789abcdef012345",
+  organizationId: "org-1",
+  userId: "user-1",
+  prefix: null,
+  start: null,
+  expiresAt: null,
+  key: Redacted.make("not-a-key"),
+  target: stamp,
+};
+
+const memberOutput: MemberAttributes = {
+  userId: "user-x",
+  memberId: "member-x",
+  email: "alchemy-test-user-x@example.com",
+  role: "member",
+  permissions: {
+    accessedProjects: [],
+    accessedEnvironments: [],
+    accessedServices: [],
+    accessedGitProviders: [],
+    accessedServers: [],
+    canCreateProjects: false,
+    canCreateServices: false,
+    canDeleteProjects: false,
+    canDeleteServices: false,
+    canAccessToDocker: false,
+    canAccessToTraefikFiles: false,
+    canAccessToAPI: false,
+    canAccessToSSHKeys: false,
+    canAccessToGitProviders: false,
+    canDeleteEnvironments: false,
+    canCreateEnvironments: false,
+  },
+  origin: "created",
+  target: stamp,
+};
+
+const invitationOutput: OrganizationInvitationAttributes = {
+  invitationId: Redacted.make("invitation-1"),
+  digest: "digest-1",
+  email: "alchemy-test-user-x@example.com",
+  role: "member",
+  status: "pending",
+  expiresAt: "2026-12-04T00:00:00.000Z",
+  reissue: 0,
+  deliveryRevision: 0,
+  link: Redacted.make("https://dokploy.test/invitation?token=x"),
+  target: stamp,
+};
+
+const aiProviderOutput: AiProviderAttributes = {
+  aiId: "ai-1",
+  apiUrl: "http://127.0.0.1:1/v1",
+  model: "alchemy-test-model",
+  enabled: true,
+  target: stamp,
+  markerValue: "alchemy-test-marker",
+};
+
+const dnsProviderOutput: DnsProviderAttributes = {
+  dnsProviderId: "dns-1",
+  providerType: "cloudflare",
+  settings: {},
+  target: stamp,
+  markerValue: "alchemy-o1-x-dns-1",
+};
+
+const vaultProviderOutput: VaultProviderAttributes = {
+  vaultProviderId: "vault-1",
+  name: "alchemy-test-vault",
+  config: { providerType: "hashicorp", url: "http://127.0.0.1:1", mount: "secret" },
+  assignments: [],
+  target: stamp,
+};
+
+const telemetryProviderOutput: TelemetryProviderAttributes = {
+  telemetryProviderId: "telemetry-1",
+  name: "alchemy-test-logs",
+  providerType: "loki",
+  signals: ["logs"],
+  extraConfig: {},
+  enabled: true,
+  credentials: ["endpoint"],
+  target: stamp,
+  markerValue: "alchemy-test-marker",
+};
+
+/**
+ * The prefix of a resource type's own errors: the Git connections share
+ * theirs, and an invitation's drop the organization.
+ */
+const errorsOf = (type: string) =>
+  type.endsWith("Connection")
+    ? "Dokploy.GitConnection"
+    : type === "Dokploy.OrganizationInvitation"
+      ? "Dokploy.Invitation"
+      : type;
 
 /** A project row as `project.all` lists it. */
 const listedProject = (projectId: string) => ({
@@ -706,6 +822,14 @@ describe("renamedFrom", () => {
     "Dokploy.GiteaConnection": [giteaOutput, {}],
     "Dokploy.GitLabConnection": [gitLabOutput, {}],
     "Dokploy.BitbucketConnection": [bitbucketOutput, {}],
+    "Dokploy.Organization": [organizationOutput, {}],
+    "Dokploy.ApiKey": [apiKeyOutput, {}],
+    "Dokploy.Member": [memberOutput, {}],
+    "Dokploy.OrganizationInvitation": [invitationOutput, {}],
+    "Dokploy.AiProvider": [aiProviderOutput, {}],
+    "Dokploy.DnsProvider": [dnsProviderOutput, {}],
+    "Dokploy.VaultProvider": [vaultProviderOutput, {}],
+    "Dokploy.TelemetryProvider": [telemetryProviderOutput, {}],
   } as const;
   const hooks = (type: keyof typeof outputs) => {
     const [output, props] = outputs[type];
@@ -772,6 +896,14 @@ describe("a state row of another resource type", () => {
     "Dokploy.GiteaConnection": [giteaOutput, {}],
     "Dokploy.GitLabConnection": [gitLabOutput, {}],
     "Dokploy.BitbucketConnection": [bitbucketOutput, {}],
+    "Dokploy.Organization": [organizationOutput, {}],
+    "Dokploy.ApiKey": [apiKeyOutput, {}],
+    "Dokploy.Member": [memberOutput, {}],
+    "Dokploy.OrganizationInvitation": [invitationOutput, {}],
+    "Dokploy.AiProvider": [aiProviderOutput, {}],
+    "Dokploy.DnsProvider": [dnsProviderOutput, {}],
+    "Dokploy.VaultProvider": [vaultProviderOutput, {}],
+    "Dokploy.TelemetryProvider": [telemetryProviderOutput, {}],
   } as const;
   const hooks = {
     diff: (provider: ProviderService<any>, output: object, props: object) =>

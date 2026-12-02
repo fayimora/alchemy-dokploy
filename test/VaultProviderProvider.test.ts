@@ -15,13 +15,12 @@ import {
   checkProps,
   VaultProvider,
   VaultProviderProvider,
-  type VaultProviderAttributes,
   type VaultProviderProps,
 } from "../src/VaultProvider.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeIntegrations, lost, type Intercept } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok, type Route } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
@@ -1076,18 +1075,9 @@ describe("VaultProvider secrets", () => {
 });
 
 // Hooks called directly, for what the engine's own runs cannot show in a
-// unit test: a state row of another type, a claimed former fqn, and the
-// nuke listing.
+// unit test: the nuke listing.
 
 const hooks = providerOf<VaultProvider>("Dokploy.VaultProvider");
-
-const output: VaultProviderAttributes = {
-  vaultProviderId: "vault-1",
-  name: "alchemy-test-vault",
-  config: { providerType: "hashicorp", url: hashicorp().url, mount: "secret" },
-  assignments: [],
-  target: stamp,
-};
 
 /** Run a hook as the engine runs it, against the fake, with `rows` and `resources`. */
 const provide =
@@ -1105,63 +1095,7 @@ const provide =
       Effect.provideService(Stage, "test"),
     );
 
-const calls = {
-  diff: (provider: any) => provider.diff(diffArgs(output, props())),
-  read: (provider: any) => provider.read({ ...diffArgs(output, props()), output }),
-  reconcile: (provider: any) =>
-    provider.reconcile({ ...diffArgs(output, props()), bindings: [], session: undefined }),
-  delete: (provider: any) =>
-    provider.delete({ ...diffArgs(output, props()), bindings: [], session: undefined }),
-} as const;
-
 describe("VaultProvider hooks", () => {
-  it.effect.each(Object.keys(calls) as Array<keyof typeof calls>)(
-    "%s refuses a state row of another type before any request",
-    (hook) =>
-      Effect.gen(function* () {
-        reset();
-        const row = {
-          status: "created",
-          fqn: "Res",
-          logicalId: "Res",
-          instanceId: "instance",
-          namespace: undefined,
-          resourceType: "Dokploy.DnsProvider",
-          props: {},
-          attr: undefined,
-          providerVersion: 0,
-          bindings: [],
-          downstream: [],
-        };
-        const error = yield* Effect.flatMap(hooks, calls[hook]).pipe(
-          provide({ Res: row }),
-          Effect.flip,
-        );
-        expect(error).toMatchObject({
-          _tag: "Dokploy.VaultProviderTypeChanged",
-          recordedType: "Dokploy.DnsProvider",
-        });
-        expect(fake.sent).toEqual([]);
-      }),
-  );
-
-  it.effect.each(["diff", "read", "reconcile"] as const)(
-    "%s refuses a declaration that claims a former fqn",
-    (hook) =>
-      Effect.gen(function* () {
-        reset();
-        const error = yield* Effect.flatMap(hooks, calls[hook]).pipe(
-          provide({}, { Res: { FormerFqns: ["Old"] } }),
-          Effect.flip,
-        );
-        expect(error).toMatchObject({
-          _tag: "Dokploy.VaultProviderRenameUnsupported",
-          formerFqns: ["Old"],
-        });
-        expect(fake.sent).toEqual([]);
-      }),
-  );
-
   it.effect("lists nothing for the nuke", () =>
     Effect.gen(function* () {
       reset();

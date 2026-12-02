@@ -729,62 +729,6 @@ describe("ApiKey hooks", () => {
         Effect.provideService(Stack, { name: "test-stack", resources } as never),
         Effect.provideService(Stage, "test"),
       );
-  type Hook = (provider: any) => Effect.Effect<unknown, any>;
-  const hooks: Record<"diff" | "read" | "reconcile" | "delete", Hook> = {
-    diff: (provider) => provider.diff(args),
-    read: (provider) => provider.read(args),
-    reconcile: (provider) => provider.reconcile(args),
-    delete: (provider) => provider.delete(args),
-  };
-  const otherType = {
-    status: "created",
-    fqn: "Res",
-    logicalId: "Res",
-    instanceId: "instance",
-    namespace: undefined,
-    resourceType: "Dokploy.Tag",
-    props: {},
-    attr: undefined,
-    providerVersion: 0,
-    bindings: [],
-    downstream: [],
-  };
-
-  for (const [hook, call] of Object.entries(hooks)) {
-    it.effect(`${hook} refuses a state row of another resource type before any request`, () =>
-      Effect.gen(function* () {
-        reset();
-        const error = yield* Effect.flip(
-          Effect.flatMap(providerOf("Dokploy.ApiKey"), call).pipe(run({ Res: otherType })),
-        );
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ApiKeyTypeChanged",
-          fqn: "Res",
-          recordedType: "Dokploy.Tag",
-        });
-        expect(fake.sent).toEqual([]);
-      }),
-    );
-  }
-
-  for (const hook of ["diff", "read", "reconcile"] as const) {
-    it.effect(`${hook} refuses a declaration that claims a former fqn`, () =>
-      Effect.gen(function* () {
-        reset();
-        const error = yield* Effect.flip(
-          Effect.flatMap(providerOf("Dokploy.ApiKey"), hooks[hook]).pipe(
-            run({}, { Res: { FormerFqns: ["Old"] } }),
-          ),
-        );
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ApiKeyRenameUnsupported",
-          fqn: "Res",
-          formerFqns: ["Old"],
-        });
-        expect(fake.sent).toEqual([]);
-      }),
-    );
-  }
 
   it.effect("delete refuses the key the provider acts with, sent with surrounding spaces", () =>
     Effect.gen(function* () {

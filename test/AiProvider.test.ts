@@ -857,21 +857,6 @@ const output: AiProviderAttributes = {
 
 const unsafe = props({ apiUrl: `http://user:${URL_CANARY}@127.0.0.1:1/v1` });
 
-/** A state row of `resourceType` at `Res`, recording an interrupted create. */
-const attemptRow = (resourceType: string) => ({
-  status: "creating",
-  fqn: "Res",
-  logicalId: "Res",
-  instanceId: "instance",
-  namespace: undefined,
-  resourceType,
-  props: {},
-  attr: undefined,
-  providerVersion: 0,
-  bindings: [],
-  downstream: [],
-});
-
 describe("AiProvider hooks", () => {
   it.effect("refuses a URL with a password in diff and in the read of a fresh declaration", () =>
     Effect.gen(function* () {
@@ -886,66 +871,6 @@ describe("AiProvider hooks", () => {
         expect(error).toMatchObject({ _tag: "Dokploy.AiProviderInvalidProps", field: "apiUrl" });
       }
       expect(fake.sent.filter((call) => call.procedure.startsWith("ai."))).toEqual([]);
-    }),
-  );
-
-  it.effect("refuses a declaration that claims a former logical id in every hook", () =>
-    Effect.gen(function* () {
-      fake.reset();
-      const renamed = { Res: { FormerFqns: ["Old"] } };
-      const errors = yield* Effect.flatMap(hooks, (provider) =>
-        Effect.all(
-          [
-            provider.diff!(diffArgs(output, props())) as Effect.Effect<unknown, unknown>,
-            provider.read!({ ...diffArgs(undefined, props()), output: undefined }),
-            provider.reconcile({
-              ...diffArgs(output, props()),
-              bindings: [],
-              session: undefined as never,
-            }),
-          ].map((hook) => Effect.flip(hook)),
-        ),
-      ).pipe(provide({}, renamed));
-      for (const error of errors) {
-        expect(error).toMatchObject({
-          _tag: "Dokploy.AiProviderRenameUnsupported",
-          fqn: "Res",
-          formerFqns: ["Old"],
-        });
-      }
-      expect(fake.sent).toEqual([]);
-    }),
-  );
-
-  it.effect("refuses a state row of another resource type in every hook", () =>
-    Effect.gen(function* () {
-      fake.reset();
-      const errors = yield* Effect.flatMap(hooks, (provider) =>
-        Effect.all(
-          [
-            provider.diff!(diffArgs(output, props())) as Effect.Effect<unknown, unknown>,
-            provider.read!({ ...diffArgs(undefined, props()), output: undefined }),
-            provider.reconcile({
-              ...diffArgs(output, props()),
-              bindings: [],
-              session: undefined as never,
-            }),
-            provider.delete({
-              ...diffArgs(output, props()),
-              bindings: [],
-              session: undefined as never,
-            } as never),
-          ].map((hook) => Effect.flip(hook)),
-        ),
-      ).pipe(provide({ Res: attemptRow("Dokploy.Notification") }));
-      for (const error of errors) {
-        expect(error).toMatchObject({
-          _tag: "Dokploy.AiProviderTypeChanged",
-          fqn: "Res",
-          recordedType: "Dokploy.Notification",
-        });
-      }
-      expect(fake.sent).toEqual([]);
     }),
   );
 

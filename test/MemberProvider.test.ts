@@ -541,29 +541,6 @@ describe("Member hooks called directly", () => {
       expect(writes()).toEqual([]);
     }),
   );
-
-  it.effect("refuses renamedFrom and another resource type's state row", () =>
-    Effect.gen(function* () {
-      fake.reset();
-      const renamed = yield* Effect.flip(
-        run(reconcile(props(), output), {}, { Res: { FormerFqns: ["Old"] } }),
-      );
-      expect(renamed).toMatchObject({
-        _tag: "Dokploy.MemberRenameUnsupported",
-        formerFqns: ["Old"],
-      });
-      const other = yield* Effect.flip(
-        run(reconcile(props(), output), {
-          Res: row("created", { resourceType: "Dokploy.Notification" }),
-        }),
-      );
-      expect(other).toMatchObject({
-        _tag: "Dokploy.MemberTypeChanged",
-        recordedType: "Dokploy.Notification",
-      });
-      expect(writes()).toEqual([]);
-    }),
-  );
 });
 
 function checkPermissionsOff() {
