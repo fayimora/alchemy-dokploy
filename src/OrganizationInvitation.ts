@@ -10,6 +10,7 @@ import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
   destroyUnfinishedAdvice,
+  duringReplacement,
   refuseTypeChange,
   stateRow,
   typeChangedMessage,
@@ -594,7 +595,12 @@ export const OrganizationInvitationProvider = () =>
         // raised reissue.
         return yield* observe(recorded);
       }
-      if (previous === undefined && (yield* stateRow(fqn, TYPE)) === undefined) {
+      if (yield* duringReplacement(fqn, TYPE, previous)) {
+        // Admitted before a replacement for the same email removes the old
+        // invitation, so a channel that cannot deliver leaves it in place.
+        const desired = yield* checkProps(olds as OrganizationInvitationProps);
+        if (desired.sendWith !== undefined) yield* checkChannel(desired.sendWith);
+      } else if ((yield* stateRow(fqn, TYPE)) === undefined) {
         yield* checkProps(olds as OrganizationInvitationProps);
       }
       // An invitation is never claimed by its email.

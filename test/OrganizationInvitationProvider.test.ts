@@ -377,6 +377,22 @@ describe("OrganizationInvitation", () => {
     }),
   );
 
+  test.provider(
+    "keeps the old invitation when its replacement names a channel that cannot deliver",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.channels.set("ntfy-1", "other");
+        const first = yield* stack.deploy(declare());
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ role: "admin", sendWith: "ntfy-1" })),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.InvitationChannelNotEmail" });
+        expect(invitationDigest(Redacted.make(only().id))).toBe(first.digest);
+        expect(writes()).toEqual(["organization.inviteMember"]);
+      }),
+  );
+
   test.provider("fails a destroy whose removal leaves the invitation there", (stack) =>
     Effect.gen(function* () {
       fake.reset();
