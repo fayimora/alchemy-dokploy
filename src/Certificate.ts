@@ -738,8 +738,6 @@ export const CertificateProvider = () =>
       });
     }),
 
-    // Certificates go after the domains they serve; `Domain` names this
-    // type in its own `dependsOn`.
     reconcile: Effect.fn(function* ({ fqn, instanceId, news, olds, output }) {
       yield* refuseRename(
         fqn,

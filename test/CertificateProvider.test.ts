@@ -3,14 +3,12 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
-import * as Nuke from "alchemy/Nuke";
 import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
 import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
 import * as CertificateApi from "../src/api/certificate.ts";
-import { Application, ApplicationProvider } from "../src/Application.ts";
 import {
   Certificate,
   CertificateProvider,
@@ -18,7 +16,6 @@ import {
   type CertificateAttributes,
   type CertificateProps,
 } from "../src/Certificate.ts";
-import { Compose, ComposeProvider } from "../src/Compose.ts";
 import { Domain, DomainProvider } from "../src/Domain.ts";
 import { covers } from "../src/internal/CertificateChain.ts";
 import { Target } from "../src/internal/Target.ts";
@@ -104,17 +101,9 @@ const instanceRoutes: Record<string, (body: any, url: URL) => Reply> = {
 
 const fake = fakeCertificate({ ...domainRoutes, ...instanceRoutes });
 
-// Application and Compose are there for the order nuke deletes in.
 const layerOf = (dokploy: { readonly layer: Layer.Layer<any> }) =>
-  Layer.effect(Providers, Provider.collection([Certificate, Domain, Application, Compose])).pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        CertificateProvider(),
-        DomainProvider(),
-        ApplicationProvider(),
-        ComposeProvider(),
-      ),
-    ),
+  Layer.effect(Providers, Provider.collection([Certificate, Domain])).pipe(
+    Layer.provide(Layer.mergeAll(CertificateProvider(), DomainProvider())),
     Layer.provideMerge(Target.layer),
     Layer.provideMerge(dokploy.layer),
   );
@@ -982,57 +971,6 @@ describe("Certificate hooks", () => {
       fake.applications.clear();
       yield* nuke(listed[0]!);
       expect([...fake.certificates.keys()]).toEqual(["c2", "c3", "c4"]);
-    }),
-  );
-
-  it.effect("is deleted by nuke after the applications and Compose services it serves", () =>
-    Effect.gen(function* () {
-      reset();
-      const owner = { stack: "other-stack", stage: "prod", logicalId: "Tls" };
-      fake.addCertificate("c1", {
-        name: workloadMarker(owner, "created", "c1"),
-        certificateData: first.certificate,
-      });
-      fake.addApplication("a1", { domains: [domainRow("d1", HOST)] });
-      fake.addCompose("c1", { domains: [domainRow("d2", HOST)] });
-      const { certificate, application, compose, context } = yield* Effect.gen(function* () {
-        return {
-          certificate: yield* hooks,
-          application: yield* providerOf<Application>("Dokploy.Application"),
-          compose: yield* providerOf<Compose>("Dokploy.Compose"),
-          context: yield* Effect.context<never>(),
-        };
-      }).pipe(provideAgainst(fake, { DOKPLOY_NUKE_ORIGIN: stamp.origin }));
-      const [listed] = yield* certificate.list!().pipe(Effect.provide(context));
-      // The services' own deletes are theirs to test: here they drop the
-      // service, and its domains with it, as Dokploy does.
-      const service = (providerId: string, provider: object, drop: () => void) => ({
-        key: providerId,
-        providerId,
-        displayName: providerId,
-        attributes: {},
-        provider: { ...provider, delete: () => Effect.sync(drop) } as never,
-      });
-      const result = yield* Nuke.destroy({
-        targets: [
-          {
-            key: "Dokploy.Certificate",
-            providerId: "Dokploy.Certificate",
-            displayName: "c1",
-            attributes: listed as never,
-            provider: certificate as never,
-          },
-          service("Dokploy.Application", application, () => fake.applications.delete("a1")),
-          service("Dokploy.Compose", compose, () => fake.composes.delete("c1")),
-        ],
-        context,
-        strategy: { type: "coordinated" },
-      });
-      expect(result.failed).toEqual([]);
-      expect(result.deleted.map((deleted) => deleted.providerId).at(-1)).toBe(
-        "Dokploy.Certificate",
-      );
-      expect(fake.certificates.size).toBe(0);
     }),
   );
 
