@@ -883,3 +883,102 @@ describe("Domain state refusals", () => {
       }),
   );
 });
+
+describe("Domain certificate revision", () => {
+  const served = { ...props, https: true, certificateRevision: "rev-1" };
+  const servedOutput: DomainAttributes = {
+    ...output,
+    https: true,
+    certificateType: "none",
+    certificateRevision: "rev-1",
+  };
+  const routes = () => ({
+    "domain.one": ok(row({ https: true })),
+    "domain.byApplicationId": ok([{ domainId: "d1", host: props.host, path: "/" }]),
+    "domain.update": (body: Record<string, unknown>) => ok(row(body)),
+  });
+
+  it.effect("allows HTTPS with certificate none only with a certificate revision", () =>
+    Effect.gen(function* () {
+      expect(yield* desiredDomain(served)).toMatchObject({ https: true, certificateType: "none" });
+      const error = yield* Effect.flip(
+        desiredDomain({ ...served, certificateRevision: undefined }),
+      );
+      expect(error).toMatchObject({ field: "certificateType" });
+    }),
+  );
+
+  it.effect("plans an update when only the certificate revision changes", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      expect(yield* diff(served, servedOutput).pipe(provide(fake))).toBe(undefined);
+      expect(
+        yield* diff({ ...served, certificateRevision: "rev-2" }, servedOutput).pipe(provide(fake)),
+      ).toEqual({ action: "update" });
+    }),
+  );
+
+  it.effect("sends the same values again for a new revision, and records it after the write", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const same = yield* reconcile(served, servedOutput).pipe(provide(fake));
+      expect(same).toEqual(servedOutput);
+      expect(fake.count("domain.update")).toBe(0);
+      const rotated = yield* reconcile(
+        { ...served, certificateRevision: "rev-2" },
+        servedOutput,
+      ).pipe(provide(fake));
+      expect(fake.bodies("domain.update")).toEqual([
+        {
+          domainId: "d1",
+          host: props.host,
+          path: "/",
+          port: 80,
+          https: true,
+          certificateType: "none",
+        },
+      ]);
+      expect(rotated).toEqual({ ...servedOutput, certificateRevision: "rev-2" });
+    }),
+  );
+
+  it.effect("records the revision on create", () =>
+    Effect.gen(function* () {
+      const fake = instance({
+        "domain.byApplicationId": ok([]),
+        "domain.create": (body: Record<string, unknown>) => ok(row(body)),
+      });
+      const created = yield* reconcile(served).pipe(provide(fake));
+      expect(created).toMatchObject({
+        https: true,
+        certificateType: "none",
+        certificateRevision: "rev-1",
+      });
+    }),
+  );
+
+  it.effect("goes before the certificates it is served by in a nuke", () =>
+    Effect.gen(function* () {
+      const domain = yield* provider.pipe(provide(instance({})));
+      expect(domain.nuke?.dependsOn).toEqual(["Dokploy.Application", "Dokploy.Certificate"]);
+    }),
+  );
+
+  it.effect("writes again after a write for a new revision whose answer was lost", () =>
+    Effect.gen(function* () {
+      let answers = 0;
+      const fake = instance({
+        ...routes(),
+        "domain.update": (body: Record<string, unknown>) =>
+          ++answers === 1 ? { status: 502, body: "<html>502 Bad Gateway</html>" } : ok(row(body)),
+      });
+      const next = { ...served, certificateRevision: "rev-2" };
+      yield* Effect.flip(reconcile(next, servedOutput).pipe(provide(fake)));
+      // State still records rev-1, so the next deploy sends it again.
+      expect(yield* diff(next, servedOutput).pipe(provide(fake))).toEqual({ action: "update" });
+      const written = yield* reconcile(next, servedOutput).pipe(provide(fake));
+      expect(fake.count("domain.update")).toBe(2);
+      expect(written.certificateRevision).toBe("rev-2");
+    }),
+  );
+});

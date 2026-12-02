@@ -40,9 +40,17 @@ export interface DomainProps {
   https?: boolean;
   /**
    * Default `none`. `letsencrypt` needs `https: true`, and `https: true`
-   * needs `letsencrypt`.
+   * needs `letsencrypt` unless `certificateRevision` is set.
    */
   certificateType?: "none" | "letsencrypt";
+  /**
+   * The `revision` of the `Certificate` that serves this host. When it
+   * changes, the domain is written again with the same values, which
+   * rewrites its file in Traefik's dynamic directory: that is what makes
+   * Traefik load the new chain. With it set, `https: true` may go with
+   * `certificateType: "none"`, since Traefik picks the certificate by SNI.
+   */
+  certificateRevision?: string;
   /**
    * The id of an existing domain of `applicationId` to adopt. Needs
    * `adopt(true)` on the declaration. The first deploy changes nothing;
@@ -61,6 +69,8 @@ export interface DomainAttributes {
   port: number | null;
   https: boolean;
   certificateType: DomainApi.CertificateType;
+  /** The certificate revision the last write of this domain was for. */
+  certificateRevision?: string;
   /** The Dokploy instance and organization the domain lives in. */
   target: TargetStamp;
   /** Whether this stack adopted an existing domain rather than creating it. */
@@ -109,7 +119,8 @@ export type Domain = Resource<
  *
  * Only `host`, `path`, `port`, `https` and `certificateType` are managed.
  * Settings made in the dashboard, such as `stripPath` or a disabled
- * domain, are left alone.
+ * domain, are left alone. A change of `certificateRevision` alone writes
+ * the same values again, so Traefik loads a certificate's new chain.
  *
  * No domain moves to another application, an adopted domain is never
  * deleted, and it is never replaced, nor is one declared by `domainId`: the
@@ -293,7 +304,10 @@ const invalid = (field: InvalidDomainProps["field"], reason: string) =>
  * this provider does not support.
  */
 export const desiredDomain = (
-  props: Pick<DomainProps, "host" | "path" | "port" | "https" | "certificateType">,
+  props: Pick<
+    DomainProps,
+    "host" | "path" | "port" | "https" | "certificateType" | "certificateRevision"
+  >,
 ): Effect.Effect<DomainApi.DomainTuple, InvalidDomainProps> => {
   const host = typeof props.host === "string" ? canonicalHost(props.host) : "";
   if (!HOST.test(host)) {
@@ -314,8 +328,11 @@ export const desiredDomain = (
   if (certificateType !== "none" && certificateType !== "letsencrypt") {
     return invalid("certificateType", "must be none or letsencrypt.");
   }
-  if (https && certificateType === "none") {
-    return invalid("certificateType", "must be letsencrypt when https is true.");
+  if (https && certificateType === "none" && props.certificateRevision === undefined) {
+    return invalid(
+      "certificateType",
+      "must be letsencrypt when https is true, unless certificateRevision names the certificate that serves the host.",
+    );
   }
   if (!https && certificateType === "letsencrypt") {
     return invalid("https", "must be true when certificateType is letsencrypt.");
@@ -545,7 +562,8 @@ export const DomainProvider = () =>
         desired.path !== output.path ||
         desired.port !== output.port ||
         desired.https !== output.https ||
-        desired.certificateType !== output.certificateType;
+        desired.certificateType !== output.certificateType ||
+        news.certificateRevision !== output.certificateRevision;
       return changed ? { action: "update" as const } : undefined;
     }),
 
@@ -634,8 +652,9 @@ export const DomainProvider = () =>
      */
     list: () => Effect.succeed([]),
 
-    // Domains go before the applications that hold them.
-    nuke: { dependsOn: ["Dokploy.Application"] },
+    // Domains go before the applications that hold them and the
+    // certificates that serve them.
+    nuke: { dependsOn: ["Dokploy.Application", "Dokploy.Certificate"] },
 
     reconcile: Effect.fn(function* ({ fqn, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new DomainRenameUnsupported({ fqn, formerFqns }));
@@ -665,6 +684,12 @@ export const DomainProvider = () =>
         }
       }
       const observed = { applicationId, target: stamp, claimed: true };
+      // A certificate revision is recorded only once a write for it
+      // succeeded, so a failed write is sent again on the next deploy.
+      const revision =
+        news.certificateRevision === undefined
+          ? {}
+          : { certificateRevision: news.certificateRevision };
 
       return yield* withRouteLock(
         stamp.origin,
@@ -681,7 +706,7 @@ export const DomainProvider = () =>
             }
             yield* target.assertWritable;
             const created = yield* DomainApi.create({ applicationId, ...desired });
-            return toAttributes(created, { ...observed, adopted: false });
+            return { ...toAttributes(created, { ...observed, adopted: false }), ...revision };
           }
 
           const live = yield* findDomain(output.domainId);
@@ -717,8 +742,14 @@ export const DomainProvider = () =>
             }
             return toAttributes(live, { ...observed, adopted: output.adopted });
           }
-          if (sameTuple(live, desired) && acknowledged(output, desired)) {
-            return toAttributes(live, { ...observed, adopted: output.adopted });
+          // A new certificate revision alone sends the same values again:
+          // that rewrite is what makes Traefik load the new chain.
+          if (
+            sameTuple(live, desired) &&
+            acknowledged(output, desired) &&
+            output.certificateRevision === news.certificateRevision
+          ) {
+            return { ...toAttributes(live, { ...observed, adopted: output.adopted }), ...revision };
           }
           const conflict = findConflict(
             yield* DomainApi.byApplicationId(applicationId),
@@ -730,7 +761,10 @@ export const DomainProvider = () =>
           }
           yield* target.assertWritable;
           const updated = yield* DomainApi.update({ domainId: live.domainId, ...desired });
-          return toAttributes(updated, { ...observed, adopted: output.adopted });
+          return {
+            ...toAttributes(updated, { ...observed, adopted: output.adopted }),
+            ...revision,
+          };
         }),
       );
     }),
