@@ -24,9 +24,10 @@ import {
   type NotificationProps,
 } from "../src/Notification.ts";
 import { Providers } from "../src/Providers.ts";
+import { refusal } from "./fakeDokploy.ts";
 import { fakeNotification, lost, NOTIFY_CANARY, type Intercept } from "./fakeNotification.ts";
 import { EMPTY } from "./fakeReferences.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
@@ -416,10 +417,19 @@ describe("Notification interruptions", () => {
   test.provider("keeps the token in state before the create is sent", (stack) =>
     Effect.gen(function* () {
       fake.reset();
-      once("notification.createNtfy", () => lost);
+      const atSend: Array<Row | undefined> = [];
+      once(
+        "notification.createNtfy",
+        () =>
+          Effect.map(recorded(stack), (row) => {
+            atSend.push(row);
+            return lost;
+          }) as never,
+      );
       const error = yield* Effect.flip(stack.deploy(declare()));
       expect(error._tag).toBe("Dokploy.NotificationCreateUnconfirmed");
       const attr = (yield* recorded(stack))!.attr;
+      expect(atSend).toEqual([expect.objectContaining({ attr })]);
       expect(attr).toMatchObject({ type: "ntfy", target: stamp });
       expect(attr.notificationId).toBeUndefined();
       expect(attemptOf(attr.attempt)).toMatch(TOKEN);
@@ -928,6 +938,38 @@ describe("Notification destroy", () => {
     }),
   );
 
+  test.provider("counts the removal's 400 as done once a fresh read finds nothing", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("notification.remove", (_body, _url, real) => {
+        real();
+        return refusal("notification.remove", 400, "Notification not found");
+      });
+      yield* stack.destroy();
+      expect(fake.notifications.size).toBe(0);
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider("fails on the removal's 400 while a fresh read still finds it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("notification.remove", () =>
+        refusal("notification.remove", 400, "Notification not found"),
+      );
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NotificationDeleteUnconfirmed",
+        notificationId: "n1",
+      });
+      expect(fake.notifications.has("n1")).toBe(true);
+      yield* stack.destroy();
+      expect(fake.notifications.size).toBe(0);
+    }),
+  );
+
   test.provider("fails when the notification is still there after the removal", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -1024,6 +1066,30 @@ const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 
 describe("Notification hooks", () => {
+  it.effect("asks Dokploy once per plan whether a notification exists", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const output: NotificationAttributes = {
+        notificationId: "gone",
+        type: "ntfy",
+        channelId: "ntfy-gone",
+        events: (yield* checkProps(props())).events,
+        settings: {},
+        target: stamp,
+        markerValue: "alchemy-test-marker",
+      };
+      const plans = yield* Effect.flatMap(hooks, (provider) =>
+        Effect.all([
+          provider.diff!(diffArgs(output, props())),
+          provider.diff!(diffArgs(output, props())),
+        ]),
+      ).pipe(provide);
+      expect(plans).toEqual([{ action: "replace" }, { action: "replace" }]);
+      expect(fake.count("notification.one")).toBe(1);
+      expect(fake.count("notification.all")).toBe(1);
+    }),
+  );
+
   it.effect("lists only notifications a stack created, without a secret, for the nuke origin", () =>
     Effect.gen(function* () {
       fake.reset();
