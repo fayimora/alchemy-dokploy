@@ -101,17 +101,24 @@ test.provider(
       expect(customMessages).toHaveLength(1);
       expect(customMessages[0]!.body).toContain('"title":"Build Success"');
 
-      // With appDeploy off, the next deploy reaches only the custom endpoint.
-      const off = { ...quiet, events: { appBuildError: true }, run: "2" };
+      // appDeploy goes off in a deploy of its own, which leaves the application as it is.
+      const off = { ...quiet, events: { appBuildError: true }, run: "1" };
       const updated = yield* stack.deploy(declared(alias, topic, off));
       expect(updated.deploys.notificationId).toBe(first.deploys.notificationId);
       expect((yield* NotificationApi.one(first.deploys.notificationId)).appDeploy).toBe(false);
+      expect(yield* readTopic(`${topic}-custom`)).toHaveLength(1);
+
+      // Then the next deploy of the application reaches only the custom endpoint.
+      const redeployed = { ...off, run: "2" };
+      yield* stack.deploy(declared(alias, topic, redeployed));
       expect(yield* awaitMessages(`${topic}-custom`, 1)).toHaveLength(2);
       yield* Effect.sleep("5 seconds");
       expect(yield* readTopic(`${topic}-ntfy`)).toHaveLength(1);
 
       // Another channel type is a new notification; the old one is removed.
-      const moved = yield* stack.deploy(declared(alias, topic, { ...off, hookType: "ntfy" }));
+      const moved = yield* stack.deploy(
+        declared(alias, topic, { ...redeployed, hookType: "ntfy" }),
+      );
       expect(moved.hook.notificationId).not.toBe(first.hook.notificationId);
       expect(yield* missing(first.hook.notificationId)).toBe("Dokploy.NotificationNotFound");
       expect((yield* NotificationApi.one(moved.hook.notificationId)).notificationType).toBe("ntfy");
