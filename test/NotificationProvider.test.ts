@@ -447,6 +447,23 @@ describe("Notification interruptions", () => {
     }),
   );
 
+  test.provider("records the claimed notification before its marker replaces the token", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("notification.createNtfy", appliedThenLost);
+      once("notification.all", () => ok([]));
+      yield* Effect.flip(stack.deploy(declare()));
+      expect((yield* recorded(stack))!.attr.notificationId).toBeUndefined();
+      once("notification.updateNtfy", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      expect(fake.notifications.get("n1")!.name).toBe(markerOf(stack));
+      expect((yield* recorded(stack))!.attr.notificationId).toBe("n1");
+      const alerts = yield* stack.deploy(declare());
+      expect(alerts.notificationId).toBe("n1");
+      expect([...fake.notifications.keys()]).toEqual(["n1"]);
+    }),
+  );
+
   test.provider("claims the row of a create that answered with an error", (stack) =>
     Effect.gen(function* () {
       fake.reset();

@@ -800,13 +800,18 @@ export const NotificationProvider = () =>
       // A type change is planned as a replacement, so the recorded type is
       // the declared one; a write of another type Dokploy refuses with
       // NotificationTypeMismatch.
+      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       let current =
         recorded?.notificationId === undefined
           ? undefined
           : { ...recorded, notificationId: recorded.notificationId };
       if (current === undefined && recorded !== undefined) {
         const found = yield* findAttempt(recorded);
-        if (found !== undefined) current = { ...recorded, notificationId: found.notificationId };
+        if (found !== undefined) {
+          // Recorded before the marker replaces the token the row is found by.
+          current = { ...recorded, notificationId: found.notificationId };
+          yield* checkpoint(current);
+        }
       }
       if (current === undefined) {
         // The token is in state before the create is sent, and a retry
@@ -817,7 +822,6 @@ export const NotificationProvider = () =>
           target: stamp,
           type: desired.channel.type,
         };
-        const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) return yield* new NotificationRepairNeedsDeploy({ fqn });
         // Every event off until the full write, so a create that lands
