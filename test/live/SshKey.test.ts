@@ -161,7 +161,7 @@ test.provider(
 
       yield* stack.destroy();
       expect(yield* listed(replaced.sshKeyId)).toBeUndefined();
-    }).pipe(Effect.ensuring(removeRecorded(recorded).pipe(Effect.ignore)));
+    }).pipe(Effect.ensuring(Effect.suspend(() => removeRecorded(recorded)).pipe(Effect.ignore)));
   },
   { timeout: 300_000 },
 );
