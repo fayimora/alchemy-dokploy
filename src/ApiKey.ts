@@ -430,11 +430,12 @@ export const ApiKeyProvider = () =>
       if (output === undefined) return undefined;
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
+      // Before any replacement is planned: another user could not delete this key.
+      const scope = yield* checkIssuer(fqn, recorded);
       if (recorded.apiKeyId === undefined) return undefined;
       const replace = { action: "replace" } as const;
       // Dokploy cannot change a key: a prop not known yet may differ.
       if (desired === undefined) return replace;
-      const scope = yield* checkIssuer(fqn, recorded);
       const organizationId = desired.organizationId ?? scope.organizationId;
       if (changedFields(desired, organizationId, recorded).length > 0) return replace;
       return (yield* keyExists(recorded)) ? undefined : replace;
@@ -444,8 +445,12 @@ export const ApiKeyProvider = () =>
       yield* renamed(fqn);
       yield* typeChanged(fqn);
       const target = yield* Target;
-      // A replacement reads its new identity with the generation it replaces.
-      if (previous !== undefined) yield* target.bind(previous.target);
+      // A replacement reads its new identity with the generation it replaces,
+      // and is made only by the user who can delete that generation.
+      if (previous !== undefined) {
+        yield* target.bind(previous.target);
+        yield* checkIssuer(fqn, previous);
+      }
       const recorded = output as Recorded | undefined;
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {

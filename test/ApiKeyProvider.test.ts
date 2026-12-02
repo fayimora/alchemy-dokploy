@@ -38,18 +38,45 @@ const Consumer = Resource<Consumer>("Test.Consumer");
 
 class ConsumerFailed extends Data.TaggedError("Test.ConsumerFailed")<{}> {}
 
-const consumer = { failing: false };
+const consumer = { failing: false, writes: 0 };
 
 const ConsumerProvider = () =>
   Provider.succeed(Consumer, {
     reconcile: ({ news }) =>
-      consumer.failing ? Effect.fail(new ConsumerFailed()) : Effect.succeed({ key: news.key }),
+      consumer.failing
+        ? Effect.fail(new ConsumerFailed())
+        : Effect.sync(() => {
+            consumer.writes++;
+            return { key: news.key };
+          }),
+    delete: () => Effect.void,
+  });
+
+/** A resource whose `prefix` output is not known at plan while it changes. */
+type Upstream = Resource<
+  "Test.Upstream",
+  { readonly prefix: string },
+  { readonly prefix: string },
+  never,
+  Providers
+>;
+const Upstream = Resource<Upstream>("Test.Upstream");
+
+const upstream = { writes: 0 };
+
+const UpstreamProvider = () =>
+  Provider.succeed(Upstream, {
+    reconcile: ({ news }) =>
+      Effect.sync(() => {
+        upstream.writes++;
+        return { prefix: news.prefix };
+      }),
     delete: () => Effect.void,
   });
 
 const layer = () =>
-  Layer.effect(Providers, Provider.collection([ApiKey, Consumer])).pipe(
-    Layer.provide(Layer.mergeAll(ApiKeyProvider(), ConsumerProvider())),
+  Layer.effect(Providers, Provider.collection([ApiKey, Consumer, Upstream])).pipe(
+    Layer.provide(Layer.mergeAll(ApiKeyProvider(), ConsumerProvider(), UpstreamProvider())),
     Layer.provideMerge(Target.layer),
     Layer.provideMerge(fake.layer),
   );
@@ -107,6 +134,20 @@ const writes = () =>
 const reset = () => {
   fake.reset();
   consumer.failing = false;
+  consumer.writes = 0;
+  upstream.writes = 0;
+};
+
+/** The provider now acts as another user, who sees none of these keys. */
+const actAsOtherUser = () => {
+  fake.intercepts["user.get"] = (_body, _url, real) => {
+    const answer = real() as { body: Record<string, any> };
+    return ok({
+      ...answer.body,
+      userId: "user-other",
+      user: { id: "user-other", apiKeys: [] },
+    });
+  };
 };
 
 describe("ApiKey create", () => {
@@ -435,6 +476,53 @@ describe("ApiKey replacement", () => {
       expect([...fake.apiKeys.keys()]).toEqual([second.apiKeyId]);
     }),
   );
+
+  test.provider("refuses another user's key at plan when a prop is not known yet", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const chain = (prefix: string) =>
+        Effect.gen(function* () {
+          const source = yield* Upstream("Upstream", { prefix });
+          const key = yield* ApiKey("Key", { prefix: source.prefix });
+          yield* Consumer("Consumer", { key: key.key });
+          return key;
+        });
+      const key = yield* stack.deploy(chain("a"));
+      actAsOtherUser();
+      expect(yield* deployFailure(stack.deploy(chain("b")))).toMatchObject({
+        _tag: "Dokploy.ApiKeyIssuerChanged",
+        userId: SCOPE.userId,
+      });
+      // Refused at plan: not even the upstream was written.
+      expect(upstream.writes).toBe(1);
+      expect(consumer.writes).toBe(1);
+      expect(writes()).toEqual(["user.createApiKey"]);
+      expect(fake.apiKeys.has(key.apiKeyId)).toBe(true);
+      delete fake.intercepts["user.get"];
+    }),
+  );
+
+  test.provider("refuses another user's key when an interrupted replacement resumes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const key = yield* stack.deploy(withConsumer({ prefix: "a" }));
+      // The replacement stops before it records an attempt.
+      fake.intercepts["organization.all"] = () =>
+        failure("organization.all", 400, "alchemy-test failure");
+      yield* deployFailure(stack.deploy(withConsumer({ prefix: "b" })));
+      delete fake.intercepts["organization.all"];
+      expect(yield* recorded(stack)).toMatchObject({ status: "replacing", attr: undefined });
+      actAsOtherUser();
+      expect(yield* deployFailure(stack.deploy(withConsumer({ prefix: "b" })))).toMatchObject({
+        _tag: "Dokploy.ApiKeyIssuerChanged",
+        userId: SCOPE.userId,
+      });
+      expect(consumer.writes).toBe(1);
+      expect(writes()).toEqual(["user.createApiKey"]);
+      expect(fake.apiKeys.has(key.apiKeyId)).toBe(true);
+      delete fake.intercepts["user.get"];
+    }),
+  );
 });
 
 describe("ApiKey destroy", () => {
@@ -519,15 +607,7 @@ describe("ApiKey destroy", () => {
     Effect.gen(function* () {
       reset();
       const key = yield* stack.deploy(declare());
-      // The provider now acts as another user, who sees none of these keys.
-      fake.intercepts["user.get"] = (_body, _url, real) => {
-        const answer = real() as { body: Record<string, any> };
-        return ok({
-          ...answer.body,
-          userId: "user-other",
-          user: { id: "user-other", apiKeys: [] },
-        });
-      };
+      actAsOtherUser();
       expect(yield* deployFailure(stack.deploy(declare({ prefix: "b" })))).toMatchObject({
         _tag: "Dokploy.ApiKeyIssuerChanged",
         userId: SCOPE.userId,
