@@ -213,7 +213,11 @@ describe("TelemetryProvider updates", () => {
         declare(loki({ extraConfig: { username: "alchemy-test" } })),
       );
       const [, reset, full] = fake.bodies("telemetryProvider.update");
-      expect(reset).toEqual({ telemetryProviderId: "telemetry-1", extraConfig: null });
+      expect(reset).toEqual({
+        telemetryProviderId: "telemetry-1",
+        extraConfig: null,
+        enabled: false,
+      });
       expect(full.extraConfig).toEqual({ username: "alchemy-test", [OWNER_KEY]: markerOf(stack) });
       expect(fake.telemetry.get("telemetry-1")!.extraConfig).toEqual({
         username: "alchemy-test",
@@ -247,6 +251,27 @@ describe("TelemetryProvider updates", () => {
         const logs = yield* stack.deploy(declare(dropped));
         expect(logs).toMatchObject({ extraConfig: { username: "alchemy-test" } });
         expect(fake.telemetry.get("telemetry-1")!.extraConfig[OWNER_KEY]).toBe(markerOf(stack));
+      }),
+  );
+
+  test.provider(
+    "disables the row while a reset that removed the Datadog site is unfinished",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare(datadog({ site: "datadoghq.eu" })));
+        // The reset lands; the full write with the new key never arrives.
+        once("telemetryProvider.update", (_body, _url, real) => {
+          once("telemetryProvider.update", () => lost);
+          return real();
+        });
+        const rotated = { ...datadog(), apiKey: secret("dd-rotated") };
+        yield* Effect.flip(stack.deploy(declare(rotated)));
+        const row = fake.telemetry.get("telemetry-1")!;
+        expect(row).toMatchObject({ extraConfig: null, apiKey: "dd-" + CANARY, enabled: false });
+        const dd = yield* stack.deploy(declare(rotated));
+        expect(dd).toMatchObject({ extraConfig: {}, enabled: true });
+        expect(row).toMatchObject({ apiKey: "dd-rotated-" + CANARY, enabled: true });
       }),
   );
 
@@ -299,6 +324,7 @@ describe("TelemetryProvider updates", () => {
         telemetryProviderId: "telemetry-1",
         signals: ["logs"],
         extraConfig: null,
+        enabled: false,
       });
     }),
   );

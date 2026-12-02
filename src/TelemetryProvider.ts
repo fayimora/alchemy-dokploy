@@ -932,10 +932,13 @@ const converge = Effect.fn(function* (input: {
     }
     // Dokploy checks the required settings of the signals the row ends up
     // with, so a signal dropped in the same change goes with the reset.
+    // The cleared row may ship the stored credentials to a default
+    // destination, such as Datadog's site, so it stays disabled until the
+    // full write.
     yield* write(
       sameSignals(live.signals, desired.signals)
-        ? { extraConfig: null }
-        : { extraConfig: null, signals: desired.signals },
+        ? { extraConfig: null, enabled: false }
+        : { extraConfig: null, enabled: false, signals: desired.signals },
       reset,
     );
   }
