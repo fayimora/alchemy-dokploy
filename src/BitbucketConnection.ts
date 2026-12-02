@@ -22,7 +22,10 @@ export type BitbucketAuth =
 export interface BitbucketConnectionProps {
   /** The Bitbucket username. */
   username: string;
-  /** The account's email, needed with an API token. Removing it replaces the connection. */
+  /**
+   * The account's email, required with an API token and optional with an
+   * app password. Removing it replaces the connection.
+   */
   email?: string;
   /** Only repositories of this workspace are listed. Removing it replaces the connection. */
   workspace?: string;
@@ -119,6 +122,10 @@ export const BitbucketConnectionProvider = () =>
           return yield* invalid("auth", "must be { apiToken } or { appPassword }.");
         }
         const secret = yield* checkSecret(invalid, `auth.${keys[0]}`, auth![keys[0]!]);
+        // Dokploy refuses every repository listing with an API token and no email.
+        if (keys[0] === "apiToken" && email === null) {
+          return yield* invalid("email", "is required with an API token.");
+        }
         return {
           username: props.username,
           email,

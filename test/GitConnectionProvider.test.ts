@@ -744,6 +744,18 @@ describe("BitbucketConnection", () => {
     }),
   );
 
+  test.provider("refuses an API token without an email, recording nothing", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(
+        stack.deploy(BitbucketConnection("Git", bitbucket({ email: undefined }))),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.GitConnectionInvalidProps", field: "email" });
+      expect(fake.writes()).toEqual([]);
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
   test.provider("refuses an email Dokploy would refuse", (stack) =>
     Effect.gen(function* () {
       fake.reset();
