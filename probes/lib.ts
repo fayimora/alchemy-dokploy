@@ -15,7 +15,7 @@ export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
 export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
 
 /**
- * `RESULTS.md` holds the output of eight scripts. probes/run.ts writes the
+ * `RESULTS.md` holds the output of nine scripts. probes/run.ts writes the
  * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING},
  * probes/application-extras.ts the part from {@link EXTRAS_HEADING},
  * probes/service-identity.ts the part from {@link SERVICE_HEADING},
@@ -23,8 +23,9 @@ export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
  * probes/compose.ts the part from {@link COMPOSE_HEADING},
  * probes/backups.ts the part from {@link BACKUPS_HEADING},
  * probes/deps-b.ts the part from {@link DEPS_B_HEADING},
- * probes/deps-a.ts the part from {@link DEPS_A_HEADING} and
- * probes/org-a.ts the part from {@link ORG_A_HEADING}; each keeps the
+ * probes/deps-a.ts the part from {@link DEPS_A_HEADING},
+ * probes/org-a.ts the part from {@link ORG_A_HEADING} and
+ * probes/org-b.ts the part from {@link ORG_B_HEADING}; each keeps the
  * others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
@@ -36,6 +37,7 @@ export const BACKUPS_HEADING = "## Backup probes";
 export const DEPS_B_HEADING = "## Notification and Git provider probes";
 export const DEPS_A_HEADING = "## SSH key, registry, certificate and server probes";
 export const ORG_A_HEADING = "## Organization, member, invitation and API key probes";
+export const ORG_B_HEADING = "## AI, DNS, vault and telemetry probes";
 
 export interface Results {
   readonly main: string;
@@ -48,6 +50,7 @@ export interface Results {
   readonly depsB: string;
   readonly depsA: string;
   readonly orgA: string;
+  readonly orgB: string;
 }
 
 const PARTS = [
@@ -60,6 +63,7 @@ const PARTS = [
   ["depsB", DEPS_B_HEADING],
   ["depsA", DEPS_A_HEADING],
   ["orgA", ORG_A_HEADING],
+  ["orgB", ORG_B_HEADING],
 ] as const;
 
 /** The current `RESULTS.md`, split at the part headings. */
@@ -79,6 +83,7 @@ export const readResults = (): Results => {
       depsB: "",
       depsA: "",
       orgA: "",
+      orgB: "",
     };
   }
   const starts = PARTS.map(([name, heading]) => {
@@ -103,6 +108,7 @@ export const readResults = (): Results => {
     depsB: part("depsB"),
     depsA: part("depsA"),
     orgA: part("orgA"),
+    orgB: part("orgB"),
   };
 };
 
@@ -119,6 +125,7 @@ export const joinResults = (results: Results): string =>
     results.depsB,
     results.depsA,
     results.orgA,
+    results.orgB,
   ]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")
@@ -186,8 +193,9 @@ export const collectSecrets = (value: unknown, key = ""): void => {
   }
   if (typeof value === "object" && value !== null) {
     for (const [name, item] of Object.entries(value)) {
-      // Validation errors name fields such as `secretAccessKey` and hold messages, not values.
-      if (name !== "zodError") collectSecrets(item, name);
+      // Validation errors name fields such as `secretAccessKey` and hold messages, not values;
+      // telemetry `credentialFields` describe a form's fields and hold no values either.
+      if (name !== "zodError" && name !== "credentialFields") collectSecrets(item, name);
     }
   }
 };
