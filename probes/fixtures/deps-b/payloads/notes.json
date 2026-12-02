@@ -1,0 +1,159 @@
+{
+  "part": "payloads",
+  "date": "2026-12-02",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "Q11",
+      "claim": "Each type's create needs only its name, the switches its schema requires and its required channel fields; a field left out reads back as null or as the column's default.",
+      "verdict": "confirmed",
+      "evidence": "A create with no fields names the required ones: slack: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `webhookUrl`, `channel`; telegram: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `botToken`, `chatId`, `messageThreadId`; discord: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `webhookUrl`, `decoration`; email: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `smtpServer`, `smtpPort`, `username`, `password`, `fromAddress`, `toAddresses`; resend: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `apiKey`, `fromAddress`, `toAddresses`; gotify: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `serverUrl`, `appToken`, `priority`, `decoration`; ntfy: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `serverUrl`, `topic`, `accessToken`, `priority`; mattermost: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `webhookUrl`; pushover: `name`, `userKey`, `apiToken`; custom: `name`, `endpoint`; lark: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `webhookUrl`; teams: `appBuildError`, `databaseBackup`, `dokployBackup`, `volumeBackup`, `dokployRestart`, `name`, `appDeploy`, `dockerCleanup`, `serverThreshold`, `webhookUrl`. A create with only those: slack 200 with an empty body, every field sent; telegram 200 with an empty body, every field sent; discord 200 with an empty body, every field sent; email 200 with an empty body, every field sent; resend 200 with an empty body, every field sent; gotify 200 with an empty body, every field sent; ntfy 200 with an empty body, every field sent; mattermost 200 with an empty body, fields not sent read `channel` `null`, `username` `null`; pushover 200 with an empty body, fields not sent read `priority` `0`, `retry` `null`, `expire` `null`; custom 200 with an empty body, fields not sent read `headers` `null`; lark 200 with an empty body, every field sent; teams 200 with an empty body, every field sent (`payloads/notification.createSlack.slack.minimal.json`, `payloads/notification.createTelegram.telegram.minimal.json`, `payloads/notification.createDiscord.discord.minimal.json`, `payloads/notification.createEmail.email.minimal.json`, `payloads/notification.createResend.resend.minimal.json`, `payloads/notification.createGotify.gotify.minimal.json`, `payloads/notification.createNtfy.ntfy.minimal.json`, `payloads/notification.createMattermost.mattermost.minimal.json`, `payloads/notification.createPushover.pushover.minimal.json`, `payloads/notification.createCustom.custom.minimal.json`, `payloads/notification.createLark.lark.minimal.json`, `payloads/notification.createTeams.teams.minimal.json`)."
+    },
+    {
+      "id": "Q12",
+      "claim": "A full update clears each optional channel field with an explicit value: an empty string for text, null for pushover's retry and expire, an empty map for custom headers; ntfy's token is cleared by leaving it out.",
+      "verdict": "confirmed",
+      "evidence": "After an update that set every field: slack 200 with an empty body, `channel` sent `\"\"`, read `\"\"`; telegram 200 with an empty body, `messageThreadId` sent `\"\"`, read `\"\"`; discord has no optional field to clear (200 with an empty body); email has no optional field to clear (200 with an empty body); resend has no optional field to clear (200 with an empty body); gotify has no optional field to clear (200 with an empty body); ntfy 200 with an empty body, `accessToken` left out, read `null`; mattermost 200 with an empty body, `channel` sent `\"\"`, read `\"\"`, `username` sent `\"\"`, read `\"\"`; pushover 200 with an empty body, `retry` sent `null`, read `null`, `expire` sent `null`, read `null`; custom 200 with an empty body, `headers` sent `{}`, read `{}`; lark has no optional field to clear (200 with an empty body); teams has no optional field to clear (200 with an empty body) (`payloads/notification.updateSlack.slack.clear.json`, `payloads/notification.updateTelegram.telegram.clear.json`, `payloads/notification.updateDiscord.discord.clear.json`, `payloads/notification.updateEmail.email.clear.json`, `payloads/notification.updateResend.resend.clear.json`, `payloads/notification.updateGotify.gotify.clear.json`, `payloads/notification.updateNtfy.ntfy.clear.json`, `payloads/notification.updateMattermost.mattermost.clear.json`, `payloads/notification.updatePushover.pushover.clear.json`, `payloads/notification.updateCustom.custom.clear.json`, `payloads/notification.updateLark.lark.clear.json`, `payloads/notification.updateTeams.teams.clear.json`)."
+    },
+    {
+      "id": "Q13",
+      "claim": "Every type accepts an update that turns every switch off and overwrites each secret field with a placeholder (`https://alchemy-removed.invalid/` for URLs, `alchemy-removed` for tokens, `{}` for custom headers, ntfy's token left out), and reads it back.",
+      "verdict": "confirmed",
+      "evidence": "slack 200 with an empty body, read back as sent, a made-up secret left: no; telegram 200 with an empty body, read back as sent, a made-up secret left: no; discord 200 with an empty body, read back as sent, a made-up secret left: no; email 200 with an empty body, read back as sent, a made-up secret left: no; resend 200 with an empty body, read back as sent, a made-up secret left: no; gotify 200 with an empty body, read back as sent, a made-up secret left: no; ntfy 200 with an empty body, read back as sent, `accessToken` left out, read `null`, a made-up secret left: no; mattermost 200 with an empty body, read back as sent, a made-up secret left: no; pushover 200 with an empty body, read back as sent, a made-up secret left: no; custom 200 with an empty body, read back as sent, a made-up secret left: no; lark 200 with an empty body, read back as sent, a made-up secret left: no; teams 200 with an empty body, read back as sent, a made-up secret left: no (`payloads/notification.updateSlack.slack.placeholders.json`, `payloads/notification.updateTelegram.telegram.placeholders.json`, `payloads/notification.updateDiscord.discord.placeholders.json`, `payloads/notification.updateEmail.email.placeholders.json`, `payloads/notification.updateResend.resend.placeholders.json`, `payloads/notification.updateGotify.gotify.placeholders.json`, `payloads/notification.updateNtfy.ntfy.placeholders.json`, `payloads/notification.updateMattermost.mattermost.placeholders.json`, `payloads/notification.updatePushover.pushover.placeholders.json`, `payloads/notification.updateCustom.custom.placeholders.json`, `payloads/notification.updateLark.lark.placeholders.json`, `payloads/notification.updateTeams.teams.placeholders.json`). No type refused the placeholders or kept a made-up secret. Remove: slack 200 with an object, then 404 `Notification not found`; telegram 200 with an object, then 404 `Notification not found`; discord 200 with an object, then 404 `Notification not found`; email 200 with an object, then 404 `Notification not found`; resend 200 with an object, then 404 `Notification not found`; gotify 200 with an object, then 404 `Notification not found`; ntfy 200 with an object, then 404 `Notification not found`; mattermost 200 with an object, then 404 `Notification not found`; pushover 200 with an object, then 404 `Notification not found`; custom 200 with an object, then 404 `Notification not found`; lark 200 with an object, then 404 `Notification not found`; teams 200 with an object, then 404 `Notification not found`."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Secrets in answers",
+      "items": [
+        {
+          "topic": "Made-up secrets seen in answers (`payloads`)",
+          "evidence": "slack-webhook: `notification.all`, `notification.one`; telegram-bot-token: `notification.all`, `notification.one`; discord-webhook: `notification.all`, `notification.one`; email-password: `notification.all`, `notification.one`; resend-api-key: `notification.all`, `notification.one`; gotify-app-token: `notification.all`, `notification.one`; ntfy-access-token: `notification.all`, `notification.one`; mattermost-webhook: `notification.all`, `notification.one`; pushover-user-key: `notification.all`, `notification.one`; pushover-api-token: `notification.all`, `notification.one`; lark-webhook: `notification.all`, `notification.one`; teams-webhook: `notification.all`, `notification.one`"
+        }
+      ]
+    }
+  ],
+  "observed": [
+    {
+      "operation": "notification.createSlack",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createTelegram",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createDiscord",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createEmail",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createResend",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createGotify",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createNtfy",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createMattermost",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createPushover",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createCustom",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createLark",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    },
+    {
+      "operation": "notification.createTeams",
+      "status": 400,
+      "code": "BAD_REQUEST"
+    },
+    {
+      "operation": "notification.one",
+      "status": 404,
+      "code": "NOT_FOUND"
+    }
+  ],
+  "cleanup": "`project.all` returned 0, `tag.all` 0, `notification.all` 0, `gitProvider.getAll` 0 and `destination.all` 0 row(s) named `alchemy-test-depb-*` (`payloads/project.all.after-cleanup.json`, `payloads/tag.all.after-cleanup.json`, `payloads/notification.all.after-cleanup.json`, `payloads/gitProvider.getAll.after-cleanup.json`, `payloads/destination.all.after-cleanup.json`). The final sweep removed 0 notification(s), 0 Git provider(s), 0 service(s), 0 destination(s) and 1 project(s). Volumes named `alchemy-test-depb-*` left: none; ports still answering: none."
+}

@@ -1,0 +1,28 @@
+{
+  "operation": "notification.updateDiscord",
+  "variant": "discord.clear",
+  "method": "POST",
+  "path": "/api/notification.updateDiscord",
+  "request": {
+    "notificationId": "c61nlSYuvNEm_z_D-hZpn",
+    "discordId": "4l6tqts0QGoZ_2IuiF5Cy",
+    "name": "alchemy-test-depb-payload-discord-6b21262b",
+    "appDeploy": true,
+    "appBuildError": false,
+    "databaseBackup": false,
+    "volumeBackup": false,
+    "dokployRestart": false,
+    "dokployBackup": false,
+    "dockerCleanup": false,
+    "serverThreshold": false,
+    "webhookUrl": "https://alchemy-test-depb.invalid/discord/canary-<redacted>",
+    "decoration": true
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

@@ -1,0 +1,31 @@
+{
+  "operation": "notification.updatePushover",
+  "variant": "pushover.placeholders",
+  "method": "POST",
+  "path": "/api/notification.updatePushover",
+  "request": {
+    "notificationId": "pczOUuDMzCYGsZ7AXMMUC",
+    "pushoverId": "YPHYezWfxppX9LSDrZpjF",
+    "name": "alchemy-test-depb-payload-pushover-d868a97b",
+    "appDeploy": false,
+    "appBuildError": false,
+    "databaseBackup": false,
+    "volumeBackup": false,
+    "dokployRestart": false,
+    "dokployBackup": false,
+    "dockerCleanup": false,
+    "serverThreshold": false,
+    "userKey": "alchemy-removed",
+    "apiToken": "alchemy-removed",
+    "priority": 0,
+    "retry": null,
+    "expire": null
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

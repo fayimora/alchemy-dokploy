@@ -154,12 +154,23 @@ export const registerSecret = (value: string): void => {
   if (value !== "") strictSecrets.add(value);
 };
 
+// Fixed values a probe writes into secret fields on purpose, such as the
+// placeholders that overwrite a secret before a row is removed.
+const publicValues = new Set<string>();
+
+/** Never treat `value` as a secret, even under a credential-looking key. */
+export const registerPublic = (value: string): void => {
+  publicValues.add(value);
+};
+
 const SECRET_KEY = /token|secret|password|privatekey|apikey|^key$|hash/i;
 
 /** Remember every string under a credential-looking key, so no file can carry it. */
 const collectSecrets = (value: unknown, key = ""): void => {
   if (typeof value === "string") {
-    if (SECRET_KEY.test(key) && value.length >= 8) strictSecrets.add(value);
+    if (SECRET_KEY.test(key) && value.length >= 8 && !publicValues.has(value)) {
+      strictSecrets.add(value);
+    }
     return;
   }
   if (Array.isArray(value)) {

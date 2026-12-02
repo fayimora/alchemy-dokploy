@@ -1,0 +1,37 @@
+{
+  "operation": "notification.createPushover",
+  "variant": "pushover.minimal",
+  "method": "POST",
+  "path": "/api/notification.createPushover",
+  "request": {
+    "name": "alchemy-test-depb-payload-pushover-d868a97b",
+    "userKey": "canary-<redacted>",
+    "apiToken": "canary-<redacted>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.notificationId",
+    "$.name",
+    "$.notificationType",
+    "$.createdAt",
+    "$.organizationId",
+    "$.appDeploy",
+    "$.appBuildError",
+    "$.databaseBackup",
+    "$.volumeBackup",
+    "$.dokployRestart",
+    "$.dokployBackup",
+    "$.dockerCleanup",
+    "$.serverThreshold"
+  ],
+  "sample": null,
+  "fields": {}
+}

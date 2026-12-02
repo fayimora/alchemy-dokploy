@@ -1,0 +1,28 @@
+{
+  "operation": "notification.updateSlack",
+  "variant": "slack.placeholders",
+  "method": "POST",
+  "path": "/api/notification.updateSlack",
+  "request": {
+    "notificationId": "rThN-bKElQySVhjwOVkqK",
+    "slackId": "EONUOdDEuUpZvzJ4xEoJ0",
+    "name": "alchemy-test-depb-payload-slack-5fce2786",
+    "appDeploy": false,
+    "appBuildError": false,
+    "databaseBackup": false,
+    "volumeBackup": false,
+    "dokployRestart": false,
+    "dokployBackup": false,
+    "dockerCleanup": false,
+    "serverThreshold": false,
+    "webhookUrl": "https://alchemy-removed.invalid/",
+    "channel": "#alchemy-test"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

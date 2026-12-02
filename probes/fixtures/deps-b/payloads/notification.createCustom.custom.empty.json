@@ -1,0 +1,57 @@
+{
+  "operation": "notification.createCustom",
+  "variant": "custom.empty",
+  "method": "POST",
+  "path": "/api/notification.createCustom",
+  "request": {},
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 574,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "notification.createCustom",
+      "zodError": {
+        "fieldErrors": {
+          "name": ["Invalid input: expected string, received undefined"],
+          "endpoint": ["Invalid input: expected string, received undefined"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.name": "array",
+    "$.data.zodError.fieldErrors.name[]": "string",
+    "$.data.zodError.fieldErrors.endpoint": "array",
+    "$.data.zodError.fieldErrors.endpoint[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].expected": "string",
+    "$.issues[].code": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

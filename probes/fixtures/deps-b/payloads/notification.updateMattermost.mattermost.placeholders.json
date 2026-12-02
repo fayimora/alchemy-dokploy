@@ -1,0 +1,29 @@
+{
+  "operation": "notification.updateMattermost",
+  "variant": "mattermost.placeholders",
+  "method": "POST",
+  "path": "/api/notification.updateMattermost",
+  "request": {
+    "notificationId": "h-vv-AA2kg4PSJnSR50tb",
+    "mattermostId": "qcd6cLj-Jkq3AR3hGOJ6A",
+    "name": "alchemy-test-depb-payload-mattermost-94cc1f87",
+    "appDeploy": false,
+    "appBuildError": false,
+    "databaseBackup": false,
+    "volumeBackup": false,
+    "dokployRestart": false,
+    "dokployBackup": false,
+    "dockerCleanup": false,
+    "serverThreshold": false,
+    "webhookUrl": "https://alchemy-removed.invalid/",
+    "channel": "alchemy-test",
+    "username": "alchemy-test"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

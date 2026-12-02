@@ -1,0 +1,29 @@
+{
+  "operation": "notification.updateResend",
+  "variant": "resend.clear",
+  "method": "POST",
+  "path": "/api/notification.updateResend",
+  "request": {
+    "notificationId": "kBTo_mZ98iZO2Lk6k_05h",
+    "resendId": "CJXmL7-Lw-NzliW4GG2AO",
+    "name": "alchemy-test-depb-payload-resend-576d8be2",
+    "appDeploy": true,
+    "appBuildError": false,
+    "databaseBackup": false,
+    "volumeBackup": false,
+    "dokployRestart": false,
+    "dokployBackup": false,
+    "dockerCleanup": false,
+    "serverThreshold": false,
+    "apiKey": "canary-<redacted>",
+    "fromAddress": "alchemy-test@example.invalid",
+    "toAddresses": ["alchemy-test@example.invalid"]
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

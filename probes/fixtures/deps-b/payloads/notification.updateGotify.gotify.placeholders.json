@@ -1,0 +1,30 @@
+{
+  "operation": "notification.updateGotify",
+  "variant": "gotify.placeholders",
+  "method": "POST",
+  "path": "/api/notification.updateGotify",
+  "request": {
+    "notificationId": "GT7Pq5mGbb4zSd1aouhUD",
+    "gotifyId": "iB__C6YOrciexY8M1VeW6",
+    "name": "alchemy-test-depb-payload-gotify-4e6f2274",
+    "appDeploy": false,
+    "appBuildError": false,
+    "databaseBackup": false,
+    "volumeBackup": false,
+    "dokployRestart": false,
+    "dokployBackup": false,
+    "dockerCleanup": false,
+    "serverThreshold": false,
+    "serverUrl": "https://gotify.alchemy-test-depb.invalid",
+    "appToken": "alchemy-removed",
+    "priority": 5,
+    "decoration": true
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

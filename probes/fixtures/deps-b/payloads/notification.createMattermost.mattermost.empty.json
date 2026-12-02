@@ -1,0 +1,81 @@
+{
+  "operation": "notification.createMattermost",
+  "variant": "mattermost.empty",
+  "method": "POST",
+  "path": "/api/notification.createMattermost",
+  "request": {},
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2324,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "notification.createMattermost",
+      "zodError": {
+        "fieldErrors": {
+          "appBuildError": ["Invalid input: expected nonoptional, received undefined"],
+          "databaseBackup": ["Invalid input: expected nonoptional, received undefined"],
+          "dokployBackup": ["Invalid input: expected nonoptional, received undefined"],
+          "volumeBackup": ["Invalid input: expected nonoptional, received undefined"],
+          "dokployRestart": ["Invalid input: expected nonoptional, received undefined"],
+          "name": ["Invalid input: expected string, received undefined"],
+          "appDeploy": ["Invalid input: expected nonoptional, received undefined"],
+          "dockerCleanup": ["Invalid input: expected nonoptional, received undefined"],
+          "serverThreshold": ["Invalid input: expected nonoptional, received undefined"],
+          "webhookUrl": ["Invalid input: expected string, received undefined"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.appBuildError": "array",
+    "$.data.zodError.fieldErrors.appBuildError[]": "string",
+    "$.data.zodError.fieldErrors.databaseBackup": "array",
+    "$.data.zodError.fieldErrors.databaseBackup[]": "string",
+    "$.data.zodError.fieldErrors.dokployBackup": "array",
+    "$.data.zodError.fieldErrors.dokployBackup[]": "string",
+    "$.data.zodError.fieldErrors.volumeBackup": "array",
+    "$.data.zodError.fieldErrors.volumeBackup[]": "string",
+    "$.data.zodError.fieldErrors.dokployRestart": "array",
+    "$.data.zodError.fieldErrors.dokployRestart[]": "string",
+    "$.data.zodError.fieldErrors.name": "array",
+    "$.data.zodError.fieldErrors.name[]": "string",
+    "$.data.zodError.fieldErrors.appDeploy": "array",
+    "$.data.zodError.fieldErrors.appDeploy[]": "string",
+    "$.data.zodError.fieldErrors.dockerCleanup": "array",
+    "$.data.zodError.fieldErrors.dockerCleanup[]": "string",
+    "$.data.zodError.fieldErrors.serverThreshold": "array",
+    "$.data.zodError.fieldErrors.serverThreshold[]": "string",
+    "$.data.zodError.fieldErrors.webhookUrl": "array",
+    "$.data.zodError.fieldErrors.webhookUrl[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].expected": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

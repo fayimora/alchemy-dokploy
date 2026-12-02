@@ -1,0 +1,32 @@
+{
+  "operation": "notification.updateEmail",
+  "variant": "email.clear",
+  "method": "POST",
+  "path": "/api/notification.updateEmail",
+  "request": {
+    "notificationId": "NrsZgm0i_pJC5TPeHN9IW",
+    "emailId": "ppx86x9OMTxGmTjwL5HBv",
+    "name": "alchemy-test-depb-payload-email-24d7433c",
+    "appDeploy": true,
+    "appBuildError": false,
+    "databaseBackup": false,
+    "volumeBackup": false,
+    "dokployRestart": false,
+    "dokployBackup": false,
+    "dockerCleanup": false,
+    "serverThreshold": false,
+    "smtpServer": "smtp.alchemy-test-depb.invalid",
+    "smtpPort": 2525,
+    "username": "alchemy-test",
+    "password": "canary-<redacted>",
+    "fromAddress": "alchemy-test@example.invalid",
+    "toAddresses": ["alchemy-test@example.invalid"]
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

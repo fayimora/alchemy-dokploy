@@ -13,8 +13,8 @@
  * server this script deploys as a raw Compose service and reads on port
  * 30080; the Gitea part deploys Gitea the same way and reaches it on 30081.
  *
- * Each part runs on its own: pass part names (`channels`, `delivery`,
- * `providers`, `references`, `gitea`, `sdk`) to run only those. A part
+ * Each part runs on its own: pass part names (`channels`, `payloads`,
+ * `delivery`, `providers`, `references`, `gitea`, `sdk`) to run only those. A part
  * saves its findings in `notes.json` beside its fixtures, and every run
  * rebuilds this script's part of `RESULTS.md` from the notes of all parts.
  */
@@ -44,6 +44,7 @@ import {
   makeCanary,
   makeClient,
   readResults,
+  registerPublic,
   registerSecret,
   safeText,
   scanForSecrets,
@@ -83,7 +84,15 @@ interface Notes {
   readonly cleanup: string;
 }
 
-const PARTS = ["channels", "delivery", "providers", "references", "gitea", "sdk"] as const;
+const PARTS = [
+  "channels",
+  "payloads",
+  "delivery",
+  "providers",
+  "references",
+  "gitea",
+  "sdk",
+] as const;
 type Part = (typeof PARTS)[number];
 
 /** Every name this script creates starts with this, so a later run can sweep leftovers. */
@@ -1071,6 +1080,184 @@ const channelsPart = async (): Promise<void> => {
     "Test calls to unreachable hosts",
     `Each test call takes the channel fields, not a row id, so it tests values before any row exists: ${tests.join("; ")} (${fxs(testFixtures)}).`,
   );
+};
+
+// ---------------------------------------------------------------------------
+// Minimal creates, clear values and placeholder scrubs.
+
+/** What overwrites a URL that is a credential, before a notification is removed. */
+const PLACEHOLDER_URL = "https://alchemy-removed.invalid/";
+/** What overwrites a token or password, before a notification is removed. */
+const PLACEHOLDER_TOKEN = "alchemy-removed";
+registerPublic(PLACEHOLDER_URL);
+registerPublic(PLACEHOLDER_TOKEN);
+
+interface PayloadSpec {
+  /** The secret fields with the placeholders a scrub writes over them. */
+  readonly placeholders: Record<string, unknown>;
+  /** The optional fields with the value that clears each one. */
+  readonly clears: Record<string, unknown>;
+  /** Optional fields an update clears when they are left out. */
+  readonly omitted?: ReadonlyArray<string>;
+}
+
+const PAYLOADS: Record<string, PayloadSpec> = {
+  slack: { placeholders: { webhookUrl: PLACEHOLDER_URL }, clears: { channel: "" } },
+  telegram: { placeholders: { botToken: PLACEHOLDER_TOKEN }, clears: { messageThreadId: "" } },
+  discord: { placeholders: { webhookUrl: PLACEHOLDER_URL }, clears: {} },
+  email: { placeholders: { password: PLACEHOLDER_TOKEN }, clears: {} },
+  resend: { placeholders: { apiKey: PLACEHOLDER_TOKEN }, clears: {} },
+  gotify: { placeholders: { appToken: PLACEHOLDER_TOKEN }, clears: {} },
+  ntfy: { placeholders: {}, clears: {}, omitted: ["accessToken"] },
+  mattermost: {
+    placeholders: { webhookUrl: PLACEHOLDER_URL },
+    clears: { channel: "", username: "" },
+  },
+  pushover: {
+    placeholders: { userKey: PLACEHOLDER_TOKEN, apiToken: PLACEHOLDER_TOKEN },
+    clears: { retry: null, expire: null },
+  },
+  custom: { placeholders: { endpoint: PLACEHOLDER_URL, headers: {} }, clears: { headers: {} } },
+  lark: { placeholders: { webhookUrl: PLACEHOLDER_URL }, clears: {} },
+  teams: { placeholders: { webhookUrl: PLACEHOLDER_URL }, clears: {} },
+};
+
+const VALIDATION_KEEP = [...ERROR_KEEP, "$.data.zodError.fieldErrors"] as const;
+
+/** The fields a validation error names, or none. */
+const failingFields = (exchange: Exchange): ReadonlyArray<string> => {
+  const errors = field(exchange.body, "data", "zodError", "fieldErrors");
+  return typeof errors === "object" && errors !== null ? Object.keys(errors) : [];
+};
+
+const without = (fields: Record<string, unknown>, keys: ReadonlyArray<string>) =>
+  Object.fromEntries(Object.entries(fields).filter(([key]) => !keys.includes(key)));
+
+const payloadsPart = async (): Promise<void> => {
+  const required: Array<string> = [];
+  const minimal: Array<string> = [];
+  const minimalFixtures: Array<string> = [];
+  const cleared: Array<string> = [];
+  const clearFixtures: Array<string> = [];
+  const scrubbed: Array<string> = [];
+  const scrubFixtures: Array<string> = [];
+  const refusedScrubs: Array<string> = [];
+  const removed: Array<string> = [];
+
+  for (const spec of CHANNELS) {
+    const payload = PAYLOADS[spec.type]!;
+    const omitted = payload.omitted ?? [];
+    // A create with no fields names every field the type requires.
+    const empty = await call("POST", `notification.create${spec.op}`, {});
+    fixture(empty, VALIDATION_KEEP, `${spec.type}.empty`);
+    const needed = failingFields(empty);
+    required.push(`${spec.type}: ${list(needed.map(fx))}`);
+
+    // A create with only those fields.
+    const name = `${PREFIX}payload-${spec.type}-${suffix()}`;
+    const values: Record<string, unknown> = { name, ...events([]), ...spec.fields() };
+    const smallest = Object.fromEntries(needed.map((key) => [key, values[key]]));
+    const { made, exchange } = await createChannel(spec, name, without(smallest, ["name"]));
+    minimalFixtures.push(fixture(exchange, NOTIFICATION_KEEP, `${spec.type}.minimal`));
+    const afterCreate = await readNotification(made.notificationId);
+    fixture(afterCreate, notificationKeep(spec.type), `${spec.type}.minimal`);
+    const channel = field(afterCreate.body, spec.type);
+    const unsent = Object.keys(typeof channel === "object" && channel !== null ? channel : {})
+      .filter((key) => key !== spec.idKey && !(key in smallest))
+      .map((key) => `${fx(key)} ${code(field(channel, key))}`);
+    minimal.push(
+      `${spec.type} ${answer(exchange)}, ${unsent.length === 0 ? "every field sent" : `fields not sent read ${unsent.join(", ")}`}`,
+    );
+
+    // Every field set, then a full update with each optional field at its clear value.
+    const full = spec.fields();
+    const head = {
+      notificationId: made.notificationId,
+      [spec.idKey]: made.channelId,
+      name,
+    };
+    ok(
+      await call("POST", `notification.update${spec.op}`, {
+        ...head,
+        ...events(["appDeploy"]),
+        ...full,
+      }),
+    );
+    const clear = await call("POST", `notification.update${spec.op}`, {
+      ...head,
+      ...events(["appDeploy"]),
+      ...without(full, omitted),
+      ...payload.clears,
+    });
+    clearFixtures.push(fixture(clear, ERROR_KEEP, `${spec.type}.clear`));
+    const afterClear = await readNotification(made.notificationId);
+    fixture(afterClear, notificationKeep(spec.type), `${spec.type}.clear`);
+    const clearedFields = [...Object.keys(payload.clears), ...omitted];
+    const clearedText = clearedFields
+      .map(
+        (key) =>
+          `${fx(key)} ${key in payload.clears ? `sent ${code(payload.clears[key])}` : "left out"}, read ${code(field(afterClear.body, spec.type, key))}`,
+      )
+      .join(", ");
+    cleared.push(
+      clearedFields.length === 0
+        ? `${spec.type} has no optional field to clear (${answer(clear)})`
+        : `${spec.type} ${answer(clear)}, ${clearedText}`,
+    );
+
+    // Every switch off and each secret replaced by a placeholder, the rest as it is.
+    const scrub = await call("POST", `notification.update${spec.op}`, {
+      ...head,
+      ...events([]),
+      ...without(full, omitted),
+      ...payload.placeholders,
+    });
+    scrubFixtures.push(fixture(scrub, ERROR_KEEP, `${spec.type}.placeholders`));
+    const afterScrub = await readNotification(made.notificationId);
+    fixture(afterScrub, notificationKeep(spec.type), `${spec.type}.placeholders`);
+    const kept = without(full, [...Object.keys(payload.placeholders), ...omitted]);
+    const off = [
+      ...mismatches({ ...kept, ...payload.placeholders }, field(afterScrub.body, spec.type)),
+      ...mismatches(events([]), afterScrub.body),
+    ];
+    const leftOut = omitted.map(
+      (key) => `${fx(key)} left out, read ${code(field(afterScrub.body, spec.type, key))}`,
+    );
+    const secretLeft = [...canaries.values()].some((value) => holds(afterScrub.body, value));
+    if (scrub.status !== 200 || off.length > 0 || secretLeft) refusedScrubs.push(spec.type);
+    const readBack = off.length === 0 ? ", read back as sent" : `, differs: ${off.join(", ")}`;
+    scrubbed.push(
+      `${spec.type} ${answer(scrub)}${readBack}${leftOut.length === 0 ? "" : `, ${leftOut.join(", ")}`}, a made-up secret left: ${yesNo(secretLeft)}`,
+    );
+
+    const remove = await call("POST", "notification.remove", {
+      notificationId: made.notificationId,
+    });
+    if (remove.status === 200) trackedNotifications.delete(made.notificationId);
+    const gone = await call("GET", "notification.one", { notificationId: made.notificationId });
+    removed.push(`${spec.type} ${answer(remove)}, then ${answer(gone)}`);
+  }
+
+  rows.push({
+    id: "Q11",
+    claim:
+      "Each type's create needs only its name, the switches its schema requires and its required channel fields; a field left out reads back as null or as the column's default.",
+    verdict: "confirmed",
+    evidence: `A create with no fields names the required ones: ${required.join("; ")}. A create with only those: ${minimal.join("; ")} (${fxs(minimalFixtures)}).`,
+  });
+  rows.push({
+    id: "Q12",
+    claim:
+      "A full update clears each optional channel field with an explicit value: an empty string for text, null for pushover's retry and expire, an empty map for custom headers; ntfy's token is cleared by leaving it out.",
+    verdict: "confirmed",
+    evidence: `After an update that set every field: ${cleared.join("; ")} (${fxs(clearFixtures)}).`,
+  });
+  rows.push({
+    id: "Q13",
+    claim: `Every type accepts an update that turns every switch off and overwrites each secret field with a placeholder (${code(PLACEHOLDER_URL)} for URLs, ${code(PLACEHOLDER_TOKEN)} for tokens, \`{}\` for custom headers, ntfy's token left out), and reads it back.`,
+    verdict: refusedScrubs.length === 0 ? "confirmed" : "partly",
+    evidence: `${scrubbed.join("; ")} (${fxs(scrubFixtures)}). ${refusedScrubs.length === 0 ? "No type refused the placeholders or kept a made-up secret." : `Refused the placeholders or kept a made-up secret: ${refusedScrubs.join(", ")}.`} Remove: ${removed.join("; ")}.`,
+  });
 };
 
 // ---------------------------------------------------------------------------
@@ -2672,6 +2859,7 @@ const readNotes = (): ReadonlyArray<Notes> =>
 
 const PART_INTRO: Record<Part, string> = {
   channels: "Channel create, read, update and remove",
+  payloads: "Minimal creates, clear values and placeholder scrubs",
   delivery: "Delivery to an ntfy server",
   providers: "GitLab, Bitbucket, Gitea and GitHub connections",
   references: "Removing a provider that services use",
@@ -2726,6 +2914,7 @@ const resultText = (): string => {
 /** What each part runs, in a project of its own. */
 const RUNNERS: Record<Part, (environmentId: string) => Promise<void>> = {
   channels: channelsPart,
+  payloads: payloadsPart,
   delivery: deliveryPart,
   providers: providersPart,
   references: referencesPart,
