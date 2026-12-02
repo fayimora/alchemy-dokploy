@@ -13,6 +13,7 @@ import { Domain, DomainProvider } from "../../src/Domain.ts";
 import { served } from "../../src/internal/CertificateChain.ts";
 import { Project, ProjectProvider } from "../../src/Project.ts";
 import { apiClients, Providers } from "../../src/Providers.ts";
+import { leftoverCertificates } from "./certificateLeftovers.ts";
 import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 import { selfSigned, TlsChecker, waitForChain, type SelfSigned } from "./tls.ts";
 
@@ -48,21 +49,10 @@ const pairOf = (pair: SelfSigned, chain = pair.certificate) => ({
   privateKey: Redacted.make(pair.privateKey),
 });
 
-/**
- * Remove what this run left, as the shared leftover sweep does not know
- * certificates: each certificate `markers` records, by id, while its name
- * still holds that marker, and any whose leaf names only `host`, this
- * run's random host, such as one a create whose answer was lost made.
- */
+/** Remove the certificates this run left (see {@link leftoverCertificates}). */
 const removeLeftovers = (host: string, markers: ReadonlyMap<string, string>) =>
   Effect.gen(function* () {
-    const rows = (yield* served()).filter(
-      (row) =>
-        markers.get(row.certificateId) === row.name ||
-        (row.leaf !== undefined &&
-          row.leaf.names.length > 0 &&
-          row.leaf.names.every((name) => name === host)),
-    );
+    const rows = leftoverCertificates(yield* served(), host, markers);
     yield* Effect.forEach(rows, (row) =>
       CertificateApi.remove(row.certificateId).pipe(
         Effect.catchTag("Dokploy.CertificateNotFound", () => Effect.void),
