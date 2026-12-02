@@ -1645,6 +1645,28 @@ describe("Application sources", () => {
     }),
   );
 
+  it.live("refuses a push registry of another organization, writing nothing", () =>
+    Effect.gen(function* () {
+      const elsewhere = sourceRoutes()["registry.one"] as { body: object };
+      const fake = gitDokploy(
+        {},
+        sourceRoutes({ "registry.one": ok({ ...elsewhere.body, organizationId: "org-2" }) }),
+      );
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...output, serviceId: SERVICE_ID },
+          {
+            ...gitProps,
+            source: { ...(gitProps.source as ApplicationGitSource), push: { registryId: "r1" } },
+            ...quickly,
+          },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.RegistryNotFound", registryId: "r1" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
   it.live("deploys a Gitea source once Gitea lists repositories with the connection", () =>
     Effect.gen(function* () {
       const fake = gitDokploy({}, sourceRoutes());
@@ -1690,6 +1712,25 @@ describe("Application sources", () => {
       { type: "gitea", giteaId: "g1", owner: "o", repository: "r" },
       { "gitea.testConnection": refusal("gitea.testConnection", 400, "Gitea API error: 401") },
       { _tag: "Dokploy.GitConnectionFailed", giteaId: "g1", reason: "unauthorized" },
+    ],
+    [
+      "a GitHub connection of another organization",
+      { type: "github", githubId: "h1", owner: "o", repository: "r" },
+      {
+        "gitProvider.getAll": ok([
+          {
+            ...connection("github", {
+              githubId: "h1",
+              githubAppName: null,
+              githubInstallationId: "1",
+              githubUrl: "https://github.com",
+              isConfigured: true,
+            }),
+            organizationId: "org-2",
+          },
+        ]),
+      },
+      { _tag: "Dokploy.GitConnectionNotFound", provider: "github", id: "h1" },
     ],
     [
       "a GitHub connection that does not exist",
