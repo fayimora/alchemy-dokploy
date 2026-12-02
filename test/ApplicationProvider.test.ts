@@ -1753,6 +1753,42 @@ describe("Application sources", () => {
     }),
   );
 
+  it.effect("adopts an app that pulls with the credentials the props declare, and no other", () =>
+    Effect.gen(function* () {
+      const live = detail({
+        labelsSwarm: { team: "web" },
+        ports: [],
+        dockerImage: PRIVATE,
+        username: pull.username,
+        registryUrl: pull.registryUrl,
+        password: CANARY,
+      });
+      const declared = {
+        ...props,
+        applicationId: "a1",
+        ports: undefined,
+        source: { type: "docker", image: PRIVATE, credentials: pull },
+      } as ApplicationProps;
+      const undeclared = { ...declared, source: { type: "docker", image: PRIVATE } } as const;
+
+      const offered = yield* read(declared, {}, instance(routes(live)));
+      expect(offered).toMatchObject({ applicationId: "a1" });
+      const refused = yield* Effect.flip(read(undeclared, {}, instance(routes(live))));
+      expect(refused).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "registry" });
+
+      const claimed = yield* reconcile(candidate, declared).pipe(provide(instance(routes(live))));
+      expect(claimed).toMatchObject({ claimed: true, image: PRIVATE });
+      expect(JSON.stringify(claimed)).not.toContain(CANARY);
+      const unclaimed = yield* Effect.flip(
+        reconcile(candidate, undeclared).pipe(provide(instance(routes(live)))),
+      );
+      expect(unclaimed).toMatchObject({
+        _tag: "Dokploy.ApplicationUnsupported",
+        field: "registry",
+      });
+    }),
+  );
+
   it.effect("refuses a pull password that is not Redacted before a fresh create is planned", () =>
     Effect.gen(function* () {
       const news = {
