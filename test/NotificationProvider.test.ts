@@ -552,15 +552,58 @@ describe("Notification interruptions", () => {
 });
 
 describe("Notification drift repair", () => {
-  /** Drift repair of `stack`, with the providers the deploys use. */
-  const repair = (stack: ScratchStack) =>
-    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(layer()),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+  /** Drift detection or repair of `stack`, with the providers the deploys use. */
+  const drift =
+    (run: typeof Drift.detect) =>
+    (stack: ScratchStack): Effect.Effect<Drift.DriftResult, any> =>
+      run({ name: stack.name, stage: stack.stage }).pipe(
+        Effect.provide(stack.state),
+        Effect.provide(layer()),
+        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+        Effect.provideService(Stage, stack.stage),
+        inPlan,
+      );
+  const detect = drift(Drift.detect);
+  const repair = drift(Drift.repair);
+
+  test.provider("detects and repairs a switch and a field changed in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      expect((yield* detect(stack)).resources.Alerts).toMatchObject({ action: "unchanged" });
+      fake.notifications.get("n1")!.appDeploy = false;
+      fake.channels.get("ntfy-n1")!.topic = "theirs";
+      expect((yield* detect(stack)).resources.Alerts).toMatchObject({
+        action: "drifted",
+        attr: { events: { appDeploy: false }, settings: { topic: "theirs" } },
+      });
+      expect(fake.writes()).toHaveLength(2);
+      expect((yield* repair(stack)).resources.Alerts).toMatchObject({ action: "repaired" });
+      expect(fake.notifications.get("n1")!.appDeploy).toBe(true);
+      expect(fake.channels.get("ntfy-n1")!.topic).toBe("alchemy-test");
+      expect((yield* recorded(stack))!.attr).toMatchObject({
+        markerValue: markerOf(stack),
+        events: { appDeploy: true },
+        settings: { topic: "alchemy-test" },
+      });
+      expect((yield* detect(stack)).resources.Alerts).toMatchObject({ action: "unchanged" });
+    }),
+  );
+
+  test.provider("reports a notification whose name changed, and writes nothing", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.notifications.get("n1")!.name = "theirs";
+      fake.notifications.get("n1")!.appDeploy = false;
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error.cause).toMatchObject({
+        _tag: "Dokploy.NotificationOwnershipChanged",
+        reason: "name",
+      });
+      expect(fake.writes()).toHaveLength(2);
+    }),
+  );
 
   test.provider("recreates nothing it cannot record, so a deploy makes one notification", (stack) =>
     Effect.gen(function* () {

@@ -648,6 +648,29 @@ const converge = Effect.fn(function* (input: {
   } satisfies NotificationAttributes;
 });
 
+/**
+ * The recorded attributes with the switches and the channel fields that are
+ * not secrets as the row holds them, once its name and channel are still
+ * this resource's: what drift detection compares with state.
+ */
+const observe = Effect.fn(function* (fqn: string, recorded: NotificationAttributes) {
+  const { notificationId } = recorded;
+  const live = yield* findNotification(notificationId);
+  if (live === undefined) return yield* new NotificationGone({ notificationId });
+  const expected = workloadMarker(yield* currentOwner(fqn), "created", notificationId);
+  if (!witnessed(live.name, recorded, expected)) {
+    return yield* new NotificationOwnershipChanged({ notificationId, reason: "name" });
+  }
+  if (!sameChannel(live, recorded)) {
+    return yield* new NotificationOwnershipChanged({ notificationId, reason: "channel" });
+  }
+  return {
+    ...recorded,
+    events: eventsOf(live),
+    settings: liveSettings(live) ?? {},
+  } satisfies NotificationAttributes;
+});
+
 /** Whether the live row differs from what the props would write, secrets aside. */
 const drifted = Effect.fn(function* (output: NotificationAttributes, desired: DesiredNotification) {
   const live = yield* findNotification(output.notificationId);
@@ -720,7 +743,8 @@ export const NotificationProvider = () =>
         if (recorded.notificationId === undefined || recorded.channelId === undefined) {
           return output;
         }
-        return (yield* notificationExists(recorded)) ? recorded : undefined;
+        if (!(yield* notificationExists(recorded))) return undefined;
+        return yield* observe(fqn, recorded);
       }
       const notificationId = (olds as { readonly notificationId?: unknown } | undefined)
         ?.notificationId;
