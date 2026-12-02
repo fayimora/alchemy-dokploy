@@ -127,6 +127,7 @@ describe("SshKey create, update and destroy", () => {
           name: "alchemy-test-deploy",
           publicKey: PUBLIC_KEY,
           target: stamp,
+          material: "generated",
           markerValue: markerOf(stack),
           attempt: create.description.split("/").at(-1),
         });
@@ -313,6 +314,11 @@ describe("SshKey key material changes", () => {
   for (const [title, before, after] of [
     ["another given pair", () => given(ed25519Pair()), () => given(ed25519Pair())],
     ["another generated type", () => ({ generate: "ed25519" }), () => ({ generate: "rsa" })],
+    [
+      "a generated key of the given pair's type",
+      () => given(ed25519Pair()),
+      () => ({ generate: "ed25519" }),
+    ],
   ] as const) {
     test.provider(`refuses ${title} after a destroy that stopped, and keeps the key`, (stack) =>
       Effect.gen(function* () {
@@ -370,7 +376,12 @@ describe("SshKey interruptions", () => {
       const error = yield* Effect.flip(stack.deploy(declare({ key: given(pair) })));
       expect(error).toMatchObject({ _tag: "Dokploy.SshKeyCreateUnconfirmed" });
       const attr = held!.attr;
-      expect(attr).toEqual({ attempt: attr.attempt, target: stamp, publicKey: pair.publicKey });
+      expect(attr).toEqual({
+        attempt: attr.attempt,
+        target: stamp,
+        publicKey: pair.publicKey,
+        material: "given",
+      });
       expect((yield* recorded(stack))!.attr).toEqual(attr);
       const key = yield* stack.deploy(declare({ key: given(pair) }));
       expect(fake.bodies("sshKey.create").map((body) => body.description)).toEqual([

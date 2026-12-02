@@ -65,6 +65,8 @@ export interface SshKeyAttributes {
   publicKey: string;
   /** The Dokploy instance and organization the key lives in. */
   target: TargetStamp;
+  /** Whether Dokploy generated the key or it was given. */
+  material?: "generated" | "given";
   /**
    * The exact ownership marker the row's `description` holds. Destroy and
    * every write go ahead only while it still does.
@@ -87,11 +89,17 @@ interface SshKeyAttempt {
   readonly attempt: string;
   readonly target: TargetStamp;
   readonly publicKey: string;
+  readonly material?: KeyOrigin;
   readonly sshKeyId?: undefined;
   readonly markerValue?: undefined;
 }
 
 type Recorded = SshKeyAttributes | SshKeyAttempt;
+
+type KeyOrigin = "generated" | "given";
+
+const originOf = (material: SshKeyMaterial): KeyOrigin =>
+  "generate" in material ? "generated" : "given";
 
 export type SshKey = Resource<"Dokploy.SshKey", SshKeyProps, SshKeyAttributes, never, Providers>;
 
@@ -697,10 +705,13 @@ const sameMaterial = (a: SshKeyMaterial | undefined, b: SshKeyMaterial | undefin
 };
 
 /**
- * Whether the public key line Dokploy holds is of the key material: of the
- * generated type, or with the key of the given public key.
+ * Whether the key is of the key material: generated, of the generated
+ * type, or given, with the key of the given public key. A key recorded
+ * without its origin is checked by its public key alone.
  */
-const holds = (material: SshKeyMaterial, publicKey: string) => {
+const holds = (material: SshKeyMaterial, current: SshKeyAttributes) => {
+  const { publicKey } = current;
+  if (current.material !== undefined && current.material !== originOf(material)) return false;
   if ("generate" in material) return publicKey.startsWith(`ssh-${material.generate} `);
   const line = parsePublicLine(publicKey);
   const declared = parsePublicLine(material.publicKey);
@@ -876,6 +887,7 @@ const converge = Effect.fn(function* (input: {
     name,
     publicKey: current.publicKey,
     target: current.target,
+    ...(current.material === undefined ? {} : { material: current.material }),
     markerValue: expected,
     ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
   } satisfies SshKeyAttributes;
@@ -1017,6 +1029,7 @@ export const SshKeyProvider = () =>
             name: found.name,
             publicKey: found.publicKey,
             target: stamp,
+            ...(recorded.material === undefined ? {} : { material: recorded.material }),
             attempt: recorded.attempt,
           };
         }
@@ -1029,7 +1042,12 @@ export const SshKeyProvider = () =>
         // claims only a row that holds it and this public key: never one
         // by its name.
         const token = recorded?.attempt ?? randomUUID();
-        const attempt = { attempt: token, target: stamp, publicKey: pair.publicKey };
+        const attempt = {
+          attempt: token,
+          target: stamp,
+          publicKey: pair.publicKey,
+          material: originOf(desired.key),
+        };
         const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
         if (!(yield* checkpoint(attempt))) return yield* new SshKeyRepairNeedsDeploy({ fqn });
         const sent = yield* Effect.result(
@@ -1059,6 +1077,7 @@ export const SshKeyProvider = () =>
           name: made.name,
           publicKey: made.publicKey,
           target: stamp,
+          material: attempt.material,
           attempt: token,
         };
         yield* checkpoint(current);
@@ -1066,7 +1085,7 @@ export const SshKeyProvider = () =>
       // The engine resumes a key it was deleting with the props declared
       // now, which may name other key material; every other run replaces
       // the key for that first.
-      if (!holds(desired.key, current.publicKey)) {
+      if (!holds(desired.key, current)) {
         return yield* new SshKeyMaterialChanged({ sshKeyId: current.sshKeyId });
       }
       yield* removeKeys(yield* strays(current, current.sshKeyId));
