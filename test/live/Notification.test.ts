@@ -1,20 +1,13 @@
 import { expect } from "@effect/vitest";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as NotificationApi from "../../src/api/notification.ts";
 import { Application } from "../../src/Application.ts";
-import {
-  Notification,
-  NotificationProvider,
-  type NotificationProps,
-} from "../../src/Notification.ts";
+import { Notification, type NotificationProps } from "../../src/Notification.ts";
 import { Project } from "../../src/Project.ts";
-import { providers } from "../../src/Providers.ts";
 import { failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 import { awaitMessages, awaitNtfy, Ntfy, ntfyAlias, ntfyUrl, readTopic } from "./ntfy.ts";
 
-const { test } = liveTest({
-  providers: NotificationProvider().pipe(Layer.provideMerge(providers())) as never,
-});
+const { test } = liveTest();
 
 const WHOAMI = "traefik/whoami:v1.11";
 const rollout = { queueTimeout: "2 minutes", timeout: "2 minutes", settle: "3 seconds" } as const;

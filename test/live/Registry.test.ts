@@ -1,10 +1,9 @@
 import { expect } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as RegistryApi from "../../src/api/registry.ts";
 import { Project } from "../../src/Project.ts";
-import { providers } from "../../src/Providers.ts";
-import { Registry, RegistryProvider } from "../../src/Registry.ts";
+import { Registry } from "../../src/Registry.ts";
 import { guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 import {
   awaitRegistry,
@@ -18,7 +17,7 @@ import {
   removeRegistryVolumes,
 } from "./registry.ts";
 
-const { test } = liveTest({ providers: Layer.provideMerge(RegistryProvider(), providers()) });
+const { test } = liveTest();
 
 const IMAGE_PREFIX = `${TEST_PREFIX}images`;
 

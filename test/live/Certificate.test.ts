@@ -1,41 +1,21 @@
 import { randomUUID } from "node:crypto";
 import { expect } from "@effect/vitest";
-import * as Provider from "alchemy/Provider";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as CertificateApi from "../../src/api/certificate.ts";
 import * as DomainApi from "../../src/api/domain.ts";
 import * as ProjectApi from "../../src/api/project.ts";
-import { Application, ApplicationProvider } from "../../src/Application.ts";
-import { Certificate, CertificateProvider } from "../../src/Certificate.ts";
-import { Compose, ComposeProvider } from "../../src/Compose.ts";
-import { Domain, DomainProvider } from "../../src/Domain.ts";
+import { Application } from "../../src/Application.ts";
+import { Certificate } from "../../src/Certificate.ts";
+import { Compose } from "../../src/Compose.ts";
+import { Domain } from "../../src/Domain.ts";
 import { served } from "../../src/internal/CertificateChain.ts";
-import { Project, ProjectProvider } from "../../src/Project.ts";
-import { apiClients, Providers } from "../../src/Providers.ts";
+import { Project } from "../../src/Project.ts";
 import { leftoverCertificates } from "./certificateLeftovers.ts";
 import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 import { selfSigned, TlsChecker, waitForChain, type SelfSigned } from "./tls.ts";
 
-// Certificate is not registered in `providers()` yet, so this file builds
-// its own collection.
-const { test } = liveTest({
-  providers: Layer.effect(
-    Providers,
-    Provider.collection([Project, Application, Compose, Domain, Certificate]),
-  ).pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        ProjectProvider(),
-        ApplicationProvider(),
-        ComposeProvider(),
-        DomainProvider(),
-        CertificateProvider(),
-      ),
-    ),
-    Layer.provideMerge(apiClients()),
-  ) as never,
-});
+const { test } = liveTest();
 
 const WHOAMI = "traefik/whoami:v1.10";
 const rollout = { queueTimeout: "2 minutes", timeout: "2 minutes", settle: "3 seconds" } as const;

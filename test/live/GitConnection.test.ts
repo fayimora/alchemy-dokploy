@@ -1,18 +1,15 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
-import * as Provider from "alchemy/Provider";
-import { Effect, Layer, Redacted, Schedule } from "effect";
+import { Effect, Redacted, Schedule } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as GitProviderApi from "../../src/api/gitProvider.ts";
-import { BitbucketConnection, BitbucketConnectionProvider } from "../../src/BitbucketConnection.ts";
-import { Compose, ComposeProvider } from "../../src/Compose.ts";
-import { GiteaConnection, GiteaConnectionProvider } from "../../src/GiteaConnection.ts";
-import { GitLabConnection, GitLabConnectionProvider } from "../../src/GitLabConnection.ts";
+import { BitbucketConnection } from "../../src/BitbucketConnection.ts";
+import { GiteaConnection } from "../../src/GiteaConnection.ts";
+import { GitLabConnection } from "../../src/GitLabConnection.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { readInventory } from "../../src/internal/References.ts";
-import { Project, ProjectProvider } from "../../src/Project.ts";
-import { apiClients, Providers } from "../../src/Providers.ts";
+import { Project } from "../../src/Project.ts";
 import { leftoverConnections, type RecordedConnection } from "./gitConnectionLeftovers.ts";
 import {
   createRepository,
@@ -31,23 +28,7 @@ import {
   TEST_PREFIX,
 } from "./helpers.ts";
 
-const { test } = liveTest({
-  providers: Layer.effect(
-    Providers,
-    Provider.collection([Project, Compose, GiteaConnection, GitLabConnection, BitbucketConnection]),
-  ).pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        ProjectProvider(),
-        ComposeProvider(),
-        GiteaConnectionProvider(),
-        GitLabConnectionProvider(),
-        BitbucketConnectionProvider(),
-      ),
-    ),
-    Layer.provideMerge(apiClients()),
-  ) as never,
-});
+const { test } = liveTest();
 
 /** The connections whose names are the stack's markers. */
 const connectionsOf = (stack: StackName) =>

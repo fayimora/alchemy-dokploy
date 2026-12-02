@@ -1,28 +1,15 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
-import * as Provider from "alchemy/Provider";
 import * as State from "alchemy/State";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as SshKeyApi from "../../src/api/sshKey.ts";
-import { providers, Providers } from "../../src/Providers.ts";
-import { SshKey, SshKeyProvider, type SshKeyProps } from "../../src/SshKey.ts";
+import { SshKey, type SshKeyProps } from "../../src/SshKey.ts";
 import { ed25519Pair, rsaPemPair } from "../sshKeyPair.ts";
 import { failure, guardResolvedCredentials, liveTest, stateKey, TEST_PREFIX } from "./helpers.ts";
 
-/** The Dokploy providers with the SshKey provider added. */
-const withSshKey = Layer.effect(
-  Providers,
-  Effect.gen(function* () {
-    const base = yield* Providers;
-    const own = yield* Provider.collection([SshKey]);
-    const all = { ...base.providers, ...own.providers };
-    return { ...base, get: ((type: string) => all[type]) as typeof base.get, providers: all };
-  }),
-).pipe(Layer.provide(SshKeyProvider()), Layer.provideMerge(providers()));
-
-const { test } = liveTest({ providers: withSshKey as never });
+const { test } = liveTest();
 
 const declare = (props: SshKeyProps = {}) =>
   SshKey("DeployKey", { name: `${TEST_PREFIX}ssh-key`, ...props });
