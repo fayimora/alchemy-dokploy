@@ -18,6 +18,17 @@ export class ProjectNotFound extends Data.TaggedError("Dokploy.ProjectNotFound")
   }
 }
 
+/** The project belongs to another organization, whose ids Dokploy answers with a 401. */
+export class ProjectOfAnotherOrganization extends Data.TaggedError(
+  "Dokploy.ProjectOfAnotherOrganization",
+)<{
+  readonly projectId: string;
+}> {
+  override get message() {
+    return `Dokploy project ${this.projectId} belongs to another organization.`;
+  }
+}
+
 // Dokploy returns a project's `env` in plain text. It is decoded straight
 // into `Redacted` and only where the provider reads it.
 
@@ -96,6 +107,25 @@ export const one = (projectId: string) =>
   Dokploy.project
     .getProject({ projectId })
     .pipe(query("project.one", ProjectDetail, missing(projectId)));
+
+/**
+ * The ids of a project's environments. Dokploy answers a missing project
+ * with a 404 and another organization's with a 401.
+ */
+export const environmentIds = (projectId: string) =>
+  Dokploy.project.getProject({ projectId }).pipe(
+    query(
+      "project.one",
+      Schema.Struct({ environments: IdsOf("environmentId") }),
+      missing(projectId),
+      (failure) =>
+        failure._tag === "Unauthorized" &&
+        /^You are not authorized to access this project$/.test(failure.message)
+          ? new ProjectOfAnotherOrganization({ projectId })
+          : undefined,
+    ),
+    Effect.map(({ environments }) => environments),
+  );
 
 /** Every project in the caller's organization. */
 export const all = () =>

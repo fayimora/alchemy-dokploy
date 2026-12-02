@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
 import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
-import { Data, Effect, Redacted, Result, Schema } from "effect";
-import { IdsOf, query, whenNotFound } from "./api/operation.ts";
+import { Data, Effect, Redacted, Result } from "effect";
+import * as ProjectApi from "./api/project.ts";
 import * as UserApi from "./api/user.ts";
 import * as VaultApi from "./api/vaultProvider.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
@@ -834,30 +833,19 @@ const admit = Effect.fn(function* (stamp: TargetStamp) {
 
 const refusedProject = () => new VaultApi.VaultAssignmentRefused({ refused: "project" });
 
-/**
- * The environment ids of a project of the organization. Dokploy answers a
- * missing project with a 404 and another organization's with a 401.
- */
+/** The environment ids of a project of the organization. */
 const projectEnvironments = (projectId: string) =>
-  Dokploy.project
-    .getProject({ projectId })
-    .pipe(
-      query(
-        "project.one",
-        Schema.Struct({ environments: IdsOf("environmentId") }),
-        whenNotFound(/^Project not found$/, refusedProject),
-        (failure) =>
-          failure._tag === "Unauthorized" &&
-          /^You are not authorized to access this project$/.test(failure.message)
-            ? refusedProject()
-            : undefined,
-      ),
-    );
+  ProjectApi.environmentIds(projectId).pipe(
+    Effect.catchTags({
+      "Dokploy.ProjectNotFound": () => Effect.fail(refusedProject()),
+      "Dokploy.ProjectOfAnotherOrganization": () => Effect.fail(refusedProject()),
+    }),
+  );
 
 /** Fail unless each assignment names a project of the organization and environments of that project. */
 const checkAssigned = Effect.fn(function* (assignments: ReadonlyArray<VaultApi.Assignment>) {
   for (const entry of assignments) {
-    const { environments } = yield* projectEnvironments(entry.projectId);
+    const environments = yield* projectEnvironments(entry.projectId);
     if (entry.environmentIds.some((environmentId) => !environments.includes(environmentId))) {
       return yield* new VaultApi.VaultAssignmentRefused({ refused: "environment" });
     }

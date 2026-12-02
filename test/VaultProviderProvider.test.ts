@@ -81,6 +81,7 @@ const orgRoutes: Record<string, Route> = {
     if (projectId === "p-other") {
       return failure("project.one", 401, "You are not authorized to access this project");
     }
+    if (projectId === "p-denied") return failure("project.one", 401, "Unauthorized");
     return org.projects.has(projectId)
       ? ok(projectRow(projectId))
       : refusal("project.one", 404, "Project not found");
@@ -536,6 +537,17 @@ describe("VaultProvider references", () => {
         const error = yield* Effect.flip(stack.deploy(declare({ assignments })));
         expect(error).toMatchObject({ _tag: "Dokploy.VaultAssignmentRefused", refused });
       }
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("fails on another 401 for an assigned project, refusing nothing by name", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ assignments: [{ projectId: "p-denied" }] })),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "Unauthorized" });
       expect(writes()).toEqual([]);
     }),
   );
