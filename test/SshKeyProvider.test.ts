@@ -6,7 +6,7 @@ import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Layer, Logger, Redacted, References } from "effect";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
@@ -1040,6 +1040,54 @@ describe("SshKey refusals at plan", () => {
           }),
       );
     }
+  }
+
+  for (const [title, key, field] of [
+    [
+      "a private key that is not Redacted",
+      (pair: TestPair) => ({ privateKey: pair.privateKey, publicKey: pair.publicKey }),
+      "key.privateKey",
+    ],
+    [
+      "a private key given as the public key",
+      (pair: TestPair) => given({ ...pair, publicKey: pair.privateKey }),
+      "key.publicKey",
+    ],
+  ] as const) {
+    test.provider(
+      `refuses ${title} of a new key whose name waits on another resource, and shows no private key`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const pair = ed25519Pair();
+          const canary = pair.privateKey.split("\n")[1]!;
+          // The name is an output of a key this plan creates too.
+          const deferred = (material: unknown) =>
+            Effect.gen(function* () {
+              const upstream = yield* SshKey("Upstream", { name: "alchemy-test-upstream" });
+              return yield* SshKey("Deploy", { name: upstream.name, key: material as never });
+            });
+          const planned = yield* stack.plan(deferred(given(pair)));
+          expect(JSON.stringify(planned)).toContain("Deploy");
+          const { logger, logged } = recordingLogger();
+          const exit = yield* Effect.exit(stack.plan(deferred(key(pair)))).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Logger.layer([logger]),
+                Layer.succeed(References.MinimumLogLevel, "Debug"),
+              ),
+            ),
+          );
+          expect(Exit.isFailure(exit)).toBe(true);
+          const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as any;
+          expect(error).toMatchObject({ _tag: "Dokploy.SshKeyInvalidProps", field });
+          for (const text of [JSON.stringify(error), String(error.message), ...logged]) {
+            expect(text).not.toContain(canary);
+          }
+          expect(yield* recorded(stack)).toBeUndefined();
+          expect(fake.sent.filter((call) => call.procedure.startsWith("sshKey."))).toEqual([]);
+        }),
+    );
   }
 
   test.provider("plans and destroys past a create recorded with props it refused", (stack) =>

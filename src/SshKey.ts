@@ -132,8 +132,21 @@ export type SshKey = Resource<"Dokploy.SshKey", SshKeyProps, SshKeyAttributes, n
  * });
  * // Add deployKey.publicKey to the repository as a read-only deploy key.
  * ```
+ *
+ * While some props wait on another resource, the plan does not check
+ * them, so the declaration does: a private key that is not `Redacted`,
+ * or a public key that is not a public key line, makes it die with
+ * `SshKeyInvalidProps` before the plan can print it.
  */
-export const SshKey = Resource<SshKey>(TYPE);
+export const SshKey = new Proxy(Resource<SshKey>(TYPE), {
+  apply: (resource, self, args: Array<unknown>) => {
+    const [id, props] = args;
+    const declared: Effect.Effect<SshKey, never, Providers> = Reflect.apply(resource, self, args);
+    const key = isRecord(props) ? props.key : undefined;
+    if (typeof id !== "string" || isResolved(props)) return declared;
+    return checkPendingMaterial(key).pipe(Effect.orDie, Effect.andThen(declared));
+  },
+});
 
 /** A prop is invalid or not supported. Nothing was sent. */
 export class SshKeyInvalidProps extends Data.TaggedError("Dokploy.SshKeyInvalidProps")<{
