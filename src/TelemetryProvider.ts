@@ -47,9 +47,9 @@ export interface TelemetryProviderProps {
   signals: ReadonlyArray<Signal>;
   /**
    * The URL data is shipped to, for the types that take one. It must be
-   * `http` or `https` with no user name or password and no query
-   * parameter that looks like a credential: put credentials in `apiKey`
-   * and `apiSecret`. Dokploy never returns it, so state keeps its digest.
+   * `http` or `https` with no user name or password and no query: put
+   * credentials in `apiKey` and `apiSecret`. Dokploy never returns it;
+   * the attributes keep its digest, and state keeps the prop as declared.
    */
   endpoint?: string;
   /** Sent with every write and never read back. */
@@ -138,8 +138,8 @@ export type TelemetryProvider = Resource<
  *
  * While some props wait on another resource, the plan does not check
  * them, so the declaration does: an endpoint with a user name, a password
- * or a credential in its query, or a secret that is not `Redacted` or is
- * Dokploy's mask `********`, makes it die with
+ * or a query, a Datadog `site` that is not a host name, or a secret that
+ * is not `Redacted` or is Dokploy's mask `********`, makes it die with
  * `TelemetryProviderInvalidProps` before the plan can print it.
  */
 export const TelemetryProvider = guardDeclaration(Resource<TelemetryProvider>(TYPE), (props) =>
@@ -340,10 +340,7 @@ const isText = (value: unknown): value is string =>
 const invalid = (field: string, reason: string) =>
   new TelemetryProviderInvalidProps({ field, reason });
 
-/** Query parameter names that look like a credential. */
-const CREDENTIAL_PARAM = /token|key|secret|pass|auth|sig|credential|session/i;
-
-/** Fail unless `value` is an http or https URL with no user info and no credential in its query. */
+/** Fail unless `value` is an http or https URL with no user info and no query. */
 const checkEndpoint = (value: unknown) => {
   if (!isText(value) || /\s/.test(value)) {
     return Effect.fail(invalid("endpoint", "must be a non-empty string with no whitespace."));
@@ -362,16 +359,35 @@ const checkEndpoint = (value: unknown) => {
       invalid("endpoint", "must not carry user info: put credentials in apiKey and apiSecret."),
     );
   }
-  if ([...url.searchParams.keys()].some((name) => CREDENTIAL_PARAM.test(name))) {
+  // Any query name may hold a credential, so none is taken.
+  if (url.search !== "" || value.includes("?")) {
     return Effect.fail(
       invalid(
         "endpoint",
-        "must not carry a credential in its query: put credentials in apiKey and apiSecret.",
+        "must not carry a query: put credentials in apiKey and apiSecret, and settings in extraConfig.",
       ),
     );
   }
   return Effect.succeed(value);
 };
+
+/** A host name such as `datadoghq.eu`: dot-separated labels of letters, digits and hyphens. */
+const HOST_NAME =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
+/** What reads record for a Datadog `site` a write would refuse, saved in the dashboard. */
+export const HIDDEN_SITE = "(hidden: not a host name)";
+
+/** Fail unless the Datadog `site`, which picks where the key is sent, is a host name. */
+const checkSite = (value: unknown) =>
+  typeof value === "string" && HOST_NAME.test(value)
+    ? Effect.succeed(value)
+    : Effect.fail(
+        invalid(
+          "extraConfig.site",
+          "must be a host name such as datadoghq.eu, with no scheme, user info, path or query.",
+        ),
+      );
 
 /** Fail unless `value` is a `Redacted` non-empty string other than Dokploy's mask. */
 const checkSecret = (field: string, value: unknown) => {
@@ -391,6 +407,9 @@ const checkKnown = Effect.fn(function* (props: unknown) {
   if (!isRecord(props)) return;
   const known = (value: unknown) => value !== undefined && isResolved(value);
   if (known(props.endpoint)) yield* checkEndpoint(props.endpoint);
+  if (isRecord(props.extraConfig) && known(props.extraConfig.site)) {
+    yield* checkSite(props.extraConfig.site);
+  }
   for (const field of ["apiKey", "apiSecret"] as const) {
     if (known(props[field])) yield* checkSecret(field, props[field]);
   }
@@ -461,6 +480,7 @@ export const checkProps = Effect.fn(function* (props: TelemetryProviderProps) {
       );
     }
     if (!isText(value)) return yield* invalid(`extraConfig.${key}`, "must be a non-empty string.");
+    if (key === "site") yield* checkSite(value);
   }
   if (props.enabled !== undefined && typeof props.enabled !== "boolean") {
     return yield* invalid("enabled", "must be a boolean.");
@@ -521,14 +541,18 @@ const credentialsOf = (desired: Desired): ReadonlyArray<Credential> =>
 /** The marker or token the row holds, if any. */
 const ownerValue = (row: TelemetryRow) => row.extraConfig?.[OWNER_KEY];
 
-/** The row's settings its type reads, string values only, without the marker. */
+/**
+ * The row's settings its type reads, string values only, without the
+ * marker. A `site` a write would refuse is hidden.
+ */
 const settingsOf = (row: TelemetryRow): Readonly<Record<string, string>> => {
   const info = TELEMETRY_TYPE_INFO[row.providerType as TelemetryType];
   if (info === undefined || row.extraConfig === null) return {};
   return Object.fromEntries(
     Object.keys(info.settings).flatMap((key) => {
       const value = row.extraConfig![key];
-      return typeof value === "string" ? [[key, value] as const] : [];
+      if (typeof value !== "string") return [];
+      return [[key, key === "site" && !HOST_NAME.test(value) ? HIDDEN_SITE : value] as const];
     }),
   );
 };

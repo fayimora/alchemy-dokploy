@@ -21,6 +21,7 @@ import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import {
+  HIDDEN_SITE,
   OWNER_KEY,
   TelemetryProvider,
   TelemetryProviderProvider,
@@ -62,6 +63,14 @@ const loki = (change: Partial<TelemetryProviderProps> = {}): TelemetryProviderPr
   apiKey: secret("loki"),
   extraConfig: { username: "alchemy-test", tenantId: "alchemy-test-tenant" },
   ...change,
+});
+
+const datadog = (extraConfig: Record<string, string> = {}): TelemetryProviderProps => ({
+  name: "alchemy-test-dd",
+  providerType: "datadog",
+  signals: ["logs"],
+  apiKey: secret("dd"),
+  extraConfig,
 });
 
 const declare = (props: TelemetryProviderProps = loki()) => TelemetryProvider("Logs", props);
@@ -612,6 +621,16 @@ describe("TelemetryProvider refusals before any write", () => {
       { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "endpoint" },
     ],
     [
+      "an endpoint with any query",
+      loki({ endpoint: "http://127.0.0.1:1/?jwt=" + CANARY }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "endpoint" },
+    ],
+    [
+      "a Datadog site that is not a host name",
+      datadog({ site: "user:" + CANARY + "@datadoghq.eu" }),
+      { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "extraConfig.site" },
+    ],
+    [
       "a secret that is not Redacted",
       loki({ apiKey: CANARY as never }),
       { _tag: "Dokploy.TelemetryProviderInvalidProps", field: "apiKey" },
@@ -690,6 +709,12 @@ describe("TelemetryProvider refusals before any write", () => {
       "a secret that is not Redacted",
       (later: string) => declare(loki({ apiKey: CANARY as never, name: later })),
       "apiKey",
+    ],
+    [
+      "a Datadog site that is not a host name",
+      (later: string) =>
+        declare({ ...datadog({ site: "datadoghq.eu/?k=" + CANARY }), name: later }),
+      "extraConfig.site",
     ],
     [
       "Dokploy's mask",
@@ -1094,6 +1119,51 @@ describe("TelemetryProvider reads", () => {
         } as never),
       ).pipe(provideRows({}));
       expect((read as TelemetryProviderAttributes).extraConfig).toEqual({ tenantId: "t" });
+      expect(JSON.stringify(read)).not.toContain(INTEGRATION_CANARY);
+    }),
+  );
+
+  it.effect("hides a Datadog site a write would refuse", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const marker = workloadMarker(
+        { stack: "nuke", stage: "test", logicalId: "Res" },
+        "created",
+        "t1",
+      );
+      fake.telemetry.set("t1", {
+        telemetryProviderId: "t1",
+        name: "alchemy-test-dd",
+        providerType: "datadog",
+        signals: ["logs"],
+        endpoint: null,
+        apiKey: null,
+        apiSecret: null,
+        extraConfig: { [OWNER_KEY]: marker, site: "user:" + INTEGRATION_CANARY + "@evil.invalid" },
+        enabled: true,
+        organizationId: "org-1",
+      });
+      const output: TelemetryProviderAttributes = {
+        telemetryProviderId: "t1",
+        name: "alchemy-test-dd",
+        providerType: "datadog",
+        signals: ["logs"],
+        extraConfig: {},
+        enabled: true,
+        credentials: ["apiKey"],
+        target: stamp,
+        markerValue: marker,
+      };
+      const read = yield* Effect.flatMap(hooks, (provider) =>
+        provider.read!({
+          id: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          olds: datadog() as never,
+          output,
+        } as never),
+      ).pipe(provideRows({}));
+      expect((read as TelemetryProviderAttributes).extraConfig).toEqual({ site: HIDDEN_SITE });
       expect(JSON.stringify(read)).not.toContain(INTEGRATION_CANARY);
     }),
   );
