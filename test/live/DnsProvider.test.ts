@@ -7,7 +7,9 @@ import { failureTag, guardResolvedCredentials, liveTest } from "./helpers.ts";
 import { secondOrganization } from "./orgFixtures.ts";
 
 // Made-up credentials only: Dokploy stores them without contacting the DNS
-// service, and no record, zone or connection test is called.
+// service, and no record, zone or connection test is called. Whatever
+// fails, the scratch stack's own destroy removes what the test made,
+// through the provider's ownership check.
 
 const { test } = liveTest({
   providers: DnsProviderProvider().pipe(Layer.provideMerge(providers())) as never,
@@ -45,78 +47,69 @@ test.provider("keeps one DNS provider of each type, follows changes and removes 
   Effect.gen(function* () {
     yield* guardResolvedCredentials;
     const ids = new Set<string>();
-    yield* Effect.gen(function* () {
-      const first = yield* stack.deploy(declared(CONFIGS));
-      for (const [id, dns] of Object.entries(first)) {
-        ids.add(dns.dnsProviderId);
-        const row = yield* DnsApi.one(dns.dnsProviderId);
-        expect(row.name).toBe(dns.markerValue);
-        expect(row.config.providerType).toBe(CONFIGS[id]!.providerType);
-      }
-      expect((yield* DnsApi.one(first.Route53!.dnsProviderId)).config).toEqual({
-        providerType: "route53",
-        accessKeyId: "canary-access-key-id",
-      });
-      expect((yield* DnsApi.one(first.Ovh!.dnsProviderId)).config).toEqual({
-        providerType: "ovh",
-        endpoint: "ovh-eu",
-        applicationKey: "canary-application-key",
-      });
-      // Porkbun's API key, shown by Dokploy in plain text, is never read.
-      expect((yield* DnsApi.one(first.Porkbun!.dnsProviderId)).config).toEqual({
-        providerType: "porkbun",
-      });
+    const first = yield* stack.deploy(declared(CONFIGS));
+    for (const [id, dns] of Object.entries(first)) {
+      ids.add(dns.dnsProviderId);
+      const row = yield* DnsApi.one(dns.dnsProviderId);
+      expect(row.name).toBe(dns.markerValue);
+      expect(row.config.providerType).toBe(CONFIGS[id]!.providerType);
+    }
+    expect((yield* DnsApi.one(first.Route53!.dnsProviderId)).config).toEqual({
+      providerType: "route53",
+      accessKeyId: "canary-access-key-id",
+    });
+    expect((yield* DnsApi.one(first.Ovh!.dnsProviderId)).config).toEqual({
+      providerType: "ovh",
+      endpoint: "ovh-eu",
+      applicationKey: "canary-application-key",
+    });
+    // Porkbun's API key, shown by Dokploy in plain text, is never read.
+    expect((yield* DnsApi.one(first.Porkbun!.dnsProviderId)).config).toEqual({
+      providerType: "porkbun",
+    });
 
-      // A new Cloudflare token, then Cloudflare switched to Route 53, in place.
-      const rotated = {
+    // A new Cloudflare token, then Cloudflare switched to Route 53, in place.
+    const rotated = {
+      ...CONFIGS,
+      Cloudflare: { providerType: "cloudflare", apiToken: canary("cf2") },
+    };
+    const second = yield* stack.deploy(declared(rotated as never));
+    expect(second.Cloudflare!.dnsProviderId).toBe(first.Cloudflare!.dnsProviderId);
+    const switched = yield* stack.deploy(
+      declared({
         ...CONFIGS,
-        Cloudflare: { providerType: "cloudflare", apiToken: canary("cf2") },
-      };
-      const second = yield* stack.deploy(declared(rotated as never));
-      expect(second.Cloudflare!.dnsProviderId).toBe(first.Cloudflare!.dnsProviderId);
-      const switched = yield* stack.deploy(
-        declared({
-          ...CONFIGS,
-          Cloudflare: {
-            providerType: "route53",
-            accessKeyId: "canary-switched-key-id",
-            secretAccessKey: canary("aws2"),
-          },
-        }),
-      );
-      expect(switched.Cloudflare).toMatchObject({
-        dnsProviderId: first.Cloudflare!.dnsProviderId,
-        providerType: "route53",
-        settings: { accessKeyId: "canary-switched-key-id" },
-      });
-      expect((yield* DnsApi.one(first.Cloudflare!.dnsProviderId)).config).toEqual({
-        providerType: "route53",
-        accessKeyId: "canary-switched-key-id",
-      });
-
-      // Another organization's key is refused the row, which never reads as gone.
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          const other = yield* secondOrganization;
-          expect(
-            yield* failureTag(
-              DnsApi.one(first.Infomaniak!.dnsProviderId).pipe(Effect.provide(other.clients)),
-            ),
-          ).toBe("Dokploy.DnsProviderOfAnotherOrganization");
-        }),
-      );
-
-      yield* stack.destroy();
-      for (const dnsProviderId of ids) {
-        expect(yield* failureTag(DnsApi.one(dnsProviderId))).toBe("Dokploy.DnsProviderNotFound");
-      }
-    }).pipe(
-      // Whatever failed above, nothing this test made stays.
-      Effect.ensuring(
-        Effect.forEach(ids, (dnsProviderId) => Effect.ignore(DnsApi.remove(dnsProviderId)), {
-          discard: true,
-        }),
-      ),
+        Cloudflare: {
+          providerType: "route53",
+          accessKeyId: "canary-switched-key-id",
+          secretAccessKey: canary("aws2"),
+        },
+      }),
     );
+    expect(switched.Cloudflare).toMatchObject({
+      dnsProviderId: first.Cloudflare!.dnsProviderId,
+      providerType: "route53",
+      settings: { accessKeyId: "canary-switched-key-id" },
+    });
+    expect((yield* DnsApi.one(first.Cloudflare!.dnsProviderId)).config).toEqual({
+      providerType: "route53",
+      accessKeyId: "canary-switched-key-id",
+    });
+
+    // Another organization's key is refused the row, which never reads as gone.
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const other = yield* secondOrganization;
+        expect(
+          yield* failureTag(
+            DnsApi.one(first.Infomaniak!.dnsProviderId).pipe(Effect.provide(other.clients)),
+          ),
+        ).toBe("Dokploy.DnsProviderOfAnotherOrganization");
+      }),
+    );
+
+    yield* stack.destroy();
+    for (const dnsProviderId of ids) {
+      expect(yield* failureTag(DnsApi.one(dnsProviderId))).toBe("Dokploy.DnsProviderNotFound");
+    }
   }),
 );
