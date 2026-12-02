@@ -313,10 +313,28 @@ describe("OrganizationInvitation", () => {
       }),
   );
 
-  test.provider("invites again after a lost invite that made nothing", (stack) =>
+  test.provider("invites again after a lost invite only for a raised reissue", (stack) =>
     Effect.gen(function* () {
       fake.reset();
-      once("organization.inviteMember", () => lost);
+      once("organization.inviteMember", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      // Revoked before the retry: absence does not say nothing was made.
+      fake.invitations.clear();
+      const again = yield* Effect.flip(stack.deploy(declare()));
+      expect(again).toMatchObject({ _tag: "Dokploy.InvitationCreateUnconfirmed", email: EMAIL });
+      expect(writes()).toEqual(["organization.inviteMember"]);
+      const invite = yield* stack.deploy(declare({ reissue: 1 }));
+      expect(invite).toMatchObject({ status: "pending", reissue: 1 });
+      expect(writes()).toEqual(["organization.inviteMember", "organization.inviteMember"]);
+    }),
+  );
+
+  test.provider("invites again after Dokploy refused the invite", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("organization.inviteMember", () =>
+        failure("organization.inviteMember", 400, "alchemy-test refusal"),
+      );
       yield* Effect.flip(stack.deploy(declare()));
       const invite = yield* stack.deploy(declare());
       expect(invite.status).toBe("pending");

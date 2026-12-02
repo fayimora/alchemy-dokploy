@@ -87,6 +87,8 @@ interface InvitationAttempt {
   readonly reissue: number;
   readonly admittedAt: string;
   readonly target: TargetStamp;
+  /** Dokploy's answer refused the invite, so it made nothing. */
+  readonly refused?: true;
   readonly invitationId?: undefined;
 }
 
@@ -162,7 +164,7 @@ export class InvitationCreateUnconfirmed extends Data.TaggedError(
   readonly email: string;
 }> {
   override get message() {
-    return `The answer to the invitation of ${this.email} for ${this.fqn} was lost, so it is not known whether Dokploy made it, and none is claimed by its email. Check the organization's invitations in the dashboard: if one for ${this.email} is pending, remove it, then run the deploy or destroy again.`;
+    return `The answer to the invitation of ${this.email} for ${this.fqn} was lost, so it is not known whether Dokploy made it, and none is claimed by its email. Check the organization's invitations in the dashboard and remove any pending one for ${this.email}. Then raise reissue to invite again, since a missing invitation may have been made and revoked, or run the destroy.`;
   }
 }
 
@@ -442,11 +444,17 @@ const invite = Effect.fn(function* (input: {
   if ((yield* UserApi.all()).some((row) => row.email.toLowerCase() === desired.email)) {
     return yield* new OrganizationApi.AlreadyMember({ email: desired.email });
   }
-  if ((yield* pendingFor(desired.email)) !== undefined) {
-    // An earlier attempt whose answer was lost may have made it.
-    if (input.attempt !== undefined) {
-      return yield* new InvitationCreateUnconfirmed({ fqn, email: desired.email });
-    }
+  const pending = yield* pendingFor(desired.email);
+  // An earlier attempt whose answer was lost may have made the pending
+  // invitation, or one already revoked or rejected: only a raised reissue
+  // asks for another.
+  if (
+    input.attempt !== undefined &&
+    (pending !== undefined || desired.reissue <= input.attempt.reissue)
+  ) {
+    return yield* new InvitationCreateUnconfirmed({ fqn, email: desired.email });
+  }
+  if (pending !== undefined) {
     return yield* new OrganizationApi.InvitationAlreadyPending({ email: desired.email });
   }
   yield* (yield* Target).assertWritable;
@@ -462,7 +470,10 @@ const invite = Effect.fn(function* (input: {
     OrganizationApi.inviteMember({ email: desired.email, role: desired.role }),
   );
   if (Result.isFailure(sent)) {
-    if (refusedCreate(sent.failure)) return yield* sent.failure;
+    if (refusedCreate(sent.failure)) {
+      yield* checkpoint({ ...attempt, refused: true });
+      return yield* sent.failure;
+    }
     return yield* new InvitationCreateUnconfirmed({ fqn, email: desired.email });
   }
   const row = sent.success;
@@ -619,7 +630,8 @@ export const OrganizationInvitationProvider = () =>
       }
       if (desired.sendWith !== undefined) yield* checkChannel(desired.sendWith);
       let current = recorded?.invitationId === undefined ? undefined : recorded;
-      let attempt = recorded?.invitationId === undefined ? recorded : undefined;
+      let attempt =
+        recorded?.invitationId === undefined && recorded?.refused !== true ? recorded : undefined;
       if (current !== undefined && desired.reissue > current.reissue) {
         // Only a raised reissue makes a new invitation, with a new token.
         yield* remove(current);
