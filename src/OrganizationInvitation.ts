@@ -209,6 +209,19 @@ export class InvitationReplacementRefused extends Data.TaggedError(
 }
 
 /**
+ * The declared role is not known yet, because it comes from a resource this
+ * deploy changes. Another role replaces the invitation, removing the old one
+ * first, so nothing was planned until it is known.
+ */
+export class InvitationRoleUnresolved extends Data.TaggedError("Dokploy.InvitationRoleUnresolved")<{
+  readonly email: string;
+}> {
+  override get message() {
+    return `The role of the Dokploy invitation of ${this.email} comes from a resource this deploy changes, so it is not known whether it changes, and another role would remove the invitation first. Nothing was changed. Deploy that resource first, or declare the role literally.`;
+  }
+}
+
+/**
  * The invitation would be made where state cannot record the attempt
  * first, as in drift repair. Nothing was written.
  */
@@ -495,9 +508,15 @@ export const OrganizationInvitationProvider = () =>
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
       const declared = news as Record<string, unknown>;
+      const field = identityChange(recorded, declared);
+      // An unknown role may well be the same one, and replacing would
+      // remove a working invitation.
+      if (field === "role" && !isResolved(declared.role)) {
+        return yield* new InvitationRoleUnresolved({ email: recorded.email });
+      }
       // Dokploy allows one pending invitation per email, so the old one
       // goes first when the email stays.
-      if (identityChange(recorded, declared) !== undefined) {
+      if (field !== undefined) {
         return { action: "replace", deleteFirst: declared.email === recorded.email } as const;
       }
       if (recorded.invitationId === undefined || desired === undefined) return undefined;

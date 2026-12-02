@@ -434,6 +434,28 @@ describe("OrganizationInvitation hooks called directly", () => {
     }),
   );
 
+  it.effect("refuses to plan a replacement for a role not known yet", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(
+        run((provider) =>
+          provider.diff!({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: props(),
+            news: { ...props(), role: Effect.succeed("member") as never },
+            oldBindings: [],
+            newBindings: [],
+            output,
+          }),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.InvitationRoleUnresolved", email: EMAIL });
+      expect(writes()).toEqual([]);
+    }),
+  );
+
   it.effect("invites nothing where state cannot record the attempt, as in drift repair", () =>
     Effect.gen(function* () {
       fake.reset();
