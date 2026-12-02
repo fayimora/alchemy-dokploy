@@ -893,6 +893,15 @@ describe("TelemetryProvider hooks", () => {
       expect(yield* Effect.flip(nuke(copy))).toMatchObject({
         _tag: "Dokploy.TelemetryProviderOwnershipChanged",
       });
+      // An adopted marker naming the row's own id, exactly as the row holds it.
+      const adopted = {
+        ...listed[0]!,
+        telemetryProviderId: "adopted",
+        markerValue: workloadMarker(owner, "adopted", "adopted"),
+      };
+      expect(yield* Effect.flip(nuke(adopted))).toMatchObject({
+        _tag: "Dokploy.TelemetryProviderOwnershipChanged",
+      });
       yield* nuke(listed[0]!);
       expect([...fake.telemetry.keys()].toSorted()).toEqual(["adopted", "copy"]);
     }),

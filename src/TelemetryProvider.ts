@@ -948,11 +948,13 @@ export const TelemetryProviderProvider = () =>
       const live = yield* findRow(telemetryProviderId);
       if (live === undefined) return;
       const value = ownerValue(live);
+      const listed =
+        recorded.markerValue === undefined ? undefined : decodeMarker(recorded.markerValue);
       const owned =
         force === true
           ? // Nuke passes what `list` saw: a created marker naming this id.
-            recorded.markerValue !== undefined &&
-            decodeMarker(recorded.markerValue)?.projectId === telemetryProviderId &&
+            listed?.origin === "created" &&
+            listed.projectId === telemetryProviderId &&
             value === recorded.markerValue
           : witnessed(
               value,
