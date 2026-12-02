@@ -575,10 +575,14 @@ describe("SshKey interruptions", () => {
     }),
   );
 
-  test.provider("leaves a key an earlier attempt of a generated key made late", (stack) =>
+  /**
+   * Deploy a generated `Deploy` after a first create whose answer was
+   * lost, then insert that create's row, holding the pair the first
+   * attempt generated, once the retry, which generates another, has made
+   * its own.
+   */
+  const lateGeneratedDuplicate = (stack: ScratchStack) =>
     Effect.gen(function* () {
-      reset();
-      // The retry generates another pair than the lost create sent.
       const earlier = ed25519Pair().publicKey;
       once("sshKey.generate", (_body, _url, real) =>
         ok({ ...(real().body as object), publicKey: earlier }),
@@ -589,12 +593,55 @@ describe("SshKey interruptions", () => {
         return lost;
       });
       yield* Effect.flip(stack.deploy(declare()));
-      yield* stack.deploy(declare());
+      const key = yield* stack.deploy(declare());
+      expect(key).toMatchObject({ sshKeyId: "key1", earlierPublicKeys: [earlier] });
       late!();
-      expect(fake.keys.get("key2")).toMatchObject({ publicKey: earlier });
-      yield* stack.destroy();
-      expect([...fake.keys.keys()]).toEqual(["key2"]);
+      expect(fake.keys.get("key2")).toMatchObject({
+        publicKey: earlier,
+        description: fake.bodies("sshKey.create")[0].description,
+      });
+      fake.sent.length = 0;
+    });
+
+  test.provider(
+    "deletes a key an earlier attempt of a generated key made late, on the next deploy",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* lateGeneratedDuplicate(stack);
+        yield* stack.deploy(declare());
+        expect([...fake.keys.keys()]).toEqual(["key1"]);
+        expect(fake.writes()).toEqual(["sshKey.remove"]);
+      }),
+  );
+
+  test.provider("keeps the public keys of the last ten earlier attempts", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const generated: Array<string> = [];
+      fake.intercepts["sshKey.generate"] = (_body, _url, real) => {
+        generated.push(ed25519Pair().publicKey);
+        return ok({ ...(real().body as object), publicKey: generated.at(-1) });
+      };
+      fake.intercepts["sshKey.create"] = () => lost;
+      for (let attempt = 0; attempt < 12; attempt++) {
+        yield* Effect.flip(stack.deploy(declare()));
+      }
+      const { attr } = (yield* recorded(stack))!;
+      expect(attr.publicKey).toBe(generated[11]);
+      expect(attr.earlierPublicKeys).toEqual(generated.slice(1, 11).reverse());
     }),
+  );
+
+  test.provider(
+    "deletes a key an earlier attempt of a generated key made late, on destroy",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* lateGeneratedDuplicate(stack);
+        yield* stack.destroy();
+        expect(fake.keys.size).toBe(0);
+      }),
   );
 
   test.provider("destroys nothing recorded on another target", (stack) =>

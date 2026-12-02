@@ -78,6 +78,12 @@ export interface SshKeyAttributes {
    * row that a create whose answer was lost made late.
    */
   attempt?: string;
+  /**
+   * The public keys earlier creates with the same token sent, latest
+   * first, up to ten: a generated key's retry sends a new pair, and a
+   * create whose answer was lost may still make its row later.
+   */
+  earlierPublicKeys?: ReadonlyArray<string>;
 }
 
 /**
@@ -90,6 +96,7 @@ interface SshKeyAttempt {
   readonly target: TargetStamp;
   readonly publicKey: string;
   readonly material?: KeyOrigin;
+  readonly earlierPublicKeys?: ReadonlyArray<string>;
   readonly sshKeyId?: undefined;
   readonly markerValue?: undefined;
 }
@@ -97,6 +104,8 @@ interface SshKeyAttempt {
 type Recorded = SshKeyAttributes | SshKeyAttempt;
 
 type KeyOrigin = "generated" | "given";
+
+const MAX_EARLIER_PUBLIC_KEYS = 10;
 
 const originOf = (material: SshKeyMaterial): KeyOrigin =>
   "generate" in material ? "generated" : "given";
@@ -765,17 +774,18 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 
 /**
  * The keys other than `own` that hold this resource's create token and
- * the public key state records, as a claimed key must: made by a create
- * whose answer was lost, landing after a retry made its own.
+ * a public key state records for it, as a claimed key must: made by a
+ * create whose answer was lost, landing after a retry made its own.
  */
 const strays = Effect.fn(function* (recorded: Recorded, own: string | undefined) {
   if (recorded.attempt === undefined) return [];
   const description = attemptDescription(recorded.attempt);
+  const publicKeys = [recorded.publicKey, ...(recorded.earlierPublicKeys ?? [])];
   return (yield* SshKeyApi.all())
     .filter(
       (row) =>
         row.description === description &&
-        row.publicKey === recorded.publicKey &&
+        publicKeys.includes(row.publicKey) &&
         row.sshKeyId !== own,
     )
     .map((row) => row.sshKeyId);
@@ -890,6 +900,9 @@ const converge = Effect.fn(function* (input: {
     ...(current.material === undefined ? {} : { material: current.material }),
     markerValue: expected,
     ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
+    ...(current.earlierPublicKeys === undefined
+      ? {}
+      : { earlierPublicKeys: current.earlierPublicKeys }),
   } satisfies SshKeyAttributes;
 });
 
@@ -1031,6 +1044,9 @@ export const SshKeyProvider = () =>
             target: stamp,
             ...(recorded.material === undefined ? {} : { material: recorded.material }),
             attempt: recorded.attempt,
+            ...(recorded.earlierPublicKeys === undefined
+              ? {}
+              : { earlierPublicKeys: recorded.earlierPublicKeys }),
           };
         }
       }
@@ -1042,11 +1058,21 @@ export const SshKeyProvider = () =>
         // claims only a row that holds it and this public key: never one
         // by its name.
         const token = recorded?.attempt ?? randomUUID();
+        // A retry of a generated key sends a new pair, so the one the
+        // earlier attempt sent is kept to find the row it may still make.
+        const earlierPublicKeys =
+          recorded === undefined || recorded.publicKey === pair.publicKey
+            ? recorded?.earlierPublicKeys
+            : [recorded.publicKey, ...(recorded.earlierPublicKeys ?? [])].slice(
+                0,
+                MAX_EARLIER_PUBLIC_KEYS,
+              );
         const attempt = {
           attempt: token,
           target: stamp,
           publicKey: pair.publicKey,
           material: originOf(desired.key),
+          ...(earlierPublicKeys === undefined ? {} : { earlierPublicKeys }),
         };
         const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
         if (!(yield* checkpoint(attempt))) return yield* new SshKeyRepairNeedsDeploy({ fqn });
@@ -1079,6 +1105,7 @@ export const SshKeyProvider = () =>
           target: stamp,
           material: attempt.material,
           attempt: token,
+          ...(earlierPublicKeys === undefined ? {} : { earlierPublicKeys }),
         };
         yield* checkpoint(current);
       }
