@@ -11,7 +11,7 @@ import {
 import { failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
 import { secondOrganization } from "./orgFixtures.ts";
 
-// Made-up credentials and an endpoint nothing listens on: Dokploy stores
+// Made-up credentials and an endpoint under .invalid: Dokploy stores
 // them without contacting it. No server binding and no connection test.
 
 const { test } = liveTest({
@@ -22,7 +22,7 @@ const loki = (change: Partial<TelemetryProviderProps> = {}): TelemetryProviderPr
   name: TEST_PREFIX + "telemetry",
   providerType: "loki",
   signals: ["logs"],
-  endpoint: "http://127.0.0.1:1/loki/api/v1/push",
+  endpoint: "http://loki.alchemy-test.invalid/loki/api/v1/push",
   apiKey: Redacted.make("canary-loki-key"),
   extraConfig: { username: "alchemy-test", tenantId: "alchemy-test-tenant" },
   ...change,
