@@ -16,7 +16,9 @@ import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
+  destroyUnfinishedAdvice,
   refuseTypeChange,
+  resumedDestroy,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -151,6 +153,8 @@ export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsup
   readonly reason: "adoption" | "remote-server" | "unmanaged" | "move" | "retained";
   /** The schedule id for `adoption`, `move` and `retained`, the workload id otherwise. */
   readonly id: string | undefined;
+  /** For `move`: the engine resumes this generation after a destroy that did not finish. */
+  readonly destroyUnfinished?: boolean;
 }> {
   override get message() {
     if (this.reason === "adoption") {
@@ -165,7 +169,10 @@ export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsup
     if (this.reason === "retained") {
       return `Dokploy schedule ${this.id} is kept by RemovalPolicy.retain(), so no schedule replacing it in another workload was written: both would run. Deploy without retain() so the old one is deleted first, then add retain() back.`;
     }
-    return `Dokploy schedule ${this.id} would move to another workload in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
+    const next = this.destroyUnfinished
+      ? destroyUnfinishedAdvice("schedule")
+      : "Deploy again: the plan replaces it.";
+    return `Dokploy schedule ${this.id} would move to another workload in place, which this provider never does, so nothing was written. ${next}`;
   }
 }
 
@@ -727,7 +734,11 @@ export const ScheduleProvider = () =>
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
       if (recorded !== undefined && !sameWorkload(recorded.workload, desired.workload)) {
-        return yield* new ScheduleUnsupported({ reason: "move", id: recorded.scheduleId });
+        return yield* new ScheduleUnsupported({
+          reason: "move",
+          id: recorded.scheduleId,
+          destroyUnfinished: (yield* resumedDestroy(fqn, TYPE, instanceId)) !== undefined,
+        });
       }
       const owner = yield* currentOwner(fqn);
       yield* checkTarget(desired.workload);

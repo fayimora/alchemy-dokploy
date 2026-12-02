@@ -28,7 +28,9 @@ import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
+  destroyUnfinishedAdvice,
   refuseTypeChange,
+  resumedDestroy,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -214,6 +216,8 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
     | "retained";
   /** The volume backup id, or the Compose's or the destination's for the reasons about them. */
   readonly id: string | undefined;
+  /** For `move`: the engine resumes this generation after a destroy that did not finish. */
+  readonly destroyUnfinished?: boolean;
 }> {
   override get message() {
     const id = this.id ?? "";
@@ -237,7 +241,7 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
       case "destination-bucket":
         return `Dokploy destination ${id} names no bucket in its bucket field, so its folder cannot be checked against other backups' and nothing was written. Set a bucket name on the destination.`;
       case "move":
-        return `Dokploy volume backup ${id} would move to another Compose, service or volume in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
+        return `Dokploy volume backup ${id} would move to another Compose, service or volume in place, which this provider never does, so nothing was written. ${this.destroyUnfinished ? destroyUnfinishedAdvice("volume backup") : "Deploy again: the plan replaces it."}`;
       case "retained":
         return `Dokploy volume backup ${id} is kept by RemovalPolicy.retain(), so no volume backup replacing it was written: both would run. Deploy without retain() so the old one is deleted, then add retain() back.`;
     }
@@ -1244,7 +1248,11 @@ export const VolumeBackupProvider = () =>
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
       if (recorded !== undefined && !sameTarget(recorded, desired)) {
-        return yield* new VolumeBackupUnsupported({ reason: "move", id: recorded.volumeBackupId });
+        return yield* new VolumeBackupUnsupported({
+          reason: "move",
+          id: recorded.volumeBackupId,
+          destroyUnfinished: (yield* resumedDestroy(fqn, TYPE, instanceId)) !== undefined,
+        });
       }
       const owner = yield* currentOwner(fqn);
       const retained = yield* retainedGeneration(fqn);

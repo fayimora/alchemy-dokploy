@@ -1045,6 +1045,30 @@ describe("Network delete", () => {
     }),
   );
 
+  test.provider("asks to finish a refused destroy, not to deploy again, for a change", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const network = yield* stack.deploy(declare());
+      fake.inUse.add(network.name);
+      yield* destroyFailure(stack);
+      fake.inUse.clear();
+      // The next deploy resumes the generation the destroy left.
+      const error = yield* deployFailure(stack.deploy(declare({ internal: true })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementUnplanned",
+        field: "internal",
+        destroyUnfinished: true,
+      });
+      expect(error.message).toContain("destroy did not finish");
+      expect(error.message).not.toContain("Deploy again");
+      expect(fake.rows.get(network.networkId)).toMatchObject({ internal: false });
+      // Finishing the destroy lets the change through.
+      yield* stack.destroy();
+      const second = yield* stack.deploy(declare({ internal: true }));
+      expect(second.internal).toBe(true);
+    }),
+  );
+
   test.provider("fails when the row is still there after the removal", (stack) =>
     Effect.gen(function* () {
       fake.reset();

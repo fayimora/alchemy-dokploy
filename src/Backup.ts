@@ -19,7 +19,9 @@ import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
+  destroyUnfinishedAdvice,
   refuseTypeChange,
+  resumedDestroy,
   stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
@@ -212,6 +214,8 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
     | "retained";
   /** The backup id, or the database's or the destination's for the reasons about them. */
   readonly id: string | undefined;
+  /** For `move`: the engine resumes this generation after a destroy that did not finish. */
+  readonly destroyUnfinished?: boolean;
 }> {
   override get message() {
     const id = this.id ?? "";
@@ -233,7 +237,7 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
       case "retention":
         return `Dokploy backup ${id} keeps only its newest files, which deletes files it did not write, so it was not run. Clear its retention in the dashboard, or deploy, which clears it.`;
       case "move":
-        return `Dokploy backup ${id} would move to another database in place, which this provider never does, so nothing was written. Deploy again: the plan replaces it.`;
+        return `Dokploy backup ${id} would move to another database in place, which this provider never does, so nothing was written. ${this.destroyUnfinished ? destroyUnfinishedAdvice("backup") : "Deploy again: the plan replaces it."}`;
       case "retained":
         return `Dokploy backup ${id} is kept by RemovalPolicy.retain(), so no backup replacing it was written: both would run. Deploy without retain() so the old one is deleted, then add retain() back.`;
     }
@@ -891,7 +895,11 @@ export const BackupProvider = () =>
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
       if (recorded !== undefined && !sameDatabase(recorded.database, desired.database)) {
-        return yield* new BackupUnsupported({ reason: "move", id: recorded.backupId });
+        return yield* new BackupUnsupported({
+          reason: "move",
+          id: recorded.backupId,
+          destroyUnfinished: (yield* resumedDestroy(fqn, TYPE, instanceId)) !== undefined,
+        });
       }
       const owner = yield* currentOwner(fqn);
       const retained = yield* retainedGeneration(fqn);

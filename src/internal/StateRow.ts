@@ -126,6 +126,14 @@ export const failGone = (fqn: string, resourceType: string, instanceId: string, 
     ),
   );
 
+/**
+ * What a refusal that would ask for another deploy says instead when the
+ * engine resumes a generation whose destroy did not finish: another deploy
+ * would resume it the same way and refuse again.
+ */
+export const destroyUnfinishedAdvice = (object: string) =>
+  `The ${object}'s destroy did not finish, so every deploy resumes it as it was and refuses this change again. Clear what blocked the destroy and finish it, by running the destroy again or by deploying once without this declaration; or restore the declaration the ${object} had, deploy, and then make the change.`;
+
 /** Every row of a resource of `resourceType` in this stack and stage. */
 export const stateRows = Effect.fn(function* (resourceType: string) {
   const state = yield* yield* State;

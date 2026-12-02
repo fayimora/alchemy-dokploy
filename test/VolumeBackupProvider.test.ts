@@ -917,6 +917,25 @@ describe("VolumeBackup target changes", () => {
     }),
   );
 
+  test.provider("asks to finish a refused destroy, not to deploy again, for a move", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      // The delete gets no answer, so the destroy fails and the next
+      // deploy resumes the generation it left.
+      once("volumeBackups.delete", () => lost);
+      yield* destroyFailure(stack);
+      const error = yield* Effect.flip(stack.deploy(declare({ volume: "long" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupUnsupported",
+        reason: "move",
+        destroyUnfinished: true,
+      });
+      expect(error.message).toContain("destroy did not finish");
+      expect(error.message).not.toContain("Deploy again");
+    }),
+  );
+
   test.provider("refuses at plan a move under retain()", (stack) =>
     Effect.gen(function* () {
       reset();

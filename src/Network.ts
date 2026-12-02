@@ -14,7 +14,13 @@ import { PROJECT_LABEL } from "./internal/ComposeDeploy.ts";
 import { existsNow, ObjectGone } from "./internal/Gone.ts";
 import { decodeMarker } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
+import {
+  checkpointAttributes,
+  destroyUnfinishedAdvice,
+  refuseTypeChange,
+  resumedDestroy,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { MARKER_LABEL } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
@@ -231,8 +237,13 @@ export class NetworkReplacementUnplanned extends Data.TaggedError(
 )<{
   readonly networkId: string;
   readonly field: "name" | Setting;
+  /** The engine resumes this generation after a destroy that did not finish. */
+  readonly destroyUnfinished?: boolean;
 }> {
   override get message() {
+    if (this.destroyUnfinished) {
+      return `The ${this.field} prop of Dokploy network ${this.networkId} differs from what state records, and Docker cannot change a network, so it was not changed. ${destroyUnfinishedAdvice("network")}`;
+    }
     return `The ${this.field} prop of Dokploy network ${this.networkId} was not known when the deploy was planned, and resolved to another value than state records. The network was not changed. Deploy again: the plan then sees the change, and replaces a network with a generated name or refuses one with a name set.`;
   }
 }
@@ -595,6 +606,7 @@ export const NetworkProvider = () =>
       const desired = settingsOf(news);
       const checkpoint = (attributes: Recorded) =>
         checkpointAttributes(fqn, TYPE, instanceId, attributes);
+      const resumed = Effect.map(resumedDestroy(fqn, TYPE, instanceId), (row) => row !== undefined);
 
       if (recorded !== undefined && !isPending(recorded)) {
         if ((yield* liveNetwork(recorded)) === undefined) {
@@ -606,7 +618,11 @@ export const NetworkProvider = () =>
         }
         const field = changedField(shapeOf(recorded), news);
         if (field !== undefined) {
-          return yield* new NetworkReplacementUnplanned({ networkId: recorded.networkId, field });
+          return yield* new NetworkReplacementUnplanned({
+            networkId: recorded.networkId,
+            field,
+            destroyUnfinished: yield* resumed,
+          });
         }
         return recorded;
       }
@@ -616,7 +632,11 @@ export const NetworkProvider = () =>
       if (pending !== undefined) {
         // The interrupted create sent a generated name, and the props now set one.
         if (news.name !== undefined) {
-          return yield* new NetworkReplacementUnplanned({ networkId: pending.name, field: "name" });
+          return yield* new NetworkReplacementUnplanned({
+            networkId: pending.name,
+            field: "name",
+            destroyUnfinished: yield* resumed,
+          });
         }
         created = yield* recoverOrClear(pending);
       } else if (news.name === undefined) {
