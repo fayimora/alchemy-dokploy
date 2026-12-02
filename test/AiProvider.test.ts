@@ -378,6 +378,17 @@ describe("AiProvider drift repair", () => {
     }),
   );
 
+  test.provider("writes back drift with the key where state records it was sent", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.ais.get("ai-1")!.model = "dashboard-model";
+      yield* drift(Drift.repair)(stack);
+      expect(writes()).toEqual(["ai.create", "ai.update", "ai.update"]);
+      expect(fake.ais.get("ai-1")!.model).toBe("alchemy-test-model");
+    }),
+  );
+
   test.provider("shows a URL with a password saved in the dashboard as hidden", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -811,6 +822,7 @@ const output: AiProviderAttributes = {
   enabled: true,
   target: stamp,
   markerValue: "alchemy-test-marker",
+  keySentTo: [sentTo("http://127.0.0.1:1")],
 };
 
 const unsafe = props({ apiUrl: `http://user:${URL_CANARY}@127.0.0.1:1/v1` });
@@ -922,6 +934,26 @@ describe("AiProvider hooks", () => {
         object: "ai-provider",
         id: "gone",
       });
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  it.effect("sends a key only where state records it when state cannot record the write", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      for (const change of [
+        { apiKey: key("other") },
+        { apiUrl: OTHER_URL, reuseCredentialAtNewUrl: true },
+      ]) {
+        const error = yield* Effect.flatMap(hooks, (provider) =>
+          provider.reconcile({
+            ...diffArgs(output, props(change)),
+            bindings: [],
+            session: undefined as never,
+          }),
+        ).pipe(provide(), Effect.flip);
+        expect(error).toMatchObject({ _tag: "Dokploy.AiProviderKeyUnrecorded", fqn: "Res" });
+      }
       expect(writes()).toEqual([]);
     }),
   );

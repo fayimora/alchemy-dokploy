@@ -256,6 +256,19 @@ export class AiProviderRepairNeedsDeploy extends Data.TaggedError(
   }
 }
 
+/**
+ * A write would send the key, or send it to an origin, that state does not
+ * record, where state cannot record it first, as in drift repair. Nothing
+ * was written.
+ */
+export class AiProviderKeyUnrecorded extends Data.TaggedError("Dokploy.AiProviderKeyUnrecorded")<{
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `The write of the Dokploy AI provider of ${this.fqn} would send a key, or send it to a server, that state does not record, where state cannot record it first, as in drift repair. Nothing was written. Run a deploy, which records it before the write.`;
+  }
+}
+
 /** The state at this logical id records another resource type. Nothing was changed. */
 export class AiProviderTypeChanged extends Data.TaggedError("Dokploy.AiProviderTypeChanged")<{
   readonly fqn: string;
@@ -522,6 +535,14 @@ const sending = (sent: ReadonlyArray<KeySent> | undefined, desired: DesiredAi) =
   ];
 };
 
+/** Whether `sent` records a write of `desired`: its origin with its key. */
+const alreadySent = (sent: ReadonlyArray<KeySent> | undefined, desired: DesiredAi) => {
+  const next = keySent(desired);
+  return (sent ?? []).some(
+    (entry) => entry.origin === next.origin && entry.keyDigest === next.keyDigest,
+  );
+};
+
 /**
  * Where the generations a replacement of the resource at `fqn` replaces
  * sent the key, while that replacement, generation `instanceId`, runs.
@@ -781,9 +802,12 @@ export const AiProviderProvider = () =>
         current = { ...attempt, aiId: made.aiId };
         yield* checkpoint(current);
       } else {
-        // Recorded before the write that sends the key.
+        // Recorded before the write that sends the key. Where state cannot
+        // record it, as in drift repair, the key goes only where it was sent.
         current = { ...current, keySentTo };
-        yield* checkpoint(current);
+        if (!(yield* checkpoint(current)) && !alreadySent(sent, desired)) {
+          return yield* new AiProviderKeyUnrecorded({ fqn });
+        }
       }
       yield* removeRows(yield* strays(current, current.aiId));
       return yield* converge({ current, desired, owner }).pipe(
