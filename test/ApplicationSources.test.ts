@@ -800,6 +800,36 @@ describe("declaration", () => {
     );
   }
 
+  test.provider(
+    "refuses a plain pull password given to the constructor yielding Application gives",
+    (stack) =>
+      Effect.gen(function* () {
+        const exit = yield* Effect.exit(
+          stack.plan(
+            Effect.gen(function* () {
+              const tag = yield* Tag("Team", { name: "alchemy-test-team", color: "#336699" });
+              const declare = yield* Application;
+              return yield* declare("Web", {
+                environmentId: tag.tagId,
+                source: {
+                  type: "docker",
+                  image: IMAGE,
+                  credentials: { ...credentials, password: CANARY },
+                },
+              } as never);
+            }),
+          ),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as Error;
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationInvalidProps",
+          field: "source.credentials.password",
+        });
+        expect(JSON.stringify(error) + error.message).not.toContain(CANARY);
+      }),
+  );
+
   test.provider("registers no app whose props the declaration refuses", (stack) =>
     Effect.gen(function* () {
       let registered: ReadonlyArray<string> = [];

@@ -1191,6 +1191,14 @@ describe("Git connection declarations with props not known yet", () => {
         ),
       "url",
     ],
+    [
+      "a Gitea URL with user info given to the constructor yielding it gives",
+      (upstream: GiteaConnection["Attributes"]) =>
+        Effect.flatMap(GiteaConnection, (declare) =>
+          declare("Git", gitea({ url: withCredential, internalUrl: upstream.url })),
+        ),
+      "url",
+    ],
     // The same, with the props given as an Effect.
     [
       "a Gitea URL with user info in props given as an Effect",

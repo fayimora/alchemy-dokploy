@@ -1128,6 +1128,35 @@ describe("SshKey refusals at plan", () => {
       }),
   );
 
+  test.provider(
+    "refuses a private key that is not Redacted given to the constructor yielding SshKey gives",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const pair = ed25519Pair();
+        const canary = pair.privateKey.split("\n")[1]!;
+        const exit = yield* Effect.exit(
+          stack.plan(
+            Effect.gen(function* () {
+              const upstream = yield* SshKey("Upstream", { name: "alchemy-test-upstream" });
+              const declare = yield* SshKey;
+              return yield* declare("Deploy", {
+                name: upstream.name,
+                key: { privateKey: pair.privateKey, publicKey: pair.publicKey } as never,
+              });
+            }),
+          ),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as any;
+        expect(error).toMatchObject({
+          _tag: "Dokploy.SshKeyInvalidProps",
+          field: "key.privateKey",
+        });
+        expect(JSON.stringify(error) + String(error.message)).not.toContain(canary);
+      }),
+  );
+
   test.provider("plans and destroys past a create recorded with props it refused", (stack) =>
     Effect.gen(function* () {
       reset();

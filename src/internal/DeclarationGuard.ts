@@ -1,6 +1,6 @@
 import { isResolved } from "alchemy/Diff";
 import { isResource } from "alchemy/Resource";
-import { Config, Effect } from "effect";
+import { Config, Effect, Effectable } from "effect";
 
 const isPlainObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" &&
@@ -36,7 +36,8 @@ const withConfigs = (
  * secret given in clear, so the declaration dies with what `check`
  * refuses first. A `Config` is checked as the value it resolves to. Props
  * given as an object are checked before the resource is registered; props
- * given as an Effect, as it produced them.
+ * given as an Effect, as it produced them. Yielding the resource gives
+ * the same checked constructor.
  */
 export const guardDeclaration = <C extends object, E>(
   resource: C,
@@ -44,18 +45,26 @@ export const guardDeclaration = <C extends object, E>(
 ): C => {
   const verify = (props: unknown) =>
     isResolved(props) ? Effect.void : Effect.orDie(Effect.flatMap(withConfigs(props), check));
+  const declare = (self: unknown, args: Array<unknown>) => {
+    const declared: Effect.Effect<{ readonly Props: unknown }> = Reflect.apply(
+      resource as never,
+      self,
+      args,
+    );
+    const [id, props] = args;
+    if (typeof id !== "string") return declared;
+    return Effect.isEffect(props)
+      ? Effect.tap(declared, (declaration) => verify(declaration.Props))
+      : Effect.andThen(verify(props), declared);
+  };
+  // The resource is an Effect too, which gives its constructor.
+  const yielded = Effectable.Prototype<Effect.Effect<(id: string, props: unknown) => unknown>>({
+    label: `Resource<${String(Reflect.get(resource, "Type"))}>`,
+    evaluate: () => Effect.succeed((id: string, props: unknown) => declare(undefined, [id, props])),
+  });
   return new Proxy(resource, {
-    apply: (target, self, args: Array<unknown>) => {
-      const declared: Effect.Effect<{ readonly Props: unknown }> = Reflect.apply(
-        target as never,
-        self,
-        args,
-      );
-      const [id, props] = args;
-      if (typeof id !== "string") return declared;
-      return Effect.isEffect(props)
-        ? Effect.tap(declared, (declaration) => verify(declaration.Props))
-        : Effect.andThen(verify(props), declared);
-    },
+    apply: (_target, self, args: Array<unknown>) => declare(self, args),
+    get: (target, key, receiver) =>
+      Object.hasOwn(yielded, key) ? Reflect.get(yielded, key) : Reflect.get(target, key, receiver),
   });
 };
