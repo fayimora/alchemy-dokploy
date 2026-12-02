@@ -47,31 +47,49 @@ const { test } = liveTest({
   ) as never,
 });
 
-/** The connections the stack made: their names are its markers or a create's token. */
+/** The connections whose names are the stack's markers. */
 const connectionsOf = (stack: StackName) =>
   Effect.map(GitProviderApi.all(), (rows) =>
     rows.filter((row) => {
       const marker = decodeMarker(row.name);
-      return (
-        (marker?.stack === stack.name && marker.stage === stack.stage) ||
-        row.name.startsWith("alchemy-create-attempt/v1/")
-      );
+      return marker?.stack === stack.name && marker.stage === stack.stage;
     }),
   );
 
+/** What a test made that its stack's destroy may leave. */
+interface Left {
+  applicationId?: string;
+  gitea?: string;
+  readonly connections: Array<{ readonly gitProviderId: string; readonly markerValue: string }>;
+}
+
+/** Record the connections a deploy returned, with the markers their names hold. */
+const recordConnections = (
+  left: Left,
+  ...connections: ReadonlyArray<{ readonly gitProviderId: string; readonly markerValue?: string }>
+) => {
+  for (const { gitProviderId, markerValue } of connections) {
+    if (markerValue !== undefined) left.connections.push({ gitProviderId, markerValue });
+  }
+};
+
 /**
  * Remove what a test leaves after its stack is destroyed: the application
- * first, so the connection's delete is not refused.
+ * first, so the connection's delete is not refused. A connection is
+ * removed only when it is one this run recorded and its name still holds
+ * the marker recorded.
  */
-const removeLeft = (stack: ScratchStack, left: { applicationId?: string; gitea?: string }) =>
+const removeLeft = (stack: ScratchStack, left: Left) =>
   Effect.gen(function* () {
     if (left.applicationId !== undefined) {
       yield* ApplicationApi.remove(left.applicationId).pipe(Effect.ignore);
     }
     yield* stack.destroy().pipe(Effect.ignore);
-    const rows = yield* connectionsOf(stack).pipe(Effect.orElseSucceed(() => []));
-    for (const row of rows) {
-      yield* GitProviderApi.remove(row.gitProviderId).pipe(Effect.ignore);
+    const rows = yield* GitProviderApi.all().pipe(Effect.orElseSucceed(() => []));
+    for (const { gitProviderId, markerValue } of left.connections) {
+      if (rows.some((row) => row.gitProviderId === gitProviderId && row.name === markerValue)) {
+        yield* GitProviderApi.remove(gitProviderId).pipe(Effect.ignore);
+      }
     }
     if (left.gitea !== undefined) {
       yield* Dokploy.dockerVolume
@@ -86,7 +104,7 @@ test.provider(
     Effect.gen(function* () {
       yield* guardResolvedCredentials;
       const keys = giteaKeys();
-      const left: { applicationId?: string; gitea?: string } = {};
+      const left: Left = { connections: [] };
       const base = Effect.gen(function* () {
         const project = yield* Project("GitProject", { name: `${TEST_PREFIX}git-project` });
         const gitea = yield* Gitea(project.defaultEnvironmentId, keys);
@@ -115,6 +133,7 @@ test.provider(
         // token: `gitea.testConnection` lists the private repository.
         const url = "https://alchemy-test-gitea.invalid";
         const { connection } = yield* stack.deploy(withConnection(token, url));
+        recordConnections(left, connection);
         const row = yield* GitProviderApi.oneGitea(connection.giteaId);
         expect(row).toMatchObject({
           giteaUrl: url,
@@ -206,9 +225,11 @@ test.provider(
         });
       const both = (url: string, group?: string, workspace?: string) =>
         Effect.all({ gitlab: gitlab(url, group), bitbucket: bitbucket(workspace) });
+      const left: Left = { connections: [] };
       yield* Effect.gen(function* () {
         const first = "https://alchemy-test-gitlab.invalid";
         const created = yield* stack.deploy(both(first));
+        recordConnections(left, created.gitlab, created.bitbucket);
         expect(yield* GitProviderApi.oneGitLab(created.gitlab.gitlabId)).toMatchObject({
           gitlabUrl: first,
           groupName: "",
@@ -236,6 +257,7 @@ test.provider(
         // Another GitLab URL replaces the connection, and the old one goes.
         const second = "https://alchemy-test-gitlab-moved.invalid";
         const replaced = yield* stack.deploy(both(second, `${TEST_PREFIX}group`, "alchemy-test"));
+        recordConnections(left, replaced.gitlab);
         expect(replaced.gitlab.gitlabId).not.toBe(created.gitlab.gitlabId);
         expect(yield* failure(GitProviderApi.oneGitLab(created.gitlab.gitlabId))).toMatchObject({
           _tag: "Dokploy.GitConnectionNotFound",
@@ -244,7 +266,7 @@ test.provider(
 
         yield* stack.destroy();
         expect(yield* connectionsOf(stack)).toEqual([]);
-      }).pipe(Effect.ensuring(removeLeft(stack, {})));
+      }).pipe(Effect.ensuring(removeLeft(stack, left)));
     }),
   { timeout: 300_000 },
 );
