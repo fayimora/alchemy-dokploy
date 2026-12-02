@@ -587,6 +587,36 @@ describe("SshKey refusals before any write", () => {
       },
       "key.publicKey",
     ],
+    [
+      "a public key line whose comment is on a second line",
+      () => {
+        const pair = ed25519Pair();
+        return given({
+          ...pair,
+          publicKey: pair.publicKey.replace(/ alchemy-test$/, "\nalchemy-test"),
+        });
+      },
+      "key.publicKey",
+    ],
+    [
+      "a public key whose base64 field has padding its length does not need",
+      () => {
+        const pair = ed25519Pair();
+        return given({
+          ...pair,
+          publicKey: pair.publicKey.replace(" alchemy-test", "= alchemy-test"),
+        });
+      },
+      "key.publicKey",
+    ],
+    [
+      "a public key line longer than any key's",
+      () => {
+        const pair = ed25519Pair();
+        return given({ ...pair, publicKey: `${pair.publicKey} ${"x".repeat(20_000)}` });
+      },
+      "key.publicKey",
+    ],
     ["a PKCS#8 private key", () => given(rsaPkcs8Pair()), "key.privateKey"],
     [
       "a private key with CRLF line ends",
@@ -693,8 +723,9 @@ describe("SshKey pair check", () => {
     Effect.gen(function* () {
       const pair = make();
       yield* checkPair(pair.privateKey, pair.publicKey);
-      // The comment of the public key line is free.
+      // The comment of the public key line is free, and one line end may follow.
       yield* checkPair(pair.privateKey, pair.publicKey.replace(/ alchemy-test$/, ""));
+      yield* checkPair(pair.privateKey, `${pair.publicKey}\n`);
     }),
   );
 

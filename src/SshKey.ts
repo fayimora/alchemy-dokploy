@@ -268,11 +268,47 @@ const isText = (value: unknown): value is string =>
 const invalid = (field: string, reason: string) => new SshKeyInvalidProps({ field, reason });
 
 // The formats Dokploy's `sshKeyCreate` accepts (`db/validations/index.ts`).
-const PUBLIC_LINE = /^(ssh-rsa|ssh-ed25519)\s+([A-Za-z0-9+/=]+)\s*(.*)?\s*$/;
 const RSA_PEM =
   /^-----BEGIN RSA PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+)-----END RSA PRIVATE KEY-----\s*$/;
 const OPENSSH_PEM =
   /^-----BEGIN OPENSSH PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+)-----END OPENSSH PRIVATE KEY-----\s*$/;
+
+const PUBLIC_KEY_TYPES = ["ssh-rsa", "ssh-ed25519"] as const;
+// Far longer than the line of any RSA key OpenSSH makes.
+const MAX_PUBLIC_LINE = 16_384;
+const BLANK = /[ \t]/;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+interface PublicLine {
+  readonly type: (typeof PUBLIC_KEY_TYPES)[number];
+  /** The decoded base64 field: the key itself, which the comment is not part of. */
+  readonly blob: Buffer;
+}
+
+/**
+ * The type and key of a public key line: the type, blanks, the base64
+ * field, then optionally blanks and a comment, with at most one line end,
+ * at the end. `undefined` for anything else, a longer line included.
+ * Dokploy accepts every line this does.
+ */
+const parsePublicLine = (text: string): PublicLine | undefined => {
+  if (text.length > MAX_PUBLIC_LINE) return undefined;
+  const line = text.endsWith("\r\n")
+    ? text.slice(0, -2)
+    : text.endsWith("\n")
+      ? text.slice(0, -1)
+      : text;
+  if (line.includes("\n") || line.includes("\r")) return undefined;
+  const typeEnd = line.search(BLANK);
+  const type = PUBLIC_KEY_TYPES.find((known) => known === line.slice(0, typeEnd));
+  if (typeEnd < 0 || type === undefined) return undefined;
+  const rest = line.slice(typeEnd).replace(/^[ \t]+/, "");
+  const fieldEnd = rest.search(BLANK);
+  const field = fieldEnd < 0 ? rest : rest.slice(0, fieldEnd);
+  if (!BASE64.test(field)) return undefined;
+  const blob = Buffer.from(field, "base64");
+  return blob.toString("base64") === field ? { type, blob } : undefined;
+};
 
 const OPENSSH_MAGIC = Buffer.from("openssh-key-v1\0");
 // The DER of a PKCS#8 Ed25519 private key, up to its 32-byte seed (RFC 8410).
@@ -376,8 +412,8 @@ export const checkPair = (
   privateKey: string,
   publicKey: string,
 ): Effect.Effect<void, SshKeyInvalidProps> => {
-  const line = PUBLIC_LINE.exec(publicKey);
-  if (line === null) {
+  const line = parsePublicLine(publicKey);
+  if (line === undefined) {
     return Effect.fail(
       invalid(
         "key.publicKey",
@@ -401,9 +437,8 @@ export const checkPair = (
     derived = { refused: "cannot be read." };
   }
   if ("refused" in derived) return Effect.fail(invalid("key.privateKey", derived.refused));
-  const given = Buffer.from(line[2]!, "base64");
   const type = wireReader(derived.blob).string().toString();
-  if (line[1] !== type || !given.equals(derived.blob)) {
+  if (line.type !== type || !line.blob.equals(derived.blob)) {
     return Effect.fail(invalid("key.publicKey", "is not the public half of key.privateKey."));
   }
   return Effect.void;
