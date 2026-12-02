@@ -10,6 +10,7 @@ import * as NotificationApi from "./api/notification.ts";
 import type { ChannelType, Event } from "./api/notification.ts";
 import {
   checkChannel,
+  checkKnownChannel,
   liveSettings,
   scrubbedChannel,
   settingsOf,
@@ -137,8 +138,27 @@ export type Notification = Resource<
  *   },
  * });
  * ```
+ *
+ * While some props wait on another resource, the plan does not check
+ * them, so the declaration does: a server URL with a user name or
+ * password, or a webhook, token or header map that is not `Redacted`,
+ * makes it die with `NotificationInvalidProps` before the plan can
+ * print it.
  */
-export const Notification = Resource<Notification>(TYPE);
+export const Notification = new Proxy(Resource<Notification>(TYPE), {
+  apply: (resource, self, args: Array<unknown>) => {
+    const [id, props] = args;
+    const declared: Effect.Effect<Notification, never, Providers> = Reflect.apply(
+      resource,
+      self,
+      args,
+    );
+    const channel = isRecord(props) ? props.channel : undefined;
+    if (typeof id !== "string" || isResolved(props)) return declared;
+    const refused = checkKnownChannel(channel);
+    return refused === undefined ? declared : Effect.die(new NotificationInvalidProps(refused));
+  },
+});
 
 /** A prop is invalid or not supported. Nothing was sent. */
 export class NotificationInvalidProps extends Data.TaggedError("Dokploy.NotificationInvalidProps")<{

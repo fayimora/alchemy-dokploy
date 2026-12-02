@@ -1,3 +1,4 @@
+import { isResolved } from "alchemy/Diff";
 import { Redacted } from "effect";
 import {
   CHANNEL_TYPES,
@@ -353,6 +354,27 @@ export const checkChannel = (
       .map((key) => [key, value[key]]),
   );
   return { channel: { type, ...DEFAULTS[type], ...given } as Channel };
+};
+
+/**
+ * The first URL, header or token field of the channel that is known and
+ * wrong, and why, while other fields may still wait on another resource.
+ * `undefined` when none is, or while the type is not known.
+ */
+export const checkKnownChannel = (
+  value: unknown,
+): { readonly field: string; readonly reason: string } | undefined => {
+  if (!isRecord(value) || !(CHANNEL_TYPES as ReadonlyArray<unknown>).includes(value.type)) {
+    return undefined;
+  }
+  for (const [key, spec] of Object.entries(FIELDS[value.type as ChannelType])) {
+    const field = value[key];
+    if (spec.kind !== "url" && !isSecret(spec)) continue;
+    if (field === undefined || !isResolved(field)) continue;
+    const reason = refusal(spec, field);
+    if (reason !== undefined) return { field: `channel.${key}`, reason };
+  }
+  return undefined;
 };
 
 /** The channel's fields that are not secrets, by name. */

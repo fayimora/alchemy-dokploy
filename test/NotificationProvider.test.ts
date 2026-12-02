@@ -7,7 +7,7 @@ import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Layer, Logger, Redacted, References } from "effect";
 import { CHANNEL_TYPES, EVENTS, type ChannelType } from "../src/api/notification.ts";
 import {
   HIDDEN_URL,
@@ -974,6 +974,64 @@ describe("Notification refusals before any write", () => {
             expect(text).not.toContain(URL_CANARY);
           }
         }),
+    );
+  }
+
+  // Each new notification has a field that is an output of a notification
+  // this deploy creates too, so the plan checks none of its props.
+  for (const [title, channel, field] of [
+    [
+      "a server URL with a password",
+      (later: string) =>
+        ntfy({
+          serverUrl: `https://alchemy-test:${URL_CANARY}@ntfy.alchemy-test.invalid`,
+          topic: later,
+        }),
+      "channel.serverUrl",
+    ],
+    [
+      "a webhook that is not Redacted",
+      (later: string) => ({
+        ...CHANNELS.slack,
+        webhookUrl: `https://slack.alchemy-test.invalid/${URL_CANARY}` as never,
+        channel: later,
+      }),
+      "channel.webhookUrl",
+    ],
+    [
+      "a token that is not Redacted",
+      (later: string) => ({ ...CHANNELS.telegram, botToken: URL_CANARY as never, chatId: later }),
+      "channel.botToken",
+    ],
+  ] as const) {
+    test.provider(`refuses ${title} at declaration, recording and showing nothing`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const { logger, logged } = recordingLogger();
+        const exit = yield* Effect.exit(
+          stack.deploy(
+            Effect.gen(function* () {
+              const upstream = yield* Notification("Upstream", props());
+              return yield* declare({ channel: channel(upstream.channelId as never) });
+            }),
+          ),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Logger.layer([logger]),
+              Layer.succeed(References.MinimumLogLevel, "Debug"),
+            ),
+          ),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as any;
+        expect(error).toMatchObject({ _tag: "Dokploy.NotificationInvalidProps", field });
+        for (const text of [JSON.stringify(error), String(error.message), ...logged]) {
+          expect(text).not.toContain(URL_CANARY);
+        }
+        expect(yield* recorded(stack)).toBeUndefined();
+        expect(fake.writes()).toEqual([]);
+      }),
     );
   }
 
