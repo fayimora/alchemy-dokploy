@@ -24,6 +24,7 @@ import {
   GitLabConnectionProvider,
   type GitLabConnectionProps,
 } from "../src/GitLabConnection.ts";
+import { HIDDEN_URL } from "../src/internal/GitConnection.ts";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
@@ -554,6 +555,29 @@ describe("GiteaConnection interruptions", () => {
         attr: { giteaId: "gitea1", url: "https://elsewhere.alchemy-test.invalid" },
       });
       expect(JSON.stringify(drift)).not.toContain(GIT_CANARY);
+    }),
+  );
+
+  test.provider("hides a live URL with a credential, and writes the declared one back", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      // Only the live row holds it, never the declaration.
+      const LIVE_CANARY = "alchemy-test-live-canary-2f7c";
+      fake.typed.gitea.get("gitea1")!.giteaUrl =
+        `https://user:${LIVE_CANARY}@gitea.alchemy-test.invalid`;
+      const drift = yield* detect(stack);
+      expect(drift.resources.Git).toMatchObject({ action: "drifted", attr: { url: HIDDEN_URL } });
+      const planned = yield* stack.plan(declare());
+      yield* stack.deploy(declare());
+      expect(fake.typed.gitea.get("gitea1")!.giteaUrl).toBe("https://gitea.alchemy-test.invalid");
+      for (const text of [
+        JSON.stringify(drift),
+        JSON.stringify(planned),
+        JSON.stringify(State.encodeState((yield* recorded(stack))!)),
+      ]) {
+        expect(text).not.toContain(LIVE_CANARY);
+      }
     }),
   );
 
@@ -1201,7 +1225,12 @@ describe("Git connection hooks", () => {
     Effect.gen(function* () {
       fake.reset();
       const owner = { stack: "other-stack", stage: "prod", logicalId: "Git" };
-      fake.addConnection("gitea", "g1", {}, workloadMarker(owner, "created", "gp-g1"));
+      fake.addConnection(
+        "gitea",
+        "g1",
+        { giteaUrl: `https://user:${GIT_CANARY}@gitea.alchemy-test.invalid` },
+        workloadMarker(owner, "created", "gp-g1"),
+      );
       fake.addConnection("gitea", "g2", {}, workloadMarker(owner, "created", "gp-g1"));
       fake.addConnection("gitea", "g3", {}, "alchemy-test-dashboard");
       fake.addConnection("gitlab", "l1", {}, workloadMarker(owner, "created", "gp-l1"));
@@ -1211,6 +1240,7 @@ describe("Git connection hooks", () => {
       expect(refused._tag).toBe("Dokploy.NukeOriginMismatch");
       const listed = yield* provide(listing, { DOKPLOY_NUKE_ORIGIN: stamp.origin });
       expect(listed.map((item: GiteaConnectionAttributes) => item.giteaId)).toEqual(["g1"]);
+      expect(listed[0]!.url).toBe(HIDDEN_URL);
       expect(JSON.stringify(listed)).not.toContain(GIT_CANARY);
       const nuke = (output: GiteaConnectionAttributes) =>
         provide(

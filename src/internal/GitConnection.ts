@@ -272,6 +272,12 @@ const urlProblem = (value: unknown): string | undefined => {
   return undefined;
 };
 
+/**
+ * What attributes show in place of a live URL a write would refuse, such
+ * as one with a credential saved in the dashboard.
+ */
+export const HIDDEN_URL = "(hidden: not an http or https URL without user info, query or fragment)";
+
 /** Fail unless `value` is a URL {@link urlProblem} accepts. */
 export const checkUrl = (invalid: Invalid, field: string, value: unknown) => {
   const problem = urlProblem(value);
@@ -540,6 +546,16 @@ export const connectionProvider = <
       : name === expected ||
         (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
 
+  /** The managed fields the row holds, as attributes show them: each URL a write would refuse hidden. */
+  const shown = (row: Row): Fields => {
+    const fields: Fields = { ...kind.read(row) };
+    for (const key of kind.urls) {
+      const value = fields[key];
+      if (isText(value) && urlProblem(value) !== undefined) fields[key] = HIDDEN_URL;
+    }
+    return fields;
+  };
+
   const sameIdentity = (row: Row, gitProviderId: string) =>
     row.gitProviderId === gitProviderId &&
     row.gitProvider.gitProviderId === gitProviderId &&
@@ -754,8 +770,9 @@ export const connectionProvider = <
         const typedId = typedIdOf(recorded);
         const { gitProviderId } = recorded;
         if (typedId === undefined || gitProviderId === undefined) return output as R["Attributes"];
-        // The live row, without secrets, so drift sees what changed in the
-        // dashboard; one no longer shown to be this resource's fails.
+        // The live row, without secrets and with a URL a write would refuse
+        // hidden, so drift sees what changed in the dashboard; one no longer
+        // shown to be this resource's fails.
         const live = yield* find(typedId);
         if (live === undefined) return undefined;
         if (!sameIdentity(live, gitProviderId)) {
@@ -775,7 +792,7 @@ export const connectionProvider = <
         }
         return {
           ...recorded,
-          ...attributesOf({ typedId, gitProviderId }, kind.read(live), live, recorded.target),
+          ...attributesOf({ typedId, gitProviderId }, shown(live), live, recorded.target),
         } as R["Attributes"];
       }
       // With no state row, the engine admits a fresh declaration before it
@@ -815,7 +832,7 @@ export const connectionProvider = <
             ? []
             : [
                 {
-                  ...attributesOf(item, kind.read(row), row, stamp),
+                  ...attributesOf(item, shown(row), row, stamp),
                   markerValue: item.name,
                 },
               ],
