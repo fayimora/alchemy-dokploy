@@ -715,14 +715,20 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 });
 
 /**
- * The keys other than `own` that hold this resource's create token: made
- * by a create whose answer was lost, landing after a retry made its own.
+ * The keys other than `own` that hold this resource's create token and
+ * the public key state records, as a claimed key must: made by a create
+ * whose answer was lost, landing after a retry made its own.
  */
 const strays = Effect.fn(function* (recorded: Recorded, own: string | undefined) {
   if (recorded.attempt === undefined) return [];
   const description = attemptDescription(recorded.attempt);
   return (yield* SshKeyApi.all())
-    .filter((row) => row.description === description && row.sshKeyId !== own)
+    .filter(
+      (row) =>
+        row.description === description &&
+        row.publicKey === recorded.publicKey &&
+        row.sshKeyId !== own,
+    )
     .map((row) => row.sshKeyId);
 });
 

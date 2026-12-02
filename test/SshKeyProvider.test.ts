@@ -407,22 +407,26 @@ describe("SshKey interruptions", () => {
     }),
   );
 
-  test.provider("never claims a key holding the token with another public key", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      const pair = ed25519Pair();
-      once("sshKey.create", () => lost);
-      yield* Effect.flip(stack.deploy(declare({ key: given(pair) })));
-      const { attempt } = (yield* recorded(stack))!.attr;
-      fake.addKey("theirs", {
-        description: `alchemy-create-attempt/v1/${attempt}`,
-        publicKey: PUBLIC_KEY,
-      });
-      const key = yield* stack.deploy(declare({ key: given(pair) }));
-      expect(key.sshKeyId).toBe("key1");
-      // It holds this resource's token, so a lost create of this resource made it.
-      expect([...fake.keys.keys()]).toEqual(["key1"]);
-    }),
+  test.provider(
+    "never claims or deletes a key holding the token with another public key",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const pair = ed25519Pair();
+        once("sshKey.create", () => lost);
+        yield* Effect.flip(stack.deploy(declare({ key: given(pair) })));
+        const { attempt } = (yield* recorded(stack))!.attr;
+        fake.addKey("theirs", {
+          description: `alchemy-create-attempt/v1/${attempt}`,
+          publicKey: PUBLIC_KEY,
+        });
+        const key = yield* stack.deploy(declare({ key: given(pair) }));
+        expect(key.sshKeyId).toBe("key1");
+        // Nor deletes it, on deploy or on destroy.
+        expect([...fake.keys.keys()]).toEqual(["theirs", "key1"]);
+        yield* stack.destroy();
+        expect([...fake.keys.keys()]).toEqual(["theirs"]);
+      }),
   );
 
   test.provider("claims none of two keys holding the token", (stack) =>
@@ -489,32 +493,34 @@ describe("SshKey interruptions", () => {
   );
 
   /**
-   * Deploy `Deploy` after a first create whose answer was lost, and insert
-   * that create's row, with the pair generated first, once the retry has
-   * made its own.
+   * Deploy `Deploy` with a given pair after a first create whose answer
+   * was lost, and insert that create's row, which a retry sends again,
+   * once the retry has made its own. Returns the props.
    */
   const lateDuplicate = (stack: ScratchStack) =>
     Effect.gen(function* () {
+      const props = { key: given(ed25519Pair()) };
       let late: (() => unknown) | undefined;
       once("sshKey.create", (_body, _url, real) => {
         late = real;
         return lost;
       });
-      yield* Effect.flip(stack.deploy(declare()));
-      const key = yield* stack.deploy(declare());
+      yield* Effect.flip(stack.deploy(declare(props)));
+      const key = yield* stack.deploy(declare(props));
       expect(key.sshKeyId).toBe("key1");
       late!();
       expect(fake.keys.get("key2")).toMatchObject({
         description: fake.bodies("sshKey.create")[0].description,
       });
       fake.sent.length = 0;
+      return props;
     });
 
   test.provider("deletes a key a lost create made after its retry, on the next deploy", (stack) =>
     Effect.gen(function* () {
       reset();
-      yield* lateDuplicate(stack);
-      yield* stack.deploy(declare());
+      const props = yield* lateDuplicate(stack);
+      yield* stack.deploy(declare(props));
       expect([...fake.keys.keys()]).toEqual(["key1"]);
       expect(fake.writes()).toEqual(["sshKey.remove"]);
     }),
@@ -533,15 +539,37 @@ describe("SshKey interruptions", () => {
   test.provider("keeps a key a lost create made while a service uses it", (stack) =>
     Effect.gen(function* () {
       reset();
-      yield* lateDuplicate(stack);
+      const props = yield* lateDuplicate(stack);
       fake.addCompose("c1", { sourceType: "git", customGitSSHKeyId: "key2" });
-      const error = yield* Effect.flip(stack.deploy(declare()));
+      const error = yield* Effect.flip(stack.deploy(declare(props)));
       expect(error).toMatchObject({
         _tag: "Dokploy.SshKeyInUse",
         sshKeyId: "key2",
         composeIds: ["c1"],
       });
       expect([...fake.keys.keys()]).toEqual(["key1", "key2"]);
+    }),
+  );
+
+  test.provider("leaves a key an earlier attempt of a generated key made late", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      // The retry generates another pair than the lost create sent.
+      const earlier = ed25519Pair().publicKey;
+      once("sshKey.generate", (_body, _url, real) =>
+        ok({ ...(real().body as object), publicKey: earlier }),
+      );
+      let late: (() => unknown) | undefined;
+      once("sshKey.create", (_body, _url, real) => {
+        late = real;
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.deploy(declare());
+      late!();
+      expect(fake.keys.get("key2")).toMatchObject({ publicKey: earlier });
+      yield* stack.destroy();
+      expect([...fake.keys.keys()]).toEqual(["key2"]);
     }),
   );
 
