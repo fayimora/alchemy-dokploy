@@ -1,7 +1,10 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { isResolved } from "alchemy/Diff";
 import { Resource } from "alchemy/Resource";
-import { Effect, type Redacted } from "effect";
+import { Effect, Schema, type Redacted } from "effect";
+import { Present } from "./api/application.ts";
 import * as GitProviderApi from "./api/gitProvider.ts";
+import { query, whenNotFound } from "./api/operation.ts";
 import {
   checkOptionalText,
   checkSecret,
@@ -45,8 +48,9 @@ export interface GitLabConnectionAttributes extends ConnectionAttributes {
   redirectUri: string;
   groupName: string | null;
   /**
-   * Whether a person had completed the OAuth step in the dashboard, which
-   * stores the tokens, when the connection was last deployed.
+   * Whether Dokploy holds both OAuth tokens, which it stores once a person
+   * completes the OAuth step in the dashboard. Every deploy reads it, and
+   * a change is written to state.
    */
   configured: boolean;
 }
@@ -98,6 +102,38 @@ export interface DesiredGitLab {
   readonly groupName: string | null;
 }
 
+const NullOrString = Schema.NullOr(Schema.String);
+
+/**
+ * A GitLab connection with which OAuth tokens it holds, as present or
+ * not; the secret and the tokens themselves are dropped while decoding.
+ */
+const GitLabTokenRow = Schema.Struct({
+  gitlabId: Schema.String,
+  gitlabUrl: Schema.String,
+  gitlabInternalUrl: NullOrString,
+  applicationId: NullOrString,
+  redirectUri: NullOrString,
+  groupName: NullOrString,
+  hasAccessToken: Present,
+  hasRefreshToken: Present,
+  gitProviderId: Schema.String,
+  gitProvider: GitProviderApi.SharedRow,
+}).pipe(Schema.encodeKeys({ hasAccessToken: "accessToken", hasRefreshToken: "refreshToken" }));
+type GitLabTokenRow = typeof GitLabTokenRow.Type;
+
+const oneGitLab = (gitlabId: string) =>
+  Dokploy.gitlab.getGitlab({ gitlabId }).pipe(
+    query(
+      "gitlab.one",
+      GitLabTokenRow,
+      whenNotFound(
+        /^Gitlab Provider not found$/,
+        () => new GitProviderApi.GitConnectionNotFound({ provider: "gitlab", id: gitlabId }),
+      ),
+    ),
+  );
+
 // Dokploy sends the tokens it holds to these, so they never change in place.
 const AUTHORITY = ["url", "internalUrl", "applicationId"] as const;
 
@@ -145,14 +181,15 @@ export const GitLabConnectionProvider = () =>
       redirectUri: desired.redirectUri,
       groupName: desired.groupName,
     }),
-    read: (row: GitProviderApi.GitLabRow) => ({
+    read: (row: GitLabTokenRow) => ({
       url: row.gitlabUrl,
       internalUrl: row.gitlabInternalUrl,
       applicationId: row.applicationId,
       redirectUri: row.redirectUri,
       groupName: row.groupName === "" ? null : row.groupName,
     }),
-    extra: (row) => ({ configured: row.hasAccessToken }),
+    // As Dokploy's `haveGitlabRequirements`: a clone needs both tokens.
+    extra: (row) => ({ configured: row.hasAccessToken && row.hasRefreshToken }),
     replaces: (olds, news) =>
       AUTHORITY.some((key) => {
         const value = (news as Record<string, unknown>)[key];
@@ -169,7 +206,7 @@ export const GitLabConnectionProvider = () =>
     typedIdOf: (row) => row.gitlab?.gitlabId,
     create: (desired, name, authId) =>
       GitProviderApi.createGitLab({ ...writeOf(desired, name), authId }),
-    one: GitProviderApi.oneGitLab,
+    one: oneGitLab,
     write: (desired, name, ids) =>
       GitProviderApi.updateGitLab({
         ...writeOf(desired, name),

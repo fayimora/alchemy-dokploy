@@ -474,6 +474,46 @@ describe("GiteaConnection interruptions", () => {
     }),
   );
 
+  /** Drift detection of `stack`, with the providers the deploys use. */
+  const detect = (stack: ScratchStack) =>
+    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  test.provider("sees a field changed in the dashboard as drift, without secrets", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      expect((yield* detect(stack)).resources.Git?.action).toBe("unchanged");
+      fake.typed.gitea.get("gitea1")!.giteaUrl = "https://elsewhere.alchemy-test.invalid";
+      const drift = yield* detect(stack);
+      expect(drift.resources.Git).toMatchObject({
+        action: "drifted",
+        attr: { giteaId: "gitea1", url: "https://elsewhere.alchemy-test.invalid" },
+      });
+      expect(JSON.stringify(drift)).not.toContain(GIT_CANARY);
+    }),
+  );
+
+  test.provider("fails drift detection on a connection renamed in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.shared.get("gp-gitea1")!.name = "alchemy-test-renamed";
+      const error: any = yield* Effect.flip(detect(stack));
+      expect(error._tag).toBe("DriftResourceError");
+      expect(error.cause).toMatchObject({
+        _tag: "Dokploy.GitConnectionOwnershipChanged",
+        reason: "name",
+      });
+      fake.shared.get("gp-gitea1")!.name = markerOf(stack, "gp-gitea1");
+    }),
+  );
+
   test.provider("recreates nothing in drift repair, which cannot record the token", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -825,6 +865,25 @@ describe("GitLabConnection", () => {
         expect(resumed.gitlabId).toBe("gitlab1");
         fake.applications.delete("a1");
       }),
+  );
+
+  test.provider("writes configured once Dokploy holds both tokens", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(GitLabConnection("Git", gitlab()));
+      const row = fake.typed.gitlab.get("gitlab1")!;
+      // An access token alone does not make a connection Dokploy clones with.
+      row.accessToken = GIT_CANARY;
+      const half = yield* stack.deploy(GitLabConnection("Git", gitlab()));
+      expect(half.configured).toBe(false);
+      expect(fake.writes()).toEqual(["gitlab.create", "gitlab.update"]);
+      // The OAuth step in the dashboard stores both.
+      row.refreshToken = GIT_CANARY;
+      const configured = yield* stack.deploy(GitLabConnection("Git", gitlab()));
+      expect(configured).toMatchObject({ gitlabId: "gitlab1", configured: true });
+      expect(JSON.stringify(configured)).not.toContain(GIT_CANARY);
+      expect((yield* recorded(stack))!.attr.configured).toBe(true);
+    }),
   );
 
   test.provider("refuses a redirect URI with user info at plan", (stack) =>

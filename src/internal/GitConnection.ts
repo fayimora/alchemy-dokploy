@@ -364,7 +364,7 @@ export interface ConnectionKind<Props, Desired, Row extends TypedRow, F extends 
   readonly fields: (desired: Desired) => F;
   /** The managed fields the row holds. */
   readonly read: (row: Row) => F;
-  /** Attributes read from the row that no prop declares. */
+  /** Attributes read from the row that no prop declares; a change is written on deploy. */
   readonly extra?: (row: Row) => Record<string, unknown>;
   /**
    * Whether a connection made with the props `olds` must be replaced to
@@ -679,6 +679,9 @@ export const connectionProvider = <
         live === undefined ||
         live.gitProvider.name !== recorded.markerValue ||
         sameFields(kind.read(live), kind.fields(desired)).length > 0 ||
+        Object.entries(kind.extra?.(live) ?? {}).some(
+          ([key, value]) => (recorded as Record<string, unknown>)[key] !== value,
+        ) ||
         (yield* strays(recorded, gitProviderId)).length > 0;
       return drifted ? { action: "update" as const } : undefined;
     }),
@@ -689,12 +692,34 @@ export const connectionProvider = <
       const target = yield* Target;
       if (previous !== undefined) yield* target.bind((previous as unknown as Recorded).target);
       const recorded = output as unknown as Recorded | undefined;
-      const stamp = yield* target.bind(recorded?.target);
+      yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         const typedId = typedIdOf(recorded);
-        const kept = output as R["Attributes"];
-        if (typedId === undefined) return kept;
-        return (yield* exists(stamp, typedId)) ? kept : undefined;
+        const { gitProviderId } = recorded;
+        if (typedId === undefined || gitProviderId === undefined) return output as R["Attributes"];
+        // The live row, without secrets, so drift sees what changed in the
+        // dashboard; one no longer shown to be this resource's fails.
+        const live = yield* find(typedId);
+        if (live === undefined) return undefined;
+        if (!sameIdentity(live, gitProviderId)) {
+          return yield* new GitConnectionOwnershipChanged({
+            provider,
+            gitProviderId,
+            reason: "identity",
+          });
+        }
+        const expected = workloadMarker(yield* owner(fqn), "created", gitProviderId);
+        if (!witnessed(live.gitProvider.name, recorded, expected)) {
+          return yield* new GitConnectionOwnershipChanged({
+            provider,
+            gitProviderId,
+            reason: "name",
+          });
+        }
+        return {
+          ...recorded,
+          ...attributesOf({ typedId, gitProviderId }, kind.read(live), live, recorded.target),
+        } as R["Attributes"];
       }
       // With no state row, the engine admits a fresh declaration before it
       // records it, so its props are refused here and a URL with a
