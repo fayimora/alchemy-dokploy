@@ -578,6 +578,48 @@ describe("SshKey drift repair", () => {
       inPlan,
     );
 
+  /** Drift detection of `stack`, with the providers the deploys use. */
+  const detect = (stack: ScratchStack) =>
+    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  test.provider("sees a name changed in the dashboard, and writes it back", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      expect((yield* detect(stack)).resources.Deploy?.action).toBe("unchanged");
+      fake.keys.get("key1")!.name = "changed";
+      const drift = yield* detect(stack);
+      expect(drift.resources.Deploy).toMatchObject({
+        action: "drifted",
+        attr: { name: "changed" },
+      });
+      expect((yield* repair(stack)).resources.Deploy?.action).toBe("repaired");
+      expect(fake.keys.get("key1")).toMatchObject({ name: "alchemy-test-deploy" });
+    }),
+  );
+
+  for (const [change, reason] of [
+    [(row: Record<string, unknown>) => (row.description = "theirs"), "description"],
+    [(row: Record<string, unknown>) => (row.publicKey = ed25519Pair().publicKey), "publicKey"],
+  ] as const) {
+    test.provider(`fails on a key whose ${reason} is not this resource's`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        change(fake.keys.get("key1")!);
+        const error: any = yield* Effect.flip(detect(stack));
+        expect(error._tag).toBe("DriftResourceError");
+        expect(error.cause).toMatchObject({ _tag: "Dokploy.SshKeyOwnershipChanged", reason });
+      }),
+    );
+  }
+
   test.provider("creates nothing it cannot record, so a deploy makes one key", (stack) =>
     Effect.gen(function* () {
       reset();

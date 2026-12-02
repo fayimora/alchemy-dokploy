@@ -899,7 +899,23 @@ export const SshKeyProvider = () =>
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         if (recorded.sshKeyId === undefined) return output;
-        return (yield* keyExists(recorded)) ? recorded : undefined;
+        // The live row, so drift sees a changed name and repairs it.
+        const live = yield* findKey(recorded.sshKeyId);
+        if (live === undefined) return undefined;
+        const expected = workloadMarker(yield* currentOwner(fqn), "created", live.sshKeyId);
+        if (!witnessed(live.description, recorded, expected)) {
+          return yield* new SshKeyOwnershipChanged({
+            sshKeyId: live.sshKeyId,
+            reason: "description",
+          });
+        }
+        if (live.publicKey !== recorded.publicKey) {
+          return yield* new SshKeyOwnershipChanged({
+            sshKeyId: live.sshKeyId,
+            reason: "publicKey",
+          });
+        }
+        return { ...recorded, name: live.name };
       }
       // With no state row, the engine admits a fresh declaration before it
       // renders the plan, so its props are checked here: a private key in a
