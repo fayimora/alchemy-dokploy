@@ -1,0 +1,16 @@
+{
+  "operation": "user.get",
+  "variant": "after-cleanup",
+  "method": "GET",
+  "path": "/api/user.get",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 888468,
+  "kept": ["$[].name"],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "operation": "ai.update",
+  "variant": "mask",
+  "method": "POST",
+  "path": "/api/ai.update",
+  "request": {
+    "aiId": "amBLuGRQwlwTv8xYQPcPE",
+    "name": "alchemy-test-org-b-ai-6d750d20",
+    "apiUrl": "http://127.0.0.1:1/v1",
+    "apiKey": "********",
+    "model": "alchemy-test-model-2",
+    "isEnabled": true
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

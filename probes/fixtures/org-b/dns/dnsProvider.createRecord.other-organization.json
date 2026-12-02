@@ -1,0 +1,38 @@
+{
+  "operation": "dnsProvider.createRecord",
+  "variant": "other-organization",
+  "method": "POST",
+  "path": "/api/dnsProvider.createRecord",
+  "request": {
+    "type": "A",
+    "name": "alchemy-test",
+    "content": "192.0.2.10",
+    "ttl": 60,
+    "dnsProviderId": "eyZR_cqAoaUvhlypp4LC7",
+    "zoneId": "alchemy-test-zone"
+  },
+  "status": 401,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 181,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "You are not allowed to access this DNS provider",
+    "code": "UNAUTHORIZED",
+    "data": {
+      "code": "UNAUTHORIZED",
+      "httpStatus": 401,
+      "path": "dnsProvider.createRecord"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

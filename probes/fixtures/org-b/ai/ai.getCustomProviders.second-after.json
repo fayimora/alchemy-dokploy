@@ -1,0 +1,32 @@
+{
+  "operation": "ai.getCustomProviders",
+  "variant": "second-after",
+  "method": "GET",
+  "path": "/api/ai.getCustomProviders",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 72,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].name",
+    "$[].apiUrl"
+  ],
+  "sample": [
+    {
+      "name": "alchemy-test-org-b-allowed",
+      "apiUrl": "http://127.0.0.1:1/v1"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].name": "string",
+    "$[].apiUrl": "string"
+  }
+}

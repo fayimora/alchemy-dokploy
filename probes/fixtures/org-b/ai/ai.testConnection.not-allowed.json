@@ -1,0 +1,35 @@
+{
+  "operation": "ai.testConnection",
+  "variant": "not-allowed",
+  "method": "POST",
+  "path": "/api/ai.testConnection",
+  "request": {
+    "apiUrl": "http://127.0.0.1:1/blocked",
+    "apiKey": "",
+    "model": "alchemy-test-model"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 193,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Failed after 3 attempts. Last error: Cannot connect to API: bad port",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "ai.testConnection"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

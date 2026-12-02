@@ -1,0 +1,56 @@
+{
+  "operation": "dnsProvider.one",
+  "variant": "ovh",
+  "method": "GET",
+  "path": "/api/dnsProvider.one",
+  "request": {
+    "dnsProviderId": "jRQHvYB1Nl_kvmy1W91Wb"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 368,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.dnsProviderId",
+    "$.name",
+    "$.providerType",
+    "$.config",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "dnsProviderId": "jRQHvYB1Nl_kvmy1W91Wb",
+    "name": "alchemy-test-org-b-dns-ovh-aec119d3",
+    "providerType": "ovh",
+    "config": {
+      "zone": "alchemy-test.invalid",
+      "endpoint": "ovh-eu",
+      "consumerKey": "********",
+      "providerType": "ovh",
+      "applicationKey": "canary-<redacted>",
+      "applicationSecret": "********"
+    },
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "createdAt": "2026-12-02T15:13:20.943Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.dnsProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.config": "object",
+    "$.config.zone": "string",
+    "$.config.endpoint": "string",
+    "$.config.consumerKey": "string",
+    "$.config.providerType": "string",
+    "$.config.applicationKey": "string",
+    "$.config.applicationSecret": "string",
+    "$.organizationId": "string",
+    "$.createdAt": "string"
+  }
+}

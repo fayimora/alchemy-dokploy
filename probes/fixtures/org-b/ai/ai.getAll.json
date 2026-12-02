@@ -1,0 +1,42 @@
+{
+  "operation": "ai.getAll",
+  "method": "GET",
+  "path": "/api/ai.getAll",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 233,
+  "kept": [
+    "$[].aiId",
+    "$[].name",
+    "$[].apiUrl",
+    "$[].apiKey",
+    "$[].model",
+    "$[].isEnabled",
+    "$[].organizationId",
+    "$[].createdAt"
+  ],
+  "sample": [
+    {
+      "aiId": "amBLuGRQwlwTv8xYQPcPE",
+      "name": "alchemy-test-org-b-ai-6d750d20",
+      "apiUrl": "http://127.0.0.1:1/v1",
+      "model": "alchemy-test-model",
+      "isEnabled": true,
+      "organizationId": "Q0rhyolKxNbedLPQkai8I",
+      "createdAt": "2026-12-02T15:12:12.890Z"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].aiId": "string",
+    "$[].name": "string",
+    "$[].apiUrl": "string",
+    "$[].model": "string",
+    "$[].isEnabled": "boolean",
+    "$[].organizationId": "string",
+    "$[].createdAt": "string"
+  }
+}

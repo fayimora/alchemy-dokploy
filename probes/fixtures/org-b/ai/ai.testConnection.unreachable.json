@@ -1,0 +1,35 @@
+{
+  "operation": "ai.testConnection",
+  "variant": "unreachable",
+  "method": "POST",
+  "path": "/api/ai.testConnection",
+  "request": {
+    "apiUrl": "http://192.0.2.10/v1",
+    "apiKey": "canary-<redacted>",
+    "model": "alchemy-test-model"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 259,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Failed after 3 attempts. Last error: Cannot connect to API: Connect Timeout Error (attempted address: 192.0.2.10:80, timeout: 10000ms)",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "ai.testConnection"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

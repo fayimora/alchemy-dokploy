@@ -1,0 +1,61 @@
+{
+  "operation": "ai.saveCustomProviders",
+  "variant": "bad-url",
+  "method": "POST",
+  "path": "/api/ai.saveCustomProviders",
+  "request": {
+    "providers": [
+      {
+        "name": "alchemy-test-org-b-bad",
+        "apiUrl": "not a url"
+      }
+    ]
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 344,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "ai.saveCustomProviders",
+      "zodError": {
+        "fieldErrors": {
+          "providers": ["Please enter a valid URL"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.providers": "array",
+    "$.data.zodError.fieldErrors.providers[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].format": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

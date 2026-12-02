@@ -1,0 +1,87 @@
+{
+  "part": "dns",
+  "date": "2026-12-02",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "DNS-1",
+      "claim": "DNS providers (router `dnsProvider`, five types) exist in v0.31.4 and answer an owner key without a license.",
+      "verdict": "confirmed",
+      "evidence": "Creates: cloudflare 200 with an object after 0.1 s (`dns/dnsProvider.create.cloudflare.json`); route53 200 with an object after 0.1 s (`dns/dnsProvider.create.route53.json`); porkbun 200 with an object after 0.1 s (`dns/dnsProvider.create.porkbun.json`); infomaniak 200 with an object after 0.1 s (`dns/dnsProvider.create.infomaniak.json`); ovh 200 with an object after 0.1 s (`dns/dnsProvider.create.ovh.json`). `dnsProvider.all` 200 with an array of 6 (`dns/dnsProvider.all.json`); `dnsProvider.one` 200 with an object (`dns/dnsProvider.one.json`). No license is installed; from source the router checks the `dnsProvider` permission, which owners and admins hold."
+    },
+    {
+      "id": "DNS-2",
+      "claim": "`dnsProvider.create` needs `name` (letters, digits, `-` and `_`, unique per organization) and a typed `config`, and answers the row with its id and a masked config; a duplicate name is a 500 quoting the failed SQL, not the 409 the code means to send; unknown config keys are dropped, so only `name` can hold a marker.",
+      "verdict": "confirmed",
+      "evidence": "With no fields: 400 `Input validation failed`, failing `name`, `config` (`dns/dnsProvider.create.missing-fields.json`). A name with spaces: 400 `Input validation failed`, failing `name` (`dns/dnsProvider.create.bad-name.json`). Each create answered the row, keys `dnsProviderId`, `name`, `providerType`, `config`, `organizationId`, `createdAt`. A config with an extra `note` key: 200 with an object, `note` kept: no (`dns/dnsProvider.create.extra-config-field.json`); the `apiToken` sent there was `********` and was stored as is, since a new row has nothing to merge it with. The same name again: 500 `Failed query: insert into \"dns_provider\" (\"dnsProviderId\", \"name\", \"providerType\", \"config\", \"organizationId\", \"createdAt\") values ($1, $2, $3, $4, $5, $6) retu…` (`dns/dnsProvider.create.duplicate-name.json`)."
+    },
+    {
+      "id": "DNS-3",
+      "claim": "DNS reads mask the secret config fields as `********` and return the other credential fields in plain text: Route 53's access key id, Porkbun's API key and OVH's application key. A create that fails on the unique name answers a 500 whose message lists the query parameters, the secret included.",
+      "verdict": "confirmed",
+      "evidence": "Answers that held each made-up value: cloudflare apiToken: `dnsProvider.create`; route53 secretAccessKey: none; porkbun secretApiKey: none; infomaniak apiToken: none; ovh applicationSecret: none; ovh consumerKey: none; route53 accessKeyId: `dnsProvider.create`, `dnsProvider.all`, `dnsProvider.one`; porkbun apiKey: `dnsProvider.create`, `dnsProvider.all`, `dnsProvider.one`; ovh applicationKey: `dnsProvider.create`, `dnsProvider.all`, `dnsProvider.one`. The Cloudflare token reached a `dnsProvider.create` answer through the duplicate-name 500 (`dns/dnsProvider.create.duplicate-name.json`): its message holds the token: yes. `dnsProvider.one` config for Cloudflare: `{\"apiToken\":\"********\",\"providerType\":\"cloudflare\"}` (`dns/dnsProvider.one.json`). From source the masked fields are `apiToken` (Cloudflare, Infomaniak), `secretAccessKey` (Route 53), `secretApiKey` (Porkbun), `applicationSecret` and `consumerKey` (OVH); the config column is plain `jsonb`, not encrypted."
+    },
+    {
+      "id": "DNS-4",
+      "claim": "`dnsProvider.update` is a full write of `name` and `config` that answers the masked row; `********` keeps a stored secret of the same type and is refused with a new type; made-up credentials are stored without contacting the provider; an update that fails on the unique name answers a 500 that quotes the stored secret, even when the caller sent `********`.",
+      "verdict": "confirmed",
+      "evidence": "With `name` only: 400 `Input validation failed`, failing `config` (`dns/dnsProvider.update.name-only.json`). With `apiToken` `********`: 200 with an object after 0.1 s, name now `alchemy-test-org-b-dns-cloudflare-9795429d-renamed` (`dns/dnsProvider.update.mask.json`). Another type with `********`: 400 `Credentials must be re-entered when changing the provider type` (`dns/dnsProvider.update.type-change-with-mask.json`). A new made-up token: 200 with an object after 0.1 s (`dns/dnsProvider.update.new-token.json`). Another row's name: 500 `Failed query: update \"dns_provider\" set \"name\" = $1, \"providerType\" = $2, \"config\" = $3 where \"dns_provider\".\"dnsProviderId\" = $4 returning \"dnsProviderId\", \"na…` (`dns/dnsProvider.update.duplicate-name.json`). An id that does not exist: 404 `DNS provider not found` (`dns/dnsProvider.update.not-found.json`). Creates took at most 0.1 s. A read cannot show whether `********` kept the old token, since it is masked either way, but the name clash does: it sent `********`, and its 500 message holds the token stored by the previous update: yes."
+    },
+    {
+      "id": "DNS-5",
+      "claim": "DNS records are not Dokploy rows: `createRecord`, `updateRecord`, `deleteRecord`, `listZones` and `listRecords` validate the input, refuse a missing provider row, then call the provider's API.",
+      "verdict": "confirmed",
+      "evidence": "`createRecord` with no fields: 400 `Input validation failed`, failing `type`, `name`, `content`, `dnsProviderId`, `zoneId` (`dns/dnsProvider.createRecord.missing-fields.json`); with type `BOGUS`: 400 `Input validation failed`, failing `type` (`dns/dnsProvider.createRecord.bad-type.json`); for a provider id that does not exist: 404 `DNS provider not found` (`dns/dnsProvider.createRecord.not-found.json`); `updateRecord` 404 `DNS provider not found` (`dns/dnsProvider.updateRecord.not-found.json`); `deleteRecord` 404 `DNS provider not found` (`dns/dnsProvider.deleteRecord.not-found.json`); `listZones` 404 `DNS provider not found` (`dns/dnsProvider.listZones.not-found.json`); `listRecords` 404 `DNS provider not found` (`dns/dnsProvider.listRecords.not-found.json`); `testConnection` with neither config nor id: 400 `Provide a config or a dnsProviderId to test` (`dns/dnsProvider.testConnection.empty.json`). From source: record types are A, AAAA, CNAME, MX, TXT, NS, SRV, CAA and PTR; a record answer is the provider's record mapped to `{id, type, name, content, ttl, proxied}`; `deleteRecord` answers `true`. Each provider's API host is fixed in Dokploy's code, so a call through a stored row would send the made-up credentials to the real service; the probe makes none. No Dokploy table references a DNS provider or record (a domain does not name one), so nothing blocks a delete and nothing cascades from a record."
+    },
+    {
+      "id": "DNS-6",
+      "claim": "`dnsProvider.remove` answers `true` and contacts nothing; a second remove is a 404.",
+      "verdict": "confirmed",
+      "evidence": "`dnsProvider.remove`: 200 with `true` (`dns/dnsProvider.remove.json`); `dnsProvider.one` then 404 `DNS provider not found` (`dns/dnsProvider.one.after-remove.json`); again: 404 `DNS provider not found` (`dns/dnsProvider.remove.not-found.json`). From source the handler deletes the row only, so records made through it stay in the provider's zone."
+    },
+    {
+      "id": "DNS-7",
+      "claim": "DNS providers belong to one organization: names are unique per organization only, another organization's key cannot read or use them (refused before any provider call), and deleting the organization deletes them.",
+      "verdict": "confirmed",
+      "evidence": "A key for a second organization: `dnsProvider.all` listed the first organization's row: no (`dns/dnsProvider.all.second.json`); `dnsProvider.one` on it 401 `You are not allowed to access this DNS provider` (`dns/dnsProvider.one.other-organization.json`); `createRecord` through it 401 `You are not allowed to access this DNS provider` (`dns/dnsProvider.createRecord.other-organization.json`); `listZones` 401 `You are not allowed to access this DNS provider` (`dns/dnsProvider.listZones.other-organization.json`). A row there with the name of a first-organization row: 200 with an object (`dns/dnsProvider.create.second-same-name.json`). The admin key's `dnsProvider.one` on that row: 401 `You are not allowed to access this DNS provider` (`dns/dnsProvider.one.admin-on-second-organization.json`). After `organization.delete` (200 with an array of 0): 404 `DNS provider not found` (`dns/dnsProvider.one.after-organization-delete.json`). A row in another organization answers 401, a missing one 404, so the status tells a caller the id exists."
+    }
+  ],
+  "sections": [
+    {
+      "name": "DNS providers and records",
+      "items": [
+        {
+          "topic": "Calls that reach the DNS provider",
+          "evidence": "From source: `testConnection`, `listZones`, `listRecords`, `createRecord`, `updateRecord` and `deleteRecord`. Create, update, remove and the reads do not. Their behaviour with made-up credentials (the provider's refusal, the error text Dokploy passes on) was not checked live, because the provider hosts cannot be pointed at a local address."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "ai.getAll",
+    "dnsProvider.all",
+    "dnsProvider.create",
+    "dnsProvider.createRecord",
+    "dnsProvider.deleteRecord",
+    "dnsProvider.listRecords",
+    "dnsProvider.listZones",
+    "dnsProvider.one",
+    "dnsProvider.remove",
+    "dnsProvider.testConnection",
+    "dnsProvider.update",
+    "dnsProvider.updateRecord",
+    "organization.all",
+    "organization.create",
+    "organization.delete",
+    "project.all",
+    "server.all",
+    "sshKey.all",
+    "tag.all",
+    "telemetryProvider.all",
+    "user.createApiKey",
+    "user.deleteApiKey",
+    "user.get",
+    "vaultProvider.all"
+  ],
+  "cleanup": "Rows named `alchemy-test-org-b-*` left: `project.all` 0, `tag.all` 0, `ai.getAll` 0, `dnsProvider.all` 0, `vaultProvider.all` 0, `telemetryProvider.all` 0, `server.all` 0, `sshKey.all` 0, `organization.all` 0, `user.get apiKeys` 0 (`dns/*.after-cleanup.json`). The final sweep removed 5 DNS provider(s). The admin key still reads `user.get` in its organization: yes."
+}

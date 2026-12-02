@@ -1,0 +1,52 @@
+{
+  "operation": "dnsProvider.create",
+  "variant": "infomaniak",
+  "method": "POST",
+  "path": "/api/dnsProvider.create",
+  "request": {
+    "name": "alchemy-test-org-b-dns-infomaniak-e6a482f1",
+    "config": {
+      "providerType": "infomaniak",
+      "apiToken": "canary-<redacted>"
+    }
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 262,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.dnsProviderId",
+    "$.name",
+    "$.providerType",
+    "$.config",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "dnsProviderId": "s6gyKLZiZ7BVjuO3jK8_b",
+    "name": "alchemy-test-org-b-dns-infomaniak-e6a482f1",
+    "providerType": "infomaniak",
+    "config": {
+      "apiToken": "********",
+      "providerType": "infomaniak"
+    },
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "createdAt": "2026-12-02T15:13:20.843Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.dnsProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.config": "object",
+    "$.config.apiToken": "string",
+    "$.config.providerType": "string",
+    "$.organizationId": "string",
+    "$.createdAt": "string"
+  }
+}

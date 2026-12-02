@@ -1,0 +1,25 @@
+{
+  "operation": "ai.getAll",
+  "variant": "second",
+  "method": "GET",
+  "path": "/api/ai.getAll",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": [
+    "$[].aiId",
+    "$[].name",
+    "$[].apiUrl",
+    "$[].apiKey",
+    "$[].model",
+    "$[].isEnabled",
+    "$[].organizationId",
+    "$[].createdAt"
+  ],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "operation": "ai.update",
+  "variant": "url-with-mask",
+  "method": "POST",
+  "path": "/api/ai.update",
+  "request": {
+    "aiId": "amBLuGRQwlwTv8xYQPcPE",
+    "name": "alchemy-test-org-b-ai-6d750d20",
+    "apiUrl": "http://127.0.0.1:1/v2",
+    "apiKey": "********",
+    "model": "alchemy-test-model",
+    "isEnabled": true
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 173,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Changing the API URL requires entering the API key again",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "ai.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

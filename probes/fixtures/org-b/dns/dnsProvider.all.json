@@ -1,0 +1,43 @@
+{
+  "operation": "dnsProvider.all",
+  "method": "GET",
+  "path": "/api/dnsProvider.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1749,
+  "kept": [
+    "$[].dnsProviderId",
+    "$[].name",
+    "$[].providerType",
+    "$[].config",
+    "$[].organizationId",
+    "$[].createdAt"
+  ],
+  "sample": [
+    {
+      "dnsProviderId": "eyZR_cqAoaUvhlypp4LC7",
+      "name": "alchemy-test-org-b-dns-cloudflare-9795429d",
+      "providerType": "cloudflare",
+      "config": {
+        "apiToken": "********",
+        "providerType": "cloudflare"
+      },
+      "organizationId": "Q0rhyolKxNbedLPQkai8I",
+      "createdAt": "2026-12-02T15:13:20.542Z"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].dnsProviderId": "string",
+    "$[].name": "string",
+    "$[].providerType": "string",
+    "$[].config": "object",
+    "$[].config.apiToken": "string",
+    "$[].config.providerType": "string",
+    "$[].organizationId": "string",
+    "$[].createdAt": "string"
+  }
+}

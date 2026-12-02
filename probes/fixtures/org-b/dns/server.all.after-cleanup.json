@@ -1,0 +1,16 @@
+{
+  "operation": "server.all",
+  "variant": "after-cleanup",
+  "method": "GET",
+  "path": "/api/server.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$[].name"],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

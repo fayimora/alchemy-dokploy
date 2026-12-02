@@ -1,0 +1,61 @@
+{
+  "operation": "user.createApiKey",
+  "variant": "second",
+  "method": "POST",
+  "path": "/api/user.createApiKey",
+  "request": {
+    "name": "alchemy-test-org-b-key-dfc7bc3a",
+    "metadata": {
+      "organizationId": "45Fo6P8ugeK8KU4GhSBE0"
+    },
+    "rateLimitEnabled": false
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 590,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.id",
+    "$.name",
+    "$.enabled",
+    "$.rateLimitEnabled",
+    "$.expiresAt"
+  ],
+  "sample": {
+    "id": "CuZbpGGw1XcCxkhk4Mpsw1sgrElB8ZlI",
+    "name": "alchemy-test-org-b-key-dfc7bc3a",
+    "enabled": true,
+    "rateLimitEnabled": false,
+    "expiresAt": null
+  },
+  "fields": {
+    "$": "object",
+    "$.configId": "string",
+    "$.name": "string",
+    "$.start": "string",
+    "$.referenceId": "string",
+    "$.prefix": "null",
+    "$.key": "string",
+    "$.refillInterval": "null",
+    "$.refillAmount": "null",
+    "$.lastRefillAt": "null",
+    "$.enabled": "boolean",
+    "$.rateLimitEnabled": "boolean",
+    "$.rateLimitTimeWindow": "number",
+    "$.rateLimitMax": "number",
+    "$.requestCount": "number",
+    "$.remaining": "null",
+    "$.lastRequest": "null",
+    "$.expiresAt": "null",
+    "$.createdAt": "string",
+    "$.updatedAt": "string",
+    "$.permissions": "null",
+    "$.metadata": "null",
+    "$.id": "string"
+  }
+}

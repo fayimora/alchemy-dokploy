@@ -1,0 +1,55 @@
+{
+  "operation": "dnsProvider.create",
+  "variant": "route53",
+  "method": "POST",
+  "path": "/api/dnsProvider.create",
+  "request": {
+    "name": "alchemy-test-org-b-dns-route53-47f4bd4d",
+    "config": {
+      "providerType": "route53",
+      "accessKeyId": "canary-<redacted>",
+      "secretAccessKey": "canary-<redacted>"
+    }
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 300,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.dnsProviderId",
+    "$.name",
+    "$.providerType",
+    "$.config",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "dnsProviderId": "tdy4xSLB0B6vBYyqrPtQ3",
+    "name": "alchemy-test-org-b-dns-route53-47f4bd4d",
+    "providerType": "route53",
+    "config": {
+      "accessKeyId": "canary-<redacted>",
+      "providerType": "route53",
+      "secretAccessKey": "********"
+    },
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "createdAt": "2026-12-02T15:13:20.646Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.dnsProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.config": "object",
+    "$.config.accessKeyId": "string",
+    "$.config.providerType": "string",
+    "$.config.secretAccessKey": "string",
+    "$.organizationId": "string",
+    "$.createdAt": "string"
+  }
+}

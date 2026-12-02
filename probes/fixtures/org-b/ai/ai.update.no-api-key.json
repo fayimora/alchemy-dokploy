@@ -1,0 +1,37 @@
+{
+  "operation": "ai.update",
+  "variant": "no-api-key",
+  "method": "POST",
+  "path": "/api/ai.update",
+  "request": {
+    "aiId": "amBLuGRQwlwTv8xYQPcPE",
+    "name": "alchemy-test-org-b-ai-6d750d20",
+    "apiUrl": "http://127.0.0.1:1/v1",
+    "model": "alchemy-test-model",
+    "isEnabled": true
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 696,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Failed query: insert into \"ai\" (\"aiId\", \"name\", \"apiUrl\", \"apiKey\", \"model\", \"isEnabled\", \"organizationId\", \"createdAt\") values ($1, $2, $3, default, $4, $5, $6, $7) on conflict (\"aiId\") do update set \"aiId\" = $8, \"name\" = $9, \"apiUrl\" = $10, \"model\" = $11, \"isEnabled\" = $12\nparams: amBLuGRQwlwTv8xYQPcPE,alchemy-test-org-b-ai-6d750d20,http://127.0.0.1:1/v1,alchemy-test-model,true,Q0rhyolKxNbedLPQkai8I,2026-12-02T15:12:13.740Z,amBLuGRQwlwTv8xYQPcPE,alchemy-test-org-b-ai-6d750d20,http://127.0.0.1:1/v1,alchemy-test-model,true",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "ai.update"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

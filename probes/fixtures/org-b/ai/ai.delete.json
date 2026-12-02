@@ -1,0 +1,17 @@
+{
+  "operation": "ai.delete",
+  "method": "POST",
+  "path": "/api/ai.delete",
+  "request": {
+    "aiId": "amBLuGRQwlwTv8xYQPcPE"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

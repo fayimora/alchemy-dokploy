@@ -1,0 +1,22 @@
+{
+  "operation": "ai.create",
+  "variant": "allowed-trailing-slash",
+  "method": "POST",
+  "path": "/api/ai.create",
+  "request": {
+    "name": "alchemy-test-org-b-ai-second-7e6c114c-slash",
+    "apiUrl": "http://127.0.0.1:1/v1/",
+    "apiKey": "",
+    "model": "alchemy-test-model",
+    "isEnabled": true
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

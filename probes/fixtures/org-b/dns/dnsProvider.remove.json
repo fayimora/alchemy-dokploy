@@ -1,0 +1,17 @@
+{
+  "operation": "dnsProvider.remove",
+  "method": "POST",
+  "path": "/api/dnsProvider.remove",
+  "request": {
+    "dnsProviderId": "tdy4xSLB0B6vBYyqrPtQ3"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

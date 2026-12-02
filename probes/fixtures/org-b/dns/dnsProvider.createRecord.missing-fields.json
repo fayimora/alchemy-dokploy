@@ -1,0 +1,69 @@
+{
+  "operation": "dnsProvider.createRecord",
+  "variant": "missing-fields",
+  "method": "POST",
+  "path": "/api/dnsProvider.createRecord",
+  "request": {},
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1297,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "dnsProvider.createRecord",
+      "zodError": {
+        "fieldErrors": {
+          "type": [
+            "Invalid option: expected one of \"A\"|\"AAAA\"|\"CNAME\"|\"MX\"|\"TXT\"|\"NS\"|\"SRV\"|\"CAA\"|\"PTR\""
+          ],
+          "name": ["Invalid input: expected string, received undefined"],
+          "content": ["Invalid input: expected string, received undefined"],
+          "dnsProviderId": ["Invalid input: expected string, received undefined"],
+          "zoneId": ["Invalid input: expected string, received undefined"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.type": "array",
+    "$.data.zodError.fieldErrors.type[]": "string",
+    "$.data.zodError.fieldErrors.name": "array",
+    "$.data.zodError.fieldErrors.name[]": "string",
+    "$.data.zodError.fieldErrors.content": "array",
+    "$.data.zodError.fieldErrors.content[]": "string",
+    "$.data.zodError.fieldErrors.dnsProviderId": "array",
+    "$.data.zodError.fieldErrors.dnsProviderId[]": "string",
+    "$.data.zodError.fieldErrors.zoneId": "array",
+    "$.data.zodError.fieldErrors.zoneId[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].values": "array",
+    "$.issues[].values[]": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

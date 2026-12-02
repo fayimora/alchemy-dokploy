@@ -1,0 +1,108 @@
+{
+  "part": "ai",
+  "date": "2026-12-02",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "AI-1",
+      "claim": "AI providers (router `ai`) exist in v0.31.4 and answer an owner key without a license.",
+      "verdict": "confirmed",
+      "evidence": "`ai.create` 200 with an array of 0 (`ai/ai.create.json`), `ai.getAll` 200 with an array of 1 (`ai/ai.getAll.json`), `ai.one` 200 with an object (`ai/ai.one.json`), `ai.getEnabledProviders` 200 with an array of 1 (`ai/ai.getEnabledProviders.created.json`), `ai.getCustomProviders` 200 with an array of 0 (`ai/ai.getCustomProviders.admin.json`). No license is installed on the instance. From source every operation checks the `ai` permission, which owners and admins hold on every instance; `saveCustomProviders` needs the owner or admin role."
+    },
+    {
+      "id": "AI-2",
+      "claim": "`ai.create` requires `name`, `apiUrl`, `apiKey` (may be empty), `model` and `isEnabled` and answers no id; the row is found by name in `ai.getAll`; names are not unique and there is no field for a marker besides `name`.",
+      "verdict": "confirmed",
+      "evidence": "With no fields: 400 `Input validation failed`, failing `name`, `apiUrl`, `apiKey`, `model`, `isEnabled` (`ai/ai.create.missing-fields.json`). With all five: 200 with an array of 0 after 0.1 s, body keys none, an `aiId` in it: no (`ai/ai.create.json`). `ai.getAll` listed the row by its name with keys `aiId`, `name`, `apiUrl`, `model`, `isEnabled`, `organizationId`, `createdAt` (`ai/ai.getAll.json`). A second create with the same name and an empty `apiKey`: 200 with an array of 0 (`ai/ai.create.duplicate-name-empty-key.json`); rows with that name afterwards: 2. The row has no description or label; `name`, `model` and `apiUrl` are the strings the caller chooses."
+    },
+    {
+      "id": "AI-3",
+      "claim": "No AI read returns the API key: `ai.one` masks it as `********`, `ai.getAll` and `ai.getEnabledProviders` leave it out.",
+      "verdict": "confirmed",
+      "evidence": "`ai.one` `apiKey`: `********` (`ai/ai.one.json`); `ai.getAll` rows have an `apiKey` key: no (`ai/ai.getAll.json`); `ai.getEnabledProviders` keys `aiId`, `name`, `model` (`ai/ai.getEnabledProviders.created.json`); answers that held the made-up key: none. From source the key column is plain text, not encrypted."
+    },
+    {
+      "id": "AI-4",
+      "claim": "`ai.update` is a full write: a call without `apiKey` fails with a database error (500), `********` keeps the stored key unless `apiUrl` changes, the answer is not the row, and nothing contacts the provider.",
+      "verdict": "confirmed",
+      "evidence": "With `name` only: 500 `Failed query: insert into \"ai\" (\"aiId\", \"name\", \"apiUrl\", \"apiKey\", \"model\", \"isEnabled\", \"organizationId\", \"createdAt\") values ($1, $2, default, default, defau…` (`ai/ai.update.name-only.json`); read back, name `alchemy-test-org-b-ai-6d750d20`. With every field but `apiKey`: 500 `Failed query: insert into \"ai\" (\"aiId\", \"name\", \"apiUrl\", \"apiKey\", \"model\", \"isEnabled\", \"organizationId\", \"createdAt\") values ($1, $2, $3, default, $4, $5, $6…` (`ai/ai.update.no-api-key.json`). With `apiKey` `********` and a new model: 200 with an array of 0 after 0.1 s, body keys none (`ai/ai.update.mask.json`); model read back `alchemy-test-model-2`. A new `apiUrl` with `********`: 400 `Changing the API URL requires entering the API key again` (`ai/ai.update.url-with-mask.json`). A new key and `isEnabled` false: 200 with an array of 0 (`ai/ai.update.new-key-disabled.json`); `ai.one` then `isEnabled` `false`, `apiKey` `********` (`ai/ai.one.after-update.json`); still listed by `ai.getEnabledProviders`: no. An id that does not exist: 404 `AI settings not found` (`ai/ai.update.not-found.json`). From source, update runs an insert with `on conflict do update`, so every NOT NULL column of the insert must be sent, and a missing `apiKey` becomes undefined."
+    },
+    {
+      "id": "AI-7",
+      "claim": "Create and update store the URL and key without contacting the provider; `testConnection` and `getModels` call it and, with an unreachable URL, fail with the connection error rather than hang.",
+      "verdict": "confirmed",
+      "evidence": "`ai.create` answered after 0.1 s and the masked `ai.update` after 0.1 s, both with `apiUrl` on a closed port. `ai.testConnection` to the closed port: 400 `Failed after 3 attempts. Last error: Cannot connect to API: bad port` after 6.1 s (`ai/ai.testConnection.refused.json`); to `192.0.2.10`: 400 `Failed after 3 attempts. Last error: Cannot connect to API: Connect Timeout Error (attempted address: 192.0.2.10:80, timeout: 10000ms)` after 37.6 s (`ai/ai.testConnection.unreachable.json`). `ai.getModels` with `aiId` and `apiKey` `********`, which sends the stored key: 400 `fetch failed` after 0.2 s (`ai/ai.getModels.stored-key.json`); with a made-up key to `192.0.2.10`: 400 `fetch failed` after 10.6 s (`ai/ai.getModels.unreachable.json`). `ai.analyzeLogs` on the disabled row: 400 `AI provider is not enabled` (`ai/ai.analyzeLogs.disabled.json`). Answers that held the first made-up key: none; the second: none. From source, `getModels` goes through Dokploy's `providerFetch` (a 15 s timeout, though the connection gives up first, after 10 s; private addresses are blocked only on Cloud) and `testConnection`, `analyzeLogs` and `suggest` through the AI SDK's `generateText`."
+    },
+    {
+      "id": "AI-5",
+      "claim": "`ai.delete` answers `true`; nothing references an AI provider, so nothing refuses or cascades; a second delete is a 404.",
+      "verdict": "confirmed",
+      "evidence": "`ai.delete`: 200 with `true` (`ai/ai.delete.json`); `ai.one` then 404 `AI settings not found` (`ai/ai.one.after-delete.json`); again: 404 `AI settings not found` (`ai/ai.delete.not-found.json`). From source no table has a foreign key to `ai`, and `ai.deploy` turns a suggestion into a Compose service without a link to the provider."
+    },
+    {
+      "id": "AI-6",
+      "claim": "AI providers belong to one organization: another organization's key neither lists, reads nor updates them.",
+      "verdict": "confirmed",
+      "evidence": "A key for a second organization: `ai.getAll` listed the first organization's row: no (`ai/ai.getAll.second.json`); `ai.one` on it 404 `AI settings not found` (`ai/ai.one.other-organization.json`); `ai.update` on it 404 `AI settings not found` (`ai/ai.update.other-organization.json`). The admin key's `ai.getAll` listed the second organization's row: no. A row in another organization answers 404, the same as a missing one. From source each row carries `organizationId` with a foreign key that cascades on organization delete."
+    },
+    {
+      "id": "ALLOW-1",
+      "claim": "The AI provider allowlist is one list per organization, kept in the organization row's `metadata`: `ai.getCustomProviders` reads it, `ai.saveCustomProviders` replaces it whole and answers the list, and `[]` empties it; no license is needed.",
+      "verdict": "confirmed",
+      "evidence": "The admin organization's list before: 200 with an array of 0 (`ai/ai.getCustomProviders.admin.json`). The second organization's list before: 200 with an array of 0 (`ai/ai.getCustomProviders.second-before.json`). `ai.saveCustomProviders` with one entry: 200 with an array of 1 (`ai/ai.saveCustomProviders.second.json`); read back as a list of 1 (`ai/ai.getCustomProviders.second-after.json`). The admin organization's list after it is unchanged: yes. `organization.one` for the second organization: `metadata` is a string holding `aiProviders` and the URL: yes (`ai/organization.one.second-with-allowlist.json`). Saving another one-entry list left a list of 1, the new entry (`ai/ai.getCustomProviders.second-replaced.json`). An entry whose `apiUrl` is not a URL: 400 `Input validation failed`, failing `providers` (`ai/ai.saveCustomProviders.bad-url.json`). `[]`: 200 with an array of 0 (`ai/ai.saveCustomProviders.empty.json`); read back as a list of 0. There is no delete operation; `[]` is the empty state, and an empty list allows every URL."
+    },
+    {
+      "id": "ALLOW-2",
+      "claim": "A non-empty allowlist refuses `ai.create` and `ai.update` with an `apiUrl` not on it (a trailing slash is ignored), including an unchanged URL on an older row; rows made before it stay, and `testConnection` is not checked against it.",
+      "verdict": "confirmed",
+      "evidence": "With `http://127.0.0.1:1/v1` allowed: a create with another URL 403 `This API URL is not in your organization's allowed AI providers` (`ai/ai.create.not-allowed.json`); with the allowed URL and a trailing slash 200 with an array of 0 (`ai/ai.create.allowed-trailing-slash.json`). A row made before the list, on the other URL: `ai.one` 200 with an object; `ai.update` sending its own URL again 403 `This API URL is not in your organization's allowed AI providers` (`ai/ai.update.not-allowed-existing-row.json`); `ai.testConnection` on that URL 400 `Failed after 3 attempts. Last error: Cannot connect to API: bad port` after 6.1 s (`ai/ai.testConnection.not-allowed.json`). After `[]`, a create on that URL: 200 with an array of 0 (`ai/ai.create.after-allowlist-cleared.json`). The admin organization's list was never written: the probe client refuses `ai.saveCustomProviders` with the admin key."
+    }
+  ],
+  "sections": [
+    {
+      "name": "AI providers",
+      "items": [
+        {
+          "topic": "Organization delete",
+          "evidence": "`organization.delete` of the second organization: 200 with an array of 0. No key can read its AI rows afterwards, so the cascade is from source (`organizationId` references `organization.id` on delete cascade); the allowlist goes with the organization row."
+        },
+        {
+          "topic": "The API key in a query string",
+          "evidence": "`ai.getModels` is a GET, in Dokploy and in the SDK, so the API key it takes travels in the URL's query string (`ai/ai.getModels.stored-key.json`, `ai/ai.getModels.unreachable.json`), where proxies and access logs keep it. Sending `********` with `aiId` avoids that: Dokploy then uses the stored key."
+        },
+        {
+          "topic": "Operations not called",
+          "evidence": "`ai.suggest` and `ai.analyzeLogs` on an enabled row call the model; `ai.deploy` creates a Compose service from a suggestion and does not call the provider. They need a model endpoint and were left out."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "ai.analyzeLogs",
+    "ai.create",
+    "ai.delete",
+    "ai.getAll",
+    "ai.getCustomProviders",
+    "ai.getEnabledProviders",
+    "ai.getModels",
+    "ai.one",
+    "ai.saveCustomProviders",
+    "ai.testConnection",
+    "ai.update",
+    "dnsProvider.all",
+    "organization.all",
+    "organization.create",
+    "organization.delete",
+    "organization.one",
+    "project.all",
+    "server.all",
+    "sshKey.all",
+    "tag.all",
+    "telemetryProvider.all",
+    "user.createApiKey",
+    "user.deleteApiKey",
+    "user.get",
+    "vaultProvider.all"
+  ],
+  "cleanup": "Rows named `alchemy-test-org-b-*` left: `project.all` 0, `tag.all` 0, `ai.getAll` 0, `dnsProvider.all` 0, `vaultProvider.all` 0, `telemetryProvider.all` 0, `server.all` 0, `sshKey.all` 0, `organization.all` 0, `user.get apiKeys` 0 (`ai/*.after-cleanup.json`). The final sweep removed 1 AI provider(s). The admin key still reads `user.get` in its organization: yes."
+}

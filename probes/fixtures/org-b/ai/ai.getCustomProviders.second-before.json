@@ -1,0 +1,24 @@
+{
+  "operation": "ai.getCustomProviders",
+  "variant": "second-before",
+  "method": "GET",
+  "path": "/api/ai.getCustomProviders",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].name",
+    "$[].apiUrl"
+  ],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

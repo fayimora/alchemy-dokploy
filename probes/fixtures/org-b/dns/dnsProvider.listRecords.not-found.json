@@ -1,0 +1,34 @@
+{
+  "operation": "dnsProvider.listRecords",
+  "variant": "not-found",
+  "method": "GET",
+  "path": "/api/dnsProvider.listRecords",
+  "request": {
+    "dnsProviderId": "alchemy-test-org-b-missing-id",
+    "zoneId": "alchemy-test-zone"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 149,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "DNS provider not found",
+    "code": "NOT_FOUND",
+    "data": {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "path": "dnsProvider.listRecords"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

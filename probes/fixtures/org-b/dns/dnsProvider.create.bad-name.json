@@ -1,0 +1,62 @@
+{
+  "operation": "dnsProvider.create",
+  "variant": "bad-name",
+  "method": "POST",
+  "path": "/api/dnsProvider.create",
+  "request": {
+    "name": "alchemy test with spaces",
+    "config": {
+      "providerType": "cloudflare",
+      "apiToken": "canary-<redacted>"
+    }
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 446,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "dnsProvider.create",
+      "zodError": {
+        "fieldErrors": {
+          "name": ["Name can only contain letters, numbers, dashes and underscores"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.name": "array",
+    "$.data.zodError.fieldErrors.name[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].origin": "string",
+    "$.issues[].code": "string",
+    "$.issues[].format": "string",
+    "$.issues[].pattern": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

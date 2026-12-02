@@ -1,0 +1,41 @@
+{
+  "operation": "organization.one",
+  "variant": "second-with-allowlist",
+  "method": "GET",
+  "path": "/api/organization.one",
+  "request": {
+    "organizationId": "45Fo6P8ugeK8KU4GhSBE0"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 329,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.id",
+    "$.name",
+    "$.createdAt",
+    "$.metadata"
+  ],
+  "sample": {
+    "id": "45Fo6P8ugeK8KU4GhSBE0",
+    "name": "alchemy-test-org-b-org-f55ffb50",
+    "createdAt": "2026-12-02T15:13:09.475Z",
+    "metadata": "{\"aiProviders\":[{\"name\":\"alchemy-test-org-b-allowed\",\"apiUrl\":\"http://127.0.0.1:1/v1\"}]}"
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.name": "string",
+    "$.slug": "string",
+    "$.logo": "null",
+    "$.createdAt": "string",
+    "$.metadata": "string",
+    "$.defaultRole": "null",
+    "$.ownerId": "string"
+  }
+}

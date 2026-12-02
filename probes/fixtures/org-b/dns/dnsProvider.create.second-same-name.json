@@ -1,0 +1,52 @@
+{
+  "operation": "dnsProvider.create",
+  "variant": "second-same-name",
+  "method": "POST",
+  "path": "/api/dnsProvider.create",
+  "request": {
+    "name": "alchemy-test-org-b-dns-porkbun-86d458d9",
+    "config": {
+      "providerType": "cloudflare",
+      "apiToken": "canary-<redacted>"
+    }
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 259,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.dnsProviderId",
+    "$.name",
+    "$.providerType",
+    "$.config",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "dnsProviderId": "UrhXwNXQXWapw6ZrTDIaY",
+    "name": "alchemy-test-org-b-dns-porkbun-86d458d9",
+    "providerType": "cloudflare",
+    "config": {
+      "apiToken": "********",
+      "providerType": "cloudflare"
+    },
+    "organizationId": "d_DCry0-ZgdyB8NGzueMP",
+    "createdAt": "2026-12-02T15:13:23.940Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.dnsProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.config": "object",
+    "$.config.apiToken": "string",
+    "$.config.providerType": "string",
+    "$.organizationId": "string",
+    "$.createdAt": "string"
+  }
+}

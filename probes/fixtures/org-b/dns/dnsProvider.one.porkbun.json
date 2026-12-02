@@ -1,0 +1,50 @@
+{
+  "operation": "dnsProvider.one",
+  "variant": "porkbun",
+  "method": "GET",
+  "path": "/api/dnsProvider.one",
+  "request": {
+    "dnsProviderId": "csiUF99eVXgL_gpuv5d5a"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 292,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.dnsProviderId",
+    "$.name",
+    "$.providerType",
+    "$.config",
+    "$.organizationId",
+    "$.createdAt"
+  ],
+  "sample": {
+    "dnsProviderId": "csiUF99eVXgL_gpuv5d5a",
+    "name": "alchemy-test-org-b-dns-porkbun-86d458d9",
+    "providerType": "porkbun",
+    "config": {
+      "apiKey": "canary-<redacted>",
+      "providerType": "porkbun",
+      "secretApiKey": "********"
+    },
+    "organizationId": "Q0rhyolKxNbedLPQkai8I",
+    "createdAt": "2026-12-02T15:13:20.750Z"
+  },
+  "fields": {
+    "$": "object",
+    "$.dnsProviderId": "string",
+    "$.name": "string",
+    "$.providerType": "string",
+    "$.config": "object",
+    "$.config.apiKey": "string",
+    "$.config.providerType": "string",
+    "$.config.secretApiKey": "string",
+    "$.organizationId": "string",
+    "$.createdAt": "string"
+  }
+}

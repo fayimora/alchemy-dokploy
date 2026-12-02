@@ -1,0 +1,64 @@
+{
+  "operation": "dnsProvider.createRecord",
+  "variant": "bad-type",
+  "method": "POST",
+  "path": "/api/dnsProvider.createRecord",
+  "request": {
+    "type": "BOGUS",
+    "name": "alchemy-test",
+    "content": "192.0.2.10",
+    "ttl": 60,
+    "dnsProviderId": "alchemy-test-org-b-missing-id",
+    "zoneId": "alchemy-test-zone"
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 529,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "dnsProvider.createRecord",
+      "zodError": {
+        "fieldErrors": {
+          "type": [
+            "Invalid option: expected one of \"A\"|\"AAAA\"|\"CNAME\"|\"MX\"|\"TXT\"|\"NS\"|\"SRV\"|\"CAA\"|\"PTR\""
+          ]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.type": "array",
+    "$.data.zodError.fieldErrors.type[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].values": "array",
+    "$.issues[].values[]": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

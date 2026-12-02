@@ -1,0 +1,37 @@
+{
+  "operation": "dnsProvider.create",
+  "variant": "duplicate-name",
+  "method": "POST",
+  "path": "/api/dnsProvider.create",
+  "request": {
+    "name": "alchemy-test-org-b-dns-cloudflare-9795429d",
+    "config": {
+      "providerType": "cloudflare",
+      "apiToken": "canary-<redacted>"
+    }
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 625,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Failed query: insert into \"dns_provider\" (\"dnsProviderId\", \"name\", \"providerType\", \"config\", \"organizationId\", \"createdAt\") values ($1, $2, $3, $4, $5, $6) returning \"dnsProviderId\", \"name\", \"providerType\", \"config\", \"organizationId\", \"createdAt\"\nparams: WViSJer3_LWh6XqFTx02c,alchemy-test-org-b-dns-cloudflare-9795429d,cloudflare,{\"providerType\":\"cloudflare\",\"apiToken\":\"canary-<redacted>\"},Q0rhyolKxNbedLPQkai8I,2026-12-02T15:13:21.176Z",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "dnsProvider.create"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}
