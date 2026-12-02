@@ -1583,36 +1583,47 @@ describe("Application sources", () => {
       }),
   );
 
+  /**
+   * A fake for a private image whose deploys pull with the row's password,
+   * each one failing when `fails` holds for the row it was sent with.
+   */
+  const pulling = (fails: (row: Record<string, unknown>) => boolean) => {
+    // The password each deploy was sent with, and whether it failed.
+    const sentWith: Array<unknown> = [];
+    const failed: Array<boolean> = [];
+    const time = "2026-11-30T02:46:27.570Z";
+    const fake = gitDokploy(
+      { dockerImage: PRIVATE },
+      {
+        "deployment.all": () =>
+          ok(
+            ((fake.bodies["application.deploy"] ?? []) as ReadonlyArray<{ title: string }>).map(
+              ({ title }, index) => ({
+                deploymentId: `d${index + 2}`,
+                title,
+                description: null,
+                status: failed[index] ? "error" : "done",
+                errorMessage: null,
+                createdAt: time,
+                startedAt: time,
+                finishedAt: time,
+              }),
+            ),
+          ),
+      },
+      (row) => {
+        sentWith.push(row.password);
+        failed.push(fails(row));
+        return row;
+      },
+    );
+    return { fake, sentWith };
+  };
+
   it.live("writes the declared password again after a failed rotation is rolled back", () =>
     Effect.gen(function* () {
       const bad = `${CANARY}-bad`;
-      // The password each deploy was sent with; one sent with `bad` fails.
-      const sentWith: Array<unknown> = [];
-      const time = "2026-11-30T02:46:27.570Z";
-      const fake = gitDokploy(
-        { dockerImage: PRIVATE },
-        {
-          "deployment.all": () =>
-            ok(
-              ((fake.bodies["application.deploy"] ?? []) as ReadonlyArray<{ title: string }>).map(
-                ({ title }, index) => ({
-                  deploymentId: `d${index + 2}`,
-                  title,
-                  description: null,
-                  status: sentWith[index] === bad ? "error" : "done",
-                  errorMessage: null,
-                  createdAt: time,
-                  startedAt: time,
-                  finishedAt: time,
-                }),
-              ),
-            ),
-        },
-        (row) => {
-          sentWith.push(row.password);
-          return row;
-        },
-      );
+      const { fake, sentWith } = pulling((row) => row.password === bad);
       const first = yield* reconcile(onPrivate, privateProps).pipe(provide(fake));
       const rotated = {
         ...privateProps,
@@ -1639,6 +1650,37 @@ describe("Application sources", () => {
       });
       expect(sentWith).toEqual([CANARY, bad, CANARY]);
     }),
+  );
+
+  it.live(
+    "keeps a rollout pending in the row of a refused destroy, so dropped credentials are pulled without",
+    () =>
+      Effect.gen(function* () {
+        // Pulling without credentials fails until the image is made public.
+        let pullable = false;
+        const { fake } = pulling((row) => row.password === null && !pullable);
+        const first = yield* reconcile(onPrivate, privateProps).pipe(provide(fake));
+        const publicProps = { ...privateProps, source: { type: "docker", image: PRIVATE } };
+        // A refused destroy leaves the row `deleting`; the next deploy
+        // resumes it as a create, and its first pull fails.
+        const resumed = yield* Effect.gen(function* () {
+          const result = yield* Effect.result(
+            reconcileFrom(first, publicProps as ApplicationProps, privateProps),
+          );
+          const state = yield* yield* State.State;
+          const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+          return { result, attr: (row as unknown as { attr: ApplicationAttributes }).attr };
+        }).pipe(provide(fake, { Res: { ...engineRow(first), status: "deleting" } }));
+        expect(resumed.result).toMatchObject({ _tag: "Failure" });
+        expect(resumed.attr.rolloutPending).toBe(true);
+        expect(fake.bodies["application.update"]?.[1]).toMatchObject({ password: null });
+        // The retry, with the credentials already cleared, still pulls.
+        pullable = true;
+        yield* reconcileFrom(resumed.attr, publicProps as ApplicationProps, privateProps).pipe(
+          provide(fake),
+        );
+        expect(written(fake.calls)).toMatchObject({ "application.deploy": 3 });
+      }),
   );
 
   it.live.each([

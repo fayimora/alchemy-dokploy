@@ -6,6 +6,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
+import { State } from "alchemy/State";
 import { Data, Duration, Effect, Option, Redacted, Schema } from "effect";
 import * as ApplicationApi from "./api/application.ts";
 import * as DockerApi from "./api/docker.ts";
@@ -1999,6 +2000,30 @@ const claim = Effect.fn(function* (input: Converge) {
 });
 
 /** Every later reconcile: config, then ports, then the rollout, under the application's lock. */
+/**
+ * Record `attr` as {@link checkpointAttributes} does, and also in the row
+ * of a generation whose destroy was refused. The engine resumes that one
+ * as a create but leaves its row `deleting` until the reconcile returns,
+ * so a run that stopped part way would otherwise start the next one from
+ * the attributes the destroy saw, without the rollout it left pending.
+ */
+const checkpoint = Effect.fn(function* (
+  fqn: string,
+  instanceId: string,
+  attr: ApplicationAttributes,
+) {
+  if (yield* checkpointAttributes(fqn, TYPE, instanceId, attr)) return;
+  const row = yield* stateRow(fqn, TYPE);
+  if (row?.status !== "deleting" || row.instanceId !== instanceId) return;
+  const state = yield* yield* State;
+  yield* state.set({
+    stack: (yield* Stack).name,
+    stage: yield* Stage,
+    fqn,
+    value: { ...row, attr },
+  });
+});
+
 const converge = Effect.fn(function* (input: Converge) {
   const { current, desired, news, owner, stamp, session } = input;
   const applicationId = current.applicationId;
@@ -2203,7 +2228,7 @@ const converge = Effect.fn(function* (input: Converge) {
         (one, index) => refs.findIndex((other) => sameJson(one, other)) === index,
       ),
     };
-    yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
+    yield* checkpoint(input.fqn, input.instanceId, attributes(live, book));
   }
   if (relabel) {
     // Dokploy replaces the whole map, so it is built from the latest read,
@@ -2219,7 +2244,7 @@ const converge = Effect.fn(function* (input: Converge) {
         labelsPending: nonEmpty([...new Set([...labelsPending, ...adding])]),
         labelsUnsettled: nonEmpty(removedLabels),
       };
-      yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
+      yield* checkpoint(input.fqn, input.instanceId, attributes(live, book));
     }
     yield* ApplicationApi.update({ applicationId, labelsSwarm: labelled(fresh.labelsSwarm) });
     witness = expected;
@@ -2231,7 +2256,7 @@ const converge = Effect.fn(function* (input: Converge) {
       labelKeys: nonEmpty([...labelKeys, ...set]),
       labelsPending: nonEmpty((book.labelsPending ?? []).filter((key) => !set.includes(key))),
     };
-    yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(labeled, book));
+    yield* checkpoint(input.fqn, input.instanceId, attributes(labeled, book));
   }
   // One write holds the source, the build, the env-file setting and the
   // rest of the config, so no deploy ever builds or runs half of them.
@@ -2262,7 +2287,7 @@ const converge = Effect.fn(function* (input: Converge) {
         ports,
         portsUnsettled: book.portsUnsettled?.filter((key) => key !== portKey(port)),
       };
-      yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
+      yield* checkpoint(input.fqn, input.instanceId, attributes(live, book));
     }
   }
   if (portPlan.siblings.length > 0) {
@@ -2285,12 +2310,7 @@ const converge = Effect.fn(function* (input: Converge) {
         book.neverDeployed === true
           ? Effect.suspend(() => {
               book = { ...book, neverDeployed: undefined };
-              return checkpointAttributes(
-                input.fqn,
-                TYPE,
-                input.instanceId,
-                attributes(live, book),
-              );
+              return checkpoint(input.fqn, input.instanceId, attributes(live, book));
             })
           : Effect.void;
       deployed = yield* rollout(dokployReads, ready, {
