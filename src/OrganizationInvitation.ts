@@ -66,6 +66,8 @@ export interface OrganizationInvitationAttributes {
   expiresAt: string;
   /** The `reissue` revision the invitation was made for. */
   reissue: number;
+  /** The last `deliveryRevision` a deploy accepted, whether or not it sent anything. */
+  deliveryRevision: number;
   /** The link to accept the invitation, `Redacted` like the id it carries. */
   link: Redacted.Redacted<string>;
   /** The last delivery that succeeded: the invitation, the channel and the revision it sent. */
@@ -86,6 +88,7 @@ interface InvitationAttempt {
   readonly email: string;
   readonly role: string;
   readonly reissue: number;
+  readonly deliveryRevision: number;
   readonly admittedAt: string;
   readonly target: TargetStamp;
   /** Dokploy's answer refused the invite, so it made nothing. */
@@ -410,7 +413,7 @@ const identityChange = (recorded: Recorded, news: Readonly<Record<string, unknow
   return undefined;
 };
 
-/** Fail when `desired` lowers a revision `recorded` has made or sent. */
+/** Fail when `desired` lowers a revision `recorded` accepted. */
 const refuseLowered = (recorded: Recorded, desired: DesiredInvitation) => {
   const lowered = (field: "reissue" | "deliveryRevision", have: number, want: number) =>
     want < have
@@ -423,10 +426,9 @@ const refuseLowered = (recorded: Recorded, desired: DesiredInvitation) => {
           }),
         )
       : Effect.void;
-  const sent = recorded.invitationId === undefined ? undefined : recorded.delivered?.revision;
   return Effect.andThen(
     lowered("reissue", recorded.reissue, desired.reissue),
-    lowered("deliveryRevision", sent ?? 0, desired.deliveryRevision),
+    lowered("deliveryRevision", recorded.deliveryRevision, desired.deliveryRevision),
   );
 };
 
@@ -481,6 +483,7 @@ const invite = Effect.fn(function* (input: {
     email: desired.email,
     role: desired.role,
     reissue: desired.reissue,
+    deliveryRevision: desired.deliveryRevision,
     admittedAt: input.attempt?.admittedAt ?? DateTime.formatIso(yield* DateTime.now),
     target: stamp,
   };
@@ -504,6 +507,7 @@ const invite = Effect.fn(function* (input: {
     status: statusOf(row),
     expiresAt: row.expiresAt,
     reissue: desired.reissue,
+    deliveryRevision: desired.deliveryRevision,
     link: Redacted.make(`${stamp.origin}/invitation?token=${Redacted.value(row.invitationId)}`),
     target: stamp,
   };
@@ -575,6 +579,7 @@ export const OrganizationInvitationProvider = () =>
       if (output === undefined) return undefined;
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
+      if (desired !== undefined) yield* refuseLowered(recorded, desired);
       const declared = news as Record<string, unknown>;
       const field = identityChange(recorded, declared);
       // An unknown email or role may well be the same one, and replacing
@@ -595,6 +600,7 @@ export const OrganizationInvitationProvider = () =>
       return live.status !== recorded.status ||
         live.expiresAt !== recorded.expiresAt ||
         desired.reissue !== recorded.reissue ||
+        desired.deliveryRevision !== recorded.deliveryRevision ||
         deliveryDue(recorded, desired)
         ? ({ action: "update" } as const)
         : ({ action: "noop" } as const);
@@ -621,6 +627,7 @@ export const OrganizationInvitationProvider = () =>
         // invitation, so a channel that cannot deliver leaves it in place.
         const desired = yield* checkProps(olds as OrganizationInvitationProps);
         const replaced = previous as Recorded | undefined;
+        if (replaced !== undefined) yield* refuseLowered(replaced, desired);
         // A replacement resumed after its declaration went back to the old
         // invitation would remove that invitation for nothing.
         if (
@@ -678,7 +685,7 @@ export const OrganizationInvitationProvider = () =>
       if (current === undefined) {
         current = yield* invite({ fqn, instanceId, desired, attempt, stamp });
       } else {
-        current = yield* observe(current);
+        current = { ...(yield* observe(current)), deliveryRevision: desired.deliveryRevision };
       }
       return yield* deliver({ fqn, instanceId, current, desired });
     }),

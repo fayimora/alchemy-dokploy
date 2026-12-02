@@ -265,6 +265,67 @@ describe("OrganizationInvitation", () => {
   );
 
   test.provider(
+    "refuses a lowered deliveryRevision after a delivery, with both left out",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.channels.set("mail-1", "email");
+        const first = yield* stack.deploy(declare({ sendWith: "mail-1", deliveryRevision: 1 }));
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.InvitationRevisionLowered",
+          field: "deliveryRevision",
+          recorded: 1,
+          declared: 0,
+        });
+        expect(only().id).toBe(Redacted.value(first.invitationId));
+        expect(writes()).toEqual(["organization.inviteMember", "user.sendInvitation"]);
+      }),
+  );
+
+  test.provider("refuses a deliveryRevision lowered below one declared with no delivery", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.channels.set("mail-1", "email");
+      yield* stack.deploy(declare());
+      const raised = yield* stack.deploy(declare({ deliveryRevision: 2 }));
+      expect(raised).toMatchObject({ deliveryRevision: 2 });
+      expect(raised.delivered).toBeUndefined();
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ sendWith: "mail-1", deliveryRevision: 1 })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.InvitationRevisionLowered",
+        field: "deliveryRevision",
+        recorded: 2,
+        declared: 1,
+      });
+      expect(writes()).toEqual(["organization.inviteMember"]);
+    }),
+  );
+
+  test.provider(
+    "refuses a role change that lowers reissue at plan, and keeps the old invitation",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const first = yield* stack.deploy(declare({ reissue: 1 }));
+        const error = yield* Effect.flip(stack.deploy(declare({ role: "admin" })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.InvitationRevisionLowered",
+          field: "reissue",
+          recorded: 1,
+          declared: 0,
+        });
+        // Refused before the engine recorded a replacement.
+        const restored = yield* stack.deploy(declare({ reissue: 1 }));
+        expect(restored.digest).toBe(first.digest);
+        expect(only().id).toBe(Redacted.value(first.invitationId));
+        expect(writes()).toEqual(["organization.inviteMember"]);
+      }),
+  );
+
+  test.provider(
     "does not renew or deliver an expired invitation until reissue is raised",
     (stack) =>
       Effect.gen(function* () {
@@ -438,6 +499,7 @@ describe("OrganizationInvitation hooks called directly", () => {
     status: "pending",
     expiresAt: "2026-12-04T00:00:00.000Z",
     reissue: 0,
+    deliveryRevision: 0,
     link: Redacted.make("https://dokploy.test/invitation?token=x"),
     target: stamp,
   };
@@ -552,6 +614,31 @@ describe("OrganizationInvitation hooks called directly", () => {
         }),
       );
       expect(raised).toBeUndefined();
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  it.effect("refuses a lowered reissue when a replacement is admitted", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const error = yield* Effect.flip(
+        run((provider) =>
+          provider.read!({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: props({ role: "admin" }),
+            output: undefined,
+            previous: { ...output, reissue: 1 },
+          }),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.InvitationRevisionLowered",
+        field: "reissue",
+        recorded: 1,
+        declared: 0,
+      });
       expect(writes()).toEqual([]);
     }),
   );
