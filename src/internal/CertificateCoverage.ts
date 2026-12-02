@@ -1,5 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Effect, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import { missingApplication } from "../api/application.ts";
 import { query } from "../api/operation.ts";
 import * as References from "./References.ts";
@@ -32,13 +32,28 @@ const Previews = Schema.Array(
   }),
 );
 
+/**
+ * A preview deployment of the application links no domain. Dokploy writes
+ * a preview's domain and its Traefik route before it links the domain, so
+ * an interrupted preview create leaves a host Traefik routes that no read
+ * shows.
+ */
+export class PreviewDomainUnlinked extends Data.TaggedError("Dokploy.PreviewDomainUnlinked")<{
+  readonly applicationId: string;
+}> {}
+
 /** The domains of an application's preview deployments; none once the application is gone. */
 const previewHosts = (applicationId: string) =>
   Dokploy.previewDeployment.listPreviewDeployments({ applicationId }).pipe(
     query("previewDeployment.all", Previews, missingApplication(applicationId)),
-    Effect.map((rows) =>
-      rows.flatMap(({ domain }): Array<ServedHost> => (domain === null ? [] : [domain])),
-    ),
+    Effect.flatMap((rows) => {
+      const hosts = rows.flatMap(({ domain }): Array<ServedHost> =>
+        domain === null ? [] : [domain],
+      );
+      return hosts.length < rows.length
+        ? Effect.fail(new PreviewDomainUnlinked({ applicationId }))
+        : Effect.succeed(hosts);
+    }),
     Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed([])),
   );
 
@@ -48,7 +63,8 @@ const PanelHost = Schema.NullOr(Schema.Struct({ host: Schema.NullOr(Schema.Strin
  * Every host Traefik routes for the organization: each application and
  * Compose domain (see {@link References.readInventory}), the domains of
  * every application's preview deployments, one request per application,
- * and the panel's own host from the web server settings.
+ * and the panel's own host from the web server settings. Fails with
+ * {@link PreviewDomainUnlinked} when a preview's host is unknown.
  */
 export const servedHosts = Effect.fn(function* () {
   const inventory = yield* References.readInventory();

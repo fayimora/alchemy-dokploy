@@ -123,8 +123,9 @@ export type Certificate = Resource<
  * {@link CertificateInUse} when a host it covers would be left with no
  * certificate covering it. A certificate an Alchemy stack made, or one
  * that has expired, does not count as cover. That read needs an owner's
- * or an admin's API key, and a user in only one organization
- * ({@link CertificateCoverageUnknown} otherwise). Existing certificates
+ * or an admin's API key, a user in only one organization, and a linked
+ * domain on every preview deployment ({@link CertificateCoverageUnknown}
+ * otherwise). Existing certificates
  * cannot be adopted, and none is made on a remote server.
  *
  * @example
@@ -264,19 +265,23 @@ export class CertificateInUse extends Data.TaggedError("Dokploy.CertificateInUse
  *   only the domains of its active organization.
  * - `leaf`: the certificate's live chain does not parse, or it was not
  *   listed, so the hosts it serves now are unknown.
+ * - `preview`: a preview deployment links no domain, so the host Traefik
+ *   routes for it is unknown.
  */
 export class CertificateCoverageUnknown extends Data.TaggedError(
   "Dokploy.CertificateCoverageUnknown",
 )<{
   readonly certificateId: string;
   readonly action: "rotate" | "delete";
-  readonly reason: "organizations" | "leaf";
+  readonly reason: "organizations" | "leaf" | "preview";
 }> {
   override get message() {
-    const why =
-      this.reason === "organizations"
-        ? "the API key's user belongs to several Dokploy organizations, which share one Traefik, and the key sees the domains of only one"
-        : "the chain Dokploy holds for it does not parse, or it was not listed";
+    const why = {
+      organizations:
+        "the API key's user belongs to several Dokploy organizations, which share one Traefik, and the key sees the domains of only one",
+      leaf: "the chain Dokploy holds for it does not parse, or it was not listed",
+      preview: "a preview deployment links no domain, so the host Traefik routes for it is unknown",
+    }[this.reason];
     return `Which domains Dokploy certificate ${this.certificateId} serves cannot be known: ${why}. Nothing was changed. Check the domains in the dashboard, then ${this.action === "rotate" ? "change" : "delete"} it there.`;
   }
 }
@@ -496,8 +501,8 @@ const fallback = (row: ServedRow, now: number, stays: string | undefined) =>
  * `stays`, the certificate a stray is deleted next to, counts too.
  *
  * Fails with {@link CertificateCoverageUnknown} when the user belongs to
- * several organizations, whose domains this key cannot read, or when the
- * live leaf is unknown.
+ * several organizations, whose domains this key cannot read, when the
+ * live leaf is unknown, or when a preview deployment links no domain.
  */
 const checkCoverage = Effect.fn(function* (
   certificateId: string,
@@ -521,7 +526,12 @@ const checkCoverage = Effect.fn(function* (
   const others = rows
     .filter((row) => row.certificateId !== certificateId && fallback(row, now, stays))
     .flatMap((row) => row.leaf!.names);
-  const losing = (yield* servedHosts()).filter(
+  const hosts = yield* servedHosts().pipe(
+    Effect.catchTag("Dokploy.PreviewDomainUnlinked", () =>
+      Effect.fail(new CertificateCoverageUnknown({ certificateId, action, reason: "preview" })),
+    ),
+  );
+  const losing = hosts.filter(
     (domain) =>
       covers(own.names, domain.host) && !covers(kept, domain.host) && !covers(others, domain.host),
   );

@@ -77,7 +77,8 @@ const domainRoutes: Record<string, (body: any, url: URL) => Reply> = {
 const instance = {
   organizations: ["org-1"],
   panelHost: null as string | null,
-  previews: new Map<string, Array<{ domainId: string; host: string }>>(),
+  // `null`: a preview deployment that links no domain.
+  previews: new Map<string, Array<{ domainId: string; host: string } | null>>(),
 };
 const instanceRoutes: Record<string, (body: any, url: URL) => Reply> = {
   "organization.all": () =>
@@ -91,7 +92,10 @@ const instanceRoutes: Record<string, (body: any, url: URL) => Reply> = {
       (instance.previews.get(applicationId) ?? []).map((domain, index) => ({
         previewDeploymentId: `pv${index}`,
         applicationId,
-        domain: domainRow(domain.domainId, domain.host, { previewDeploymentId: `pv${index}` }),
+        domain:
+          domain === null
+            ? null
+            : domainRow(domain.domainId, domain.host, { previewDeploymentId: `pv${index}` }),
       })),
     );
   },
@@ -455,6 +459,32 @@ describe("Certificate create, update and destroy", () => {
       yield* stack.destroy();
       expect(fake.certificates.size).toBe(0);
     }),
+  );
+
+  test.provider(
+    "refuses a rotation or a delete while a preview deployment links no domain",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        fake.addApplication("a1");
+        instance.previews.set("a1", [null]);
+        fake.sent.length = 0;
+        const rotation = yield* Effect.flip(stack.deploy(declare(pairOf(second))));
+        expect(rotation).toMatchObject({
+          _tag: "Dokploy.CertificateCoverageUnknown",
+          certificateId: "cert1",
+          action: "rotate",
+          reason: "preview",
+        });
+        const deletion = yield* destroyFailure(stack);
+        expect(deletion).toMatchObject({ action: "delete", reason: "preview" });
+        expect(fake.writes()).toEqual([]);
+        expect(fake.certificates.get("cert1")!.certificateData).toBe(first.certificate);
+        instance.previews.clear();
+        yield* stack.destroy();
+        expect(fake.certificates.size).toBe(0);
+      }),
   );
 
   test.provider(
