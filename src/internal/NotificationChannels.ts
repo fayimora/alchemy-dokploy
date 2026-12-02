@@ -62,6 +62,7 @@ export interface ResendChannel {
 /** A Gotify server. */
 export interface GotifyChannel {
   readonly type: "gotify";
+  /** http or https, without a user name or password. */
   readonly serverUrl: string;
   readonly appToken: Secret;
   /** From 1 to 10. Default 5. */
@@ -73,6 +74,7 @@ export interface GotifyChannel {
 /** A topic on an ntfy server. */
 export interface NtfyChannel {
   readonly type: "ntfy";
+  /** http or https, without a user name or password. */
   readonly serverUrl: string;
   readonly topic: string;
   /** Sent with every write: Dokploy clears the token on an update without one. */
@@ -105,6 +107,7 @@ export interface PushoverChannel {
 /** A JSON POST to any endpoint. */
 export interface CustomChannel {
   readonly type: "custom";
+  /** http or https, without a user name or password: credentials go in `headers`. */
   readonly endpoint: Secret;
   /** Header values are often tokens, so the whole map is one secret. */
   readonly headers?: Redacted.Redacted<Readonly<Record<string, string>>>;
@@ -146,7 +149,9 @@ type Kind =
   | "text"
   | "boolean"
   | "addresses"
-  /** A URL that is itself the credential. */
+  /** An http or https URL without a user name or password. */
+  | "url"
+  /** A {@link url} that is itself the credential. */
   | "webhook"
   | "token"
   | "headers"
@@ -158,6 +163,7 @@ interface FieldSpec {
 }
 
 const text: FieldSpec = { kind: "text" };
+const url: FieldSpec = { kind: "url" };
 const optionalText: FieldSpec = { kind: "text", optional: true };
 const optionalBoolean: FieldSpec = { kind: "boolean", optional: true };
 const webhook: FieldSpec = { kind: "webhook" };
@@ -178,13 +184,13 @@ const FIELDS: { readonly [T in ChannelType]: Readonly<Record<string, FieldSpec>>
   },
   resend: { apiKey: token, fromAddress: text, toAddresses: addresses },
   gotify: {
-    serverUrl: text,
+    serverUrl: url,
     appToken: token,
     priority: { kind: [1, 10], optional: true },
     decoration: optionalBoolean,
   },
   ntfy: {
-    serverUrl: text,
+    serverUrl: url,
     topic: text,
     accessToken: { kind: "token", optional: true },
     priority: { kind: [1, 5], optional: true },
@@ -229,6 +235,17 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isText = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "";
 
+/**
+ * Whether `value` is an http or https URL without a user name or password.
+ * Node's `fetch` refuses a URL with either and puts the whole URL in its
+ * error, which Dokploy logs.
+ */
+const isPlainUrl = (value: unknown) => {
+  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  const { protocol, username, password } = new URL(value);
+  return (protocol === "http:" || protocol === "https:") && username === "" && password === "";
+};
+
 /** Why `value` does not fit `spec`, or `undefined` when it does. */
 const refusal = (spec: FieldSpec, value: unknown): string | undefined => {
   const { kind } = spec;
@@ -257,12 +274,14 @@ const refusal = (spec: FieldSpec, value: unknown): string | undefined => {
       return Redacted.isRedacted(value) && isText(Redacted.value(value))
         ? undefined
         : "must be a Redacted non-empty string.";
-    case "webhook":
-      return Redacted.isRedacted(value) &&
-        typeof Redacted.value(value) === "string" &&
-        URL.canParse(Redacted.value(value) as string)
+    case "url":
+      return isPlainUrl(value)
         ? undefined
-        : "must be a Redacted URL.";
+        : "must be an http or https URL without a user name or password.";
+    case "webhook":
+      return Redacted.isRedacted(value) && isPlainUrl(Redacted.value(value))
+        ? undefined
+        : "must be a Redacted http or https URL without a user name or password.";
     case "headers": {
       const map = Redacted.isRedacted(value) ? Redacted.value(value) : undefined;
       return isRecord(map) && Object.values(map).every((item) => typeof item === "string")

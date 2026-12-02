@@ -665,6 +665,47 @@ describe("Notification refusals before any write", () => {
       "channel.webhookUrl",
     ],
     [
+      "a webhook with a user name and password",
+      {
+        channel: {
+          type: "lark",
+          webhookUrl: Redacted.make(`https://alchemy-test:${CANARY}@lark.alchemy-test.invalid/`),
+        },
+      },
+      "channel.webhookUrl",
+    ],
+    [
+      "a custom endpoint with a user name",
+      {
+        channel: {
+          type: "custom",
+          endpoint: Redacted.make(`https://${CANARY}@alchemy-test.invalid/`),
+        },
+      },
+      "channel.endpoint",
+    ],
+    [
+      "a webhook that is not http or https",
+      { channel: { type: "teams", webhookUrl: Redacted.make("ftp://alchemy-test.invalid/") } },
+      "channel.webhookUrl",
+    ],
+    [
+      "an ntfy server URL with a password",
+      { channel: ntfy({ serverUrl: `https://alchemy-test:${CANARY}@ntfy.alchemy-test.invalid` }) },
+      "channel.serverUrl",
+    ],
+    [
+      "a Gotify server URL with a user name",
+      {
+        channel: {
+          ...CHANNELS.gotify,
+          serverUrl: `https://${CANARY}@gotify.alchemy-test.invalid`,
+        },
+      },
+      "channel.serverUrl",
+    ],
+    ["a server URL that is no URL", { channel: ntfy({ serverUrl: "ntfy" }) }, "channel.serverUrl"],
+    [
       "a field of another type",
       { channel: { ...CHANNELS.lark, topic: "x" } as never },
       "channel.topic",
