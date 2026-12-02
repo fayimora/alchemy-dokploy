@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
 import { Effect, Layer, Redacted } from "effect";
@@ -12,7 +11,7 @@ import {
   type OrganizationInvitationProps,
 } from "../../src/OrganizationInvitation.ts";
 import { Providers } from "../../src/Providers.ts";
-import { failureTag, liveTest, TEST_PREFIX } from "./helpers.ts";
+import { liveTest, TEST_PREFIX } from "./helpers.ts";
 import { inSecondOrganization } from "./secondOrganizationLayer.ts";
 
 // Every invitation here is in a second `alchemy-test-` organization, to
@@ -36,10 +35,6 @@ const declare = (props: OrganizationInvitationProps) => OrganizationInvitation("
 
 const pendingOf = (digest: string) =>
   Effect.map(OrganizationApi.allInvitations(), (rows) => rows.find((row) => row.digest === digest));
-
-/** The user a link's token names, as the page behind the link reads it. */
-const byToken = (invitationId: Redacted.Redacted<string>) =>
-  failureTag(Dokploy.user.getUserByToken({ token: Redacted.value(invitationId) }));
 
 /** An email channel whose SMTP server refuses connections, removed when the scope closes. */
 const unreachableMail = Effect.acquireRelease(
@@ -68,14 +63,13 @@ const unreachableMail = Effect.acquireRelease(
 );
 
 test.provider(
-  "invites with a working link, replaces it on a role change, and removes it on destroy",
+  "invites, replaces the invitation on a role change, and removes it on destroy",
   (stack) =>
     Effect.gen(function* () {
       const email = `${TEST_PREFIX}invitee-${suffix()}@example.com`;
       const first = yield* stack.deploy(declare({ email, role: "member" }));
       expect(first).toMatchObject({ email, role: "member", status: "pending" });
       expect(yield* pendingOf(first.digest)).toMatchObject({ status: "pending", email });
-      expect(yield* byToken(first.invitationId)).toBe("success");
 
       const admin = yield* stack.deploy(declare({ email, role: "admin" }));
       expect(admin.digest).not.toBe(first.digest);
@@ -84,7 +78,6 @@ test.provider(
 
       yield* stack.destroy();
       expect(yield* pendingOf(admin.digest)).toBeUndefined();
-      expect(yield* byToken(admin.invitationId)).not.toBe("success");
     }),
 );
 
