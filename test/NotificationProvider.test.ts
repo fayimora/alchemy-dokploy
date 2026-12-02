@@ -832,6 +832,21 @@ describe("Notification refusals before any write", () => {
       "channel.headers",
     ],
     [
+      "an ntfy token with a line break",
+      { channel: ntfy({ accessToken: Redacted.make(`${CANARY}\r\nX-Injected: 1`) }) },
+      "channel.accessToken",
+    ],
+    [
+      "a Gotify token ending in a line break",
+      { channel: { ...CHANNELS.gotify, appToken: Redacted.make(`${CANARY}\n`) } },
+      "channel.appToken",
+    ],
+    [
+      "a Gotify token with a character beyond Latin-1",
+      { channel: { ...CHANNELS.gotify, appToken: Redacted.make(`${CANARY}\u2028`) } },
+      "channel.appToken",
+    ],
+    [
       "a header name that is no token",
       { channel: { ...CHANNELS.custom, headers: Redacted.make({ [`X ${CANARY}`]: "1" }) } },
       "channel.headers",

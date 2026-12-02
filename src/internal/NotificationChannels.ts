@@ -160,6 +160,8 @@ type Kind =
 interface FieldSpec {
   readonly kind: Kind;
   readonly optional?: true;
+  /** A {@link token} Dokploy sends as an HTTP header value. */
+  readonly header?: true;
 }
 
 const text: FieldSpec = { kind: "text" };
@@ -185,14 +187,14 @@ const FIELDS: { readonly [T in ChannelType]: Readonly<Record<string, FieldSpec>>
   resend: { apiKey: token, fromAddress: text, toAddresses: addresses },
   gotify: {
     serverUrl: url,
-    appToken: token,
+    appToken: { kind: "token", header: true },
     priority: { kind: [1, 10], optional: true },
     decoration: optionalBoolean,
   },
   ntfy: {
     serverUrl: url,
     topic: text,
-    accessToken: { kind: "token", optional: true },
+    accessToken: { kind: "token", optional: true, header: true },
     priority: { kind: [1, 5], optional: true },
   },
   mattermost: { webhookUrl: webhook, channel: optionalText, username: optionalText },
@@ -288,10 +290,13 @@ const refusal = (spec: FieldSpec, value: unknown): string | undefined => {
       return Array.isArray(value) && value.length > 0 && value.every(isText)
         ? undefined
         : "must be a non-empty list of non-empty strings.";
-    case "token":
-      return Redacted.isRedacted(value) && isText(Redacted.value(value))
+    case "token": {
+      const secret = Redacted.isRedacted(value) ? Redacted.value(value) : undefined;
+      if (!isText(secret)) return "must be a Redacted non-empty string.";
+      return spec.header !== true || isSendable({ token: secret })
         ? undefined
-        : "must be a Redacted non-empty string.";
+        : "must be a string an HTTP header value can carry.";
+    }
     case "url":
       return isPlainUrl(value)
         ? undefined
