@@ -303,6 +303,8 @@ const PUBLIC_KEY_TYPES = ["ssh-rsa", "ssh-ed25519"] as const;
 const MAX_PUBLIC_LINE = 16_384;
 const BLANK = /[ \t]/;
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+// What ends a line for Dokploy's validator, which refuses a comment holding one.
+const LINE_BREAK = /[\n\r\u2028\u2029]/;
 
 interface PublicLine {
   readonly type: (typeof PUBLIC_KEY_TYPES)[number];
@@ -323,7 +325,7 @@ const parsePublicLine = (text: string): PublicLine | undefined => {
     : text.endsWith("\n")
       ? text.slice(0, -1)
       : text;
-  if (line.includes("\n") || line.includes("\r")) return undefined;
+  if (LINE_BREAK.test(line)) return undefined;
   const typeEnd = line.search(BLANK);
   const type = PUBLIC_KEY_TYPES.find((known) => known === line.slice(0, typeEnd));
   if (typeEnd < 0 || type === undefined) return undefined;

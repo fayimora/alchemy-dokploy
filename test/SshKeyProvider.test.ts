@@ -775,6 +775,17 @@ describe("SshKey refusals before any write", () => {
       },
       "key.publicKey",
     ],
+    ...(["\u2028", "\u2029"] as const).map(
+      (separator) =>
+        [
+          `a public key line whose comment holds U+${separator.charCodeAt(0).toString(16)}`,
+          () => {
+            const pair = ed25519Pair();
+            return given({ ...pair, publicKey: `${pair.publicKey}${separator}ci` });
+          },
+          "key.publicKey",
+        ] as const,
+    ),
     [
       "a public key whose base64 field has padding its length does not need",
       () => {
