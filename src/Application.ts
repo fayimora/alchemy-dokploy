@@ -78,8 +78,8 @@ import {
 
 export { ApplicationInvalidProps };
 import {
-  appliedProps,
-  checkpointAttributes,
+  beginReconcile,
+  checkpointAttempt,
   duringReplacement,
   failGone,
   refuseTypeChange,
@@ -2221,7 +2221,7 @@ const converge = Effect.fn(function* (input: Converge) {
         (one, index) => refs.findIndex((other) => sameJson(one, other)) === index,
       ),
     };
-    yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
+    yield* checkpointAttempt(input.fqn, TYPE, input.instanceId, attributes(live, book));
   }
   if (relabel) {
     // Dokploy replaces the whole map, so it is built from the latest read,
@@ -2237,7 +2237,7 @@ const converge = Effect.fn(function* (input: Converge) {
         labelsPending: nonEmpty([...new Set([...labelsPending, ...adding])]),
         labelsUnsettled: nonEmpty(removedLabels),
       };
-      yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
+      yield* checkpointAttempt(input.fqn, TYPE, input.instanceId, attributes(live, book));
     }
     yield* ApplicationApi.update({ applicationId, labelsSwarm: labelled(fresh.labelsSwarm) });
     witness = expected;
@@ -2249,7 +2249,7 @@ const converge = Effect.fn(function* (input: Converge) {
       labelKeys: nonEmpty([...labelKeys, ...set]),
       labelsPending: nonEmpty((book.labelsPending ?? []).filter((key) => !set.includes(key))),
     };
-    yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(labeled, book));
+    yield* checkpointAttempt(input.fqn, TYPE, input.instanceId, attributes(labeled, book));
   }
   // One write holds the source, the build, the env-file setting and the
   // rest of the config, so no deploy ever builds or runs half of them.
@@ -2280,7 +2280,7 @@ const converge = Effect.fn(function* (input: Converge) {
         ports,
         portsUnsettled: book.portsUnsettled?.filter((key) => key !== portKey(port)),
       };
-      yield* checkpointAttributes(input.fqn, TYPE, input.instanceId, attributes(live, book));
+      yield* checkpointAttempt(input.fqn, TYPE, input.instanceId, attributes(live, book));
     }
   }
   if (portPlan.siblings.length > 0) {
@@ -2303,12 +2303,7 @@ const converge = Effect.fn(function* (input: Converge) {
         book.neverDeployed === true
           ? Effect.suspend(() => {
               book = { ...book, neverDeployed: undefined };
-              return checkpointAttributes(
-                input.fqn,
-                TYPE,
-                input.instanceId,
-                attributes(live, book),
-              );
+              return checkpointAttempt(input.fqn, TYPE, input.instanceId, attributes(live, book));
             })
           : Effect.void;
       deployed = yield* rollout(dokployReads, ready, {
@@ -2841,7 +2836,14 @@ export const ApplicationProvider = () =>
       ],
     },
 
-    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, olds, output, session }) {
+    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, session, ...given }) {
+      const { olds, output } = yield* beginReconcile(
+        fqn,
+        TYPE,
+        instanceId,
+        given.olds,
+        given.output,
+      );
       yield* refuseRename(
         fqn,
         (formerFqns) => new ApplicationRenameUnsupported({ fqn, formerFqns }),
@@ -2914,13 +2916,13 @@ export const ApplicationProvider = () =>
           claimed: true,
           neverDeployed: true,
         });
-        yield* checkpointAttributes(fqn, TYPE, instanceId, { ...current, rolloutPending: true });
+        yield* checkpointAttempt(fqn, TYPE, instanceId, { ...current, rolloutPending: true });
       }
       const input: Converge = {
         fqn,
         instanceId,
         news,
-        olds: yield* appliedProps(fqn, TYPE, instanceId, olds),
+        olds,
         current,
         desired,
         owner,

@@ -64,8 +64,8 @@ import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
 import { refuseRename } from "./Rename.ts";
 import {
-  appliedProps,
-  checkpointAttributes,
+  beginReconcile,
+  checkpointAttempt,
   duringReplacement,
   failGone,
   refuseTypeChange,
@@ -685,7 +685,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   let witness = liveMarker;
   const guard = Effect.suspend(() => guardWitness(kind, databaseId, witness));
   const checkpoint = (row: DatabaseDetail) =>
-    checkpointAttributes(input.fqn, engine.type, input.instanceId, toAttributes(engine, row, book));
+    checkpointAttempt(input.fqn, engine.type, input.instanceId, toAttributes(engine, row, book));
   if (writes || deploying || rotating) {
     yield* target.assertWritable;
     // Until this reconcile returns, the state row records the marker and,
@@ -1130,9 +1130,15 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       readonly output: AttributesOf<Id> | undefined;
       readonly session: Session;
     }) {
-      const { id, fqn, instanceId, news, output, session } = input;
+      const { id, fqn, instanceId, news, session } = input;
+      const { olds, output } = yield* beginReconcile(
+        fqn,
+        engine.type,
+        instanceId,
+        input.olds,
+        input.output,
+      );
       yield* refusals(fqn);
-      const olds = yield* appliedProps(fqn, engine.type, instanceId, input.olds);
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const desired = yield* checkProps(engine, news);
@@ -1202,7 +1208,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           claimed: true,
           neverDeployed: true,
         });
-        yield* checkpointAttributes(fqn, engine.type, instanceId, {
+        yield* checkpointAttempt(fqn, engine.type, instanceId, {
           ...current,
           rolloutPending: true,
         });

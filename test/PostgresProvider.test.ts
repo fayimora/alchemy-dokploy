@@ -732,6 +732,62 @@ describe("Postgres interruptions", () => {
     }),
   );
 
+  // A refused destroy keeps the props the deploy before it had written into
+  // state, applied or not, and the next deploy resumes the database.
+  const refuseRemove = () =>
+    once("postgres.remove", () => ({
+      status: 400,
+      body: {
+        message: "refused",
+        code: "BAD_REQUEST",
+        data: { code: "BAD_REQUEST", httpStatus: 400, path: "postgres.remove" },
+      },
+    }));
+
+  test.provider(
+    "changes a password whose change failed before any write, with a new revision, when resuming a refused destroy",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const first = yield* stack.deploy(declare());
+        const rotated = declare({ password: Redacted.make(NEW_PASSWORD) });
+        // The row names another user, so the change fails before anything is written.
+        fake.rows.get("pg1")!.databaseUser = "intruder";
+        yield* Effect.flip(stack.deploy(rotated));
+        fake.rows.get("pg1")!.databaseUser = "app";
+        expect((yield* recorded(stack))!.status).toBe("updating");
+        refuseRemove();
+        yield* Effect.flip(stack.destroy());
+        expect((yield* recorded(stack))!.status).toBe("deleting");
+        const before = fake.writes().length;
+        const resumed = yield* stack.deploy(rotated);
+        expect(fake.writes().slice(before)).toContain("postgres.changePassword");
+        expect(fake.rows.get("pg1")!.databasePassword).toBe(NEW_PASSWORD);
+        expect(resumed.passwordRevision).toEqual(expect.any(String));
+        expect(resumed.passwordRevision).not.toBe(first.passwordRevision);
+      }),
+  );
+
+  test.provider(
+    "changes a password whose change failed after the deploy wrote state, with a new revision, when resuming a refused destroy",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const first = yield* stack.deploy(declare());
+        const rotated = declare({ password: Redacted.make(NEW_PASSWORD) });
+        once("postgres.changePassword", lostBefore);
+        yield* Effect.flip(stack.deploy(rotated));
+        expect(fake.rows.get("pg1")!.databasePassword).toBe(PASSWORD);
+        refuseRemove();
+        yield* Effect.flip(stack.destroy());
+        expect((yield* recorded(stack))!.status).toBe("deleting");
+        const resumed = yield* stack.deploy(rotated);
+        expect(fake.rows.get("pg1")!.databasePassword).toBe(NEW_PASSWORD);
+        expect(resumed.passwordRevision).toEqual(expect.any(String));
+        expect(resumed.passwordRevision).not.toBe(first.passwordRevision);
+      }),
+  );
+
   test.provider("finds a database whose create answer was lost", (stack) =>
     Effect.gen(function* () {
       fake.reset();

@@ -754,6 +754,37 @@ describe("Compose interruptions", () => {
     }),
   );
 
+  test.provider(
+    "restarts nothing when resuming a refused destroy after a failed deploy and its retry",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const env = { SECRET: Redacted.make(ENV_CANARY) };
+        const first = yield* stack.deploy(declare({ env }));
+        const renamed = declare({ env, name: "renamed" });
+        once("deployment.queueList", () => ({
+          status: 400,
+          body: {
+            message: "unavailable",
+            code: "BAD_REQUEST",
+            data: { code: "BAD_REQUEST", httpStatus: 400, path: "deployment.queueList" },
+          },
+        }));
+        yield* Effect.flip(stack.deploy(renamed));
+        expect((yield* recorded(stack))!.status).toBe("updating");
+        yield* stack.deploy(renamed);
+        fake.dependents.schedules.set("cmp1", ["sch1"]);
+        yield* destroyFailure(stack);
+        fake.dependents.schedules.clear();
+        const box = containerOf("box").id;
+        const before = fake.writes().length;
+        const resumed = yield* stack.deploy(renamed);
+        expect(fake.writes().slice(before)).toEqual([]);
+        expect(resumed.revisions).toEqual(first.revisions);
+        expect(containerOf("box").id).toBe(box);
+      }),
+  );
+
   test.provider("makes no new Compose for a resumed destroy whose Compose is gone", (stack) =>
     Effect.gen(function* () {
       fake.reset();

@@ -11,6 +11,7 @@ import type {
   ApplicationProps,
 } from "../src/Application.ts";
 import { appNameBase, fingerprintOf, swarmComponent } from "../src/Application.ts";
+import { swarmEnv } from "../src/internal/Env.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import {
   DEFAULT_SWARM,
@@ -1249,6 +1250,9 @@ const gitDokploy = (
             ContainerSpec: {
               ...template.ContainerSpec,
               Image: image(),
+              ...(applied.env
+                ? { Env: Redacted.value(swarmEnv(Redacted.make(String(applied.env)))) }
+                : {}),
               Labels: { ...(applied.labelsSwarm as object), ...OWNER },
               ...(applied.healthCheckSwarm !== null && { Healthcheck: applied.healthCheckSwarm }),
               ...(applied.stopGracePeriodSwarm !== null && {
@@ -1685,9 +1689,13 @@ describe("Application sources", () => {
 
   /**
    * A fake for a private image whose deploys pull with the row's password,
-   * each one failing when `fails` holds for the row it was sent with.
+   * each one failing when `fails` holds for the row it was sent with, plus
+   * `extra`.
    */
-  const pulling = (fails: (row: Record<string, unknown>) => boolean) => {
+  const pulling = (
+    fails: (row: Record<string, unknown>) => boolean,
+    extra: Record<string, Route> = {},
+  ) => {
     // The password each deploy was sent with, and whether it failed.
     const sentWith: Array<unknown> = [];
     const failed: Array<boolean> = [];
@@ -1710,6 +1718,7 @@ describe("Application sources", () => {
               }),
             ),
           ),
+        ...extra,
       },
       (row) => {
         sentWith.push(row.password);
@@ -1781,6 +1790,67 @@ describe("Application sources", () => {
         );
         expect(written(fake.calls)).toMatchObject({ "application.deploy": 3 });
       }),
+  );
+
+  // A refused destroy keeps the props the deploy before it had written into
+  // state, applied or not, and the next deploy resumes the application.
+  const resumeDeleting = (
+    attr: ApplicationAttributes,
+    news: ApplicationProps,
+    fake: ReturnType<typeof instance>,
+  ) =>
+    resume(attr, news).pipe(
+      provide(fake, { Res: { ...engineRow(attr), status: "deleting", props: news } }),
+    );
+
+  it.live(
+    "writes and pulls with a rotated password when resuming a refused destroy after the rotation failed before any write",
+    () =>
+      Effect.gen(function* () {
+        let reachable = true;
+        const { fake, sentWith } = pulling(() => false, {
+          "deployment.queueList": () =>
+            reachable ? ok([]) : refusal("deployment.queueList", 400, "unavailable"),
+        });
+        const first = yield* reconcile(onPrivate, privateProps).pipe(provide(fake));
+        const rotated = {
+          ...privateProps,
+          source: {
+            type: "docker",
+            image: PRIVATE,
+            credentials: { ...pull, password: Redacted.make(`${CANARY}-2`) },
+          },
+        } as ApplicationProps;
+        reachable = false;
+        const failed = yield* stateAfter(first, reconcileFrom(first, rotated, privateProps), fake);
+        reachable = true;
+        expect(failed.result).toMatchObject({ _tag: "Failure" });
+        expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+        yield* resumeDeleting(failed.attr, rotated, fake);
+        expect(fake.bodies["application.update"]?.[1]).toEqual({
+          applicationId: "a1",
+          ...pull,
+          password: `${CANARY}-2`,
+        });
+        expect(sentWith).toEqual([CANARY, `${CANARY}-2`]);
+      }),
+  );
+
+  it.live("gives an env whose deploy failed a new revision when resuming a refused destroy", () =>
+    Effect.gen(function* () {
+      let failing = false;
+      const { fake } = pulling(() => failing);
+      const withEnv: ApplicationProps = { ...privateProps, env: { A: "1" } };
+      const first = yield* reconcile(onPrivate, withEnv).pipe(provide(fake));
+      const changed: ApplicationProps = { ...withEnv, env: { A: "2" } };
+      failing = true;
+      const failed = yield* stateAfter(first, reconcileFrom(first, changed, withEnv), fake);
+      failing = false;
+      expect(failed.result).toMatchObject({ _tag: "Failure" });
+      const resumed = yield* resumeDeleting(failed.attr, changed, fake);
+      expect(resumed.envRevision).toEqual(expect.any(String));
+      expect(resumed.envRevision).not.toBe(first.envRevision);
+    }),
   );
 
   it.live.each([

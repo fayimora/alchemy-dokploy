@@ -40,8 +40,8 @@ import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
-  appliedProps,
-  checkpointAttributes,
+  beginReconcile,
+  checkpointAttempt,
   failGone,
   refuseTypeChange,
   typeChangedMessage,
@@ -977,7 +977,7 @@ const converge = Effect.fn(function* (input: Converge) {
   const { composeId } = current;
   const target = yield* Target;
   const checkpoint = (book: ComposeAttributes) =>
-    checkpointAttributes(input.fqn, TYPE, input.instanceId, book);
+    checkpointAttempt(input.fqn, TYPE, input.instanceId, book);
 
   yield* readLive(composeId);
   // Earlier deploys finish before anything is written, so none of them
@@ -1516,7 +1516,14 @@ export const ComposeProvider = () =>
       ],
     },
 
-    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, olds, output }) {
+    reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, ...given }) {
+      const { olds, output } = yield* beginReconcile(
+        fqn,
+        TYPE,
+        instanceId,
+        given.olds,
+        given.output,
+      );
       yield* refuseRename(fqn, (formerFqns) => new ComposeRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, TYPE, ComposeTypeChanged);
       const target = yield* Target;
@@ -1555,13 +1562,13 @@ export const ComposeProvider = () =>
           ...fresh({ ...created, name: news.name ?? base }, news.environmentId, stamp),
           neverDeployed: true,
         };
-        yield* checkpointAttributes(fqn, TYPE, instanceId, current);
+        yield* checkpointAttempt(fqn, TYPE, instanceId, current);
       }
       const input: Converge = {
         fqn,
         instanceId,
         news,
-        olds: yield* appliedProps(fqn, TYPE, instanceId, olds),
+        olds,
         current,
         desired,
         owner,

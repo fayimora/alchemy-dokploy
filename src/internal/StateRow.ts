@@ -80,21 +80,60 @@ export const resumedDestroy = Effect.fn(function* (
   return row?.status === "deleting" && row.instanceId === instanceId ? row : undefined;
 });
 
+// Set in the attributes a reconcile records while it runs: the props the
+// engine wrote into the row before it called that reconcile are not
+// applied yet.
+const UNAPPLIED = "propsUnapplied";
+
+const unapplied = (attr: unknown) =>
+  (attr as Record<string, unknown> | undefined)?.[UNAPPLIED] === true;
+
 /**
- * The props the generation `instanceId` last applied: `olds`, or, when the
- * engine resumes a generation whose destroy did not finish and passes no
- * `olds`, the props its row records. Revisions compared with them stay
- * the same for a value that did not change.
+ * {@link checkpointAttributes} for a resource that compares revisions with
+ * the props a row records, as {@link beginReconcile} returns them: the row
+ * also records that its props are not applied until the reconcile returns.
  */
-export const appliedProps = Effect.fn(function* <P>(
+export const checkpointAttempt = (
+  fqn: string,
+  resourceType: string,
+  instanceId: string,
+  attr: object,
+) => checkpointAttributes(fqn, resourceType, instanceId, { ...attr, [UNAPPLIED]: true });
+
+/**
+ * Start a reconcile of the generation `instanceId` of the resource at
+ * `fqn`. Returns `output` as the provider recorded it, and the props the
+ * generation last applied: `olds`, or, when the engine resumes a
+ * generation whose destroy did not finish and passes no `olds`, the props
+ * its row records, unless a reconcile did not return after the engine
+ * wrote them. Revisions compared with applied props stay the same for a
+ * value that did not change; without them, every value counts as changed.
+ *
+ * The engine writes the props into the row before it calls reconcile, and
+ * a destroy refused after that reconcile failed keeps them. So from here
+ * until the reconcile returns, the row's attributes record that its props
+ * are not applied, and every checkpoint goes through
+ * {@link checkpointAttempt}.
+ */
+export const beginReconcile = Effect.fn(function* <P, A extends object>(
   fqn: string,
   resourceType: string,
   instanceId: string,
   olds: P | undefined,
+  output: A | undefined,
 ) {
-  if (olds !== undefined) return olds;
-  const row = yield* resumedDestroy(fqn, resourceType, instanceId);
-  return row === undefined || row.propsIncomplete === true ? undefined : (row.props as P);
+  const row = olds === undefined ? yield* resumedDestroy(fqn, resourceType, instanceId) : undefined;
+  const applied =
+    olds ??
+    (row === undefined || row.propsIncomplete === true || unapplied(row.attr)
+      ? undefined
+      : (row.props as P));
+  const recorded =
+    output === undefined || !unapplied(output)
+      ? output
+      : (Object.fromEntries(Object.entries(output).filter(([key]) => key !== UNAPPLIED)) as A);
+  if (recorded !== undefined) yield* checkpointAttempt(fqn, resourceType, instanceId, recorded);
+  return { olds: applied, output: recorded };
 });
 
 /**
