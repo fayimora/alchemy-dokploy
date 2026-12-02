@@ -37,9 +37,13 @@ import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./te
 // Dokploy that keeps connections, and the applications and Compose services
 // that use them, in memory, with a secret canary wherever Dokploy sends one.
 
+/** Whether the fake answers as Dokploy Cloud. */
+const target = { cloud: false };
+
 const fake = fakeGitProvider({
   // The caller's user id, which the GitLab and Bitbucket creates require.
   "user.get": () => ok({ organizationId: "org-1", userId: "u1", role: fake.serviceState.role }),
+  "settings.isCloud": () => ok(target.cloud),
 });
 
 const layer = () =>
@@ -232,6 +236,48 @@ describe("GiteaConnection create, update and destroy", () => {
     }),
   );
 
+  test.provider("writes nothing to a connection renamed in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.shared.get("gp-gitea1")!.name = "alchemy-test-renamed";
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.GitConnectionOwnershipChanged",
+        reason: "name",
+      });
+      expect(fake.writes()).toEqual(["gitea.create", "gitea.update"]);
+      fake.shared.get("gp-gitea1")!.name = markerOf(stack, "gp-gitea1");
+    }),
+  );
+
+  test.provider("writes nothing to a connection whose identity changed", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      // The typed row now joins another shared row.
+      fake.intercepts["gitea.one"] = (body, url, real) => {
+        const reply = real();
+        const row = reply.body as any;
+        return {
+          ...reply,
+          body: {
+            ...row,
+            gitProviderId: "gp-other",
+            gitProvider: { ...row.gitProvider, gitProviderId: "gp-other" },
+          },
+        };
+      };
+      const error = yield* Effect.flip(stack.deploy(declare({ url: "https://b.invalid" })));
+      delete fake.intercepts["gitea.one"];
+      expect(error).toMatchObject({
+        _tag: "Dokploy.GitConnectionOwnershipChanged",
+        reason: "identity",
+      });
+      expect(fake.writes()).toEqual(["gitea.create", "gitea.update"]);
+    }),
+  );
+
   test.provider("replaces a connection deleted outside the stack", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -259,6 +305,16 @@ describe("GiteaConnection interruptions", () => {
         attemptOf(attr.attempt),
         attemptOf(attr.attempt),
       ]);
+    }),
+  );
+
+  test.provider("fails with Dokploy's refusal of a create, which inserted nothing", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("gitea.create", () => refusal("gitea.create", 400, "alchemy-test refusal"));
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect(fake.typed.gitea.size).toBe(0);
     }),
   );
 
@@ -392,6 +448,18 @@ describe("GiteaConnection refusals before any write", () => {
       }),
     );
   }
+
+  test.provider("refuses Dokploy Cloud before any write", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      target.cloud = true;
+      const error = yield* Effect.flip(stack.deploy(declare())).pipe(
+        Effect.ensuring(Effect.sync(() => (target.cloud = false))),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.GitConnectionUnsupported", reason: "cloud" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
 
   test.provider("refuses a member's API key before any write", (stack) =>
     Effect.gen(function* () {
@@ -663,7 +731,14 @@ describe("BitbucketConnection", () => {
         BitbucketConnection("Git", bitbucket({ auth: { appPassword: Redacted.make("pw") } })),
       );
       expect(unscoped.bitbucketId).toBe("bitbucket3");
-      expect([...fake.typed.bitbucket.keys()]).toEqual(["bitbucket3"]);
+      const noEmail = yield* stack.deploy(
+        BitbucketConnection(
+          "Git",
+          bitbucket({ email: undefined, auth: { appPassword: Redacted.make("pw") } }),
+        ),
+      );
+      expect(noEmail).toMatchObject({ bitbucketId: "bitbucket4", email: null });
+      expect([...fake.typed.bitbucket.keys()]).toEqual(["bitbucket4"]);
       yield* stack.destroy();
       expect(fake.typed.bitbucket.size).toBe(0);
     }),
