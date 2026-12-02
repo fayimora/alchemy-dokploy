@@ -354,11 +354,24 @@ describe("SshKey interruptions", () => {
     Effect.gen(function* () {
       reset();
       const pair = ed25519Pair();
-      once("sshKey.create", () => lost);
+      let held: Row | undefined;
+      // The state row as it is while the create request is open.
+      once(
+        "sshKey.create",
+        () =>
+          recorded(stack).pipe(
+            Effect.provide(stack.state),
+            Effect.map((row) => {
+              held = row;
+              return lost;
+            }),
+          ) as never,
+      );
       const error = yield* Effect.flip(stack.deploy(declare({ key: given(pair) })));
       expect(error).toMatchObject({ _tag: "Dokploy.SshKeyCreateUnconfirmed" });
-      const attr = (yield* recorded(stack))!.attr;
+      const attr = held!.attr;
       expect(attr).toEqual({ attempt: attr.attempt, target: stamp, publicKey: pair.publicKey });
+      expect((yield* recorded(stack))!.attr).toEqual(attr);
       const key = yield* stack.deploy(declare({ key: given(pair) }));
       expect(fake.bodies("sshKey.create").map((body) => body.description)).toEqual([
         `alchemy-create-attempt/v1/${attr.attempt}`,
