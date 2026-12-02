@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
+import * as State from "alchemy/State";
 import { Effect, Layer, Schema } from "effect";
 import { mutation, whenNotFound } from "../../src/api/operation.ts";
 import * as OrganizationApi from "../../src/api/organization.ts";
@@ -8,7 +9,13 @@ import * as ProjectApi from "../../src/api/project.ts";
 import * as UserApi from "../../src/api/user.ts";
 import { Organization, OrganizationProvider } from "../../src/Organization.ts";
 import { providers } from "../../src/Providers.ts";
-import { guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
+import {
+  guardResolvedCredentials,
+  liveTest,
+  stateKey,
+  TEST_PREFIX,
+  type StackName,
+} from "./helpers.ts";
 import { secondOrganization } from "./orgFixtures.ts";
 
 const { test } = liveTest({
@@ -37,17 +44,40 @@ const deleteOrganization = (organizationId: string) =>
   );
 
 /**
- * Delete each organization of the suite's user that was not there before
- * the test and holds a test name or a create token. The suite's own
- * organization is never one of them.
+ * Delete the organizations this run is shown to have made: an id a deploy
+ * answered or state records, and each row holding the create token state
+ * records. Any other organization that appeared during the test is left
+ * for inspection and named. The suite's own organization is never deleted.
  */
-const removeMade = (suite: UserApi.Scope, before: ReadonlySet<string>) =>
+const removeMade = (
+  stack: StackName,
+  suite: UserApi.Scope,
+  before: ReadonlySet<string>,
+  made: ReadonlySet<string>,
+) =>
   Effect.gen(function* () {
-    for (const row of yield* OrganizationApi.all()) {
-      if (row.id === suite.organizationId || before.has(row.id)) continue;
-      if (row.ownerId !== suite.userId) continue;
-      if (!row.name.startsWith(TEST_PREFIX) && !row.name.startsWith(ATTEMPT_PREFIX)) continue;
-      yield* deleteOrganization(row.id);
+    const state = yield* yield* State.State;
+    const saved = yield* state.get(stateKey(stack, "Org"));
+    const recorded = (saved !== undefined && "attr" in saved ? (saved.attr ?? {}) : {}) as {
+      readonly organizationId?: string;
+      readonly attempt?: string;
+    };
+    const rows = yield* OrganizationApi.all();
+    const proven = new Set(made);
+    if (recorded.organizationId !== undefined) proven.add(recorded.organizationId);
+    if (recorded.attempt !== undefined) {
+      const token = `${ATTEMPT_PREFIX}${recorded.attempt}`;
+      for (const held of rows.filter((row) => row.name === token)) proven.add(held.id);
+    }
+    if (proven.has(suite.organizationId)) {
+      return yield* Effect.die("The suite's own organization is recorded as one this test made.");
+    }
+    for (const organizationId of proven) yield* deleteOrganization(organizationId);
+    const unproven = rows.filter((row) => !before.has(row.id) && !proven.has(row.id));
+    if (unproven.length > 0) {
+      return yield* Effect.die(
+        `Left for inspection, not shown to be this test's: organization ${unproven.map((row) => row.id).join(", ")}`,
+      );
     }
   });
 
@@ -66,8 +96,10 @@ test.provider(
       const name = `${TEST_PREFIX}org-${suffix()}`;
       const logo = "https://alchemy-test.invalid/logo.png";
 
+      const answered = new Set<string>();
       yield* Effect.gen(function* () {
         const made = yield* stack.deploy(Organization("Org", { name, logo }));
+        answered.add(made.organizationId);
         expect(made.organizationId).not.toBe(suite.organizationId);
         expect(made).toMatchObject({
           name,
@@ -99,7 +131,7 @@ test.provider(
         yield* stack.destroy();
         expect((yield* OrganizationApi.all()).map((row) => row.id)).toContain(made.organizationId);
         expect((yield* read()).name).toBe(renamed);
-      }).pipe(Effect.ensuring(removeMade(suite, before).pipe(Effect.orDie)));
+      }).pipe(Effect.ensuring(removeMade(stack, suite, before, answered).pipe(Effect.orDie)));
 
       expect((yield* OrganizationApi.all()).map((row) => row.id).sort()).toEqual(
         [...before].sort(),
