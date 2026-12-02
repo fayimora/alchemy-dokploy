@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
@@ -13,8 +13,7 @@ import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
-  beginReconcile,
-  checkpointAttempt,
+  checkpointAttributes,
   failGone,
   refuseTypeChange,
   stateRow,
@@ -68,17 +67,30 @@ export interface AiProviderAttributes {
   markerValue?: string;
   /** The create's random token, kept so a late duplicate holding it can be removed. */
   attempt?: string;
+  /**
+   * Where the key may sit: the origin each write sent it to since the last
+   * write Dokploy confirmed, with the key's SHA-256 digest. A declared URL
+   * is compared with these, never with the props, which the engine records
+   * before they are applied.
+   */
+  keySentTo?: ReadonlyArray<KeySent>;
+}
+
+/** An origin a write sent a key to, and the key's SHA-256 digest. */
+export interface KeySent {
+  readonly origin: string;
+  readonly keyDigest: string;
 }
 
 /**
  * What state holds from right before the create is sent until the row is
  * found: the random token the create puts in `name`, which is the only
- * thing a retry claims a row by, and the URL the create sent the key to.
+ * thing a retry claims a row by, and where the create sent the key.
  */
 interface AiProviderAttempt {
   readonly attempt: string;
   readonly target: TargetStamp;
-  readonly apiUrl: string;
+  readonly keySentTo: ReadonlyArray<KeySent>;
   readonly aiId?: string;
   readonly markerValue?: undefined;
 }
@@ -160,12 +172,12 @@ export class AiProviderUnsupported extends Data.TaggedError("Dokploy.AiProviderU
 export class AiProviderCredentialAtNewUrl extends Data.TaggedError(
   "Dokploy.AiProviderCredentialAtNewUrl",
 )<{
-  readonly aiId: string;
+  readonly fqn: string;
   readonly from: string;
   readonly to: string;
 }> {
   override get message() {
-    return `The apiUrl of Dokploy AI provider ${this.aiId} moves from ${this.from} to ${this.to} with the same apiKey, which would send the key to the new server. Nothing was written. Declare the key for the new server in the same change, or set reuseCredentialAtNewUrl: true.`;
+    return `The apiUrl of the Dokploy AI provider of ${this.fqn} moves from ${this.from} to ${this.to} with the same apiKey, which would send the key to the new server. Nothing was written. Declare the key for the new server in the same change, or set reuseCredentialAtNewUrl: true.`;
   }
 }
 
@@ -492,33 +504,44 @@ const admit = Effect.fn(function* (stamp: TargetStamp, desired: DesiredAi) {
   }
 });
 
-const origin = (url: string) => new URL(url).origin;
+/** Where a write of `desired` sends the key. */
+const keySent = (desired: DesiredAi): KeySent => ({
+  origin: new URL(desired.apiUrl).origin,
+  keyDigest: createHash("sha256").update(Redacted.value(desired.apiKey)).digest("hex"),
+});
+
+/** `sent` with where a write of `desired` sends the key, recorded before it is sent. */
+const sending = (sent: ReadonlyArray<KeySent> | undefined, desired: DesiredAi) => {
+  const next = keySent(desired);
+  return [
+    ...(sent ?? []).filter(
+      (entry) => entry.origin !== next.origin || entry.keyDigest !== next.keyDigest,
+    ),
+    next,
+  ];
+};
 
 /**
- * Fail before any write when the declared URL reaches another origin than
- * the one the key was last sent to, while the key stays the one last
- * applied: Dokploy would send the stored key to the new server. Applied
- * props that are not known count as the same key.
+ * Fail before any write when the declared key may sit at another origin
+ * than the declared URL's: Dokploy would send the stored key to the new
+ * server.
  */
 const refuseKeyAtNewUrl = (
-  aiId: string,
-  previousUrl: string,
-  olds: AiProviderProps | undefined,
+  fqn: string,
+  sent: ReadonlyArray<KeySent> | undefined,
   desired: DesiredAi,
 ) => {
-  const key = Redacted.value(desired.apiKey);
-  const renewed = olds !== undefined && Redacted.value(olds.apiKey ?? Redacted.make("")) !== key;
-  return origin(previousUrl) === origin(desired.apiUrl) ||
-    key === "" ||
-    renewed ||
-    desired.reuseCredentialAtNewUrl
+  if (Redacted.value(desired.apiKey) === "" || desired.reuseCredentialAtNewUrl) {
+    return Effect.void;
+  }
+  const next = keySent(desired);
+  const elsewhere = sent?.find(
+    (entry) => entry.keyDigest === next.keyDigest && entry.origin !== next.origin,
+  );
+  return elsewhere === undefined
     ? Effect.void
     : Effect.fail(
-        new AiProviderCredentialAtNewUrl({
-          aiId,
-          from: origin(previousUrl),
-          to: origin(desired.apiUrl),
-        }),
+        new AiProviderCredentialAtNewUrl({ fqn, from: elsewhere.origin, to: next.origin }),
       );
 };
 
@@ -564,6 +587,7 @@ const converge = Effect.fn(function* (input: {
     target: current.target,
     markerValue: expected,
     ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
+    keySentTo: [keySent(desired)],
   } satisfies AiProviderAttributes;
 });
 
@@ -677,24 +701,20 @@ export const AiProviderProvider = () =>
       });
     }),
 
-    reconcile: Effect.fn(function* ({ fqn, instanceId, news, olds: given, output: stored }) {
+    reconcile: Effect.fn(function* ({ fqn, instanceId, news, output: stored }) {
       yield* renamed(fqn);
       yield* refuseTypeChange(fqn, TYPE, AiProviderTypeChanged);
       const target = yield* Target;
-      const stamp = yield* target.bind((stored as Recorded | undefined)?.target);
+      const output = stored as Recorded | undefined;
+      const stamp = yield* target.bind(output?.target);
       const desired = yield* checkProps(news);
       yield* admit(stamp, desired);
       const owner = yield* currentOwner(fqn);
-      // A resumed destroy passes no olds: the props its row last applied
-      // stand in for them.
-      const { olds, output } = yield* beginReconcile<AiProviderProps, Recorded>(
-        fqn,
-        TYPE,
-        instanceId,
-        given,
-        stored as Recorded | undefined,
-      );
-      const checkpoint = (attr: Recorded) => checkpointAttempt(fqn, TYPE, instanceId, attr);
+      // Compared with where writes sent the key, never with the props the
+      // engine wrote into the row, which a resumed destroy may hold unapplied.
+      yield* refuseKeyAtNewUrl(fqn, output?.keySentTo, desired);
+      const keySentTo = sending(output?.keySentTo, desired);
+      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       let current = output?.aiId === undefined ? undefined : { ...output, aiId: output.aiId };
       if (current === undefined && output !== undefined) {
         const found = yield* findAttempt(output);
@@ -708,11 +728,7 @@ export const AiProviderProvider = () =>
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = output?.attempt ?? randomUUID();
-        const attempt: AiProviderAttempt = {
-          attempt: token,
-          target: stamp,
-          apiUrl: desired.apiUrl,
-        };
+        const attempt: AiProviderAttempt = { attempt: token, target: stamp, keySentTo };
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) return yield* new AiProviderRepairNeedsDeploy({ fqn });
         // Disabled until the full write, so a create that lands while its
@@ -742,8 +758,11 @@ export const AiProviderProvider = () =>
         }
         current = { ...attempt, aiId: made.aiId };
         yield* checkpoint(current);
+      } else {
+        // Recorded before the write that sends the key.
+        current = { ...current, keySentTo };
+        yield* checkpoint(current);
       }
-      yield* refuseKeyAtNewUrl(current.aiId, olds?.apiUrl ?? current.apiUrl, olds, desired);
       yield* removeRows(yield* strays(current, current.aiId));
       return yield* converge({ current, desired, owner }).pipe(
         Effect.catchTag("Dokploy.ObjectGone", (error) => failGone(fqn, TYPE, instanceId, error)),

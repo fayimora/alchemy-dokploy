@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
@@ -46,8 +47,15 @@ const URL_CANARY = "alchemy-test-url-canary-04bd";
 
 const URL = "http://127.0.0.1:1/v1";
 const OTHER_URL = "http://192.0.2.10:8080/v1";
+const THIRD_URL = "http://192.0.2.10:8081/v1";
 
 const key = (label = "key") => Redacted.make(`${label}-${CANARY}`);
+
+/** What attributes record of a write that sent the key `label` to `origin`. */
+const sentTo = (origin: string, label = "key") => ({
+  origin,
+  keyDigest: createHash("sha256").update(`${label}-${CANARY}`).digest("hex"),
+});
 
 const props = (change: Partial<AiProviderProps> = {}): AiProviderProps => ({
   apiUrl: URL,
@@ -142,6 +150,7 @@ describe("AiProvider", () => {
           target: stamp,
           markerValue: markerOf(stack),
           attempt: expect.any(String),
+          keySentTo: [sentTo("http://127.0.0.1:1")],
         });
         expect(fake.ais.get("ai-1")).toMatchObject({ name: markerOf(stack), isEnabled: true });
       }),
@@ -245,7 +254,7 @@ describe("AiProvider interruptions", () => {
       expect(error._tag).toBe("Dokploy.AiProviderCreateUnconfirmed");
       const attr = (yield* recorded(stack))!.attr;
       expect(atSend).toEqual([expect.objectContaining({ attr })]);
-      expect(attr).toMatchObject({ target: stamp, apiUrl: URL });
+      expect(attr).toMatchObject({ target: stamp, keySentTo: [sentTo("http://127.0.0.1:1")] });
       expect(attr.aiId).toBeUndefined();
       expect(attemptOf(attr.attempt)).toMatch(TOKEN);
       expect(fake.ais.size).toBe(0);
@@ -477,7 +486,7 @@ describe("AiProvider key at a new URL", () => {
       const error = yield* Effect.flip(stack.deploy(declare({ apiUrl: OTHER_URL })));
       expect(error).toMatchObject({
         _tag: "Dokploy.AiProviderCredentialAtNewUrl",
-        aiId: "ai-1",
+        fqn: "Assistant",
         from: "http://127.0.0.1:1",
         to: "http://192.0.2.10:8080",
       });
@@ -527,6 +536,58 @@ describe("AiProvider key at a new URL", () => {
         apiUrl: OTHER_URL,
         apiKey: `other-${CANARY}`,
       });
+    }),
+  );
+
+  test.provider(
+    "compares a resumed destroy with where the key was sent, not with props never applied",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        // Stops after the engine records the new props, before the provider
+        // records anything.
+        fake.intercepts["ai.getCustomProviders"] = () =>
+          failure("ai.getCustomProviders", 400, "Bad request");
+        expect((yield* Effect.flip(stack.deploy(declare({ apiUrl: OTHER_URL }))))._tag).toBe(
+          "Dokploy.RequestFailed",
+        );
+        delete fake.intercepts["ai.getCustomProviders"];
+        once("ai.delete", () => failure("ai.delete", 500, "Internal error"));
+        yield* destroyFailure(stack);
+        expect(yield* recorded(stack)).toMatchObject({
+          status: "deleting",
+          props: { apiUrl: OTHER_URL },
+        });
+        const error = yield* Effect.flip(stack.deploy(declare({ apiUrl: OTHER_URL })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.AiProviderCredentialAtNewUrl",
+          from: "http://127.0.0.1:1",
+          to: "http://192.0.2.10:8080",
+        });
+        expect(writes()).toEqual(["ai.create", "ai.update", "ai.delete"]);
+        expect(fake.ais.get("ai-1")!.apiUrl).toBe(URL);
+      }),
+  );
+
+  test.provider("counts a key sent by a write whose answer was lost as sent", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("ai.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ apiUrl: OTHER_URL, apiKey: key("other") })));
+      expect(fake.ais.get("ai-1")).toMatchObject({ apiUrl: OTHER_URL, apiKey: `other-${CANARY}` });
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ apiUrl: THIRD_URL, apiKey: key("other") })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.AiProviderCredentialAtNewUrl",
+        from: "http://192.0.2.10:8080",
+        to: "http://192.0.2.10:8081",
+      });
+      expect(fake.ais.get("ai-1")!.apiUrl).toBe(OTHER_URL);
+      const moved = yield* stack.deploy(declare({ apiUrl: OTHER_URL, apiKey: key("other") }));
+      expect(moved.keySentTo).toEqual([sentTo("http://192.0.2.10:8080", "other")]);
     }),
   );
 
