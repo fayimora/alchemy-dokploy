@@ -292,11 +292,13 @@ const isText = (value: unknown): value is string =>
 
 const invalid = (field: string, reason: string) => new SshKeyInvalidProps({ field, reason });
 
-// The formats Dokploy's `sshKeyCreate` accepts (`db/validations/index.ts`).
+// The formats Dokploy's `sshKeyCreate` accepts (`db/validations/index.ts`),
+// with the header and the footer each on its own line, as the SSH client
+// needs them.
 const RSA_PEM =
-  /^-----BEGIN RSA PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+)-----END RSA PRIVATE KEY-----\s*$/;
+  /^-----BEGIN RSA PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+\n)-----END RSA PRIVATE KEY-----\s*$/;
 const OPENSSH_PEM =
-  /^-----BEGIN OPENSSH PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+)-----END OPENSSH PRIVATE KEY-----\s*$/;
+  /^-----BEGIN OPENSSH PRIVATE KEY-----\n([A-Za-z0-9+/=\n]+\n)-----END OPENSSH PRIVATE KEY-----\s*$/;
 
 const PUBLIC_KEY_TYPES = ["ssh-rsa", "ssh-ed25519"] as const;
 // Far longer than the line of any RSA key OpenSSH makes.

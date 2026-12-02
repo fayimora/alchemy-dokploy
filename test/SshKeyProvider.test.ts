@@ -814,6 +814,25 @@ describe("SshKey refusals before any write", () => {
       },
       "key.privateKey",
     ],
+    ...(
+      [
+        ["an OpenSSH", ed25519Pair, "OPENSSH"],
+        ["a PKCS#1", rsaPemPair, "RSA"],
+      ] as const
+    ).map(
+      ([format, make, label]) =>
+        [
+          `${format} private key whose footer is joined to its last line`,
+          () => {
+            const pair = make();
+            return given({
+              ...pair,
+              privateKey: pair.privateKey.replace(`\n-----END ${label}`, `-----END ${label}`),
+            });
+          },
+          "key.privateKey",
+        ] as const,
+    ),
     [
       "a private key encrypted with a passphrase",
       () => given(ed25519Pair({ cipher: "aes256-ctr" })),
