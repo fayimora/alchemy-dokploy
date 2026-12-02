@@ -9,12 +9,18 @@ import { Effect, Layer } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import type { ApplicationAttributes } from "../src/Application.ts";
+import type { BitbucketConnectionAttributes } from "../src/BitbucketConnection.ts";
+import type { CertificateAttributes } from "../src/Certificate.ts";
 import type { EnvironmentAttributes } from "../src/Environment.ts";
+import type { GiteaConnectionAttributes } from "../src/GiteaConnection.ts";
+import type { GitLabConnectionAttributes } from "../src/GitLabConnection.ts";
 import * as Dokploy from "../src/index.ts";
 import { encodeMarker } from "../src/internal/ProjectMarker.ts";
+import type { NotificationAttributes } from "../src/Notification.ts";
 import type { Project, ProjectAttributes } from "../src/Project.ts";
 import type { ProjectTag } from "../src/ProjectTag.ts";
 import { providers, Providers } from "../src/Providers.ts";
+import type { SshKeyAttributes } from "../src/SshKey.ts";
 import type { Tag, TagAttributes } from "../src/Tag.ts";
 import { DEFAULT_SWARM, DOCKER_APP_COLUMNS, fixtureReply, type Reply } from "./fakeDokploy.ts";
 import {
@@ -86,6 +92,73 @@ const applicationProps = {
   applicationId: "a1",
   source: { type: "docker", image: "traefik/whoami:v1.10" },
 };
+
+const sshKeyOutput: SshKeyAttributes = {
+  sshKeyId: "k1",
+  name: "deploy",
+  publicKey: "ssh-ed25519 AAAA",
+  target: stamp,
+};
+
+const certificateOutput: CertificateAttributes = {
+  certificateId: "c1",
+  certificatePath: "c1",
+  names: ["app.example.com"],
+  notAfter: "2030-01-01T00:00:00.000Z",
+  fingerprint: "f1",
+  chainSha256: "s1",
+  revision: "r1",
+  target: stamp,
+};
+
+const notificationOutput: NotificationAttributes = {
+  notificationId: "n1",
+  type: "ntfy",
+  channelId: "ntfy-1",
+  events: {
+    appDeploy: true,
+    appBuildError: false,
+    databaseBackup: false,
+    volumeBackup: false,
+    dokployRestart: false,
+    dokployBackup: false,
+    dockerCleanup: false,
+  },
+  settings: {},
+  target: stamp,
+};
+
+const giteaOutput: GiteaConnectionAttributes = {
+  gitProviderId: "gp1",
+  giteaId: "gt1",
+  url: "https://git.example.com",
+  internalUrl: null,
+  target: stamp,
+};
+
+const gitLabOutput: GitLabConnectionAttributes = {
+  gitProviderId: "gp2",
+  gitlabId: "gl1",
+  url: "https://gitlab.example.com",
+  internalUrl: null,
+  applicationId: "app",
+  redirectUri: "https://dokploy.example.com/api/providers/gitlab/callback",
+  groupName: null,
+  configured: false,
+  target: stamp,
+};
+
+const bitbucketOutput: BitbucketConnectionAttributes = {
+  gitProviderId: "gp3",
+  bitbucketId: "bb1",
+  username: "deploy",
+  email: null,
+  workspace: null,
+  target: stamp,
+};
+
+/** The prefix of a resource type's own errors: the Git connections share theirs. */
+const errorsOf = (type: string) => (type.endsWith("Connection") ? "Dokploy.GitConnection" : type);
 
 /** A project row as `project.all` lists it. */
 const listedProject = (projectId: string) => ({
@@ -614,6 +687,12 @@ describe("renamedFrom", () => {
       { projectId: "p1", tagId: "t1" },
     ],
     "Dokploy.Application": [applicationOutput, applicationProps],
+    "Dokploy.SshKey": [sshKeyOutput, { name: "deploy" }],
+    "Dokploy.Certificate": [certificateOutput, {}],
+    "Dokploy.Notification": [notificationOutput, {}],
+    "Dokploy.GiteaConnection": [giteaOutput, {}],
+    "Dokploy.GitLabConnection": [gitLabOutput, {}],
+    "Dokploy.BitbucketConnection": [bitbucketOutput, {}],
   } as const;
   const hooks = (type: keyof typeof outputs) => {
     const [output, props] = outputs[type];
@@ -646,7 +725,7 @@ describe("renamedFrom", () => {
         Effect.flatMap(providerOf(type), call).pipe(provide(fake, {}, renamed)),
       );
       expect(error).toMatchObject({
-        _tag: `${type}RenameUnsupported`,
+        _tag: `${errorsOf(type)}RenameUnsupported`,
         fqn: "Res",
         formerFqns: ["Old"],
       });
@@ -674,6 +753,12 @@ describe("a state row of another resource type", () => {
       { projectId: "p1", tagId: "t1" },
     ],
     "Dokploy.Application": [applicationOutput, applicationProps],
+    "Dokploy.SshKey": [sshKeyOutput, { name: "deploy" }],
+    "Dokploy.Certificate": [certificateOutput, {}],
+    "Dokploy.Notification": [notificationOutput, {}],
+    "Dokploy.GiteaConnection": [giteaOutput, {}],
+    "Dokploy.GitLabConnection": [gitLabOutput, {}],
+    "Dokploy.BitbucketConnection": [bitbucketOutput, {}],
   } as const;
   const hooks = {
     diff: (provider: ProviderService<any>, output: object, props: object) =>
@@ -700,7 +785,11 @@ describe("a state row of another resource type", () => {
           provide(fake, { Res: attemptRow(recordedType) }),
         ),
       );
-      expect(error).toMatchObject({ _tag: `${type}TypeChanged`, fqn: "Res", recordedType });
+      expect(error).toMatchObject({
+        _tag: `${errorsOf(type)}TypeChanged`,
+        fqn: "Res",
+        recordedType,
+      });
       expect(Object.keys(fake.calls)).toEqual([]);
     }),
   );

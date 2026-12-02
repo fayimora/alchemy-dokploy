@@ -12,13 +12,19 @@ import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { Application, ApplicationProvider } from "../src/Application.ts";
+import { BitbucketConnection, BitbucketConnectionProvider } from "../src/BitbucketConnection.ts";
+import { Certificate, CertificateProvider } from "../src/Certificate.ts";
 import { Compose, ComposeProvider } from "../src/Compose.ts";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
+import { GiteaConnection, GiteaConnectionProvider } from "../src/GiteaConnection.ts";
+import { GitLabConnection, GitLabConnectionProvider } from "../src/GitLabConnection.ts";
 import { Target, type TargetStamp } from "../src/internal/Target.ts";
+import { Notification, NotificationProvider } from "../src/Notification.ts";
 import { Postgres, PostgresProvider } from "../src/Postgres.ts";
 import { Project, ProjectProvider } from "../src/Project.ts";
 import { ProjectTag, ProjectTagProvider } from "../src/ProjectTag.ts";
 import { Providers } from "../src/Providers.ts";
+import { SshKey, SshKeyProvider } from "../src/SshKey.ts";
 import { Tag, TagProvider } from "../src/Tag.ts";
 import { fakeDokploy, fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 
@@ -45,7 +51,21 @@ export const instance = (routes: Record<string, Reply | ((url: URL) => Reply)>) 
 export const providersLayer = () =>
   Layer.effect(
     Providers,
-    Provider.collection([Tag, Project, ProjectTag, Environment, Application, Postgres, Compose]),
+    Provider.collection([
+      Tag,
+      Project,
+      ProjectTag,
+      Environment,
+      Application,
+      Postgres,
+      Compose,
+      SshKey,
+      Certificate,
+      Notification,
+      GiteaConnection,
+      GitLabConnection,
+      BitbucketConnection,
+    ]),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -56,6 +76,12 @@ export const providersLayer = () =>
         ApplicationProvider(),
         PostgresProvider(),
         ComposeProvider(),
+        SshKeyProvider(),
+        CertificateProvider(),
+        NotificationProvider(),
+        GiteaConnectionProvider(),
+        GitLabConnectionProvider(),
+        BitbucketConnectionProvider(),
       ),
     ),
     Layer.provideMerge(Target.layer),
