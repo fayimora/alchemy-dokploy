@@ -294,7 +294,11 @@ export interface ConnectionAttributes {
    * every write go ahead only while it still does.
    */
   markerValue?: string;
-  /** The create's random token, kept until the marker replaces it in the name. */
+  /**
+   * The create's random token. It stays in state after the marker
+   * replaces it in the name, to find and delete a duplicate that a create
+   * whose answer was lost made late.
+   */
   attempt?: string;
 }
 
@@ -560,7 +564,67 @@ export const connectionProvider = <
     return {
       ...attributesOf({ typedId, gitProviderId }, declared, written, current.target),
       markerValue: expected,
+      ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
     };
+  });
+
+  /**
+   * The connections other than `own` that a create of this resource whose
+   * answer was lost made after its retry claimed its own: of this type,
+   * still named with its token, and whose typed row joins the shared row
+   * listed.
+   */
+  const strays = Effect.fn(function* (recorded: Recorded, own: string) {
+    if (recorded.attempt === undefined) return [];
+    const name = attemptName(recorded.attempt);
+    const found: Array<{ gitProviderId: string; typedId: string }> = [];
+    for (const row of yield* GitProviderApi.all()) {
+      const typedId = kind.typedIdOf(row);
+      if (row.providerType !== provider || row.name !== name || row.gitProviderId === own) continue;
+      if (typedId === undefined) continue;
+      const live = yield* find(typedId);
+      if (
+        live !== undefined &&
+        sameIdentity(live, row.gitProviderId) &&
+        live.gitProvider.name === name
+      ) {
+        found.push({ gitProviderId: row.gitProviderId, typedId });
+      }
+    }
+    return found;
+  });
+
+  /**
+   * Delete a connection once nothing uses it, and read it gone. Dokploy
+   * deletes a connection in use and leaves its services unable to deploy,
+   * so they are read first. One a dashboard user adds after this read is
+   * not seen.
+   */
+  const removeConnection = Effect.fn(function* (ids: {
+    readonly gitProviderId: string;
+    readonly typedId: string;
+  }) {
+    const { gitProviderId, typedId } = ids;
+    const users = gitConnectionUsers(yield* readInventory(), provider, typedId);
+    if (users.length > 0) {
+      return yield* new GitConnectionInUse({
+        provider,
+        gitProviderId,
+        applicationIds: users.filter((user) => user.kind === "application").map((user) => user.id),
+        composeIds: users.filter((user) => user.kind === "compose").map((user) => user.id),
+      });
+    }
+    yield* (yield* Target).assertDeletable;
+    // A missing id is a 400, never read as absence: the typed read decides.
+    yield* GitProviderApi.remove(gitProviderId).pipe(
+      Effect.catchIf(
+        (error) => error._tag === "Dokploy.RequestFailed" && error.reason === "BadRequest",
+        () => Effect.void,
+      ),
+    );
+    if ((yield* find(typedId)) !== undefined) {
+      return yield* new GitConnectionDeleteUnconfirmed({ provider, gitProviderId });
+    }
   });
 
   return Provider.succeed(cls, {
@@ -574,7 +638,8 @@ export const connectionProvider = <
       const recorded = output as unknown as Recorded;
       const stamp = yield* (yield* Target).bind(recorded.target);
       const typedId = typedIdOf(recorded);
-      if (typedId === undefined) return undefined;
+      const { gitProviderId } = recorded;
+      if (typedId === undefined || gitProviderId === undefined) return undefined;
       const replace = { action: "replace" } as const;
       if (kind.replaces?.(olds as Props, news) === true) return replace;
       if (!(yield* exists(stamp, typedId))) return replace;
@@ -583,7 +648,8 @@ export const connectionProvider = <
       const drifted =
         live === undefined ||
         live.gitProvider.name !== recorded.markerValue ||
-        sameFields(kind.read(live), kind.fields(desired)).length > 0;
+        sameFields(kind.read(live), kind.fields(desired)).length > 0 ||
+        (yield* strays(recorded, gitProviderId)).length > 0;
       return drifted ? { action: "update" as const } : undefined;
     }),
 
@@ -695,6 +761,9 @@ export const connectionProvider = <
         yield* checkpoint(checkpointed);
         current = { recorded: checkpointed, ...found };
       }
+      for (const stray of yield* strays(current.recorded, current.gitProviderId)) {
+        yield* removeConnection(stray);
+      }
       const converged = yield* converge({
         current: { ...current.recorded, gitProviderId: current.gitProviderId },
         typedId: current.typedId,
@@ -715,6 +784,7 @@ export const connectionProvider = <
           : yield* findAttempt(recorded);
       if (ids === undefined) return;
       const { gitProviderId, typedId } = ids;
+      for (const stray of yield* strays(recorded, gitProviderId)) yield* removeConnection(stray);
       const live = yield* find(typedId);
       if (live === undefined) return;
       if (!sameIdentity(live, gitProviderId)) {
@@ -749,31 +819,7 @@ export const connectionProvider = <
           });
         }
       }
-      // Dokploy deletes a connection in use and leaves its services unable
-      // to deploy, so they are read first. One a dashboard user adds after
-      // this read is not seen.
-      const users = gitConnectionUsers(yield* readInventory(), provider, typedId);
-      if (users.length > 0) {
-        return yield* new GitConnectionInUse({
-          provider,
-          gitProviderId,
-          applicationIds: users
-            .filter((user) => user.kind === "application")
-            .map((user) => user.id),
-          composeIds: users.filter((user) => user.kind === "compose").map((user) => user.id),
-        });
-      }
-      yield* target.assertDeletable;
-      // A missing id is a 400, never read as absence: the typed read decides.
-      yield* GitProviderApi.remove(gitProviderId).pipe(
-        Effect.catchIf(
-          (error) => error._tag === "Dokploy.RequestFailed" && error.reason === "BadRequest",
-          () => Effect.void,
-        ),
-      );
-      if ((yield* find(typedId)) !== undefined) {
-        return yield* new GitConnectionDeleteUnconfirmed({ provider, gitProviderId });
-      }
+      yield* removeConnection(ids);
     }),
   });
 };

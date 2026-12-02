@@ -164,6 +164,7 @@ describe("GiteaConnection create, update and destroy", () => {
         internalUrl: "http://alchemy-test-gitea:3000",
         target: stamp,
         markerValue: markerOf(stack, "gp-gitea1"),
+        attempt: expect.any(String),
       });
       expect(fake.shared.get("gp-gitea1")!.name).toBe(markerOf(stack, "gp-gitea1"));
 
@@ -379,6 +380,72 @@ describe("GiteaConnection interruptions", () => {
         gitProviderIds: ["gp-gitea2", "gp-gitea1"],
       });
       expect(fake.count("gitea.update")).toBe(0);
+    }),
+  );
+
+  /**
+   * A first create whose answer is lost and which Dokploy applies only
+   * after a retry made and claimed its own connection: call the returned
+   * function to apply it.
+   */
+  const holdFirstCreate = (procedure: string) => {
+    let late = () => {};
+    once(procedure, (body, url, real) => {
+      late = () => void real();
+      return lost;
+    });
+    return () => late();
+  };
+
+  test.provider("deletes a duplicate a lost create made late, on the next deploy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const late = holdFirstCreate("gitea.create");
+      yield* Effect.flip(stack.deploy(declare()));
+      const created = yield* stack.deploy(declare());
+      expect(created).toMatchObject({ giteaId: "gitea1", attempt: expect.any(String) });
+      late();
+      expect([...fake.typed.gitea.keys()]).toEqual(["gitea1", "gitea2"]);
+      // Another connection with a token of its own is never deleted.
+      fake.addConnection("gitea", "theirs", {}, "alchemy-create-attempt/v1/theirs");
+      yield* stack.deploy(declare());
+      expect([...fake.typed.gitea.keys()]).toEqual(["gitea1", "theirs"]);
+      expect(fake.bodies("gitProvider.remove")).toEqual([{ gitProviderId: "gp-gitea2" }]);
+    }),
+  );
+
+  test.provider("deletes a duplicate a lost create made late, on destroy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const late = holdFirstCreate("gitlab.create");
+      yield* Effect.flip(stack.deploy(GitLabConnection("Git", gitlab())));
+      yield* stack.deploy(GitLabConnection("Git", gitlab()));
+      late();
+      yield* stack.destroy();
+      expect(fake.typed.gitlab.size).toBe(0);
+      expect(fake.bodies("gitProvider.remove")).toEqual([
+        { gitProviderId: "gp-gitlab2" },
+        { gitProviderId: "gp-gitlab1" },
+      ]);
+    }),
+  );
+
+  test.provider("keeps a late duplicate that an application uses, and deletes nothing", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const late = holdFirstCreate("gitea.create");
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.deploy(declare());
+      late();
+      fake.addApplication("a1", { sourceType: "gitea", giteaId: "gitea2" });
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.GitConnectionInUse",
+        gitProviderId: "gp-gitea2",
+        applicationIds: ["a1"],
+      });
+      expect(fake.count("gitProvider.remove")).toBe(0);
+      fake.applications.delete("a1");
     }),
   );
 
