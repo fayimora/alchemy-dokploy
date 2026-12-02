@@ -20,7 +20,7 @@ import {
 import { refusal } from "./fakeDokploy.ts";
 import { fakeIntegrations, lost, type Intercept } from "./fakeIntegrations.ts";
 import { failure } from "./fakeOrg.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok, type Route } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
@@ -230,6 +230,23 @@ describe("VaultProvider lifecycle", () => {
       expect(JSON.stringify(vault)).not.toContain(CANARY);
       yield* stack.destroy();
       expect(writes().slice(2)).toEqual(["vaultProvider.remove"]);
+      expect(fake.vaults.size).toBe(0);
+    }),
+  );
+
+  test.provider("asks to finish a resumed destroy whose provider is gone", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("vaultProvider.remove", () => failure("vaultProvider.remove", 500, "Internal error"));
+      yield* destroyFailure(stack);
+      fake.vaults.delete("vault-1");
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DestroyUnfinished",
+        object: "vault-provider",
+        id: "vault-1",
+      });
       expect(fake.vaults.size).toBe(0);
     }),
   );
@@ -1075,7 +1092,8 @@ describe("VaultProvider secrets", () => {
 });
 
 // Hooks called directly, for what the engine's own runs cannot show in a
-// unit test: the nuke listing.
+// unit test: a write to a provider gone since the plan, and the nuke
+// listing.
 
 const hooks = providerOf<VaultProvider>("Dokploy.VaultProvider");
 
@@ -1096,6 +1114,32 @@ const provide =
     );
 
 describe("VaultProvider hooks", () => {
+  it.effect("fails a write to a provider gone since the plan as gone", () =>
+    Effect.gen(function* () {
+      reset();
+      const output = {
+        vaultProviderId: "gone",
+        name: "alchemy-test-vault",
+        config: { providerType: "hashicorp", url: hashicorp().url, mount: "secret" },
+        assignments: [{ projectId: "p1", environmentIds: [] }],
+        target: stamp,
+      };
+      const error = yield* Effect.flatMap(hooks, (provider) =>
+        provider.reconcile({
+          ...diffArgs(output, props()),
+          bindings: [],
+          session: undefined as never,
+        }),
+      ).pipe(provide(), Effect.flip);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ObjectGone",
+        object: "vault-provider",
+        id: "gone",
+      });
+      expect(writes()).toEqual([]);
+    }),
+  );
+
   it.effect("lists nothing for the nuke", () =>
     Effect.gen(function* () {
       reset();

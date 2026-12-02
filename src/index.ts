@@ -613,7 +613,6 @@ export {
   VaultProviderCreateUnconfirmed,
   VaultProviderCredentialReused,
   VaultProviderDeleteUnconfirmed,
-  VaultProviderGone,
   VaultProviderInvalidProps,
   VaultProviderNameChanged,
   VaultProviderNameTaken,

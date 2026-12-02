@@ -9,6 +9,7 @@ import { IdsOf, query, whenNotFound } from "./api/operation.ts";
 import * as UserApi from "./api/user.ts";
 import * as VaultApi from "./api/vaultProvider.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
+import { ObjectGone } from "./internal/Gone.ts";
 import {
   isKnownType,
   MASK,
@@ -20,6 +21,7 @@ import {
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
+  failGone,
   refuseTypeChange,
   stateRow,
   typeChangedMessage,
@@ -311,15 +313,6 @@ export class VaultProviderWriteNotApplied extends Data.TaggedError(
 }> {
   override get message() {
     return `Dokploy accepted the write of vault provider ${this.vaultProviderId}, but it does not hold the declared ${this.fields.join(", ")}. Deploy again.`;
-  }
-}
-
-/** The provider the state records no longer exists, so nothing was written to it. */
-export class VaultProviderGone extends Data.TaggedError("Dokploy.VaultProviderGone")<{
-  readonly vaultProviderId: string;
-}> {
-  override get message() {
-    return `Dokploy vault provider ${this.vaultProviderId}, which the state records, no longer exists. Deploy again: the plan then replaces it. If its destroy did not finish, finish that first.`;
   }
 }
 
@@ -885,7 +878,9 @@ const converge = Effect.fn(function* (input: {
   const { vaultProviderId } = current;
   const readLive = Effect.flatMap(findProvider(vaultProviderId), (row) =>
     row === undefined
-      ? Effect.fail(new VaultProviderGone({ vaultProviderId }))
+      ? Effect.fail(
+          new ObjectGone({ object: "vault-provider", id: vaultProviderId, replaceable: true }),
+        )
       : Effect.succeed(row),
   );
   const live = yield* readLive;
@@ -1082,7 +1077,9 @@ export const VaultProviderProvider = () =>
         yield* checkpoint(current);
       }
       yield* removeStrays(current, current.vaultProviderId);
-      return yield* converge({ current, desired });
+      return yield* converge({ current, desired }).pipe(
+        Effect.catchTag("Dokploy.ObjectGone", (error) => failGone(fqn, TYPE, instanceId, error)),
+      );
     }),
 
     delete: Effect.fn(function* ({ fqn, olds, output }) {
