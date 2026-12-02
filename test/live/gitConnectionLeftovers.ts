@@ -7,7 +7,8 @@ export interface RecordedConnection {
   readonly markerValue: string;
 }
 
-const typedIdOf = (row: GitProviderRow) =>
+/** The id of a connection's typed row, which an application's source names. */
+export const typedIdOf = (row: GitProviderRow) =>
   ({
     gitea: row.gitea?.giteaId,
     gitlab: row.gitlab?.gitlabId,

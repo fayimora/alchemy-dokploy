@@ -3,21 +3,37 @@ import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { DestroyError } from "alchemy/Apply";
 import * as State from "alchemy/State";
-import { Cause, Effect, Exit, Redacted, Schedule } from "effect";
+import { Cause, Effect, Exit, Redacted, Schedule, Schema } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
+import * as CertificateApi from "../../src/api/certificate.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DestinationApi from "../../src/api/destination.ts";
 import * as EnvironmentApi from "../../src/api/environment.ts";
+import * as GitProviderApi from "../../src/api/gitProvider.ts";
 import * as NetworkApi from "../../src/api/network.ts";
+import * as NotificationApi from "../../src/api/notification.ts";
+import { mutation, whenNotFound } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
+import * as RegistryApi from "../../src/api/registry.ts";
+import * as SshKeyApi from "../../src/api/sshKey.ts";
 import * as TagApi from "../../src/api/tag.ts";
+import { served } from "../../src/internal/CertificateChain.ts";
+import { servedHosts } from "../../src/internal/CertificateCoverage.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
+import { readInventory } from "../../src/internal/References.ts";
 import { apiClients, providers } from "../../src/Providers.ts";
 import { assertTestTarget, TestTargetRefused } from "../guard.ts";
+import {
+  isTestCertificate,
+  isTestConnection,
+  isTestKey,
+  isTestName,
+  isTestNotification,
+  isTestRegistry,
+} from "./testRows.ts";
 
-/** Every name a test creates starts with this, and cleanup removes only these. */
-export const TEST_PREFIX = "alchemy-test-";
+export { TEST_PREFIX } from "./testRows.ts";
 
 /**
  * Check the credentials the provider resolved, through its own
@@ -33,8 +49,6 @@ export const guardResolvedCredentials = Effect.gen(function* () {
         : new TestTargetRefused({ message: "The target check could not run." }),
   });
 });
-
-const isTestName = (name: string) => name.startsWith(TEST_PREFIX);
 
 /**
  * Remove a test database and then its data volume, which Dokploy keeps.
@@ -54,12 +68,75 @@ export const removeDatabase = (engine: DatabaseApi.Engine, databaseId: string, a
 const removeTag = (tagId: string) =>
   TagApi.remove(tagId).pipe(Effect.catchTag("Dokploy.NotFoundOrNotPermitted", () => Effect.void));
 
+/** Remove a registry row; Dokploy then logs the server out of its host. */
+const removeRegistry = (registryId: string) =>
+  Dokploy.registry.deleteRegistry({ registryId }).pipe(
+    mutation(
+      "registry.remove",
+      Schema.Struct({ registryId: Schema.String }),
+      whenNotFound(/^Registry not found$/, () => new RegistryApi.RegistryNotFound({ registryId })),
+    ),
+    Effect.catchTag("Dokploy.RegistryNotFound", () => Effect.void),
+  );
+
+/**
+ * Remove the registries, SSH keys, certificates, notifications and Git
+ * connections a test made, once the services in test projects are gone,
+ * as `testRows.ts` selects them: only rows a field names as a test's,
+ * and none that something still uses.
+ */
+const removeTestRows = Effect.gen(function* () {
+  const inventory = yield* readInventory();
+  const registries = (yield* RegistryApi.all()).filter((row) => isTestRegistry(row, inventory));
+  yield* Effect.forEach(registries, (row) => removeRegistry(row.registryId));
+  const sshKeys = (yield* SshKeyApi.all()).filter((key) => isTestKey(key, inventory));
+  yield* Effect.forEach(sshKeys, (key) =>
+    SshKeyApi.remove(key.sshKeyId).pipe(
+      Effect.catchTag("Dokploy.SshKeyNotFound", () => Effect.void),
+    ),
+  );
+  const hosts = yield* servedHosts();
+  const certificates = (yield* served()).filter((row) => isTestCertificate(row, hosts));
+  yield* Effect.forEach(certificates, (row) =>
+    CertificateApi.remove(row.certificateId).pipe(
+      Effect.catchTag("Dokploy.CertificateNotFound", () => Effect.void),
+    ),
+  );
+  const notifications = yield* Effect.filter(yield* NotificationApi.all(), (row) =>
+    NotificationApi.one(row.notificationId).pipe(
+      Effect.map(isTestNotification),
+      Effect.catchTag("Dokploy.NotificationNotFound", () => Effect.succeed(false)),
+    ),
+  );
+  yield* Effect.forEach(notifications, (row) => NotificationApi.remove(row.notificationId));
+  const connections = yield* Effect.filter(yield* GitProviderApi.all(), (row) => {
+    const username =
+      row.bitbucket === null
+        ? Effect.succeed(null)
+        : GitProviderApi.oneBitbucket(row.bitbucket.bitbucketId).pipe(
+            Effect.map((live) => live.bitbucketUsername),
+            Effect.catchTag("Dokploy.GitConnectionNotFound", () => Effect.succeed(null)),
+          );
+    return Effect.map(username, (name) => isTestConnection(row, inventory, name));
+  });
+  yield* Effect.forEach(connections, (row) => GitProviderApi.remove(row.gitProviderId));
+  return {
+    registries: registries.length,
+    sshKeys: sshKeys.length,
+    certificates: certificates.length,
+    notifications: notifications.length,
+    connections: connections.length,
+  };
+});
+
 /**
  * Remove every tag, project, network and backup destination whose name
  * starts with {@link TEST_PREFIX}, with the applications, databases and
  * Compose services in those projects, after checking the target, and the
  * ownership markers of those projects. A
  * marker whose project no longer exists marks nothing, so it goes too.
+ * Then the registries, SSH keys, certificates, notifications and Git
+ * connections a test made (see {@link removeTestRows}).
  * {@link liveTest} runs it before and after each live file's tests.
  */
 export const removeLeftovers = Effect.gen(function* () {
@@ -127,6 +204,7 @@ export const removeLeftovers = Effect.gen(function* () {
       Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.void),
     ),
   );
+  const rows = yield* removeTestRows;
   // Dokploy deletes the backups that write to a destination with it.
   const destinations = (yield* DestinationApi.all()).filter((destination) =>
     isTestName(destination.name),
@@ -151,6 +229,7 @@ export const removeLeftovers = Effect.gen(function* () {
     composes: composes.length,
     networks: networks.length,
     destinations: destinations.length,
+    ...rows,
   };
 });
 
