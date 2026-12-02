@@ -299,7 +299,11 @@ describe("Organization interruptions", () => {
       expect(error).toMatchObject({ _tag: "Dokploy.OrganizationCreateUnconfirmed", fqn: "Org" });
       const attr = (yield* recorded(stack))!.attr;
       expect(atSend).toEqual([expect.objectContaining({ attr })]);
-      expect(attr).toEqual({ attempt: expect.any(String), target: stamp });
+      expect(attr).toEqual({
+        attempt: expect.any(String),
+        target: stamp,
+        creatorId: SCOPE.userId,
+      });
       expect(attemptOf(attr.attempt)).toMatch(TOKEN);
       expect(fake.organizations.size).toBe(1);
       // The next deploy looks for the token, finds none, and sends it again.
@@ -341,6 +345,64 @@ describe("Organization interruptions", () => {
       expect(fake.organizations.size).toBe(2);
     }),
   );
+
+  test.provider("retries nothing through another user's key", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("organization.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      // Another admin's key in the same organization: it cannot see what
+      // the first user's create made.
+      fake.members.get(SCOPE.id)!.userId = "user-other";
+      const sentBefore = fake.sent.length;
+      const error: any = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.OrganizationOwnerChanged",
+        reason: "credential",
+      });
+      expect(error.organizationId).toBeUndefined();
+      expect(writes()).toEqual(["organization.create"]);
+      expect(
+        fake.sent.slice(sentBefore).filter((call) => call.procedure.startsWith("organization.")),
+      ).toEqual([]);
+    }),
+  );
+
+  for (const [title, take, expected] of [
+    [
+      "another user owns",
+      (_token: string, real: () => unknown) => {
+        real();
+        fake.organizations.get(ORG)!.ownerId = "user-other";
+      },
+      { _tag: "Dokploy.OrganizationOwnerChanged", organizationId: ORG, reason: "owner" },
+    ],
+    [
+      "the API key acts in",
+      (token: string, _real: () => unknown) => {
+        fake.organizations.get(SCOPE.organizationId)!.name = token;
+      },
+      {
+        _tag: "Dokploy.OrganizationIsCredentialScope",
+        organizationId: SCOPE.organizationId,
+      },
+    ],
+  ] as const) {
+    test.provider(`records no organization holding its token that ${title}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        // The create's answer is lost, and the token is on that organization.
+        once("organization.create", (body, _url, real) => {
+          take(body.name, real);
+          return lost;
+        });
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject(expected);
+        expect((yield* recorded(stack))!.attr).not.toHaveProperty("organizationId");
+        expect(writes()).toEqual(["organization.create"]);
+      }),
+    );
+  }
 
   test.provider("fails with Dokploy's refusal of the create, which made nothing", (stack) =>
     Effect.gen(function* () {

@@ -73,6 +73,8 @@ export type OrganizationLookup = { readonly organizationId: string };
 interface OrganizationAttempt {
   readonly attempt: string;
   readonly target: TargetStamp;
+  /** The user the API key acted as when it sent the create, who owns what it made. */
+  readonly creatorId: string;
   readonly organizationId?: undefined;
 }
 
@@ -154,15 +156,20 @@ export class OrganizationOwnershipAmbiguous extends Data.TaggedError(
  * was changed.
  */
 export class OrganizationOwnerChanged extends Data.TaggedError("Dokploy.OrganizationOwnerChanged")<{
-  readonly organizationId: string;
+  /** Absent for a create whose organization is not known yet. */
+  readonly organizationId?: string;
   readonly reason: "owner" | "credential";
 }> {
   override get message() {
+    const which =
+      this.organizationId === undefined
+        ? "The organization this resource started to create"
+        : `Dokploy organization ${this.organizationId}`;
     const what =
       this.reason === "owner"
-        ? "its owner is no longer the API key's user"
+        ? "its owner is not the API key's user"
         : "the API key acts as another user than the one that created it";
-    return `Dokploy organization ${this.organizationId} is not shown to be this resource's: ${what}. Nothing was changed. Point DOKPLOY_API_KEY back at a key of the user that created it, or check it in the dashboard.`;
+    return `${which} is not shown to be this resource's: ${what}. Nothing was changed. Point DOKPLOY_API_KEY back at a key of the user that created it, or check it in the dashboard.`;
   }
 }
 
@@ -385,7 +392,7 @@ const refuseOtherUser = (recorded: Identified, scope: Scope) =>
       );
 
 /** Fail unless the live organization is still owned by the API key's user. */
-const refuseOtherOwner = (live: OrganizationApi.Organization, scope: Scope) =>
+const refuseOtherOwner = (live: { readonly id: string; readonly ownerId: string }, scope: Scope) =>
   live.ownerId === scope.userId
     ? Effect.void
     : Effect.fail(new OrganizationOwnerChanged({ organizationId: live.id, reason: "owner" }));
@@ -421,6 +428,27 @@ const findAttempt = Effect.fn(function* (token: string) {
     });
   }
   return found[0];
+});
+
+/**
+ * The organization a lost create made, once it is shown to be the API
+ * key's user's and not the key's own: only then does its id go into state.
+ */
+const claim = Effect.fn(function* (
+  found: { readonly id: string; readonly ownerId: string },
+  scope: Scope,
+  target: TargetStamp,
+  token: string,
+) {
+  yield* refuseScopeOrganization(found.id, scope);
+  yield* refuseOtherOwner(found, scope);
+  return {
+    organizationId: found.id,
+    ownerId: found.ownerId,
+    target,
+    createdBy: "recovered",
+    attempt: token,
+  } satisfies Identified;
 });
 
 /** Refuse Dokploy Cloud and an API key that is not an owner's or an admin's. */
@@ -537,29 +565,32 @@ export const OrganizationProvider = () =>
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
-      yield* admit(stamp);
+      const scope = yield* admit(stamp);
       const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       let current: Identified | undefined =
         recorded?.organizationId === undefined ? undefined : recorded;
-      const recordedToken = (recorded as { readonly attempt?: string } | undefined)?.attempt;
-      if (current === undefined && recorded !== undefined && recordedToken !== undefined) {
-        const found = yield* findAttempt(recordedToken);
+      const pending = recorded?.organizationId === undefined ? recorded : undefined;
+      if (pending !== undefined) {
+        // Only the user that sent the create can see what it made: another
+        // user's key would find nothing and make a second organization.
+        if (pending.creatorId !== scope.userId) {
+          return yield* new OrganizationOwnerChanged({ reason: "credential" });
+        }
+        const found = yield* findAttempt(pending.attempt);
         if (found !== undefined) {
-          current = {
-            organizationId: found.id,
-            ownerId: found.ownerId,
-            target: recorded.target,
-            createdBy: "recovered",
-            attempt: recordedToken,
-          };
+          current = yield* claim(found, scope, pending.target, pending.attempt);
           yield* checkpoint(current);
         }
       }
       if (current === undefined) {
         // The token is in state before the create is sent, and a retry
         // claims only an organization that holds it: never one by its name.
-        const token = recordedToken ?? randomUUID();
-        const attempt: OrganizationAttempt = { attempt: token, target: stamp };
+        const token = pending?.attempt ?? randomUUID();
+        const attempt: OrganizationAttempt = {
+          attempt: token,
+          target: stamp,
+          creatorId: scope.userId,
+        };
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) {
           return yield* new OrganizationRepairNeedsDeploy({ fqn });
@@ -586,13 +617,7 @@ export const OrganizationProvider = () =>
           }
           const found = yield* findAttempt(token);
           if (found === undefined) return yield* new OrganizationCreateUnconfirmed({ fqn });
-          current = {
-            organizationId: found.id,
-            ownerId: found.ownerId,
-            target: stamp,
-            createdBy: "recovered",
-            attempt: token,
-          };
+          current = yield* claim(found, scope, stamp, token);
         }
         // The id is in state before the declared name replaces the token,
         // after which no lookup finds the organization again.
