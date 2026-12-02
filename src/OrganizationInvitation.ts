@@ -209,6 +209,24 @@ export class InvitationReplacementRefused extends Data.TaggedError(
 }
 
 /**
+ * The declaration lowers `reissue` or `deliveryRevision`, which only go
+ * up: going back would make or send an invitation again. Nothing was
+ * written.
+ */
+export class InvitationRevisionLowered extends Data.TaggedError(
+  "Dokploy.InvitationRevisionLowered",
+)<{
+  readonly email: string;
+  readonly field: "reissue" | "deliveryRevision";
+  readonly recorded: number;
+  readonly declared: number;
+}> {
+  override get message() {
+    return `The Dokploy invitation of ${this.email} is declared with ${this.field} ${this.declared}, lower than the ${this.recorded} it has, so nothing was written. It only goes up, and a value left out counts as 0: declare ${this.recorded} or more.`;
+  }
+}
+
+/**
  * The declared role is not known yet, because it comes from a resource this
  * deploy changes. Another role replaces the invitation, removing the old one
  * first, so nothing was planned until it is known.
@@ -369,6 +387,26 @@ const identityChange = (recorded: Recorded, news: Readonly<Record<string, unknow
   if (!isResolved(news.email) || news.email !== recorded.email) return "email" as const;
   if (!isResolved(news.role) || news.role !== recorded.role) return "role" as const;
   return undefined;
+};
+
+/** Fail when `desired` lowers a revision `recorded` has made or sent. */
+const refuseLowered = (recorded: Recorded, desired: DesiredInvitation) => {
+  const lowered = (field: "reissue" | "deliveryRevision", have: number, want: number) =>
+    want < have
+      ? Effect.fail(
+          new InvitationRevisionLowered({
+            email: recorded.email,
+            field,
+            recorded: have,
+            declared: want,
+          }),
+        )
+      : Effect.void;
+  const sent = recorded.invitationId === undefined ? undefined : recorded.delivered?.revision;
+  return Effect.andThen(
+    lowered("reissue", recorded.reissue, desired.reissue),
+    lowered("deliveryRevision", sent ?? 0, desired.deliveryRevision),
+  );
 };
 
 /** Whether a failure is Dokploy's answer refusing the invite, which then made nothing. */
@@ -577,11 +615,12 @@ export const OrganizationInvitationProvider = () =>
         if (field !== undefined) {
           return yield* new InvitationReplacementRefused({ email: recorded.email, field });
         }
+        yield* refuseLowered(recorded, desired);
       }
       if (desired.sendWith !== undefined) yield* checkChannel(desired.sendWith);
       let current = recorded?.invitationId === undefined ? undefined : recorded;
       let attempt = recorded?.invitationId === undefined ? recorded : undefined;
-      if (current !== undefined && current.reissue !== desired.reissue) {
+      if (current !== undefined && desired.reissue > current.reissue) {
         // Only a raised reissue makes a new invitation, with a new token.
         yield* remove(current);
         attempt = undefined;

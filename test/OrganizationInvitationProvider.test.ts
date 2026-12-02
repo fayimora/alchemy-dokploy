@@ -240,6 +240,30 @@ describe("OrganizationInvitation", () => {
       }),
   );
 
+  test.provider("refuses a lowered reissue or deliveryRevision, also one left out", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.channels.set("mail-1", "email");
+      yield* stack.deploy(declare({ sendWith: "mail-1", deliveryRevision: 1, reissue: 1 }));
+      const resend = yield* Effect.flip(stack.deploy(declare({ sendWith: "mail-1", reissue: 1 })));
+      expect(resend).toMatchObject({
+        _tag: "Dokploy.InvitationRevisionLowered",
+        field: "deliveryRevision",
+        recorded: 1,
+        declared: 0,
+      });
+      fake.invitations.clear();
+      const reissue = yield* Effect.flip(
+        stack.deploy(declare({ sendWith: "mail-1", deliveryRevision: 1 })),
+      );
+      expect(reissue).toMatchObject({
+        _tag: "Dokploy.InvitationRevisionLowered",
+        field: "reissue",
+      });
+      expect(writes()).toEqual(["organization.inviteMember", "user.sendInvitation"]);
+    }),
+  );
+
   test.provider(
     "does not renew or deliver an expired invitation until reissue is raised",
     (stack) =>
