@@ -636,7 +636,7 @@ export const DnsProviderProvider = () =>
       yield* refuseTypeChange(fqn, TYPE, DnsProviderTypeChanged);
       const target = yield* Target;
       const recorded = output as Recorded;
-      yield* target.bind(recorded.target);
+      yield* admit(yield* target.bind(recorded.target));
       const dnsProviderId = recorded.dnsProviderId ?? (yield* findAttempt(recorded))?.dnsProviderId;
       if (dnsProviderId === undefined) return;
       // A 404 after the target matched is absence; another organization's

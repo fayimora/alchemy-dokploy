@@ -498,6 +498,31 @@ describe("DnsProvider admission", () => {
   }
 });
 
+describe("DnsProvider destroy admission", () => {
+  const role = { value: "owner" };
+  const switchable = fakeIntegrations({
+    "user.get": () => ok({ organizationId: "org-1", role: role.value }),
+  });
+  const { test: switchableTest } = Test.make({ providers: layer(switchable) as never });
+  switchableTest.provider(
+    "removes nothing with a key that is not an owner's or an admin's",
+    (stack) =>
+      Effect.gen(function* () {
+        switchable.reset();
+        role.value = "owner";
+        yield* stack.deploy(declare());
+        role.value = "auditor";
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject({ _tag: "Dokploy.DnsProviderUnsupported", reason: "role" });
+        expect(switchable.sent.map((call) => call.procedure)).not.toContain("dnsProvider.remove");
+        expect(switchable.dns.size).toBe(1);
+        role.value = "owner";
+        yield* stack.destroy();
+        expect(switchable.dns.size).toBe(0);
+      }),
+  );
+});
+
 describe("DnsProvider destroy", () => {
   test.provider("removes nothing whose name is not this resource's marker", (stack) =>
     Effect.gen(function* () {

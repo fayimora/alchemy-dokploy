@@ -937,7 +937,9 @@ export const TelemetryProviderProvider = () =>
       yield* refuseTypeChange(fqn, TYPE, TelemetryProviderTypeChanged);
       const target = yield* Target;
       const recorded = output as Recorded;
-      yield* target.bind(recorded.target);
+      // A key that sees only some servers would miss a binding on another,
+      // which the removal would undo.
+      yield* admit(yield* target.bind(recorded.target));
       const telemetryProviderId =
         recorded.telemetryProviderId ?? (yield* findAttempt(recorded))?.telemetryProviderId;
       if (telemetryProviderId === undefined) return;

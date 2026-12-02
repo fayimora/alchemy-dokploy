@@ -719,6 +719,41 @@ describe("TelemetryProvider admission", () => {
   }
 });
 
+describe("TelemetryProvider destroy admission", () => {
+  const role = { value: "owner" };
+  const switchable = fakeIntegrations({
+    "user.get": () => ok({ organizationId: "org-1", role: role.value }),
+  });
+  const { test: switchableTest } = Test.make({ providers: layer(switchable) as never });
+  switchableTest.provider(
+    "removes nothing with a key that cannot see every server the provider is bound to",
+    (stack) =>
+      Effect.gen(function* () {
+        switchable.reset();
+        role.value = "owner";
+        yield* stack.deploy(declare());
+        switchable.bound.add("telemetry-1");
+        // A custom role sees no target, so no binding either.
+        role.value = "auditor";
+        switchable.intercepts["telemetryProvider.serverStatus"] = () => ok([]);
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject({
+          _tag: "Dokploy.TelemetryProviderUnsupported",
+          reason: "role",
+        });
+        expect(switchable.sent.map((call) => call.procedure)).not.toContain(
+          "telemetryProvider.remove",
+        );
+        expect(switchable.telemetry.size).toBe(1);
+        role.value = "owner";
+        delete switchable.intercepts["telemetryProvider.serverStatus"];
+        switchable.bound.clear();
+        yield* stack.destroy();
+        expect(switchable.telemetry.size).toBe(0);
+      }),
+  );
+});
+
 describe("TelemetryProvider destroy", () => {
   test.provider("removes nothing whose marker is not this resource's", (stack) =>
     Effect.gen(function* () {
