@@ -108,6 +108,7 @@ export {
   ProjectTagAssignFailed,
   ProjectTagCleanupPending,
   ProjectTagLinkExists,
+  ProjectTagPairChanged,
   ProjectTagRenameUnsupported,
   ProjectTagReplacementRefused,
   ProjectTagTypeChanged,
@@ -150,6 +151,7 @@ export { InvalidEnvKey, UnrepresentableEnvValue } from "./internal/Env.ts";
 export { InvalidCredentials } from "./internal/InstanceUrl.ts";
 export { NukeOriginMismatch } from "./internal/NukeOrigin.ts";
 export { AbsenceNotConfirmed, ObjectGone } from "./internal/Gone.ts";
+export { DestroyUnfinished } from "./internal/StateRow.ts";
 export { TargetMismatch, UntestedDokployVersion } from "./internal/Target.ts";
 export {
   Domain,
