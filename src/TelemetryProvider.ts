@@ -759,6 +759,19 @@ const alreadySent = (sent: ReadonlyArray<KeySent> | undefined, desired: Desired)
 };
 
 /**
+ * Whether `sent` records a write of other credentials or to another
+ * destination than `desired`'s, which Dokploy may hold since no later
+ * write was confirmed.
+ */
+const unconfirmedWrite = (sent: ReadonlyArray<KeySent> | undefined, desired: Desired) => {
+  const next = keySent(desired);
+  return (sent ?? []).some(
+    (entry) =>
+      entry.destinationDigest !== next?.destinationDigest || entry.keyDigest !== next.keyDigest,
+  );
+};
+
+/**
  * Where the generations a replacement of the resource at `fqn` replaces
  * sent the credentials, while that replacement, generation `instanceId`,
  * runs. The engine passes the replacement no olds, so only the state row
@@ -1130,9 +1143,12 @@ export const TelemetryProviderProvider = () =>
         current = { ...current, keySentTo };
         yield* recordSending(current);
       }
+      // A credential write whose answer was lost may have landed, so the
+      // declared credentials are sent again, never the name alone.
       const secretsChanged =
         created ||
         olds === undefined ||
+        unconfirmedWrite(sent, desired) ||
         !sameSecret(olds.apiKey, news.apiKey) ||
         !sameSecret(olds.apiSecret, news.apiSecret);
       return yield* converge({ fqn, instanceId, current, desired, owner, secretsChanged }).pipe(

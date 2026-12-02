@@ -664,6 +664,26 @@ describe("TelemetryProvider interruptions", () => {
     }),
   );
 
+  test.provider("writes the original key back over a rotation whose answer was lost", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("telemetryProvider.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare(loki({ apiKey: secret("rotated") }))));
+      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBe("rotated-" + CANARY);
+      fake.bound.add("telemetry-1");
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.TelemetryProviderInUse", operation: "update" });
+      fake.bound.clear();
+      const logs = yield* stack.deploy(declare());
+      expect(fake.bodies("telemetryProvider.update").at(-1)).toMatchObject({
+        apiKey: "loki-" + CANARY,
+      });
+      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBe("loki-" + CANARY);
+      expect(logs.keySentTo).toHaveLength(1);
+    }),
+  );
+
   test.provider("finishes a row whose marker write answer was lost", (stack) =>
     Effect.gen(function* () {
       fake.reset();
