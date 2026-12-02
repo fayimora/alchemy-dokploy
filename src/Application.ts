@@ -2093,11 +2093,12 @@ const converge = Effect.fn(function* (input: Converge) {
     ...(live.replicas === desired.replicas ? {} : { replicas: desired.replicas }),
     ...changedLimits(limitsOf(live), desired.resources),
     ...sourceChange(live, desired, envFile),
-    // A password cannot be read back, so new credentials are written
-    // whenever the props change them, and the deploy that follows pulls
-    // with them.
+    // A password cannot be read back, so the credentials are written
+    // whenever the props change them, and on every reconcile while a
+    // rollout is unfinished, since the row may hold others an unfinished
+    // one wrote. The deploy that follows pulls with them.
     ...(desired.credentials !== undefined &&
-    !sameCredentials(input.olds?.source, desired.credentials)
+    (current.rolloutPending === true || !sameCredentials(input.olds?.source, desired.credentials))
       ? { ...desired.credentials }
       : {}),
     ...changedSwarm(swarmOf(live, swarmKeys), desired.swarm),

@@ -1552,6 +1552,64 @@ describe("Application sources", () => {
     }),
   );
 
+  it.live("writes the declared password again after a failed rotation is rolled back", () =>
+    Effect.gen(function* () {
+      const bad = `${CANARY}-bad`;
+      // The password each deploy was sent with; one sent with `bad` fails.
+      const sentWith: Array<unknown> = [];
+      const time = "2026-11-30T02:46:27.570Z";
+      const fake = gitDokploy(
+        { dockerImage: PRIVATE },
+        {
+          "deployment.all": () =>
+            ok(
+              ((fake.bodies["application.deploy"] ?? []) as ReadonlyArray<{ title: string }>).map(
+                ({ title }, index) => ({
+                  deploymentId: `d${index + 2}`,
+                  title,
+                  description: null,
+                  status: sentWith[index] === bad ? "error" : "done",
+                  errorMessage: null,
+                  createdAt: time,
+                  startedAt: time,
+                  finishedAt: time,
+                }),
+              ),
+            ),
+        },
+        (row) => {
+          sentWith.push(row.password);
+          return row;
+        },
+      );
+      const first = yield* reconcile(onPrivate, privateProps).pipe(provide(fake));
+      const rotated = {
+        ...privateProps,
+        source: {
+          type: "docker",
+          image: PRIVATE,
+          credentials: { ...pull, password: Redacted.make(bad) },
+        },
+      } as ApplicationProps;
+      const { result, attr } = yield* stateAfter(
+        first,
+        reconcileFrom(first, rotated, privateProps),
+        fake,
+      );
+      expect(result).toMatchObject({ _tag: "Failure" });
+      expect(attr.rolloutPending).toBe(true);
+      // The last successful props, which Alchemy passes as olds, hold the
+      // restored password too.
+      yield* reconcileFrom(attr, privateProps, privateProps).pipe(provide(fake));
+      expect(fake.bodies["application.update"]?.[2]).toEqual({
+        applicationId: "a1",
+        ...pull,
+        password: CANARY,
+      });
+      expect(sentWith).toEqual([CANARY, bad, CANARY]);
+    }),
+  );
+
   it.live.each([
     ["is 2", { id: "instance-1", buildsConcurrency: 2 }, 2],
     ["cannot be read", { id: "instance-1" }, undefined],
