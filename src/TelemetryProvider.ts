@@ -449,12 +449,7 @@ export const checkProps = Effect.fn(function* (props: TelemetryProviderProps) {
   const extraConfig: unknown = props.extraConfig ?? {};
   if (!isRecord(extraConfig)) return yield* invalid("extraConfig", "must be an object.");
   for (const [key, value] of Object.entries(extraConfig)) {
-    if (key === OWNER_KEY) {
-      return yield* invalid(
-        `extraConfig.${OWNER_KEY}`,
-        "is reserved for the ownership marker this provider writes.",
-      );
-    }
+    // The ownership marker's key is no setting of any type, so it is refused too.
     if (!Object.hasOwn(info.settings, key)) {
       return yield* invalid(
         `extraConfig.${key}`,

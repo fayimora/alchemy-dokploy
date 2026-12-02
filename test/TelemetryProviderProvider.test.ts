@@ -863,3 +863,142 @@ describe("TelemetryProvider hooks", () => {
     }),
   );
 });
+
+const provideRows =
+  (rows: Record<string, unknown>, resources: Record<string, unknown> = {}) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      inPlan,
+      Effect.provide(layer()),
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env: {} })),
+      Effect.provideService(State.State, State.InMemoryService({ nuke: { test: rows } } as never)),
+      Effect.provideService(Stack, { name: "nuke", resources } as never),
+      Effect.provideService(Stage, "test"),
+    );
+
+describe("TelemetryProvider state it does not own", () => {
+  const output = {
+    telemetryProviderId: "telemetry-1",
+    name: "alchemy-test-logs",
+    providerType: "loki",
+    signals: ["logs"],
+    extraConfig: {},
+    enabled: true,
+    credentials: ["endpoint"],
+    target: stamp,
+    markerValue: "alchemy-test-marker",
+  } satisfies TelemetryProviderAttributes;
+  const props = loki();
+  const args = {
+    id: "Res",
+    fqn: "Res",
+    instanceId: "instance",
+    olds: props as never,
+    news: props as never,
+    output: output as never,
+    oldBindings: [],
+    newBindings: [],
+    bindings: [],
+    session: undefined as never,
+  };
+  const calls = {
+    diff: (provider: any) => provider.diff(args),
+    read: (provider: any) => provider.read(args),
+    reconcile: (provider: any) => provider.reconcile(args),
+    delete: (provider: any) => provider.delete(args),
+  } as const;
+  const otherType = {
+    status: "created",
+    fqn: "Res",
+    logicalId: "Res",
+    instanceId: "instance",
+    namespace: undefined,
+    resourceType: "Dokploy.Tag",
+    props: {},
+    attr: undefined,
+    providerVersion: 0,
+    bindings: [],
+    downstream: [],
+  };
+
+  for (const [hook, call] of Object.entries(calls)) {
+    it.effect(hook + " refuses a state row of another resource type before any request", () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const error = yield* Effect.flip(
+          Effect.flatMap(hooks, call).pipe(provideRows({ Res: otherType })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.TelemetryProviderTypeChanged",
+          fqn: "Res",
+          recordedType: "Dokploy.Tag",
+        });
+        expect(fake.sent).toEqual([]);
+      }),
+    );
+  }
+
+  for (const [hook, call] of Object.entries(calls).filter(([hook]) => hook !== "delete")) {
+    it.effect(hook + " refuses a declaration that claims a former fqn before any request", () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const error = yield* Effect.flip(
+          Effect.flatMap(hooks, call).pipe(provideRows({}, { Res: { FormerFqns: ["Old"] } })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.TelemetryProviderRenameUnsupported",
+          fqn: "Res",
+          formerFqns: ["Old"],
+        });
+        expect(fake.sent).toEqual([]);
+      }),
+    );
+  }
+});
+
+describe("TelemetryProvider reads", () => {
+  it.effect("records only the settings the type reads, never another key the row holds", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const marker = workloadMarker(
+        { stack: "nuke", stage: "test", logicalId: "Res" },
+        "created",
+        "t1",
+      );
+      fake.telemetry.set("t1", {
+        telemetryProviderId: "t1",
+        name: "alchemy-test-logs",
+        providerType: "loki",
+        signals: ["logs"],
+        endpoint: null,
+        apiKey: null,
+        apiSecret: null,
+        extraConfig: { [OWNER_KEY]: marker, tenantId: "t", note: INTEGRATION_CANARY, size: 3 },
+        enabled: true,
+        organizationId: "org-1",
+      });
+      const output: TelemetryProviderAttributes = {
+        telemetryProviderId: "t1",
+        name: "alchemy-test-logs",
+        providerType: "loki",
+        signals: ["logs"],
+        extraConfig: {},
+        enabled: true,
+        credentials: [],
+        target: stamp,
+        markerValue: marker,
+      };
+      const read = yield* Effect.flatMap(hooks, (provider) =>
+        provider.read!({
+          id: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          olds: loki() as never,
+          output,
+        } as never),
+      ).pipe(provideRows({}));
+      expect((read as TelemetryProviderAttributes).extraConfig).toEqual({ tenantId: "t" });
+      expect(JSON.stringify(read)).not.toContain(INTEGRATION_CANARY);
+    }),
+  );
+});
