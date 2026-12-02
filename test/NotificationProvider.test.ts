@@ -863,6 +863,61 @@ describe("Notification refusals before any write", () => {
     );
   }
 
+  /** In a server URL's password, which only the refused declaration holds. */
+  const URL_CANARY = "alchemy-test-url-canary-61d0";
+  for (const [title, before] of [
+    ["a new notification", () => Effect.void],
+    [
+      "a notification that changes type",
+      (stack: ScratchStack) => stack.deploy(declare({ channel: CHANNELS.custom })),
+    ],
+    [
+      "a notification removed outside the stack",
+      (stack: ScratchStack) =>
+        Effect.map(stack.deploy(declare()), () => fake.notifications.delete("n1")),
+    ],
+  ] as const) {
+    test.provider(
+      `refuses at plan a server URL with a password for ${title}, and shows it nowhere`,
+      (stack) =>
+        Effect.gen(function* () {
+          fake.reset();
+          yield* before(stack);
+          const saved = yield* recorded(stack);
+          const writes = fake.writes();
+          const { logger, logged } = recordingLogger();
+          const unsafe = declare({
+            channel: ntfy({
+              serverUrl: `https://alchemy-test:${URL_CANARY}@ntfy.alchemy-test.invalid`,
+            }),
+          });
+          const error = yield* Effect.flip(stack.plan(unsafe)).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Logger.layer([logger]),
+                Layer.succeed(References.MinimumLogLevel, "Debug"),
+              ),
+            ),
+          );
+          expect(error).toMatchObject({
+            _tag: "Dokploy.NotificationInvalidProps",
+            field: "channel.serverUrl",
+          });
+          const after = yield* recorded(stack);
+          expect(after).toEqual(saved);
+          expect(fake.writes()).toEqual(writes);
+          for (const text of [
+            JSON.stringify(error),
+            String(error.message),
+            JSON.stringify(after === undefined ? null : State.encodeState(after)),
+            ...logged,
+          ]) {
+            expect(text).not.toContain(URL_CANARY);
+          }
+        }),
+    );
+  }
+
   test.provider("refuses to adopt a notification", (stack) =>
     Effect.gen(function* () {
       fake.reset();

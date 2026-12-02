@@ -690,6 +690,10 @@ export const NotificationProvider = () =>
         (formerFqns) => new NotificationRenameUnsupported({ fqn, formerFqns }),
       );
       yield* refuseTypeChange(fqn, TYPE, NotificationTypeChanged);
+      // Checked before any replacement returns, so the plan never prints a
+      // credential in a field it shows. Props not resolved yet are checked
+      // at apply.
+      const desired = isResolved(news) ? yield* checkProps(news as NotificationProps) : undefined;
       if (output === undefined) return undefined;
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
@@ -718,8 +722,7 @@ export const NotificationProvider = () =>
         return undefined;
       }
       if (!(yield* notificationExists(recorded))) return replace;
-      if (!isResolved(news)) return undefined;
-      const desired = yield* checkProps(news as NotificationProps);
+      if (desired === undefined) return undefined;
       // Undefined leaves the engine to compare the props, Redacted values
       // included, so a changed secret is written without being read.
       const changed =
@@ -753,6 +756,13 @@ export const NotificationProvider = () =>
           reason: "adoption",
           notificationId: typeof notificationId === "string" ? notificationId : undefined,
         });
+      }
+      // With no state row, the engine admits a fresh declaration before it
+      // renders the plan, so its props are checked here: a credential in a
+      // field the plan prints never reaches it. With a row, it recovers a
+      // create that was recorded, and the props are the ones it was sent with.
+      if (previous === undefined && (yield* stateRow(fqn, TYPE)) === undefined) {
+        yield* checkProps(olds as NotificationProps);
       }
       // A create is sent only once its token is in state, so a row without
       // attributes sent nothing, and no notification is claimed by its name.
