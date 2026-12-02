@@ -655,9 +655,8 @@ export const DomainProvider = () =>
      */
     list: () => Effect.succeed([]),
 
-    // Domains go before the applications that hold them and the
-    // certificates that serve them.
-    nuke: { dependsOn: ["Dokploy.Application", "Dokploy.Certificate"] },
+    // Domains go before the applications that hold them.
+    nuke: { dependsOn: ["Dokploy.Application"] },
 
     reconcile: Effect.fn(function* ({ fqn, news, output }) {
       yield* refuseRename(fqn, (formerFqns) => new DomainRenameUnsupported({ fqn, formerFqns }));

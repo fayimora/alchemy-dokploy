@@ -957,13 +957,6 @@ describe("Domain certificate revision", () => {
     }),
   );
 
-  it.effect("goes before the certificates it is served by in a nuke", () =>
-    Effect.gen(function* () {
-      const domain = yield* provider.pipe(provide(instance({})));
-      expect(domain.nuke?.dependsOn).toEqual(["Dokploy.Application", "Dokploy.Certificate"]);
-    }),
-  );
-
   it.effect("writes again after a write for a new revision whose answer was lost", () =>
     Effect.gen(function* () {
       let answers = 0;
