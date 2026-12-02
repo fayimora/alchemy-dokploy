@@ -310,6 +310,32 @@ describe("SshKey key material changes", () => {
     }),
   );
 
+  for (const [title, before, after] of [
+    ["another given pair", () => given(ed25519Pair()), () => given(ed25519Pair())],
+    ["another generated type", () => ({ generate: "ed25519" }), () => ({ generate: "rsa" })],
+  ] as const) {
+    test.provider(`refuses ${title} after a destroy that stopped, and keeps the key`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const first = before();
+        const key = yield* stack.deploy(declare({ key: first as never }));
+        fake.addApplication("a1", { sourceType: "git", customGitSSHKeyId: key.sshKeyId });
+        expect((yield* destroyFailure(stack))._tag).toBe("Dokploy.SshKeyInUse");
+        expect((yield* recorded(stack))!.status).toBe("deleting");
+        const error = yield* Effect.flip(stack.deploy(declare({ key: after() as never })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.SshKeyMaterialChanged",
+          sshKeyId: key.sshKeyId,
+        });
+        expect([...fake.keys.keys()]).toEqual([key.sshKeyId]);
+        expect(fake.writes()).toEqual(["sshKey.create", "sshKey.update"]);
+        // Deployed with the key it holds, it resumes.
+        const resumed = yield* stack.deploy(declare({ key: first as never }));
+        expect(resumed.sshKeyId).toBe(key.sshKeyId);
+      }),
+    );
+  }
+
   test.provider("keeps the old key while a service outside the stack uses it", (stack) =>
     Effect.gen(function* () {
       reset();

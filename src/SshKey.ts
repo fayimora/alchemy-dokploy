@@ -221,6 +221,19 @@ export class SshKeyInUse extends Data.TaggedError("Dokploy.SshKeyInUse")<{
   }
 }
 
+/**
+ * The key is not the declared one, and this deploy resumes it after a
+ * destroy that stopped, which the engine does instead of replacing it.
+ * Nothing was changed.
+ */
+export class SshKeyMaterialChanged extends Data.TaggedError("Dokploy.SshKeyMaterialChanged")<{
+  readonly sshKeyId: string;
+}> {
+  override get message() {
+    return `Dokploy SSH key ${this.sshKeyId} holds another key than the one declared, and this deploy resumes it after a destroy that did not finish, so it cannot replace it. Nothing was changed. Deploy it with the key material it holds, then change that in a later deploy.`;
+  }
+}
+
 /** Dokploy answered the delete, but the key is still there. */
 export class SshKeyDeleteUnconfirmed extends Data.TaggedError("Dokploy.SshKeyDeleteUnconfirmed")<{
   readonly sshKeyId: string;
@@ -645,6 +658,17 @@ const sameMaterial = (a: SshKeyMaterial | undefined, b: SshKeyMaterial | undefin
   return oldLine !== undefined && nextLine !== undefined && oldLine.blob.equals(nextLine.blob);
 };
 
+/**
+ * Whether the public key line Dokploy holds is of the key material: of the
+ * generated type, or with the key of the given public key.
+ */
+const holds = (material: SshKeyMaterial, publicKey: string) => {
+  if ("generate" in material) return publicKey.startsWith(`ssh-${material.generate} `);
+  const line = parsePublicLine(publicKey);
+  const declared = parsePublicLine(material.publicKey);
+  return line !== undefined && declared !== undefined && line.blob.equals(declared.blob);
+};
+
 /** The description a create sends: a random token only this attempt knows. */
 const attemptDescription = (token: string) => `alchemy-create-attempt/v1/${token}`;
 
@@ -978,6 +1002,12 @@ export const SshKeyProvider = () =>
           attempt: token,
         };
         yield* checkpoint(current);
+      }
+      // The engine resumes a key it was deleting with the props declared
+      // now, which may name other key material; every other run replaces
+      // the key for that first.
+      if (!holds(desired.key, current.publicKey)) {
+        return yield* new SshKeyMaterialChanged({ sshKeyId: current.sshKeyId });
       }
       yield* removeKeys(yield* strays(current, current.sshKeyId));
       return yield* converge({ current, name, owner });
