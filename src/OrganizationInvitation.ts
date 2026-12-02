@@ -695,6 +695,8 @@ export const OrganizationInvitationProvider = () =>
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
       if (recorded.invitationId === undefined) {
+        // Dokploy's answer refused the invite, so it made nothing.
+        if (recorded.refused === true) return;
         // Nothing is removed by email: a pending invitation for it may be
         // the one an invite whose answer was lost made, or anyone's.
         if ((yield* pendingFor(recorded.email)) !== undefined) {

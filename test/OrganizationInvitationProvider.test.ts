@@ -403,6 +403,29 @@ describe("OrganizationInvitation", () => {
     }),
   );
 
+  test.provider("destroys an invite Dokploy refused without looking for one by email", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("organization.inviteMember", () =>
+        failure("organization.inviteMember", 400, "alchemy-test refusal"),
+      );
+      yield* Effect.flip(stack.deploy(declare()));
+      // Someone else's invitation for the email, made outside the stack.
+      fake.invitations.set("seeded", {
+        id: "seeded",
+        organizationId: SCOPE.organizationId,
+        email: EMAIL,
+        role: "member",
+        status: "pending",
+        expiresAt: "2026-12-04T00:00:00.000Z",
+        inviterId: SCOPE.userId,
+      });
+      yield* stack.destroy();
+      expect([...fake.invitations.keys()]).toEqual(["seeded"]);
+      expect(writes()).toEqual(["organization.inviteMember"]);
+    }),
+  );
+
   test.provider("refuses a member's email and one already invited outside the stack", (stack) =>
     Effect.gen(function* () {
       fake.reset();
