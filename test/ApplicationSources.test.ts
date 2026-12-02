@@ -361,6 +361,7 @@ describe("sourceChange", () => {
         enableSubmodules: false,
         ...DOCKERFILE,
         createEnvFile: false,
+        autoDeploy: false,
         username: null,
         registryUrl: null,
         password: null,
@@ -400,6 +401,7 @@ describe("sourceChange", () => {
         enableSubmodules: false,
         ...DOCKERFILE,
         createEnvFile: false,
+        autoDeploy: false,
         giteaId: null,
       });
       const github = {
@@ -420,7 +422,43 @@ describe("sourceChange", () => {
         enableSubmodules: false,
         ...DOCKERFILE,
         createEnvFile: false,
+        autoDeploy: false,
       });
+    }),
+  );
+
+  it.effect("turns deploy on push off for a provider source the row already holds", () =>
+    Effect.gen(function* () {
+      const live = row({
+        sourceType: "github",
+        githubId: "h1",
+        owner: "o",
+        repository: "r",
+        branch: "main",
+        buildPath: "/",
+        ...DOCKERFILE,
+      });
+      const github = {
+        type: "github",
+        githubId: "h1",
+        owner: "o",
+        repository: "r",
+        branch: "main",
+        build,
+      };
+      expect(yield* change({ ...live, autoDeploy: true }, github)).toMatchObject({
+        sourceType: "github",
+        autoDeploy: false,
+      });
+      expect(yield* change({ ...live, autoDeploy: false }, github)).toEqual({});
+      // A Git URL source leaves the setting as it is.
+      const git = {
+        type: "git",
+        url: "https://gitea.invalid/alchemy-test/repo.git",
+        branch: "main",
+        build,
+      };
+      expect(yield* change(row(), git)).not.toHaveProperty("autoDeploy");
     }),
   );
 });

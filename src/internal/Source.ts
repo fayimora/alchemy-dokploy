@@ -822,10 +822,14 @@ export const sourceChange = (
         : { sourceType: "docker" as const, dockerImage: desired.image };
     return { ...image, ...refs };
   }
+  // Dokploy deploys a connection's source on every push while
+  // `autoDeploy` is on, as it is for a new row, so it is kept off.
+  const provider = git.repo.type !== "git";
   if (
     sameJson(liveSource(live), sourceOf(git)) &&
     live.createEnvFile === envFile &&
-    Object.keys(refs).length === 0
+    Object.keys(refs).length === 0 &&
+    (!provider || live.autoDeploy === false)
   ) {
     return {};
   }
@@ -835,6 +839,7 @@ export const sourceChange = (
     enableSubmodules: git.submodules,
     ...git.build,
     createEnvFile: envFile,
+    ...(provider ? { autoDeploy: false } : {}),
     ...refs,
   };
 };

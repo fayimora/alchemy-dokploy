@@ -413,6 +413,7 @@ test.provider(
         });
         left.keys.set(deployKey.sshKeyId, deployKey.markerValue!);
         expect(app.source).toMatchObject({ type: "gitea", giteaId: connection.giteaId });
+        expect(yield* ApplicationApi.one(app.applicationId)).toMatchObject({ autoDeploy: false });
         expect(yield* answers(30080, `Name: ${overHttp}`)).toContain("Hostname");
 
         // Gitea takes the generated key as a read-only deploy key.

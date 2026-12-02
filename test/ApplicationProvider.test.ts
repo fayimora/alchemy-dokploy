@@ -1818,9 +1818,15 @@ describe("Application sources", () => {
         sourceType: "gitea",
         giteaId: "g1",
         giteaOwner: "alchemy-test",
+        autoDeploy: false,
       });
       expect(result.source).toMatchObject({ type: "gitea", giteaId: "g1" });
       expect(result.rollout?.source).toMatchObject({ type: "gitea", giteaId: "g1" });
+      // The row reads back with deploy on push off, so the next deploy
+      // writes nothing.
+      const declared = { ...props, source, ...quickly };
+      yield* reconcileFrom(result, declared, declared).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
     }),
   );
 

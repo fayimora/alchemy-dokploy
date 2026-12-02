@@ -183,6 +183,8 @@ export const ApplicationDetail = Schema.Struct({
   gitlabBranch: NullOrString,
   gitlabBuildPath: NullOrString,
   githubId: NullOrString,
+  /** Whether Dokploy deploys on a push to the source. */
+  autoDeploy: Schema.NullOr(Schema.Boolean).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** The GitHub source's columns. */
   owner: NullOrString,
   repository: NullOrString,
@@ -349,6 +351,7 @@ export interface UpdateBuild {
   readonly publishDirectory?: string | null;
   readonly isStaticSpa?: boolean;
   readonly createEnvFile?: boolean;
+  readonly autoDeploy?: boolean;
   readonly healthCheckSwarm?: UpdateRequest["healthCheckSwarm"];
   readonly restartPolicySwarm?: UpdateRequest["restartPolicySwarm"];
   readonly updateConfigSwarm?: UpdateRequest["updateConfigSwarm"];
