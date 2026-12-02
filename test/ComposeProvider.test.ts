@@ -737,6 +737,23 @@ describe("Compose interruptions", () => {
       }),
   );
 
+  test.provider("restarts nothing that did not change when resuming a refused destroy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const env = { SECRET: Redacted.make(ENV_CANARY) };
+      const first = yield* stack.deploy(declare({ env }));
+      fake.dependents.schedules.set("cmp1", ["sch1"]);
+      yield* destroyFailure(stack);
+      fake.dependents.schedules.clear();
+      const box = containerOf("box").id;
+      const before = fake.writes().length;
+      const resumed = yield* stack.deploy(declare({ env, name: "renamed" }));
+      expect(fake.writes().slice(before)).toEqual(["compose.update"]);
+      expect(resumed.revisions).toEqual(first.revisions);
+      expect(containerOf("box").id).toBe(box);
+    }),
+  );
+
   test.provider("fails a deploy whose containers crash, and deploys again next time", (stack) =>
     Effect.gen(function* () {
       fake.reset();

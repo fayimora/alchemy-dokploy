@@ -78,6 +78,7 @@ import {
 
 export { ApplicationInvalidProps };
 import {
+  appliedProps,
   checkpointAttributes,
   duringReplacement,
   refuseTypeChange,
@@ -2918,7 +2919,7 @@ export const ApplicationProvider = () =>
         fqn,
         instanceId,
         news,
-        olds,
+        olds: yield* appliedProps(fqn, TYPE, instanceId, olds),
         current,
         desired,
         owner,

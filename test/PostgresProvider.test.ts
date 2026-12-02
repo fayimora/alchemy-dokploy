@@ -675,6 +675,30 @@ describe("Postgres password", () => {
 });
 
 describe("Postgres interruptions", () => {
+  test.provider("deploys nothing that did not change when resuming a refused destroy", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const env = { TZ: Redacted.make(ENV_CANARY) };
+      const first = yield* stack.deploy(declare({ env }));
+      once("postgres.remove", () => ({
+        status: 400,
+        body: {
+          message: "refused",
+          code: "BAD_REQUEST",
+          data: { code: "BAD_REQUEST", httpStatus: 400, path: "postgres.remove" },
+        },
+      }));
+      yield* Effect.flip(stack.destroy());
+      expect((yield* recorded(stack))!.status).toBe("deleting");
+      const before = fake.writes().length;
+      const resumed = yield* stack.deploy(declare({ env, name: "orders" }));
+      expect(fake.writes().slice(before)).toEqual(["postgres.update"]);
+      expect(fake.bodies("postgres.update").at(-1)).toEqual({ postgresId: "pg1", name: "orders" });
+      expect(resumed.envRevision).toBe(first.envRevision);
+      expect(resumed.passwordRevision).toBe(first.passwordRevision);
+    }),
+  );
+
   test.provider("finds a database whose create answer was lost", (stack) =>
     Effect.gen(function* () {
       fake.reset();

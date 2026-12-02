@@ -113,6 +113,30 @@ describe("Redis", () => {
       }),
   );
 
+  test.provider(
+    "keeps the password revision and deploys nothing when resuming a refused destroy",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        const first = yield* stack.deploy(declare());
+        once("redis.remove", () => ({
+          status: 400,
+          body: {
+            message: "refused",
+            code: "BAD_REQUEST",
+            data: { code: "BAD_REQUEST", httpStatus: 400, path: "redis.remove" },
+          },
+        }));
+        yield* Effect.flip(stack.destroy());
+        expect((yield* recorded(stack))!.status).toBe("deleting");
+        const before = fake.writes().length;
+        const resumed = yield* stack.deploy(declare({ name: "cache" }));
+        expect(fake.writes().slice(before)).toEqual(["redis.update"]);
+        expect(resumed.passwordRevision).toBe(first.passwordRevision);
+        expect(resumed.rollout).toEqual(first.rollout);
+      }),
+  );
+
   test.provider("waits out a rotation's deploy that answers before its new task starts", (stack) =>
     Effect.gen(function* () {
       fake.reset();

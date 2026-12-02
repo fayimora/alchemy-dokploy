@@ -63,6 +63,39 @@ export const checkpointAttributes = Effect.fn(function* (
   return true;
 });
 
+/**
+ * The state row of the generation `instanceId` of the resource at `fqn`
+ * when its destroy did not finish, or `undefined`. A deploy that declares
+ * the resource again resumes that generation as a create, with the
+ * attributes the destroy saw and no `olds`, and the row stays `deleting`
+ * until the reconcile returns.
+ */
+export const resumedDestroy = Effect.fn(function* (
+  fqn: string,
+  resourceType: string,
+  instanceId: string,
+) {
+  const row = yield* stateRow(fqn, resourceType);
+  return row?.status === "deleting" && row.instanceId === instanceId ? row : undefined;
+});
+
+/**
+ * The props the generation `instanceId` last applied: `olds`, or, when the
+ * engine resumes a generation whose destroy did not finish and passes no
+ * `olds`, the props its row records. Revisions compared with them stay
+ * the same for a value that did not change.
+ */
+export const appliedProps = Effect.fn(function* <P>(
+  fqn: string,
+  resourceType: string,
+  instanceId: string,
+  olds: P | undefined,
+) {
+  if (olds !== undefined) return olds;
+  const row = yield* resumedDestroy(fqn, resourceType, instanceId);
+  return row === undefined || row.propsIncomplete === true ? undefined : (row.props as P);
+});
+
 /** Every row of a resource of `resourceType` in this stack and stage. */
 export const stateRows = Effect.fn(function* (resourceType: string) {
   const state = yield* yield* State;

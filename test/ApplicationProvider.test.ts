@@ -218,6 +218,24 @@ const reconcile = (
     }),
   );
 
+/**
+ * Reconcile `current` to `news` as the engine resumes a generation whose
+ * destroy was refused: as a create, with no olds.
+ */
+const resume = (current: ApplicationAttributes, news: ApplicationProps) =>
+  Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+    provider.reconcile({
+      id: "Res",
+      fqn: "Res",
+      instanceId: "instance",
+      news,
+      olds: undefined,
+      output: current,
+      session: noteTaker().session,
+      bindings: [],
+    }),
+  );
+
 const destroy = (current: ApplicationAttributes, force?: boolean) =>
   Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
     provider.delete({
@@ -840,32 +858,42 @@ describe("Application reconcile", () => {
         rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
       };
       // A refused destroy leaves the row `deleting`; the next deploy
-      // resumes it as a create, with no olds. The fake never lists the
-      // deploy, so each rollout fails after the port is made.
-      const resume = (current: ApplicationAttributes) =>
-        Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
-          provider.reconcile({
-            id: "Res",
-            fqn: "Res",
-            instanceId: "instance",
-            news,
-            olds: undefined,
-            output: current,
-            session: noteTaker().session,
-            bindings: [],
-          }),
-        );
+      // resumes it. The fake never lists the deploy, so each rollout fails
+      // after the port is made.
       const { attr, retried } = yield* Effect.gen(function* () {
-        yield* Effect.flip(resume(output));
+        yield* Effect.flip(resume(output, news));
         const state = yield* yield* State.State;
         const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
         const attr = (row as unknown as { readonly attr: ApplicationAttributes }).attr;
-        return { attr, retried: yield* Effect.flip(resume(attr)) };
+        return { attr, retried: yield* Effect.flip(resume(attr, news)) };
       }).pipe(provide(fake, { Res: { ...engineRow(output), status: "deleting" } }));
       expect(attr.ports.map((item) => item.portId)).toEqual(["p1", "p2"]);
       expect(attr.rolloutPending).toBe(true);
       expect(retried._tag).toMatch(/^Dokploy\.Deployment/);
       expect(written(fake.calls)).toEqual({ "port.create": 1, "application.deploy": 2 });
+    }),
+  );
+
+  it.live("keeps the env revision of an unchanged env when resuming a refused destroy", () =>
+    Effect.gen(function* () {
+      const managed = {
+        ...output,
+        envRevision: "rev-1",
+        rollout: { ...output.rollout!, env: "rev-1" },
+      };
+      const withEnv: ApplicationProps = {
+        ...props,
+        env: { A: "1" },
+        rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+      };
+      const fake = instance(routes(detail({ env: "A='1'" })));
+      // The row records the props the destroyed generation last applied.
+      const result = yield* resume(managed, { ...withEnv, description: "new" }).pipe(
+        provide(fake, { Res: { ...engineRow(managed), status: "deleting", props: withEnv } }),
+      );
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(result.envRevision).toBe("rev-1");
+      expect(result.rollout).toEqual(managed.rollout);
     }),
   );
 

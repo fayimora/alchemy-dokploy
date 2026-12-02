@@ -62,7 +62,13 @@ import { confirmedExists, existsNow, ObjectGone } from "./Gone.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
 import { refuseRename } from "./Rename.ts";
-import { checkpointAttributes, duringReplacement, refuseTypeChange, stateRow } from "./StateRow.ts";
+import {
+  appliedProps,
+  checkpointAttributes,
+  duringReplacement,
+  refuseTypeChange,
+  stateRow,
+} from "./StateRow.ts";
 import { Target, type TargetStamp } from "./Target.ts";
 import {
   markerLabel,
@@ -1119,8 +1125,9 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       readonly output: AttributesOf<Id> | undefined;
       readonly session: Session;
     }) {
-      const { id, fqn, instanceId, news, olds, output, session } = input;
+      const { id, fqn, instanceId, news, output, session } = input;
       yield* refusals(fqn);
+      const olds = yield* appliedProps(fqn, engine.type, instanceId, input.olds);
       const target = yield* Target;
       const stamp = yield* target.bind(output?.target);
       const desired = yield* checkProps(engine, news);

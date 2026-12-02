@@ -39,7 +39,12 @@ import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
+import {
+  appliedProps,
+  checkpointAttributes,
+  refuseTypeChange,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
@@ -1551,7 +1556,16 @@ export const ComposeProvider = () =>
         };
         yield* checkpointAttributes(fqn, TYPE, instanceId, current);
       }
-      const input: Converge = { fqn, instanceId, news, olds, current, desired, owner, stamp };
+      const input: Converge = {
+        fqn,
+        instanceId,
+        news,
+        olds: yield* appliedProps(fqn, TYPE, instanceId, olds),
+        current,
+        desired,
+        owner,
+        stamp,
+      };
       return yield* converge(input).pipe(withComposeLock(stamp.origin, current.composeId));
     }),
 
