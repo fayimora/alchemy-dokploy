@@ -537,6 +537,9 @@ describe("SshKey drift repair", () => {
   );
 });
 
+/** The public key blob of a fresh Ed25519 pair. */
+const otherEd25519Blob = () => Buffer.from(ed25519Pair().publicKey.split(" ")[1]!, "base64");
+
 describe("SshKey refusals before any write", () => {
   for (const [title, key, field] of [
     [
@@ -572,7 +575,42 @@ describe("SshKey refusals before any write", () => {
           publicKey: `ssh-ed25519 ${Buffer.concat([Buffer.from("0000000b7373682d6564323535313900000020", "hex"), other]).toString("base64")}`,
         });
       },
-      "key.publicKey",
+      "key.privateKey",
+    ],
+    [
+      "an Ed25519 key whose header holds another public key",
+      () => given(ed25519Pair({ headerBlob: otherEd25519Blob() })),
+      "key.privateKey",
+    ],
+    [
+      "an Ed25519 key whose secret ends with another public key",
+      () => given(ed25519Pair({ secretPublic: otherEd25519Blob().subarray(19) })),
+      "key.privateKey",
+    ],
+    [
+      "an OpenSSH RSA key whose private exponent is another key's",
+      () => given(rsaOpenSshPair({ foreign: ["d"] })),
+      "key.privateKey",
+    ],
+    [
+      "an OpenSSH RSA key whose primes are another key's",
+      () => given(rsaOpenSshPair({ foreign: ["p", "q", "qi"] })),
+      "key.privateKey",
+    ],
+    [
+      "a PKCS#1 RSA key whose private exponent is another key's",
+      () => given(rsaPemPair({ foreign: ["d"] })),
+      "key.privateKey",
+    ],
+    [
+      "an OpenSSH key whose padding is not 1, 2, 3",
+      () => given(ed25519Pair({ zeroPadding: true })),
+      "key.privateKey",
+    ],
+    [
+      "an OpenSSH key with bytes after its private part",
+      () => given(ed25519Pair({ trailing: Buffer.from([0, 0, 0, 0]) })),
+      "key.privateKey",
     ],
     [
       "an ECDSA public key",

@@ -1,4 +1,11 @@
-import { createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
+import {
+  createPrivateKey,
+  createPublicKey,
+  type KeyObject,
+  randomUUID,
+  sign,
+  verify,
+} from "node:crypto";
 import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
@@ -335,7 +342,7 @@ const publicBlob = {
   ed25519: (key: Buffer) => Buffer.concat([sshString(Buffer.from("ssh-ed25519")), sshString(key)]),
 };
 
-/** Reads the SSH wire encoding; throws past the end. */
+/** Reads the SSH wire encoding; throws past the end and on a negative mpint. */
 const wireReader = (bytes: Buffer, start = 0) => {
   let at = start;
   const uint32 = () => {
@@ -351,33 +358,92 @@ const wireReader = (bytes: Buffer, start = 0) => {
     at += length;
     return value;
   };
-  return { uint32, string };
+  /** A non-negative mpint, without its leading zeros. */
+  const mpint = () => {
+    const value = string();
+    if ((value[0] ?? 0) & 0x80) throw new RangeError("negative");
+    let first = 0;
+    while (first < value.length && value[first] === 0) first++;
+    return value.subarray(first);
+  };
+  return { uint32, string, mpint, rest: () => bytes.subarray(at), done: () => at === bytes.length };
 };
 
-type Derived = { readonly blob: Buffer } | { readonly refused: string };
+type Derived =
+  | { readonly type: PublicLine["type"]; readonly blob: Buffer; readonly key: KeyObject }
+  | { readonly refused: string };
 
-/** The public key blob of an unencrypted OpenSSH private key (`PROTOCOL.key` in OpenSSH). */
+const UNREADABLE = { refused: "cannot be read." };
+const INCONSISTENT = {
+  refused: "is not consistent: a public key it holds is not the one its private part makes.",
+};
+
+const integer = (bytes: Buffer) => BigInt(`0x${bytes.toString("hex") || "0"}`);
+const base64url = (value: bigint) => {
+  const hex = value.toString(16);
+  return Buffer.from(hex.length % 2 === 0 ? hex : `0${hex}`, "hex").toString("base64url");
+};
+
+/**
+ * The RSA private key of these parts, or `undefined` unless the primes
+ * make the modulus and `qi` is the inverse of `q` modulo `p`. The CRT
+ * exponents are made from `d`, so a wrong `d` makes signatures that do
+ * not verify.
+ */
+const rsaPrivateKey = (parts: Record<"n" | "e" | "d" | "p" | "q" | "qi", Buffer>) => {
+  const n = integer(parts.n);
+  const e = integer(parts.e);
+  const d = integer(parts.d);
+  const p = integer(parts.p);
+  const q = integer(parts.q);
+  const qi = integer(parts.qi);
+  if (e <= 1n || p <= 1n || q <= 1n || p * q !== n || (q * qi) % p !== 1n) return undefined;
+  const jwk = {
+    kty: "RSA",
+    n: base64url(n),
+    e: base64url(e),
+    d: base64url(d),
+    p: base64url(p),
+    q: base64url(q),
+    qi: base64url(qi),
+    dp: base64url(d % (p - 1n)),
+    dq: base64url(d % (q - 1n)),
+  };
+  return createPrivateKey({ key: jwk, format: "jwk" });
+};
+
+/**
+ * The type, public key blob and private key of an unencrypted OpenSSH
+ * private key (`PROTOCOL.key` in OpenSSH), every field read: the header's
+ * public key and the private part's copies must be the one the private
+ * part makes, and the padding and the check ints what OpenSSH writes.
+ */
 const fromOpenSsh = (base64: string): Derived => {
-  const bytes = Buffer.from(base64.replaceAll("\n", ""), "base64");
+  const text = base64.replaceAll("\n", "");
+  const bytes = Buffer.from(text, "base64");
+  if (bytes.toString("base64") !== text) return UNREADABLE;
   if (!bytes.subarray(0, OPENSSH_MAGIC.length).equals(OPENSSH_MAGIC)) {
     return { refused: "is not an OpenSSH private key." };
   }
   const outer = wireReader(bytes, OPENSSH_MAGIC.length);
   const cipher = outer.string().toString();
   const kdf = outer.string().toString();
-  outer.string();
+  const kdfOptions = outer.string();
   if (cipher !== "none" || kdf !== "none") {
     return { refused: "is encrypted with a passphrase, which Dokploy cannot use." };
   }
   if (outer.uint32() !== 1) return { refused: "must hold exactly one key." };
-  outer.string();
-  const inner = wireReader(outer.string());
-  if (inner.uint32() !== inner.uint32()) return { refused: "cannot be read." };
+  const header = outer.string();
+  const section = outer.string();
+  if (kdfOptions.length > 0 || !outer.done() || section.length % 8 !== 0) return UNREADABLE;
+  const inner = wireReader(section);
+  if (inner.uint32() !== inner.uint32()) return UNREADABLE;
   const type = inner.string().toString();
+  let derived: Derived;
   if (type === "ssh-ed25519") {
-    inner.string();
+    const pub = inner.string();
     const secret = inner.string();
-    if (secret.length !== 64) return { refused: "cannot be read." };
+    if (pub.length !== 32 || secret.length !== 64) return UNREADABLE;
     // The secret is the 32-byte seed and the public key: derive from the seed.
     const key = createPrivateKey({
       key: Buffer.concat([ED25519_PKCS8, secret.subarray(0, 32)]),
@@ -385,28 +451,71 @@ const fromOpenSsh = (base64: string): Derived => {
       type: "pkcs8",
     });
     const { x = "" } = createPublicKey(key).export({ format: "jwk" });
-    return { blob: publicBlob.ed25519(Buffer.from(x, "base64url")) };
+    if (!pub.equals(Buffer.from(x, "base64url")) || !secret.subarray(32).equals(pub)) {
+      return INCONSISTENT;
+    }
+    derived = { type, blob: publicBlob.ed25519(pub), key };
+  } else if (type === "ssh-rsa") {
+    const n = inner.mpint();
+    const e = inner.mpint();
+    const d = inner.mpint();
+    const qi = inner.mpint();
+    const p = inner.mpint();
+    const q = inner.mpint();
+    const key = rsaPrivateKey({ n, e, d, p, q, qi });
+    if (key === undefined) return INCONSISTENT;
+    derived = { type, blob: publicBlob.rsa(e, n), key };
+  } else {
+    return { refused: "must be an ssh-ed25519 or ssh-rsa key, the types Dokploy accepts." };
   }
-  if (type === "ssh-rsa") {
-    // The private part starts with the modulus and the public exponent.
-    const n = inner.string();
-    const e = inner.string();
-    return { blob: publicBlob.rsa(e, n) };
-  }
-  return { refused: "must be an ssh-ed25519 or ssh-rsa key, the types Dokploy accepts." };
+  inner.string();
+  const padding = inner.rest();
+  if (padding.length >= 8 || padding.some((byte, index) => byte !== index + 1)) return UNREADABLE;
+  return header.equals(derived.blob) ? derived : INCONSISTENT;
 };
 
-/** The public key blob of a PKCS#1 RSA PEM key. */
+/** The type, public key blob and private key of a PKCS#1 RSA PEM key. */
 const fromRsaPem = (pem: string): Derived => {
-  const key = createPublicKey(createPrivateKey(pem));
-  const { e = "", n = "" } = key.export({ format: "jwk" });
-  return { blob: publicBlob.rsa(Buffer.from(e, "base64url"), Buffer.from(n, "base64url")) };
+  const jwk = createPrivateKey(pem).export({ format: "jwk" });
+  const part = (value: string | undefined) => Buffer.from(value ?? "", "base64url");
+  const [n, e] = [part(jwk.n), part(jwk.e)];
+  const key = rsaPrivateKey({
+    n,
+    e,
+    d: part(jwk.d),
+    p: part(jwk.p),
+    q: part(jwk.q),
+    qi: part(jwk.qi),
+  });
+  return key === undefined ? INCONSISTENT : { type: "ssh-rsa", blob: publicBlob.rsa(e, n), key };
+};
+
+const PROOF = Buffer.from("alchemy-dokploy SSH key pair check");
+
+/** Whether `key` signs a fixed message so that the public key of `line` verifies it. */
+const signsFor = (key: KeyObject, line: PublicLine) => {
+  const blob = wireReader(line.blob);
+  blob.string();
+  try {
+    if (line.type === "ssh-ed25519") {
+      const x = blob.string().toString("base64url");
+      const declared = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x }, format: "jwk" });
+      return verify(null, PROOF, declared, sign(null, PROOF, key));
+    }
+    const e = blob.mpint().toString("base64url");
+    const n = blob.mpint().toString("base64url");
+    const declared = createPublicKey({ key: { kty: "RSA", n, e }, format: "jwk" });
+    return verify("sha256", PROOF, declared, sign("sha256", PROOF, key));
+  } catch {
+    return false;
+  }
 };
 
 /**
- * Fail unless `privateKey` and `publicKey` are in formats Dokploy accepts
- * and `publicKey` is the public half of `privateKey`. The refusal names
- * a field and never any key material.
+ * Fail unless `privateKey` and `publicKey` are in formats Dokploy accepts,
+ * `privateKey` reads whole and consistent, `publicKey` is its public
+ * half, and a signature `privateKey` makes verifies with `publicKey`.
+ * The refusal names a field and never any key material.
  */
 export const checkPair = (
   privateKey: string,
@@ -434,12 +543,16 @@ export const checkPair = (
   try {
     derived = openSsh === null ? fromRsaPem(privateKey) : fromOpenSsh(openSsh[1]!);
   } catch {
-    derived = { refused: "cannot be read." };
+    derived = UNREADABLE;
   }
   if ("refused" in derived) return Effect.fail(invalid("key.privateKey", derived.refused));
-  const type = wireReader(derived.blob).string().toString();
-  if (line.type !== type || !line.blob.equals(derived.blob)) {
+  if (line.type !== derived.type || !line.blob.equals(derived.blob)) {
     return Effect.fail(invalid("key.publicKey", "is not the public half of key.privateKey."));
+  }
+  if (!signsFor(derived.key, line)) {
+    return Effect.fail(
+      invalid("key.privateKey", "makes signatures that key.publicKey does not verify."),
+    );
   }
   return Effect.void;
 };
