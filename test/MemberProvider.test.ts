@@ -76,7 +76,7 @@ const recorded = (stack: ScratchStack) =>
   Effect.gen(function* () {
     const state = yield* yield* State.State;
     return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Ops" })) as unknown as
-      | { readonly status: string; readonly attr: any }
+      | { readonly status: string; readonly props: any; readonly attr: any }
       | undefined;
   });
 
@@ -172,6 +172,18 @@ describe("Member created with an email", () => {
         declare({ role: "admin", initialPassword: Redacted.make("Another-pass-9?") }),
       );
       expect(writes()).toHaveLength(3);
+    }),
+  );
+
+  test.provider("records the start and the end of permission management in state", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      yield* stack.deploy(declare({ permissions: {} }));
+      expect((yield* recorded(stack))?.props.permissions).toEqual({});
+      yield* stack.deploy(declare());
+      expect((yield* recorded(stack))?.props.permissions).toBeUndefined();
+      expect(writes()).toEqual(["user.createUserWithCredentials"]);
     }),
   );
 

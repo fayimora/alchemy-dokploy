@@ -624,7 +624,7 @@ export const MemberProvider = () =>
   Provider.succeed(Member, {
     stables: ["userId", "memberId"],
 
-    diff: Effect.fn(function* ({ fqn, news, output }) {
+    diff: Effect.fn(function* ({ fqn, news, olds, output }) {
       yield* refuseRename(fqn, (formerFqns) => new MemberRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, TYPE, MemberTypeChanged);
       // Checked before any replacement returns, so the plan never prints a
@@ -645,8 +645,11 @@ export const MemberProvider = () =>
         return { action: "replace" } as const;
       }
       if (desired === undefined) return undefined;
-      // The password is used once, at create, so a change to it alone writes nothing.
-      return unapplied(live, desired).length > 0
+      // The password is used once, at create, so a change to it alone writes
+      // nothing. A change to the declared permissions reaches state even when
+      // the member already holds them: drift repair writes what state keeps.
+      return unapplied(live, desired).length > 0 ||
+        JSON.stringify(olds?.permissions) !== JSON.stringify((news as MemberProps).permissions)
         ? ({ action: "update" } as const)
         : ({ action: "noop" } as const);
     }),
