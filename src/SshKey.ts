@@ -20,7 +20,12 @@ import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { readInventory, sshKeyUsers } from "./internal/References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
+import {
+  checkpointAttributes,
+  refuseTypeChange,
+  stateRow,
+  typeChangedMessage,
+} from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
 import type { Providers } from "./Providers.ts";
@@ -490,6 +495,9 @@ const fromRsaPem = (pem: string): Derived => {
   return key === undefined ? INCONSISTENT : { type: "ssh-rsa", blob: publicBlob.rsa(e, n), key };
 };
 
+const NOT_PUBLIC_LINE =
+  "must be an ssh-ed25519 or ssh-rsa public key line, the formats Dokploy accepts.";
+
 const PROOF = Buffer.from("alchemy-dokploy SSH key pair check");
 
 /** Whether `key` signs a fixed message so that the public key of `line` verifies it. */
@@ -522,14 +530,7 @@ export const checkPair = (
   publicKey: string,
 ): Effect.Effect<void, SshKeyInvalidProps> => {
   const line = parsePublicLine(publicKey);
-  if (line === undefined) {
-    return Effect.fail(
-      invalid(
-        "key.publicKey",
-        "must be an ssh-ed25519 or ssh-rsa public key line, the formats Dokploy accepts.",
-      ),
-    );
-  }
+  if (line === undefined) return Effect.fail(invalid("key.publicKey", NOT_PUBLIC_LINE));
   const openSsh = OPENSSH_PEM.exec(privateKey);
   if (openSsh === null && !RSA_PEM.test(privateKey)) {
     return Effect.fail(
@@ -557,6 +558,28 @@ export const checkPair = (
   return Effect.void;
 };
 
+const NOT_REDACTED = "must be a Redacted string, so it stays out of logs and plans.";
+
+/**
+ * Fail when a key material prop that is not resolved yet already holds a
+ * resolved field that is wrong: a private key that is not `Redacted`, or
+ * a public key that is not a public key line, such as a private key.
+ */
+const checkPendingMaterial = Effect.fn(function* (value: unknown) {
+  if (!isRecord(value)) return;
+  const { privateKey, publicKey } = value;
+  if (privateKey !== undefined && isResolved(privateKey) && !Redacted.isRedacted(privateKey)) {
+    return yield* invalid("key.privateKey", NOT_REDACTED);
+  }
+  if (
+    publicKey !== undefined &&
+    isResolved(publicKey) &&
+    (typeof publicKey !== "string" || parsePublicLine(publicKey) === undefined)
+  ) {
+    return yield* invalid("key.publicKey", NOT_PUBLIC_LINE);
+  }
+});
+
 /** Fail unless `value` is a key material prop. */
 const checkMaterial = Effect.fn(function* (value: unknown) {
   if (value === undefined) return GENERATED;
@@ -567,10 +590,7 @@ const checkMaterial = Effect.fn(function* (value: unknown) {
     }
     if (keys === "privateKey,publicKey") {
       if (!Redacted.isRedacted(value.privateKey)) {
-        return yield* invalid(
-          "key.privateKey",
-          "must be a Redacted string, so it stays out of logs.",
-        );
+        return yield* invalid("key.privateKey", NOT_REDACTED);
       }
       const privateKey = Redacted.value(value.privateKey);
       if (typeof privateKey !== "string" || typeof value.publicKey !== "string") {
@@ -806,7 +826,10 @@ export const SshKeyProvider = () =>
       // Dokploy refuses new key material on an update, so the new key is
       // made first; the old one's delete then checks nothing still uses it.
       const material = (news as { readonly key?: unknown }).key;
-      if (!isResolved(material)) return { action: "replace" } as const;
+      if (!isResolved(material)) {
+        yield* checkPendingMaterial(material);
+        return { action: "replace" } as const;
+      }
       const desired = isResolved(news) ? yield* checkProps(news as SshKeyProps) : undefined;
       const declared = desired?.key ?? (yield* checkMaterial(material));
       if (!sameMaterial((olds as SshKeyProps | undefined)?.key, declared)) {
@@ -843,12 +866,12 @@ export const SshKeyProvider = () =>
         if (recorded.sshKeyId === undefined) return output;
         return (yield* keyExists(recorded)) ? recorded : undefined;
       }
-      const sshKeyId = (olds as { readonly sshKeyId?: unknown } | undefined)?.sshKeyId;
-      if (sshKeyId !== undefined) {
-        return yield* new SshKeyUnsupported({
-          reason: "adoption",
-          id: typeof sshKeyId === "string" ? sshKeyId : undefined,
-        });
+      // With no state row, the engine admits a fresh declaration before it
+      // renders the plan, so its props are checked here: a private key in a
+      // field the plan prints never reaches it. With a row, it recovers a
+      // create that was recorded, and the props are the ones it was sent with.
+      if (previous === undefined && (yield* stateRow(fqn, TYPE)) === undefined) {
+        yield* checkProps(olds as SshKeyProps);
       }
       // A create is sent only once its token is in state, so a row without
       // attributes sent nothing, and no key is claimed by its name.

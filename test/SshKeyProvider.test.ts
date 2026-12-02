@@ -19,7 +19,7 @@ import {
 } from "../src/SshKey.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakeSshKey, lost, PUBLIC_KEY, SSH_CANARY, type Intercept } from "./fakeSshKey.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
 import {
   ed25519Pair,
@@ -752,6 +752,123 @@ describe("SshKey refusals before any write", () => {
   );
 });
 
+describe("SshKey refusals at plan", () => {
+  for (const [title, key, field] of [
+    [
+      "a private key that is not Redacted",
+      (pair: TestPair) => ({ privateKey: pair.privateKey, publicKey: pair.publicKey }),
+      "key.privateKey",
+    ],
+    [
+      "a private key given as the public key",
+      (pair: TestPair) => given({ ...pair, publicKey: pair.privateKey }),
+      "key.publicKey",
+    ],
+    [
+      "a pair whose public key is another key's",
+      (pair: TestPair) => given({ ...pair, publicKey: ed25519Pair().publicKey }),
+      "key.publicKey",
+    ],
+  ] as const) {
+    for (const existing of [false, true]) {
+      test.provider(
+        `refuses ${title} in the plan ${existing ? "of a key that exists" : "of a new key"}, and shows no private key`,
+        (stack) =>
+          Effect.gen(function* () {
+            reset();
+            if (existing) yield* stack.deploy(declare());
+            const before = yield* recorded(stack);
+            fake.sent.length = 0;
+            const pair = ed25519Pair();
+            const canary = pair.privateKey.split("\n")[1]!;
+            const { logger, logged } = recordingLogger();
+            const error = yield* Effect.flip(stack.plan(declare({ key: key(pair) as never }))).pipe(
+              Effect.provide(
+                Layer.mergeAll(
+                  Logger.layer([logger]),
+                  Layer.succeed(References.MinimumLogLevel, "Debug"),
+                ),
+              ),
+            );
+            expect(error).toMatchObject({ _tag: "Dokploy.SshKeyInvalidProps", field });
+            const after = yield* recorded(stack);
+            expect(after).toEqual(before);
+            for (const text of [
+              JSON.stringify(error),
+              String(error.message),
+              JSON.stringify(after === undefined ? null : State.encodeState(after)),
+              ...logged,
+            ]) {
+              expect(text).not.toContain(canary);
+            }
+            expect(fake.sent.filter((call) => call.procedure.startsWith("sshKey."))).toEqual([]);
+          }),
+      );
+    }
+  }
+
+  test.provider("plans and destroys past a create recorded with props it refused", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const state = yield* yield* State.State;
+      // A create whose props resolved only at apply, and were refused there.
+      const refusedCreate = state.set({
+        stack: stack.name,
+        stage: stack.stage,
+        fqn: "Deploy",
+        value: {
+          status: "creating",
+          fqn: "Deploy",
+          logicalId: "Deploy",
+          instanceId: "instance-refused",
+          resourceType: "Dokploy.SshKey",
+          props: { name: "alchemy-test-deploy", key: { privateKey: "x", publicKey: "x" } },
+          attr: undefined,
+          providerVersion: 0,
+          bindings: [],
+          downstream: [],
+        } as never,
+      });
+      yield* refusedCreate;
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+      yield* refusedCreate;
+      const key = yield* stack.deploy(declare());
+      expect(key.sshKeyId).toBe("key1");
+    }),
+  );
+
+  for (const [title, key, field] of [
+    [
+      "a private key that is not Redacted beside a public key not known yet",
+      (pair: TestPair) => ({ privateKey: pair.privateKey, publicKey: Effect.succeed("") }),
+      "key.privateKey",
+    ],
+    [
+      "a private key given as the public key beside a private key not known yet",
+      (pair: TestPair) => ({ privateKey: Effect.succeed(""), publicKey: pair.privateKey }),
+      "key.publicKey",
+    ],
+  ] as const) {
+    it.effect(`refuses ${title} at plan`, () =>
+      Effect.gen(function* () {
+        reset();
+        const pair = ed25519Pair();
+        const error = yield* Effect.flip(
+          Effect.flatMap(hooks, (provider) =>
+            provider.diff!({
+              ...diffArgs(existingKey, { name: "alchemy-test-deploy", key: key(pair) }),
+              olds: { name: "alchemy-test-deploy" } as never,
+            } as never),
+          ).pipe(provide),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.SshKeyInvalidProps", field });
+        expect(JSON.stringify(error)).not.toContain(pair.privateKey.split("\n")[1]);
+      }),
+    );
+  }
+});
+
 describe("SshKey pair check", () => {
   it.effect.each([
     ["an OpenSSH Ed25519 pair", ed25519Pair],
@@ -925,6 +1042,19 @@ describe("SshKey secrets", () => {
 // unit test: the nuke listing.
 
 const hooks = providerOf<SshKey>("Dokploy.SshKey");
+
+/** The attributes of a generated key this resource made. */
+const existingKey: SshKeyAttributes = {
+  sshKeyId: "key1",
+  name: "alchemy-test-deploy",
+  publicKey: PUBLIC_KEY,
+  target: stamp,
+  markerValue: workloadMarker(
+    { stack: "nuke", stage: "test", logicalId: "Res" },
+    "created",
+    "key1",
+  ),
+};
 
 /** Run a hook as the engine runs it, against the fake, with no state. */
 const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
