@@ -340,6 +340,32 @@ describe("GiteaConnection interruptions", () => {
     }),
   );
 
+  test.provider("records the ids of a connection it claims by token before renaming it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      once("gitea.create", (body, url, real) => {
+        real();
+        once("gitProvider.getAll", () => refusal("gitProvider.getAll", 400, "stopped"));
+        return lost;
+      });
+      yield* Effect.flip(stack.deploy(declare()));
+      // Claimed and renamed, then the check of the token fails.
+      fake.gitState.giteaReach = "unreachable";
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.GitConnectionFailed", reason: "unreachable" });
+      expect(fake.shared.get("gp-gitea1")!.name).toBe(markerOf(stack, "gp-gitea1"));
+      expect((yield* recorded(stack))!.attr).toMatchObject({
+        gitProviderId: "gp-gitea1",
+        giteaId: "gitea1",
+      });
+      fake.gitState.giteaReach = "ok";
+      const created = yield* stack.deploy(declare());
+      expect(created.giteaId).toBe("gitea1");
+      expect(fake.count("gitea.create")).toBe(1);
+      expect([...fake.typed.gitea.keys()]).toEqual(["gitea1"]);
+    }),
+  );
+
   test.provider("claims none when two connections hold its token", (stack) =>
     Effect.gen(function* () {
       fake.reset();

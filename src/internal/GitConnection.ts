@@ -659,40 +659,41 @@ export const connectionProvider = <
         recordedId === undefined || recorded?.gitProviderId === undefined
           ? undefined
           : { recorded, typedId: recordedId, gitProviderId: recorded.gitProviderId };
-      if (current === undefined && recorded !== undefined) {
-        const found = yield* findAttempt(recorded);
-        if (found !== undefined) current = { recorded, ...found };
-      }
       if (current === undefined) {
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = recorded?.attempt ?? randomUUID();
         const attempt: ConnectionAttempt = { attempt: token, target: stamp };
         const checkpoint = (attr: object) => checkpointAttributes(fqn, TYPE, instanceId, attr);
-        yield* target.assertWritable;
-        if (!(yield* checkpoint(attempt))) {
-          return yield* new GitConnectionRepairNeedsDeploy({ provider, fqn });
-        }
-        const sent = yield* Effect.result(kind.create(desired, attemptName(token), user.userId));
-        const refused = Result.isFailure(sent) ? sent.failure : undefined;
-        // Dokploy's handler has finished once an answer arrives, so then
-        // the lookup is final.
-        const made = yield* findAttempt(attempt);
-        if (made === undefined) {
-          // A 400 is an answer: Dokploy refused, and inserted nothing.
-          if (refused?._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
-            return yield* refused;
+        let found = recorded === undefined ? undefined : yield* findAttempt(recorded);
+        if (found === undefined) {
+          yield* target.assertWritable;
+          if (!(yield* checkpoint(attempt))) {
+            return yield* new GitConnectionRepairNeedsDeploy({ provider, fqn });
           }
-          return yield* new GitConnectionCreateUnconfirmed({ provider, fqn });
+          const sent = yield* Effect.result(kind.create(desired, attemptName(token), user.userId));
+          const refused = Result.isFailure(sent) ? sent.failure : undefined;
+          // Dokploy's handler has finished once an answer arrives, so then
+          // the lookup is final.
+          found = yield* findAttempt(attempt);
+          if (found === undefined) {
+            // A 400 is an answer: Dokploy refused, and inserted nothing.
+            if (refused?._tag === "Dokploy.RequestFailed" && refused.reason === "BadRequest") {
+              return yield* refused;
+            }
+            return yield* new GitConnectionCreateUnconfirmed({ provider, fqn });
+          }
         }
-        // The row holds what the create sent, which a plan compares the
-        // props with if this run stops before it returns.
+        // Both ids are in state before the marker replaces the token in the
+        // name, after which no lookup finds the row again. The row holds
+        // what a create sent, which a plan compares the props with if this
+        // run stops before it returns.
         const checkpointed = {
-          ...attributesOf(made, kind.fields(desired), undefined, stamp),
+          ...attributesOf(found, kind.fields(desired), undefined, stamp),
           attempt: token,
         };
         yield* checkpoint(checkpointed);
-        current = { recorded: checkpointed, ...made };
+        current = { recorded: checkpointed, ...found };
       }
       const converged = yield* converge({
         current: { ...current.recorded, gitProviderId: current.gitProviderId },
