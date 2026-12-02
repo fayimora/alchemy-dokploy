@@ -2,6 +2,7 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
+import * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
@@ -183,6 +184,26 @@ describe("Member created with an email", () => {
       expect((yield* recorded(stack))?.props.permissions).toEqual({});
       yield* stack.deploy(declare());
       expect((yield* recorded(stack))?.props.permissions).toBeUndefined();
+      expect(writes()).toEqual(["user.createUserWithCredentials"]);
+    }),
+  );
+
+  test.provider("records a role the member already holds, so drift repair keeps it", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const ops = yield* stack.deploy(declare({ role: "admin" }));
+      // Demoted in the dashboard, then declared so.
+      fake.members.get(ops.memberId)!.role = "member";
+      yield* stack.deploy(declare());
+      expect((yield* recorded(stack))?.props.role).toBe("member");
+      yield* Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+        Effect.provide(stack.state),
+        Effect.provide(layer()),
+        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+        Effect.provideService(Stage, stack.stage),
+        inPlan,
+      );
+      expect(fake.members.get(ops.memberId)?.role).toBe("member");
       expect(writes()).toEqual(["user.createUserWithCredentials"]);
     }),
   );

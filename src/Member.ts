@@ -646,9 +646,11 @@ export const MemberProvider = () =>
       }
       if (desired === undefined) return undefined;
       // The password is used once, at create, so a change to it alone writes
-      // nothing. A change to the declared permissions reaches state even when
-      // the member already holds them: drift repair writes what state keeps.
+      // nothing. A change to the declared role or permissions reaches state
+      // even when the member already holds them: drift repair writes what
+      // state keeps.
       return unapplied(live, desired).length > 0 ||
+        olds?.role !== desired.role ||
         JSON.stringify(olds?.permissions) !== JSON.stringify((news as MemberProps).permissions)
         ? ({ action: "update" } as const)
         : ({ action: "noop" } as const);
