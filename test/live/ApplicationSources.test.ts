@@ -268,6 +268,9 @@ test.provider(
         expect(JSON.stringify(pulled)).not.toContain(Redacted.value(password));
         expect(yield* answers(30080, "Hostname")).toContain("Hostname");
         expect(yield* imageOf(pulled)).toBe(PRIVATE_IMAGE);
+        expect(yield* ApplicationApi.one(pulled.applicationId)).toMatchObject({
+          autoDeploy: false,
+        });
 
         // A static build pushed to a looked-up registry runs from there, and
         // the switch clears the pull credentials.
@@ -297,6 +300,7 @@ test.provider(
           registryUrl: null,
           hasPassword: false,
           registryId: row.registryId,
+          autoDeploy: false,
         });
 
         // Back to a public image, which clears the push registry.
@@ -448,6 +452,7 @@ test.provider(
           sourceType: "git",
           giteaId: null,
           customGitSSHKeyId: deployKey.sshKeyId,
+          autoDeploy: false,
         });
         const goneConnection = yield* Effect.flip(GitProviderApi.oneGitea(connection.giteaId));
         expect(goneConnection).toMatchObject({ _tag: "Dokploy.GitConnectionNotFound" });

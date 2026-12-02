@@ -69,8 +69,10 @@ const detail = (change: Record<string, unknown> = {}) => ({
   serverId: null,
   ports: [port],
   ...DOCKER_APP_COLUMNS,
-  // This resource made the app, and turned the env file off.
+  // This resource made the app, and turned the env file and deploy on
+  // push off.
   createEnvFile: false,
+  autoDeploy: false,
   ...change,
 });
 
@@ -1218,6 +1220,7 @@ describe("Application Git source", () => {
           publishDirectory: null,
           isStaticSpa: false,
           createEnvFile: false,
+          autoDeploy: false,
         },
       ]);
       expect(result).toMatchObject({

@@ -845,22 +845,22 @@ export const sourceChange = (
   envFile: boolean,
 ): UpdateBuild => {
   const refs = refsChange(live, desired);
+  // Dokploy deploys any source on a push or a call to its webhook while
+  // `autoDeploy` is on, as it is for a new row, so it is kept off.
+  const autoDeploy = live.autoDeploy === false ? {} : { autoDeploy: false };
   const { git } = desired;
   if (git === undefined) {
     const image =
       live.sourceType === "docker" && live.dockerImage === desired.image
         ? {}
         : { sourceType: "docker" as const, dockerImage: desired.image };
-    return { ...image, ...refs };
+    return { ...image, ...autoDeploy, ...refs };
   }
-  // Dokploy deploys a connection's source on every push while
-  // `autoDeploy` is on, as it is for a new row, so it is kept off.
-  const provider = git.repo.type !== "git";
   if (
     sameJson(liveSource(live), sourceOf(git)) &&
     live.createEnvFile === envFile &&
     Object.keys(refs).length === 0 &&
-    (!provider || live.autoDeploy === false)
+    live.autoDeploy === false
   ) {
     return {};
   }
@@ -870,7 +870,7 @@ export const sourceChange = (
     enableSubmodules: git.submodules,
     ...git.build,
     createEnvFile: envFile,
-    ...(provider ? { autoDeploy: false } : {}),
+    autoDeploy: false,
     ...refs,
   };
 };

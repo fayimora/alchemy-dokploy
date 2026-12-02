@@ -234,6 +234,7 @@ const row = (change: Partial<ApplicationDetail> = {}): ApplicationDetail =>
     publishDirectory: null,
     isStaticSpa: false,
     createEnvFile: false,
+    autoDeploy: false,
     registryId: null,
     buildRegistryId: null,
     rollbackRegistryId: null,
@@ -330,6 +331,7 @@ describe("sourceChange", () => {
         enableSubmodules: false,
         ...DOCKERFILE,
         createEnvFile: false,
+        autoDeploy: false,
         customGitSSHKeyId: "k1",
         registryId: "r1",
       });
@@ -427,9 +429,24 @@ describe("sourceChange", () => {
     }),
   );
 
-  it.effect("turns deploy on push off for a provider source the row already holds", () =>
-    Effect.gen(function* () {
-      const live = row({
+  // Dokploy turns deploy on push on for a new row.
+  const cases = [
+    ["a Docker image", row(), { type: "docker", image: IMAGE }],
+    [
+      "a Git URL",
+      row({
+        sourceType: "git",
+        dockerImage: null,
+        customGitUrl: { _tag: "Accepted", url: "https://gitea.invalid/alchemy-test/repo.git" },
+        customGitBranch: "main",
+        customGitBuildPath: "/",
+        ...DOCKERFILE,
+      }),
+      { type: "git", url: "https://gitea.invalid/alchemy-test/repo.git", branch: "main", build },
+    ],
+    [
+      "a GitHub connection",
+      row({
         sourceType: "github",
         githubId: "h1",
         owner: "o",
@@ -437,30 +454,20 @@ describe("sourceChange", () => {
         branch: "main",
         buildPath: "/",
         ...DOCKERFILE,
-      });
-      const github = {
-        type: "github",
-        githubId: "h1",
-        owner: "o",
-        repository: "r",
-        branch: "main",
-        build,
-      };
-      expect(yield* change({ ...live, autoDeploy: true }, github)).toMatchObject({
-        sourceType: "github",
-        autoDeploy: false,
-      });
-      expect(yield* change({ ...live, autoDeploy: false }, github)).toEqual({});
-      // A Git URL source leaves the setting as it is.
-      const git = {
-        type: "git",
-        url: "https://gitea.invalid/alchemy-test/repo.git",
-        branch: "main",
-        build,
-      };
-      expect(yield* change(row(), git)).not.toHaveProperty("autoDeploy");
-    }),
-  );
+      }),
+      { type: "github", githubId: "h1", owner: "o", repository: "r", branch: "main", build },
+    ],
+  ] as const;
+  for (const [title, live, source] of cases) {
+    it.effect(`turns deploy on push off for ${title} the row already holds`, () =>
+      Effect.gen(function* () {
+        expect(yield* change({ ...live, autoDeploy: true }, source)).toMatchObject({
+          autoDeploy: false,
+        });
+        expect(yield* change(live, source)).toEqual({});
+      }),
+    );
+  }
 });
 
 const supported = {
