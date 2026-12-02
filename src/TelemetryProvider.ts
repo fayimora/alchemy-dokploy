@@ -348,6 +348,21 @@ export class TelemetryAgentsNotReapplied extends Data.TaggedError(
   }
 }
 
+/**
+ * A write would send credentials, or send them to a destination, that
+ * state does not record, where state cannot record that first, as in
+ * drift repair. Nothing was written.
+ */
+export class TelemetryProviderKeyUnrecorded extends Data.TaggedError(
+  "Dokploy.TelemetryProviderKeyUnrecorded",
+)<{
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `The write of the Dokploy telemetry provider of ${this.fqn} would send credentials, or send them to a destination, that state does not record, where state cannot record that first, as in drift repair. Nothing was written. Run a deploy, which records it before the write.`;
+  }
+}
+
 /** The state at this logical id records another resource type. Nothing was changed. */
 export class TelemetryProviderTypeChanged extends Data.TaggedError(
   "Dokploy.TelemetryProviderTypeChanged",
@@ -730,6 +745,18 @@ const sending = (sent: ReadonlyArray<KeySent> | undefined, desired: Desired) => 
   return next === undefined ? others : [...others, next];
 };
 
+/** Whether `sent` records a write of `desired`: its destination with its credentials, if any. */
+const alreadySent = (sent: ReadonlyArray<KeySent> | undefined, desired: Desired) => {
+  const next = keySent(desired);
+  return (
+    next === undefined ||
+    (sent ?? []).some(
+      (entry) =>
+        entry.destinationDigest === next.destinationDigest && entry.keyDigest === next.keyDigest,
+    )
+  );
+};
+
 /**
  * Where the generations a replacement of the resource at `fqn` replaces
  * sent the credentials, while that replacement, generation `instanceId`,
@@ -1033,6 +1060,14 @@ export const TelemetryProviderProvider = () =>
       const keySentTo = sending(sent, desired);
       const owner = yield* currentOwner(fqn);
       const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
+      // Recorded before the write that sends the credentials. Where state
+      // cannot record it, as in drift repair, they go only where it records
+      // they were sent.
+      const recordSending = Effect.fn(function* (attr: Recorded) {
+        if (!(yield* checkpoint(attr)) && !alreadySent(sent, desired)) {
+          return yield* new TelemetryProviderKeyUnrecorded({ fqn });
+        }
+      });
       let current =
         recorded?.telemetryProviderId === undefined
           ? undefined
@@ -1042,7 +1077,7 @@ export const TelemetryProviderProvider = () =>
         const found = yield* findAttempt(recorded);
         if (found !== undefined) {
           current = { ...attributesOf(found, recorded), attempt: recorded.attempt, keySentTo };
-          yield* checkpoint(current);
+          yield* recordSending(current);
           created = true;
         }
       }
@@ -1086,9 +1121,8 @@ export const TelemetryProviderProvider = () =>
         yield* checkpoint(current);
         created = true;
       } else if (!created) {
-        // Recorded before the write that sends the credentials.
         current = { ...current, keySentTo };
-        yield* checkpoint(current);
+        yield* recordSending(current);
       }
       const secretsChanged =
         created ||

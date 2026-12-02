@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
@@ -668,6 +669,17 @@ describe("TelemetryProvider drift repair", () => {
     }),
   );
 
+  test.provider("writes back drift with the key where state records it was sent", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.telemetry.get("telemetry-1")!.enabled = false;
+      yield* repair(stack);
+      expect(writes()).toHaveLength(3);
+      expect(fake.telemetry.get("telemetry-1")!.enabled).toBe(true);
+    }),
+  );
+
   test.provider("clears no settings it cannot record, so the marker stays", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -1071,6 +1083,73 @@ describe("TelemetryProvider hooks", () => {
       });
       yield* nuke(listed[0]!);
       expect([...fake.telemetry.keys()].toSorted()).toEqual(["adopted", "copy"]);
+    }),
+  );
+
+  it.effect("sends a key only where state records it when state cannot record the write", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const sha = (value: string) => createHash("sha256").update(value).digest("hex");
+      const marker = workloadMarker(
+        { stack: "nuke", stage: "test", logicalId: "Logs" },
+        "created",
+        "telemetry-1",
+      );
+      fake.telemetry.set("telemetry-1", {
+        telemetryProviderId: "telemetry-1",
+        name: "alchemy-test-logs",
+        providerType: "loki",
+        signals: ["logs"],
+        endpoint: "http://127.0.0.1:1/loki",
+        apiKey: "loki-" + CANARY,
+        apiSecret: null,
+        extraConfig: {
+          [OWNER_KEY]: marker,
+          username: "alchemy-test",
+          tenantId: "alchemy-test-tenant",
+        },
+        enabled: true,
+        organizationId: "org-1",
+      });
+      const output: TelemetryProviderAttributes = {
+        telemetryProviderId: "telemetry-1",
+        name: "alchemy-test-logs",
+        providerType: "loki",
+        signals: ["logs"],
+        extraConfig: { username: "alchemy-test", tenantId: "alchemy-test-tenant" },
+        enabled: true,
+        credentials: ["endpoint", "apiKey"],
+        target: stamp,
+        markerValue: marker,
+        keySentTo: [
+          {
+            destinationDigest: sha("http://127.0.0.1:1"),
+            keyDigest: sha(JSON.stringify(["loki-" + CANARY, null])),
+          },
+        ],
+      };
+      for (const change of [
+        { apiKey: secret("other") },
+        { endpoint: "http://127.0.0.2:1/loki", reuseCredentialAtNewUrl: true },
+      ]) {
+        const error = yield* Effect.flatMap(hooks, (provider) =>
+          provider.reconcile({
+            id: "Logs",
+            fqn: "Logs",
+            instanceId: "instance",
+            olds: loki() as never,
+            news: loki(change) as never,
+            output,
+            bindings: [],
+            session: undefined as never,
+          } as never),
+        ).pipe(provide, Effect.flip);
+        expect(error).toMatchObject({
+          _tag: "Dokploy.TelemetryProviderKeyUnrecorded",
+          fqn: "Logs",
+        });
+      }
+      expect(writes()).toEqual([]);
     }),
   );
 });
