@@ -491,6 +491,24 @@ describe("TelemetryProvider bound to an agent", () => {
     }),
   );
 
+  test.provider(
+    "renames with the name alone, never restoring a key rotated in the dashboard",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        const row = fake.telemetry.get("telemetry-1")!;
+        row.apiKey = "dashboard-" + CANARY;
+        fake.bound.add("telemetry-1");
+        yield* stack.deploy(declare(loki({ name: "alchemy-test-renamed" })));
+        expect(fake.bodies("telemetryProvider.update").at(-1)).toEqual({
+          telemetryProviderId: "telemetry-1",
+          name: "alchemy-test-renamed",
+        });
+        expect(row.apiKey).toBe("dashboard-" + CANARY);
+      }),
+  );
+
   test.provider("checkpoints a write whose agent rewrite failed, then reports it", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -603,6 +621,18 @@ describe("TelemetryProvider interruptions", () => {
         _tag: "Dokploy.TelemetryProviderOwnershipAmbiguous",
         telemetryProviderIds: ["telemetry-1", "copy"],
       });
+    }),
+  );
+
+  test.provider("sends a rotated key again after a write that never arrived", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      once("telemetryProvider.update", () => lost);
+      const rotated = loki({ apiKey: secret("rotated") });
+      yield* Effect.flip(stack.deploy(declare(rotated)));
+      yield* stack.deploy(declare(rotated));
+      expect(fake.telemetry.get("telemetry-1")!.apiKey).toBe("rotated-" + CANARY);
     }),
   );
 

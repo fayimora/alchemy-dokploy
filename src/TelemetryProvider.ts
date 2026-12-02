@@ -898,7 +898,9 @@ const converge = Effect.fn(function* (input: {
       reset,
     );
   }
-  yield* write(fieldsOf(desired, expected), attributes);
+  // Dokploy's update is partial: a write that ships nothing new sends the
+  // name alone, so it never restores a credential rotated in the dashboard.
+  yield* write(ships ? fieldsOf(desired, expected) : { name: desired.name }, attributes);
   const fields = unapplied(yield* readLive, desired, expected);
   if (fields.length > 0) {
     return yield* new TelemetryProviderWriteNotApplied({ telemetryProviderId, fields });
