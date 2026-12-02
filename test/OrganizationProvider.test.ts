@@ -10,6 +10,7 @@ import * as State from "alchemy/State";
 import { Cause, Config, ConfigProvider, Effect, Exit, Layer, Logger, References } from "effect";
 import { Target } from "../src/internal/Target.ts";
 import {
+  HIDDEN_LOGO,
   Organization,
   OrganizationProvider,
   type OrganizationAttributes,
@@ -515,6 +516,31 @@ describe("Organization drift", () => {
       expect(writes()).toEqual(["organization.create", "organization.update"]);
       const org = yield* stack.deploy(declare());
       expect(org.organizationId).toBe("organization-3");
+    }),
+  );
+
+  /** In a logo URL's password, saved in the dashboard. */
+  const LIVE_CANARY = "alchemy-test-live-logo-canary-8c1d";
+  const savedLogo = `https://alchemy-test:${LIVE_CANARY}@alchemy-test.invalid/logo.png`;
+
+  test.provider("hides a saved logo with user info, and leaves it as it is", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      fake.organizations.get(ORG)!.logo = savedLogo;
+      const drifted = (yield* detect(stack)).resources.Org;
+      expect(drifted).toMatchObject({ action: "drifted", attr: { logo: HIDDEN_LOGO } });
+      const org = yield* stack.deploy(declare({ name: "alchemy-test-renamed" }));
+      expect(org.logo).toBe(HIDDEN_LOGO);
+      expect(fake.bodies("organization.update")[1]).not.toHaveProperty("logo");
+      expect(fake.organizations.get(ORG)!.logo).toBe(savedLogo);
+      const found = yield* Effect.flatMap(providerOf(), (provider) =>
+        provider.lookup!({ organizationId: ORG }),
+      ).pipe(direct());
+      expect(found!.logo).toBe(HIDDEN_LOGO);
+      for (const value of [drifted, org, found, yield* recorded(stack)]) {
+        expect(JSON.stringify(value)).not.toContain(LIVE_CANARY);
+      }
     }),
   );
 });

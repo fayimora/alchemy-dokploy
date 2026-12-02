@@ -264,6 +264,13 @@ const logoProblem = (value: unknown): string | undefined => {
   return undefined;
 };
 
+/**
+ * What attributes show in place of a live logo a write would refuse, such
+ * as a URL with a credential saved in the dashboard.
+ */
+export const HIDDEN_LOGO =
+  "(hidden: not empty, a data:image URL, or an http or https URL without user info)";
+
 /** The props, checked: what a write sends. */
 export interface DesiredOrganization {
   readonly name: string;
@@ -357,7 +364,7 @@ const toAttributes = (
   organizationId: live.id,
   slug: live.slug,
   name: live.name,
-  logo: live.logo,
+  logo: live.logo === null || logoProblem(live.logo) === undefined ? live.logo : HIDDEN_LOGO,
   defaultRole: live.defaultRole,
   ownerId: live.ownerId,
   target,
