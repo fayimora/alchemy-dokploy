@@ -1,36 +1,52 @@
+import { defaultStage } from "@alchemy.run/test/Core";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { DestroyError } from "alchemy/Apply";
 import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Redacted, Schedule, Schema } from "effect";
+import * as AiApi from "../../src/api/ai.ts";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as CertificateApi from "../../src/api/certificate.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DestinationApi from "../../src/api/destination.ts";
+import * as DnsApi from "../../src/api/dnsProvider.ts";
 import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as GitProviderApi from "../../src/api/gitProvider.ts";
 import * as NetworkApi from "../../src/api/network.ts";
 import * as NotificationApi from "../../src/api/notification.ts";
 import { mutation, whenNotFound } from "../../src/api/operation.ts";
+import * as OrganizationApi from "../../src/api/organization.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as RegistryApi from "../../src/api/registry.ts";
 import * as SshKeyApi from "../../src/api/sshKey.ts";
 import * as TagApi from "../../src/api/tag.ts";
+import * as TelemetryApi from "../../src/api/telemetryProvider.ts";
+import * as UserApi from "../../src/api/user.ts";
+import * as VaultApi from "../../src/api/vaultProvider.ts";
 import { served } from "../../src/internal/CertificateChain.ts";
 import { servedHosts } from "../../src/internal/CertificateCoverage.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { readInventory } from "../../src/internal/References.ts";
+import { everywhere, vaultUsers } from "../../src/internal/VaultReferences.ts";
 import { apiClients, providers } from "../../src/Providers.ts";
-import { assertTestTarget, TestTargetRefused } from "../guard.ts";
+import { assertTestTarget, readTargetRecord, TestTargetRefused } from "../guard.ts";
+import { deleteOrganization, fixturesInUse } from "./organizations.ts";
 import {
+  isTestAi,
+  isTestApiKey,
   isTestCertificate,
   isTestConnection,
+  isTestDns,
   isTestKey,
   isTestName,
   isTestNotification,
+  isTestOrganization,
   isTestRegistry,
+  isTestTelemetry,
+  isTestVault,
+  suiteKeyIds,
 } from "./testRows.ts";
 
 export { TEST_PREFIX } from "./testRows.ts";
@@ -130,13 +146,76 @@ const removeTestRows = Effect.gen(function* () {
 });
 
 /**
+ * Remove the AI, DNS, vault and telemetry providers, the keys of the
+ * suite's user and the organizations it owns that a test made, as
+ * `testRows.ts` selects them, once the test projects are gone. A vault
+ * provider stays while env refers to it, or when the reference scan cannot
+ * tell, and so do an organization and a key a fixture still uses. Accounts
+ * are never removed: removing one removes every organization it owns.
+ */
+const removeOrganizationRows = Effect.gen(function* () {
+  const stage = defaultStage();
+  const ais = (yield* AiApi.getAll()).filter((row) => isTestAi(row, stage));
+  yield* Effect.forEach(ais, (row) =>
+    AiApi.remove(row.aiId).pipe(Effect.catchTag("Dokploy.AiProviderNotFound", () => Effect.void)),
+  );
+  const dns = (yield* DnsApi.all()).filter(isTestDns);
+  yield* Effect.forEach(dns, (row) =>
+    DnsApi.remove(row.dnsProviderId).pipe(
+      Effect.catchTag("Dokploy.DnsProviderNotFound", () => Effect.void),
+    ),
+  );
+  const vaults = yield* Effect.filter((yield* VaultApi.all()).filter(isTestVault), (row) =>
+    vaultUsers(row.name, everywhere).pipe(
+      Effect.map((users) => users.length === 0),
+      Effect.catchTag("Dokploy.VaultInventoryIncomplete", () => Effect.succeed(false)),
+    ),
+  );
+  yield* Effect.forEach(vaults, (row) =>
+    VaultApi.remove(row.vaultProviderId).pipe(
+      Effect.catchTag("Dokploy.VaultProviderNotFound", () => Effect.void),
+    ),
+  );
+  const targets = yield* TelemetryApi.serverStatus();
+  const telemetry = (yield* TelemetryApi.all()).filter((row) =>
+    isTestTelemetry(row, targets, stage),
+  );
+  yield* Effect.forEach(telemetry, (row) =>
+    TelemetryApi.remove(row.telemetryProviderId).pipe(
+      Effect.catchTag("Dokploy.TelemetryProviderNotFound", () => Effect.void),
+    ),
+  );
+  const keys = yield* UserApi.apiKeys();
+  const suiteKeys = suiteKeyIds(keys, readTargetRecord().createdAt);
+  const apiKeys = keys.filter((key) => isTestApiKey(key, suiteKeys) && !fixturesInUse.has(key.id));
+  yield* Effect.forEach(apiKeys, (key) =>
+    UserApi.deleteApiKey(key.id).pipe(Effect.catchTag("Dokploy.ApiKeyNotFound", () => Effect.void)),
+  );
+  const suite = yield* UserApi.scope();
+  const organizations = (yield* OrganizationApi.all()).filter(
+    (row) => isTestOrganization(row, suite) && !fixturesInUse.has(row.id),
+  );
+  yield* Effect.forEach(organizations, (row) => deleteOrganization(row.id));
+  return {
+    aiProviders: ais.length,
+    dnsProviders: dns.length,
+    vaultProviders: vaults.length,
+    telemetryProviders: telemetry.length,
+    apiKeys: apiKeys.length,
+    organizations: organizations.length,
+  };
+});
+
+/**
  * Remove every tag, project, network and backup destination whose name
  * starts with {@link TEST_PREFIX}, with the applications, databases and
  * Compose services in those projects, after checking the target, and the
  * ownership markers of those projects. A
  * marker whose project no longer exists marks nothing, so it goes too.
  * Then the registries, SSH keys, certificates, notifications and Git
- * connections a test made (see {@link removeTestRows}).
+ * connections a test made (see {@link removeTestRows}), and the
+ * organization rows, keys and organizations (see
+ * {@link removeOrganizationRows}).
  * {@link liveTest} runs it before and after each live file's tests.
  */
 export const removeLeftovers = Effect.gen(function* () {
@@ -205,6 +284,7 @@ export const removeLeftovers = Effect.gen(function* () {
     ),
   );
   const rows = yield* removeTestRows;
+  const organizationRows = yield* removeOrganizationRows;
   // Dokploy deletes the backups that write to a destination with it.
   const destinations = (yield* DestinationApi.all()).filter((destination) =>
     isTestName(destination.name),
@@ -230,6 +310,7 @@ export const removeLeftovers = Effect.gen(function* () {
     networks: networks.length,
     destinations: destinations.length,
     ...rows,
+    ...organizationRows,
   };
 });
 

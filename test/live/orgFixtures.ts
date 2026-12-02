@@ -6,7 +6,7 @@ import * as OrganizationApi from "../../src/api/organization.ts";
 import * as UserApi from "../../src/api/user.ts";
 import { transport } from "../../src/internal/Transport.ts";
 import { guardResolvedCredentials, TEST_PREFIX } from "./helpers.ts";
-import { deleteOrganization } from "./organizations.ts";
+import { deleteOrganization, fixturesInUse } from "./organizations.ts";
 
 // A second `alchemy-test-` organization and an API key of the suite's user
 // bound to it, made through the API for tests that need another
@@ -41,9 +41,16 @@ const suffix = () => randomBytes(4).toString("hex");
 const deleteKey = (apiKeyId: string) =>
   UserApi.deleteApiKey(apiKeyId).pipe(Effect.catchTag("Dokploy.ApiKeyNotFound", () => Effect.void));
 
+/** Mark a made organization or key in use, so the leftover sweep leaves it until it is released. */
+const inUse = (made: { readonly id: string }) => Effect.sync(() => fixturesInUse.add(made.id));
+
+const released = (made: { readonly id: string }) =>
+  Effect.sync(() => fixturesInUse.delete(made.id));
+
 /**
  * Make a second organization and a key bound to it, and remove both by id
- * when the scope closes. Needs the suite's API clients.
+ * when the scope closes. Needs the suite's API clients. The leftover sweep
+ * leaves both until then.
  */
 export const secondOrganization = Effect.gen(function* () {
   yield* guardResolvedCredentials;
@@ -52,22 +59,26 @@ export const secondOrganization = Effect.gen(function* () {
   const suiteKeys = new Set((yield* UserApi.apiKeys()).map((key) => key.id));
 
   const organization = yield* Effect.acquireRelease(
-    OrganizationApi.create({ name: `${TEST_PREFIX}org-${suffix()}` }),
+    OrganizationApi.create({ name: `${TEST_PREFIX}org-${suffix()}` }).pipe(Effect.tap(inUse)),
     (created) =>
-      created.id === suite.organizationId
+      (created.id === suite.organizationId
         ? Effect.die(new NotOurs({ object: "organization", id: created.id }))
-        : deleteOrganization(created.id).pipe(Effect.orDie),
+        : deleteOrganization(created.id).pipe(Effect.orDie)
+      ).pipe(Effect.ensuring(released(created))),
   );
   if (organization.id === suite.organizationId || !organization.name.startsWith(TEST_PREFIX)) {
     return yield* new NotOurs({ object: "organization", id: organization.id });
   }
 
   const key = yield* Effect.acquireRelease(
-    UserApi.createApiKey({ name: `${TEST_PREFIX}key-${suffix()}`, boundTo: organization.id }),
+    UserApi.createApiKey({ name: `${TEST_PREFIX}key-${suffix()}`, boundTo: organization.id }).pipe(
+      Effect.tap(inUse),
+    ),
     (created) =>
-      suiteKeys.has(created.id)
+      (suiteKeys.has(created.id)
         ? Effect.die(new NotOurs({ object: "API key", id: created.id }))
-        : deleteKey(created.id).pipe(Effect.orDie),
+        : deleteKey(created.id).pipe(Effect.orDie)
+      ).pipe(Effect.ensuring(released(created))),
   );
   if (suiteKeys.has(key.id)) return yield* new NotOurs({ object: "API key", id: key.id });
 

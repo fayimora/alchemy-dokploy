@@ -9,6 +9,13 @@ import * as UserApi from "../../src/api/user.ts";
 // nothing.
 
 /**
+ * The ids of the organizations and API keys a fixture made and still
+ * uses, such as a second organization kept for a whole file: the leftover
+ * sweep leaves them, and the fixture removes them when it is done.
+ */
+export const fixturesInUse = new Set<string>();
+
+/**
  * Delete an organization a test made, unless it is the one the suite's key
  * acts in, read before the request: that fails with
  * `OrganizationIsCredentialScope` and sends nothing. One already gone is
