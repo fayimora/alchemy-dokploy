@@ -52,6 +52,7 @@ import {
   writeFixture,
   writeSafe,
 } from "./lib.ts";
+import { clearedEachField } from "./notification-clears.ts";
 
 type Verdict = "confirmed" | "refuted" | "partly" | "open";
 
@@ -1097,13 +1098,19 @@ interface PayloadSpec {
   readonly placeholders: Record<string, unknown>;
   /** The optional fields with the value that clears each one. */
   readonly clears: Record<string, unknown>;
+  /** Values other than the clear ones, set before the clear, for fields `fields` leaves clear. */
+  readonly seeds?: Record<string, unknown>;
   /** Optional fields an update clears when they are left out. */
   readonly omitted?: ReadonlyArray<string>;
 }
 
 const PAYLOADS: Record<string, PayloadSpec> = {
   slack: { placeholders: { webhookUrl: PLACEHOLDER_URL }, clears: { channel: "" } },
-  telegram: { placeholders: { botToken: PLACEHOLDER_TOKEN }, clears: { messageThreadId: "" } },
+  telegram: {
+    placeholders: { botToken: PLACEHOLDER_TOKEN },
+    clears: { messageThreadId: "" },
+    seeds: { messageThreadId: "7" },
+  },
   discord: { placeholders: { webhookUrl: PLACEHOLDER_URL }, clears: {} },
   email: { placeholders: { password: PLACEHOLDER_TOKEN }, clears: {} },
   resend: { placeholders: { apiKey: PLACEHOLDER_TOKEN }, clears: {} },
@@ -1116,6 +1123,7 @@ const PAYLOADS: Record<string, PayloadSpec> = {
   pushover: {
     placeholders: { userKey: PLACEHOLDER_TOKEN, apiToken: PLACEHOLDER_TOKEN },
     clears: { retry: null, expire: null },
+    seeds: { retry: 60, expire: 600 },
   },
   custom: { placeholders: { endpoint: PLACEHOLDER_URL, headers: {} }, clears: { headers: {} } },
   lark: { placeholders: { webhookUrl: PLACEHOLDER_URL }, clears: {} },
@@ -1138,6 +1146,7 @@ const payloadsPart = async (): Promise<void> => {
   const minimal: Array<string> = [];
   const minimalFixtures: Array<string> = [];
   const cleared: Array<string> = [];
+  const seedFixtures: Array<string> = [];
   const clearFixtures: Array<string> = [];
   const scrubbed: Array<string> = [];
   const scrubFixtures: Array<string> = [];
@@ -1170,20 +1179,23 @@ const payloadsPart = async (): Promise<void> => {
       `${spec.type} ${answer(exchange)}, ${unsent.length === 0 ? "every field sent" : `fields not sent read ${unsent.join(", ")}`}`,
     );
 
-    // Every field set, then a full update with each optional field at its clear value.
+    // Every field set, each optional one to a value other than its clear
+    // value and read back, then a full update with each at its clear value.
     const full = spec.fields();
     const head = {
       notificationId: made.notificationId,
       [spec.idKey]: made.channelId,
       name,
     };
-    ok(
-      await call("POST", `notification.update${spec.op}`, {
-        ...head,
-        ...events(["appDeploy"]),
-        ...full,
-      }),
-    );
+    const seeded = { ...full, ...payload.seeds };
+    const seed = await call("POST", `notification.update${spec.op}`, {
+      ...head,
+      ...events(["appDeploy"]),
+      ...seeded,
+    });
+    seedFixtures.push(fixture(seed, ERROR_KEEP, `${spec.type}.seed`));
+    const afterSeed = await readNotification(made.notificationId);
+    fixture(afterSeed, notificationKeep(spec.type), `${spec.type}.seed`);
     const clear = await call("POST", `notification.update${spec.op}`, {
       ...head,
       ...events(["appDeploy"]),
@@ -1193,22 +1205,26 @@ const payloadsPart = async (): Promise<void> => {
     clearFixtures.push(fixture(clear, ERROR_KEEP, `${spec.type}.clear`));
     const afterClear = await readNotification(made.notificationId);
     fixture(afterClear, notificationKeep(spec.type), `${spec.type}.clear`);
-    const clearedAsSent =
-      clear.status === 200 &&
-      mismatches(payload.clears, field(afterClear.body, spec.type)).length === 0 &&
-      omitted.every((key) => field(afterClear.body, spec.type, key) === null);
+    const clearedAsSent = clearedEachField({
+      seeded,
+      clears: payload.clears,
+      omitted,
+      seed: { status: seed.status, channel: field(afterSeed.body, spec.type) },
+      clear: { status: clear.status, channel: field(afterClear.body, spec.type) },
+    });
     if (!clearedAsSent) unclearedTypes.push(spec.type);
     const clearedFields = [...Object.keys(payload.clears), ...omitted];
+    // Whether the seeded value read back, never the value: it may be a secret.
     const clearedText = clearedFields
       .map(
         (key) =>
-          `${fx(key)} ${key in payload.clears ? `sent ${code(payload.clears[key])}` : "left out"}, read ${code(field(afterClear.body, spec.type, key))}`,
+          `${fx(key)} read back as seeded: ${yesNo(jsonEqual(field(afterSeed.body, spec.type, key), seeded[key]))}, ${key in payload.clears ? `sent ${code(payload.clears[key])}` : "left out"}, read ${code(field(afterClear.body, spec.type, key))}`,
       )
       .join(", ");
     cleared.push(
       clearedFields.length === 0
-        ? `${spec.type} has no optional field to clear (${answer(clear)})`
-        : `${spec.type} ${answer(clear)}, ${clearedText}`,
+        ? `${spec.type} has no optional field to clear (seed ${answer(seed)}, clear ${answer(clear)})`
+        : `${spec.type} seed ${answer(seed)}, clear ${answer(clear)}, ${clearedText}`,
     );
 
     // Every switch off and each secret replaced by a placeholder, the rest as it is.
@@ -1256,7 +1272,7 @@ const payloadsPart = async (): Promise<void> => {
     claim:
       "A full update clears each optional channel field with an explicit value: an empty string for text, null for pushover's retry and expire, an empty map for custom headers; ntfy's token is cleared by leaving it out.",
     verdict: unclearedTypes.length === 0 ? "confirmed" : "partly",
-    evidence: `After an update that set every field: ${cleared.join("; ")} (${fxs(clearFixtures)}). ${unclearedTypes.length === 0 ? "Every type answered 200 and read each field back cleared." : `Refused the clear or read a field back not cleared: ${unclearedTypes.join(", ")}.`}`,
+    evidence: `After an update that set each optional field to a value other than its clear value, then a clear: ${cleared.join("; ")} (${fxs(seedFixtures)}; ${fxs(clearFixtures)}). ${unclearedTypes.length === 0 ? "Every type answered 200 to both, read each seeded value back, then read each field back cleared." : `Refused the seed or the clear, or read a field back not seeded or not cleared: ${unclearedTypes.join(", ")}.`}`,
   });
   rows.push({
     id: "Q13",
