@@ -708,6 +708,35 @@ describe("Compose interruptions", () => {
     }),
   );
 
+  test.provider(
+    "records a domain it made while resuming a refused destroy, so a retry owns it",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        yield* stack.deploy(declare());
+        fake.dependents.schedules.set("cmp1", ["sch1"]);
+        yield* destroyFailure(stack);
+        fake.dependents.schedules.clear();
+        expect((yield* recorded(stack))!.status).toBe("deleting");
+        // The next deploy resumes the Compose; its rollout fails after the
+        // domain is made.
+        const domain = { service: "web", host: "web.example.invalid", port: 80 };
+        const changed = file("a").replace("busybox:1.37", "busybox:1.38");
+        fake.state.missingImages.add("busybox:1.38");
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ composeFile: changed, domains: { main: domain } })),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.ComposeDeploymentFailed" });
+        expect((yield* recorded(stack))!.attr.domains.main).toMatchObject({ domainId: "dom2" });
+        fake.state.missingImages.clear();
+        const retried = yield* stack.deploy(
+          declare({ composeFile: changed, domains: { main: domain } }),
+        );
+        expect(retried.domains.main).toMatchObject({ domainId: "dom2" });
+        expect(fake.writes().filter((write) => write === "domain.create")).toHaveLength(1);
+      }),
+  );
+
   test.provider("fails a deploy whose containers crash, and deploys again next time", (stack) =>
     Effect.gen(function* () {
       fake.reset();

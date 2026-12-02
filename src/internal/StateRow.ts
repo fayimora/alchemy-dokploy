@@ -26,8 +26,9 @@ const resourceRow = Effect.fn(function* (fqn: string) {
 });
 
 // The statuses a row has while the engine waits for a lifecycle hook of the
-// generation it names to return.
-const IN_FLIGHT = new Set(["creating", "updating", "replacing", "replaced"]);
+// generation it names to return. A `deleting` row stays so while the engine
+// resumes its generation as a create, until that reconcile returns.
+const IN_FLIGHT = new Set(["creating", "updating", "replacing", "replaced", "deleting"]);
 
 /**
  * Record `attr` in the state row of the generation `instanceId` of the

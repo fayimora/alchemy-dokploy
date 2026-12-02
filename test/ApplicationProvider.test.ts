@@ -822,6 +822,53 @@ describe("Application reconcile", () => {
     }),
   );
 
+  it.live("records a port it made while resuming a refused destroy, so a retry owns it", () =>
+    Effect.gen(function* () {
+      const added = { ...port, portId: "p2", publishedPort: 30081 };
+      const ports = [port];
+      const fake = instance({
+        ...routes(),
+        "application.one": () => ok(detail({ ports: [...ports] })),
+        "port.create": () => {
+          ports.push(added);
+          return ok(added);
+        },
+      });
+      const news: ApplicationProps = {
+        ...props,
+        ports: [...props.ports!, { published: 30081, target: 80 }],
+        rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+      };
+      // A refused destroy leaves the row `deleting`; the next deploy
+      // resumes it as a create, with no olds. The fake never lists the
+      // deploy, so each rollout fails after the port is made.
+      const resume = (current: ApplicationAttributes) =>
+        Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+          provider.reconcile({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            news,
+            olds: undefined,
+            output: current,
+            session: noteTaker().session,
+            bindings: [],
+          }),
+        );
+      const { attr, retried } = yield* Effect.gen(function* () {
+        yield* Effect.flip(resume(output));
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+        const attr = (row as unknown as { readonly attr: ApplicationAttributes }).attr;
+        return { attr, retried: yield* Effect.flip(resume(attr)) };
+      }).pipe(provide(fake, { Res: { ...engineRow(output), status: "deleting" } }));
+      expect(attr.ports.map((item) => item.portId)).toEqual(["p1", "p2"]);
+      expect(attr.rolloutPending).toBe(true);
+      expect(retried._tag).toMatch(/^Dokploy\.Deployment/);
+      expect(written(fake.calls)).toEqual({ "port.create": 1, "application.deploy": 2 });
+    }),
+  );
+
   it.live("still checks that a removed port is gone on the retry of a port move", () =>
     Effect.gen(function* () {
       const moved = { ...port, portId: "p2", publishedPort: 30081 };
