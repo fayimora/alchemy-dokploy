@@ -210,7 +210,7 @@ export class ApiKeyGone extends Data.TaggedError("Dokploy.ApiKeyGone")<{
   readonly apiKeyId: string;
 }> {
   override get message() {
-    return `Dokploy API key ${this.apiKeyId}, which the state records, no longer exists, and this deploy would keep it rather than replace it, as when it resumes the key after a destroy that did not finish. Nothing was made in its place. Finish the destroy, or deploy again so the plan replaces it.`;
+    return `Dokploy API key ${this.apiKeyId}, which the state records, no longer exists, and this deploy would keep it rather than replace it, as when it resumes the key after a destroy that did not finish. Nothing was made in its place, and another deploy resumes it again. Finish the destroy, or deploy once without its declaration, then declare it again.`;
   }
 }
 

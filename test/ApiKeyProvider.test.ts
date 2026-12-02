@@ -621,11 +621,18 @@ describe("ApiKey destroy", () => {
       // Gone while the destroy is unfinished: nothing is made in its place.
       expect(yield* destroyFailure(stack)).toMatchObject({ _tag: "Dokploy.ApiKeyIsCredential" });
       fake.apiKeys.clear();
-      expect(yield* deployFailure(stack.deploy(declare({ prefix: "a" })))).toMatchObject({
-        _tag: "Dokploy.ApiKeyGone",
-        apiKeyId: key.apiKeyId,
-      });
+      const gone = yield* deployFailure(stack.deploy(declare({ prefix: "a" })));
+      expect(gone).toMatchObject({ _tag: "Dokploy.ApiKeyGone", apiKeyId: key.apiKeyId });
+      expect(gone.message).toContain(
+        "Finish the destroy, or deploy once without its declaration, then declare it again.",
+      );
       expect(writes()).toEqual(["user.createApiKey"]);
+      // As the error says: once without the declaration, then a new key.
+      yield* stack.deploy(Effect.void);
+      expect(yield* recorded(stack)).toBeUndefined();
+      const again = yield* stack.deploy(declare({ prefix: "a" }));
+      expect(again.apiKeyId).not.toBe(key.apiKeyId);
+      expect(writes()).toEqual(["user.createApiKey", "user.createApiKey"]);
     }),
   );
 
