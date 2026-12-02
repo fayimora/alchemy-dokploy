@@ -17,7 +17,6 @@ import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
   destroyUnfinishedAdvice,
-  duringReplacement,
   refuseTypeChange,
   stateRow,
   typeChangedMessage,
@@ -234,6 +233,19 @@ export class MemberOwnershipChanged extends Data.TaggedError("Dokploy.MemberOwne
   override get message() {
     const what = this.reason === "userId" ? "user id" : "email";
     return `Dokploy member ${this.memberId} no longer has the ${what} this resource recorded, so nothing was changed. Check it in the dashboard.`;
+  }
+}
+
+/**
+ * An existing member reached reconcile without the engine admitting it
+ * with adopt(true), as in drift repair. Nothing was changed.
+ */
+export class MemberNotAdmitted extends Data.TaggedError("Dokploy.MemberNotAdmitted")<{
+  readonly fqn: string;
+  readonly userId: string;
+}> {
+  override get message() {
+    return `Dokploy member ${this.userId} of ${this.fqn} was not taken over with adopt(true), so nothing was changed. Declare it with adopt(true) and run a deploy.`;
   }
 }
 
@@ -655,8 +667,8 @@ export const MemberProvider = () =>
       }
       const userId = (olds as { readonly userId?: unknown } | undefined)?.userId;
       if (typeof userId === "string") {
-        // A replacement never takes over an existing member.
-        if (yield* duringReplacement(fqn, TYPE, previous)) return undefined;
+        // A fresh declaration or a replacement candidate alike: an existing
+        // member is only ever taken over with adopt(true).
         const live = yield* memberByUser(userId);
         if (live === undefined) {
           if ((yield* stateRow(fqn, TYPE)) !== undefined) return undefined;
@@ -708,16 +720,21 @@ export const MemberProvider = () =>
       if (recorded?.memberId !== undefined) {
         current = recorded;
       } else {
+        // The engine hands an adopted member to reconcile only once adopt(true) admitted it.
+        if (desired.form === "adopted") {
+          if ((yield* memberByUser(desired.userId)) === undefined) {
+            return yield* new MemberNotFound({ userId: desired.userId });
+          }
+          return yield* new MemberNotAdmitted({ fqn, userId: desired.userId });
+        }
         const attempt = recorded as MemberAttempt | undefined;
         const userId =
-          desired.form === "adopted"
-            ? desired.userId
-            : (attempt?.userId ?? (yield* create({ fqn, instanceId, desired, attempt, stamp })));
+          attempt?.userId ?? (yield* create({ fqn, instanceId, desired, attempt, stamp }));
         const live = yield* memberByUser(userId);
         if (live === undefined) return yield* new MemberNotFound({ userId });
         yield* refuseCredentialUser(live.userId, scope);
         yield* refuseOwner(live);
-        current = toAttributes(live, desired.form, stamp);
+        current = toAttributes(live, "created", stamp);
         yield* checkpointAttributes(fqn, TYPE, instanceId, current);
       }
       return yield* converge({ current, desired, scope });

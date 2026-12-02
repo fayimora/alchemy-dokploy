@@ -328,6 +328,23 @@ describe("Member adopted by user id", () => {
     }),
   );
 
+  test.provider("needs adopt(true) to replace a created member with an existing one", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      yield* stack.deploy(declare());
+      addOther("user-x");
+      const adopting = Member("Ops", { userId: "user-x", role: "admin" });
+      const refused = yield* Effect.flip(stack.deploy(adopting));
+      expect(String(refused)).toContain("adopt");
+      expect(fake.members.get("member-user-x")?.role).toBe("member");
+      expect(writes()).toEqual(["user.createUserWithCredentials"]);
+
+      const ops = yield* stack.deploy(adopting.pipe(adopt(true)));
+      expect(ops).toMatchObject({ userId: "user-x", role: "admin", origin: "adopted" });
+      expect(writes()).toEqual(["user.createUserWithCredentials", "organization.updateMemberRole"]);
+    }),
+  );
+
   test.provider("refuses the API key's own user and the owner before any write", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -464,6 +481,21 @@ describe("Member hooks called directly", () => {
         }),
       );
       expect(error).toMatchObject({ _tag: "Dokploy.MemberReplacementRefused", field: "email" });
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  it.effect("writes nothing to a member the engine did not admit with adopt(true)", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      addOther("user-x");
+      const error = yield* Effect.flip(
+        run(reconcile({ userId: "user-x", role: "admin" }, undefined), {
+          Res: row("creating", { attr: undefined }),
+        }),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.MemberNotAdmitted", userId: "user-x" });
+      expect(fake.members.get("member-user-x")?.role).toBe("member");
       expect(writes()).toEqual([]);
     }),
   );
