@@ -120,7 +120,7 @@ deployment.allByType	GET	listDeploymentsByType	action	yes	Observe selected servi
 deployment.killProcess	POST	killDeploymentProcess	action	yes	Signal running PID. `apps/dokploy/server/api/routers/deployment.ts:226`	missing
 deployment.removeDeployment	POST	removeDeployment	internal	yes	Delete history, not workload state. `apps/dokploy/server/api/routers/deployment.ts:262`	missing
 deployment.readLogs	GET	readDeploymentLogs	action	yes	Fetch deployment build/task log tail. `apps/dokploy/server/api/routers/deployment.ts:284`	missing
-previewDeployment.all	GET	listPreviewDeployments	internal	yes	PR-generated preview inventory, not declared resources. `apps/dokploy/server/api/routers/preview-deployment.ts:18`	missing
+previewDeployment.all	GET	listPreviewDeployments	internal	yes	PR-generated preview inventory, not declared resources. `apps/dokploy/server/api/routers/preview-deployment.ts:18`	tested
 previewDeployment.one	GET	getPreviewDeployment	internal	yes	Read PR-generated preview. `apps/dokploy/server/api/routers/preview-deployment.ts:27`	missing
 previewDeployment.delete	POST	deletePreviewDeployment	action	yes	Tear down preview and history. `apps/dokploy/server/api/routers/preview-deployment.ts:41`	missing
 previewDeployment.redeploy	POST	redeployPreviewDeployment	action	yes	Rebuild preview. `apps/dokploy/server/api/routers/preview-deployment.ts:61`	missing
@@ -362,18 +362,18 @@ serverSecurity.removeAuthorizedKey	POST	removeServerSecurityAuthorizedKey	action
 serverSecurity.pendingUpdates	GET	getServerSecurityPendingUpdates	internal	yes	OS update inventory (`apps/dokploy/server/api/routers/server-security.ts:201`).	missing
 serverSecurity.disconnectSession	POST	disconnectServerSecuritySession	action	yes	Terminate live user session (`apps/dokploy/server/api/routers/server-security.ts:207`).	missing
 serverSecurity.activity	GET	getServerSecurityActivity	internal	yes	Host activity inspection (`apps/dokploy/server/api/routers/server-security.ts:234`).	missing
-sshKey.create	POST	createSshKey	resource-lifecycle	yes	Insert key; returns no ID (`apps/dokploy/server/api/routers/ssh-key.ts:28`).	implemented
-sshKey.remove	POST	deleteSshKey	resource-lifecycle	yes	Remove org key (`apps/dokploy/server/api/routers/ssh-key.ts:49`).	implemented
+sshKey.create	POST	createSshKey	resource-lifecycle	yes	Insert key; returns no ID (`apps/dokploy/server/api/routers/ssh-key.ts:28`).	tested
+sshKey.remove	POST	deleteSshKey	resource-lifecycle	yes	Remove org key (`apps/dokploy/server/api/routers/ssh-key.ts:49`).	tested
 sshKey.one	GET	getSshKey	resource-lifecycle	yes	Read key, role-dependent redaction (`apps/dokploy/server/api/routers/ssh-key.ts:72`).	missing
-sshKey.all	GET	listSshKeys	resource-lifecycle	yes	List metadata, no private keys (`apps/dokploy/server/api/routers/ssh-key.ts:92`).	implemented
+sshKey.all	GET	listSshKeys	resource-lifecycle	yes	List metadata, no private keys (`apps/dokploy/server/api/routers/ssh-key.ts:92`).	tested
 sshKey.allForApps	GET	listSshKeysForApps	internal	yes	Deployment SSH key picker (`apps/dokploy/server/api/routers/ssh-key.ts:99`).	missing
-sshKey.generate	POST	generateSshKey	action	yes	Generate ephemeral key pair (`apps/dokploy/server/api/routers/ssh-key.ts:109`).	implemented
-sshKey.update	POST	updateSshKey	resource-lifecycle	yes	Update key metadata (`apps/dokploy/server/api/routers/ssh-key.ts:114`).	implemented
-registry.create	POST	createRegistry	resource-lifecycle	yes	Insert registry and conditionally log in (`apps/dokploy/server/api/routers/registry.ts:25`).	missing
-registry.remove	POST	deleteRegistry	resource-lifecycle	yes	Remove registry (`apps/dokploy/server/api/routers/registry.ts:37`).	missing
+sshKey.generate	POST	generateSshKey	action	yes	Generate ephemeral key pair (`apps/dokploy/server/api/routers/ssh-key.ts:109`).	tested
+sshKey.update	POST	updateSshKey	resource-lifecycle	yes	Update key metadata (`apps/dokploy/server/api/routers/ssh-key.ts:114`).	tested
+registry.create	POST	createRegistry	resource-lifecycle	yes	Insert registry and conditionally log in (`apps/dokploy/server/api/routers/registry.ts:25`). Used only by the live test fixture.	missing
+registry.remove	POST	deleteRegistry	resource-lifecycle	yes	Remove registry (`apps/dokploy/server/api/routers/registry.ts:37`). Used only by the live test fixture.	missing
 registry.update	POST	updateRegistry	resource-lifecycle	yes	Update credentials/settings (`apps/dokploy/server/api/routers/registry.ts:55`).	missing
-registry.all	GET	listRegistries	resource-lifecycle	yes	Org list; sensitive (`apps/dokploy/server/api/routers/registry.ts:85`).	implemented
-registry.one	GET	getRegistry	resource-lifecycle	yes	Read registry without password (`apps/dokploy/server/api/routers/registry.ts:91`).	implemented
+registry.all	GET	listRegistries	resource-lifecycle	yes	Org list; sensitive (`apps/dokploy/server/api/routers/registry.ts:85`).	tested
+registry.one	GET	getRegistry	resource-lifecycle	yes	Read registry without password (`apps/dokploy/server/api/routers/registry.ts:91`).	tested
 registry.testRegistry	POST	testRegistry	action	yes	Try Docker login with input credentials (`apps/dokploy/server/api/routers/registry.ts:103`).	missing
 registry.testRegistryById	POST	testRegistryById	action	yes	Try Docker login with saved credentials (`apps/dokploy/server/api/routers/registry.ts:134`).	missing
 certificates.create	POST	createCertificate	resource-lifecycle	yes	Create TLS material and host files (`apps/dokploy/server/api/routers/certificate.ts:22`).	implemented
@@ -389,10 +389,10 @@ swarm.getNodes	GET	getSwarmNodes	internal	yes	Swarm inventory (`apps/dokploy/ser
 swarm.getNodeInfo	GET	getSwarmNodeInfo	internal	yes	Node inspection (`apps/dokploy/server/api/routers/swarm.ts:35`).	missing
 swarm.getNodeApps	GET	getSwarmNodeApps	internal	yes	Node workload inspection (`apps/dokploy/server/api/routers/swarm.ts:50`).	tested
 swarm.getContainerStats	GET	getSwarmContainerStats	internal	yes	Runtime metrics (`apps/dokploy/server/api/routers/swarm.ts:101`).	missing
-gitProvider.getAll	GET	listGitProviders	resource-lifecycle	yes	Aggregate visible connections (`apps/dokploy/server/api/routers/git-provider.ts:25`).	implemented
+gitProvider.getAll	GET	listGitProviders	resource-lifecycle	yes	Aggregate visible connections (`apps/dokploy/server/api/routers/git-provider.ts:25`).	tested
 gitProvider.toggleShare	POST	toggleGitProviderShare	binding	yes	Set organization sharing (`apps/dokploy/server/api/routers/git-provider.ts:87`).	missing
 gitProvider.allForPermissions	GET	listGitProvidersForPermissions	internal	yes	Licensed permission picker (`apps/dokploy/server/api/routers/git-provider.ts:114`).	missing
-gitProvider.remove	POST	deleteGitProvider	resource-lifecycle	yes	Delete shared parent and cascade typed child (`apps/dokploy/server/api/routers/git-provider.ts:137`).	implemented
+gitProvider.remove	POST	deleteGitProvider	resource-lifecycle	yes	Delete shared parent and cascade typed child (`apps/dokploy/server/api/routers/git-provider.ts:137`).	tested
 dnsProvider.create	POST	createDnsProvider	resource-lifecycle	yes	Create provider; masked result (`apps/dokploy/server/api/routers/dns-provider.ts:33`).	missing
 dnsProvider.update	POST	updateDnsProvider	resource-lifecycle	yes	Update provider; masked result (`apps/dokploy/server/api/routers/dns-provider.ts:49`).	missing
 dnsProvider.remove	POST	deleteDnsProvider	resource-lifecycle	yes	Delete provider (`apps/dokploy/server/api/routers/dns-provider.ts:70`).	missing
@@ -492,7 +492,7 @@ user.sendInvitation	POST	sendUserInvitation	action	yes	Send existing invite thro
 user.getBookmarkedTemplates	GET	getUserBookmarkedTemplates	internal	yes	Personal UI preferences (`apps/dokploy/server/api/routers/user.ts:960`).	missing
 user.toggleTemplateBookmark	POST	toggleUserTemplateBookmark	internal	yes	Personal UI preferences (`apps/dokploy/server/api/routers/user.ts:969`).	missing
 organization.create	POST	createOrganization	resource-lifecycle	yes	Create org and owner membership (`apps/dokploy/server/api/routers/organization.ts:26`).	missing
-organization.all	GET	listOrganizations	resource-lifecycle	yes	List caller organizations (`apps/dokploy/server/api/routers/organization.ts:82`).	missing
+organization.all	GET	listOrganizations	resource-lifecycle	yes	List caller organizations (`apps/dokploy/server/api/routers/organization.ts:82`).	tested
 organization.one	GET	getOrganization	resource-lifecycle	yes	Read org, membership precheck (`apps/dokploy/server/api/routers/organization.ts:104`).	missing
 organization.update	POST	updateOrganization	resource-lifecycle	yes	Update name/logo/default role (`apps/dokploy/server/api/routers/organization.ts:130`).	missing
 organization.delete	POST	deleteOrganization	resource-lifecycle	yes	Delete org; last owned org protected (`apps/dokploy/server/api/routers/organization.ts:231`).	missing
@@ -591,34 +591,34 @@ vaultProvider.listSecretNames	GET	listVaultProviderSecretNames	internal	yes	Secr
 overview.services	GET	getOverviewServices	internal	yes	Org-wide service overview (`apps/dokploy/server/api/routers/overview.ts:14`).	missing
 overview.backups	GET	getOverviewBackups	internal	yes	Org-wide backup overview (`apps/dokploy/server/api/routers/overview.ts:24`).	missing
 overview.domains	GET	getOverviewDomains	internal	yes	Org-wide routing overview (`apps/dokploy/server/api/routers/overview.ts:46`).	missing
-github.one	GET	getGithub	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/github.ts:27`).	implemented
+github.one	GET	getGithub	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/github.ts:27`).	missing
 github.getGithubRepositories	GET	getGithubRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/github.ts:44`).	missing
 github.getGithubBranches	GET	getGithubBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/github.ts:51`).	missing
 github.githubProviders	GET	getGithubProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/github.ts:60`).	missing
 github.testConnection	POST	testGithubConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/github.ts:91`).	missing
-github.update	POST	updateGithub	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/github.ts:106`).	implemented
-gitlab.create	POST	createGitlab	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitlab.ts:31`).	implemented
-gitlab.one	GET	getGitlab	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitlab.ts:56`).	implemented
+github.update	POST	updateGithub	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/github.ts:106`).	missing
+gitlab.create	POST	createGitlab	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitlab.ts:31`).	tested
+gitlab.one	GET	getGitlab	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitlab.ts:56`).	tested
 gitlab.gitlabProviders	GET	getGitlabProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/gitlab.ts:73`).	missing
 gitlab.getGitlabRepositories	GET	getGitlabRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/gitlab.ts:103`).	missing
 gitlab.getGitlabBranches	GET	getGitlabBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/gitlab.ts:111`).	missing
 gitlab.testConnection	POST	testGitlabConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/gitlab.ts:120`).	missing
-gitlab.update	POST	updateGitlab	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitlab.ts:136`).	implemented
-gitea.create	POST	createGitea	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitea.ts:31`).	implemented
-gitea.one	GET	getGitea	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitea.ts:58`).	implemented
+gitlab.update	POST	updateGitlab	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitlab.ts:136`).	tested
+gitea.create	POST	createGitea	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/gitea.ts:31`).	tested
+gitea.one	GET	getGitea	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/gitea.ts:58`).	tested
 gitea.giteaProviders	GET	getGiteaProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/gitea.ts:76`).	missing
 gitea.getGiteaRepositories	GET	getGiteaRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/gitea.ts:106`).	missing
 gitea.getGiteaBranches	GET	getGiteaBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/gitea.ts:133`).	missing
-gitea.testConnection	POST	testGiteaConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/gitea.ts:164`).	implemented
-gitea.update	POST	updateGitea	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitea.ts:187`).	implemented
+gitea.testConnection	POST	testGiteaConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/gitea.ts:164`).	tested
+gitea.update	POST	updateGitea	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/gitea.ts:187`).	tested
 gitea.getGiteaUrl	GET	getGiteaUrl	internal	yes	Connection URL discovery (`apps/dokploy/server/api/routers/gitea.ts:211`).	missing
-bitbucket.create	POST	createBitbucket	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/bitbucket.ts:29`).	implemented
-bitbucket.one	GET	getBitbucket	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/bitbucket.ts:54`).	implemented
+bitbucket.create	POST	createBitbucket	resource-lifecycle	yes	Register typed connection together with parent (`apps/dokploy/server/api/routers/bitbucket.ts:29`).	tested
+bitbucket.one	GET	getBitbucket	resource-lifecycle	yes	Read typed connection with parent (`apps/dokploy/server/api/routers/bitbucket.ts:54`).	tested
 bitbucket.bitbucketProviders	GET	getBitbucketProviders	resource-lifecycle	yes	List visible typed connections (`apps/dokploy/server/api/routers/bitbucket.ts:72`).	missing
 bitbucket.getBitbucketRepositories	GET	getBitbucketRepositories	internal	yes	Repository picker (`apps/dokploy/server/api/routers/bitbucket.ts:94`).	missing
 bitbucket.getBitbucketBranches	GET	getBitbucketBranches	internal	yes	Branch picker (`apps/dokploy/server/api/routers/bitbucket.ts:101`).	missing
 bitbucket.testConnection	POST	testBitbucketConnection	action	yes	Await repository access probe (`apps/dokploy/server/api/routers/bitbucket.ts:110`).	missing
-bitbucket.update	POST	updateBitbucket	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/bitbucket.ts:126`).	implemented
+bitbucket.update	POST	updateBitbucket	resource-lifecycle	yes	Update connection (`apps/dokploy/server/api/routers/bitbucket.ts:126`).	tested
 notification.createSlack	POST	createNotificationSlack	resource-lifecycle	yes	Create Slack channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:96`).	implemented
 notification.updateSlack	POST	updateNotificationSlack	resource-lifecycle	yes	Update Slack channel and event flags (`apps/dokploy/server/api/routers/notification.ts:115`).	implemented
 notification.testSlackConnection	POST	testNotificationSlackConnection	action	yes	Send test message to Slack (`apps/dokploy/server/api/routers/notification.ts:147`).	missing
@@ -634,21 +634,21 @@ notification.testEmailConnection	POST	testNotificationEmailConnection	action	yes
 notification.createResend	POST	createNotificationResend	resource-lifecycle	yes	Create Resend channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:389`).	implemented
 notification.updateResend	POST	updateNotificationResend	resource-lifecycle	yes	Update Resend channel and event flags (`apps/dokploy/server/api/routers/notification.ts:407`).	implemented
 notification.testResendConnection	POST	testNotificationResendConnection	action	yes	Send test message to Resend (`apps/dokploy/server/api/routers/notification.ts:443`).	missing
-notification.remove	POST	deleteNotification	resource-lifecycle	yes	Delete notification parent (`apps/dokploy/server/api/routers/notification.ts:461`).	implemented
-notification.one	GET	getNotification	resource-lifecycle	yes	Read channel and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:489`).	implemented
-notification.all	GET	listNotifications	resource-lifecycle	yes	List org channels and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:501`).	implemented
+notification.remove	POST	deleteNotification	resource-lifecycle	yes	Delete notification parent (`apps/dokploy/server/api/routers/notification.ts:461`).	tested
+notification.one	GET	getNotification	resource-lifecycle	yes	Read channel and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:489`).	tested
+notification.all	GET	listNotifications	resource-lifecycle	yes	List org channels and secret-bearing config (`apps/dokploy/server/api/routers/notification.ts:501`).	tested
 notification.receiveNotification	POST	receiveNotification	internal	yes	Monitoring callback ingress (`apps/dokploy/server/api/routers/notification.ts:521`).	missing
 notification.createGotify	POST	createNotificationGotify	resource-lifecycle	yes	Create Gotify channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:582`).	implemented
 notification.updateGotify	POST	updateNotificationGotify	resource-lifecycle	yes	Update Gotify channel and event flags (`apps/dokploy/server/api/routers/notification.ts:600`).	implemented
 notification.testGotifyConnection	POST	testNotificationGotifyConnection	action	yes	Send test message to Gotify (`apps/dokploy/server/api/routers/notification.ts:632`).	missing
-notification.createNtfy	POST	createNotificationNtfy	resource-lifecycle	yes	Create Ntfy channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:650`).	implemented
-notification.updateNtfy	POST	updateNotificationNtfy	resource-lifecycle	yes	Update Ntfy channel and event flags (`apps/dokploy/server/api/routers/notification.ts:668`).	implemented
+notification.createNtfy	POST	createNotificationNtfy	resource-lifecycle	yes	Create Ntfy channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:650`).	tested
+notification.updateNtfy	POST	updateNotificationNtfy	resource-lifecycle	yes	Update Ntfy channel and event flags (`apps/dokploy/server/api/routers/notification.ts:668`).	tested
 notification.testNtfyConnection	POST	testNotificationNtfyConnection	action	yes	Send test message to Ntfy (`apps/dokploy/server/api/routers/notification.ts:700`).	missing
 notification.createMattermost	POST	createNotificationMattermost	resource-lifecycle	yes	Create Mattermost channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:723`).	implemented
 notification.updateMattermost	POST	updateNotificationMattermost	resource-lifecycle	yes	Update Mattermost channel and event flags (`apps/dokploy/server/api/routers/notification.ts:744`).	implemented
 notification.testMattermostConnection	POST	testNotificationMattermostConnection	action	yes	Send test message to Mattermost (`apps/dokploy/server/api/routers/notification.ts:776`).	missing
-notification.createCustom	POST	createNotificationCustom	resource-lifecycle	yes	Create Custom channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:794`).	implemented
-notification.updateCustom	POST	updateNotificationCustom	resource-lifecycle	yes	Update Custom channel and event flags (`apps/dokploy/server/api/routers/notification.ts:812`).	implemented
+notification.createCustom	POST	createNotificationCustom	resource-lifecycle	yes	Create Custom channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:794`).	tested
+notification.updateCustom	POST	updateNotificationCustom	resource-lifecycle	yes	Update Custom channel and event flags (`apps/dokploy/server/api/routers/notification.ts:812`).	tested
 notification.testCustomConnection	POST	testNotificationCustomConnection	action	yes	Send test message to Custom (`apps/dokploy/server/api/routers/notification.ts:844`).	missing
 notification.createLark	POST	createNotificationLark	resource-lifecycle	yes	Create Lark channel; no ID returned (`apps/dokploy/server/api/routers/notification.ts:862`).	implemented
 notification.updateLark	POST	updateNotificationLark	resource-lifecycle	yes	Update Lark channel and event flags (`apps/dokploy/server/api/routers/notification.ts:880`).	implemented
