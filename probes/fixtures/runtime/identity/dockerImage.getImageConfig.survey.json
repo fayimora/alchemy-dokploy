@@ -1,0 +1,67 @@
+{
+  "operation": "dockerImage.getImageConfig",
+  "variant": "survey",
+  "method": "GET",
+  "path": "/api/dockerImage.getImageConfig",
+  "request": {
+    "imageRef": "alchemy-test-runtime-identity-vvdq8p:latest"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2056,
+  "kept": ["$.Id", "$.RepoTags", "$.Config.Labels[\"alchemy.test.bundle\"]"],
+  "sample": {
+    "Id": "sha256:c75de583b99488c06e4417ec543fb6a77eb5479b824b2a06f0581f28e05826f2",
+    "RepoTags": ["alchemy-test-runtime-identity-vvdq8p:latest"],
+    "Config": {
+      "Labels": {
+        "alchemy.test.bundle": "e12fe546"
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.Id": "string",
+    "$.RepoTags": "array",
+    "$.RepoTags[]": "string",
+    "$.RepoDigests": "array (empty)",
+    "$.Parent": "string",
+    "$.Comment": "string",
+    "$.Created": "string",
+    "$.DockerVersion": "string",
+    "$.Author": "string",
+    "$.Architecture": "string",
+    "$.Os": "string",
+    "$.Size": "number",
+    "$.GraphDriver": "object",
+    "$.GraphDriver.Data": "object",
+    "$.GraphDriver.Data.LowerDir": "string",
+    "$.GraphDriver.Data.MergedDir": "string",
+    "$.GraphDriver.Data.UpperDir": "string",
+    "$.GraphDriver.Data.WorkDir": "string",
+    "$.GraphDriver.Name": "string",
+    "$.RootFS": "object",
+    "$.RootFS.Type": "string",
+    "$.RootFS.Layers": "array",
+    "$.RootFS.Layers[]": "string",
+    "$.Metadata": "object",
+    "$.Metadata.LastTagTime": "string",
+    "$.Config": "object",
+    "$.Config.ArgsEscaped": "boolean",
+    "$.Config.Cmd": "array",
+    "$.Config.Cmd[]": "string",
+    "$.Config.Entrypoint": "array",
+    "$.Config.Entrypoint[]": "string",
+    "$.Config.Env": "array",
+    "$.Config.Env[]": "string",
+    "$.Config.ExposedPorts": "object",
+    "$.Config.ExposedPorts.3000/tcp": "object",
+    "$.Config.Labels": "object",
+    "$.Config.Labels.alchemy.test.bundle": "string",
+    "$.Config.OnBuild": "null",
+    "$.Config.User": "string",
+    "$.Config.Volumes": "null",
+    "$.Config.WorkingDir": "string"
+  }
+}

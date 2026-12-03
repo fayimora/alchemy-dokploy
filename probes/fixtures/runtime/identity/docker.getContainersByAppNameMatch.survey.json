@@ -1,0 +1,30 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "survey",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": "alchemy-test-runtime-identity-vvdq8p"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 147,
+  "kept": ["$[].containerId", "$[].name", "$[].state", "$[].status"],
+  "sample": [
+    {
+      "containerId": "479513ce1ec1",
+      "name": "alchemy-test-runtime-identity-vvdq8p.1.xsxacpep57hs3m615gd7a9vdy",
+      "state": "running",
+      "status": "Up 1 second"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string",
+    "$[].status": "string"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "operation": "docker.getContainersByAppLabel",
+  "variant": "race-final",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppLabel",
+  "request": {
+    "appName": "alchemy-test-runtime-race-sv179b",
+    "type": "swarm"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 120,
+  "kept": ["$[].containerId", "$[].name", "$[].state", "$[].status"],
+  "sample": [
+    {
+      "containerId": "a36f92044b94",
+      "name": "alchemy-test-runtime-race-sv179b.1.qd7t0iabb9ljix53nfrdqzz1u",
+      "state": "running"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string"
+  }
+}

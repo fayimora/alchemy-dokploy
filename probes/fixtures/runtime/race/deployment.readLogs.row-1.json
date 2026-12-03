@@ -1,0 +1,28 @@
+{
+  "operation": "deployment.readLogs",
+  "variant": "row-1",
+  "method": "GET",
+  "path": "/api/deployment.readLogs",
+  "request": {
+    "deploymentId": "62Gw5K-Kee5ZFXl3E4k85"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1159,
+  "kept": ["$"],
+  "sample": {
+    "bundles": ["63ba2831"],
+    "cachedSteps": 1,
+    "buildCompleted": true,
+    "buildFailed": false
+  },
+  "fields": {
+    "$": "object",
+    "$.bundles": "array",
+    "$.bundles[]": "string",
+    "$.cachedSteps": "number",
+    "$.buildCompleted": "boolean",
+    "$.buildFailed": "boolean"
+  }
+}

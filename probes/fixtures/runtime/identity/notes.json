@@ -1,0 +1,55 @@
+{
+  "part": "identity",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "C1",
+      "question": "Which read available to an API key shows the bundle label of the container that runs, and is its image id readable and different per upload?",
+      "answer": "`docker.getConfig` with a container id from `docker.getContainersByAppLabel` (`appName`, `type: \"swarm\"`): label at `Config.Labels[\"alchemy.test.bundle\"]`, image id at `Image`; the image id changed between uploads: yes.",
+      "basis": "live and source",
+      "evidence": "After upload 1 the bundle was in: `docker.getConfig` with a container id from that list, `docker.getConfig` with the `appName`, `dockerImage.getImageConfig` with `<appName>:latest`; not in: `application.one`, `deployment.all`, `docker.getContainersByAppNameMatch` with the `appName`, `docker.getServiceContainersByAppName`, `docker.getContainersByAppLabel` with the `appName` and `type: \"swarm\"` (`identity/docker.getConfig.survey-container.json`). Only the container read names what runs: the image read follows the tag of the last build. With the `appName`, `docker.getConfig` returned the image `<appName>:latest`, because an image of that name exists; for an application deployed from a registry image the same read returns the Swarm service (deploy probe 20). Running image after upload 1 `c75de583b994`, after upload 2 `d7b36258e39b` (`identity/docker.getContainersByAppLabel.upload-1.json`, `identity/docker.getConfig.upload-1-container.json`, `identity/docker.getContainersByAppLabel.upload-2.json`, `identity/docker.getConfig.upload-2-container.json`). From source (`services/docker.ts`): `getContainersByAppLabel` runs `docker ps --filter label=com.docker.swarm.service.name=<appName>` (running containers only), `getConfig` runs `docker inspect <id>`, whose `Config.Labels` merge the image's `LABEL`s, and `Image` is the image id."
+    },
+    {
+      "id": "C2",
+      "question": "Which permission does that read need, does the suite's key have it, and would a member key with only service access?",
+      "answer": "`docker.read`. The suite's key (role `owner`) has it. A member has it only with `canAccessToDocker`; with service access alone only `docker.getContainersByAppNameMatch` answers, which has no labels.",
+      "basis": "live and source",
+      "evidence": "Live: the reads above answered 200 and 200 with the suite's key, whose `user.get` role is `owner`. From source: `docker.getConfig`, `docker.getContainersByAppLabel`, `docker.getServiceContainersByAppName` and `dockerImage.getImageConfig` use `withPermission(\"docker\", \"read\")` (`apps/dokploy/server/api/routers/docker.ts`, `docker-image.ts`); `docker.getContainersByAppNameMatch` uses `service.read` and returns only id, name, state and status. Owner and admin always pass; the free `member` role has `docker: []` and gets `docker.read` only from the member's legacy `canAccessToDocker` flag (`getLegacyOverrides` in `services/permission.ts`); a custom role needs a license. None of these reads checks access to the service whose container it names: on the Dokploy host `assertServerAccess` returns at once for no `serverId`, so any `docker.read` holder can inspect every container on it."
+    },
+    {
+      "id": "C3",
+      "question": "After upload 2 finishes, does a read still show upload 1's label on a running container, and for how long?",
+      "answer": "Yes: bundle 1 kept running until 14.8 s after the upload, the row being final at 1.0 s; only bundle 2 from 15.7 s. Bundle 2 ran from 2.7 s, yet Traefik served bundle 1 until 14.8 s.",
+      "basis": "live and source",
+      "evidence": "1.8 s: running e12fe546, HTTP 200 e12fe546; 2.7 s: running 025f2772 + e12fe546, HTTP 200 e12fe546; 15.7 s: running 025f2772, HTTP 200 025f2772 (times from the upload; row final at 1.0 s, `identity/deployment.all.upload-2-first-sighting.json`, `identity/deployment.all.upload-2-finished.json`). Bundle 1 last served at 14.8 s, bundle 2 first served at 15.7 s. From source: Dokploy's default `UpdateConfig` is `start-first` with `FailureAction: \"rollback\"`, so the old task runs until the new one runs, then gets a stop signal; the test server does not handle `SIGTERM`, and as PID 1 it is killed after Swarm's default 10 s grace, so a server that exits on `SIGTERM` leaves sooner."
+    },
+    {
+      "id": "C5",
+      "question": "Does a no-change re-upload rebuild, change the image id, and restart the container?",
+      "answer": "Rebuild: yes (3 step(s) cached); image id changed: no; container restarted: yes.",
+      "basis": "live and source",
+      "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`identity/deployment.all.re-upload-first-sighting.json`, `identity/deployment.all.re-upload-finished.json`); the log names bundle(s) `025f2772`, 3 step(s) `CACHED`, build completed: yes, failed: no (`identity/deployment.readLogs.re-upload.json`). Image `d7b36258e39b` before, `d7b36258e39b` after; container `43f61a1f35f9` before, `e9cffea6d84a` after; a new container and process after 15.5 s. From source: every deploy runs `docker build` and then updates the service with `ForceUpdate` one higher (`mechanizeDockerContainer`), so Swarm replaces the task even when the image is the same."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Which upload runs",
+      "items": [
+        {
+          "topic": "Reads after upload 1",
+          "evidence": "Once only bundle `e12fe546` ran: `application.one` answered 200, holds the bundle: no (`identity/application.one.survey.json`); `deployment.all` answered 200, holds the bundle: no (`identity/deployment.all.survey.json`); `docker.getContainersByAppNameMatch` with the `appName` answered 200, holds the bundle: no (`identity/docker.getContainersByAppNameMatch.survey.json`); `docker.getServiceContainersByAppName` answered 200, holds the bundle: no (`identity/docker.getServiceContainersByAppName.survey.json`); `docker.getContainersByAppLabel` with the `appName` and `type: \"swarm\"` answered 200, holds the bundle: no (`identity/docker.getContainersByAppLabel.survey.json`); `docker.getConfig` with a container id from that list answered 200, holds the bundle: yes (`identity/docker.getConfig.survey-container.json`); `docker.getConfig` with the `appName` answered 200, holds the bundle: yes (`identity/docker.getConfig.survey-app-name.json`); `dockerImage.getImageConfig` with `<appName>:latest` answered 200, holds the bundle: yes (`identity/dockerImage.getImageConfig.survey.json`). In the container read the label is at `Config.Labels[\"alchemy.test.bundle\"]` and the image id at `Image`; the `appName` read returned the image `<appName>:latest`; the image read shows the image last built, not necessarily the one running. Upload 1: row `done` after 1.1 s; only bundle 1 ran and was served after 2.2 s; the log names bundle(s) `e12fe546`, 1 step(s) `CACHED`, build completed: yes, failed: no (`identity/deployment.readLogs.upload-1.json`)."
+        },
+        {
+          "topic": "Switch-over from upload 1 to upload 2",
+          "evidence": "Upload 2 (bundle `025f2772`) made one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.0 s (`identity/deployment.all.upload-2-first-sighting.json`, `identity/deployment.all.upload-2-finished.json`). At that moment the running container(s) carried e12fe546 (`identity/docker.getContainersByAppLabel.upload-2-row-final.json`, `identity/docker.getConfig.upload-2-row-final-container.json`). Reading every 500 ms from then: 1.8 s: running e12fe546, HTTP 200 e12fe546; 2.7 s: running 025f2772 + e12fe546, HTTP 200 e12fe546; 15.7 s: running 025f2772, HTTP 200 025f2772. Bundle 2 first ran at 2.7 s and was first served at 15.7 s; bundle 1 was last seen running at 14.8 s and last served at 14.8 s; only bundle 2 ran and was served from 15.7 s (times from the upload). `docker ps -a` through `docker.getContainersByAppNameMatch` then listed states `running`, `exited` (`identity/docker.getContainersByAppNameMatch.upload-2.json`). the log names bundle(s) `025f2772`, 1 step(s) `CACHED`, build completed: yes, failed: no (`identity/deployment.readLogs.upload-2.json`)."
+        },
+        {
+          "topic": "Re-upload of the same archive",
+          "evidence": "The same bytes as upload 2 made one new row (1 unseen at first sight) after 0.5 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`identity/deployment.all.re-upload-first-sighting.json`, `identity/deployment.all.re-upload-finished.json`); the log names bundle(s) `025f2772`, 3 step(s) `CACHED`, build completed: yes, failed: no (`identity/deployment.readLogs.re-upload.json`). Before: container `43f61a1f35f9`, image `d7b36258e39b`, started `2026-12-03T18:47:31.300709329Z`; after: container `e9cffea6d84a`, image `d7b36258e39b`, started `2026-12-03T18:47:47.489662322Z` (`identity/docker.getContainersByAppLabel.re-upload.json`, `identity/docker.getConfig.re-upload-container.json`). A new container ran alone and a new process answered after 15.5 s: 1.7 s: running 025f2772, HTTP 200 025f2772; 2.7 s: running 025f2772 + 025f2772, HTTP 200 025f2772; 15.5 s: running 025f2772, HTTP 200 025f2772."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` and `tag.all` list 0 and 0 `alchemy-test-` row(s) (`identity/project.all.after-cleanup.json`, `identity/tag.all.after-cleanup.json`); ids still in the ledger: 0. The final sweep removed 1 application(s), 2 image(s), 1 project(s). The admin key still reads `user.get` in its organization: yes. Base images in `dockerImage.getImages`: none; an image a build pulls with `FROM` stays in BuildKit's cache, which the API does not list and this probe does not touch."
+}

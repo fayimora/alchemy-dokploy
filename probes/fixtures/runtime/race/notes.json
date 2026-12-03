@@ -1,0 +1,26 @@
+{
+  "part": "race",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "C4",
+      "question": "Upload A and, without waiting, upload B to one application: what do the queue and the rows show, which code does each build use, and which label runs at the end? (one trial)",
+      "answer": "One trial: 2 row(s), all titled `Manual deployment`; builds used B (`63ba2831`), then B (`63ba2831`); running at the end B (`63ba2831`); upload A was built: no.",
+      "basis": "live and source",
+      "evidence": "Queue after B: `Manual deployment` (deploy, waiting), `Manual deployment` (deploy, active) (`race/deployment.queueList.after-both.json`). row 1 `Manual deployment` first listed at 0.6 s, status `running` then `done`, built bundle(s) B (`63ba2831`) (`race/deployment.readLogs.row-1.json`); row 2 `Manual deployment` first listed at 1.5 s, status `running` then `done`, built bundle(s) B (`63ba2831`) (`race/deployment.readLogs.row-2.json`). From source: `dropDeployment` empties and refills `/etc/dokploy/applications/<appName>/code` in the request (`unzipDrop`), before it queues a job, and the in-memory queue runs one job per application at a time, each reading the folder when it builds. So upload B replaces the code a queued or running build of A reads, and neither row says which archive it built."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Which upload runs",
+      "items": [
+        {
+          "topic": "Two uploads back to back (one trial)",
+          "evidence": "Upload A answered 200 with `true` at 0.1 s (`race/application.dropDeployment.upload-a.json`); upload B was sent at once and answered 200 with `true` at 0.3 s (`race/application.dropDeployment.upload-b.json`). The queue then held `Manual deployment` (deploy, waiting), `Manual deployment` (deploy, active) (`race/deployment.queueList.after-both.json`). 2 new row(s), in the order first listed: row 1 `Manual deployment` first listed at 0.6 s, status `running` then `done`, built bundle(s) B (`63ba2831`) (`race/deployment.readLogs.row-1.json`); row 2 `Manual deployment` first listed at 1.5 s, status `running` then `done`, built bundle(s) B (`63ba2831`) (`race/deployment.readLogs.row-2.json`) (`race/deployment.all.race-finished.json`). At the end: 13.5 s: running 63ba2831 + 63ba2831, HTTP -1; 14.6 s: running 63ba2831 + 63ba2831, HTTP 200 63ba2831; 16.4 s: running 63ba2831, HTTP 200 63ba2831; running B (`63ba2831`) (`race/docker.getContainersByAppLabel.race-final.json`, `race/docker.getConfig.race-final-container.json`, `race/race-summary.json`)."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` and `tag.all` list 0 and 0 `alchemy-test-` row(s) (`race/project.all.after-cleanup.json`, `race/tag.all.after-cleanup.json`); ids still in the ledger: 0. The final sweep removed 1 application(s), 2 image(s), 1 project(s). The admin key still reads `user.get` in its organization: yes. Base images in `dockerImage.getImages`: none; an image a build pulls with `FROM` stays in BuildKit's cache, which the API does not list and this probe does not touch."
+}

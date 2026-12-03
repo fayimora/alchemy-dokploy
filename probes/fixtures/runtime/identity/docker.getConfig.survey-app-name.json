@@ -1,0 +1,71 @@
+{
+  "operation": "docker.getConfig",
+  "variant": "survey-app-name",
+  "method": "GET",
+  "path": "/api/docker.getConfig",
+  "request": {
+    "containerId": "alchemy-test-runtime-identity-vvdq8p"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2016,
+  "kept": [
+    "$.RepoTags",
+    "$.Id",
+    "$.Config.Labels[\"alchemy.test.bundle\"]",
+    "$.Spec.TaskTemplate.ForceUpdate",
+    "$.Spec.TaskTemplate.ContainerSpec.Image",
+    "$.UpdateStatus.State"
+  ],
+  "sample": {
+    "RepoTags": ["alchemy-test-runtime-identity-vvdq8p:latest"],
+    "Id": "sha256:c75de583b99488c06e4417ec543fb6a77eb5479b824b2a06f0581f28e05826f2",
+    "Config": {
+      "Labels": {
+        "alchemy.test.bundle": "e12fe546"
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.Id": "string",
+    "$.RepoTags": "array",
+    "$.RepoTags[]": "string",
+    "$.RepoDigests": "array (empty)",
+    "$.Parent": "string",
+    "$.Comment": "string",
+    "$.Created": "string",
+    "$.DockerVersion": "string",
+    "$.Author": "string",
+    "$.Config": "object",
+    "$.Config.ExposedPorts": "object",
+    "$.Config.ExposedPorts.3000/tcp": "object",
+    "$.Config.Env": "array",
+    "$.Config.Env[]": "string",
+    "$.Config.Entrypoint": "array",
+    "$.Config.Entrypoint[]": "string",
+    "$.Config.Cmd": "array",
+    "$.Config.Cmd[]": "string",
+    "$.Config.WorkingDir": "string",
+    "$.Config.Labels": "object",
+    "$.Config.Labels.alchemy.test.bundle": "string",
+    "$.Config.ArgsEscaped": "boolean",
+    "$.Architecture": "string",
+    "$.Os": "string",
+    "$.Size": "number",
+    "$.GraphDriver": "object",
+    "$.GraphDriver.Data": "object",
+    "$.GraphDriver.Data.LowerDir": "string",
+    "$.GraphDriver.Data.MergedDir": "string",
+    "$.GraphDriver.Data.UpperDir": "string",
+    "$.GraphDriver.Data.WorkDir": "string",
+    "$.GraphDriver.Name": "string",
+    "$.RootFS": "object",
+    "$.RootFS.Type": "string",
+    "$.RootFS.Layers": "array",
+    "$.RootFS.Layers[]": "string",
+    "$.Metadata": "object",
+    "$.Metadata.LastTagTime": "string"
+  }
+}

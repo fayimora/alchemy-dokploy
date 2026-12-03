@@ -1,0 +1,30 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "upload-2",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": "alchemy-test-runtime-identity-vvdq8p"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 308,
+  "kept": ["$[].containerId", "$[].name", "$[].state", "$[].status"],
+  "sample": [
+    {
+      "containerId": "43f61a1f35f9",
+      "name": "alchemy-test-runtime-identity-vvdq8p.1.8t7wpyaj44y9ke1684css4kl1",
+      "state": "running",
+      "status": "Up 14 seconds"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].containerId": "string",
+    "$[].name": "string",
+    "$[].state": "string",
+    "$[].status": "string"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "operation": "project.all",
+  "variant": "after-cleanup",
+  "method": "GET",
+  "path": "/api/project.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$"],
+  "sample": 0,
+  "fields": {
+    "$": "number"
+  }
+}
