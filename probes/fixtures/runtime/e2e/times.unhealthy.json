@@ -1,9 +1,9 @@
 {
   "closeAnswer": 200,
   "victimHealthSeen": ["healthy", "unhealthy"],
-  "toUnhealthyMs": 14491,
-  "toVictimGoneMs": 16616,
-  "toReplacementHealthyMs": 27579,
+  "toUnhealthyMs": 15210,
+  "toVictimGoneMs": 17127,
+  "toReplacementHealthyMs": 27453,
   "victimExitCode": 0,
   "victimStatus": "exited",
   "replacementSameImage": true,

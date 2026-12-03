@@ -4,12 +4,12 @@
   "method": "GET",
   "path": "/api/deployment.readLogs",
   "request": {
-    "deploymentId": "lrhpfgpFBCmX_Tg_dMNJl"
+    "deploymentId": "CT66kiXCl6yrw5xOHSKhO"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 1080,
+  "bodyBytes": 1088,
   "kept": ["$"],
   "sample": {
     "lines": 26,
@@ -17,7 +17,7 @@
     "buildFailed": false,
     "dockerignoreLoaded": true,
     "transfers": ["dockerfile 632B", "context 61B", "context 1.05MB"],
-    "cachedSteps": 2,
+    "cachedSteps": 1,
     "baseLayersExtracted": false
   },
   "fields": {

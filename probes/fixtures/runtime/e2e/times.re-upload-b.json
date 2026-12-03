@@ -1,9 +1,9 @@
 {
-  "uploadToRowDoneMs": 1325,
+  "uploadToRowDoneMs": 1002,
   "labelSame": true,
   "imageIdSame": true,
   "containerReplaced": true,
   "processRestarted": true,
-  "rowDoneToNewHealthyMs": 10972,
+  "rowDoneToNewHealthyMs": 10717,
   "cachedSteps": 2
 }

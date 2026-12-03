@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "3fkx2dftfjin9o1g32gxkmo0g"
+    "containerId": "o98cxjmq0pts4tfcdrl3yakso"
   },
   "status": 200,
   "contentType": "application/json",
@@ -21,8 +21,8 @@
   "sample": {
     "UpdateStatus": {
       "State": "rollback_completed",
-      "StartedAt": "2026-12-03T22:29:58.665662781Z",
-      "CompletedAt": "2026-12-03T22:30:05.539896323Z"
+      "StartedAt": "2026-12-03T22:43:28.797123309Z",
+      "CompletedAt": "2026-12-03T22:43:35.526879768Z"
     },
     "Spec": {
       "TaskTemplate": {

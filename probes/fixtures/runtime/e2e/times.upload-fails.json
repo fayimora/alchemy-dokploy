@@ -1,16 +1,16 @@
 {
   "rowStatus": "done",
-  "uploadToRowDoneMs": 1377,
+  "uploadToRowDoneMs": 987,
   "failContainerSeen": false,
   "failHealthSeen": [],
-  "taskStatesSeen": ["starting", "running"],
+  "taskStatesSeen": ["preparing", "running"],
   "failedTasksAtEnd": 1,
-  "updateStatesSeen": ["rollback_started", "rollback_completed"],
+  "updateStatesSeen": ["updating", "rollback_started", "rollback_completed"],
   "applicationStatusesSeen": ["done"],
   "previousKeptRunning": true,
   "previousKeptServing": true,
-  "lastServedBMs": 60786,
+  "lastServedBMs": 59854,
   "httpStatusesSeen": [200],
   "serverUpdateState": "rollback_completed",
-  "samples": 59
+  "samples": 61
 }
