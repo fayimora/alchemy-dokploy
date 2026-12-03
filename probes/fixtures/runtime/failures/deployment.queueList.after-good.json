@@ -1,0 +1,48 @@
+{
+  "operation": "deployment.queueList",
+  "variant": "after-good",
+  "method": "GET",
+  "path": "/api/deployment.queueList",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 439,
+  "kept": [
+    "$[].state",
+    "$[].data.titleLog",
+    "$[].data.descriptionLog",
+    "$[].data.type",
+    "$[].data.applicationType"
+  ],
+  "sample": [
+    {
+      "state": "active",
+      "data": {
+        "titleLog": "Manual deployment",
+        "descriptionLog": "",
+        "type": "deploy",
+        "applicationType": "application"
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].id": "string",
+    "$[].name": "string",
+    "$[].data": "object",
+    "$[].data.applicationId": "string",
+    "$[].data.titleLog": "string",
+    "$[].data.descriptionLog": "string",
+    "$[].data.type": "string",
+    "$[].data.applicationType": "string",
+    "$[].data.server": "boolean",
+    "$[].timestamp": "number",
+    "$[].processedOn": "number",
+    "$[].state": "string",
+    "$[].servicePath": "object",
+    "$[].servicePath.href": "string",
+    "$[].servicePath.label": "string"
+  }
+}

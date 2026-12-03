@@ -1,0 +1,28 @@
+{
+  "operation": "deployment.readLogs",
+  "variant": "redeploy-after-fail",
+  "method": "GET",
+  "path": "/api/deployment.readLogs",
+  "request": {
+    "deploymentId": "eBFTDu-uEvb80XSJA6Uem"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1412,
+  "kept": ["$"],
+  "sample": {
+    "bundles": ["f2e92190"],
+    "cachedSteps": 3,
+    "buildCompleted": false,
+    "buildFailed": true
+  },
+  "fields": {
+    "$": "object",
+    "$.bundles": "array",
+    "$.bundles[]": "string",
+    "$.cachedSteps": "number",
+    "$.buildCompleted": "boolean",
+    "$.buildFailed": "boolean"
+  }
+}

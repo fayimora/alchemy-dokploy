@@ -1,0 +1,28 @@
+{
+  "operation": "deployment.readLogs",
+  "variant": "crashes",
+  "method": "GET",
+  "path": "/api/deployment.readLogs",
+  "request": {
+    "deploymentId": "MxOl6dEzrmgCpCTuwR_ms"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1167,
+  "kept": ["$"],
+  "sample": {
+    "bundles": ["7df0dfd9"],
+    "cachedSteps": 1,
+    "buildCompleted": true,
+    "buildFailed": false
+  },
+  "fields": {
+    "$": "object",
+    "$.bundles": "array",
+    "$.bundles[]": "string",
+    "$.cachedSteps": "number",
+    "$.buildCompleted": "boolean",
+    "$.buildFailed": "boolean"
+  }
+}

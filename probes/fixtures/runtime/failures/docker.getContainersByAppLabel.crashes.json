@@ -1,0 +1,19 @@
+{
+  "operation": "docker.getContainersByAppLabel",
+  "variant": "crashes",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppLabel",
+  "request": {
+    "appName": "alchemy-test-runtime-failures-jfzcgw",
+    "type": "swarm"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$[].containerId", "$[].name", "$[].state", "$[].status"],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}
