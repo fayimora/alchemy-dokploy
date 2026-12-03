@@ -1,0 +1,78 @@
+{
+  "part": "dockerfile",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "A2",
+      "question": "Does an upload set the source to `drop` and start a deploy by itself, how does the deploy show up, and do later deploys rebuild from the stored upload?",
+      "answer": "Yes and yes: one row titled `Manual deployment`; `deploy` and `redeploy` rebuild the stored code.",
+      "basis": "live and source",
+      "evidence": "After the upload `sourceType` read `drop` (`dockerfile/application.one.after-uploads.json`; it was `github` at create, `dockerfile/application.create.json`). The upload queued `Manual deployment` (deploy, active) and made one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`dockerfile/deployment.all.upload-1-first-sighting.json`, `dockerfile/deployment.all.upload-1-finished.json`); 29 log line(s); canaries: ALCHEMY_TEST_CANARY not found, ALCHEMY_TEST_BUILD_ARG not found (`dockerfile/deployment.readLogs.upload-1.json`). `application.deploy` made one new row (1 unseen at first sight) after 0.5 s, title `alchemy-test-runtime-deploy-2dbb30d8`, status `running` then `done`, final after 1.2 s (`dockerfile/deployment.all.deploy-first-sighting.json`, `dockerfile/deployment.all.deploy-finished.json`) and `application.redeploy` made one new row (1 unseen at first sight) after 0.6 s, title `alchemy-test-runtime-redeploy-c857839e`, status `running` then `done`, final after 1.3 s (`dockerfile/deployment.all.redeploy-first-sighting.json`, `dockerfile/deployment.all.redeploy-finished.json`); both logs show a Docker build of the stored folder (yes, yes) and the same marker kept serving. For the waiter: the upload's queue job and row carry the fixed title `Manual deployment` and no id comes back, so the nonce-title attribution the provider uses for `deploy` cannot claim it; a `deploy` or `redeploy` of a `drop` application keeps the nonce title (yes, yes) because the code folder is no Git checkout. From source: `dropDeployment` queues `{ titleLog: \"Manual deployment\", type: \"deploy\" }` only after it has stored the archive; `deployApplication` skips the clone for `drop` and builds `/etc/dokploy/applications/<appName>/code`."
+    },
+    {
+      "id": "A3-dockerfile",
+      "question": "Does a `Dockerfile` at the archive root build and serve?",
+      "answer": "Yes",
+      "basis": "live",
+      "evidence": "Build type `dockerfile` with `FROM node:24.23.0-alpine3.24@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c`: one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`dockerfile/deployment.all.upload-1-first-sighting.json`, `dockerfile/deployment.all.upload-1-finished.json`); the server answered 200 with body `alchemy-test-runtime-ok`: yes after 12.9 s (`dockerfile/http.first-upload.json`)."
+    },
+    {
+      "id": "A4",
+      "question": "Where is the upload stored, does a second upload replace the first, and does deleting the application remove it?",
+      "answer": "In `/etc/dokploy/applications/<appName>/code`; replaced whole; removed on delete (source).",
+      "basis": "live and source",
+      "evidence": "Live: after a second archive without `only-first.txt` the image held it: `absent` (`dockerfile/http.second-upload.json`), so the folder is emptied, not merged. From source: `unzipDrop` writes to `<APPLICATIONS_PATH>/<appName>/code` (`/etc/dokploy/applications` on the Dokploy host, or on `buildServerId` or `serverId` over SFTP), after `recreateDirectory` empties it; `application.delete` runs `removeDirectoryCode` (`rm -rf /etc/dokploy/applications/<appName>`) and swallows its error. The stored folder also holds the `.env` file the Dockerfile builder writes (see A5). The built image `<appName>:latest` stays after delete; this probe removes it with `dockerImage.removeImage`."
+    },
+    {
+      "id": "A5",
+      "question": "Do application env vars reach the build (`ARG`) or only the running container, and are env values or build args printed in the build log?",
+      "answer": "Env at runtime: present, as `ARG`: absent. Build arg at build: present, at runtime: absent. A canary in a log: no. The image's `/app/.env` holds the env value: yes.",
+      "basis": "live and source",
+      "evidence": "The server reported env at runtime `present`, env as `ARG` at build `absent`, the build arg at build `present` and at runtime `absent`; names in `/app/.env` inside the image: `[\"ALCHEMY_TEST_CANARY\",\"ALCHEMY_TEST_PG_HOST\",\"ALCHEMY_TEST_PG_PORT\",\"ALCHEMY_TEST_OTHER_PG_HOST\"]`, and its line for `ALCHEMY_TEST_CANARY` equals the runtime value: `yes` (`dockerfile/http.first-upload.json`). Canary search of the three logs through `deployment.readLogs`, none found: yes (29 log line(s); canaries: ALCHEMY_TEST_CANARY not found, ALCHEMY_TEST_BUILD_ARG not found (`dockerfile/deployment.readLogs.upload-1.json`)). From source (`getDockerCommand` in `builders/docker-file.ts`): only `buildArgs` become `--build-arg`, `buildSecrets` become `--secret`, and the command is not echoed; with `createEnvFile` (default `true`) Dokploy writes the env, with project and environment variables resolved, to `.env` beside the Dockerfile, so `COPY . .` bakes the values into an image layer."
+    },
+    {
+      "id": "B6",
+      "question": "Can the uploaded application reach a Postgres of its project by Dokploy's internal host and port, with no published port?",
+      "answer": "Yes",
+      "basis": "live and source",
+      "evidence": "Postgres `postgres:17.5-alpine` deployed (200 with an object, `dockerfile/postgres.deploy.same-project.json`), `externalPort` `null` (`dockerfile/postgres.one.same-project.json`). A TCP connect from the application's container at request time to its `appName` on port 5432, the internal host and port the dashboard shows: `connected`; to a Postgres in another project: `connected`; to a host that does not exist: `ENOTFOUND` (`dockerfile/http.first-upload.json`). From source: every application and database joins `dokploy-network` unless `detachDokployNetwork` is set or `networkSwarm` replaces it (`resolveServiceNetworks`), and the dashboard's internal host is the `appName` with the engine's default port; the network spans every project and organization on the server."
+    },
+    {
+      "id": "B7",
+      "question": "How is the application reached for the test?",
+      "answer": "Through a Dokploy Domain on Traefik.",
+      "basis": "live",
+      "evidence": "`http://127.0.0.1:13080/ with Host: alchemy-test-runtime-<suffix>.invalid`, routed by a `domain.create` row (port 3000, `https: false`): routers `` [{\"rule\":\"Host(`alchemy-test-runtime-<suffix>.invalid`)\",\"entryPoints\":[\"web\"]}] ``, service URLs `[\"http://<appName>:3000\"]` (`dockerfile/application.readTraefikConfig.json`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Dockerfile builder",
+      "items": [
+        {
+          "topic": "First upload",
+          "evidence": "The upload answered 200 with `true` (`dockerfile/application.dropDeployment.upload-1.json`), queued `Manual deployment` (deploy, active) (`dockerfile/deployment.queueList.after-upload-1.json`) and made one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`dockerfile/deployment.all.upload-1-first-sighting.json`, `dockerfile/deployment.all.upload-1-finished.json`). Traefik answered with the archive's marker 12.9 s after the upload, statuses `502` then `-1` then `200` (`dockerfile/http.first-upload.json`). Log: 29 log line(s); canaries: ALCHEMY_TEST_CANARY not found, ALCHEMY_TEST_BUILD_ARG not found (`dockerfile/deployment.readLogs.upload-1.json`); it shows the Docker build finished: yes."
+        },
+        {
+          "topic": "Later deploys",
+          "evidence": "`application.deploy` with a unique title queued `alchemy-test-runtime-deploy-2dbb30d8` (deploy, active) (`dockerfile/deployment.queueList.after-deploy.json`) and made one new row (1 unseen at first sight) after 0.5 s, title `alchemy-test-runtime-deploy-2dbb30d8`, status `running` then `done`, final after 1.2 s (`dockerfile/deployment.all.deploy-first-sighting.json`, `dockerfile/deployment.all.deploy-finished.json`); the row kept the title sent: yes; the log shows a Docker build: yes (28 log line(s); canaries: ALCHEMY_TEST_CANARY not found, ALCHEMY_TEST_BUILD_ARG not found (`dockerfile/deployment.readLogs.deploy.json`)); the first upload's marker was served after 1.4 s. `application.redeploy` queued `alchemy-test-runtime-redeploy-c857839e` (redeploy, active) and made one new row (1 unseen at first sight) after 0.6 s, title `alchemy-test-runtime-redeploy-c857839e`, status `running` then `done`, final after 1.3 s (`dockerfile/deployment.all.redeploy-first-sighting.json`, `dockerfile/deployment.all.redeploy-finished.json`); title kept: yes; Docker build: yes (28 log line(s); canaries: ALCHEMY_TEST_CANARY not found, ALCHEMY_TEST_BUILD_ARG not found (`dockerfile/deployment.readLogs.redeploy.json`)); marker served after 1.5 s."
+        },
+        {
+          "topic": "Second upload",
+          "evidence": "An archive without `only-first.txt` made one new row (1 unseen at first sight) after 0.5 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`dockerfile/deployment.all.upload-2-first-sighting.json`, `dockerfile/deployment.all.upload-2-finished.json`); its marker was served after 11.6 s, and the image held `only-first.txt`: `absent` (`dockerfile/http.second-upload.json`). `application.one` then read `sourceType` `drop`, build type `dockerfile` (`dockerfile/application.one.after-uploads.json`)."
+        }
+      ]
+    },
+    {
+      "name": "Networking",
+      "items": [
+        {
+          "topic": "Route",
+          "evidence": "`domain.create` with a made-up `.invalid` host, port 3000, path `/`, `https: false`; `application.readTraefikConfig` then held routers `` [{\"rule\":\"Host(`alchemy-test-runtime-<suffix>.invalid`)\",\"entryPoints\":[\"web\"]}] `` and service URLs `[\"http://<appName>:3000\"]` (`dockerfile/application.readTraefikConfig.json`). The probe reached the application at `http://127.0.0.1:13080/ with Host: alchemy-test-runtime-<suffix>.invalid`."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` and `tag.all` list 0 and 0 `alchemy-test-` row(s) (`dockerfile/project.all.after-cleanup.json`, `dockerfile/tag.all.after-cleanup.json`); ids still in the ledger: 0. The final sweep removed 1 application(s), 2 database(s), 2 image(s), 2 volume(s), 2 project(s). The admin key still reads `user.get` in its organization: yes. Base images in `dockerImage.getImages`: `postgres:17.5-alpine`; an image a build pulls with `FROM` stays in BuildKit's cache, which the API does not list and this probe does not touch."
+}

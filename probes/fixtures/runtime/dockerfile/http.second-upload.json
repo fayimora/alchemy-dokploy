@@ -1,0 +1,23 @@
+{
+  "route": "http://127.0.0.1:13080/ with Host: alchemy-test-runtime-<suffix>.invalid",
+  "status": 200,
+  "body": {
+    "body": "alchemy-test-runtime-ok",
+    "marker": "alchemy-test-runtime-second-45ea646f",
+    "onlyFirst": "absent",
+    "envAtRuntime": "present",
+    "buildArgAtRuntime": "absent",
+    "envAtBuild": "absent",
+    "buildArgAtBuild": "present",
+    "dotenvNames": [
+      "ALCHEMY_TEST_CANARY",
+      "ALCHEMY_TEST_PG_HOST",
+      "ALCHEMY_TEST_PG_PORT",
+      "ALCHEMY_TEST_OTHER_PG_HOST"
+    ],
+    "dotenvHoldsRuntimeValue": "yes",
+    "postgres": "connected",
+    "otherProjectPostgres": "connected",
+    "unknownHost": "ENOTFOUND"
+  }
+}

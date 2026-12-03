@@ -1,0 +1,32 @@
+{
+  "operation": "application.readTraefikConfig",
+  "method": "GET",
+  "path": "/api/application.readTraefikConfig",
+  "request": {
+    "applicationId": "lySGHzqIArLAgad6JqCs5"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 444,
+  "kept": ["$"],
+  "sample": {
+    "routers": [
+      {
+        "rule": "Host(`alchemy-test-runtime-<suffix>.invalid`)",
+        "entryPoints": ["web"]
+      }
+    ],
+    "serviceUrls": ["http://<appName>:3000"]
+  },
+  "fields": {
+    "$": "object",
+    "$.routers": "array",
+    "$.routers[]": "object",
+    "$.routers[].rule": "string",
+    "$.routers[].entryPoints": "array",
+    "$.routers[].entryPoints[]": "string",
+    "$.serviceUrls": "array",
+    "$.serviceUrls[]": "string"
+  }
+}

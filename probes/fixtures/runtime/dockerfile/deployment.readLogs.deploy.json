@@ -1,0 +1,35 @@
+{
+  "operation": "deployment.readLogs",
+  "variant": "deploy",
+  "method": "GET",
+  "path": "/api/deployment.readLogs",
+  "request": {
+    "deploymentId": "5Uq_PjFjUVrnaNz_C0GKX"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1081,
+  "kept": ["$"],
+  "sample": {
+    "lines": 28,
+    "canaryFound": {
+      "ALCHEMY_TEST_CANARY": false,
+      "ALCHEMY_TEST_BUILD_ARG": false
+    },
+    "shown": [
+      "Building alchemy-test-runtime-app-2cpegu",
+      "#0 building with \"default\" instance using docker driver",
+      "✅ Docker build completed."
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.lines": "number",
+    "$.canaryFound": "object",
+    "$.canaryFound.ALCHEMY_TEST_CANARY": "boolean",
+    "$.canaryFound.ALCHEMY_TEST_BUILD_ARG": "boolean",
+    "$.shown": "array",
+    "$.shown[]": "string"
+  }
+}
