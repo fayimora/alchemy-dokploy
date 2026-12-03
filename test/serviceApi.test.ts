@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import * as ApplicationApi from "../src/api/application.ts";
+import * as DockerApi from "../src/api/docker.ts";
 import { failAgainst, fakeDokploy, fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { secretTrail } from "./secretTrail.ts";
 
@@ -432,6 +433,281 @@ describe("application.one for a Service", () => {
         readService(refusal("application.one", 404, "Service not found")),
       );
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationNotFound" });
+    }),
+  );
+});
+
+const FULL_ID = "43f61a1f35f9" + "0123456789abcdef".repeat(3) + "0123";
+const IMAGE_ID = "sha256:d7b36258e39bfaca1a723d1a96d598cc72383a053e79d3e1b34811754981fece";
+const BUNDLE = "5d41402abc4b2a76b9719d911017c592".repeat(2);
+
+// `docker inspect` of a running Service container, shaped like
+// `runtime/identity/docker.getConfig.upload-2-container.json`, with the
+// labels Docker and Dokploy add. Every field it does not read holds the
+// canary where its type allows one.
+const containerBody = (change: (body: any) => void = () => {}) => {
+  const body: any = {
+    Id: FULL_ID,
+    Created: "2026-12-03T18:47:30.100000000Z",
+    Path: "docker-entrypoint.sh",
+    Args: ["node", CANARY],
+    State: {
+      Status: "running",
+      Running: true,
+      Paused: false,
+      Restarting: false,
+      OOMKilled: false,
+      Dead: false,
+      Pid: 4242,
+      ExitCode: 0,
+      Error: CANARY,
+      StartedAt: "2026-12-03T18:47:31.300709329Z",
+      FinishedAt: "0001-01-01T00:00:00Z",
+      Health: {
+        Status: "healthy",
+        FailingStreak: 0,
+        Log: [{ ExitCode: 0, Output: CANARY }],
+      },
+    },
+    Image: IMAGE_ID,
+    Name: `/${CANARY}`,
+    RestartCount: 0,
+    HostConfig: { NetworkMode: "default", Binds: [CANARY] },
+    Mounts: [{ Type: "bind", Source: CANARY, Destination: "/data" }],
+    Config: {
+      Hostname: "43f61a1f35f9",
+      Env: [`TOKEN=${CANARY}`, "PORT=3000"],
+      Cmd: ["node", "/app/index.mjs", CANARY],
+      Image: "alchemy-test-runtime-identity-vvdq8p:latest",
+      Labels: {
+        [DockerApi.BUNDLE_LABEL]: BUNDLE,
+        "dokploy.application.id": APPLICATION_ID,
+        "com.docker.swarm.service.id": "mwdf7g9qsai5j2cqyzr7gfi4k",
+        "com.docker.swarm.service.name": "alchemy-test-runtime-identity-vvdq8p",
+        "com.docker.swarm.task.id": "8t7wpyaj44y9ke1684css4kl1",
+        "com.docker.swarm.task.name":
+          "alchemy-test-runtime-identity-vvdq8p.1.8t7wpyaj44y9ke1684css4kl1",
+        "user.secret": CANARY,
+      },
+    },
+  };
+  change(body);
+  return body;
+};
+
+const inspectReply = (body: unknown): Reply => ({ status: 200, body });
+
+const inspect = (reply: Reply, containerId = "43f61a1f35f9") =>
+  Effect.provide(
+    DockerApi.inspectServiceContainer(containerId),
+    fakeDokploy({ "docker.getConfig": reply }).layer,
+  );
+
+const fixtureSample = (name: string) => fixtureReply(name).body as any;
+
+describe("docker reads for a Service", () => {
+  it.effect("lists the running containers of the Swarm service by app name", () =>
+    Effect.gen(function* () {
+      const asked: Array<Record<string, string>> = [];
+      const fake = fakeDokploy({
+        "docker.getContainersByAppLabel": (url) => {
+          asked.push(Object.fromEntries(url.searchParams));
+          return fixtureReply("runtime/identity/docker.getContainersByAppLabel.upload-2");
+        },
+      });
+      const listed = yield* Effect.provide(
+        DockerApi.listRunningSwarmContainers("alchemy-test-runtime-identity-vvdq8p"),
+        fake.layer,
+      );
+      expect(asked).toEqual([{ appName: "alchemy-test-runtime-identity-vvdq8p", type: "swarm" }]);
+      expect(listed).toEqual([
+        {
+          containerId: "43f61a1f35f9",
+          name: "alchemy-test-runtime-identity-vvdq8p.1.8t7wpyaj44y9ke1684css4kl1",
+          state: "running",
+        },
+      ]);
+    }),
+  );
+
+  it.effect("lists nothing for an empty answer and refuses a line without an id", () =>
+    Effect.gen(function* () {
+      const list = (reply: Reply) =>
+        Effect.provide(
+          DockerApi.listRunningSwarmContainers("app"),
+          fakeDokploy({ "docker.getContainersByAppLabel": reply }).layer,
+        );
+      expect(yield* list({ status: 200, body: [] })).toEqual([]);
+      expect(yield* list({ status: 200, body: "", contentType: "application/json" })).toEqual([]);
+      const malformed = yield* Effect.flip(
+        list({
+          status: 200,
+          body: [{ containerId: "No container id", name: "app.1.x", state: "running" }],
+        }),
+      );
+      expect(malformed).toMatchObject({
+        _tag: "Dokploy.UnexpectedResponse",
+        path: "$[0].containerId",
+      });
+      const missingState = yield* Effect.flip(
+        list({ status: 200, body: [{ containerId: "43f61a1f35f9", name: "app.1.x" }] }),
+      );
+      expect(missingState).toMatchObject({ _tag: "Dokploy.UnexpectedResponse" });
+    }),
+  );
+
+  it.effect("inspects a container down to its id, image id, labels and state", () =>
+    Effect.gen(function* () {
+      const container = yield* inspect(inspectReply(containerBody()));
+      expect(container).toEqual({
+        id: FULL_ID,
+        image: IMAGE_ID,
+        status: "running",
+        health: "healthy",
+        startedAt: Date.parse("2026-12-03T18:47:31.300709329Z"),
+        restartCount: 0,
+        bundle: BUNDLE,
+        applicationId: APPLICATION_ID,
+        serviceId: "mwdf7g9qsai5j2cqyzr7gfi4k",
+        serviceName: "alchemy-test-runtime-identity-vvdq8p",
+        taskId: "8t7wpyaj44y9ke1684css4kl1",
+      });
+      const bare = yield* inspect(
+        inspectReply(
+          containerBody((body) => {
+            delete body.State.Health;
+            body.Config.Labels = null;
+          }),
+        ),
+      );
+      expect(bare).toMatchObject({
+        health: undefined,
+        bundle: undefined,
+        applicationId: undefined,
+        serviceId: undefined,
+        taskId: undefined,
+      });
+    }),
+  );
+
+  it.effect("reads a service, task, image, other id or nothing as no container", () =>
+    Effect.gen(function* () {
+      const answers = [
+        fixtureSample("runtime/failures/docker.getConfig.crashes-service"),
+        fixtureSample("runtime/identity/docker.getConfig.survey-app-name"),
+        fixtureSample("deploy/docker.getConfig.healthy"),
+        {},
+        containerBody((body) => {
+          body.Id = "ffffffffffff" + FULL_ID.slice(12);
+        }),
+      ];
+      for (const body of answers) {
+        expect(yield* inspect(inspectReply(body))).toBeUndefined();
+      }
+      expect(
+        yield* inspect({ status: 200, body: "", contentType: "application/json" }),
+      ).toBeUndefined();
+      // A prefix shorter than a short id proves nothing.
+      expect(yield* inspect(inspectReply(containerBody()), "43f6")).toBeUndefined();
+    }),
+  );
+
+  it.effect("refuses a container whose id, image id or state is malformed", () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<readonly [(body: any) => void, string]> = [
+        [(body) => (body.Image = "alchemy-test-runtime-identity-vvdq8p:latest"), "$.Image"],
+        [(body) => (body.Image = "sha256:d7b36258e39b"), "$.Image"],
+        [(body) => delete body.Image, "$.Image"],
+        [(body) => (body.Id = "43f61a1f35f9"), "$.Id"],
+        [(body) => delete body.State.StartedAt, "$.State.StartedAt"],
+        [(body) => (body.State.StartedAt = "yesterday"), "$.State.StartedAt"],
+        [(body) => delete body.State.Status, "$.State.Status"],
+        [(body) => (body.Config.Labels = { [DockerApi.BUNDLE_LABEL]: 1 }), "$.Config.Labels"],
+        [(body) => delete body.RestartCount, "$.RestartCount"],
+      ];
+      for (const [change, path] of cases) {
+        const error = yield* Effect.flip(inspect(inspectReply(containerBody(change))));
+        expect(error).toMatchObject({ _tag: "Dokploy.UnexpectedResponse" });
+        expect((error as { path?: string }).path?.startsWith(path)).toBe(true);
+        expect(JSON.stringify(error)).not.toContain(CANARY);
+      }
+    }),
+  );
+
+  it.effect("reports a key that may not read Docker state", () =>
+    Effect.gen(function* () {
+      const forbidden = { status: 403, body: { message: CANARY, code: "FORBIDDEN" } };
+      const listed = yield* failAgainst(
+        "docker.getContainersByAppLabel",
+        forbidden,
+        DockerApi.listRunningSwarmContainers("app"),
+      );
+      expect(listed).toMatchObject({
+        _tag: "Dokploy.RolloutUnverifiable",
+        operation: "docker.getContainersByAppLabel",
+      });
+      const inspected = yield* failAgainst(
+        "docker.getConfig",
+        forbidden,
+        DockerApi.inspectServiceContainer("43f61a1f35f9"),
+      );
+      expect(inspected).toMatchObject({
+        _tag: "Dokploy.RolloutUnverifiable",
+        operation: "docker.getConfig",
+      });
+    }),
+  );
+});
+
+describe("Service reads and the upload", () => {
+  it.effect("leave no field outside their projection in results, errors, logs or spans", () =>
+    Effect.gen(function* () {
+      const fake = fakeDokploy({
+        "application.one": serviceApp(),
+        "docker.getConfig": inspectReply(containerBody()),
+        "docker.getContainersByAppLabel": {
+          status: 200,
+          body: [
+            {
+              containerId: "43f61a1f35f9",
+              name: "app.1.x",
+              state: "running",
+              status: CANARY,
+              ports: CANARY,
+            },
+          ],
+        },
+        "application.dropDeployment": {
+          status: 500,
+          body: { message: CANARY, code: "INTERNAL_SERVER_ERROR" },
+        },
+      });
+      const trail = yield* secretTrail(fake.layer, [
+        ApplicationApi.serviceDetail(APPLICATION_ID),
+        DockerApi.inspectServiceContainer("43f61a1f35f9"),
+        DockerApi.listRunningSwarmContainers("app"),
+        drop(),
+      ]);
+      expect(trail.exits).toEqual(["Success", "Success", "Success", "Failure"]);
+      expect(trail.text).toContain(BUNDLE);
+      expect(trail.text).not.toContain(CANARY);
+
+      const broken = fakeDokploy({
+        "application.one": serviceApp((body) => {
+          delete body.createEnvFile;
+        }),
+        "docker.getConfig": inspectReply(
+          containerBody((body) => {
+            body.Image = CANARY;
+          }),
+        ),
+      });
+      const failed = yield* secretTrail(broken.layer, [
+        ApplicationApi.serviceDetail(APPLICATION_ID),
+        DockerApi.inspectServiceContainer("43f61a1f35f9"),
+      ]);
+      expect(failed.exits).toEqual(["Failure", "Failure"]);
+      expect(failed.text).not.toContain(CANARY);
     }),
   );
 });

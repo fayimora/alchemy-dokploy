@@ -608,6 +608,126 @@ export const projectContainer = (containerId: string, appName: string) =>
     }),
   );
 
+/** The image label that carries a generated Service's bundle hash. */
+export const BUNDLE_LABEL = "run.alchemy.service.bundle";
+
+/** A running container of a Swarm service, as `docker ps` lists it. */
+export interface SwarmContainer {
+  /** The short id. */
+  readonly containerId: string;
+  /** `<service>.<slot>.<task id>`. */
+  readonly name: string;
+  readonly state: string;
+}
+
+// A short or full container id. Dokploy writes `No container id` for a
+// line it cannot split, which this refuses.
+const ContainerId = Schema.String.check(
+  Schema.makeFilter((text) => /^[0-9a-f]{12,64}$/.test(text)),
+);
+
+const SwarmContainerLine = Schema.Struct({
+  containerId: ContainerId,
+  name: Schema.String,
+  state: Schema.String,
+});
+
+/**
+ * The running containers of the Swarm service `appName`: `docker ps`
+ * filtered on the label `com.docker.swarm.service.name`, so stopped
+ * containers are left out. Dokploy answers `[]` or nothing whenever
+ * `docker ps` fails, so an empty list never proves that nothing runs.
+ * Fixture: `runtime/identity/docker.getContainersByAppLabel.upload-2.json`.
+ */
+export const listRunningSwarmContainers = (appName: string) =>
+  Dokploy.docker.getDockerContainersByAppLabel({ appName, type: "swarm" }).pipe(
+    query(
+      "docker.getContainersByAppLabel",
+      Schema.Union([Schema.Array(SwarmContainerLine), NoObject]),
+      refused,
+    ),
+    Effect.map((lines): ReadonlyArray<SwarmContainer> => lines ?? []),
+  );
+
+/** A Swarm service's container as `docker inspect` shows it, narrowed to what proves the code it runs. */
+export interface ServiceContainer {
+  /** The full id. */
+  readonly id: string;
+  /** The immutable image id, `sha256:` and 64 hex digits. `Config.Image`, a tag, is not kept. */
+  readonly image: string;
+  /** `created`, `running`, `paused`, `restarting`, `removing`, `exited` or `dead`. */
+  readonly status: string;
+  /** `starting`, `healthy` or `unhealthy`, or `undefined` with no health check. */
+  readonly health: string | undefined;
+  /** When the process last started, in milliseconds since the epoch, by the server's clock. */
+  readonly startedAt: number;
+  readonly restartCount: number;
+  /** The {@link BUNDLE_LABEL} the image carries. */
+  readonly bundle: string | undefined;
+  /** The {@link OWNER_LABEL} Dokploy sets to the application id. */
+  readonly applicationId: string | undefined;
+  /** The Swarm service and task the container runs, from Docker's own labels. */
+  readonly serviceId: string | undefined;
+  readonly serviceName: string | undefined;
+  readonly taskId: string | undefined;
+}
+
+// The inspection holds the env under `Config.Env`, the health check's
+// output, the command and every image label; none is named here, so they
+// are dropped while decoding. Fixtures:
+// `runtime/identity/docker.getConfig.upload-2-container.json`, which keeps
+// the label, image and state, and records the other fields by type.
+const ServiceContainerInspect = Schema.Struct({
+  Id: Schema.String.check(Schema.makeFilter((text) => /^[0-9a-f]{64}$/.test(text))),
+  Image: Schema.String.check(Schema.makeFilter((text) => /^sha256:[0-9a-f]{64}$/.test(text))),
+  RestartCount: Schema.Number,
+  State: Schema.Struct({
+    Status: Schema.String,
+    StartedAt: Timestamp,
+    Health: Schema.optional(Schema.Struct({ Status: Schema.String })),
+  }),
+  Config: Schema.Struct({ Labels: Schema.NullOr(Schema.Record(Schema.String, Schema.String)) }),
+});
+
+/**
+ * `docker inspect` of the running container `containerId`, a short id from
+ * {@link listRunningSwarmContainers}, or `undefined` when the id names no
+ * container any more (Docker then writes to stderr and Dokploy answers an
+ * empty body), names another kind of object, such as a service, task or
+ * image, or inspects as a container whose full id does not start with it.
+ * A container whose id, image id or state does not have the expected shape
+ * fails with `UnexpectedResponse`.
+ */
+export const inspectServiceContainer = (containerId: string) =>
+  Dokploy.docker.getDockerConfig({ containerId }).pipe(
+    query("docker.getConfig", Schema.Unknown, refused),
+    Effect.flatMap((body): Effect.Effect<ServiceContainer | undefined, UnexpectedResponse> => {
+      if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
+        return Effect.undefined;
+      }
+      return Effect.map(
+        decodeResponse("docker.getConfig", ServiceContainerInspect)(body),
+        (inspected): ServiceContainer | undefined => {
+          if (containerId.length < 12 || !inspected.Id.startsWith(containerId)) return undefined;
+          const labels = inspected.Config.Labels ?? {};
+          return {
+            id: inspected.Id,
+            image: inspected.Image,
+            status: inspected.State.Status,
+            health: inspected.State.Health?.Status,
+            startedAt: inspected.State.StartedAt,
+            restartCount: inspected.RestartCount,
+            bundle: labels[BUNDLE_LABEL],
+            applicationId: labels[OWNER_LABEL],
+            serviceId: labels["com.docker.swarm.service.id"],
+            serviceName: labels["com.docker.swarm.service.name"],
+            taskId: labels["com.docker.swarm.task.id"],
+          };
+        },
+      );
+    }),
+  );
+
 /**
  * One line of `docker service ls`. Its `ID` is the short id. Fixture:
  * `service/swarm.getNodeApps.after-deploy.json`.
