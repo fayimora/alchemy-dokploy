@@ -57,7 +57,7 @@ export const fakeMaintenanceSettings = () => {
   const members = new Map<string, Membership>();
   const intercepts: Record<string, Intercept> = {};
   const sent: Array<Sent> = [];
-  const state = { cloud: false, dockerJobs: 1 };
+  const state = { cloud: false, dockerJobs: 1, settingsId: SETTINGS_ID };
 
   const touch = () => {
     row.updatedAt += 1;
@@ -70,11 +70,12 @@ export const fakeMaintenanceSettings = () => {
     members.set(SECOND_KEY, { organizationId: "org-2", userId: "user-owner", role: "owner" });
     state.cloud = false;
     state.dockerJobs = 1;
+    state.settingsId = SETTINGS_ID;
   };
 
   /** The whole row as `settings.getWebServerSettings` answers an owner. */
   const wireRow = () => ({
-    id: SETTINGS_ID,
+    id: state.settingsId,
     serverIp: "192.0.2.1",
     certificateType: "none",
     https: false,
