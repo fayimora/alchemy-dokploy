@@ -11,6 +11,7 @@ import {
   type PublishedPort,
   type RolloutUnverifiable,
   type Service,
+  type ServiceContainer,
   type ServiceOwnershipUnclear,
   type ServiceQuery,
   type ServiceResolution,
@@ -39,6 +40,7 @@ import {
   type QueuePolicy,
   type QueueReads,
   type QueueVerdict,
+  type SendPolicy,
   type Step,
 } from "./DeployQueue.ts";
 import { portKey } from "./Ports.ts";
@@ -72,7 +74,8 @@ export type FailureReason =
   | "crash-loop"
   | "rolled-back"
   | "update-paused"
-  | "config-changed";
+  | "config-changed"
+  | "wrong-code";
 
 const FAILURE_TAILS: Record<FailureReason, (exits: number) => string> = {
   "deployment-error": () =>
@@ -83,6 +86,8 @@ const FAILURE_TAILS: Record<FailureReason, (exits: number) => string> = {
   "update-paused": () => "Swarm paused the update.",
   "config-changed": () =>
     "The service runs another image, command, arguments, replica count, limits, env, published ports, Swarm settings or labels than this deploy wrote, so the config changed after it was written.",
+  "wrong-code": () =>
+    "A container of the new tasks runs another bundle, or belongs to another application or service, than this deploy uploaded.",
 };
 
 /**
@@ -355,6 +360,33 @@ export interface RolloutInput<E = never, R = never> {
   readonly settle?: Duration.Input;
   /** Runs between the baseline and the deploy; tests use it to send a competing deploy. */
   readonly afterBaseline?: Effect.Effect<void, E, R>;
+  /** How the deploy is titled; a nonce unless Dokploy titles the job itself. */
+  readonly send?: SendPolicy;
+  /** Runs on the reads right before the deploy is sent; a failure sends nothing. */
+  readonly checkBaseline?: (seen: {
+    readonly rows: ReadonlyArray<DeploymentRow>;
+    readonly jobs: ReadonlyArray<QueueJob>;
+    readonly service: Service | undefined;
+  }) => Effect.Effect<void, E, R>;
+  /** The running containers to check besides the tasks, for a generated Service. */
+  readonly containers?: ContainerCheck<E, R>;
+}
+
+/**
+ * What a generated Service's containers must show: each running container
+ * is the container of one current task, carries `bundle`, is healthy, and
+ * all share one image id.
+ */
+export interface ContainerCheck<E = never, R = never> {
+  /** The bundle hash the image label must hold. */
+  readonly bundle: string;
+  /**
+   * Every running container of the service, inspected, or `undefined` when
+   * one listed went away before its inspection, so the set is read again.
+   * It is read once before the send too, so a key that may not read
+   * containers fails before anything is sent.
+   */
+  readonly read: Effect.Effect<ReadonlyArray<ServiceContainer> | undefined, E, R>;
 }
 
 /** The deploy ran and its tasks run the image, stable for the settle interval. */
@@ -370,6 +402,8 @@ export interface RolloutSucceeded {
   readonly taskIds: ReadonlyArray<string>;
   /** The commit a Git build checked out, when Dokploy recorded it on our row. */
   readonly commit?: string;
+  /** The image id every container runs, when the containers were checked. */
+  readonly imageId?: string;
 }
 
 export type RolloutFailure =
@@ -400,6 +434,10 @@ export interface Policy {
   readonly queueTimeout: Duration.Duration;
   readonly timeout: Duration.Duration;
   readonly settle: Duration.Duration;
+  /** The title is Dokploy's, given to every such job, not a nonce. */
+  readonly fixedTitle?: boolean;
+  /** The containers to check, for a generated Service. */
+  readonly containers?: { readonly bundle: string; readonly appName: string };
 }
 
 /** One poll's reads. `specs` holds the spec of every task listed that Docker still has. */
@@ -409,6 +447,8 @@ export interface Observation {
   readonly service: Service | undefined;
   readonly tasks: ReadonlyArray<Task>;
   readonly specs: ReadonlyMap<string, TaskSpec>;
+  /** The running containers under {@link Policy} `containers`, or `undefined` when they are read again. */
+  readonly containers?: ReadonlyArray<ServiceContainer> | undefined;
 }
 
 /** What {@link judge} carries from one poll to the next. Times are monotonic nanoseconds. */
@@ -544,6 +584,7 @@ export const judge = (
   const queuePolicy: QueuePolicy = {
     subject: subject(applicationId),
     title,
+    ...(policy.fixedTitle === true ? { fixedTitle: true } : {}),
     rowIds: baseline.rowIds,
     drainStartedAt: policy.drainStartedAt,
     queueTimeout: policy.queueTimeout,
@@ -627,9 +668,55 @@ export const judge = (
   const updating = service.updateState !== undefined && service.updateState !== "completed";
   if (running.length !== policy.replicas || updating) return unsettled;
 
+  let imageId: string | undefined;
+  let containerPrint = "";
+  if (policy.containers !== undefined) {
+    const containers = observation.containers;
+    if (containers === undefined) return unsettled;
+    const runningIds = new Set(running.map((task) => task.taskId));
+    const current = containers.filter(
+      (container) => container.taskId !== undefined && runningIds.has(container.taskId),
+    );
+    if (
+      current.some(
+        (container) =>
+          container.bundle !== policy.containers!.bundle ||
+          container.applicationId !== applicationId ||
+          container.serviceId !== service.id ||
+          container.serviceName !== policy.containers!.appName,
+      )
+    ) {
+      return failed("wrong-code");
+    }
+    // Swarm reads `completed` before the old container exits, and the old
+    // one, even with the same bundle, may still serve: every running
+    // container must be one current task's, one each.
+    const images = new Set(current.map((container) => container.image));
+    if (
+      current.length !== containers.length ||
+      new Set(current.map((container) => container.taskId)).size !== running.length ||
+      current.length !== running.length ||
+      images.size !== 1 ||
+      current.some((container) => container.status !== "running" || container.health !== "healthy")
+    ) {
+      return unsettled;
+    }
+    // A first deploy creates the service, which then has no update status.
+    if (baseline.serviceId !== undefined && service.updateState !== "completed") return unsettled;
+    imageId = [...images][0];
+    containerPrint = current
+      .map(
+        (container) =>
+          `${container.id}:${container.image}:${container.startedAt}:${container.restartCount}`,
+      )
+      .toSorted()
+      .join(",");
+  }
+
   const fingerprint = generation
     .map((task) => `${task.taskId}:${task.desired}:${task.state}`)
     .toSorted()
+    .concat(containerPrint === "" ? [] : [containerPrint])
     .join(",");
   const settle =
     memory.settle?.fingerprint === fingerprint ? memory.settle : { since: now, fingerprint };
@@ -644,6 +731,7 @@ export const judge = (
         serviceId: service.id,
         taskIds: running.map((task) => task.taskId).toSorted(),
         ...(own.commit === undefined ? {} : { commit: own.commit }),
+        ...(imageId === undefined ? {} : { imageId }),
       },
     };
   }
@@ -676,10 +764,16 @@ export const rollout = <E, R, E2 = never, R2 = never>(
     const settle = yield* checkDuration(applicationId, "settle", input.settle, DEFAULT_SETTLE);
 
     const specs = new Map<string, TaskSpec>();
+    const containers = input.containers;
+    const checkBaseline = input.checkBaseline;
     return yield* runRollout<
       QueueJob,
       Service | undefined,
-      { readonly service: Service | undefined; readonly tasks: ReadonlyArray<Task> },
+      {
+        readonly service: Service | undefined;
+        readonly tasks: ReadonlyArray<Task>;
+        readonly containers: ReadonlyArray<ServiceContainer> | undefined;
+      },
       Memory,
       RolloutSucceeded,
       RolloutFailure,
@@ -708,8 +802,18 @@ export const rollout = <E, R, E2 = never, R2 = never>(
                 )
               : Effect.succeed(resolved._tag === "Found" ? resolved.service : undefined),
           ),
+          Effect.tap(() =>
+            containers === undefined ? Effect.void : Effect.asVoid(containers.read),
+          ),
         ),
       ...(input.afterBaseline === undefined ? {} : { afterBaseline: input.afterBaseline }),
+      ...(input.send === undefined ? {} : { send: input.send }),
+      ...(checkBaseline === undefined
+        ? {}
+        : {
+            checkBaseline: ({ rows, jobs, baseline }) =>
+              checkBaseline({ rows, jobs, service: baseline }),
+          }),
       start: (sent) => {
         const service = sent.baseline;
         const baseline: Baseline = {
@@ -728,6 +832,10 @@ export const rollout = <E, R, E2 = never, R2 = never>(
           queueTimeout: drained.queueTimeout,
           timeout,
           settle,
+          ...(input.send?._tag === "Fixed" ? { fixedTitle: true } : {}),
+          ...(containers === undefined
+            ? {}
+            : { containers: { bundle: containers.bundle, appName } }),
         };
         return {
           memory: initialMemory(sent.competitorJobs),
@@ -748,12 +856,26 @@ export const rollout = <E, R, E2 = never, R2 = never>(
                 const spec = yield* reads.taskSpec(task.taskId);
                 if (spec !== undefined) specs.set(task.taskId, spec);
               }
+              // Read after the tasks, so every container of a task listed is listed too.
+              const running = containers === undefined ? undefined : yield* containers.read;
               // A poll that cannot find the service only leaves the verdict open.
               const service = resolved._tag === "Found" ? resolved.service : undefined;
-              return { service, tasks };
+              return { service, tasks, containers: running };
             }),
-          judge: ({ rows, jobs }, { service, tasks }, memory, now) =>
-            judge({ rows, jobs, service, tasks, specs }, memory, policy, now),
+          judge: ({ rows, jobs }, { service, tasks, containers: running }, memory, now) =>
+            judge(
+              {
+                rows,
+                jobs,
+                service,
+                tasks,
+                specs,
+                ...(containers === undefined ? {} : { containers: running }),
+              },
+              memory,
+              policy,
+              now,
+            ),
         };
       },
     });

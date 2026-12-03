@@ -7,6 +7,7 @@ import { TestClock } from "effect/testing";
 import type { DeploymentRow, QueueJob } from "../src/api/deployment.ts";
 import type {
   Service,
+  ServiceContainer,
   ServiceQuery,
   ServiceResolution,
   Task,
@@ -155,6 +156,7 @@ const observe = (
   jobs: change.jobs ?? [],
   service: change.service,
   tasks: change.tasks ?? [],
+  ...("containers" in change ? { containers: change.containers } : {}),
   specs:
     change.specs instanceof Map
       ? change.specs
@@ -588,6 +590,137 @@ describe("judge", () => {
       policy: short,
     });
     expect(errorOf(last(unverified))).toMatchObject({ phase: "verifying", deploymentId: "d1" });
+  });
+});
+
+describe("judge with containers", () => {
+  // A generated Service's upload: Dokploy titles its job, and each running
+  // container must be one current task's, carrying the uploaded bundle.
+  const MANUAL = "Manual deployment";
+  const BUNDLE = "b".repeat(64);
+  const PREVIOUS = "a".repeat(64);
+  const IMAGE_ID = `sha256:${"1".repeat(64)}`;
+  const served = policy({
+    title: MANUAL,
+    fixedTitle: true,
+    baseline: { rowIds: ["old"], forceUpdate: 4, serviceId: SERVICE_ID },
+    containers: { bundle: BUNDLE, appName: APP_NAME },
+  });
+  const container = (taskId: string, change: Partial<ServiceContainer> = {}): ServiceContainer => ({
+    id: `${taskId}`.padEnd(64, "0"),
+    image: IMAGE_ID,
+    status: "running",
+    health: "healthy",
+    startedAt: STARTED + 2000,
+    restartCount: 0,
+    bundle: BUNDLE,
+    applicationId: APP,
+    serviceId: SERVICE_ID,
+    serviceName: APP_NAME,
+    taskId,
+    ...change,
+  });
+  const live = (containers: ReadonlyArray<ServiceContainer> | undefined, change = {}) =>
+    observe({
+      rows: [row("d1", MANUAL, "done")],
+      service: service(5, { updateState: "completed" }),
+      tasks: [task("t1")],
+      specs: [spec("t1", 5)],
+      containers,
+      ...change,
+    });
+  const tags = (verdicts: ReadonlyArray<Verdict>) => verdicts.map((verdict) => verdict._tag);
+
+  it("succeeds once the task's one container carries the bundle, healthy, for the settle interval", () => {
+    const verdicts = judgeAll(repeat(11, live([container("t1")])), { policy: served });
+    expect(tags(verdicts.slice(0, 10)).every((tag) => tag === "Continue")).toBe(true);
+    expect(last(verdicts)).toMatchObject({
+      _tag: "Succeeded",
+      result: { deploymentId: "d1", title: MANUAL, forceUpdate: 5, imageId: IMAGE_ID },
+    });
+  });
+
+  it.each([
+    ["the previous bundle", PREVIOUS],
+    ["the same bundle", BUNDLE],
+  ])("waits while the old container, with %s, runs after Swarm reads completed", (_, bundle) => {
+    const old = container("t0", { bundle, image: `sha256:${"0".repeat(64)}` });
+    const verdicts = judgeAll(
+      [...repeat(15, live([old, container("t1")])), ...repeat(11, live([container("t1")]))],
+      { policy: served },
+    );
+    expect(tags(verdicts.slice(0, 25)).every((tag) => tag === "Continue")).toBe(true);
+    expect(last(verdicts)._tag).toBe("Succeeded");
+  });
+
+  it("fails a container of the new task that carries another bundle or owner", () => {
+    for (const change of [
+      { bundle: PREVIOUS },
+      { bundle: undefined },
+      { applicationId: "app-2" },
+      { serviceId: "another-service" },
+      { serviceName: "another-name" },
+    ]) {
+      expect(
+        errorOf(last(judgeAll([live([container("t1", change)])], { policy: served }))),
+      ).toMatchObject({
+        _tag: "Dokploy.DeploymentFailed",
+        reason: "wrong-code",
+      });
+    }
+  });
+
+  it("restarts the settle interval when the container restarts with the same image id", () => {
+    const restarted = container("t1", { startedAt: STARTED + 9000, restartCount: 1 });
+    const verdicts = judgeAll(
+      [...repeat(8, live([container("t1")])), ...repeat(11, live([restarted]))],
+      { policy: served },
+    );
+    expect(tags(verdicts.slice(0, 18)).every((tag) => tag === "Continue")).toBe(true);
+    expect(last(verdicts)._tag).toBe("Succeeded");
+  });
+
+  it("never counts an empty, partial or unhealthy container read", () => {
+    const reads = [
+      live(undefined),
+      live([]),
+      live([container("t1", { health: "starting" })]),
+      live([container("t1", { health: "unhealthy" })]),
+      live([container("t1", { status: "restarting" })]),
+      // The service existed, so Swarm must read its update completed.
+      live([container("t1")], { service: service(5, { updateState: undefined }) }),
+    ];
+    for (const read of reads) {
+      expect(
+        tags(judgeAll(repeat(30, read), { policy: served })).every((tag) => tag === "Continue"),
+      ).toBe(true);
+    }
+  });
+
+  it("needs one image id across the replicas", () => {
+    const two = (second: string) =>
+      live([container("t1"), container("t2", { image: second })], {
+        service: service(5, { updateState: "completed", replicas: 2 }),
+        tasks: [task("t1"), task("t2")],
+        specs: [spec("t1", 5), spec("t2", 5)],
+      });
+    const twoReplicas = { ...served, replicas: 2 };
+    const mixed = judgeAll(repeat(30, two(`sha256:${"2".repeat(64)}`)), { policy: twoReplicas });
+    expect(tags(mixed).every((tag) => tag === "Continue")).toBe(true);
+    expect(last(judgeAll(repeat(11, two(IMAGE_ID)), { policy: twoReplicas }))._tag).toBe(
+      "Succeeded",
+    );
+  });
+
+  it("calls a second upload job seen on a later poll ambiguous", () => {
+    const verdicts = judgeAll(
+      [observe({ jobs: [job("j1", MANUAL)] }), observe({ jobs: [job("j2", MANUAL)] })],
+      { policy: served },
+    );
+    expect(errorOf(last(verdicts))).toMatchObject({
+      _tag: "Dokploy.DeploymentAmbiguous",
+      cause: "duplicate-title",
+    });
   });
 });
 
