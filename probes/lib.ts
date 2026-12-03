@@ -15,7 +15,7 @@ export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
 export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
 
 /**
- * `RESULTS.md` holds the output of nine scripts. probes/run.ts writes the
+ * `RESULTS.md` holds the output of twelve scripts. probes/run.ts writes the
  * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING},
  * probes/application-extras.ts the part from {@link EXTRAS_HEADING},
  * probes/service-identity.ts the part from {@link SERVICE_HEADING},
@@ -24,8 +24,9 @@ export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
  * probes/backups.ts the part from {@link BACKUPS_HEADING},
  * probes/deps-b.ts the part from {@link DEPS_B_HEADING},
  * probes/deps-a.ts the part from {@link DEPS_A_HEADING},
- * probes/org-a.ts the part from {@link ORG_A_HEADING} and
- * probes/org-b.ts the part from {@link ORG_B_HEADING}; each keeps the
+ * probes/org-a.ts the part from {@link ORG_A_HEADING},
+ * probes/org-b.ts the part from {@link ORG_B_HEADING} and
+ * probes/settings.ts the part from {@link SETTINGS_HEADING}; each keeps the
  * others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
@@ -38,6 +39,7 @@ export const DEPS_B_HEADING = "## Notification and Git provider probes";
 export const DEPS_A_HEADING = "## SSH key, registry, certificate and server probes";
 export const ORG_A_HEADING = "## Organization, member, invitation and API key probes";
 export const ORG_B_HEADING = "## AI, DNS, vault and telemetry probes";
+export const SETTINGS_HEADING = "## Instance and host settings probes";
 
 export interface Results {
   readonly main: string;
@@ -51,6 +53,7 @@ export interface Results {
   readonly depsA: string;
   readonly orgA: string;
   readonly orgB: string;
+  readonly settings: string;
 }
 
 const PARTS = [
@@ -64,6 +67,7 @@ const PARTS = [
   ["depsA", DEPS_A_HEADING],
   ["orgA", ORG_A_HEADING],
   ["orgB", ORG_B_HEADING],
+  ["settings", SETTINGS_HEADING],
 ] as const;
 
 /** The current `RESULTS.md`, split at the part headings. */
@@ -84,6 +88,7 @@ export const readResults = (): Results => {
       depsA: "",
       orgA: "",
       orgB: "",
+      settings: "",
     };
   }
   const starts = PARTS.map(([name, heading]) => {
@@ -109,6 +114,7 @@ export const readResults = (): Results => {
     depsA: part("depsA"),
     orgA: part("orgA"),
     orgB: part("orgB"),
+    settings: part("settings"),
   };
 };
 
@@ -126,6 +132,7 @@ export const joinResults = (results: Results): string =>
     results.depsA,
     results.orgA,
     results.orgB,
+    results.settings,
   ]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")

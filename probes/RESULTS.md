@@ -810,3 +810,95 @@ Written by `probes/org-b.ts` (`mise exec -- pnpm probes:org-b`, or one part at a
 | DNS providers and records (`dns`) | Rows named `alchemy-test-org-b-*` left: `project.all` 0, `tag.all` 0, `ai.getAll` 0, `dnsProvider.all` 0, `vaultProvider.all` 0, `telemetryProvider.all` 0, `server.all` 0, `sshKey.all` 0, `organization.all` 0, `user.get apiKeys` 0 (`dns/*.after-cleanup.json`). The final sweep removed 5 DNS provider(s). The admin key still reads `user.get` in its organization: yes. |
 | Vault providers (`vault`) | Rows named `alchemy-test-org-b-*` left: `project.all` 0, `tag.all` 0, `ai.getAll` 0, `dnsProvider.all` 0, `vaultProvider.all` 0, `telemetryProvider.all` 0, `server.all` 0, `sshKey.all` 0, `organization.all` 0, `user.get apiKeys` 0 (`vault/*.after-cleanup.json`). The final sweep removed 1 application(s), 2 project(s), 1 vault provider(s). The admin key still reads `user.get` in its organization: yes. |
 | Telemetry providers and the server binding (`telemetry`) | Rows named `alchemy-test-org-b-*` left: `project.all` 0, `tag.all` 0, `ai.getAll` 0, `dnsProvider.all` 0, `vaultProvider.all` 0, `telemetryProvider.all` 0, `server.all` 0, `sshKey.all` 0, `organization.all` 0, `user.get apiKeys` 0 (`telemetry/*.after-cleanup.json`). The final sweep removed 2 telemetry provider(s), 1 server(s), 1 SSH key(s). The admin key still reads `user.get` in its organization: yes. |
+
+## Instance and host settings probes
+
+Operations that read or write an instance or host setting in Dokploy v0.31.4, sorted from source before any of them was called. **read**: no side effect. **reversible**: a stored value that reads back exactly and can be written back, with no restart, no file under Traefik's main configuration and no effect on reaching the panel. **risky**: restarts or reloads Traefik or the panel, rewrites Traefik's main or panel configuration, changes the panel's host, port, HTTPS or certificate, changes SSH or the firewall, installs or removes containers, or prunes Docker objects. **forbidden**: could lock the API key or the tunnel out. Only read and reversible operations are called live, and `settings.updateTraefikFile` only on a new file of the probe's own. The table lives in `probes/settings-operations.ts`.
+
+### Operations by class
+
+| Operation | Caller (source) | License | In the SDK | Class | What it does (source) |
+|---|---|---|---|---|---|
+| `settings.getWebServerSettings` | any member | no | yes | read | The instance's one settings row without `sshPrivateKey`; a member who is not owner or admin gets the monitoring token blanked. |
+| `settings.getIp` | any member | no | yes | read | The row's `serverIp`. |
+| `settings.updateServerIp` | owner or admin | no | yes | risky | Stores `serverIp`, which generated domains and server links use. The suite's rules never change it. |
+| `settings.assignDomainServer` | owner or admin | no | yes | risky | Stores the panel's host, HTTPS and certificate type, rewrites the panel's Traefik file `dokploy.yml` and, with an email, the Let's Encrypt resolver in `traefik.yml`. |
+| `settings.togglePanelPort` | owner or admin | no | yes | forbidden | Publishes or removes port 3000 on the `dokploy` service with `docker service update`; removing it cuts the tunnel to the panel. |
+| `settings.getPanelPortStatus` | owner or admin | no | yes | read | Whether port 3000 is published, the panel host, and the recovery command. |
+| `settings.saveSSHPrivateKey` | owner or admin | no | yes | risky | Stores a private key in the row. No read returns it, so the value before cannot be written back. |
+| `settings.cleanSSHPrivateKey` | owner or admin | no | yes | risky | Sets the row's private key to null; the key before cannot be restored. |
+| `settings.updateBuildsConcurrency` | owner or admin | no | yes | reversible | Stores `buildsConcurrency` (1 to 100), which the local build queue reads for each job. |
+| `settings.updateRemoteServersOnly` | owner or admin | yes | yes | risky | Stores `remoteServersOnly`; when set, every workload must name a remote server, so the suite's local deploys stop. |
+| `settings.updateEnforceSSO` | owner or admin | yes | yes | forbidden | Stores `enforceSSO`, which turns password sign-in off for every user. |
+| `settings.reloadServer` | owner or admin | no | yes | risky | Restarts the `dokploy` service. |
+| `settings.updateServer` | owner or admin | no | yes | risky | Moves the `dokploy` service to the latest image, which changes the version the suite is tested on. |
+| `settings.getUpdateData` | any member | no | yes | read | A POST that looks up the latest release; it changes nothing. |
+| `settings.getDokployVersion` | any member | no | yes | read | The version string. |
+| `settings.getReleaseTag` | any member | no | yes | read | The image tag. |
+| `settings.isCloud` | anyone, no key | no | yes | read | Whether the instance is Dokploy Cloud. |
+| `settings.health` | anyone, no key | no | yes | read | A database ping. |
+| `settings.checkInfrastructureHealth` | owner or admin | no | yes | read | Postgres and Traefik health. |
+| `settings.getOpenApiDocument` | any member | no | yes | read | The OpenAPI document the running instance builds from its routers. |
+| `settings.getPostHogConfig` | anyone, no key | no | yes | read | The analytics key for the UI, or null. |
+| `settings.isUserSubscribed` | any member | no | yes | read | Whether the organization has servers or projects. |
+| `settings.getDokployCloudIps` | owner or admin | no | yes | read | Cloud egress addresses; an empty list when self-hosted. |
+| `settings.setupGPU` | owner or admin | no | yes | risky | Installs GPU support on the host and changes the Docker daemon configuration. |
+| `settings.checkGPUStatus` | owner or admin | no | yes | read | Runs read-only GPU and driver checks on the host. |
+| `whitelabeling.get` | any member | no | yes | read | The row's `whitelabelingConfig`, or null without a license. |
+| `whitelabeling.getPublic` | anyone, no key | no | yes | read | The branding fields the sign-in pages use. |
+| `whitelabeling.update` | owner | yes | yes | reversible | Replaces `whitelabelingConfig` whole. Needs a license, so it was not called. |
+| `whitelabeling.reset` | owner | yes | yes | reversible | Writes an all-null `whitelabelingConfig`: an explicit clear. Needs a license, so it was not called. |
+| `settings.updateDockerCleanup` | owner or admin | no | yes | reversible | Without `serverId`, stores `enableDockerCleanup` and schedules or cancels the daily prune at 23:50; nothing is pruned when it is written. With `serverId` it writes that server's row instead. |
+| `settings.updateLogCleanup` | owner or admin | no | yes | reversible | Stores `logCleanupCron` and reschedules the job that trims Traefik's access log and signals Traefik to reopen it; null or an empty string stops the job. |
+| `settings.getLogCleanupStatus` | any member | no | yes | read | `{enabled, cronExpression}` from the row. |
+| `settings.cleanUnusedImages` | owner or admin | no | yes | risky | Prunes Docker images. |
+| `settings.cleanUnusedVolumes` | owner or admin | no | yes | risky | Prunes Docker volumes. |
+| `settings.cleanStoppedContainers` | owner or admin | no | yes | risky | Prunes stopped containers. |
+| `settings.cleanDockerBuilder` | owner or admin | no | yes | risky | Prunes the build cache. |
+| `settings.cleanDockerPrune` | owner or admin | no | yes | risky | Runs `docker system prune` and prunes the build cache. |
+| `settings.cleanAll` | owner or admin | no | yes | risky | Runs every prune in the background. |
+| `settings.cleanAllDeploymentQueue` | owner or admin | no | yes | risky | Drops every queued deployment of every organization. |
+| `settings.getDockerDiskUsage` | member with `docker.read` | no | yes | read | `docker system df`. |
+| `admin.setupMonitoring` | owner or admin | no | yes | risky | Stores `metricsConfig` and creates or updates the `dokploy-monitoring` service with the Docker socket mounted. There is no call that removes it. |
+| `settings.cleanMonitoring` | owner or admin | no | yes | risky | Deletes and recreates the monitoring data directory. |
+| `settings.readStats` | owner or admin | no | no | read | Request statistics from Traefik's access log. Left out of the OpenAPI document. |
+| `settings.readStatsLogs` | owner or admin | no | no | read | Pages of Traefik's access log. Left out of the OpenAPI document. |
+| `server.setupMonitoring` | member with `server.create` | no | yes | risky | Stores a remote server's `metricsConfig` and deploys the monitoring service there. |
+| `server.getServerMetrics` | member with `monitoring.read` | no | yes | read | Fetches metrics from a monitoring endpoint with a token the caller sends. |
+| `settings.readTraefikConfig` | owner or admin | no | yes | read | Traefik's main file `traefik.yml`. Not called: the probes never read it. |
+| `settings.updateTraefikConfig` | owner or admin | no | yes | risky | Replaces `traefik.yml`; Traefik applies it only on its next restart. |
+| `settings.readWebServerTraefikConfig` | owner or admin | no | yes | read | The panel's file `dynamic/dokploy.yml`. Not called: the probes never read it. |
+| `settings.updateWebServerTraefikConfig` | owner or admin | no | yes | risky | Replaces `dynamic/dokploy.yml`, the panel's route. |
+| `settings.readMiddlewareTraefikConfig` | owner or admin | no | yes | read | `dynamic/middlewares.yml`. Not called: the probes read only files they made. |
+| `settings.updateMiddlewareTraefikConfig` | owner or admin | no | yes | risky | Replaces `dynamic/middlewares.yml`, which every application's middlewares live in. |
+| `settings.readDirectories` | member with `traefikFiles.read` | no | yes | read | The tree of file names under the Traefik directory. |
+| `settings.readTraefikFile` | member with `traefikFiles.read` | no | yes | read | Any file under the Traefik directory. Called only on files the probe made. |
+| `settings.updateTraefikFile` | member with `traefikFiles.write` | no | yes | risky | Writes any file under the Traefik directory, `traefik.yml` and `dokploy.yml` included. Called only to make a new `alchemy-test-` file under `dynamic/` whose one router matches an `.invalid` host. |
+| `settings.readTraefikEnv` | owner or admin | no | yes | read | The `dokploy-traefik` container's environment as text, values included. |
+| `settings.writeTraefikEnv` | owner or admin | no | yes | risky | Recreates the Traefik container with a new environment. |
+| `settings.getTraefikPorts` | owner or admin | no | yes | read | Traefik's published ports beyond 80 and 443. |
+| `settings.updateTraefikPorts` | owner or admin | no | yes | risky | Recreates the Traefik container with a new list of extra ports. |
+| `settings.haveTraefikDashboardPortEnabled` | owner or admin | no | yes | read | Whether port 8080 is among Traefik's ports. |
+| `settings.toggleDashboard` | owner or admin | no | yes | risky | Recreates the Traefik container with port 8080 added or removed. |
+| `settings.haveActivateRequests` | any member | no | yes | read | Whether `traefik.yml` has an access log; answers a boolean only. |
+| `settings.toggleRequests` | owner or admin | no | yes | risky | Adds or removes the access log in `traefik.yml`. |
+| `settings.reloadTraefik` | owner or admin | no | yes | risky | Restarts the Traefik container in the background. |
+| `settings.getTraefikOverview` | owner or admin | no | yes | read | Traefik's image, state, start time and version status. |
+| `settings.updateTraefik` | owner or admin | no | yes | risky | Pulls the recommended Traefik image and recreates the container. |
+| `server.getServerTime` | any member | no | yes | read | The Dokploy host's clock and time zone. |
+| `server.publicIp` | any member | no | yes | read | The host's public address, looked up from outside. |
+| `server.security` | member with `server.read` | no | yes | read | Runs an audit of UFW, SSH, fail2ban and unattended upgrades on a remote server. |
+| `server.update` | member with `server.create` | no | yes | risky | Rewrites a remote server's row, its SSH address, port, user and key among them, and its cleanup schedule. |
+| `server.updateBuildsConcurrency` | member with `server.create` | no | yes | reversible | Stores a remote server's `buildsConcurrency`. The instance has no remote server, so it was not called. |
+| `serverSecurity.fail2banStatus` | member with `server.read` | no | yes | read | fail2ban's state and jails on a remote server, over SSH. |
+| `serverSecurity.sshSecurity` | member with `server.read` | no | yes | read | sshd settings and authorized keys on a remote server, over SSH. |
+| `serverSecurity.exposedPorts` | member with `server.read` | no | yes | read | Listening ports on a remote server, over SSH. |
+| `serverSecurity.pendingUpdates` | member with `server.read` | no | yes | read | Pending OS updates on a remote server, over SSH. |
+| `serverSecurity.activity` | member with `server.read` | no | yes | read | Sessions and recent logins on a remote server, over SSH. |
+| `serverSecurity.configureFail2ban` | member with `server.create` | no | yes | risky | Rewrites fail2ban's SSH jail on a remote server. |
+| `serverSecurity.setFail2banEnabled` | member with `server.create` | no | yes | risky | Starts or stops fail2ban on a remote server. |
+| `serverSecurity.banIp` | member with `server.create` | no | yes | risky | Bans an address on a remote server. |
+| `serverSecurity.unbanIp` | member with `server.create` | no | yes | risky | Lifts a ban on a remote server. |
+| `serverSecurity.updateSshSettings` | member with `server.create` | no | yes | risky | Rewrites sshd's password, root login and retry settings on a remote server and reloads sshd; the server reverts the change by itself when Dokploy cannot connect again. |
+| `serverSecurity.removeAuthorizedKey` | member with `server.create` | no | yes | risky | Removes a key from a remote server's `authorized_keys`. Dokploy refuses its own key, but an operator's key can go. |
+| `serverSecurity.disconnectSession` | member with `server.create` | no | yes | risky | Kills an SSH session on a remote server and can ban its address. |
