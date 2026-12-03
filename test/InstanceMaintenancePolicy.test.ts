@@ -770,7 +770,7 @@ describe("InstanceMaintenancePolicy convergence", () => {
     }),
   );
 
-  test.provider("clears the log cleanup with null, and checks the scheduled job", () =>
+  test.provider("clears the log cleanup with null, and checks the log cleanup status", () =>
     Effect.gen(function* () {
       fake.reset();
       const stack = yield* claimed;
@@ -1015,6 +1015,9 @@ describe("InstanceMaintenancePolicy drift and destroy", () => {
       fake.reset();
       const stack = yield* claimed;
       yield* stack.deploy(declare({ logCleanupCron: "17 3 * * 1" }));
+      // A write elsewhere moves only the row's timestamp.
+      fake.row.updatedAt += 60;
+      expect((yield* detect(stack)).resources[ADDRESS.fqn]?.action).toBe("unchanged");
       fake.row.enableDockerCleanup = false;
       expect((yield* detect(stack)).resources[ADDRESS.fqn]?.action).toBe("unchanged");
       fake.row.logCleanupCron = "0 1 * * *";
@@ -1077,13 +1080,17 @@ describe("InstanceMaintenancePolicy drift and destroy", () => {
     }),
   );
 
-  test.provider("a retained policy is forgotten without a write", () =>
+  test.provider("a retained policy is forgotten without a write, and its setting stays", () =>
     Effect.gen(function* () {
       fake.reset();
       const stack = scratch();
       yield* stack.deploy(declare().pipe(adopt(true), RemovalPolicy.retain()));
+      yield* stack.deploy(declare({ enableDockerCleanup: false }).pipe(RemovalPolicy.retain()));
+      fake.sent.length = 0;
       yield* stack.destroy();
       expect(writes()).toEqual([]);
+      expect(fake.row.enableDockerCleanup).toBe(false);
+      expect(yield* recorded(stack)).toBeUndefined();
     }),
   );
 });
@@ -1206,7 +1213,7 @@ describe("InstanceMaintenancePolicy props", () => {
 
 describe("InstanceMaintenancePolicy telemetry", () => {
   test.provider(
-    "keeps the metrics token and a hidden schedule out of state, errors, logs and spans",
+    "keeps the metrics token and a hidden schedule out of state, drift results, errors, logs and spans",
     () =>
       Effect.gen(function* () {
         fake.reset();
@@ -1228,12 +1235,19 @@ describe("InstanceMaintenancePolicy telemetry", () => {
         );
         fake.row.logCleanupCron = `hidden ${METRICS_CANARY}`;
         const policy = yield* telemetry(stack.deploy(declare({ logCleanupCron: "17 3 * * 1" })));
+        fake.row.logCleanupCron = `hidden ${METRICS_CANARY}`;
+        const detected = yield* telemetry(detect(stack));
+        expect(detected.resources[ADDRESS.fqn]?.action).toBe("drifted");
+        const persisted = yield* recorded(stack);
+        expect(persisted?.attr).toEqual({ ...claimAttributes, logCleanupCron: "17 3 * * 1" });
         const found = yield* telemetry(
           Effect.flatMap(providerOf(), (provider) => provider.lookup!({})).pipe(direct()),
         );
         yield* telemetry(stack.destroy());
         for (const text of [
           JSON.stringify(policy),
+          JSON.stringify(detected),
+          JSON.stringify(persisted),
           JSON.stringify(found),
           JSON.stringify(lostError),
           String(lostError.message),
