@@ -1,0 +1,34 @@
+{
+  "operation": "deployment.readLogs",
+  "variant": "upload-fails",
+  "method": "GET",
+  "path": "/api/deployment.readLogs",
+  "request": {
+    "deploymentId": "4kfg1n2JXMrw7Mp4U_F5Z"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1080,
+  "kept": ["$"],
+  "sample": {
+    "lines": 26,
+    "buildCompleted": true,
+    "buildFailed": false,
+    "dockerignoreLoaded": true,
+    "transfers": ["dockerfile 632B", "context 61B", "context 1.05MB"],
+    "cachedSteps": 2,
+    "baseLayersExtracted": false
+  },
+  "fields": {
+    "$": "object",
+    "$.lines": "number",
+    "$.buildCompleted": "boolean",
+    "$.buildFailed": "boolean",
+    "$.dockerignoreLoaded": "boolean",
+    "$.transfers": "array",
+    "$.transfers[]": "string",
+    "$.cachedSteps": "number",
+    "$.baseLayersExtracted": "boolean"
+  }
+}

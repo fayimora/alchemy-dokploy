@@ -1,0 +1,13 @@
+{
+  "labelIsArchiveHash": true,
+  "imageIdFull": true,
+  "containerIdFull": true,
+  "ownerLabelIsApplication": true,
+  "serviceNameIsAppName": true,
+  "containerServiceIsResolvedService": true,
+  "taskSpecServiceIsContainerService": true,
+  "oneRunningTaskIsContainerTask": true,
+  "taskForceUpdateIsServiceForceUpdate": true,
+  "serviceHealthCheckOverride": false,
+  "restartCount": 0
+}

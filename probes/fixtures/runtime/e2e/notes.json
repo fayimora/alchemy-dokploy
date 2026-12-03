@@ -1,0 +1,106 @@
+{
+  "part": "e2e",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "F1",
+      "question": "Does the generated archive build on the server (its Dockerfile, the `.dockerignore` that denies `*` then allows `!payload/...`, the pinned Node image), does the bundle start as the `node` user, and how long is a cold build?",
+      "answer": "Yes: row `done`, build completed; `COPY payload/index.mjs` found its file, so `!payload/index.mjs` re-included it after `*`. The process runs as `node`. The first build of A took 0.7 s (row start to end), the row was `done` 1.1 s after the upload; base layers extracted: no.",
+      "basis": "live",
+      "evidence": "`application.dropDeployment` answered `true` after 1 HTTP request(s) and made one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`e2e/deployment.all.upload-a-first-sighting.json`, `e2e/deployment.all.upload-a-finished.json`); build completed: yes, failed: no, `.dockerignore` loaded: yes, transfers `dockerfile 632B`, `context 61B`, `context 1.05MB`, 2 step(s) `CACHED`, base layers extracted: no (`e2e/deployment.readLogs.upload-a.json`); report `e2e/report.upload-a.json`; archives `e2e/archives.json`."
+    },
+    {
+      "id": "F2",
+      "question": "Does the container inspect show the bundle label equal to the archive's hash and a full image id, and do the task, container and service ids join?",
+      "answer": "Yes: the label equals the hash, the image id is `sha256:` and 64 hex, the container id is full, the owner label is the application id, the container's service id is the service `resolveService` finds, the task spec names that service with the same ForceUpdate, and the one running task is the container's.",
+      "basis": "live",
+      "evidence": "labelIsArchiveHash `true`, imageIdFull `true`, containerIdFull `true`, ownerLabelIsApplication `true`, serviceNameIsAppName `true`, containerServiceIsResolvedService `true`, taskSpecServiceIsContainerService `true`, oneRunningTaskIsContainerTask `true`, taskForceUpdateIsServiceForceUpdate `true` (`e2e/join.upload-a.json`)."
+    },
+    {
+      "id": "F3",
+      "question": "Does `State.Health` appear and reach `healthy`, does Swarm honour the image HEALTHCHECK with no `healthCheckSwarm` (does a task stay `starting` until healthy), and how long from row `done` to healthy?",
+      "answer": "Health seen: `starting`, `healthy`; healthy 5.5 s after row `done`. Task states while health read `starting`: `starting`; health whenever a task read `running`: `healthy`. The service spec overrides the health check: no; `healthCheckSwarm` set: no.",
+      "basis": "live",
+      "evidence": "0.7 s: containers none, tasks starting, update none, app done, HTTP 502; 2.3 s: containers A starting, tasks starting, update none, app done, HTTP 502; 5.5 s: containers A healthy, tasks starting, update none, app done, HTTP 502; 6.6 s: containers A healthy, tasks running, update none, app done, HTTP -1; 14.2 s: containers A healthy, tasks running, update none, app done, HTTP 200 e2e-version-a (`e2e/times.upload-a.json`, `e2e/join.upload-a.json`)."
+    },
+    {
+      "id": "F3-unhealthy",
+      "question": "Is a running task whose image health check fails replaced?",
+      "answer": "Yes: health read `healthy`, `unhealthy`; `unhealthy` after 14.5 s, the container gone after 16.6 s (exit code `0`), a new healthy container of the same image after 27.6 s; HTTP statuses 200, 502.",
+      "basis": "live",
+      "evidence": "0.0 s: containers B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-b; 14.5 s: containers B unhealthy, tasks running, update completed, app done, HTTP 200 e2e-version-b; 16.6 s: containers none, tasks none, update completed, app done, HTTP 502; 22.2 s: containers B starting, tasks starting, update completed, app done, HTTP 502; 27.6 s: containers B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-b (`e2e/times.unhealthy.json`)."
+    },
+    {
+      "id": "F4",
+      "question": "A 200 through Traefik with the Host header: the version route's answer and the time from row `done` to the first 200.",
+      "answer": "`e2e-version-a` after 14.2 s; served before the container was healthy: no.",
+      "basis": "live",
+      "evidence": "http://127.0.0.1:13080/ with Host: alchemy-test-runtime-<suffix>.invalid, path `/` (`e2e/report.upload-a.json`, `e2e/times.upload-a.json`)."
+    },
+    {
+      "id": "F5",
+      "question": "A second archive that changes only the version string: the old container's exit time with the bootstrap handling SIGTERM, the label and image id change, and when Swarm's update reads completed.",
+      "answer": "The old container exited with code `1` 9.6 s after B's first passing health check kept (server clock; 14.8 s after B started); the probe last saw it running 15.3 s and last served by it 15.3 s after row `done`. Label changed: yes, image id changed: yes. Update `completed` 4.5 s before the old container exited and 11.6 s after the update started; the probe first read `completed` 11.2 s after row `done`.",
+      "basis": "live",
+      "evidence": "0.3 s: containers A healthy, tasks preparing + running, update updating, app done, HTTP 200 e2e-version-a; 2.3 s: containers A healthy + B starting, tasks running + starting, update updating, app done, HTTP 200 e2e-version-a; 6.2 s: containers A healthy + B healthy, tasks running, update updating, app done, HTTP 200 e2e-version-a; 11.2 s: containers A healthy + B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-a; 15.3 s: containers A unhealthy + B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-a; 16.6 s: containers B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-b (`e2e/times.upload-b.json`, `e2e/docker.getConfig.upload-b.json`)."
+    },
+    {
+      "id": "F6",
+      "question": "A third upload of the second archive's exact bytes: is the label the same, the image id the same, and does the container restart?",
+      "answer": "Label same: yes; image id same: yes; container replaced: yes, new process: yes (2 build step(s) cached).",
+      "basis": "live",
+      "evidence": "`application.dropDeployment` answered `true` after 1 HTTP request(s) and made one new row (1 unseen at first sight) after 0.6 s, title `Manual deployment`, status `running` then `done`, final after 1.3 s (`e2e/deployment.all.re-upload-b-first-sighting.json`, `e2e/deployment.all.re-upload-b-finished.json`); 0.4 s: containers B healthy, tasks preparing + running, update updating, app done, HTTP 200 e2e-version-b; 2.2 s: containers B healthy + B starting, tasks running + starting, update updating, app done, HTTP 200 e2e-version-b; 6.0 s: containers B healthy + B healthy, tasks running, update updating, app done, HTTP 200 e2e-version-b; 8.6 s: containers B healthy + B unhealthy, tasks running, update updating, app done, HTTP 200 e2e-version-b; 9.9 s: containers B healthy, tasks running, update updating, app done, HTTP 200 e2e-version-b; 11.0 s: containers B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-b (`e2e/times.re-upload-b.json`)."
+    },
+    {
+      "id": "F7",
+      "question": "An archive whose program exits at once: what health, task state, Swarm update state and the row say over 60 s, and does the previous container keep serving?",
+      "answer": "Row `done`; a failing container seen running: no, its health none; running-task states `starting`, `running`, 1 failed task(s) listed at the end; update states `rollback_started`, `rollback_completed`; `applicationStatus` `done`. The previous container kept running: yes, kept serving B: yes. The rolled-back service names the image by the application's tag, not a digest: yes; when that container's health check then failed, its replacements ran `fail`, failed tasks went from 1 to 4, no healthy replacement in 60 s, HTTP statuses 200, 502.",
+      "basis": "live",
+      "evidence": "0.4 s: containers B healthy, tasks running + starting, update rollback_started, app done, HTTP 200 e2e-version-b; 2.1 s: containers B healthy, tasks running (1 failed), update rollback_started, app done, HTTP 200 e2e-version-b; 6.5 s: containers B healthy, tasks running (1 failed), update rollback_completed, app done, HTTP 200 e2e-version-b (`e2e/times.upload-fails.json`). After the rollback: 0.0 s: containers B healthy, tasks running (1 failed), update rollback_completed, app done, HTTP 200 e2e-version-b; 11.5 s: containers B unhealthy, tasks running (1 failed), update rollback_completed, app done, HTTP 200 e2e-version-b; 14.6 s: containers none, tasks none (1 failed), update rollback_completed, app done, HTTP 502; 19.0 s: containers none, tasks starting (1 failed), update rollback_completed, app done, HTTP 502; 19.9 s: containers none, tasks none (2 failed), update rollback_completed, app done, HTTP 502; 25.2 s: containers none, tasks none (3 failed), update rollback_completed, app done, HTTP 502; 26.2 s: containers none, tasks none (2 failed), update rollback_completed, app done, HTTP 502; 30.5 s: containers fail unhealthy, tasks starting (2 failed), update rollback_completed, app done, HTTP 502; 31.6 s: containers none, tasks none (3 failed), update rollback_completed, app done, HTTP 502; 36.0 s: containers none, tasks ready (3 failed), update rollback_completed, app done, HTTP 502; 36.9 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502; 42.2 s: containers none, tasks none (5 failed), update rollback_completed, app done, HTTP 502; 43.1 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502; 47.6 s: containers fail unhealthy, tasks starting (4 failed), update rollback_completed, app done, HTTP 502; 48.6 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502; 53.0 s: containers none, tasks ready (4 failed), update rollback_completed, app done, HTTP 502; 53.9 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502; 59.1 s: containers fail unhealthy, tasks starting (4 failed), update rollback_completed, app done, HTTP 502; 60.2 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502 (`e2e/times.after-rollback.json`)."
+    },
+    {
+      "id": "F8",
+      "question": "With `createEnvFile` false and one `canary-` env var, does the program see the variable, and does `/app/.env` or any `.env` under its working directory exist?",
+      "answer": "Variable `present`; `/app/.env` exists: no; `.env` files under the working directory `/app`: `0`.",
+      "basis": "live",
+      "evidence": "`createEnvFile` at create `true`, after `application.update` `false`, env read back as sent: yes (`e2e/application.serviceDetail.configured.json`); report `e2e/report.upload-a.json`."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Generated Service archive",
+      "items": [
+        {
+          "topic": "The archives",
+          "evidence": "Built by `bundleServiceProgram` from `probes/runtime-service/version-a.ts`, `version-b.ts` and `fails.ts`. A: `.dockerignore` (21 bytes), `Dockerfile` (593 bytes), `payload/index.mjs` (1048804 bytes); ZIP 263692 bytes; 244 modules; bundled in 0.9 s. B: `.dockerignore` (21 bytes), `Dockerfile` (593 bytes), `payload/index.mjs` (1048746 bytes); ZIP 263668 bytes; 244 modules; bundled in 0.5 s. fail: `.dockerignore` (21 bytes), `Dockerfile` (593 bytes), `payload/index.mjs` (1046959 bytes); ZIP 262948 bytes; 243 modules; bundled in 0.4 s. Three distinct hashes: yes; an SDK module in a bundle: no; the base image is the one the earlier parts built: yes (`e2e/archives.json`)."
+        },
+        {
+          "topic": "Upload A",
+          "evidence": "`createEnvFile` `false` through `application.update` before the upload (`e2e/application.serviceDetail.configured.json`). `application.dropDeployment` answered `true` after 1 HTTP request(s) and made one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`e2e/deployment.all.upload-a-first-sighting.json`, `e2e/deployment.all.upload-a-finished.json`); build completed: yes, failed: no, `.dockerignore` loaded: yes, transfers `dockerfile 632B`, `context 61B`, `context 1.05MB`, 2 step(s) `CACHED`, base layers extracted: no (`e2e/deployment.readLogs.upload-a.json`). Afterwards `sourceType` `drop`, `createEnvFile` `false`. From the row's end: 0.7 s: containers none, tasks starting, update none, app done, HTTP 502; 2.3 s: containers A starting, tasks starting, update none, app done, HTTP 502; 5.5 s: containers A healthy, tasks starting, update none, app done, HTTP 502; 6.6 s: containers A healthy, tasks running, update none, app done, HTTP -1; 14.2 s: containers A healthy, tasks running, update none, app done, HTTP 200 e2e-version-a (`e2e/times.upload-a.json`)."
+        },
+        {
+          "topic": "Upload B",
+          "evidence": "`application.dropDeployment` answered `true` after 1 HTTP request(s) and made one new row (1 unseen at first sight) after 1.2 s, title `Manual deployment`, status `running` then `done`, final after 1.9 s (`e2e/deployment.all.upload-b-first-sighting.json`, `e2e/deployment.all.upload-b-finished.json`); build completed: yes, failed: no, `.dockerignore` loaded: yes, transfers `dockerfile 632B`, `context 61B`, `context 1.05MB`, 2 step(s) `CACHED`, base layers extracted: no (`e2e/deployment.readLogs.upload-b.json`). From the row's end: 0.3 s: containers A healthy, tasks preparing + running, update updating, app done, HTTP 200 e2e-version-a; 2.3 s: containers A healthy + B starting, tasks running + starting, update updating, app done, HTTP 200 e2e-version-a; 6.2 s: containers A healthy + B healthy, tasks running, update updating, app done, HTTP 200 e2e-version-a; 11.2 s: containers A healthy + B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-a; 15.3 s: containers A unhealthy + B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-a; 16.6 s: containers B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-b. Swarm update `completed` (`e2e/docker.getConfig.upload-b.json`; `e2e/times.upload-b.json`)."
+        },
+        {
+          "topic": "B's bytes again",
+          "evidence": "`application.dropDeployment` answered `true` after 1 HTTP request(s) and made one new row (1 unseen at first sight) after 0.6 s, title `Manual deployment`, status `running` then `done`, final after 1.3 s (`e2e/deployment.all.re-upload-b-first-sighting.json`, `e2e/deployment.all.re-upload-b-finished.json`); build completed: yes, failed: no, `.dockerignore` loaded: yes, transfers `dockerfile 632B`, `context 61B`, `context 1.05MB`, 2 step(s) `CACHED`, base layers extracted: no (`e2e/deployment.readLogs.re-upload-b.json`). From the row's end: 0.4 s: containers B healthy, tasks preparing + running, update updating, app done, HTTP 200 e2e-version-b; 2.2 s: containers B healthy + B starting, tasks running + starting, update updating, app done, HTTP 200 e2e-version-b; 6.0 s: containers B healthy + B healthy, tasks running, update updating, app done, HTTP 200 e2e-version-b; 8.6 s: containers B healthy + B unhealthy, tasks running, update updating, app done, HTTP 200 e2e-version-b; 9.9 s: containers B healthy, tasks running, update updating, app done, HTTP 200 e2e-version-b; 11.0 s: containers B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-b (`e2e/times.re-upload-b.json`)."
+        },
+        {
+          "topic": "A running process whose health check fails",
+          "evidence": "`/close-listener` closed the listening socket of the B container (answer 200); from then: 0.0 s: containers B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-b; 14.5 s: containers B unhealthy, tasks running, update completed, app done, HTTP 200 e2e-version-b; 16.6 s: containers none, tasks none, update completed, app done, HTTP 502; 22.2 s: containers B starting, tasks starting, update completed, app done, HTTP 502; 27.6 s: containers B healthy, tasks running, update completed, app done, HTTP 200 e2e-version-b (`e2e/times.unhealthy.json`)."
+        },
+        {
+          "topic": "An archive whose program fails at startup",
+          "evidence": "`application.dropDeployment` answered `true` after 1 HTTP request(s) and made one new row (1 unseen at first sight) after 0.7 s, title `Manual deployment`, status `running` then `done`, final after 1.4 s (`e2e/deployment.all.upload-fails-first-sighting.json`, `e2e/deployment.all.upload-fails-finished.json`); build completed: yes, failed: no, `.dockerignore` loaded: yes, transfers `dockerfile 632B`, `context 61B`, `context 1.05MB`, 2 step(s) `CACHED`, base layers extracted: no (`e2e/deployment.readLogs.upload-fails.json`). Over 60 s from the row's end: 0.4 s: containers B healthy, tasks running + starting, update rollback_started, app done, HTTP 200 e2e-version-b; 2.1 s: containers B healthy, tasks running (1 failed), update rollback_started, app done, HTTP 200 e2e-version-b; 6.5 s: containers B healthy, tasks running (1 failed), update rollback_completed, app done, HTTP 200 e2e-version-b (`e2e/docker.getConfig.upload-fails.json`; `e2e/times.upload-fails.json`)."
+        },
+        {
+          "topic": "The surviving container's health check fails after the rollback",
+          "evidence": "After the rollback the service image names the application: yes, pinned by digest: no. `/close-listener` on the B container that kept serving (answer 200); from then: 0.0 s: containers B healthy, tasks running (1 failed), update rollback_completed, app done, HTTP 200 e2e-version-b; 11.5 s: containers B unhealthy, tasks running (1 failed), update rollback_completed, app done, HTTP 200 e2e-version-b; 14.6 s: containers none, tasks none (1 failed), update rollback_completed, app done, HTTP 502; 19.0 s: containers none, tasks starting (1 failed), update rollback_completed, app done, HTTP 502; 19.9 s: containers none, tasks none (2 failed), update rollback_completed, app done, HTTP 502; 25.2 s: containers none, tasks none (3 failed), update rollback_completed, app done, HTTP 502; 26.2 s: containers none, tasks none (2 failed), update rollback_completed, app done, HTTP 502; 30.5 s: containers fail unhealthy, tasks starting (2 failed), update rollback_completed, app done, HTTP 502; 31.6 s: containers none, tasks none (3 failed), update rollback_completed, app done, HTTP 502; 36.0 s: containers none, tasks ready (3 failed), update rollback_completed, app done, HTTP 502; 36.9 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502; 42.2 s: containers none, tasks none (5 failed), update rollback_completed, app done, HTTP 502; 43.1 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502; 47.6 s: containers fail unhealthy, tasks starting (4 failed), update rollback_completed, app done, HTTP 502; 48.6 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502; 53.0 s: containers none, tasks ready (4 failed), update rollback_completed, app done, HTTP 502; 53.9 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502; 59.1 s: containers fail unhealthy, tasks starting (4 failed), update rollback_completed, app done, HTTP 502; 60.2 s: containers none, tasks none (4 failed), update rollback_completed, app done, HTTP 502 (`e2e/times.after-rollback.json`)."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` and `tag.all` list 0 and 0 `alchemy-test-` row(s) (`e2e/project.all.after-cleanup.json`, `e2e/tag.all.after-cleanup.json`); ids still in the ledger: 0. The final sweep removed 1 application(s), 3 image(s), 1 project(s). The admin key still reads `user.get` in its organization: yes. Base images in `dockerImage.getImages`: none; an image a build pulls with `FROM` stays in BuildKit's cache, which the API does not list and this probe does not touch."
+}

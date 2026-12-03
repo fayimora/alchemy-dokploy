@@ -1,0 +1,16 @@
+{
+  "files": [".dockerignore", "Dockerfile", "payload/index.mjs"],
+  "hashesDistinct": true,
+  "archiveBytes": [263692, 263668, 262948],
+  "payloadBytes": [1048804, 1048746, 1046959],
+  "modules": [244, 244, 243],
+  "sdkInBundle": false,
+  "baseImageIsProbeImage": true,
+  "healthCheck": {
+    "intervalSeconds": 5,
+    "timeoutSeconds": 3,
+    "startPeriodSeconds": 15,
+    "retries": 3
+  },
+  "bundleMs": [889, 459, 403]
+}

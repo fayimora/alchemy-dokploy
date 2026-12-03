@@ -1,0 +1,13 @@
+{
+  "closeAnswer": 200,
+  "victimHealthSeen": ["healthy", "unhealthy"],
+  "toUnhealthyMs": 14491,
+  "toVictimGoneMs": 16616,
+  "toReplacementHealthyMs": 27579,
+  "victimExitCode": 0,
+  "victimStatus": "exited",
+  "replacementSameImage": true,
+  "httpStatusesSeen": [200, 502],
+  "failedTasksAtEnd": 0,
+  "updateStateAtEnd": "completed"
+}

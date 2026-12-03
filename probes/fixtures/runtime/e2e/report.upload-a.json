@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "version": "e2e-version-a",
+  "user": "node",
+  "canary": "present",
+  "appDotenv": false,
+  "cwd": "/app",
+  "dotenvUnderCwd": 0
+}

@@ -1,0 +1,11 @@
+{
+  "createEnvFileAtCreate": true,
+  "createEnvFile": false,
+  "buildType": "dockerfile",
+  "dockerfile": "Dockerfile",
+  "envAsSent": true,
+  "hasHealthCheckSwarm": false,
+  "hasBuildArgs": false,
+  "hasBuildSecrets": false,
+  "updateRequests": 1
+}

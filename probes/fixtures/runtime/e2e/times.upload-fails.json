@@ -1,0 +1,16 @@
+{
+  "rowStatus": "done",
+  "uploadToRowDoneMs": 1377,
+  "failContainerSeen": false,
+  "failHealthSeen": [],
+  "taskStatesSeen": ["starting", "running"],
+  "failedTasksAtEnd": 1,
+  "updateStatesSeen": ["rollback_started", "rollback_completed"],
+  "applicationStatusesSeen": ["done"],
+  "previousKeptRunning": true,
+  "previousKeptServing": true,
+  "lastServedBMs": 60786,
+  "httpStatusesSeen": [200],
+  "serverUpdateState": "rollback_completed",
+  "samples": 59
+}
