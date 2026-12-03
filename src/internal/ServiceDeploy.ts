@@ -523,17 +523,34 @@ export interface DriftObservation {
 }
 
 /**
+ * How far a drift reading goes. Without readable running containers the
+ * bundle and image cannot be compared, so no drift there is not a clean
+ * reading.
+ */
+export type DriftCoverage =
+  | { readonly _tag: "Verified" }
+  | { readonly _tag: "Unverified"; readonly reason: "containers-unreadable" | "no-containers" };
+
+/** What {@link driftOf} found, and whether the containers were there to compare. */
+export interface DriftReport {
+  readonly drift: ReadonlyArray<ServiceDrift>;
+  readonly restarted: boolean;
+  readonly coverage: DriftCoverage;
+}
+
+/**
  * How the application moved on from `proof`: another service or
  * `ForceUpdate`, a deployment row newer than the proof's or a job queued,
  * a running container with another bundle label or image id. `restarted`
  * says the tasks or containers were replaced or restarted since, which a
  * plan reports without counting it as drift. An empty or unread container
- * list proves neither.
+ * list proves neither, and makes the report `Unverified`: a drift it
+ * names still holds, but its absence says nothing about what runs.
  */
 export const driftOf = (
   proof: ServiceProof & { readonly applicationId: string },
   observation: DriftObservation,
-): { readonly drift: ReadonlyArray<ServiceDrift>; readonly restarted: boolean } => {
+): DriftReport => {
   const drift: Array<ServiceDrift> = [];
   const { service, containers } = observation;
   if (service === undefined || service.id !== proof.serviceId) drift.push("service");
@@ -553,5 +570,11 @@ export const driftOf = (
       container.restartCount > 0 ||
       (container.taskId !== undefined && !proof.taskIds.includes(container.taskId)),
   );
-  return { drift, restarted };
+  const coverage: DriftCoverage =
+    containers === undefined
+      ? { _tag: "Unverified", reason: "containers-unreadable" }
+      : containers.length === 0
+        ? { _tag: "Unverified", reason: "no-containers" }
+        : { _tag: "Verified" };
+  return { drift, restarted, coverage };
 };

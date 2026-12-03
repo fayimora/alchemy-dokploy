@@ -816,16 +816,38 @@ describe("drift", () => {
   };
 
   it("is none for what the proof saw", () => {
-    expect(driftOf(proof, now)).toEqual({ drift: [], restarted: false });
+    expect(driftOf(proof, now)).toEqual({
+      drift: [],
+      restarted: false,
+      coverage: { _tag: "Verified" },
+    });
+  });
+
+  it("is unverified, not clean, when the containers are unreadable or none run", () => {
+    expect(driftOf(proof, { ...now, containers: undefined })).toEqual({
+      drift: [],
+      restarted: false,
+      coverage: { _tag: "Unverified", reason: "containers-unreadable" },
+    });
+    expect(driftOf(proof, { ...now, containers: [] })).toEqual({
+      drift: [],
+      restarted: false,
+      coverage: { _tag: "Unverified", reason: "no-containers" },
+    });
+    // What it could compare still counts.
+    expect(driftOf(proof, { ...now, service: undefined, containers: [] })).toMatchObject({
+      drift: ["service"],
+      coverage: { _tag: "Unverified", reason: "no-containers" },
+    });
   });
 
   it("is not new task or container ids alone, which it reports as a restart", () => {
     expect(
       driftOf(proof, { ...now, containers: [container("t2", B, IMAGE_B, { id: "c".repeat(64) })] }),
-    ).toEqual({ drift: [], restarted: true });
+    ).toMatchObject({ drift: [], restarted: true, coverage: { _tag: "Verified" } });
     expect(
       driftOf(proof, { ...now, containers: [container("t1", B, IMAGE_B, { restartCount: 2 })] }),
-    ).toEqual({ drift: [], restarted: true });
+    ).toMatchObject({ drift: [], restarted: true, coverage: { _tag: "Verified" } });
   });
 
   it("compares the service, ForceUpdate, rows and jobs, bundle label and image id", () => {
