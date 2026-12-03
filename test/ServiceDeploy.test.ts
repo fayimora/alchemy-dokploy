@@ -213,6 +213,8 @@ const scripted = (
     readonly answer?: "sent" | "unknown";
     readonly refuseContainers?: boolean;
     readonly unverifiable?: boolean;
+    /** Whether a read, or the upload once recorded, never answers, given the seconds since the upload. */
+    readonly stall?: (read: "rows" | "containers" | "upload", since: number | undefined) => boolean;
   } = {},
 ) => {
   let start: number | undefined;
@@ -226,8 +228,19 @@ const scripted = (
     return world(sent === undefined ? undefined : at - sent, at);
   });
   const specs = new Map([spec("t0", 4), spec("t1", 5)].map((item) => [item.taskId, item] as const));
+  const gate = <A, E>(read: "rows" | "containers" | "upload", answer: Effect.Effect<A, E>) =>
+    Effect.flatMap(now, (at) => {
+      const sent = uploads[0];
+      return options.stall?.(read, sent === undefined ? undefined : at - sent) === true
+        ? Effect.never
+        : answer;
+    });
   const reads: ServiceReads<RolloutUnverifiable> = {
-    rows: () => Effect.map(frame, (f) => f.rows),
+    rows: () =>
+      gate(
+        "rows",
+        Effect.map(frame, (f) => f.rows),
+      ),
     queue: () => Effect.map(frame, (f) => f.jobs),
     service: () =>
       Effect.map(frame, (f) =>
@@ -242,15 +255,18 @@ const scripted = (
     containers: () =>
       options.refuseContainers === true
         ? Effect.fail(new RolloutUnverifiable({ operation: "docker.getContainersByAppLabel" }))
-        : Effect.map(frame, (f) => [
-            ...f.containers.map((item) => item.taskId!),
-            ...(f.vanished ?? []),
-          ]),
+        : gate(
+            "containers",
+            Effect.map(frame, (f) => [
+              ...f.containers.map((item) => item.taskId!),
+              ...(f.vanished ?? []),
+            ]),
+          ),
     inspect: (id) => Effect.map(frame, (f) => f.containers.find((item) => item.taskId === id)),
     upload: () =>
-      Effect.map(now, (at) => {
+      Effect.flatMap(now, (at) => {
         uploads.push(at);
-        return options.answer ?? ("sent" as const);
+        return gate("upload", Effect.succeed(options.answer ?? ("sent" as const)));
       }),
   };
   return { reads, uploads, now };
@@ -289,6 +305,27 @@ const run = (script: ReturnType<typeof scripted>, change: Partial<UploadInput<st
     yield* TestClock.adjust("2 hours");
     const exit = yield* Fiber.join(fiber);
     return { exit, journal };
+  });
+
+/** Like {@link run}, with the seconds on the test clock when the rollout ended, also on a failure. */
+const runToEnd = (script: ReturnType<typeof scripted>, change: Partial<UploadInput<string>>) =>
+  Effect.gen(function* () {
+    const journal: Array<string> = [];
+    let at: number | undefined;
+    const fiber = yield* Effect.forkChild(
+      Effect.exit(
+        uploadRollout(script.reads, inputOf(journal, change)).pipe(
+          Effect.ensuring(
+            Effect.map(script.now, (ended) => {
+              at = ended;
+            }),
+          ),
+        ),
+      ),
+    );
+    yield* TestClock.adjust("2 hours");
+    const exit = yield* Fiber.join(fiber);
+    return { exit, journal, at: at! };
   });
 
 const failureOf = <A, E>(exit: Exit.Exit<A, E>) =>
@@ -653,6 +690,55 @@ describe("uploadRollout", () => {
         deploymentId: undefined,
         codeObserved: false,
       });
+      expect(script.uploads).toHaveLength(1);
+    }),
+  );
+
+  it.effect("cuts a container read off at the rollout deadline, counted from the row", () =>
+    Effect.gen(function* () {
+      // The row is first listed a second after the upload.
+      const script = scripted(uploadWorld(), {
+        stall: (read, since) => read === "containers" && since !== undefined && since >= 3,
+      });
+      const { exit, journal, at } = yield* runToEnd(script, { timeout: "2 minutes" });
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "Dokploy.DeploymentTimedOut",
+        phase: "verifying",
+        deploymentId: "d1",
+      });
+      expect(at - script.uploads[0]!).toBeGreaterThanOrEqual(120);
+      expect(at - script.uploads[0]!).toBeLessThanOrEqual(122);
+      expect(script.uploads).toHaveLength(1);
+      expect(journal).not.toContain("beforeSuccess");
+    }),
+  );
+
+  it.effect("cuts a read before the upload off at the queue deadline, and uploads nothing", () =>
+    Effect.gen(function* () {
+      const script = scripted(uploadWorld(), {
+        stall: (read, since) => read === "rows" && since === undefined,
+      });
+      const { exit, journal, at } = yield* runToEnd(script, { queueTimeout: "1 minute" });
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "Dokploy.DeploymentTimedOut",
+        phase: "draining",
+      });
+      expect(at).toBe(60);
+      expect(script.uploads).toHaveLength(0);
+      expect(journal).toEqual([]);
+    }),
+  );
+
+  it.effect("takes an upload cut off at the queue deadline as possibly sent, never again", () =>
+    Effect.gen(function* () {
+      const script = scripted(uploadWorld(), { stall: (read) => read === "upload" });
+      const { exit, at } = yield* runToEnd(script, { queueTimeout: "1 minute" });
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "Dokploy.ServiceUploadUnconfirmed",
+        deploymentId: undefined,
+        codeObserved: false,
+      });
+      expect(at).toBe(60);
       expect(script.uploads).toHaveLength(1);
     }),
   );

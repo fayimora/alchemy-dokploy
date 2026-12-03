@@ -1,24 +1,28 @@
 import type { DokployOpContext } from "@distilled.cloud/dokploy";
-import { Data, Duration, Effect, Redacted } from "effect";
+import { Clock, Data, Duration, Effect, Redacted } from "effect";
 import * as ApplicationApi from "../api/application.ts";
 import type { DeploymentRow, DeploymentStatus, QueueJob } from "../api/deployment.ts";
 import * as DockerApi from "../api/docker.ts";
 import { ServiceUnverifiable, type Service, type ServiceContainer } from "../api/docker.ts";
 import type { RequestFailed } from "../api/errors.ts";
 import {
+  DEFAULT_QUEUE_TIMEOUT,
+  DEFAULT_TIMEOUT,
   DeploymentAmbiguous,
   DeploymentFailed,
   DeploymentTimedOut,
   dokployReads,
   drain,
+  elapsed,
   rollout,
   withApplicationLock,
+  type DeployPhase,
   type DeployReads,
   type DokployReadError,
   type FailureReason,
   type RolloutSucceeded,
 } from "./Deploy.ts";
-import { outcomeUnknown } from "./DeployQueue.ts";
+import { checkDuration, outcomeUnknown } from "./DeployQueue.ts";
 import { swarmEnv } from "./Env.ts";
 import { SERVICE_HEALTH_CHECK } from "./ServiceBundle.ts";
 
@@ -231,7 +235,9 @@ export interface UploadInput<E = never, R = never> {
   readonly beforeSend: Effect.Effect<void, E, R>;
   /** Runs once the containers are proven, before the last queue read: the row check again. */
   readonly beforeSuccess: Effect.Effect<void, E, R>;
+  /** From the drain until the upload's row is first listed; every request and hook until then runs within it. */
   readonly queueTimeout?: Duration.Input;
+  /** From the row's first listing until the verdict; every request and hook since runs within it. */
   readonly timeout?: Duration.Input;
   readonly settle?: Duration.Input;
 }
@@ -280,7 +286,8 @@ const serviceFailure = <F>(applicationId: string, error: F) => {
  * {@link SERVICE_SETTLE} without a change. `beforeSuccess` then runs, and
  * a last read requires the row still listed and `done`, and no other job
  * or row. An upload whose answer was
- * lost is never certified, even when the bundle runs.
+ * lost is never certified, even when the bundle runs. Every request and
+ * hook runs within what is left of its phase's deadline.
  */
 export const uploadRollout = <E, R, E2, R2>(
   reads: ServiceReads<E, R>,
@@ -289,10 +296,81 @@ export const uploadRollout = <E, R, E2, R2>(
   Effect.gen(function* () {
     const { applicationId, appName } = input;
     let answer: "sent" | "unknown" | undefined;
-    const deployReads: DeployReads<E | ServiceUploadRefused, R> = {
-      ...reads,
+    // Every request and hook runs within what is left of its phase: the
+    // queue deadline from the drain until the upload's row is first listed,
+    // then the rollout deadline from that listing, as the waiter counts
+    // them. One still unanswered then is cut off, so a stalled read fails
+    // the phase without holding the lock past its deadline, and a stalled
+    // upload may have reached Dokploy, so it is never sent again.
+    const startedAt = yield* Clock.monotonicTimeNanos;
+    const queueTimeout =
+      checkDuration("queueTimeout", input.queueTimeout, DEFAULT_QUEUE_TIMEOUT) ??
+      DEFAULT_QUEUE_TIMEOUT;
+    const timeout = checkDuration("timeout", input.timeout, DEFAULT_TIMEOUT) ?? DEFAULT_TIMEOUT;
+    let sending = false;
+    let quietRows: ReadonlyArray<string> = [];
+    let own: { readonly row: DeploymentRow; readonly seenAt: bigint } | undefined;
+    const timedOut = Effect.flatMap(Clock.monotonicTimeNanos, (now) => {
+      const phase: DeployPhase =
+        own === undefined
+          ? sending
+            ? "queued"
+            : "draining"
+          : own.row.status === "running"
+            ? "running"
+            : "verifying";
+      return Effect.fail(
+        new DeploymentTimedOut({
+          applicationId,
+          deploymentId: own?.row.deploymentId,
+          phase,
+          waited: elapsed(own?.seenAt ?? startedAt, now),
+        }),
+      );
+    });
+    const bounded = <A, F, Q>(
+      request: Effect.Effect<A, F, Q>,
+      onTimeout: Effect.Effect<A, DeploymentTimedOut> = timedOut,
+    ) =>
+      Effect.flatMap(Clock.monotonicTimeNanos, (now) => {
+        const budget = own === undefined ? queueTimeout : timeout;
+        const left =
+          Duration.toMillis(budget) - Duration.toMillis(elapsed(own?.seenAt ?? startedAt, now));
+        return left <= 0
+          ? timedOut
+          : Effect.timeoutOrElse(request, { duration: left, orElse: () => onTimeout });
+      });
+    // The first fresh upload row seen after the send starts the rollout deadline.
+    const watch = (rows: ReadonlyArray<DeploymentRow>) =>
+      Effect.flatMap(Clock.monotonicTimeNanos, (now) =>
+        Effect.sync(() => {
+          if (!sending) return;
+          const row = fresh(rows, quietRows).find((item) =>
+            own === undefined
+              ? item.title === UPLOAD_TITLE
+              : item.deploymentId === own.row.deploymentId,
+          );
+          if (row !== undefined) own = { row, seenAt: own?.seenAt ?? now };
+        }),
+      );
+    const limited: ServiceReads<E | DeploymentTimedOut, R> = {
+      rows: (id) => bounded(reads.rows(id)).pipe(Effect.tap(watch)),
+      queue: () => bounded(reads.queue()),
+      service: (query) => bounded(reads.service(query)),
+      tasks: (name) => bounded(reads.tasks(name)),
+      taskSpec: (taskId) => bounded(reads.taskSpec(taskId)),
+      containers: (name) => bounded(reads.containers(name)),
+      inspect: (containerId) => bounded(reads.inspect(containerId)),
+      upload: (upload) =>
+        Effect.suspend(() => {
+          sending = true;
+          return bounded(reads.upload(upload), Effect.succeed("unknown" as const));
+        }),
+    };
+    const deployReads: DeployReads<E | DeploymentTimedOut | ServiceUploadRefused, R> = {
+      ...limited,
       send: () =>
-        reads.upload({ applicationId, zip: input.zip }).pipe(
+        limited.upload({ applicationId, zip: input.zip }).pipe(
           Effect.tap((outcome) =>
             Effect.sync(() => {
               answer = outcome;
@@ -307,8 +385,8 @@ export const uploadRollout = <E, R, E2, R2>(
     // The quiet set: what another writer would change. A service that can
     // be neither found nor shown absent, or containers the key may not
     // read, fail here, before any write.
-    const quietRows = (yield* reads.rows(applicationId)).map((row) => row.deploymentId);
-    const quiet = yield* reads.service({
+    quietRows = (yield* limited.rows(applicationId)).map((row) => row.deploymentId);
+    const quiet = yield* limited.service({
       applicationId,
       appName,
       ...(input.serviceId === undefined ? {} : { serviceId: input.serviceId }),
@@ -322,50 +400,51 @@ export const uploadRollout = <E, R, E2, R2>(
         withheld: "writes",
       });
     }
-    yield* runningContainers(reads, appName);
-    yield* input.prepare;
+    yield* runningContainers(limited, appName);
+    yield* bounded(input.prepare);
     const quietService = quiet._tag === "Found" ? quiet.service : undefined;
 
     const verdict = yield* Effect.result(
-      rollout<E | ServiceUploadRefused, R, E | E2 | ServiceWriterConflict, R | R2>(
-        deployReads,
-        drained,
-        {
-          applicationId,
-          appName,
-          logicalId: input.logicalId,
-          image: `${appName}:latest`,
-          replicas: 1,
-          ...(quietService === undefined ? {} : { serviceId: quietService.id }),
-          neverDeployed: input.neverDeployed === true && quietService === undefined,
-          config: {
-            command: null,
-            args: null,
-            resources: {
-              memoryLimit: null,
-              memoryReservation: null,
-              cpuLimit: null,
-              cpuReservation: null,
-            },
-            env: swarmEnv(input.env),
-            ports: undefined,
-            removedPorts: [],
-            swarm: undefined,
-            labels: undefined,
+      rollout<
+        E | DeploymentTimedOut | ServiceUploadRefused,
+        R,
+        E | E2 | DeploymentTimedOut | ServiceWriterConflict,
+        R | R2
+      >(deployReads, drained, {
+        applicationId,
+        appName,
+        logicalId: input.logicalId,
+        image: `${appName}:latest`,
+        replicas: 1,
+        ...(quietService === undefined ? {} : { serviceId: quietService.id }),
+        neverDeployed: input.neverDeployed === true && quietService === undefined,
+        config: {
+          command: null,
+          args: null,
+          resources: {
+            memoryLimit: null,
+            memoryReservation: null,
+            cpuLimit: null,
+            cpuReservation: null,
           },
-          ...(input.timeout === undefined ? {} : { timeout: input.timeout }),
-          settle: input.settle ?? SERVICE_SETTLE,
-          send: { _tag: "Fixed", title: UPLOAD_TITLE },
-          checkBaseline: ({ rows, jobs, service }) =>
-            fresh(rows, quietRows).length > 0 ||
-            ownJobs(jobs, applicationId).length > 0 ||
-            !sameService(service, quietService)
-              ? Effect.fail(new ServiceWriterConflict({ applicationId }))
-              : Effect.void,
-          afterBaseline: input.beforeSend,
-          containers: { bundle: input.bundleHash, read: runningContainers(reads, appName) },
+          env: swarmEnv(input.env),
+          ports: undefined,
+          removedPorts: [],
+          swarm: undefined,
+          labels: undefined,
         },
-      ),
+        ...(input.timeout === undefined ? {} : { timeout: input.timeout }),
+        settle: input.settle ?? SERVICE_SETTLE,
+        send: { _tag: "Fixed", title: UPLOAD_TITLE },
+        checkBaseline: ({ rows, jobs, service }) =>
+          fresh(rows, quietRows).length > 0 ||
+          ownJobs(jobs, applicationId).length > 0 ||
+          !sameService(service, quietService)
+            ? Effect.fail(new ServiceWriterConflict({ applicationId }))
+            : Effect.void,
+        afterBaseline: bounded(input.beforeSend),
+        containers: { bundle: input.bundleHash, read: runningContainers(limited, appName) },
+      }),
     );
     if (verdict._tag === "Failure") {
       const error = verdict.failure;
@@ -389,16 +468,16 @@ export const uploadRollout = <E, R, E2, R2>(
         codeObserved: true,
       });
     }
-    yield* input.beforeSuccess;
+    yield* bounded(input.beforeSuccess);
     // The row followed must still be listed and done, and nothing else may
     // have been queued or listed since the baseline.
-    const [rows, jobs] = yield* Effect.all([reads.rows(applicationId), reads.queue()]);
-    const own = rows.find((row) => row.deploymentId === succeeded.deploymentId);
-    if (own?.status !== "done") {
+    const [rows, jobs] = yield* Effect.all([limited.rows(applicationId), limited.queue()]);
+    const followed = rows.find((row) => row.deploymentId === succeeded.deploymentId);
+    if (followed?.status !== "done") {
       return yield* new DeploymentAmbiguous({
         applicationId,
         deploymentId: succeeded.deploymentId,
-        ownStatus: own?.status,
+        ownStatus: followed?.status,
         cause: "row-changed",
         competitorDeploymentIds: [],
         competitorJobCount: 0,
