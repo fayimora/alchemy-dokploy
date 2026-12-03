@@ -348,7 +348,7 @@ server.remove	POST	deleteServer	resource-lifecycle	yes	Delete registration; refu
 server.update	POST	updateServer	resource-lifecycle	yes	Update host and cleanup schedule (`apps/dokploy/server/api/routers/server.ts:642`).	missing
 server.updateBuildsConcurrency	POST	updateServerBuildsConcurrency	resource-lifecycle	yes	Set host build concurrency (`apps/dokploy/server/api/routers/server.ts:685`).	missing
 server.publicIp	GET	getServerPublicIp	internal	yes	Discover local IP (`apps/dokploy/server/api/routers/server.ts:699`).	missing
-server.getServerTime	GET	getServerTime	internal	yes	Clock/timezone probe (`apps/dokploy/server/api/routers/server.ts:706`).	missing
+server.getServerTime	GET	getServerTime	internal	yes	Clock/timezone probe (`apps/dokploy/server/api/routers/server.ts:706`).	tested
 server.getServerMetrics	GET	getServerMetrics	internal	yes	Metrics, not configuration (`apps/dokploy/server/api/routers/server.ts:715`).	missing
 serverSecurity.fail2banStatus	GET	getServerSecurityFail2banStatus	resource-lifecycle	yes	Read fail2ban policy/status (`apps/dokploy/server/api/routers/server-security.ts:62`).	missing
 serverSecurity.configureFail2ban	POST	configureServerSecurityFail2ban	resource-lifecycle	yes	Write jail policy (`apps/dokploy/server/api/routers/server-security.ts:68`).	missing
