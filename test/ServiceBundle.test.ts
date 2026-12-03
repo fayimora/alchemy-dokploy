@@ -468,6 +468,43 @@ describe("bundleServiceProgram", () => {
     }
   }, 60_000);
 
+  it("closes a keep-alive connection whose streamed body ends after the stop signal", async () => {
+    const { dir } = await installImage(program);
+    const port = await freePort();
+    const running = start(dir, runtimeEnv(port, "hello"));
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    try {
+      await getText(port, running);
+      let started: () => void = () => undefined;
+      const streaming = new Promise<void>((done) => {
+        started = done;
+      });
+      const body = new Promise<{ status: number; text: string }>((done, reject) => {
+        const sent = get(`http://127.0.0.1:${port}/stream`, { agent }, (response) => {
+          let text = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => {
+            text += chunk;
+            started();
+          });
+          response.on("end", () => done({ status: response.statusCode!, text }));
+        });
+        sent.on("error", reject);
+      });
+      // The headers and the first part arrive before the stop signal, the
+      // rest after it, and the client then sends nothing more.
+      await streaming;
+      const stopping = Date.now();
+      running.child.kill("SIGTERM");
+      expect(await body).toEqual({ status: 200, text: "stream:hello" });
+      expect(await running.exited).toEqual({ code: 0, signal: null });
+      expect(Date.now() - stopping).toBeLessThan(3_000);
+    } finally {
+      agent.destroy();
+      running.child.kill("SIGKILL");
+    }
+  }, 60_000);
+
   it("reports a startup failure without its cause", async () => {
     const { dir } = await installImage(program);
     const canary = `alchemy-test-canary-${randomBytes(8).toString("hex")}`;

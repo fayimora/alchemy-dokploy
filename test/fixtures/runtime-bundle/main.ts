@@ -13,6 +13,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as Stream from "effect/Stream";
 
 export const planOnly = globalThis.__ALCHEMY_RUNTIME__ ? undefined : Dokploy.providers;
 
@@ -45,6 +46,17 @@ export default class Fixture extends FixtureHost<Fixture>()(
         if (request.url === "/hang") return yield* Effect.never;
         // Answers after a second, so a test can stop the process while it is in flight.
         if (request.url === "/slow") yield* Effect.sleep("1 second");
+        // Sends its first part at once and the rest a second later, so a test
+        // can stop the process while the body is still streaming.
+        if (request.url === "/stream") {
+          const part = (text: string) => new TextEncoder().encode(text);
+          return HttpServerResponse.stream(
+            Stream.concat(
+              Stream.make(part("stream:")),
+              Stream.fromEffect(Effect.as(Effect.sleep("1 second"), part(greeting))),
+            ),
+          );
+        }
         return HttpServerResponse.text(`fixture:${greeting}`);
       }),
     };

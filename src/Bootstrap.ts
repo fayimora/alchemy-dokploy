@@ -7,6 +7,7 @@
  * here. The process gets no panel credentials.
  */
 import { NodeServices } from "@effect/platform-node";
+import { toServerResponse } from "@effect/platform-node/NodeHttpServerRequest";
 import { HttpServer, NodeHttpServer, safeHttpEffect } from "alchemy/Http";
 import { reifyBoundConfigProvider } from "alchemy/Runtime";
 import {
@@ -22,6 +23,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -41,7 +43,9 @@ const SHUTDOWN_BUDGET_MS = 8_000;
  * Serve on all interfaces and, once shutdown starts, answer with
  * `Connection: close`. Closing the server drops idle connections only; a
  * proxy that reuses a connection busy at that moment would keep it open with
- * new requests until the drain deadline.
+ * new requests until the drain deadline. A response that began before
+ * shutdown and ends after it leaves its connection idle once the server
+ * already closed the idle ones, so it is closed as soon as it ends.
  */
 const ServiceHttpServer = Layer.effect(
   HttpServer,
@@ -51,13 +55,20 @@ const ServiceHttpServer = Layer.effect(
       serve: (handler, options) =>
         Effect.gen(function* () {
           const shutdown = yield* Effect.serviceOption(ManagedHttpShutdown);
-          const closing = () => shutdown._tag === "Some" && shutdown.value.isStopping();
+          if (shutdown._tag === "None") return yield* server.serve(handler, options);
+          const { isStopping, servers } = shutdown.value;
           return yield* server.serve(
             safeHttpEffect(handler).pipe(
-              Effect.map((response) =>
-                closing()
-                  ? HttpServerResponse.setHeader(response, "connection", "close")
-                  : response,
+              Effect.flatMap((response) =>
+                isStopping()
+                  ? Effect.succeed(HttpServerResponse.setHeader(response, "connection", "close"))
+                  : Effect.map(HttpServerRequest.HttpServerRequest, (request) => {
+                      toServerResponse(request).once("finish", () => {
+                        if (!isStopping()) return;
+                        for (const running of servers) running.closeIdleConnections();
+                      });
+                      return response;
+                    }),
               ),
             ),
             options,
