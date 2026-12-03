@@ -43,6 +43,8 @@ export default class Fixture extends FixtureHost<Fixture>()(
         const request = yield* HttpServerRequest.HttpServerRequest;
         // Never answers, so a test can stop the process with a request in flight.
         if (request.url === "/hang") return yield* Effect.never;
+        // Answers after a second, so a test can stop the process while it is in flight.
+        if (request.url === "/slow") yield* Effect.sleep("1 second");
         return HttpServerResponse.text(`fixture:${greeting}`);
       }),
     };

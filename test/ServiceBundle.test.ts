@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Agent, get } from "node:http";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
@@ -417,6 +418,52 @@ describe("bundleServiceProgram", () => {
       expect(Date.now() - stopping).toBeLessThan(8_000);
       await hanging;
     } finally {
+      running.child.kill("SIGKILL");
+    }
+  }, 60_000);
+
+  it("closes a proxy's keep-alive connection and exits well inside Swarm's grace period", async () => {
+    const { dir } = await installImage(program);
+    const port = await freePort();
+    const running = start(dir, runtimeEnv(port, "hello"));
+    // Like a proxy in front of the service: one connection, reused for every request.
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const sockets = new Set<unknown>();
+    const request = (path = "/") =>
+      new Promise<number>((done, reject) => {
+        const sent = get(`http://127.0.0.1:${port}${path}`, { agent }, (response) => {
+          response.resume();
+          response.on("end", () => done(response.statusCode!));
+        });
+        sent.on("socket", (socket) => sockets.add(socket));
+        sent.on("error", reject);
+      });
+    let polling = true;
+    let poll: Promise<void> = Promise.resolve();
+    try {
+      await getText(port, running);
+      expect(await request()).toBe(200);
+      // A request in flight when the stop signal arrives keeps its connection
+      // busy past the moment the server closes its idle connections.
+      const slow = request("/slow");
+      await new Promise((wait) => setTimeout(wait, 200));
+      const stopping = Date.now();
+      running.child.kill("SIGTERM");
+      expect(await slow).toBe(200);
+      expect(sockets.size).toBe(1);
+      // The proxy keeps sending on whatever connection it still holds.
+      poll = (async () => {
+        while (polling) {
+          await request().catch(() => undefined);
+          await new Promise((wait) => setTimeout(wait, 100));
+        }
+      })();
+      expect(await running.exited).toEqual({ code: 0, signal: null });
+      expect(Date.now() - stopping).toBeLessThan(3_000);
+    } finally {
+      polling = false;
+      await poll;
+      agent.destroy();
       running.child.kill("SIGKILL");
     }
   }, 60_000);
