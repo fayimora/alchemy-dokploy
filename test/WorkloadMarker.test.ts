@@ -1,9 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   compactMarker,
+  decodeServiceMarker,
   isCompactMarkerOf,
+  isServiceMarker,
   MARKER_LABEL,
   readMarker,
+  serviceMarker,
   withMarker,
   withoutMarker,
   workloadMarker,
@@ -46,6 +49,43 @@ describe("workload markers", () => {
   it("removes only the marker", () => {
     expect(withoutMarker({ team: "web", [MARKER_LABEL]: "x" })).toEqual({ team: "web" });
     expect(withoutMarker(null)).toEqual({});
+  });
+});
+
+describe("Service markers", () => {
+  it("encodes the kind in the prefix and the owner and id in the project marker format", () => {
+    const value = serviceMarker({ ...owner, logicalId: "Api/v2" }, "a1");
+    expect(value).toBe("alchemy-service/v1/created/my-stack/dev/Api%2Fv2/a1");
+    expect(decodeServiceMarker(value)).toEqual({
+      ...owner,
+      logicalId: "Api/v2",
+      origin: "created",
+      projectId: "a1",
+    });
+  });
+
+  it.each([
+    ["an Application's marker", workloadMarker(owner, "created", "a1")],
+    ["an adopted origin", "alchemy-service/v1/adopted/my-stack/dev/Web/a1"],
+    ["another version", "alchemy-service/v2/created/my-stack/dev/Web/a1"],
+    ["a missing segment", "alchemy-service/v1/created/my-stack/dev/a1"],
+  ])("decodes %s as no Service marker", (_, value) => {
+    expect(decodeServiceMarker(value)).toBeUndefined();
+  });
+
+  it("is never an Application's own, valid or not", () => {
+    expect(readMarker(serviceMarker(owner, "a1"), "a1", owner)).toEqual({
+      kind: "foreign",
+      owner: "my-stack/dev/Web",
+    });
+    for (const value of ["alchemy-service/v2/created/x/y/z/a1", "alchemy-service/"]) {
+      expect(isServiceMarker(value)).toBe(true);
+      expect(readMarker(value, "a1", owner)).toEqual({
+        kind: "foreign",
+        owner: "a Dokploy Service",
+      });
+    }
+    expect(isServiceMarker(workloadMarker(owner, "created", "a1"))).toBe(false);
   });
 });
 

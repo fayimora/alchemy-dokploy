@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { decodeMarker, encodeMarker, isOwner, type Owner } from "./ProjectMarker.ts";
+import {
+  decodeMarker,
+  encodeMarker,
+  isOwner,
+  MARKER_PREFIX,
+  type Marker,
+  type Owner,
+} from "./ProjectMarker.ts";
 
 /**
  * Ownership markers for workloads such as applications. A workload carries
@@ -41,12 +48,57 @@ export type MarkerReading =
   | { readonly kind: "foreign"; readonly owner: string };
 
 export const readMarker = (value: string | undefined, id: string, owner: Owner): MarkerReading => {
+  // A Service's row is never an application's to claim, whatever its marker says.
+  if (value !== undefined && isServiceMarker(value)) {
+    const service = decodeServiceMarker(value);
+    return {
+      kind: "foreign",
+      owner:
+        service === undefined
+          ? "a Dokploy Service"
+          : `${service.stack}/${service.stage}/${service.logicalId}`,
+    };
+  }
   const marker = value === undefined ? undefined : decodeMarker(value);
   if (marker === undefined || marker.projectId !== id) return { kind: "none" };
   if (!isOwner(marker, owner)) {
     return { kind: "foreign", owner: `${marker.stack}/${marker.stage}/${marker.logicalId}` };
   }
   return { kind: "own", origin: marker.origin, value: value! };
+};
+
+/**
+ * Every Service marker starts with this, whatever its version. The prefix
+ * says both who owns the application and that a Service, not an
+ * Application, does: one label, so the kind cannot be lost apart from the
+ * owner. An Application never claims a row whose marker has it, valid or
+ * not, and a Service never claims one with an Application's marker.
+ */
+const SERVICE_PREFIX = "alchemy-service/";
+const SERVICE_MARKER_PREFIX = `${SERVICE_PREFIX}v1/`;
+
+/** Whether a marker value is a Service's, whether or not it decodes. */
+export const isServiceMarker = (value: string): boolean => value.startsWith(SERVICE_PREFIX);
+
+/**
+ * The marker a Service writes on the application `id` it created:
+ *
+ * ```
+ * alchemy-service/v1/created/<stack>/<stage>/<logical id>/<application id>
+ * ```
+ *
+ * with the segments of a project marker. A Service never adopts, so there
+ * is no other origin.
+ */
+export const serviceMarker = (owner: Owner, id: string): string =>
+  SERVICE_MARKER_PREFIX +
+  encodeMarker({ ...owner, origin: "created", projectId: id }).slice(MARKER_PREFIX.length);
+
+/** The Service marker `value` encodes, or `undefined` when it is not a well-formed one. */
+export const decodeServiceMarker = (value: string): Marker | undefined => {
+  if (!value.startsWith(SERVICE_MARKER_PREFIX)) return undefined;
+  const marker = decodeMarker(MARKER_PREFIX + value.slice(SERVICE_MARKER_PREFIX.length));
+  return marker?.origin === "created" ? marker : undefined;
 };
 
 /**

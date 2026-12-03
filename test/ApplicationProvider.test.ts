@@ -12,7 +12,7 @@ import type {
 } from "../src/Application.ts";
 import { appNameBase, fingerprintOf, swarmComponent } from "../src/Application.ts";
 import { swarmEnv } from "../src/internal/Env.ts";
-import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { MARKER_LABEL, serviceMarker, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import {
   DEFAULT_SWARM,
   DOCKER_APP_COLUMNS,
@@ -2667,6 +2667,18 @@ describe("Application adoption", () => {
         ports: [],
       });
       expect(result.rollout?.image).toBe("traefik/whoami:v1.10");
+    }),
+  );
+
+  it.effect.each([
+    ["a Service's marker", serviceMarker(owner, "a1"), "test-stack/test/Res"],
+    ["a malformed Service marker", "alchemy-service/v9/anything", "a Dokploy Service"],
+  ] as const)("refuses to adopt by id an application with %s, before any write", ([, value, by]) =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ labelsSwarm: { [MARKER_LABEL]: value }, ports: [] })));
+      const error = yield* Effect.flip(reconcile(candidate, byId).pipe(provide(fake)));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnedElsewhere", owner: by });
+      expect(written(fake.calls)).toEqual({});
     }),
   );
 
