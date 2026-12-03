@@ -33,6 +33,7 @@ import {
   SETTINGS_ID,
 } from "./fakeMaintenanceSettings.ts";
 import { inPlan, stamp } from "./providerHarness.ts";
+import { ok } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
 // The instance maintenance policy driven by the Alchemy engine, against a
@@ -468,6 +469,102 @@ describe("InstanceMaintenancePolicy writer address", () => {
     }),
   );
 
+  test.provider("refuses a copy of the database at another origin that kept the row id", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      fake.state.url = "https://copy.dokploy.test";
+      expect(yield* Effect.flip(stack.deploy(declare({ logCleanupCron: null })))).toMatchObject({
+        _tag: "Dokploy.TargetMismatch",
+        part: "origin",
+      });
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a settings row that changed after the target was resolved", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      fake.sent.length = 0;
+      // The deploy resolves the target from the first read; the rows after it are another's.
+      fake.once("settings.getWebServerSettings", (_body, _url, real) => {
+        const reply = real();
+        fake.state.settingsId = "instance-2";
+        return reply;
+      });
+      expect(yield* Effect.flip(stack.deploy(declare({ logCleanupCron: null })))).toMatchObject({
+        _tag: "Dokploy.TargetMismatch",
+        part: "instanceId",
+      });
+      expect(fake.count("settings.getWebServerSettings")).toBeGreaterThan(1);
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "refuses a claimed reconcile once the key is no longer an owner's or an admin's",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.members.set(OWNER_KEY, { organizationId: "org-1", userId: "user-1", role: "member" });
+        const error = yield* Effect.flip(
+          Effect.flatMap(providerOf(), (provider) =>
+            provider.reconcile(hookArgs(claimAttributes, { enableDockerCleanup: false })),
+          ).pipe(direct({ Maintenance: stateRowOf() })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.InstanceMaintenancePolicyUnsupported",
+          reason: "role",
+        });
+        expect(writes()).toEqual([]);
+      }),
+  );
+
+  test.provider("refuses to write to an untested Dokploy release", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      fake.intercepts["settings.getDokployVersion"] = () => ok("v0.32.0");
+      expect(
+        yield* Effect.flip(stack.deploy(declare({ enableDockerCleanup: false }))),
+      ).toMatchObject({ _tag: "Dokploy.UntestedDokployVersion", version: "v0.32.0" });
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  for (const [title, reply, expected] of [
+    ["missing", ok(null), { _tag: "Dokploy.UnexpectedResponse", path: "$.id" }],
+    [
+      "unauthorized",
+      { status: 401, body: { message: "Unauthorized", code: "UNAUTHORIZED" } },
+      { _tag: "Dokploy.RequestFailed", reason: "Unauthorized" },
+    ],
+    [
+      "unreadable",
+      ok({
+        id: SETTINGS_ID,
+        buildsConcurrency: "2",
+        enableDockerCleanup: true,
+        logCleanupCron: null,
+      }),
+      { _tag: "Dokploy.UnexpectedResponse", path: "$.buildsConcurrency" },
+    ],
+  ] as const) {
+    test.provider(`refuses a settings row that is ${title} after the target was resolved`, () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const stack = yield* claimed;
+        let reads = 0;
+        fake.intercepts["settings.getWebServerSettings"] = (_body, _url, real) =>
+          ++reads === 1 ? real() : reply;
+        const error = yield* Effect.flip(stack.deploy(declare({ enableDockerCleanup: false })));
+        expect(error).toMatchObject({ ...expected, operation: "settings.getWebServerSettings" });
+        expect(writes()).toEqual([]);
+      }),
+    );
+  }
+
   test.provider("refuses Dokploy Cloud, and a key that is not an owner's or an admin's", () =>
     Effect.gen(function* () {
       fake.reset();
@@ -565,6 +662,69 @@ describe("InstanceMaintenancePolicy convergence", () => {
         declare({ logCleanupCron: "17 3 * * 1", enableDockerCleanup: false, buildsConcurrency: 1 }),
       );
       expect(writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("writes the build limit, Docker cleanup and log cleanup in that order", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      yield* stack.deploy(
+        declare({
+          logCleanupCron: "17 3 * * 1",
+          enableDockerCleanup: false,
+          acknowledgeNoSshBuilds: true,
+          buildsConcurrency: 2,
+        }),
+      );
+      expect(writes()).toEqual([
+        { procedure: "settings.updateBuildsConcurrency", body: { buildsConcurrency: 2 } },
+        { procedure: "settings.updateDockerCleanup", body: { enableDockerCleanup: false } },
+        { procedure: "settings.updateLogCleanup", body: { cronExpression: "17 3 * * 1" } },
+      ]);
+    }),
+  );
+
+  test.provider("skips a setter once another writer has already set its value", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      // Another writer sets the schedule between the Docker cleanup write and its turn.
+      fake.once("settings.updateDockerCleanup", (_body, _url, real) => {
+        const reply = real();
+        fake.row.logCleanupCron = "17 3 * * 1";
+        return reply;
+      });
+      const policy = yield* stack.deploy(
+        declare({ enableDockerCleanup: false, logCleanupCron: "17 3 * * 1" }),
+      );
+      expect(writes()).toEqual([
+        { procedure: "settings.updateDockerCleanup", body: { enableDockerCleanup: false } },
+      ]);
+      expect(policy).toMatchObject({ enableDockerCleanup: false, logCleanupCron: "17 3 * * 1" });
+    }),
+  );
+
+  test.provider("checks every prop before the first write", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      fake.sent.length = 0;
+      const error = yield* failure(
+        stack.deploy(
+          declare({
+            buildsConcurrency: 2,
+            acknowledgeNoSshBuilds: true,
+            logCleanupCron: "0 0 30 2 *",
+          }),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.InstanceMaintenancePolicyInvalidProps",
+        field: "logCleanupCron",
+      });
+      expect(fake.sent).toEqual([]);
+      expect(values()).toEqual(BASELINE);
     }),
   );
 
@@ -735,8 +895,15 @@ describe("InstanceMaintenancePolicy convergence", () => {
         fake.once(procedure, appliedThenLost);
         const error = yield* failure(stack.deploy(declare(desired)));
         expect(error).toMatchObject({ field, reason: "unanswered" });
-        expect(fake.writes().at(-1)?.procedure).toBe(procedure);
-        expect(fake.count(procedure)).toBe(1);
+        // Every setter before it, in order, and none after it.
+        const order = [
+          "settings.updateBuildsConcurrency",
+          "settings.updateDockerCleanup",
+          "settings.updateLogCleanup",
+        ];
+        expect(fake.writes().map((write) => write.procedure)).toEqual(
+          order.slice(0, order.indexOf(procedure) + 1),
+        );
         fake.sent.length = 0;
         yield* stack.deploy(declare(desired));
         // The applied setter is not sent again.
@@ -765,6 +932,58 @@ describe("InstanceMaintenancePolicy convergence", () => {
       );
       expect(docker).toMatchObject({ field: "enableDockerCleanup", reason: "read-back" });
       expect(fake.writes().at(-1)?.procedure).toBe("settings.updateDockerCleanup");
+    }),
+  );
+
+  test.provider("reports a conflict when the log cleanup status disagrees after a write", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      fake.once("settings.getLogCleanupStatus", () =>
+        ok({ enabled: true, cronExpression: "1 1 * * *" }),
+      );
+      const error = yield* failure(stack.deploy(declare({ logCleanupCron: "17 3 * * 1" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.InstanceMaintenancePolicyConflict",
+        fields: ["logCleanupCron"],
+      });
+      expect(writes()).toEqual([
+        { procedure: "settings.updateLogCleanup", body: { cronExpression: "17 3 * * 1" } },
+      ]);
+    }),
+  );
+
+  test.provider("fails when the final read fails after the setters succeeded", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      // The read back right after the setter works; the final read is refused.
+      fake.once("settings.updateDockerCleanup", (_body, _url, real) => {
+        const reply = real();
+        let reads = 0;
+        fake.intercepts["settings.getWebServerSettings"] = (_b, _u, respond) =>
+          ++reads === 1
+            ? respond()
+            : { status: 401, body: { message: "Unauthorized", code: "UNAUTHORIZED" } };
+        return reply;
+      });
+      const error = yield* failure(stack.deploy(declare({ enableDockerCleanup: false })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        operation: "settings.getWebServerSettings",
+        reason: "Unauthorized",
+      });
+      expect(writes()).toEqual([
+        { procedure: "settings.updateDockerCleanup", body: { enableDockerCleanup: false } },
+      ]);
+      // The next deploy finds the value written and sends nothing.
+      delete fake.intercepts["settings.getWebServerSettings"];
+      fake.sent.length = 0;
+      expect(yield* stack.deploy(declare({ enableDockerCleanup: false }))).toEqual({
+        ...claimAttributes,
+        enableDockerCleanup: false,
+      });
+      expect(writes()).toEqual([]);
     }),
   );
 

@@ -1,4 +1,4 @@
-import { credentials } from "@distilled.cloud/dokploy/Credentials";
+import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { Effect, Layer, Redacted } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -62,6 +62,8 @@ export const fakeMaintenanceSettings = () => {
     dockerJobs: 1,
     settingsId: SETTINGS_ID,
     logJob: BASELINE.logCleanupCron,
+    /** The URL the keys are sent to, read each time a layer is built. */
+    url: "https://dokploy.test",
   };
 
   const touch = () => {
@@ -77,6 +79,7 @@ export const fakeMaintenanceSettings = () => {
     state.dockerJobs = 1;
     state.settingsId = SETTINGS_ID;
     state.logJob = BASELINE.logCleanupCron;
+    state.url = "https://dokploy.test";
   };
 
   /** The whole row as `settings.getWebServerSettings` answers an owner. */
@@ -201,7 +204,10 @@ export const fakeMaintenanceSettings = () => {
   const layerFor = (key: string) =>
     Layer.mergeAll(
       Layer.succeed(HttpClient.HttpClient, client),
-      credentials({ url: "https://dokploy.test", apiKey: Redacted.make(key) }),
+      Layer.succeed(
+        Credentials,
+        Effect.sync(() => ({ url: state.url, apiKey: Redacted.make(key) })),
+      ),
     );
 
   /** Answer the next request to `procedure` with `answer`. */
