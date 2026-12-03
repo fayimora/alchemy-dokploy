@@ -114,6 +114,17 @@ export class ServiceOwnershipAmbiguous extends Data.TaggedError(
   }
 }
 
+/** Domains still route to the application, and Dokploy would delete them with it. */
+export class ServiceHasDomains extends Data.TaggedError("Dokploy.ServiceHasDomains")<{
+  readonly applicationId: string;
+  readonly count: number;
+}> {
+  override get message() {
+    const domains = this.count === 1 ? "1 domain" : `${this.count} domains`;
+    return `Dokploy application ${this.applicationId} still has ${domains}, which Dokploy would delete with it, so nothing was deleted. Remove the Domain resources that route to it, or the domains in the dashboard, then destroy again.`;
+  }
+}
+
 /** The application still reads back after its delete. */
 export class ServiceDeleteUnconfirmed extends Data.TaggedError("Dokploy.ServiceDeleteUnconfirmed")<{
   readonly applicationId: string;
@@ -442,7 +453,8 @@ export const markCreated = Effect.fn(function* (
  * Delete the Service's application, under its deploy lock. It goes only
  * while it carries this Service's marker, or, for a create interrupted
  * before its marker, no label and the name of `intent`. A deploy still
- * queued or running finishes first, the marker is read again, and the
+ * queued or running finishes first, the marker is read again, no domain
+ * may remain, since Dokploy deletes them with the application, and the
  * Swarm service must be the application's own or absent. The application
  * is removed once, must then read as gone, and its tasks are waited for.
  * Images, build cache and files Dokploy keeps are left alone.
@@ -477,6 +489,15 @@ export const deleteApplication = Effect.fn(function* (input: {
     const drained = yield* findDetail(applicationId);
     if (drained === undefined) return;
     yield* witnessed(drained);
+    // Dokploy deletes the application's domains with it, also those another
+    // stack or an operator manages, so it goes only once none remains.
+    const references = yield* ApplicationApi.referencesOf(applicationId).pipe(
+      Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
+    );
+    if (references === undefined) return;
+    if (references.domains.length > 0) {
+      return yield* new ServiceHasDomains({ applicationId, count: references.domains.length });
+    }
     // Dokploy removes the service by name, so the delete goes ahead only
     // when a service of that name is the application's own, or none is.
     yield* findService(

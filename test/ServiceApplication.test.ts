@@ -87,6 +87,8 @@ const blank = (change: Record<string, unknown> = {}) => ({
   networkIds: [],
   mounts: [],
   ports: [],
+  customGitSSHKeyId: null,
+  domains: [],
   ...change,
 });
 
@@ -572,6 +574,29 @@ describe("Service delete", () => {
         expect(written(namesake.calls)).toEqual({});
       }),
     ),
+  );
+
+  it.effect("deletes nothing while a domain routes to it, which Dokploy would delete too", () =>
+    Effect.gen(function* () {
+      const domain = { domainId: "dom-1", host: "api.alchemy-test.invalid", https: false };
+      const fake = stateful(
+        configured({
+          domains: [
+            { ...domain, certificateType: "none" },
+            { ...domain, domainId: "dom-2", certificateType: "none" },
+          ],
+        }),
+      );
+      const error = yield* Effect.flip(remove(fake));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceHasDomains",
+        applicationId: APP_ID,
+        count: 2,
+      });
+      expect(error.message).toContain("2 domains");
+      expect(written(fake.calls)).toEqual({});
+      expect(fake.calls["deployment.queueList"]).toBeGreaterThan(0);
+    }),
   );
 
   it.effect("fails when the row still reads back after its delete", () =>
