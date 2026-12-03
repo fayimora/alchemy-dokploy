@@ -139,10 +139,26 @@ export const drain = <E, R>(
     }
   });
 
+/**
+ * How a deploy is sent and how its job and row are told apart:
+ *
+ * - `Nonce`: the deploy carries the title `alchemy-<nonce>`, so our job and
+ *   row are the ones with it.
+ * - `Fixed`: Dokploy titles the job itself, as an upload's `Manual
+ *   deployment`, so the title tells nothing apart. Our job and row are
+ *   then the only fresh ones of the subject: a second job with the title,
+ *   even one seen on another poll than the first, is ambiguous.
+ */
+export type SendPolicy =
+  | { readonly _tag: "Nonce" }
+  | { readonly _tag: "Fixed"; readonly title: string };
+
 /** The fixed inputs of {@link attribute} and {@link progress}. */
 export interface QueuePolicy {
   readonly subject: DeploySubject;
   readonly title: string;
+  /** The title is Dokploy's, not ours: see {@link SendPolicy}. */
+  readonly fixedTitle?: boolean;
   /** Rows listed before the deploy was sent, none of them `running`. */
   readonly rowIds: ReadonlyArray<string>;
   /** When the drain began, by the monotonic clock. */
@@ -161,6 +177,8 @@ export interface QueueMemory {
   readonly missing: { readonly polls: number; readonly since: bigint } | undefined;
   readonly competitorRows: ReadonlyArray<string>;
   readonly competitorJobs: ReadonlyArray<string>;
+  /** Every job with our fixed title seen so far, on any poll. */
+  readonly ownJobs?: ReadonlyArray<string>;
 }
 
 export const initialQueueMemory = (competitorJobs: ReadonlyArray<string> = []): QueueMemory => ({
@@ -205,6 +223,8 @@ export interface Attributed {
   readonly jobListed: boolean;
   readonly competitorRows: ReadonlyArray<string>;
   readonly competitorJobs: ReadonlyArray<string>;
+  /** Every job with our fixed title seen so far, for a {@link SendPolicy} `Fixed` title. */
+  readonly ownJobs?: ReadonlyArray<string>;
 }
 
 const union = (known: ReadonlyArray<string>, seen: ReadonlyArray<string>) =>
@@ -240,7 +260,16 @@ export const attribute = (
     memory.competitorJobs,
     subjectJobs.filter((job) => job.data.titleLog !== title).map((job) => job.id),
   );
-  if (ownRows.length > 1 || ownJobs.length > 1) {
+  // Two jobs with a title Dokploy gives every upload may each be seen on
+  // one poll only, so the ids are remembered across polls.
+  const seenJobs =
+    policy.fixedTitle === true
+      ? union(
+          memory.ownJobs ?? [],
+          ownJobs.map((job) => job.id),
+        )
+      : undefined;
+  if (ownRows.length > 1 || ownJobs.length > 1 || (seenJobs?.length ?? 0) > 1) {
     return {
       _tag: "Ambiguous",
       cause: "duplicate-title",
@@ -255,6 +284,7 @@ export const attribute = (
     jobListed: ownJobs.length > 0,
     competitorRows,
     competitorJobs,
+    ...(seenJobs === undefined ? {} : { ownJobs: seenJobs }),
   };
 };
 
@@ -290,6 +320,7 @@ export const progress = (
     ownRowId: own?.deploymentId ?? memory.ownRowId,
     competitorRows,
     competitorJobs,
+    ...(attributed.ownJobs === undefined ? {} : { ownJobs: attributed.ownJobs }),
   };
   if (own === undefined && !attributed.jobListed) {
     const missing = {
@@ -400,10 +431,11 @@ const nonce = Effect.sync(() => {
  * Deploy once and poll until the workload's verdict. Call it inside
  * {@link withDeployLock}, after {@link drain} and the config writes. It
  * reads the rows, the queue and then the workload's `baseline`, runs
- * `afterBaseline`, sends once with the title `alchemy-<nonce>` and the
- * description `alchemy-dokploy <logicalId>`, then reads the rows, the queue
- * and the workload's poll once a second until `judge` ends it. The deploy
- * is never sent twice.
+ * `checkBaseline` on them and then `afterBaseline`, sends once with the
+ * title the {@link SendPolicy} gives, `alchemy-<nonce>` by default, and
+ * the description `alchemy-dokploy <logicalId>`, then reads the rows, the
+ * queue and the workload's poll once a second until `judge` ends it. A
+ * failing check sends nothing. The deploy is never sent twice.
  */
 export const runRollout = <J extends SubjectJob, B, O, M, A, F, E, R>(
   reads: QueueReads<E, R, J>,
@@ -411,12 +443,19 @@ export const runRollout = <J extends SubjectJob, B, O, M, A, F, E, R>(
     readonly subject: DeploySubject;
     readonly logicalId: string;
     readonly baseline: Effect.Effect<B, E, R>;
+    readonly send?: SendPolicy;
+    readonly checkBaseline?: (seen: {
+      readonly rows: ReadonlyArray<DeploymentRow>;
+      readonly jobs: ReadonlyArray<J>;
+      readonly baseline: B;
+    }) => Effect.Effect<void, E, R>;
     readonly afterBaseline?: Effect.Effect<void, E, R>;
     readonly start: (sent: Sent<B>) => Watch<J, O, M, A, F, E, R>;
   },
 ): Effect.Effect<A, E | F, R> =>
   Effect.gen(function* () {
     const [rows, jobs, baseline] = yield* Effect.all([reads.rows(), reads.queue(), input.baseline]);
+    if (input.checkBaseline !== undefined) yield* input.checkBaseline({ rows, jobs, baseline });
     // The drain left nothing queued or running, so a job or a running row
     // seen now came from another writer during our config writes.
     const rowIds = rows.filter((row) => row.status !== "running").map((row) => row.deploymentId);
@@ -425,7 +464,7 @@ export const runRollout = <J extends SubjectJob, B, O, M, A, F, E, R>(
       .map((job) => job.id);
     if (input.afterBaseline !== undefined) yield* input.afterBaseline;
 
-    const title = `alchemy-${yield* nonce}`;
+    const title = input.send?._tag === "Fixed" ? input.send.title : `alchemy-${yield* nonce}`;
     yield* reads.send({ title, description: `alchemy-dokploy ${input.logicalId}` });
 
     const watch = input.start({ title, rowIds, competitorJobs, baseline });

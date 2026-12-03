@@ -15,6 +15,7 @@ import {
   type QueuePolicy,
   type QueueReads,
   type QueueVerdict,
+  type SendPolicy,
   type SubjectJob,
 } from "../src/internal/DeployQueue.ts";
 
@@ -156,6 +157,47 @@ describe("attribute", () => {
       cause: "duplicate-title",
       row: undefined,
     });
+  });
+});
+
+describe("attribute with a fixed title", () => {
+  // An upload's job and row are titled `Manual deployment` by Dokploy.
+  const MANUAL = "Manual deployment";
+  const fixed = policy({ title: MANUAL, fixedTitle: true });
+
+  it("follows the one job into its row and on to done", () => {
+    const outcomes = followAll(
+      [
+        { jobs: [composeJob("j1", MANUAL)] },
+        { rows: [row("d1", MANUAL, "running")], jobs: [composeJob("j1", MANUAL)] },
+        { rows: [row("d1", MANUAL, "done")] },
+      ],
+      { policy: fixed },
+    );
+    expect(outcomes.map((outcome) => outcome._tag)).toEqual(["Waiting", "Waiting", "RowDone"]);
+  });
+
+  it("calls two jobs ambiguous when each is seen on one poll only", () => {
+    const polls = [{ jobs: [composeJob("j1", MANUAL)] }, { jobs: [composeJob("j2", MANUAL)] }];
+    expect(last(followAll(polls, { policy: fixed }))).toMatchObject({
+      _tag: "Ambiguous",
+      cause: "duplicate-title",
+    });
+    // A nonce title is unique, so it keeps its per-poll rule.
+    expect(last(followAll(polls, { policy: policy({ title: MANUAL }) }))._tag).toBe("Waiting");
+  });
+
+  it("calls two fresh rows with the title ambiguous, though both built", () => {
+    const outcome = last(
+      followAll(
+        [
+          { rows: [row("d1", MANUAL, "done")] },
+          { rows: [row("d1", MANUAL, "done"), row("d2", MANUAL, "done")] },
+        ],
+        { policy: fixed },
+      ),
+    );
+    expect(outcome).toMatchObject({ _tag: "Ambiguous", cause: "duplicate-title" });
   });
 });
 
@@ -354,7 +396,11 @@ const composeWorld = (title: string | undefined, sent: number | undefined): Fram
 /** Drain, then roll out with a workload that succeeds once its check passes after our row is done. */
 const run = (
   script: ReturnType<typeof scripted>,
-  options: { readonly afterBaseline?: Effect.Effect<void> } = {},
+  options: {
+    readonly afterBaseline?: Effect.Effect<void>;
+    readonly send?: SendPolicy;
+    readonly checkBaseline?: () => Effect.Effect<void, QueueVerdict>;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const { reads, ready, baseline } = script;
@@ -368,7 +414,7 @@ const run = (
         QueueMemory,
         string,
         QueueVerdict | { readonly _tag: "TimedOut"; readonly waited: Duration.Duration },
-        never,
+        QueueVerdict,
         never
       >(reads, {
         subject: SUBJECT,
@@ -378,6 +424,7 @@ const run = (
         start: (sent) => {
           const thePolicy = policy({
             title: sent.title,
+            fixedTitle: options.send?._tag === "Fixed",
             rowIds: sent.rowIds,
             drainStartedAt: drained.startedAt,
           });
@@ -487,6 +534,33 @@ describe("runRollout", () => {
       const script = scripted(composeWorld);
       yield* run(script, { afterBaseline: Effect.sync(() => script.calls.push("after")) });
       expect(script.calls.slice(2, 7)).toEqual(["rows", "queue", "workload", "after", "send"]);
+    }),
+  );
+
+  it.effect("sends once with the fixed title Dokploy gives the job", () =>
+    Effect.gen(function* () {
+      const script = scripted(composeWorld);
+      const exit = yield* run(script, { send: { _tag: "Fixed", title: "Manual deployment" } });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(script.sends).toEqual([
+        { title: "Manual deployment", description: "alchemy-dokploy Stack" },
+      ]);
+    }),
+  );
+
+  it.effect("checks the baseline before the send and sends nothing when it fails", () =>
+    Effect.gen(function* () {
+      const script = scripted(composeWorld);
+      const exit = yield* run(script, {
+        checkBaseline: () =>
+          Effect.suspend(() => {
+            script.calls.push("check");
+            return Effect.fail({ _tag: "Lost" } as const);
+          }),
+      });
+      expect(failureOf(exit)).toEqual({ _tag: "Lost" });
+      expect(script.calls.slice(2)).toEqual(["rows", "queue", "workload", "check"]);
+      expect(script.sends).toHaveLength(0);
     }),
   );
 
