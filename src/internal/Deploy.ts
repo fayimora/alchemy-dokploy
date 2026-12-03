@@ -383,8 +383,6 @@ export interface ContainerCheck<E = never, R = never> {
   /**
    * Every running container of the service, inspected, or `undefined` when
    * one listed went away before its inspection, so the set is read again.
-   * It is read once before the send too, so a key that may not read
-   * containers fails before anything is sent.
    */
   readonly read: Effect.Effect<ReadonlyArray<ServiceContainer> | undefined, E, R>;
 }
@@ -801,9 +799,6 @@ export const rollout = <E, R, E2 = never, R2 = never>(
                   }),
                 )
               : Effect.succeed(resolved._tag === "Found" ? resolved.service : undefined),
-          ),
-          Effect.tap(() =>
-            containers === undefined ? Effect.void : Effect.asVoid(containers.read),
           ),
         ),
       ...(input.afterBaseline === undefined ? {} : { afterBaseline: input.afterBaseline }),
