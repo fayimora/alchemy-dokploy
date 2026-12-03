@@ -113,8 +113,8 @@ const GitUrl = Schema.NullOr(Schema.String).pipe(
   ),
 );
 
-// Only the number of mounts is kept: a file mount holds its content.
-const MountCount = Schema.Array(Schema.Unknown).pipe(
+// Only the number of entries is kept: a file mount holds its content.
+const Count = Schema.Array(Schema.Unknown).pipe(
   Schema.decodeTo(Schema.Number, {
     decode: SchemaGetter.transform((mounts) => mounts.length),
     encode: SchemaGetter.transform(() => []),
@@ -212,7 +212,7 @@ export const ApplicationDetail = Schema.Struct({
   /** Nanoseconds, or `null` for Docker's default. */
   stopGracePeriodSwarm: Schema.NullOr(Schema.Number),
   /** How many mounts the application has; nothing else about them is kept. */
-  mountCount: MountCount,
+  mountCount: Count,
 }).pipe(
   Schema.encodeKeys({
     hasPassword: "password",
@@ -221,6 +221,97 @@ export const ApplicationDetail = Schema.Struct({
   }),
 );
 export type ApplicationDetail = typeof ApplicationDetail.Type;
+
+/**
+ * An application as `application.one` returns it, narrowed to what decides
+ * whether a generated Service may own it and upload to it: where it runs,
+ * its source and build columns, the env-file switch, delivery triggers, and
+ * whether each Swarm override, mount, port or extra network is set. Every
+ * field is required: a release that leaves one out fails to decode rather
+ * than reading as unset. Columns that may hold secrets (`buildArgs`,
+ * `buildSecrets`, the registry password and the source URLs) are read as
+ * present or not; the env is decoded straight into `Redacted`. Fixture:
+ * `runtime/dockerfile/application.one.after-uploads.json`.
+ */
+export const ServiceDetail = Schema.Struct({
+  ...ApplicationRow.fields,
+  environment: Schema.Struct({
+    projectId: Schema.String,
+    project: Schema.Struct({ organizationId: Schema.String }),
+  }),
+  serverId: Schema.NullOr(Schema.String),
+  buildServerId: Schema.NullOr(Schema.String),
+  applicationStatus: Schema.String,
+  sourceType: Schema.String,
+  /** A second build root inside the uploaded archive; empty or `null` builds the root. */
+  dropBuildPath: Schema.NullOr(Schema.String),
+  hasDockerImage: Present,
+  hasCustomGitUrl: Present,
+  hasRepository: Present,
+  githubId: Schema.NullOr(Schema.String),
+  gitlabId: Schema.NullOr(Schema.String),
+  giteaId: Schema.NullOr(Schema.String),
+  bitbucketId: Schema.NullOr(Schema.String),
+  registryId: Schema.NullOr(Schema.String),
+  buildRegistryId: Schema.NullOr(Schema.String),
+  rollbackRegistryId: Schema.NullOr(Schema.String),
+  buildType: Schema.String,
+  dockerfile: Schema.NullOr(Schema.String),
+  dockerContextPath: Schema.NullOr(Schema.String),
+  dockerBuildStage: Schema.NullOr(Schema.String),
+  publishDirectory: Schema.NullOr(Schema.String),
+  /** Whether a Dockerfile build writes the env to `.env` next to the Dockerfile. */
+  createEnvFile: Schema.Boolean,
+  cleanCache: Schema.Boolean,
+  hasBuildArgs: Present,
+  hasBuildSecrets: Present,
+  env: Schema.NullOr(Schema.RedactedFromValue(Schema.String)),
+  command: Schema.NullOr(Schema.String),
+  args: Schema.NullOr(Schema.Array(Schema.String)),
+  autoDeploy: Schema.Boolean,
+  triggerType: Schema.String,
+  isPreviewDeploymentsActive: Schema.Boolean,
+  rollbackActive: Schema.Boolean,
+  replicas: Schema.Number,
+  labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+  hasHealthCheckSwarm: Present,
+  hasRestartPolicySwarm: Present,
+  hasPlacementSwarm: Present,
+  hasUpdateConfigSwarm: Present,
+  hasRollbackConfigSwarm: Present,
+  hasModeSwarm: Present,
+  hasNetworkSwarm: Present,
+  hasStopGracePeriodSwarm: Present,
+  hasEndpointSpecSwarm: Present,
+  hasUlimitsSwarm: Present,
+  detachDokployNetwork: Schema.Boolean,
+  /** How many extra networks, mounts and published ports; nothing else about them is kept. */
+  networkCount: Count,
+  mountCount: Count,
+  portCount: Count,
+}).pipe(
+  Schema.encodeKeys({
+    hasDockerImage: "dockerImage",
+    hasCustomGitUrl: "customGitUrl",
+    hasRepository: "repository",
+    hasBuildArgs: "buildArgs",
+    hasBuildSecrets: "buildSecrets",
+    hasHealthCheckSwarm: "healthCheckSwarm",
+    hasRestartPolicySwarm: "restartPolicySwarm",
+    hasPlacementSwarm: "placementSwarm",
+    hasUpdateConfigSwarm: "updateConfigSwarm",
+    hasRollbackConfigSwarm: "rollbackConfigSwarm",
+    hasModeSwarm: "modeSwarm",
+    hasNetworkSwarm: "networkSwarm",
+    hasStopGracePeriodSwarm: "stopGracePeriodSwarm",
+    hasEndpointSpecSwarm: "endpointSpecSwarm",
+    hasUlimitsSwarm: "ulimitsSwarm",
+    networkCount: "networkIds",
+    mountCount: "mounts",
+    portCount: "ports",
+  }),
+);
+export type ServiceDetail = typeof ServiceDetail.Type;
 
 /** A domain of a service, as `application.one` and `compose.one` nest it, narrowed. */
 export const DomainRef = Schema.Struct({
@@ -296,6 +387,12 @@ export const one = (applicationId: string) =>
   Dokploy.application
     .getApplication({ applicationId })
     .pipe(query("application.one", ApplicationDetail, missingApplication(applicationId)));
+
+/** An application narrowed to what a generated Service checks; see {@link ServiceDetail}. */
+export const serviceDetail = (applicationId: string) =>
+  Dokploy.application
+    .getApplication({ applicationId })
+    .pipe(query("application.one", ServiceDetail, missingApplication(applicationId)));
 
 /** What an application uses: keys, registries, Git connections, servers, and its domains. */
 export const referencesOf = (applicationId: string) =>
@@ -430,6 +527,31 @@ export const deploy = (input: {
     .pipe(
       mutation("application.deploy", Schema.Unknown, missingApplication(input.applicationId)),
       Effect.asVoid,
+    );
+
+/**
+ * Upload a ZIP archive as the application's code and queue its build.
+ * Dokploy empties the stored code folder, unpacks the archive into it, sets
+ * `sourceType` to `drop` and queues one job titled `Manual deployment`;
+ * `true` means accepted, not built, and no deployment id comes back
+ * (`runtime/request/application.dropDeployment.upload.json`). A refused
+ * archive can leave the folder empty with no job queued
+ * (`runtime/request/application.dropDeployment.bad-archive.json`). Sent as one
+ * multipart request and never retried: the SDK would otherwise repeat a 500
+ * eight more times, each repeat replacing the stored code again.
+ */
+export const dropDeployment = (input: {
+  readonly applicationId: string;
+  readonly zip: Uint8Array;
+}) =>
+  Dokploy.application
+    .dropApplicationDeployment({ applicationId: input.applicationId, zip: input.zip })
+    .pipe(
+      mutation(
+        "application.dropDeployment",
+        Schema.Literal(true),
+        missingApplication(input.applicationId),
+      ),
     );
 
 /**
