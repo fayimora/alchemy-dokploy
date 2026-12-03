@@ -1,4 +1,5 @@
-import { mkdtempSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
@@ -35,12 +36,31 @@ const BASELINE = {
   logCleanupCron: "0 0 * * *",
 };
 
-const journal: Journal = {
+const journal: Omit<Journal, "owner"> = {
   origin: "https://dokploy.test",
   organizationId: "org-1",
   baseline: BASELINE,
   fields: ["buildsConcurrency", "enableDockerCleanup", "logCleanupCron"],
 };
+
+/** The journal as this process writes it. */
+const written = { ...journal, owner: expect.objectContaining({ pid: process.pid }) };
+
+/**
+ * Rewrite the journal at `path` with `change`, as a run that died or a
+ * damaged file would leave it. A string from `change` is the new text.
+ */
+const rewrite = (path: string, change: (journal: any) => unknown) => {
+  const next = change(JSON.parse(readFileSync(path, "utf8")));
+  writeFileSync(path, typeof next === "string" ? next : JSON.stringify(next));
+};
+
+/** The id of a process that has exited. */
+const exitedPid = () => spawnSync(process.execPath, ["-e", ""]).pid;
+
+/** Make the journal at `path` look left by a run that died. */
+const abandon = (path: string) =>
+  rewrite(path, (left) => ({ ...left, owner: { pid: exitedPid(), start: null } }));
 
 const values = () => ({
   id: SETTINGS_ID,
@@ -62,10 +82,24 @@ describe("maintenance settings restore", () => {
     Effect.gen(function* () {
       fake.reset();
       expect(yield* run(readBaseline)).toEqual(BASELINE);
-      fake.row.logCleanupCron = "@daily";
-      expect(yield* Effect.flip(run(readBaseline))).toMatchObject({
-        _tag: "Test.MaintenanceBaselineUnsupported",
-      });
+      for (const [field, change] of [
+        ["logCleanupCron", () => (fake.row.logCleanupCron = "@daily")],
+        ["buildsConcurrency", () => (fake.row.buildsConcurrency = 101)],
+        ["buildsConcurrency", () => (fake.row.buildsConcurrency = 0)],
+        ["id", () => (fake.state.settingsId = "")],
+      ] as const) {
+        fake.reset();
+        change();
+        const error = yield* Effect.flip(run(readBaseline));
+        expect(error).toMatchObject({ _tag: "Test.MaintenanceBaselineUnsupported" });
+        expect(error.message).toContain(`the ${field} of the settings row`);
+        // Nor does a journal with it get written.
+        const path = journalPath();
+        const baseline = { ...values(), id: fake.state.settingsId };
+        const refused = yield* Effect.flip(writeJournal({ ...journal, baseline }, path));
+        expect(refused).toMatchObject({ _tag: "Test.MaintenanceBaselineUnsupported" });
+        expect(yield* readJournal(path)).toBeUndefined();
+      }
       fake.reset();
       fake.once("settings.getLogCleanupStatus", () => ({
         status: 200,
@@ -85,7 +119,7 @@ describe("maintenance settings restore", () => {
         const body = Effect.gen(function* () {
           for (const step of steps.slice(0, count)) yield* step;
           // The journal is on disk, mode 0600, before the first write.
-          expect(yield* readJournal(path)).toEqual(journal);
+          expect(yield* readJournal(path)).toEqual(written);
           expect(statSync(path).mode & 0o777).toBe(0o600);
           return yield* Effect.fail("injected" as const);
         });
@@ -145,12 +179,21 @@ describe("maintenance settings restore", () => {
       expect(String((error as Error).message)).toContain('"buildsConcurrency":2');
       // The other fields were restored anyway.
       expect(values()).toEqual({ ...BASELINE, buildsConcurrency: 2 });
-      expect(yield* readJournal(path)).toEqual(journal);
+      expect(yield* readJournal(path)).toEqual(written);
       expect(yield* Effect.flip(refuseOutstandingJournal(path))).toMatchObject({
         _tag: "Test.MaintenanceJournalOutstanding",
       });
-      // A later run recovers it once the setter works again.
       delete fake.intercepts["settings.updateBuildsConcurrency"];
+      // While the run that wrote it is alive, another neither restores nor deletes it.
+      fake.sent.length = 0;
+      expect(yield* Effect.flip(run(recoverJournal(journal, path)))).toMatchObject({
+        _tag: "Test.MaintenanceJournalInUse",
+        pid: process.pid,
+      });
+      expect(fake.sent).toEqual([]);
+      expect(yield* readJournal(path)).toEqual(written);
+      // A later run recovers it once that run is gone and the setter works again.
+      abandon(path);
       expect(
         yield* run(recoverJournal({ origin: journal.origin, organizationId: "org-2" }, path)).pipe(
           Effect.flip,
@@ -173,8 +216,78 @@ describe("maintenance settings restore", () => {
       );
       expect(exit._tag).toBe("Failure");
       expect(fake.writes()).toEqual([]);
-      expect(yield* readJournal(path)).toEqual(journal);
+      expect(yield* readJournal(path)).toEqual(written);
     }),
+  );
+
+  for (const [title, change, field] of [
+    ["not JSON", () => "{", "$"],
+    ["without its baseline", ({ baseline: _, ...left }: any) => left, "$.baseline"],
+    ["without an owner", ({ owner: _, ...left }: any) => left, "$.owner"],
+    [
+      "with a cast row id",
+      (left: any) => ({ ...left, baseline: { ...left.baseline, id: 7 } }),
+      "$.baseline.id",
+    ],
+    [
+      "with an empty row id",
+      (left: any) => ({ ...left, baseline: { ...left.baseline, id: "" } }),
+      "$.baseline.id",
+    ],
+    [
+      "with a build limit of 101",
+      (left: any) => ({ ...left, baseline: { ...left.baseline, buildsConcurrency: 101 } }),
+      "$.baseline.buildsConcurrency",
+    ],
+    [
+      "with a schedule the provider would not write",
+      (left: any) => ({ ...left, baseline: { ...left.baseline, logCleanupCron: "@daily" } }),
+      "$.baseline.logCleanupCron",
+    ],
+    [
+      "with an unknown field name",
+      (left: any) => ({ ...left, fields: ["serverId"] }),
+      "$.fields[0]",
+    ],
+    [
+      "with a process id of 0",
+      (left: any) => ({ ...left, owner: { pid: 0, start: null } }),
+      "$.owner.pid",
+    ],
+  ] as const) {
+    it.effect(`refuses to recover from a journal ${title}, and keeps it`, () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const path = journalPath();
+        yield* writeJournal(journal, path);
+        abandon(path);
+        rewrite(path, change);
+        const kept = readFileSync(path, "utf8");
+        const error = yield* Effect.flip(run(recoverJournal(journal, path)));
+        expect(error).toMatchObject({ _tag: "Test.MaintenanceJournalInvalid", path, field });
+        expect(error.message).toContain(path);
+        expect(fake.sent).toEqual([]);
+        expect(readFileSync(path, "utf8")).toBe(kept);
+        expect(yield* Effect.flip(refuseOutstandingJournal(path))).toMatchObject({
+          _tag: "Test.MaintenanceJournalOutstanding",
+        });
+      }),
+    );
+  }
+
+  it.effect.skipIf(!existsSync("/proc/self/stat"))(
+    "recovers a journal whose process id now belongs to another process",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const path = journalPath();
+        yield* writeJournal(journal, path);
+        rewrite(path, (left) => ({ ...left, owner: { ...left.owner, start: "0" } }));
+        fake.row.buildsConcurrency = 2;
+        expect(yield* run(recoverJournal(journal, path))).toBe(true);
+        expect(values()).toEqual(BASELINE);
+        expect(yield* readJournal(path)).toBeUndefined();
+      }),
   );
 
   it.effect("sends the baseline schedule again after a failed write that moved only the job", () =>
