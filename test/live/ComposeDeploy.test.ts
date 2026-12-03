@@ -209,8 +209,9 @@ test.provider(
           status: "done",
           reason: "crash-loop",
           service: "box",
-          exitCode: 3,
         });
+        // Caught between restarts, the container runs and reports no exit code.
+        expect([3, undefined]).toContain(error.exitCode);
       }),
     ),
   { timeout: 600_000 },

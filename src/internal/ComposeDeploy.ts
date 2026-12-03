@@ -710,7 +710,12 @@ export const judgeCompose = (
       }
       const restarts = container.restartCount - (policy.restarts.get(container.id) ?? 0);
       if (restarts >= CRASH_LOOP_FAILURES) {
-        return failed("crash-loop", { ...at(container), restarts, exitCode: container.exitCode });
+        // Docker resets the exit code to 0 while a restarted container runs.
+        return failed("crash-loop", {
+          ...at(container),
+          restarts,
+          ...(container.status === "running" ? {} : { exitCode: container.exitCode }),
+        });
       }
       if (container.health === "unhealthy") return failed("unhealthy", at(container));
       if (!sameLabels(container.labels, wanted)) return failed("route-mismatch", at(container));

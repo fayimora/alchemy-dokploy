@@ -346,6 +346,25 @@ describe("judgeCompose", () => {
     }),
   );
 
+  it.effect("reports no exit code for a crash loop caught while the container runs", () =>
+    Effect.gen(function* () {
+      const between = yield* box({
+        body: { RestartCount: 5, State: { Status: "running", ExitCode: 0 } },
+      });
+      const error = errorOf(
+        last(
+          judgeEach(
+            () => ({ ...done, containers: [between] }),
+            policy({ services: [{ name: "box", replicas: 1, revision: REV }], routes: [] }),
+          ),
+        ),
+      );
+      expect(error).toMatchObject({ reason: "crash-loop", service: "box", restarts: 5 });
+      expect(error.exitCode).toBeUndefined();
+      expect(error.message).not.toContain("exit code");
+    }),
+  );
+
   it.effect("fails an unhealthy container although the row is done", () =>
     Effect.gen(function* () {
       const sick = yield* container(
