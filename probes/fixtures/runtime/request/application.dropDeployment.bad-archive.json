@@ -1,0 +1,43 @@
+{
+  "operation": "application.dropDeployment",
+  "variant": "bad-archive",
+  "method": "POST",
+  "path": "/api/application.dropDeployment",
+  "request": {
+    "applicationId": "WQyOADwD6ajAh7_THxzmJ",
+    "zip": "<40 bytes of plain text named code.zip>"
+  },
+  "status": 500,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 217,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.issues[].code",
+    "$.issues[].path",
+    "$.issues[].message"
+  ],
+  "sample": {
+    "message": "ADM-ZIP: Invalid or unsupported zip format. No END header found",
+    "code": "INTERNAL_SERVER_ERROR",
+    "data": {
+      "code": "INTERNAL_SERVER_ERROR",
+      "httpStatus": 500,
+      "path": "application.dropDeployment"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

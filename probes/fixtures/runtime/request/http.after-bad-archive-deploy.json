@@ -1,0 +1,6 @@
+{
+  "route": "http://127.0.0.1:13080/ with Host: alchemy-test-runtime-<suffix>.invalid",
+  "status": 200,
+  "servesLastUpload": false,
+  "nginxDefaultPage": true
+}

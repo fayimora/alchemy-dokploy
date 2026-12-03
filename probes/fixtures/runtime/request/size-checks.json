@@ -1,0 +1,12 @@
+{
+  "request": "POST /api/application.dropDeployment with x-api-key and no body sent",
+  "chunkedWithoutContentLength": {
+    "status": 411,
+    "message": "Content-Length required"
+  },
+  "contentLengthOneOverLimit": {
+    "contentLength": 1073741825,
+    "status": 413,
+    "message": "Payload too large"
+  }
+}

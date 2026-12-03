@@ -1,0 +1,30 @@
+{
+  "operation": "deployment.readLogs",
+  "variant": "upload",
+  "method": "GET",
+  "path": "/api/deployment.readLogs",
+  "request": {
+    "deploymentId": "pD3Gb8bqr88k8zT7dQeYM"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 981,
+  "kept": ["$"],
+  "sample": {
+    "lines": 26,
+    "canaryFound": {},
+    "shown": [
+      "Building alchemy-test-runtime-request-76a8as",
+      "#0 building with \"default\" instance using docker driver",
+      "✅ Docker build completed."
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.lines": "number",
+    "$.canaryFound": "object",
+    "$.shown": "array",
+    "$.shown[]": "string"
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "part": "request",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "A1",
+      "question": "How is an archive sent through `/api` with an API key, what comes back, and what are the errors?",
+      "answer": "Multipart `applicationId` and `zip` (and optional `dropBuildPath`); answers `true`. The SDK can send it.",
+      "basis": "live and source",
+      "evidence": "200 with `true` for a good ZIP (`request/application.dropDeployment.upload.json`); a JSON body 400 `Input validation failed` (`request/application.dropDeployment.json-body.json`); no `zip` 400 `Input validation failed` (`request/application.dropDeployment.missing-zip.json`); no `applicationId` 400 `Input validation failed` (`request/application.dropDeployment.missing-application-id.json`); an unknown id 404 `Service not found` (`request/application.dropDeployment.not-found.json`); a bad archive 500 `ADM-ZIP: Invalid or unsupported zip format. No END header found` (`request/application.dropDeployment.bad-archive.json`). The SDK call succeeded with `true` after 1 HTTP request(s); with a bad archive it failed with `InternalServerError` `ADM-ZIP: Invalid or unsupported zip format. No END header found` after 9 HTTP request(s). Size, live: no `Content-Length` 411 `Content-Length required`, a claimed 1073741825 bytes 413 `Payload too large` (`request/size-checks.json`). From source (`apps/dokploy/pages/api/[...trpc].ts`, `OPENAPI_MAX_UPLOAD_SIZE` in `packages/server/src/constants/index.ts`): multipart bodies on `/api` need a `Content-Length` and may be at most 1 GiB unless the server sets `OPENAPI_MAX_UPLOAD_SIZE`; the archive is parsed in memory with `adm-zip`, so ZIP is the only format. Entries under `__MACOSX` are skipped, a single root folder is stripped, and paths that leave the folder, symlinks and device nodes are refused."
+    },
+    {
+      "id": "A3-static",
+      "question": "Does the static builder work with an upload?",
+      "answer": "Yes",
+      "basis": "live",
+      "evidence": "`index.html` at the archive root with build type `static`: one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.7 s (`request/deployment.all.upload-first-sighting.json`, `request/deployment.all.upload-finished.json`); served after 13.0 s. Dokploy writes its own `Dockerfile` (`FROM nginx:alpine`, unpinned) and `.dockerignore` into the uploaded folder."
+    },
+    {
+      "id": "A4-failed",
+      "question": "What does a refused archive leave behind?",
+      "answer": "No code: the next deploy builds an empty folder.",
+      "basis": "live and source",
+      "evidence": "After a good upload, a bad archive answered 500 `ADM-ZIP: Invalid or unsupported zip format. No END header found`, queued 0 row(s) and left `sourceType` `drop`; the next `application.deploy` ended `done` and served nginx's default page: yes (`request/http.after-bad-archive-deploy.json`). The upload folder is emptied before the archive is parsed (`unzipDrop`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Request format and errors",
+      "items": [
+        {
+          "topic": "Refused requests",
+          "evidence": "A JSON body: 400 `Input validation failed` (`request/application.dropDeployment.json-body.json`). Multipart without `zip`: 400 `Input validation failed`, issues at `zip` (`request/application.dropDeployment.missing-zip.json`). Multipart without `applicationId`: 400 `Input validation failed`, issues at `applicationId` (`request/application.dropDeployment.missing-application-id.json`). An id that names nothing, with a valid ZIP: 404 `Service not found` (`request/application.dropDeployment.not-found.json`). A multipart request with no `Content-Length` (chunked): 411 `Content-Length required`; one whose `Content-Length` claims 1073741825 bytes, one over 1 GiB, with no body sent: 413 `Payload too large` (`request/size-checks.json`). After these the application still had `sourceType` `github` (it was `github`, `request/application.one.before-upload.json`) and 0 deployment row(s)."
+        },
+        {
+          "topic": "A good upload",
+          "evidence": "A multipart POST to `/api/application.dropDeployment` with `x-api-key`, the fields `applicationId` and `zip` (a file, `application/zip`) answered 200 with `true` (`request/application.dropDeployment.upload.json`). The published SDK's `application.dropApplicationDeployment` (`zip: Blob | Uint8Array | ArrayBuffer`, sent as multipart by the SDK itself) succeeded with `true` after 1 HTTP request(s)."
+        },
+        {
+          "topic": "A bad archive",
+          "evidence": "Plain text sent as `zip` after a good upload: 500 `ADM-ZIP: Invalid or unsupported zip format. No END header found` (`request/application.dropDeployment.bad-archive.json`); through the SDK it failed with `InternalServerError` `ADM-ZIP: Invalid or unsupported zip format. No END header found` after 9 HTTP request(s). New deployment rows within 5 s: 0. `application.one` then read `sourceType` `drop` (`request/application.one.after-bad-archive.json`); the running page still served the last upload: yes. A following `application.deploy` made one new row (1 unseen at first sight) after 0.5 s, title `alchemy-test-runtime-deploy-after-bad-28a0cda4`, status `running` then `done`, final after 1.2 s (`request/deployment.all.deploy-after-bad-first-sighting.json`, `request/deployment.all.deploy-after-bad-finished.json`); afterwards the last upload was served: no, nginx's default page: yes (`request/http.after-bad-archive-deploy.json`). From source (`unzipDrop` in `packages/server/src/utils/builders/drop.ts`): Dokploy sets `sourceType: \"drop\"`, then empties `/etc/dokploy/applications/<appName>/code`, and only then parses the archive, so a refused archive leaves no code behind and the next deploy builds an empty folder."
+        }
+      ]
+    },
+    {
+      "name": "Static builder",
+      "items": [
+        {
+          "topic": "Upload, row and page",
+          "evidence": "The hand-built upload of `index.html` queued `Manual deployment` (deploy, active) (`request/deployment.queueList.after-upload.json`) and made one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.7 s (`request/deployment.all.upload-first-sighting.json`, `request/deployment.all.upload-finished.json`); 26 log line(s); canaries: none searched (`request/deployment.readLogs.upload.json`). Traefik served the page 13.0 s after the upload. `application.one` then read `sourceType` `drop` and `dropBuildPath` `\"\"` (`request/application.one.after-upload.json`). The SDK upload of an archive whose only root entry is the folder `bundle/` made one new row (1 unseen at first sight) after 0.3 s, title `Manual deployment`, status `running` then `done`, final after 1.0 s (`request/deployment.all.sdk-upload-first-sighting.json`, `request/deployment.all.sdk-upload-finished.json`); the page from `bundle/index.html` was served at `/` after 5.6 s: Dokploy strips a single root folder."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` and `tag.all` list 0 and 0 `alchemy-test-` row(s) (`request/project.all.after-cleanup.json`, `request/tag.all.after-cleanup.json`); ids still in the ledger: 0. The final sweep removed 1 application(s), 3 image(s), 1 project(s). The admin key still reads `user.get` in its organization: yes. Base images in `dockerImage.getImages`: none; an image a build pulls with `FROM` stays in BuildKit's cache, which the API does not list and this probe does not touch."
+}
