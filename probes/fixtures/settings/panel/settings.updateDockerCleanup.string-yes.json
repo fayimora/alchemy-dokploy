@@ -1,0 +1,25 @@
+{
+  "operation": "settings.updateDockerCleanup",
+  "variant": "string-yes",
+  "method": "POST",
+  "path": "/api/settings.updateDockerCleanup",
+  "request": {
+    "enableDockerCleanup": "yes"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "operation": "settings.updateBuildsConcurrency",
+  "variant": "restore",
+  "method": "POST",
+  "path": "/api/settings.updateBuildsConcurrency",
+  "request": {
+    "buildsConcurrency": 1
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

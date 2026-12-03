@@ -1,0 +1,90 @@
+{
+  "part": "panel",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "PANEL-3",
+      "claim": "A panel setter writes one field: `updateBuildsConcurrency` answers `true`, not the row, changes `buildsConcurrency` and `updatedAt` only, refuses a number outside the integers 1 to 100 with a 400 and stores a numeric string as its number.",
+      "verdict": "confirmed",
+      "basis": "live",
+      "evidence": "From `1` to `7`: 200 with `true` (`panel/settings.updateBuildsConcurrency.json`); the row then held `7` (`panel/settings.getWebServerSettings.builds-concurrency-written.json`); other fields changed, `updatedAt` aside: none; `updatedAt` moved: yes. Refused values: `0`: 400 `Input validation failed`, failing `buildsConcurrency` (`panel/settings.updateBuildsConcurrency.zero.json`); `101`: 400 `Input validation failed`, failing `buildsConcurrency` (`panel/settings.updateBuildsConcurrency.above-limit.json`); `2.5`: 400 `Input validation failed`, failing `buildsConcurrency` (`panel/settings.updateBuildsConcurrency.fraction.json`); with no field: 400 `Input validation failed`, failing `buildsConcurrency` (`panel/settings.updateBuildsConcurrency.missing-field.json`); the row still held `7`. The string `\"3\"`: 200 with `true` (`panel/settings.updateBuildsConcurrency.string.json`), the row then held `3`. Then writing back `1` 200 with `true` (`panel/settings.updateBuildsConcurrency.restore.json`) and the row then held `1`: the same text: yes. From source the value is read from the row each time the local build queue starts a job."
+    },
+    {
+      "id": "PANEL-6",
+      "claim": "A provider can detect drift on a panel value by reading the field back from `getWebServerSettings`; `updatedAt` moves on every write, a write of the same value included, so it says nothing about drift.",
+      "verdict": "confirmed",
+      "basis": "live",
+      "evidence": "The written value read back as sent (`7`) and the value written back as it was before (`1`); `updatedAt` moved again on the write back: yes."
+    },
+    {
+      "id": "PANEL-5",
+      "claim": "Panel values have no reset of their own: `buildsConcurrency` can only be overwritten (its default is 1); the explicit clears are `cleanSSHPrivateKey` (the private key to null) and the licensed `whitelabeling.reset`.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "The probe restored `buildsConcurrency` by writing the old value: writing back `1` 200 with `true` (`panel/settings.updateBuildsConcurrency.restore.json`) and the row then held `1`: the same text: yes. No v0.31.4 operation writes `host`, `letsEncryptEmail` or `serverIp` back to null except `assignDomainServer`, which takes the host as a string and rewrites the panel's Traefik file; it was not called."
+    },
+    {
+      "id": "MAINT-3",
+      "claim": "`updateLogCleanup` writes `logCleanupCron` only and answers `true`; it does not check the expression: an invalid one is stored and reported as enabled while no job runs.",
+      "verdict": "confirmed",
+      "basis": "live",
+      "evidence": "`17 3 * * 1`: 200 with `true` (`panel/settings.updateLogCleanup.json`); the row held `17 3 * * 1`, status `true`, `17 3 * * 1` (`panel/settings.getLogCleanupStatus.written.json`); other fields changed, `updatedAt` aside: none. `\"not a cron\"`: 200 with `true` (`panel/settings.updateLogCleanup.invalid-cron.json`); the row held `not a cron`, status `true`, `not a cron` (`panel/settings.getLogCleanupStatus.invalid-cron.json`). A number: 400 `Input validation failed` (`panel/settings.updateLogCleanup.number.json`); no field: 400 `Input validation failed`, failing `cronExpression` (`panel/settings.updateLogCleanup.missing-field.json`). From source the handler cancels the running job, calls `scheduleJob`, which returns null for an expression it cannot parse instead of throwing, then stores the text anyway."
+    },
+    {
+      "id": "MAINT-5",
+      "claim": "The log cleanup has an explicit clear: `null` and the empty string both stop the job and store `null`, which the status reports as disabled.",
+      "verdict": "confirmed",
+      "basis": "live",
+      "evidence": "`null`: 200 with `true` (`panel/settings.updateLogCleanup.null.json`), the row held `null`, status `false`, `null` (`panel/settings.getLogCleanupStatus.null.json`). `\"\"`: 200 with `true` (`panel/settings.updateLogCleanup.empty.json`), the row held `null`. `enableDockerCleanup` has no clear: it is a boolean with a database default of `true`."
+    },
+    {
+      "id": "MAINT-6",
+      "claim": "A provider can detect drift on both maintenance values by reading the row: each write read back exactly, and each value written back read as it was; whether the in-memory jobs match the row is not readable.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`updateDockerCleanup` from `true` to `false` at 11:53 on the host's clock: 200 with `true` (`panel/settings.updateDockerCleanup.json`); the row held `false`; other fields changed, `updatedAt` aside: none. Then writing back `true` 200 with `true` (`panel/settings.updateDockerCleanup.restore.json`) and the row then held `true`: the same text: yes. Log cleanup: writing back `0 0 * * *` 200 with `true` (`panel/settings.updateLogCleanup.restore.json`) and the row then held `0 0 * * *`: the same text: yes. From source enabling it schedules `cleanupAll` for 23:50 and disabling cancels that job; nothing is pruned by the write, and no read reports the job."
+    },
+    {
+      "id": "RESTORE",
+      "claim": "Every value this part wrote reads back as it was before the script's first write, and no write restarted Dokploy or Traefik.",
+      "verdict": "confirmed",
+      "basis": "live",
+      "evidence": "`buildsConcurrency`: writing back `1` 200 with `true` (`panel/settings.updateBuildsConcurrency.restore.json`) and the row then held `1`: the same text: yes. `logCleanupCron`: writing back `0 0 * * *` 200 with `true` (`panel/settings.updateLogCleanup.restore.json`) and the row then held `0 0 * * *`: the same text: yes. `enableDockerCleanup`: writing back `true` 200 with `true` (`panel/settings.updateDockerCleanup.restore.json`) and the row then held `true`: the same text: yes. Fields of the row that differ from the copy kept before the first write, `updatedAt` aside: none. After the part the panel answered `user.get` 200 and Traefik 404 for an unknown host; Dokploy's task was the same: yes; Traefik's start time was the same: yes."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Writes",
+      "items": [
+        {
+          "topic": "Values before the first write",
+          "evidence": "The row read at the start (`panel/settings.getWebServerSettings.before.json`) matched the copy kept before this script's first write, `updatedAt` aside: yes. The copy is outside the repository and holds the monitoring token as a hash."
+        },
+        {
+          "topic": "Log cleanup written back",
+          "evidence": "writing back `0 0 * * *` 200 with `true` (`panel/settings.updateLogCleanup.restore.json`) and the row then held `0 0 * * *`: the same text: yes; status `true`, `0 0 * * *` (`panel/settings.getLogCleanupStatus.restored.json`). From source writing an expression back schedules the job again, as Dokploy does from the row when it starts."
+        },
+        {
+          "topic": "A boolean sent as text",
+          "evidence": "`yes`: 200 with `true`, failing none (`panel/settings.updateDockerCleanup.string-yes.json`), the row then held `true`; `false`: 200 with `true`, failing none (`panel/settings.updateDockerCleanup.string-false.json`), the row then held `true`. Sent as text, the API turns any non-empty string into `true`, `\"false\"` included: yes. A provider must send JSON booleans."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "docker.getContainersByAppNameMatch",
+    "organization.all",
+    "project.all",
+    "server.getServerTime",
+    "settings.getLogCleanupStatus",
+    "settings.getTraefikOverview",
+    "settings.getWebServerSettings",
+    "settings.updateBuildsConcurrency",
+    "settings.updateDockerCleanup",
+    "settings.updateLogCleanup",
+    "tag.all",
+    "user.get"
+  ],
+  "cleanup": "`project.all` 0, `tag.all` 0 (`panel/*.after-cleanup.json`); organizations and API keys named `alchemy-test-settings-*`: 0 and 0. The final sweep removed nothing. The admin key still reads `user.get` in its organization: yes. Settings fields that differ from the copy kept before the first write, `updatedAt` aside: none."
+}
