@@ -598,6 +598,30 @@ describe("InstanceMaintenancePolicy convergence", () => {
     }),
   );
 
+  test.provider("checks the log cleanup status on every deploy that declares the schedule", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const stack = yield* claimed;
+      fake.intercepts["settings.getLogCleanupStatus"] = () => ({
+        status: 403,
+        body: { message: "Forbidden", code: "FORBIDDEN" },
+      });
+      // The first deploy writes the schedule; the second finds the row
+      // already holds it, and still needs the status.
+      for (const attempt of [1, 2]) {
+        const error = yield* failure(stack.deploy(declare({ logCleanupCron: "17 3 * * 1" })));
+        expect(error, `attempt ${attempt}`).toMatchObject({
+          _tag: "Dokploy.RequestFailed",
+          operation: "settings.getLogCleanupStatus",
+        });
+      }
+      expect(writes()).toEqual([
+        { procedure: "settings.updateLogCleanup", body: { cronExpression: "17 3 * * 1" } },
+      ]);
+      expect(fake.count("settings.getLogCleanupStatus")).toBe(2);
+    }),
+  );
+
   test.provider("turns Docker cleanup off and on without a server id, once each", () =>
     Effect.gen(function* () {
       fake.reset();

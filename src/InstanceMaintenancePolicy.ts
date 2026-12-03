@@ -571,8 +571,9 @@ const write = (field: Field, value: unknown) => {
 /**
  * Bring each declared setting to its value, in a fixed order: read the
  * row, write the setting only when it differs, and read it back before
- * the next. A failure stops the sequence. A final read must hold every
- * declared value.
+ * the next. A failure stops the sequence. Finally the log cleanup status,
+ * when the schedule is declared, and the row must hold every declared
+ * value.
  */
 const converge = Effect.fn(function* (instanceId: string, desired: Desired) {
   const target = yield* Target;
@@ -594,9 +595,13 @@ const converge = Effect.fn(function* (instanceId: string, desired: Desired) {
     });
     const after = yield* readRow(instanceId).pipe(Effect.mapError(() => unconfirmed));
     if (after[field] !== value) return yield* unconfirmed;
-    if (field === "logCleanupCron") {
-      const status = yield* SettingsApi.logCleanupStatus().pipe(Effect.mapError(() => unconfirmed));
-      if (status.cronExpression !== value) return yield* unconfirmed;
+  }
+  // The status must agree on every deploy that declares the schedule,
+  // whether this one wrote it or an earlier one did.
+  if (desired.logCleanupCron !== undefined) {
+    const status = yield* SettingsApi.logCleanupStatus();
+    if (status.cronExpression !== desired.logCleanupCron) {
+      return yield* new InstanceMaintenancePolicyConflict({ fields: ["logCleanupCron"] });
     }
   }
   const final = yield* readRow(instanceId);
