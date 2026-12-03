@@ -610,11 +610,35 @@ describe("uploadRollout", () => {
       expect(failureOf(exit)).toMatchObject({
         _tag: "Dokploy.ServiceUploadUnconfirmed",
         deploymentId: "d1",
+        status: "done",
         codeObserved: true,
       });
       expect(script.uploads).toHaveLength(1);
       expect(journal).not.toContain("beforeSuccess");
     }),
+  );
+
+  it.effect.each([
+    ["a build that ends error", { status: "error" }, "error"],
+    ["a rollback", { rollback: true }, "done"],
+    ["another bundle", { bundle: A }, "done"],
+  ] as const)(
+    "keeps a lost answer unconfirmed through %s, with the row as evidence",
+    ([, world, status]) =>
+      Effect.gen(function* () {
+        const script = scripted(uploadWorld(world), { answer: "unknown" });
+        const { exit, journal } = yield* run(script);
+        const error = failureOf(exit);
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceUploadUnconfirmed",
+          deploymentId: "d1",
+          status,
+          codeObserved: false,
+        });
+        expect((error as Error).message).toContain(`Deployment d1 (${status}) was seen afterwards`);
+        expect(script.uploads).toHaveLength(1);
+        expect(journal).not.toContain("beforeSuccess");
+      }),
   );
 
   it.effect("reports a lost answer that queued nothing, and does not upload again", () =>
@@ -659,6 +683,17 @@ describe("service reads", () => {
       expect(
         yield* upload(fixtureReply("runtime/request/application.dropDeployment.bad-archive")),
       ).toBe("unknown");
+    }),
+  );
+
+  it.effect("reads a success that is not exactly true as possibly taken", () =>
+    Effect.gen(function* () {
+      // A string body is sent as it is: `"true"` is the JSON string.
+      for (const body of [false, {}, '"true"', "null"]) {
+        expect(yield* upload({ status: 200, body, contentType: "application/json" })).toBe(
+          "unknown",
+        );
+      }
     }),
   );
 

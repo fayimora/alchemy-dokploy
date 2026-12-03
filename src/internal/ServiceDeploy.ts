@@ -8,7 +8,7 @@ import type { RequestFailed } from "../api/errors.ts";
 import {
   DeploymentAmbiguous,
   DeploymentFailed,
-  DeploymentLost,
+  DeploymentTimedOut,
   dokployReads,
   drain,
   rollout,
@@ -87,21 +87,25 @@ export class ServiceRolloutFailed extends Data.TaggedError("Dokploy.ServiceRollo
 }
 
 /**
- * The upload's answer was lost, so Dokploy may have taken it, and an
- * upload row cannot be told to be ours by its title.
+ * The upload's answer was lost or was not `true`, so Dokploy may have
+ * taken it, and an upload row cannot be told to be ours by its title.
+ * What was seen afterwards is evidence, never this upload's result.
  */
 export class ServiceUploadUnconfirmed extends Data.TaggedError("Dokploy.ServiceUploadUnconfirmed")<{
   readonly applicationId: string;
   /** The one fresh upload row seen afterwards, if any. */
   readonly deploymentId: string | undefined;
+  /** That row's last status seen, if known. */
+  readonly status: DeploymentStatus | undefined;
   /** Whether the uploaded bundle was then seen running, stable. */
   readonly codeObserved: boolean;
 }> {
   override get message() {
+    const status = this.status === undefined ? "" : ` (${this.status})`;
     const seen =
       this.deploymentId === undefined
         ? "No deployment was seen afterwards."
-        : `Deployment ${this.deploymentId} was seen afterwards, and the uploaded code was ${this.codeObserved ? "" : "not "}seen running, but it cannot be told to be this upload's.`;
+        : `Deployment ${this.deploymentId}${status} was seen afterwards, and the uploaded code was ${this.codeObserved ? "" : "not "}seen running, but it cannot be told to be this upload's.`;
     return `The answer to the upload to Dokploy application ${this.applicationId} was lost, so it may have replaced the stored code and queued a build. ${seen} Nothing was uploaded again. Check the application in the dashboard, let any running deploy finish, then deploy again: that uploads the code afresh.`;
   }
 }
@@ -156,11 +160,15 @@ export const serviceReads: ServiceReads<DokployReadError, DokployOpContext> = {
   upload: (input) =>
     ApplicationApi.dropDeployment(input).pipe(
       Effect.as("sent" as const),
-      Effect.catchTag("Dokploy.RequestFailed", (error: RequestFailed) => {
-        const { reason } = error;
-        return outcomeUnknown(error)
-          ? Effect.succeed("unknown" as const)
-          : Effect.fail(new ServiceUploadRefused({ applicationId: input.applicationId, reason }));
+      Effect.catchTags({
+        "Dokploy.RequestFailed": (error: RequestFailed) => {
+          const { reason } = error;
+          return outcomeUnknown(error)
+            ? Effect.succeed("unknown" as const)
+            : Effect.fail(new ServiceUploadRefused({ applicationId: input.applicationId, reason }));
+        },
+        // A success that is not exactly `true` says nothing about what Dokploy did.
+        "Dokploy.UnexpectedResponse": () => Effect.succeed("unknown" as const),
       }),
     ),
 };
@@ -233,6 +241,16 @@ const fresh = (rows: ReadonlyArray<DeploymentRow>, known: ReadonlyArray<string>)
 
 const ownJobs = (jobs: ReadonlyArray<QueueJob>, applicationId: string) =>
   jobs.filter((job) => job.data.applicationId === applicationId);
+
+/** The row a waiter failure names, and its status, as evidence after a lost answer. */
+const observedRow = (error: unknown) =>
+  error instanceof DeploymentFailed
+    ? { deploymentId: error.deploymentId, status: error.status }
+    : error instanceof DeploymentAmbiguous
+      ? { deploymentId: error.deploymentId, status: error.ownStatus }
+      : error instanceof DeploymentTimedOut
+        ? { deploymentId: error.deploymentId, status: undefined }
+        : { deploymentId: undefined, status: undefined };
 
 /** The Service's error for a waiter failure; others pass through. */
 const serviceFailure = <F>(applicationId: string, error: F) => {
@@ -351,10 +369,12 @@ export const uploadRollout = <E, R, E2, R2>(
     );
     if (verdict._tag === "Failure") {
       const error = verdict.failure;
-      if (answer === "unknown" && error instanceof DeploymentLost) {
+      // After a lost answer, a failed build, rollout or read is no more this
+      // upload's than a success would be.
+      if (answer === "unknown") {
         return yield* new ServiceUploadUnconfirmed({
           applicationId,
-          deploymentId: undefined,
+          ...observedRow(error),
           codeObserved: false,
         });
       }
@@ -365,6 +385,7 @@ export const uploadRollout = <E, R, E2, R2>(
       return yield* new ServiceUploadUnconfirmed({
         applicationId,
         deploymentId: succeeded.deploymentId,
+        status: "done",
         codeObserved: true,
       });
     }
