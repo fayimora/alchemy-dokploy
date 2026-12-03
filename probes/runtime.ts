@@ -7,7 +7,8 @@
  * Run with `mise exec -- pnpm probes:runtime`, holding the shared live lock.
  * It refuses to run unless test/guard.ts accepts DOKPLOY_URL and
  * DOKPLOY_API_KEY. Each part runs on its own: pass part names (`request`,
- * `dockerfile`, `nixpacks`) to run only those. A part saves its findings
+ * `dockerfile`, `nixpacks`, `identity`, `race`, `envfile`, `failures`) to
+ * run only those. A part saves its findings
  * in `notes.json` beside its fixtures, and every run rebuilds this script's
  * part of `RESULTS.md` from the notes of all parts.
  *
@@ -80,7 +81,15 @@ interface Notes {
   readonly cleanup: string;
 }
 
-const PARTS = ["request", "dockerfile", "nixpacks"] as const;
+const PARTS = [
+  "request",
+  "dockerfile",
+  "nixpacks",
+  "identity",
+  "race",
+  "envfile",
+  "failures",
+] as const;
 type Part = (typeof PARTS)[number];
 
 /** Every name this script creates starts with this. */
@@ -920,13 +929,18 @@ const saveBuildType = (applicationId: string, buildType: string) =>
     isStaticSpa: false,
   });
 
-const saveEnvironment = (applicationId: string, env: string, buildArgs: string) =>
+const saveEnvironment = (
+  applicationId: string,
+  env: string,
+  buildArgs: string,
+  createEnvFile = true,
+) =>
   call("POST", "application.saveEnvironment", {
     applicationId,
     env,
     buildArgs,
     buildSecrets: "",
-    createEnvFile: true,
+    createEnvFile,
   });
 
 /** Add a made-up `.invalid` host routed to `port` with `https` off. */
@@ -1006,16 +1020,9 @@ const sendDeploy = async (
   return { title, sent, exchange, queue, watch, titleKept: watch.row.title === title };
 };
 
-/** Upload an archive through a hand-built multipart request and follow the deploy it queues. */
-const sendUpload = async (
-  app: App,
-  files: ReadonlyArray<ArchiveFile>,
-  label: string,
-  timeoutMs?: number,
-) => {
+/** Upload an archive through a hand-built multipart request, without waiting for its deploy. */
+const postZip = async (app: App, files: ReadonlyArray<ArchiveFile>, label: string) => {
   const zip = makeZip(files);
-  const known = await rowIds(app.applicationId);
-  const sent = Date.now();
   const exchange = await upload(
     zipForm(app.applicationId, zip),
     { applicationId: app.applicationId, zip: describeArchive(files, zip) },
@@ -1023,6 +1030,19 @@ const sendUpload = async (
   );
   const fixture = fx(exchange, [...ERROR_KEEP, "$"], label);
   ok(exchange);
+  return { exchange, fixture };
+};
+
+/** Upload an archive through a hand-built multipart request and follow the deploy it queues. */
+const sendUpload = async (
+  app: App,
+  files: ReadonlyArray<ArchiveFile>,
+  label: string,
+  timeoutMs?: number,
+) => {
+  const known = await rowIds(app.applicationId);
+  const sent = Date.now();
+  const { exchange, fixture } = await postZip(app, files, label);
   const queue = await queueFor(app.applicationId, `after-${label}`);
   const watch = await watchRow({
     applicationId: app.applicationId,
@@ -1139,6 +1159,10 @@ const BASE_IMAGES: Record<Part, ReadonlyArray<string>> = {
   request: ["nginx:alpine"],
   dockerfile: [NODE_IMAGE.split("@")[0] ?? NODE_IMAGE, PG_IMAGE],
   nixpacks: ["ghcr.io/railwayapp/nixpacks:"],
+  identity: [NODE_IMAGE.split("@")[0] ?? NODE_IMAGE],
+  race: [NODE_IMAGE.split("@")[0] ?? NODE_IMAGE],
+  envfile: [NODE_IMAGE.split("@")[0] ?? NODE_IMAGE],
+  failures: [NODE_IMAGE.split("@")[0] ?? NODE_IMAGE],
 };
 
 const leftovers = async () => {
@@ -1564,6 +1588,787 @@ const nixpacksPart = async (): Promise<void> => {
 };
 
 // ---------------------------------------------------------------------------
+// Bundles: a Dockerfile archive whose image carries a label naming it, for the
+// parts that tell which upload runs, check the env file and break builds.
+
+const BUNDLE_LABEL = "alchemy.test.bundle";
+/** The line each bundle's build step prints, cached or not. */
+const BUNDLE_LOG = /alchemy-test bundle ([0-9a-f]{8})/g;
+
+type BundleVariant = "copy-all" | "named-files" | "build-fails" | "crashes";
+
+/**
+ * Answers every request with its bundle, a random id drawn at start, whether
+ * the canary env is set, and whether `/app/.env` exists, its line count and
+ * whether it holds the running value. It never sends a value or a line.
+ */
+const bundleServer = (bundle: string): string => `import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+const boot = randomUUID().slice(0, 8);
+const dotenv = () => {
+  try {
+    return fs.readFileSync("/app/.env", "utf8").split("\\n").filter((line) => line !== "");
+  } catch {
+    return null;
+  }
+};
+http
+  .createServer((_request, response) => {
+    const lines = dotenv();
+    const value = process.env.${ENV_NAME};
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        bundle: "${bundle}",
+        boot,
+        env: value ? "present" : "absent",
+        dotenv: lines === null ? "absent" : "present",
+        dotenvLines: lines === null ? null : lines.length,
+        dotenvHoldsRuntimeValue:
+          lines === null || !value ? "unknown" : lines.includes("${ENV_NAME}=" + value) ? "yes" : "no",
+      }),
+    );
+  })
+  .listen(${APP_PORT}, "0.0.0.0");
+`;
+
+const bundleArchive = (
+  bundle: string,
+  variant: BundleVariant = "copy-all",
+): ReadonlyArray<ArchiveFile> => [
+  {
+    name: "Dockerfile",
+    content: [
+      `FROM ${NODE_IMAGE}`,
+      `LABEL ${BUNDLE_LABEL}=${bundle}`,
+      "WORKDIR /app",
+      variant === "named-files" ? "COPY server.mjs ./" : "COPY . .",
+      `RUN echo "alchemy-test bundle ${bundle}"`,
+      ...(variant === "build-fails" ? ["RUN exit 1"] : []),
+      `EXPOSE ${APP_PORT}`,
+      variant === "crashes"
+        ? 'CMD ["node", "-e", "process.exit(3)"]'
+        : 'CMD ["node", "server.mjs"]',
+      "",
+    ].join("\n"),
+  },
+  { name: "server.mjs", content: bundleServer(bundle) },
+];
+
+const servesBundle =
+  (bundle: string) =>
+  (item: HttpAnswer): boolean =>
+    item.status === 200 && reported(item, "bundle") === bundle;
+
+/** What Traefik answered, in a few words: the status, and the bundle when one answered. */
+const httpText = (item: HttpAnswer): string => {
+  const bundle = reported(item, "bundle");
+  return typeof bundle === "string" ? `${item.status} ${bundle}` : String(item.status);
+};
+
+/** A short form of an image or container id for the text. */
+const shortId = (id: unknown): string =>
+  typeof id === "string" && id !== "" ? id.replace(/^sha256:/, "").slice(0, 12) : "(none)";
+
+const CONTAINER_LIST_KEEP = ["$[].containerId", "$[].name", "$[].state", "$[].status"] as const;
+const CONTAINER_KEEP = [
+  `$.Config.Labels["${BUNDLE_LABEL}"]`,
+  "$.Image",
+  "$.Config.Image",
+  "$.State.Status",
+  "$.State.StartedAt",
+] as const;
+const TASK_KEEP = ["$[].state", "$[].currentState", "$[].error"] as const;
+const APP_NAME_KEEP = [
+  "$.RepoTags",
+  "$.Id",
+  `$.Config.Labels["${BUNDLE_LABEL}"]`,
+  "$.Spec.TaskTemplate.ForceUpdate",
+  "$.Spec.TaskTemplate.ContainerSpec.Image",
+  "$.UpdateStatus.State",
+] as const;
+const IMAGE_KEEP = ["$.Id", "$.RepoTags", `$.Config.Labels["${BUNDLE_LABEL}"]`] as const;
+
+interface Container {
+  readonly containerId: string;
+  readonly bundle: string;
+  readonly image: string;
+  readonly startedAt: string;
+}
+
+/**
+ * The running containers of the application's Swarm service
+ * (`docker.getContainersByAppLabel`), each read with `docker.getConfig`
+ * for its bundle label and image id. With a label, both reads go to fixtures.
+ */
+const runningContainers = async (
+  appName: string,
+  label?: string,
+): Promise<{ containers: ReadonlyArray<Container>; fixtures: ReadonlyArray<string> }> => {
+  const listed = ok(
+    await call("GET", "docker.getContainersByAppLabel", { appName, type: "swarm" }),
+  );
+  const fixtures: Array<string> = [];
+  if (label !== undefined) fixtures.push(fx(listed, CONTAINER_LIST_KEEP, label));
+  const containers: Array<Container> = [];
+  for (const item of asArray(listed.body)) {
+    const containerId = String(field(item, "containerId"));
+    const config = await call("GET", "docker.getConfig", { containerId });
+    if (config.status !== 200 || typeof config.body !== "object" || config.body === null) continue;
+    if (label !== undefined && containers.length === 0) {
+      fixtures.push(fx(config, CONTAINER_KEEP, `${label}-container`));
+    }
+    const bundle = field(config.body, "Config", "Labels", BUNDLE_LABEL);
+    containers.push({
+      containerId,
+      bundle: typeof bundle === "string" ? bundle : "(no label)",
+      image: String(field(config.body, "Image")),
+      startedAt: String(field(config.body, "State", "StartedAt")),
+    });
+  }
+  return { containers, fixtures };
+};
+
+const bundlesText = (containers: ReadonlyArray<Container>): string =>
+  containers
+    .map((item) => item.bundle)
+    .toSorted()
+    .join(" + ") || "none";
+
+/** Desired and current state of each Swarm task, distinct and sorted. */
+const taskStates = async (appName: string, label?: string) => {
+  const exchange = ok(await call("GET", "docker.getServiceContainersByAppName", { appName }));
+  const tasks = asArray(exchange.body);
+  const states = [
+    ...new Set(
+      tasks.map(
+        (task) =>
+          `${String(field(task, "state"))}/${String(field(task, "currentState")).split(" ")[0] ?? ""}`,
+      ),
+    ),
+  ].toSorted();
+  const errors = [
+    ...new Set(
+      tasks
+        .map((task) => String(field(task, "error")))
+        .filter((error) => error.length > 6 && error !== "undefined"),
+    ),
+  ];
+  return {
+    text: `${tasks.length} task(s) ${states.join(", ") || "none"}`,
+    errors,
+    fixture: label === undefined ? undefined : fx(exchange, TASK_KEEP, label),
+  };
+};
+
+interface Tick {
+  readonly ms: number;
+  readonly text: string;
+}
+
+const timelineText = (ticks: ReadonlyArray<Tick>, limit = 14): string => {
+  const shown = ticks.slice(0, limit).map((tick) => `${seconds(tick.ms)}: ${tick.text}`);
+  const more = ticks.length > limit ? `; and ${ticks.length - limit} later change(s)` : "";
+  return `${shown.join("; ")}${more}`;
+};
+
+/**
+ * Poll the running containers and Traefik together until `done` holds or the
+ * time runs out. Records each change, and when each bundle was first and
+ * last seen running and served, in ms from `since`.
+ */
+const watchRollout = async (input: {
+  readonly appName: string;
+  readonly host: string;
+  readonly since: number;
+  readonly done: (containers: ReadonlyArray<Container>, http: HttpAnswer) => boolean;
+  readonly timeoutMs: number;
+  readonly extra?: () => Promise<string>;
+}) => {
+  const timeline: Array<Tick> = [];
+  const firstRunning = new Map<string, number>();
+  const lastRunning = new Map<string, number>();
+  const firstServed = new Map<string, number>();
+  const lastServed = new Map<string, number>();
+  const deadline = Date.now() + input.timeoutMs;
+  for (;;) {
+    const { containers } = await runningContainers(input.appName);
+    const http = await traefikGet(input.host);
+    const extra = input.extra === undefined ? "" : `, ${await input.extra()}`;
+    const ms = Date.now() - input.since;
+    for (const item of containers) {
+      if (!firstRunning.has(item.bundle)) firstRunning.set(item.bundle, ms);
+      lastRunning.set(item.bundle, ms);
+    }
+    const served = reported(http, "bundle");
+    if (http.status === 200 && typeof served === "string") {
+      if (!firstServed.has(served)) firstServed.set(served, ms);
+      lastServed.set(served, ms);
+    }
+    const text = `running ${bundlesText(containers)}, HTTP ${httpText(http)}${extra}`;
+    if (timeline.at(-1)?.text !== text) timeline.push({ ms, text });
+    const finished = input.done(containers, http);
+    if (finished || Date.now() > deadline) {
+      return {
+        ms: finished ? ms : undefined,
+        timeline,
+        containers,
+        http,
+        firstRunning,
+        lastRunning,
+        firstServed,
+        lastServed,
+      };
+    }
+    await sleep(POLL_MS);
+  }
+};
+
+const onlyBundle =
+  (bundle: string) =>
+  (containers: ReadonlyArray<Container>, http: HttpAnswer): boolean =>
+    containers.length === 1 && containers[0]?.bundle === bundle && servesBundle(bundle)(http);
+
+/** The bundles a deployment's log names, its cached steps and how the build ended. */
+const bundleLog = async (deploymentId: string, label: string) => {
+  const exchange = ok(await call("GET", "deployment.readLogs", { deploymentId }));
+  const log = typeof exchange.body === "string" ? exchange.body : "";
+  const summary = {
+    bundles: [...new Set([...log.matchAll(BUNDLE_LOG)].map((match) => match[1] ?? ""))],
+    cachedSteps: (log.match(/\bCACHED\b/g) ?? []).length,
+    buildCompleted: log.includes("Docker build completed"),
+    buildFailed: log.includes("Docker build failed"),
+  };
+  return { ...summary, fixture: fx(withBody(exchange, summary), VALUE_KEEP, label) };
+};
+
+const logText = (log: Awaited<ReturnType<typeof bundleLog>>): string =>
+  `the log names bundle(s) ${list(log.bundles.map(code))}, ${log.cachedSteps} step(s) ` +
+  `\`CACHED\`, build completed: ${yesNo(log.buildCompleted)}, failed: ${yesNo(log.buildFailed)} (${log.fixture})`;
+
+/** Prepare a project and a Dockerfile application with a domain on the server's port. */
+const bundleApp = async (label: string): Promise<{ app: App; host: string }> => {
+  const { environmentId } = await createProject(label);
+  const app = await createApp(environmentId, label);
+  ok(await saveBuildType(app.applicationId, "dockerfile"));
+  const host = await addDomain(app.applicationId, APP_PORT);
+  return { app, host };
+};
+
+// ---------------------------------------------------------------------------
+// Part: identity. Which read shows the bundle that runs, the switch-over from
+// one upload to the next, and a re-upload of the same archive.
+
+const identityPart = async (): Promise<void> => {
+  const { app, host } = await bundleApp("identity");
+  const { applicationId, appName } = app;
+  const bundle1 = suffix();
+  const bundle2 = suffix();
+
+  // Upload 1, and every read an API key has, once only bundle 1 runs.
+  const first = await sendUpload(app, bundleArchive(bundle1), "upload-1");
+  const settled1 = await watchRollout({
+    appName,
+    host,
+    since: first.sent,
+    done: onlyBundle(bundle1),
+    timeoutMs: 90_000,
+  });
+  const log1 = await bundleLog(first.watch.row.deploymentId, "upload-1");
+  const running1 = await runningContainers(appName, "upload-1");
+  const image1 = running1.containers[0]?.image;
+  const appOne = await call("GET", "application.one", { applicationId });
+  const rowsRead = await call("GET", "deployment.all", { applicationId });
+  const byName = await call("GET", "docker.getContainersByAppNameMatch", { appName });
+  const tasks = await call("GET", "docker.getServiceContainersByAppName", { appName });
+  const byAppName = await call("GET", "docker.getConfig", { containerId: appName });
+  const imageConfig = await call("GET", "dockerImage.getImageConfig", {
+    imageRef: `${appName}:latest`,
+  });
+  const byLabel = await call("GET", "docker.getContainersByAppLabel", {
+    appName,
+    type: "swarm",
+  });
+  const containerId = running1.containers[0]?.containerId ?? MISSING_ID;
+  const container = await call("GET", "docker.getConfig", { containerId });
+  const appNameKind = Array.isArray(field(byAppName.body, "RepoTags"))
+    ? "the image `<appName>:latest`"
+    : field(byAppName.body, "Spec") === undefined
+      ? "neither an image nor a service"
+      : "the Swarm service";
+  const carries = (exchange: Exchange): boolean =>
+    JSON.stringify(exchange.body ?? "").includes(bundle1);
+  const survey: ReadonlyArray<readonly [string, Exchange, string]> = [
+    ["`application.one`", appOne, fx(appOne, APP_KEEP, "survey")],
+    ["`deployment.all`", rowsRead, fx(rowsRead, DEPLOYMENT_KEEP, "survey")],
+    [
+      "`docker.getContainersByAppNameMatch` with the `appName`",
+      byName,
+      fx(byName, CONTAINER_LIST_KEEP, "survey"),
+    ],
+    ["`docker.getServiceContainersByAppName`", tasks, fx(tasks, TASK_KEEP, "survey")],
+    [
+      '`docker.getContainersByAppLabel` with the `appName` and `type: "swarm"`',
+      byLabel,
+      fx(byLabel, CONTAINER_LIST_KEEP, "survey"),
+    ],
+    [
+      "`docker.getConfig` with a container id from that list",
+      container,
+      fx(container, CONTAINER_KEEP, "survey-container"),
+    ],
+    [
+      "`docker.getConfig` with the `appName`",
+      byAppName,
+      fx(byAppName, APP_NAME_KEEP, "survey-app-name"),
+    ],
+    [
+      "`dockerImage.getImageConfig` with `<appName>:latest`",
+      imageConfig,
+      fx(imageConfig, IMAGE_KEEP, "survey"),
+    ],
+  ];
+  const holders = survey.filter(([, exchange]) => carries(exchange)).map(([name]) => name);
+  const others = survey.filter(([, exchange]) => !carries(exchange)).map(([name]) => name);
+  const containerFixture = survey[5]?.[2] ?? "";
+  note(
+    "Which upload runs",
+    "Reads after upload 1",
+    `Once only bundle \`${bundle1}\` ran: ${survey.map(([name, exchange, fixture]) => `${name} answered ${exchange.status}, holds the bundle: ${yesNo(carries(exchange))} (${fixture})`).join("; ")}. In the container read the label is at \`Config.Labels["${BUNDLE_LABEL}"]\` and the image id at \`Image\`; the \`appName\` read returned ${appNameKind}; the image read shows the image last built, not necessarily the one running. Upload 1: row ${code(first.watch.row.status)} after ${seconds(first.watch.finished)}; only bundle 1 ran and was served after ${seconds(settled1.ms)}; ${logText(log1)}.`,
+  );
+
+  // Upload 2: the switch-over, read every half second from the row's end.
+  const second = await sendUpload(app, bundleArchive(bundle2), "upload-2");
+  const atDone = await runningContainers(appName, "upload-2-row-final");
+  const switched = await watchRollout({
+    appName,
+    host,
+    since: second.sent,
+    done: onlyBundle(bundle2),
+    timeoutMs: 120_000,
+  });
+  const log2 = await bundleLog(second.watch.row.deploymentId, "upload-2");
+  const running2 = await runningContainers(appName, "upload-2");
+  const image2 = running2.containers[0]?.image;
+  const exited = await call("GET", "docker.getContainersByAppNameMatch", { appName });
+  const exitedFixture = fx(exited, CONTAINER_LIST_KEEP, "upload-2");
+  const states2 = asArray(exited.body).map((item) => String(field(item, "state")));
+  const old1 = switched.lastRunning.get(bundle1);
+  const oldServed = switched.lastServed.get(bundle1);
+  note(
+    "Which upload runs",
+    "Switch-over from upload 1 to upload 2",
+    `Upload 2 (bundle \`${bundle2}\`) made ${watchText(second.watch)}. At that moment the running container(s) carried ${bundlesText(atDone.containers)} (${list([...atDone.fixtures])}). Reading every ${POLL_MS} ms from then: ${timelineText(switched.timeline)}. Bundle 2 first ran at ${seconds(switched.firstRunning.get(bundle2))} and was first served at ${seconds(switched.firstServed.get(bundle2))}; bundle 1 was last seen running at ${seconds(old1)} and last served at ${seconds(oldServed)}; only bundle 2 ran and was served from ${seconds(switched.ms)} (times from the upload). \`docker ps -a\` through \`docker.getContainersByAppNameMatch\` then listed states ${list(states2.map(code))} (${exitedFixture}). ${logText(log2)}.`,
+  );
+
+  // A re-upload of the same archive.
+  const before = running2.containers[0];
+  const bootBefore = reported(switched.http, "boot");
+  const third = await sendUpload(app, bundleArchive(bundle2), "re-upload");
+  const restarted = await watchRollout({
+    appName,
+    host,
+    since: third.sent,
+    done: (containers, http) =>
+      containers.length === 1 &&
+      containers[0]?.containerId !== before?.containerId &&
+      http.status === 200 &&
+      reported(http, "boot") !== bootBefore,
+    timeoutMs: 60_000,
+  });
+  const log3 = await bundleLog(third.watch.row.deploymentId, "re-upload");
+  const running3 = await runningContainers(appName, "re-upload");
+  const after = running3.containers[0];
+  note(
+    "Which upload runs",
+    "Re-upload of the same archive",
+    `The same bytes as upload 2 made ${watchText(third.watch)}; ${logText(log3)}. Before: container \`${shortId(before?.containerId)}\`, image \`${shortId(before?.image)}\`, started \`${String(before?.startedAt)}\`; after: container \`${shortId(after?.containerId)}\`, image \`${shortId(after?.image)}\`, started \`${String(after?.startedAt)}\` (${list([...running3.fixtures])}). A new container ran alone and a new process answered after ${seconds(restarted.ms)}: ${timelineText(restarted.timeline)}.`,
+  );
+
+  const changed = image1 !== undefined && image2 !== undefined && image1 !== image2;
+  row(
+    "C1",
+    "Which read available to an API key shows the bundle label of the container that runs, and is its image id readable and different per upload?",
+    container.status === 200 && JSON.stringify(container.body ?? "").includes(bundle1)
+      ? `\`docker.getConfig\` with a container id from \`docker.getContainersByAppLabel\` (\`appName\`, \`type: "swarm"\`): label at \`Config.Labels["${BUNDLE_LABEL}"]\`, image id at \`Image\`; the image id changed between uploads: ${yesNo(changed)}.`
+      : "See evidence.",
+    "live and source",
+    `After upload 1 the bundle was in: ${list(holders)}; not in: ${list(others)} (${containerFixture}). Only the container read names what runs: the image read follows the tag of the last build. With the \`appName\`, \`docker.getConfig\` returned ${appNameKind}, because an image of that name exists; for an application deployed from a registry image the same read returns the Swarm service (deploy probe 20). Running image after upload 1 \`${shortId(image1)}\`, after upload 2 \`${shortId(image2)}\` (${list([...running1.fixtures, ...running2.fixtures])}). From source (\`services/docker.ts\`): \`getContainersByAppLabel\` runs \`docker ps --filter label=com.docker.swarm.service.name=<appName>\` (running containers only), \`getConfig\` runs \`docker inspect <id>\`, whose \`Config.Labels\` merge the image's \`LABEL\`s, and \`Image\` is the image id.`,
+  );
+  const me = ok(await call("GET", "user.get"));
+  row(
+    "C2",
+    "Which permission does that read need, does the suite's key have it, and would a member key with only service access?",
+    `\`docker.read\`. The suite's key (role \`${String(field(me.body, "role"))}\`) has it. A member has it only with \`canAccessToDocker\`; with service access alone only \`docker.getContainersByAppNameMatch\` answers, which has no labels.`,
+    "live and source",
+    `Live: the reads above answered ${container.status} and ${byLabel.status} with the suite's key, whose \`user.get\` role is \`${String(field(me.body, "role"))}\`. From source: \`docker.getConfig\`, \`docker.getContainersByAppLabel\`, \`docker.getServiceContainersByAppName\` and \`dockerImage.getImageConfig\` use \`withPermission("docker", "read")\` (\`apps/dokploy/server/api/routers/docker.ts\`, \`docker-image.ts\`); \`docker.getContainersByAppNameMatch\` uses \`service.read\` and returns only id, name, state and status. Owner and admin always pass; the free \`member\` role has \`docker: []\` and gets \`docker.read\` only from the member's legacy \`canAccessToDocker\` flag (\`getLegacyOverrides\` in \`services/permission.ts\`); a custom role needs a license. None of these reads checks access to the service whose container it names: on the Dokploy host \`assertServerAccess\` returns at once for no \`serverId\`, so any \`docker.read\` holder can inspect every container on it.`,
+  );
+  row(
+    "C3",
+    "After upload 2 finishes, does a read still show upload 1's label on a running container, and for how long?",
+    old1 === undefined
+      ? "No: bundle 1 was gone when the row was final."
+      : `Yes: bundle 1 kept running until ${seconds(old1)} after the upload, the row being final at ${seconds(second.watch.finished)}; only bundle 2 from ${seconds(switched.ms)}. Bundle 2 ran from ${seconds(switched.firstRunning.get(bundle2))}, yet Traefik served bundle 1 until ${seconds(oldServed)}.`,
+    "live and source",
+    `${timelineText(switched.timeline)} (times from the upload; row final at ${seconds(second.watch.finished)}, ${second.watch.fixtures.join(", ")}). Bundle 1 last served at ${seconds(oldServed)}, bundle 2 first served at ${seconds(switched.firstServed.get(bundle2))}. From source: Dokploy's default \`UpdateConfig\` is \`start-first\` with \`FailureAction: "rollback"\`, so the old task runs until the new one runs, then gets a stop signal; the test server does not handle \`SIGTERM\`, and as PID 1 it is killed after Swarm's default 10 s grace, so a server that exits on \`SIGTERM\` leaves sooner.`,
+  );
+  row(
+    "C5",
+    "Does a no-change re-upload rebuild, change the image id, and restart the container?",
+    `Rebuild: ${yesNo(log3.buildCompleted)} (${log3.cachedSteps} step(s) cached); image id changed: ${yesNo(before?.image !== after?.image)}; container restarted: ${yesNo(restarted.ms !== undefined)}.`,
+    "live and source",
+    `${watchText(third.watch)}; ${logText(log3)}. Image \`${shortId(before?.image)}\` before, \`${shortId(after?.image)}\` after; container \`${shortId(before?.containerId)}\` before, \`${shortId(after?.containerId)}\` after; a new container and process after ${seconds(restarted.ms)}. From source: every deploy runs \`docker build\` and then updates the service with \`ForceUpdate\` one higher (\`mechanizeDockerContainer\`), so Swarm replaces the task even when the image is the same.`,
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Part: race. Upload A, then upload B at once, to one application.
+
+const racePart = async (): Promise<void> => {
+  const { app, host } = await bundleApp("race");
+  const { applicationId, appName } = app;
+  const bundleA = suffix();
+  const bundleB = suffix();
+  const known = await rowIds(applicationId);
+  const sent = Date.now();
+  const a = await postZip(app, bundleArchive(bundleA), "upload-a");
+  const aMs = Date.now() - sent;
+  const b = await postZip(app, bundleArchive(bundleB), "upload-b");
+  const bMs = Date.now() - sent;
+  const queue = await queueFor(applicationId, "after-both");
+
+  // Follow every new row until the queue holds nothing for the application.
+  const firstSeen = new Map<string, number>();
+  const statuses = new Map<string, Array<string>>();
+  let fresh: ReadonlyArray<DeploymentRow> = [];
+  let listedFixture = "";
+  const deadline = Date.now() + 300_000;
+  for (;;) {
+    const listed = await listRows(applicationId);
+    const ms = Date.now() - sent;
+    fresh = listed.rows.filter((item) => !known.has(item.deploymentId));
+    for (const item of fresh) {
+      if (!firstSeen.has(item.deploymentId)) firstSeen.set(item.deploymentId, ms);
+      const seen = statuses.get(item.deploymentId) ?? [];
+      if (seen.at(-1) !== item.status) seen.push(item.status);
+      statuses.set(item.deploymentId, seen);
+    }
+    await rememberBuild(appName);
+    const jobs = asArray(ok(await call("GET", "deployment.queueList")).body).filter(
+      (job) => field(job, "data", "applicationId") === applicationId,
+    );
+    if (fresh.length > 0 && jobs.length === 0 && fresh.every((item) => TERMINAL.has(item.status))) {
+      listedFixture = fx(listed.exchange, DEPLOYMENT_KEEP, "race-finished");
+      break;
+    }
+    if (Date.now() > deadline) throw new Error("the race rows did not finish in time.");
+    await sleep(POLL_MS);
+  }
+  const ordered = fresh.toSorted(
+    (left, right) =>
+      (firstSeen.get(left.deploymentId) ?? 0) - (firstSeen.get(right.deploymentId) ?? 0),
+  );
+  const logs: Array<Awaited<ReturnType<typeof bundleLog>>> = [];
+  for (const [index, item] of ordered.entries()) {
+    logs.push(await bundleLog(item.deploymentId, `row-${index + 1}`));
+  }
+  const settled = await watchRollout({
+    appName,
+    host,
+    since: sent,
+    done: (containers, http) =>
+      containers.length === 1 && servesBundle(containers[0]?.bundle ?? "")(http),
+    timeoutMs: 90_000,
+  });
+  const final = await runningContainers(appName, "race-final");
+  const name = (bundle: string): string =>
+    bundle === bundleA
+      ? `A (\`${bundle}\`)`
+      : bundle === bundleB
+        ? `B (\`${bundle}\`)`
+        : code(bundle);
+  const rowsText = ordered
+    .map(
+      (item, index) =>
+        `row ${index + 1} \`${item.title}\` first listed at ${seconds(firstSeen.get(item.deploymentId))}, status ${(statuses.get(item.deploymentId) ?? []).map(code).join(" then ")}, built bundle(s) ${list((logs[index]?.bundles ?? []).map(name))} (${logs[index]?.fixture ?? ""})`,
+    )
+    .join("; ");
+  const summary = ownFixture("race-summary", {
+    uploads: {
+      a: { answeredAtMs: aMs, status: a.exchange.status },
+      b: { answeredAtMs: bMs, status: b.exchange.status },
+    },
+    rows: ordered.map((item, index) => ({
+      title: item.title,
+      status: item.status,
+      firstSeenMs: firstSeen.get(item.deploymentId),
+      bundlesBuilt: (logs[index]?.bundles ?? []).map((bundle) =>
+        bundle === bundleA ? "A" : bundle === bundleB ? "B" : "other",
+      ),
+    })),
+    runningAtEnd: final.containers.map((item) =>
+      item.bundle === bundleA ? "A" : item.bundle === bundleB ? "B" : "other",
+    ),
+  });
+  const endBundle = final.containers.map((item) => name(item.bundle));
+  note(
+    "Which upload runs",
+    "Two uploads back to back (one trial)",
+    `Upload A answered ${answer(a.exchange)} at ${seconds(aMs)} (${a.fixture}); upload B was sent at once and answered ${answer(b.exchange)} at ${seconds(bMs)} (${b.fixture}). The queue then held ${queue.text} (${queue.fixture}). ${ordered.length} new row(s), in the order first listed: ${rowsText} (${listedFixture}). At the end: ${timelineText(settled.timeline)}; running ${list(endBundle)} (${list([...final.fixtures])}, ${summary}).`,
+  );
+  row(
+    "C4",
+    "Upload A and, without waiting, upload B to one application: what do the queue and the rows show, which code does each build use, and which label runs at the end? (one trial)",
+    `One trial: ${ordered.length} row(s), all titled ${list([...new Set(ordered.map((item) => code(item.title)))])}; builds used ${ordered.map((item, index) => list((logs[index]?.bundles ?? []).map(name))).join(", then ")}; running at the end ${list(endBundle)}; upload A was built: ${yesNo(logs.some((log) => log.bundles.includes(bundleA)))}.`,
+    "live and source",
+    `Queue after B: ${queue.text} (${queue.fixture}). ${rowsText}. From source: \`dropDeployment\` empties and refills \`/etc/dokploy/applications/<appName>/code\` in the request (\`unzipDrop\`), before it queues a job, and the in-memory queue runs one job per application at a time, each reading the folder when it builds. So upload B replaces the code a queued or running build of A reads, and neither row says which archive it built.`,
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Part: envfile. Whether `.env` is written, kept, rewritten or emptied.
+
+const envfilePart = async (): Promise<void> => {
+  const { app, host } = await bundleApp("envfile");
+  const { applicationId } = app;
+  const created = ok(await call("GET", "application.one", { applicationId }));
+  const createdFixture = fx(created, APP_KEEP, "created");
+  let bundle = "";
+  let boot: unknown;
+  interface Step {
+    readonly label: string;
+    readonly envFile: boolean;
+    readonly env: string;
+    readonly via: "upload" | "deploy";
+    readonly variant: BundleVariant;
+    readonly what: string;
+  }
+  const results: Array<{
+    step: Step;
+    served: HttpAnswer | undefined;
+    fixture: string;
+    row: string;
+  }> = [];
+  const run = async (step: Step) => {
+    ok(await saveEnvironment(applicationId, step.env, "", step.envFile));
+    const saved = ok(await call("GET", "application.one", { applicationId }));
+    fx(saved, APP_KEEP, step.label);
+    let sent: number;
+    let watch: RowWatch;
+    if (step.via === "upload") {
+      bundle = suffix();
+      ({ sent, watch } = await sendUpload(app, bundleArchive(bundle, step.variant), step.label));
+    } else {
+      ({ sent, watch } = await sendDeploy(app, "application.deploy", step.label));
+    }
+    const previous = boot;
+    const served = await waitForHttp(
+      host,
+      (item) => servesBundle(bundle)(item) && reported(item, "boot") !== previous,
+      sent,
+    );
+    boot = reported(served.last, "boot");
+    const fixture = answerFixture(step.label, served.last);
+    results.push({
+      step,
+      served: served.ms === undefined ? undefined : served.last,
+      fixture,
+      row: watchText(watch),
+    });
+  };
+  const steps: ReadonlyArray<Step> = [
+    {
+      label: "on-upload",
+      envFile: true,
+      env: `${ENV_NAME}=${makeCanary()}`,
+      via: "upload",
+      variant: "copy-all",
+      what: "`createEnvFile: true`, upload with `COPY . .`",
+    },
+    {
+      label: "off-deploy",
+      envFile: false,
+      env: `${ENV_NAME}=${makeCanary()}`,
+      via: "deploy",
+      variant: "copy-all",
+      what: "`createEnvFile: false` and a new env value, `application.deploy` with no upload",
+    },
+    {
+      label: "on-deploy",
+      envFile: true,
+      env: `${ENV_NAME}=${makeCanary()}`,
+      via: "deploy",
+      variant: "copy-all",
+      what: "`createEnvFile: true` and a new env value, `application.deploy`",
+    },
+    {
+      label: "cleared-deploy",
+      envFile: true,
+      env: "",
+      via: "deploy",
+      variant: "copy-all",
+      what: "`createEnvFile: true` and the env cleared, `application.deploy`",
+    },
+    {
+      label: "off-upload",
+      envFile: false,
+      env: `${ENV_NAME}=${makeCanary()}`,
+      via: "upload",
+      variant: "copy-all",
+      what: "`createEnvFile: false`, a new upload with `COPY . .`",
+    },
+    {
+      label: "named-upload",
+      envFile: true,
+      env: `${ENV_NAME}=${makeCanary()}`,
+      via: "upload",
+      variant: "named-files",
+      what: "`createEnvFile: true`, a new upload whose Dockerfile does `COPY server.mjs ./`",
+    },
+  ];
+  for (const step of steps) await run(step);
+  const describe = (index: number): string => {
+    const result = results[index];
+    if (result?.served === undefined) return "nothing served";
+    const lines = reported(result.served, "dotenvLines");
+    return `\`/app/.env\` ${String(reported(result.served, "dotenv"))}${typeof lines === "number" ? ` with ${lines} line(s)` : ""}, holds the running value: ${String(reported(result.served, "dotenvHoldsRuntimeValue"))}, env at runtime: ${String(reported(result.served, "env"))} (${result.fixture})`;
+  };
+  for (const [index, result] of results.entries()) {
+    note("Env file", `${index + 1}. ${result.step.what}`, `${result.row}; ${describe(index)}.`);
+  }
+  const dotenvOf = (index: number): unknown =>
+    results[index]?.served === undefined ? undefined : reported(results[index].served, "dotenv");
+  const envOf = (index: number): unknown =>
+    results[index]?.served === undefined ? undefined : reported(results[index].served, "env");
+  row(
+    "D6",
+    "Is there an application field that stops the `.env` write for a Dockerfile build, and with it off, or with a Dockerfile that copies only named files, is `.env` absent from the image while the env still reaches the process?",
+    dotenvOf(4) === "absent" && envOf(4) === "present" && dotenvOf(5) === "absent"
+      ? "Yes: `createEnvFile: false` (sent with `application.saveEnvironment`) leaves no `.env` after a fresh upload, and `COPY server.mjs ./` keeps it out with the field on; the env reaches the process either way."
+      : "See evidence.",
+    "live and source",
+    `Off with a fresh upload and \`COPY . .\`: ${describe(4)}. On with \`COPY server.mjs ./\`: ${describe(5)}. \`application.one\` at create read \`createEnvFile\` ${code(field(created.body, "createEnvFile"))} (${createdFixture}). From source: the column \`createEnvFile\` (\`db/schema/application.ts\`, default \`true\`) is written only by \`application.saveEnvironment\`, which also writes \`env\`, \`buildArgs\` and \`buildSecrets\`; \`getDockerCommand\` writes \`.env\` beside the Dockerfile only when \`createEnvFile\` is on and \`publishDirectory\` is empty, and the container gets the env from the Swarm spec either way. With named files and the field on, the file is still written into the stored folder; only the image lacks it. In \`src/Application.ts\` the prop is \`envFile\`: omitted means \`false\` for an application the resource creates, and the live value stays for an adopted one.`,
+  );
+  row(
+    "D7",
+    "Does the `.env` file stay in the stored code folder between deploys, and is it rewritten or removed when env changes or is cleared?",
+    dotenvOf(1) === "present"
+      ? `It stays: with the field turned off, the next deploy without an upload still copied the file the deploy before wrote, which no longer matched the running env (holds the running value: ${String(results[1]?.served === undefined ? "?" : reported(results[1].served, "dotenvHoldsRuntimeValue"))}). On, each deploy rewrites it; cleared env leaves an empty file, not none. Only a new upload removes it.`
+      : "See evidence.",
+    "live and source",
+    `${results
+      .slice(0, 5)
+      .map((result, index) => `${index + 1}. ${result.step.what}: ${describe(index)}`)
+      .join(
+        "; ",
+      )}. From source: \`createEnvFileCommand\` runs \`echo <base64> | base64 -d > <dir>/.env\`, which truncates and rewrites, and writes an empty file for an empty env; nothing deletes \`.env\`, and only \`unzipDrop\`'s \`recreateDirectory\` on the next upload empties the folder.`,
+  );
+};
+
+// ---------------------------------------------------------------------------
+// Part: failures. A build that fails, then a server that exits at once.
+
+const failuresPart = async (): Promise<void> => {
+  const { app, host } = await bundleApp("failures");
+  const { applicationId, appName } = app;
+  const good = suffix();
+  const first = await sendUpload(app, bundleArchive(good), "good");
+  const settled = await watchRollout({
+    appName,
+    host,
+    since: first.sent,
+    done: onlyBundle(good),
+    timeoutMs: 90_000,
+  });
+  // The Swarm service, found through a task, since the `appName` names the built image first.
+  const goodTask = field(
+    asArray(ok(await call("GET", "docker.getServiceContainersByAppName", { appName })).body)[0],
+    "containerId",
+  );
+  const task = await call("GET", "docker.getConfig", { containerId: String(goodTask) });
+  const service = field(task.body, "ServiceID");
+  const serviceId = typeof service === "string" ? service : MISSING_ID;
+  const updateState = async (): Promise<string> =>
+    code(
+      field(
+        (await call("GET", "docker.getConfig", { containerId: serviceId })).body,
+        "UpdateStatus",
+        "State",
+      ),
+    );
+
+  // A build that fails.
+  const broken = suffix();
+  const failed = await sendUpload(app, bundleArchive(broken, "build-fails"), "build-fails");
+  const failedLog = await bundleLog(failed.watch.row.deploymentId, "build-fails");
+  const afterFail = ok(await call("GET", "application.one", { applicationId }));
+  const afterFailFixture = fx(afterFail, APP_KEEP, "after-build-fails");
+  const failWatch = await watchRollout({
+    appName,
+    host,
+    since: failed.sent,
+    done: () => false,
+    timeoutMs: 15_000,
+  });
+  const redeploy = await sendDeploy(app, "application.redeploy", "redeploy-after-fail");
+  const redeployLog = await bundleLog(redeploy.watch.row.deploymentId, "redeploy-after-fail");
+  const stillGood = await traefikGet(host);
+  note(
+    "Failure shapes",
+    "A Dockerfile with `RUN exit 1`",
+    `After bundle \`${good}\` ran (alone and served after ${seconds(settled.ms)}), an archive with \`RUN exit 1\` made ${watchText(failed.watch)}; ${logText(failedLog)}. \`application.one\` then read \`applicationStatus\` ${code(field(afterFail.body, "applicationStatus"))} (${afterFailFixture}). Over 15 s from the upload: ${timelineText(failWatch.timeline)}. A following \`application.redeploy\` made ${watchText(redeploy.watch)}; ${logText(redeployLog)}; Traefik then answered ${httpText(stillGood)}.`,
+  );
+  row(
+    "E8",
+    "An archive whose Dockerfile fails to build: the row's status, whether the previous container keeps serving, and `applicationStatus`.",
+    `Row ${code(failed.watch.row.status)}; the previous container kept serving: ${yesNo(failWatch.timeline.every((tick) => tick.text.includes(`HTTP 200 ${good}`)))}; \`applicationStatus\` ${code(field(afterFail.body, "applicationStatus"))}. The stored code is now the broken archive, so a redeploy fails too (${code(redeploy.watch.row.status)}).`,
+    "live and source",
+    `${watchText(failed.watch)}; ${logText(failedLog)}; 15 s after: ${timelineText(failWatch.timeline)} (${afterFailFixture}). Redeploy: ${watchText(redeploy.watch)}. From source: \`deployApplication\` marks the row and the application \`error\` when the build command fails and never reaches \`mechanizeDockerContainer\`, so the service keeps its task; \`unzipDrop\` already replaced the code before the job ran.`,
+  );
+
+  // A server that exits at once.
+  const crash = suffix();
+  const crashed = await sendUpload(app, bundleArchive(crash, "crashes"), "crashes");
+  const atDone = ok(await call("GET", "application.one", { applicationId }));
+  const atDoneFixture = fx(atDone, APP_KEEP, "crashes-row-final");
+  const crashWatch = await watchRollout({
+    appName,
+    host,
+    since: crashed.sent,
+    done: () => false,
+    timeoutMs: 45_000,
+    extra: async () => {
+      const one = await call("GET", "application.one", { applicationId });
+
+      return `app ${String(field(one.body, "applicationStatus"))}, ${(await taskStates(appName)).text}, update ${await updateState()}`;
+    },
+  });
+  const crashTasks = await taskStates(appName, "crashes");
+  const crashPs = await call("GET", "docker.getContainersByAppNameMatch", { appName });
+  const crashPsFixture = fx(crashPs, CONTAINER_LIST_KEEP, "crashes");
+  const crashRunning = await runningContainers(appName, "crashes");
+  const crashService = await call("GET", "docker.getConfig", { containerId: serviceId });
+  const crashServiceFixture = fx(crashService, APP_NAME_KEEP, "crashes-service");
+  const afterCrash = ok(await call("GET", "application.one", { applicationId }));
+  const afterCrashFixture = fx(afterCrash, APP_KEEP, "after-crashes");
+  const crashLog = await bundleLog(crashed.watch.row.deploymentId, "crashes");
+  const psStates = asArray(crashPs.body).map((item) => String(field(item, "status")));
+  note(
+    "Failure shapes",
+    "A server that exits at once",
+    `An archive whose \`CMD\` is \`node -e "process.exit(3)"\` (bundle \`${crash}\`), uploaded onto the running bundle \`${good}\`, made ${watchText(crashed.watch)}; ${logText(crashLog)}. At the row's end \`applicationStatus\` read ${code(field(atDone.body, "applicationStatus"))} (${atDoneFixture}). Over 45 s from the upload: ${timelineText(crashWatch.timeline, 20)}. At the end: tasks ${crashTasks.text}, errors ${list(crashTasks.errors.map(code))} (${crashTasks.fixture ?? ""}); \`docker ps -a\` statuses ${list(psStates.map(code))} (${crashPsFixture}); running container(s) ${bundlesText(crashRunning.containers)} (${list([...crashRunning.fixtures])}); \`docker.getConfig\` with the service id, read through a task, said update state ${code(field(crashService.body, "UpdateStatus", "State"))} and \`ForceUpdate\` ${code(field(crashService.body, "Spec", "TaskTemplate", "ForceUpdate"))} (${crashServiceFixture}); \`applicationStatus\` ${code(field(afterCrash.body, "applicationStatus"))} (${afterCrashFixture}).`,
+  );
+  row(
+    "E9",
+    "An archive whose server exits at once: what the row and the application status say, and what the docker reads show.",
+    `Row ${code(crashed.watch.row.status)} and \`applicationStatus\` ${code(field(afterCrash.body, "applicationStatus"))} while every new task exits. Swarm rolled back (update state ${code(field(crashService.body, "UpdateStatus", "State"))}), yet the old bundle was served only until ${seconds(crashWatch.lastServed.get(good))}: the restored spec names the same tag. The crashing bundle was seen running at ${seconds(crashWatch.firstRunning.get(crash))}; at the end running ${bundlesText(crashRunning.containers)}, HTTP ${httpText(crashWatch.http)}, and only the task list (\`docker.getServiceContainersByAppName\`) shows the failures.`,
+    "live and source",
+    `${watchText(crashed.watch)}. Timeline: ${timelineText(crashWatch.timeline, 20)}. Tasks at the end: ${crashTasks.text}, errors ${list(crashTasks.errors.map(code))} (${crashTasks.fixture ?? ""}). From source: \`mechanizeDockerContainer\` updates the service and waits at most 3 s for a task that cannot be placed; a task that starts and exits is not an error, so the row and the application are \`done\`. Swarm's \`FailureAction: "rollback"\` restores the previous spec, but that spec names the same tag \`<appName>:latest\`, which now points at the crashing image.`,
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Notes and RESULTS.md.
 
 const cell = (text: string): string => text.replaceAll("|", "\\|").replaceAll("\n", " ");
@@ -1573,6 +2378,10 @@ const PART_NAMES: Record<Part, string> = {
   request: "Request format, errors, the static builder and a refused archive",
   dockerfile: "A Dockerfile at the archive root, env, later deploys and the database",
   nixpacks: "The same Node server built by nixpacks",
+  identity: "Which upload runs: labels, image ids, the switch-over and a no-change re-upload",
+  race: "Two uploads sent back to back",
+  envfile: "The env file: `createEnvFile` and a Dockerfile that copies named files",
+  failures: "A build that fails and a server that exits at once",
 };
 const ROW_ORDER = [
   "A1",
@@ -1586,6 +2395,15 @@ const ROW_ORDER = [
   "A5-nixpacks",
   "B6",
   "B7",
+  "C1",
+  "C2",
+  "C3",
+  "C4",
+  "C5",
+  "D6",
+  "D7",
+  "E8",
+  "E9",
 ];
 const SECTION_ORDER = [
   "Request format and errors",
@@ -1593,6 +2411,9 @@ const SECTION_ORDER = [
   "Dockerfile builder",
   "Nixpacks builder",
   "Networking",
+  "Which upload runs",
+  "Env file",
+  "Failure shapes",
 ];
 
 const resultText = (): string => {
@@ -1608,7 +2429,7 @@ const resultText = (): string => {
   const lines = [
     RUNTIME_HEADING,
     "",
-    `Written by \`probes/runtime.ts\` (\`mise exec -- pnpm probes:runtime\`, or one part at a time with \`mise exec -- node probes/runtime.ts <part>\`) against Dokploy ${notes[0]?.version ?? record.dokployVersion}, self-hosted, no license. Parts run: ${runs === "" ? "none" : runs}. Every build ran on the Dokploy server: a static page, and a few-line Node server on \`${NODE_IMAGE}\` that answers every request with a fixed body, whether two env names are set (never their values) and the outcome of a TCP connect to each configured database host. Applications are named \`${PREFIX}*\` and reached only through Traefik at \`http://${TRAEFIK_HOST}:${TRAEFIK_PORT}\` with made-up \`.invalid\` hosts and \`https\` off. Env values and database passwords are made-up canaries, replaced with \`canary-<redacted>\` in fixtures; logs are kept only as line counts, a found or not found per canary, and a few build lines. The probe client sends only reads and an allowlist of writes that each name a project, application, database, volume or image this script made, and keeps their ids in a ledger outside the repository until they are removed. Row ids follow the questions: A for the uploaded archive, B for networking. Fixtures are under \`probes/fixtures/runtime/<part>/\`.`,
+    `Written by \`probes/runtime.ts\` (\`mise exec -- pnpm probes:runtime\`, or one part at a time with \`mise exec -- node probes/runtime.ts <part>\`) against Dokploy ${notes[0]?.version ?? record.dokployVersion}, self-hosted, no license. Parts run: ${runs === "" ? "none" : runs}. Every build ran on the Dokploy server: a static page, and a few-line Node server on \`${NODE_IMAGE}\` that answers every request with a fixed body, whether two env names are set (never their values) and the outcome of a TCP connect to each configured database host. Applications are named \`${PREFIX}*\` and reached only through Traefik at \`http://${TRAEFIK_HOST}:${TRAEFIK_PORT}\` with made-up \`.invalid\` hosts and \`https\` off. Env values and database passwords are made-up canaries, replaced with \`canary-<redacted>\` in fixtures; logs are kept only as line counts, a found or not found per canary, and a few build lines. The probe client sends only reads and an allowlist of writes that each name a project, application, database, volume or image this script made, and keeps their ids in a ledger outside the repository until they are removed. Row ids follow the questions: A for the uploaded archive, B for networking, C for telling which upload runs, D for the env file, E for failure shapes. Parts \`identity\`, \`race\`, \`envfile\` and \`failures\` upload a Dockerfile archive whose image carries the label \`${BUNDLE_LABEL}=<8 hex>\` and whose server answers with that bundle, a random id drawn at start, and whether \`/app/.env\` exists and how many lines it has, never its contents. Fixtures are under \`probes/fixtures/runtime/<part>/\`.`,
     "",
     "### Answers",
     "",
@@ -1652,6 +2473,10 @@ const RUNNERS: Record<Part, () => Promise<void>> = {
   request: requestPart,
   dockerfile: dockerfilePart,
   nixpacks: nixpacksPart,
+  identity: identityPart,
+  race: racePart,
+  envfile: envfilePart,
+  failures: failuresPart,
 };
 
 /** Run one part between two sweeps; true when it finished and left nothing behind. */
