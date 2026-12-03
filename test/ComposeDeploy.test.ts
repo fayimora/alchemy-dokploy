@@ -360,7 +360,7 @@ describe("judgeCompose", () => {
         ),
       );
       expect(error).toMatchObject({ reason: "crash-loop", service: "box", restarts: 5 });
-      expect(error.exitCode).toBeUndefined();
+      expect(error).not.toHaveProperty("exitCode");
       expect(error.message).not.toContain("exit code");
     }),
   );

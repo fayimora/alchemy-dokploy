@@ -211,7 +211,10 @@ test.provider(
           service: "box",
         });
         // Caught between restarts, the container runs and reports no exit code.
-        expect([3, undefined]).toContain(error.exitCode);
+        expect(error).toSatisfy(
+          (failed: { readonly exitCode?: number }) =>
+            failed.exitCode === undefined || failed.exitCode === 3,
+        );
       }),
     ),
   { timeout: 600_000 },
