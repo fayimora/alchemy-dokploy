@@ -3,6 +3,7 @@ import { Data, Effect, Redacted } from "effect";
 import * as ApplicationApi from "../api/application.ts";
 import type { ServiceDetail } from "../api/application.ts";
 import { BUNDLE_LABEL } from "../api/docker.ts";
+import * as PatchApi from "../api/patch.ts";
 import {
   appNameBase,
   awaitTasksGone,
@@ -66,7 +67,8 @@ export type ServiceRefusedField =
   | "labelsSwarm"
   | "network"
   | "mounts"
-  | "ports";
+  | "ports"
+  | "patches";
 
 /** The application holds a setting that would change what a Service runs or where. */
 export class ServiceUnsupported extends Data.TaggedError("Dokploy.ServiceUnsupported")<{
@@ -74,7 +76,8 @@ export class ServiceUnsupported extends Data.TaggedError("Dokploy.ServiceUnsuppo
   readonly field: ServiceRefusedField;
 }> {
   override get message() {
-    return `Dokploy application ${this.applicationId} has a ${this.field} setting that a Service does not run with, so nothing was uploaded. Undo the change in the dashboard, then deploy again.`;
+    const what = this.field === "patches" ? "an enabled file patch" : `a ${this.field} setting`;
+    return `Dokploy application ${this.applicationId} has ${what} that a Service does not run with, so nothing was uploaded. Undo the change in the dashboard, then deploy again.`;
   }
 }
 
@@ -86,8 +89,8 @@ export class ServiceConfigChanged extends Data.TaggedError("Dokploy.ServiceConfi
 }> {
   override get message() {
     return this.at === "send"
-      ? `The build settings or env of Dokploy application ${this.applicationId} changed after this Service wrote them, so nothing was uploaded. Stop the other writer, then deploy again.`
-      : `The build settings or env of Dokploy application ${this.applicationId} changed while the upload ran, so what runs may not be this Service's code or env. Stop the other writer, then deploy again: that uploads it afresh.`;
+      ? `The build settings, file patches or env of Dokploy application ${this.applicationId} changed after this Service wrote them, so nothing was uploaded. Stop the other writer, then deploy again.`
+      : `The build settings, file patches or env of Dokploy application ${this.applicationId} changed while the upload ran, so what runs may not be this Service's code or env. Stop the other writer, then deploy again: that uploads it afresh.`;
   }
 }
 
@@ -301,13 +304,26 @@ export const refusedField = (detail: ServiceDetail): ServiceRefusedField | undef
   return undefined;
 };
 
-/** Fail with {@link ServiceUnsupported} on the first setting in {@link refusedField}. */
-export const admit = (detail: ServiceDetail) => {
+/**
+ * Whether the application has an enabled file patch. Dokploy applies
+ * enabled patches to an uploaded source before it builds it, so a patch
+ * can change what runs while the image keeps the bundle label.
+ */
+const patched = (applicationId: string) =>
+  Effect.map(PatchApi.enabledCount(applicationId), (count) => count > 0);
+
+/**
+ * Fail with {@link ServiceUnsupported} on the first setting in
+ * {@link refusedField}, or on an enabled file patch.
+ */
+export const admit = Effect.fn(function* (detail: ServiceDetail) {
+  const { applicationId } = detail;
   const field = refusedField(detail);
-  return field === undefined
-    ? Effect.void
-    : Effect.fail(new ServiceUnsupported({ applicationId: detail.applicationId, field }));
-};
+  if (field !== undefined) return yield* new ServiceUnsupported({ applicationId, field });
+  if (yield* patched(applicationId)) {
+    return yield* new ServiceUnsupported({ applicationId, field: "patches" });
+  }
+});
 
 /**
  * The settings a Service writes, as `application.update` takes them: a
@@ -343,25 +359,30 @@ const settingsChange = (detail: ServiceDetail, env: Redacted.Redacted<string>) =
 
 /**
  * Write the settings a Service owns that `detail` does not hold, in one
- * `application.update`, and nothing when it holds them all. Turning the
- * env file off cleans nothing already stored; only the upload that follows
- * replaces the build folder.
+ * `application.update`, and nothing when it holds them all. An enabled
+ * file patch fails with {@link ServiceUnsupported} before the write.
+ * Turning the env file off cleans nothing already stored; only the upload
+ * that follows replaces the build folder.
  */
 export const configure = Effect.fn(function* (
   detail: ServiceDetail,
   env: Redacted.Redacted<string>,
 ) {
+  const { applicationId } = detail;
   const change = settingsChange(detail, env);
   if (Object.keys(change).length === 0) return false;
-  yield* ApplicationApi.update({ applicationId: detail.applicationId, ...change });
+  if (yield* patched(applicationId)) {
+    return yield* new ServiceUnsupported({ applicationId, field: "patches" });
+  }
+  yield* ApplicationApi.update({ applicationId, ...change });
   return true;
 });
 
 /**
  * Fail with {@link ServiceConfigChanged} unless `detail` is still this
- * Service's, admitted, and holds every setting {@link configure} writes,
- * the exact env included. Run it on a fresh read right before the upload
- * and again before the upload counts.
+ * Service's, admitted, with no enabled file patch, and holds every setting
+ * {@link configure} writes, the exact env included. Run it on a fresh read
+ * right before the upload and again before the upload counts.
  */
 export const checkConfigured = (
   detail: ServiceDetail,
@@ -371,7 +392,11 @@ export const checkConfigured = (
 ) =>
   Effect.gen(function* () {
     yield* checkOwned(detail, owner);
-    if (refusedField(detail) !== undefined || Object.keys(settingsChange(detail, env)).length > 0) {
+    if (
+      refusedField(detail) !== undefined ||
+      Object.keys(settingsChange(detail, env)).length > 0 ||
+      (yield* patched(detail.applicationId))
+    ) {
       return yield* new ServiceConfigChanged({ applicationId: detail.applicationId, at });
     }
   });

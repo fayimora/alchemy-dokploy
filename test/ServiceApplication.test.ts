@@ -107,6 +107,13 @@ const configured = (change: Record<string, unknown> = {}) =>
 const decode = (row: unknown) =>
   against("application.one", ok(row), ApplicationApi.serviceDetail(APP_ID));
 
+/** `patch.byEntityId` listing one patch per entry, enabled or not. */
+const patches = (...enabled: ReadonlyArray<boolean>) =>
+  ok(enabled.map((on, index) => ({ patchId: `patch-${index}`, enabled: on })));
+
+/** A fake Dokploy that answers only `patch.byEntityId`, with no patch unless given. */
+const patchesOnly = (reply: Reply = patches()) => instance({ "patch.byEntityId": reply });
+
 /**
  * A fake Dokploy holding one application: `application.update` bodies are
  * applied to `row` in order, `application.create` lists it in its
@@ -119,6 +126,7 @@ const stateful = (
     readonly create?: Reply;
     readonly listed?: () => ReadonlyArray<Record<string, unknown>>;
     readonly survives?: boolean;
+    readonly patches?: Reply;
   } = {},
 ) => {
   const current = () =>
@@ -168,6 +176,7 @@ const stateful = (
           },
         ],
       }),
+    "patch.byEntityId": options.patches ?? patches(),
     "deployment.all": ok([]),
     "deployment.queueList": ok([]),
     "docker.getConfig": ok({}),
@@ -379,7 +388,17 @@ describe("Service admission", () => {
         expect(refusedField(yield* decode(blank()))).toBe(undefined);
         expect(refusedField(yield* decode(configured({ cleanCache: true })))).toBe(undefined);
         expect(refusedField(yield* decode(configured({ dropBuildPath: null })))).toBe(undefined);
+        yield* admit(yield* decode(configured())).pipe(provide(patchesOnly(patches(false))));
       }),
+  );
+
+  it.effect("refuses an enabled file patch, which Dokploy applies to the upload", () =>
+    Effect.gen(function* () {
+      const detail = yield* decode(configured());
+      expect(
+        yield* Effect.flip(admit(detail).pipe(provide(patchesOnly(patches(false, true))))),
+      ).toMatchObject({ _tag: "Dokploy.ServiceUnsupported", field: "patches" });
+    }),
   );
 
   it.effect.each([
@@ -411,7 +430,7 @@ describe("Service admission", () => {
   ] as const)("refuses %s", ([field, change]) =>
     Effect.gen(function* () {
       const detail = yield* decode(configured(change));
-      expect(yield* Effect.flip(admit(detail))).toMatchObject({
+      expect(yield* Effect.flip(admit(detail).pipe(provide(patchesOnly())))).toMatchObject({
         _tag: "Dokploy.ServiceUnsupported",
         applicationId: APP_ID,
         field,
@@ -437,7 +456,7 @@ describe("Service build settings", () => {
         },
       ]);
       const after = yield* read;
-      yield* checkConfigured(after, ENV, OWNER, "send");
+      yield* checkConfigured(after, ENV, OWNER, "send").pipe(provide(fake));
       expect(yield* configure(after, ENV).pipe(provide(fake))).toBe(false);
       expect(written(fake.calls)).toEqual({ "application.update": 1 });
     }),
@@ -454,6 +473,34 @@ describe("Service build settings", () => {
     }),
   );
 
+  it.effect("writes nothing while a file patch is enabled", () =>
+    Effect.gen(function* () {
+      const fake = stateful(blank({ labelsSwarm: { [MARKER_LABEL]: MARKER } }), {
+        patches: patches(true),
+      });
+      const detail = yield* ApplicationApi.serviceDetail(APP_ID).pipe(provide(fake));
+      expect(yield* Effect.flip(configure(detail, ENV).pipe(provide(fake)))).toMatchObject({
+        _tag: "Dokploy.ServiceUnsupported",
+        field: "patches",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each(["send", "success"] as const)(
+    "refuses a file patch enabled since the settings were written, at %s",
+    (at) =>
+      Effect.gen(function* () {
+        const detail = yield* decode(configured());
+        yield* checkConfigured(detail, ENV, OWNER, at).pipe(provide(patchesOnly()));
+        expect(
+          yield* Effect.flip(
+            checkConfigured(detail, ENV, OWNER, at).pipe(provide(patchesOnly(patches(true)))),
+          ),
+        ).toMatchObject({ _tag: "Dokploy.ServiceConfigChanged", at });
+      }),
+  );
+
   it.effect.each([
     ["the env", { env: "PORT=3000" }, "Dokploy.ServiceConfigChanged"],
     ["the env file", { createEnvFile: true }, "Dokploy.ServiceConfigChanged"],
@@ -465,9 +512,11 @@ describe("Service build settings", () => {
   ] as const)("refuses to upload after another writer changed %s", ([, change, tag]) =>
     Effect.gen(function* () {
       const detail = yield* decode(configured(change));
-      expect(yield* Effect.flip(checkConfigured(detail, ENV, OWNER, "send"))).toMatchObject({
-        _tag: tag,
-      });
+      expect(
+        yield* Effect.flip(
+          checkConfigured(detail, ENV, OWNER, "send").pipe(provide(patchesOnly())),
+        ),
+      ).toMatchObject({ _tag: tag });
     }),
   );
 });
