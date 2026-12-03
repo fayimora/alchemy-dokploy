@@ -81,6 +81,18 @@ const SERVICE_MARKER_PREFIX = `${SERVICE_PREFIX}v1/`;
 export const isServiceMarker = (value: string): boolean => value.startsWith(SERVICE_PREFIX);
 
 /**
+ * The name a Service's create gives its row: the generated name base, then
+ * a random token only that attempt knows. The row carries no marker until
+ * a second write, and an Application never claims it in between.
+ */
+export const serviceAttemptName = (base: string, token: string): string =>
+  `${base} alchemy-attempt-${token}`;
+
+/** Whether `name` has the form of {@link serviceAttemptName}. */
+export const isServiceAttemptName = (name: string): boolean =>
+  /^[a-z0-9-]{1,48} alchemy-attempt-[0-9a-f]{32}$/.test(name);
+
+/**
  * The marker a Service writes on the application `id` it created:
  *
  * ```

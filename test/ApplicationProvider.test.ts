@@ -12,6 +12,7 @@ import type {
 } from "../src/Application.ts";
 import { appNameBase, fingerprintOf, swarmComponent } from "../src/Application.ts";
 import { swarmEnv } from "../src/internal/Env.ts";
+import { createApplication, intentName } from "../src/internal/ServiceApplication.ts";
 import { MARKER_LABEL, serviceMarker, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import {
   DEFAULT_SWARM,
@@ -2679,6 +2680,68 @@ describe("Application adoption", () => {
       const error = yield* Effect.flip(reconcile(candidate, byId).pipe(provide(fake)));
       expect(error).toMatchObject({ _tag: "Dokploy.ApplicationOwnedElsewhere", owner: by });
       expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses to adopt the unmarked row of a Service create whose answer was lost", () =>
+    Effect.gen(function* () {
+      const intent = {
+        token: "5f0c9e2a7b1d4c3e8a6f0b2d9c7e1a34",
+        environmentId: "e1",
+        base: "alchemy-test-api-x1",
+        target: stamp,
+      };
+      const listed = {
+        applicationId: "a1",
+        name: intentName(intent),
+        appName: `${intent.base}-k2m9xq`,
+      };
+      // The create reached Dokploy and its answer was lost; the Service finds
+      // its row by the name and has not marked it yet.
+      const service = instance({
+        "application.create": { status: 502, body: "<html>Bad Gateway</html>" },
+        "environment.one": ok({
+          environmentId: "e1",
+          name: "production",
+          description: null,
+          projectId: "p1",
+          isDefault: true,
+          env: "",
+        }),
+        "project.one": () =>
+          ok({
+            environments: [
+              {
+                environmentId: "e1",
+                applications: service.calls["application.create"] === undefined ? [] : [listed],
+              },
+            ],
+          }),
+      });
+      const made = yield* createApplication(intent).pipe(provide(service));
+      expect(made.applicationId).toBe("a1");
+      // Whatever its source, an Application adopting it by id is refused.
+      const fake = instance(
+        routes(
+          detail({ name: listed.name, appName: listed.appName, labelsSwarm: null, ports: [] }),
+        ),
+      );
+      const error = yield* Effect.flip(reconcile(candidate, byId).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationOwnedElsewhere",
+        applicationId: "a1",
+        owner: "a Dokploy Service whose create was interrupted",
+      });
+      expect(written(fake.calls)).toEqual({});
+      // Another name, or a row that carries a label, is no Service attempt.
+      for (const change of [
+        { name: `${listed.name}x` },
+        { name: "web alchemy-attempt-5f0c9e2a7b1d4c3e8a6f0b2d9c7e1a3" },
+      ]) {
+        const other = instance(routes(detail({ ...change, labelsSwarm: null, ports: [] })));
+        yield* reconcile(candidate, byId).pipe(provide(other));
+        expect(written(other.calls)).toEqual({ "application.update": 1 });
+      }
     }),
   );
 

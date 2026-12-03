@@ -97,6 +97,7 @@ import {
 } from "./internal/Swarm.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import {
+  isServiceAttemptName,
   MARKER_LABEL,
   markerLabel,
   readMarker,
@@ -1908,6 +1909,14 @@ const claim = Effect.fn(function* (input: Converge) {
     return yield* new ApplicationOwnedElsewhere({
       applicationId: live.applicationId,
       owner: reading.owner,
+    });
+  }
+  // A Service's create leaves its row unmarked until a second write, and
+  // finds it again by this name; claimed, the Service could not recover it.
+  if (markerLabel(live.labelsSwarm) === undefined && isServiceAttemptName(live.name)) {
+    return yield* new ApplicationOwnedElsewhere({
+      applicationId: live.applicationId,
+      owner: "a Dokploy Service whose create was interrupted",
     });
   }
   if (news.env !== undefined) {

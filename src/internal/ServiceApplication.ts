@@ -15,7 +15,13 @@ import { dokployReads, drain, withApplicationLock } from "./Deploy.ts";
 import { outcomeUnknown } from "./DeployQueue.ts";
 import type { Owner } from "./ProjectMarker.ts";
 import { Target, type TargetStamp } from "./Target.ts";
-import { decodeServiceMarker, markerLabel, serviceMarker, withMarker } from "./WorkloadMarker.ts";
+import {
+  decodeServiceMarker,
+  markerLabel,
+  serviceAttemptName,
+  serviceMarker,
+  withMarker,
+} from "./WorkloadMarker.ts";
 
 // A generated Service owns one Dokploy application directly. This module
 // holds what touches that row: the create, which a random token in the
@@ -165,7 +171,7 @@ export const newCreateIntent = Effect.fn(function* (input: {
 
 /** The name a create sends: the base, then a token only this attempt knows. */
 export const intentName = (intent: ServiceCreateIntent) =>
-  `${intent.base} alchemy-attempt-${intent.token}`;
+  serviceAttemptName(intent.base, intent.token);
 
 /** An application as `application.one` answers, or `undefined` when it is gone. */
 export const findDetail = (applicationId: string) =>
