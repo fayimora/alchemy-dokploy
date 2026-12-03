@@ -60,7 +60,8 @@
     "test:live": "vitest run --project live",
     "coverage": "node coverage/report.ts",
     "probes:org-a": "node probes/org-a.ts && oxfmt probes/fixtures/org-a",
-    "probes:settings": "node probes/settings.ts && oxfmt probes/fixtures/settings"
+    "probes:settings": "node probes/settings.ts && oxfmt probes/fixtures/settings",
+    "probes:runtime": "node probes/runtime.ts && oxfmt probes/fixtures/runtime"
   },
   "dependencies": {
     "@distilled.cloud/dokploy": "1.0.0-rc.20",
