@@ -115,7 +115,8 @@ export type AmbiguousCause =
   | "competing-deploy"
   | "duplicate-title"
   | "unattributed"
-  | "service-replaced";
+  | "service-replaced"
+  | "row-changed";
 
 const AMBIGUOUS_TAILS: Record<AmbiguousCause, string> = {
   "competing-deploy":
@@ -126,6 +127,8 @@ const AMBIGUOUS_TAILS: Record<AmbiguousCause, string> = {
     "The deploy left the queue, and no deployment was ever seen with its title, so none can be told to be ours.",
   "service-replaced":
     "The Swarm service was removed and made again while the deploy ran, so what runs may be another writer's.",
+  "row-changed":
+    "The deployment this deploy followed is no longer listed as done, so what runs cannot be told to be its result.",
 };
 
 /** The deploy finished, but what runs cannot be told to be this deploy's result. */

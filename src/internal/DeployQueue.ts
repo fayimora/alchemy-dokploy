@@ -146,8 +146,8 @@ export const drain = <E, R>(
  *   row are the ones with it.
  * - `Fixed`: Dokploy titles the job itself, as an upload's `Manual
  *   deployment`, so the title tells nothing apart. Our job and row are
- *   then the only fresh ones of the subject: a second job with the title,
- *   even one seen on another poll than the first, is ambiguous.
+ *   then the only fresh ones of the subject: a second job or row with the
+ *   title, even one seen on another poll than the first, is ambiguous.
  */
 export type SendPolicy =
   | { readonly _tag: "Nonce" }
@@ -269,7 +269,13 @@ export const attribute = (
           ownJobs.map((job) => job.id),
         )
       : undefined;
-  if (ownRows.length > 1 || ownJobs.length > 1 || (seenJobs?.length ?? 0) > 1) {
+  // The same holds for rows: once one was ours, another fresh row with the
+  // title is another upload's, even when the first is no longer listed.
+  const replaced =
+    policy.fixedTitle === true &&
+    memory.ownRowId !== undefined &&
+    ownRows.some((row) => row.deploymentId !== memory.ownRowId);
+  if (ownRows.length > 1 || ownJobs.length > 1 || (seenJobs?.length ?? 0) > 1 || replaced) {
     return {
       _tag: "Ambiguous",
       cause: "duplicate-title",

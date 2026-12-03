@@ -446,6 +446,43 @@ describe("uploadRollout", () => {
     }),
   );
 
+  it.effect("calls a second upload row ambiguous once the first is no longer listed", () =>
+    Effect.gen(function* () {
+      const script = scripted(
+        uploadWorld({
+          change: (since) => (since >= 2 ? { rows: [row("d0", "done"), row("d2", "done")] } : {}),
+        }),
+      );
+      const { exit, journal } = yield* run(script);
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "Dokploy.DeploymentAmbiguous",
+        cause: "duplicate-title",
+      });
+      expect(journal).not.toContain("beforeSuccess");
+    }),
+  );
+
+  it.effect("fails the proof when its row is no longer listed as done at the last read", () =>
+    Effect.gen(function* () {
+      for (const rows of [[row("d0", "done")], [row("d0", "done"), row("d1", "error")]]) {
+        let proven = false;
+        const world = uploadWorld();
+        const script = scripted((since) => (proven ? { ...world(since), rows } : world(since)));
+        const { exit } = yield* run(script, {
+          beforeSuccess: Effect.sync(() => {
+            proven = true;
+          }),
+        });
+        expect(failureOf(exit)).toMatchObject({
+          _tag: "Dokploy.DeploymentAmbiguous",
+          cause: "row-changed",
+          deploymentId: "d1",
+        });
+        expect(script.uploads).toHaveLength(1);
+      }
+    }),
+  );
+
   it.effect("calls two upload jobs, each seen on one poll only, ambiguous", () =>
     Effect.gen(function* () {
       const script = scripted(

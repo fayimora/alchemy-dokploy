@@ -260,7 +260,8 @@ const serviceFailure = <F>(applicationId: string, error: F) => {
  * Swarm completed the update, and every running container is a current
  * task's, healthy, labelled with the bundle hash and on one image id, for
  * {@link SERVICE_SETTLE} without a change. `beforeSuccess` then runs, and
- * a last read requires no other job or row. An upload whose answer was
+ * a last read requires the row still listed and `done`, and no other job
+ * or row. An upload whose answer was
  * lost is never certified, even when the bundle runs.
  */
 export const uploadRollout = <E, R, E2, R2>(
@@ -368,8 +369,20 @@ export const uploadRollout = <E, R, E2, R2>(
       });
     }
     yield* input.beforeSuccess;
-    // Nothing else may have been queued or listed since the baseline.
+    // The row followed must still be listed and done, and nothing else may
+    // have been queued or listed since the baseline.
     const [rows, jobs] = yield* Effect.all([reads.rows(applicationId), reads.queue()]);
+    const own = rows.find((row) => row.deploymentId === succeeded.deploymentId);
+    if (own?.status !== "done") {
+      return yield* new DeploymentAmbiguous({
+        applicationId,
+        deploymentId: succeeded.deploymentId,
+        ownStatus: own?.status,
+        cause: "row-changed",
+        competitorDeploymentIds: [],
+        competitorJobCount: 0,
+      });
+    }
     const others = fresh(rows, quietRows).filter(
       (row) => row.deploymentId !== succeeded.deploymentId,
     );

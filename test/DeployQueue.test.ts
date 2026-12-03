@@ -187,6 +187,16 @@ describe("attribute with a fixed title", () => {
     expect(last(followAll(polls, { policy: policy({ title: MANUAL }) }))._tag).toBe("Waiting");
   });
 
+  it("calls a second row with the title ambiguous once the first is no longer listed", () => {
+    const polls = [{ rows: [row("d1", MANUAL, "running")] }, { rows: [row("d2", MANUAL, "done")] }];
+    expect(last(followAll(polls, { policy: fixed }))).toMatchObject({
+      _tag: "Ambiguous",
+      cause: "duplicate-title",
+    });
+    // A nonce row stays ours by id, and the rule per poll is unchanged.
+    expect(last(followAll(polls, { policy: policy({ title: MANUAL }) }))._tag).toBe("RowDone");
+  });
+
   it("calls two fresh rows with the title ambiguous, though both built", () => {
     const outcome = last(
       followAll(
