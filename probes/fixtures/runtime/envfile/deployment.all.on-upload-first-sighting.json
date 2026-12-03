@@ -1,0 +1,57 @@
+{
+  "operation": "deployment.all",
+  "variant": "on-upload-first-sighting",
+  "method": "GET",
+  "path": "/api/deployment.all",
+  "request": {
+    "applicationId": "xxrfH_PwFDBnLBQIN-X_a"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 582,
+  "kept": [
+    "$[].title",
+    "$[].description",
+    "$[].status",
+    "$[].createdAt",
+    "$[].startedAt",
+    "$[].finishedAt",
+    "$[].errorMessage"
+  ],
+  "sample": [
+    {
+      "title": "Manual deployment",
+      "description": "",
+      "status": "running",
+      "createdAt": "2026-12-03T18:49:08.122Z",
+      "startedAt": "2026-12-03T18:49:08.122Z",
+      "finishedAt": null,
+      "errorMessage": null
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].deploymentId": "string",
+    "$[].title": "string",
+    "$[].description": "string",
+    "$[].status": "string",
+    "$[].logPath": "string",
+    "$[].pid": "null",
+    "$[].applicationId": "string",
+    "$[].composeId": "null",
+    "$[].serverId": "null",
+    "$[].isPreviewDeployment": "boolean",
+    "$[].previewDeploymentId": "null",
+    "$[].createdAt": "string",
+    "$[].startedAt": "string",
+    "$[].finishedAt": "null",
+    "$[].errorMessage": "null",
+    "$[].scheduleId": "null",
+    "$[].backupId": "null",
+    "$[].rollbackId": "null",
+    "$[].volumeBackupId": "null",
+    "$[].buildServerId": "null"
+  }
+}

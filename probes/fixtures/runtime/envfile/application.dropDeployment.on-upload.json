@@ -1,0 +1,19 @@
+{
+  "operation": "application.dropDeployment",
+  "variant": "on-upload",
+  "method": "POST",
+  "path": "/api/application.dropDeployment",
+  "request": {
+    "applicationId": "xxrfH_PwFDBnLBQIN-X_a",
+    "zip": "<ZIP of Dockerfile, server.mjs; 1376 bytes>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

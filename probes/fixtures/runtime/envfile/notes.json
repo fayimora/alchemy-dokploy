@@ -1,0 +1,53 @@
+{
+  "part": "envfile",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "D6",
+      "question": "Is there an application field that stops the `.env` write for a Dockerfile build, and with it off, or with a Dockerfile that copies only named files, is `.env` absent from the image while the env still reaches the process?",
+      "answer": "Yes: `createEnvFile: false` (sent with `application.saveEnvironment`) leaves no `.env` after a fresh upload, and `COPY server.mjs ./` keeps it out with the field on; the env reaches the process either way.",
+      "basis": "live and source",
+      "evidence": "Off with a fresh upload and `COPY . .`: `/app/.env` absent, holds the running value: unknown, env at runtime: present (`envfile/http.off-upload.json`). On with `COPY server.mjs ./`: `/app/.env` absent, holds the running value: unknown, env at runtime: present (`envfile/http.named-upload.json`). `application.one` at create read `createEnvFile` `true` (`envfile/application.one.created.json`). From source: the column `createEnvFile` (`db/schema/application.ts`, default `true`) is written only by `application.saveEnvironment`, which also writes `env`, `buildArgs` and `buildSecrets`; `getDockerCommand` writes `.env` beside the Dockerfile only when `createEnvFile` is on and `publishDirectory` is empty, and the container gets the env from the Swarm spec either way. With named files and the field on, the file is still written into the stored folder; only the image lacks it. In `src/Application.ts` the prop is `envFile`: omitted means `false` for an application the resource creates, and the live value stays for an adopted one."
+    },
+    {
+      "id": "D7",
+      "question": "Does the `.env` file stay in the stored code folder between deploys, and is it rewritten or removed when env changes or is cleared?",
+      "answer": "It stays: with the field turned off, the next deploy without an upload still copied the file the deploy before wrote, which no longer matched the running env (holds the running value: no). On, each deploy rewrites it; cleared env leaves an empty file, not none. Only a new upload removes it.",
+      "basis": "live and source",
+      "evidence": "1. `createEnvFile: true`, upload with `COPY . .`: `/app/.env` present with 1 line(s), holds the running value: yes, env at runtime: present (`envfile/http.on-upload.json`); 2. `createEnvFile: false` and a new env value, `application.deploy` with no upload: `/app/.env` present with 1 line(s), holds the running value: no, env at runtime: present (`envfile/http.off-deploy.json`); 3. `createEnvFile: true` and a new env value, `application.deploy`: `/app/.env` present with 1 line(s), holds the running value: yes, env at runtime: present (`envfile/http.on-deploy.json`); 4. `createEnvFile: true` and the env cleared, `application.deploy`: `/app/.env` present with 0 line(s), holds the running value: unknown, env at runtime: absent (`envfile/http.cleared-deploy.json`); 5. `createEnvFile: false`, a new upload with `COPY . .`: `/app/.env` absent, holds the running value: unknown, env at runtime: present (`envfile/http.off-upload.json`). From source: `createEnvFileCommand` runs `echo <base64> | base64 -d > <dir>/.env`, which truncates and rewrites, and writes an empty file for an empty env; nothing deletes `.env`, and only `unzipDrop`'s `recreateDirectory` on the next upload empties the folder."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Env file",
+      "items": [
+        {
+          "topic": "1. `createEnvFile: true`, upload with `COPY . .`",
+          "evidence": "one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`envfile/deployment.all.on-upload-first-sighting.json`, `envfile/deployment.all.on-upload-finished.json`); `/app/.env` present with 1 line(s), holds the running value: yes, env at runtime: present (`envfile/http.on-upload.json`)."
+        },
+        {
+          "topic": "2. `createEnvFile: false` and a new env value, `application.deploy` with no upload",
+          "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `alchemy-test-runtime-off-deploy-8e15b608`, status `running` then `done`, final after 1.2 s (`envfile/deployment.all.off-deploy-first-sighting.json`, `envfile/deployment.all.off-deploy-finished.json`); `/app/.env` present with 1 line(s), holds the running value: no, env at runtime: present (`envfile/http.off-deploy.json`)."
+        },
+        {
+          "topic": "3. `createEnvFile: true` and a new env value, `application.deploy`",
+          "evidence": "one new row (1 unseen at first sight) after 0.4 s, title `alchemy-test-runtime-on-deploy-8e9b6e55`, status `running` then `done`, final after 1.0 s (`envfile/deployment.all.on-deploy-first-sighting.json`, `envfile/deployment.all.on-deploy-finished.json`); `/app/.env` present with 1 line(s), holds the running value: yes, env at runtime: present (`envfile/http.on-deploy.json`)."
+        },
+        {
+          "topic": "4. `createEnvFile: true` and the env cleared, `application.deploy`",
+          "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `alchemy-test-runtime-cleared-deploy-3c5f52bf`, status `running` then `done`, final after 1.1 s (`envfile/deployment.all.cleared-deploy-first-sighting.json`, `envfile/deployment.all.cleared-deploy-finished.json`); `/app/.env` present with 0 line(s), holds the running value: unknown, env at runtime: absent (`envfile/http.cleared-deploy.json`)."
+        },
+        {
+          "topic": "5. `createEnvFile: false`, a new upload with `COPY . .`",
+          "evidence": "one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.0 s (`envfile/deployment.all.off-upload-first-sighting.json`, `envfile/deployment.all.off-upload-finished.json`); `/app/.env` absent, holds the running value: unknown, env at runtime: present (`envfile/http.off-upload.json`)."
+        },
+        {
+          "topic": "6. `createEnvFile: true`, a new upload whose Dockerfile does `COPY server.mjs ./`",
+          "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`envfile/deployment.all.named-upload-first-sighting.json`, `envfile/deployment.all.named-upload-finished.json`); `/app/.env` absent, holds the running value: unknown, env at runtime: present (`envfile/http.named-upload.json`)."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` and `tag.all` list 0 and 0 `alchemy-test-` row(s) (`envfile/project.all.after-cleanup.json`, `envfile/tag.all.after-cleanup.json`); ids still in the ledger: 0. The final sweep removed 1 application(s), 5 image(s), 1 project(s). The admin key still reads `user.get` in its organization: yes. Base images in `dockerImage.getImages`: none; an image a build pulls with `FROM` stays in BuildKit's cache, which the API does not list and this probe does not touch."
+}

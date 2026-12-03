@@ -1,0 +1,12 @@
+{
+  "route": "http://127.0.0.1:13080/ with Host: alchemy-test-runtime-<suffix>.invalid",
+  "status": 200,
+  "body": {
+    "bundle": "7eb47500",
+    "boot": "fd2063e4",
+    "env": "present",
+    "dotenv": "present",
+    "dotenvLines": 1,
+    "dotenvHoldsRuntimeValue": "yes"
+  }
+}
