@@ -420,9 +420,9 @@ settings.getDockerDiskUsage	GET	getSettingsDockerDiskUsage	internal	yes	Docker c
 settings.saveSSHPrivateKey	POST	saveSettingsSSHPrivateKey	resource-lifecycle	yes	Set write-only local SSH key (`apps/dokploy/server/api/routers/settings.ts:330`).	missing
 settings.assignDomainServer	POST	assignSettingsDomainServer	resource-lifecycle	yes	Apply panel host/TLS config (`apps/dokploy/server/api/routers/settings.ts:346`).	missing
 settings.cleanSSHPrivateKey	POST	cleanSettingsSSHPrivateKey	resource-lifecycle	yes	Clear local SSH key (`apps/dokploy/server/api/routers/settings.ts:389`).	missing
-settings.updateDockerCleanup	POST	updateSettingsDockerCleanup	resource-lifecycle	yes	Set scheduled Docker cleanup (`apps/dokploy/server/api/routers/settings.ts:403`).	implemented
+settings.updateDockerCleanup	POST	updateSettingsDockerCleanup	resource-lifecycle	yes	Set scheduled Docker cleanup (`apps/dokploy/server/api/routers/settings.ts:403`).	tested
 settings.updateRemoteServersOnly	POST	updateSettingsRemoteServersOnly	resource-lifecycle	yes	Licensed instance policy (`apps/dokploy/server/api/routers/settings.ts:488`).	missing
-settings.updateBuildsConcurrency	POST	updateSettingsBuildsConcurrency	resource-lifecycle	yes	Set local concurrency (`apps/dokploy/server/api/routers/settings.ts:510`).	implemented
+settings.updateBuildsConcurrency	POST	updateSettingsBuildsConcurrency	resource-lifecycle	yes	Set local concurrency (`apps/dokploy/server/api/routers/settings.ts:510`).	tested
 settings.updateEnforceSSO	POST	updateSettingsEnforceSSO	resource-lifecycle	yes	Licensed instance login policy (`apps/dokploy/server/api/routers/settings.ts:532`).	missing
 settings.readTraefikConfig	GET	readSettingsTraefikConfig	resource-lifecycle	yes	Read main proxy file (`apps/dokploy/server/api/routers/settings.ts:554`).	missing
 settings.updateTraefikConfig	POST	updateSettingsTraefikConfig	resource-lifecycle	yes	Write main proxy file (`apps/dokploy/server/api/routers/settings.ts:562`).	missing
@@ -458,8 +458,8 @@ settings.updateTraefikPorts	POST	updateSettingsTraefikPorts	resource-lifecycle	y
 settings.getTraefikPorts	GET	getSettingsTraefikPorts	resource-lifecycle	yes	Read published proxy ports (`apps/dokploy/server/api/routers/settings.ts:1215`).	missing
 settings.getTraefikOverview	GET	getSettingsTraefikOverview	internal	yes	Proxy version, status and upgrade observation (`apps/dokploy/server/api/routers/settings.ts:1222`).	missing
 settings.updateTraefik	POST	updateSettingsTraefik	action	yes	Pull and asynchronously recreate proxy (`apps/dokploy/server/api/routers/settings.ts:1234`).	missing
-settings.updateLogCleanup	POST	updateSettingsLogCleanup	resource-lifecycle	yes	Apply cron or disable (`apps/dokploy/server/api/routers/settings.ts:1328`).	implemented
-settings.getLogCleanupStatus	GET	getSettingsLogCleanupStatus	resource-lifecycle	yes	Read schedule status (`apps/dokploy/server/api/routers/settings.ts:1352`).	implemented
+settings.updateLogCleanup	POST	updateSettingsLogCleanup	resource-lifecycle	yes	Apply cron or disable (`apps/dokploy/server/api/routers/settings.ts:1328`).	tested
+settings.getLogCleanupStatus	GET	getSettingsLogCleanupStatus	resource-lifecycle	yes	Read schedule status (`apps/dokploy/server/api/routers/settings.ts:1352`).	tested
 settings.getDokployCloudIps	GET	getSettingsDokployCloudIps	out-of-scope	yes	Cloud network ranges (`apps/dokploy/server/api/routers/settings.ts:1356`).	missing
 user.all	GET	listUsers	resource-lifecycle	yes	List org memberships and users (`apps/dokploy/server/api/routers/user.ts:124`).	tested
 user.one	GET	getUser	resource-lifecycle	yes	Read member via user ID (`apps/dokploy/server/api/routers/user.ts:133`).	missing
