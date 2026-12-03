@@ -660,8 +660,8 @@ export const InstanceMaintenancePolicyProvider = () =>
       const recorded = yield* recordedOf(fqn, output);
       const stamp = yield* (yield* Target).bind(recorded?.target);
       const live = yield* admitWriter(fqn, stamp);
-      yield* checkProps(olds);
       if (recorded?.claimed === true) {
+        yield* checkProps(olds);
         return {
           settingsId: recorded.settingsId,
           target: recorded.target,
@@ -669,14 +669,9 @@ export const InstanceMaintenancePolicyProvider = () =>
           ...projection(live, maskOf(olds)),
         } satisfies InstanceMaintenancePolicyAttributes;
       }
-      if (!claimOnly(olds)) {
-        return yield* new InstanceMaintenancePolicyClaimRequired({
-          fqn,
-          reason: "settings-in-claim",
-        });
-      }
-      // Only a candidate: the engine admits it under an adopt policy, and
-      // reconcile then records the claim.
+      // Only a candidate, whatever props an interrupted create recorded: the
+      // engine admits it under an adopt policy, and reconcile records the
+      // claim for a declaration with no props.
       return Unowned({ settingsId: live.id, target: stamp, claimed: false });
     }),
 

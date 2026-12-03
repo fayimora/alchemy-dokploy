@@ -278,14 +278,39 @@ describe("InstanceMaintenancePolicy claim", () => {
         const echo = yield* Echo("Echo", { value: "17 3 * * 1" });
         return yield* declare({ logCleanupCron: echo.value as never });
       });
-      for (const declared of [program, program.pipe(adopt(true))]) {
-        const error = yield* Effect.flip(scratch().deploy(declared));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.InstanceMaintenancePolicyClaimRequired",
-          reason: "settings-in-claim",
-        });
+      expect(yield* Effect.flip(scratch().deploy(program))).toMatchObject({
+        _tag: "OwnedBySomeoneElse",
+      });
+      expect(yield* Effect.flip(scratch().deploy(program.pipe(adopt(true))))).toMatchObject({
+        _tag: "Dokploy.InstanceMaintenancePolicyClaimRequired",
+        reason: "settings-in-claim",
+      });
+      expect(writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("recovers from a refused first declaration by claiming or destroying", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const program = Effect.gen(function* () {
+        const echo = yield* Echo("Echo", { value: "17 3 * * 1" });
+        return yield* declare({ logCleanupCron: echo.value as never });
+      });
+      // Refused before admission without adoption, and by reconcile with it.
+      for (const refused of [program, program.pipe(adopt(true))]) {
+        const claimStack = scratch();
+        yield* Effect.flip(claimStack.deploy(refused));
+        expect((yield* recorded(claimStack))?.props).toEqual({ logCleanupCron: "17 3 * * 1" });
+        // The corrected first deploy claims, and writes nothing.
+        expect(yield* claim(claimStack)).toEqual(claimAttributes);
+        const destroyStack = scratch();
+        yield* Effect.flip(destroyStack.deploy(refused));
+        // Destroy instead forgets the refused attempt, and writes nothing.
+        yield* destroyStack.destroy();
+        expect(yield* recorded(destroyStack)).toBeUndefined();
       }
       expect(writes()).toEqual([]);
+      expect(values()).toEqual(BASELINE);
     }),
   );
 
