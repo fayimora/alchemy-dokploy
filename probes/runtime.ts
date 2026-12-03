@@ -7,8 +7,8 @@
  * Run with `mise exec -- pnpm probes:runtime`, holding the shared live lock.
  * It refuses to run unless test/guard.ts accepts DOKPLOY_URL and
  * DOKPLOY_API_KEY. Each part runs on its own: pass part names (`request`,
- * `dockerfile`, `nixpacks`, `identity`, `race`, `envfile`, `failures`) to
- * run only those. A part saves its findings
+ * `dockerfile`, `nixpacks`, `identity`, `race`, `envfile`, `failures`,
+ * `e2e`) to run only those. A part saves its findings
  * in `notes.json` beside its fixtures, and every run rebuilds this script's
  * part of `RESULTS.md` from the notes of all parts.
  *
@@ -16,7 +16,9 @@
  * a few-line Node server on an official image pinned by digest, deployed into
  * applications named `alchemy-test-runtime-*` and reached only through
  * Traefik with made-up `.invalid` hosts and `https` off. Env values and
- * database passwords are made-up canaries.
+ * database passwords are made-up canaries. Part `e2e` uploads instead the
+ * Service archive `src/internal/ServiceBundle.ts` generates for a program
+ * under `probes/runtime-service/`, through the functions of `src/api/`.
  *
  * The probe client sends only reads and an allowlist of writes, and each
  * write names a project, application, database, volume or image this script
@@ -30,11 +32,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import * as Dokploy from "@distilled.cloud/dokploy";
+import { NodeServices } from "@effect/platform-node";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import { parse } from "yaml";
+import * as ApplicationApi from "../src/api/application.ts";
+import * as DockerApi from "../src/api/docker.ts";
+import {
+  SERVICE_BASE_IMAGE,
+  SERVICE_HEALTH_CHECK,
+  type ServiceProgram,
+  bundleServiceProgram,
+} from "../src/internal/ServiceBundle.ts";
 import { assertTestTarget } from "../test/guard.ts";
 import {
   ERROR_KEEP,
@@ -56,6 +68,7 @@ import {
   writeFixture,
   writeSafe,
 } from "./lib.ts";
+import { CANARY_NAME, VERSION_A, VERSION_B } from "./runtime-service/names.ts";
 
 type Basis = "live" | "source" | "live and source";
 
@@ -89,6 +102,7 @@ const PARTS = [
   "race",
   "envfile",
   "failures",
+  "e2e",
 ] as const;
 type Part = (typeof PARTS)[number];
 
@@ -155,6 +169,8 @@ const forget = (kind: Kind, id: string): void => {
 const owns = (kind: Kind, value: unknown): boolean => ledger[kind].includes(String(value));
 /** Environments of projects this run made; only those may receive new services. */
 const ownedEnvironments = new Set<string>();
+/** Domains this run made, by host; an application's removal also removes its domains. */
+const domainIds = new Map<string, string>();
 
 /** The only writes this script sends. */
 const WRITES = new Set([
@@ -164,11 +180,13 @@ const WRITES = new Set([
   "application.delete",
   "application.saveEnvironment",
   "application.saveBuildType",
+  "application.update",
   "application.deploy",
   "application.redeploy",
   "application.cleanQueues",
   "application.dropDeployment",
   "domain.create",
+  "domain.delete",
   "postgres.create",
   "postgres.deploy",
   "postgres.remove",
@@ -206,6 +224,10 @@ const refusal = (operation: string, input: Record<string, unknown>): string | un
         return "the domain is not a made-up .invalid host with https off";
       }
       return owns("applications", input.applicationId) ? undefined : "the application is not ours";
+    case "domain.delete":
+      return [...domainIds.values()].includes(String(input.domainId))
+        ? undefined
+        : "the domain was not made here";
     case "application.dropDeployment":
       return owns("applications", input.applicationId) || input.applicationId === MISSING_ID
         ? undefined
@@ -534,17 +556,17 @@ interface HttpAnswer {
   readonly body: string;
 }
 
-/** GET / through Traefik with a `Host` header; `fetch` does not let a caller set `Host`. */
-const traefikGet = (host: string): Promise<HttpAnswer> =>
+/** GET `path` through Traefik with a `Host` header; `fetch` does not let a caller set `Host`. */
+const traefikGet = (host: string, path = "/", timeoutMs = 10_000): Promise<HttpAnswer> =>
   new Promise((resolve) => {
     const req = request(
       {
         host: TRAEFIK_HOST,
         port: TRAEFIK_PORT,
-        path: "/",
+        path,
         headers: { host },
         agent: false,
-        timeout: 10_000,
+        timeout: timeoutMs,
       },
       (response) => {
         let body = "";
@@ -946,7 +968,7 @@ const saveEnvironment = (
 /** Add a made-up `.invalid` host routed to `port` with `https` off. */
 const addDomain = async (applicationId: string, port: number): Promise<string> => {
   const host = `${PREFIX}${suffix()}.invalid`;
-  ok(
+  const created = ok(
     await call("POST", "domain.create", {
       host,
       applicationId,
@@ -957,6 +979,7 @@ const addDomain = async (applicationId: string, port: number): Promise<string> =
       domainType: "application",
     }),
   );
+  domainIds.set(host, stringField(created.body, "domainId"));
   return host;
 };
 
@@ -1163,6 +1186,7 @@ const BASE_IMAGES: Record<Part, ReadonlyArray<string>> = {
   race: [NODE_IMAGE.split("@")[0] ?? NODE_IMAGE],
   envfile: [NODE_IMAGE.split("@")[0] ?? NODE_IMAGE],
   failures: [NODE_IMAGE.split("@")[0] ?? NODE_IMAGE],
+  e2e: [SERVICE_BASE_IMAGE.split("@")[0] ?? SERVICE_BASE_IMAGE],
 };
 
 const leftovers = async () => {
@@ -2369,6 +2393,786 @@ const failuresPart = async (): Promise<void> => {
 };
 
 // ---------------------------------------------------------------------------
+// The API layer under src/api, its requests sent through the guard.
+
+/** Requests the API layer sent, by operation. */
+const apiRequests = new Map<string, number>();
+
+/** The fields of a request body the guard reads: JSON, or the text fields of a form. */
+const requestFields = (body: unknown): Record<string, unknown> => {
+  if (body instanceof FormData) {
+    return Object.fromEntries([...body.entries()].filter(([, value]) => typeof value === "string"));
+  }
+  const text =
+    typeof body === "string"
+      ? body
+      : body instanceof Uint8Array
+        ? new TextDecoder().decode(body)
+        : undefined;
+  const parsed = text === undefined ? undefined : parseJson(text);
+  return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : {};
+};
+
+/** `fetch` for the SDK: the panel only, writes only as the guard allows, each one counted. */
+const guardedFetch: typeof globalThis.fetch = async (input, init) => {
+  if (input instanceof Request) throw new Error("refusing a request the guard cannot read.");
+  const url = new URL(input);
+  if (url.origin !== record.origin) throw new Error("refusing a request to another origin.");
+  const operation = url.pathname.replace(/^\/api\//, "");
+  if ((init?.method ?? "GET").toUpperCase() !== "GET") guard(operation, requestFields(init?.body));
+  apiRequests.set(operation, (apiRequests.get(operation) ?? 0) + 1);
+  return globalThis.fetch(input, init);
+};
+
+const apiLayer = Layer.mergeAll(
+  FetchHttpClient.layer,
+  Layer.succeed(FetchHttpClient.RequestInit, { redirect: "error" }),
+  Dokploy.CredentialsFromEnv,
+  Dokploy.DokployProtocol,
+);
+
+/** Run a function of the API layer against the panel. */
+const api = <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof apiLayer>>): Promise<A> =>
+  Effect.runPromise(
+    effect.pipe(
+      Effect.provideService(FetchHttpClient.Fetch, guardedFetch),
+      Effect.provide(apiLayer),
+    ),
+  );
+
+// ---------------------------------------------------------------------------
+// Part: e2e. The generated Service archive of a program built on the Service
+// bootstrap (probes/runtime-service/), bundled and packaged by
+// src/internal/ServiceBundle.ts, uploaded and read back through src/api.
+
+const SERVICE_PROGRAMS = join(PROBES_DIR, "runtime-service");
+const FULL_ID = /^[0-9a-f]{64}$/;
+const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
+
+interface BuiltProgram {
+  readonly program: ServiceProgram;
+  readonly ms: number;
+}
+
+const buildProgram = async (file: string): Promise<BuiltProgram> => {
+  const started = Date.now();
+  const program = await Effect.runPromise(
+    bundleServiceProgram(join(SERVICE_PROGRAMS, file)).pipe(Effect.provide(NodeServices.layer)),
+  );
+  return { program, ms: Date.now() - started };
+};
+
+const programText = (built: BuiltProgram): string =>
+  `${built.program.files.map((file) => `\`${file.path}\` (${file.size} bytes)`).join(", ")}; ZIP ${built.program.archive.byteLength} bytes; ${built.program.modules.length} modules; bundled in ${seconds(built.ms)}`;
+
+/** Upload an archive through `ApplicationApi.dropDeployment` and follow the row it queues. */
+const uploadArchive = async (app: App, archive: Uint8Array, label: string) => {
+  const known = await rowIds(app.applicationId);
+  const before = apiRequests.get("application.dropDeployment") ?? 0;
+  const sent = Date.now();
+  const accepted = await api(
+    ApplicationApi.dropDeployment({ applicationId: app.applicationId, zip: archive }),
+  );
+  const requests = (apiRequests.get("application.dropDeployment") ?? 0) - before;
+  const watch = await watchRow({ applicationId: app.applicationId, known, since: sent, label });
+  await rememberBuild(app.appName);
+  return { sent, accepted, requests, watch, done: sent + watch.finished };
+};
+
+const uploadText = (upload: Awaited<ReturnType<typeof uploadArchive>>): string =>
+  `\`application.dropDeployment\` answered ${code(upload.accepted)} after ${upload.requests} HTTP request(s) and made ${watchText(upload.watch)}`;
+
+/** What a deployment's log shows of the build, as counts and booleans. */
+const buildLog = async (deploymentId: string, label: string) => {
+  const exchange = ok(await call("GET", "deployment.readLogs", { deploymentId }));
+  const log = (typeof exchange.body === "string" ? exchange.body : "")
+    .replaceAll(ESCAPE, "")
+    .replace(COLOUR, "");
+  const summary = {
+    lines: log.split("\n").filter((line) => line.trim() !== "").length,
+    buildCompleted: log.includes("Docker build completed"),
+    buildFailed: log.includes("Docker build failed"),
+    dockerignoreLoaded: /load \.dockerignore/.test(log),
+    transfers: [...log.matchAll(/transferring (context|dockerfile): ([0-9.]+ ?[kMG]?B)/g)].map(
+      (match) => `${match[1]} ${match[2]}`,
+    ),
+    cachedSteps: (log.match(/\bCACHED\b/g) ?? []).length,
+    baseLayersExtracted: /extracting sha256:/.test(log),
+  };
+  return { ...summary, fixture: fx(withBody(exchange, summary), VALUE_KEEP, label) };
+};
+
+const buildLogText = (log: Awaited<ReturnType<typeof buildLog>>): string =>
+  `build completed: ${yesNo(log.buildCompleted)}, failed: ${yesNo(log.buildFailed)}, \`.dockerignore\` loaded: ${yesNo(log.dockerignoreLoaded)}, transfers ${list(log.transfers.map(code))}, ${log.cachedSteps} step(s) \`CACHED\`, base layers extracted: ${yesNo(log.baseLayersExtracted)} (${log.fixture})`;
+
+/** One reading of the Swarm service, its containers and tasks, the application and Traefik. */
+interface Sample {
+  /** Milliseconds from the moment the watch counts from. */
+  readonly ms: number;
+  readonly containers: ReadonlyArray<DockerApi.ServiceContainer>;
+  /** Tasks whose desired state is running. */
+  readonly running: ReadonlyArray<DockerApi.Task>;
+  readonly failedTasks: number;
+  readonly service: DockerApi.Service | undefined;
+  readonly applicationStatus: string;
+  readonly http: HttpAnswer;
+}
+
+const servedVersion = (item: HttpAnswer): string | undefined => {
+  const version = reported(item, "version");
+  return item.status === 200 && typeof version === "string" ? version : undefined;
+};
+
+/** Read everything once, the reads in parallel. */
+const takeSample = async (
+  app: App,
+  host: string,
+  since: number,
+  serviceId: string | undefined,
+): Promise<Sample> => {
+  const ms = Date.now() - since;
+  const [containers, tasks, resolved, detail, http] = await Promise.all([
+    api(DockerApi.listRunningSwarmContainers(app.appName)).then(async (listed) => {
+      const inspected: Array<DockerApi.ServiceContainer> = [];
+      for (const item of listed) {
+        const container = await api(DockerApi.inspectServiceContainer(item.containerId));
+        if (container !== undefined) inspected.push(container);
+      }
+      return inspected;
+    }),
+    api(DockerApi.tasks(app.appName)),
+    api(
+      DockerApi.resolveService({
+        applicationId: app.applicationId,
+        appName: app.appName,
+        neverDeployed: false,
+        ...(serviceId === undefined ? {} : { serviceId }),
+      }),
+    ),
+    api(ApplicationApi.serviceDetail(app.applicationId)),
+    traefikGet(host, "/", 2_000),
+  ]);
+  return {
+    ms,
+    containers,
+    running: tasks.filter((task) => task.desired === "running"),
+    failedTasks: tasks.filter((task) => task.state === "failed" || task.state === "rejected")
+      .length,
+    service: resolved._tag === "Found" ? resolved.service : undefined,
+    applicationStatus: detail.applicationStatus,
+    http,
+  };
+};
+
+/** Sample every half second, after each reading, until `until` holds or the time runs out. */
+const watchSamples = async (input: {
+  readonly app: App;
+  readonly host: string;
+  readonly since: number;
+  readonly until: (sample: Sample) => boolean;
+  readonly timeoutMs: number;
+}): Promise<{ samples: ReadonlyArray<Sample>; last: Sample; done: boolean }> => {
+  const samples: Array<Sample> = [];
+  const deadline = Date.now() + input.timeoutMs;
+  for (;;) {
+    const sample = await takeSample(
+      input.app,
+      input.host,
+      input.since,
+      samples.findLast((item) => item.service !== undefined)?.service?.id,
+    );
+    samples.push(sample);
+    const done = input.until(sample);
+    if (done || Date.now() > deadline) return { samples, last: sample, done };
+    await sleep(POLL_MS);
+  }
+};
+
+const firstAt = (samples: ReadonlyArray<Sample>, test: (sample: Sample) => boolean) =>
+  samples.find(test)?.ms;
+const lastAt = (samples: ReadonlyArray<Sample>, test: (sample: Sample) => boolean) =>
+  samples.findLast(test)?.ms;
+
+const sampleText =
+  (names: ReadonlyMap<string, string>) =>
+  (sample: Sample): string => {
+    const version = servedVersion(sample.http);
+    const containers = sample.containers
+      .map(
+        (container) =>
+          `${names.get(container.bundle ?? "") ?? "unknown"} ${container.health ?? "no health"}`,
+      )
+      .toSorted();
+    const tasks = sample.running.map((task) => task.state).toSorted();
+    return [
+      `containers ${containers.join(" + ") || "none"}`,
+      `tasks ${tasks.join(" + ") || "none"}${sample.failedTasks > 0 ? ` (${sample.failedTasks} failed)` : ""}`,
+      `update ${sample.service?.updateState ?? "none"}`,
+      `app ${sample.applicationStatus}`,
+      `HTTP ${sample.http.status}${version === undefined ? "" : ` ${version}`}`,
+    ].join(", ");
+  };
+
+const samplesText = (
+  names: ReadonlyMap<string, string>,
+  samples: ReadonlyArray<Sample>,
+  limit = 14,
+): string => {
+  const ticks: Array<Tick> = [];
+  for (const sample of samples) {
+    const text = sampleText(names)(sample);
+    if (ticks.at(-1)?.text !== text) ticks.push({ ms: sample.ms, text });
+  }
+  return timelineText(ticks, limit);
+};
+
+const isoTime = (value: unknown): number | undefined => {
+  const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(time) || time <= 0 ? undefined : time;
+};
+
+/** `ms` as a time after or before `event`. */
+const offset = (ms: number | undefined, event: string): string =>
+  ms === undefined
+    ? `at an unknown time relative to ${event}`
+    : `${seconds(Math.abs(ms))} ${ms < 0 ? "before" : "after"} ${event}`;
+
+const between = (from: number | undefined, to: number | undefined): number | undefined =>
+  from === undefined || to === undefined ? undefined : to - from;
+
+/**
+ * A container's status, exit code, and its start, finish and first passing
+ * health check by the server's clock. Docker keeps the last five checks, so
+ * the first passing one is a bound unless read soon after the container
+ * turns healthy.
+ */
+const containerClock = async (containerId: string) => {
+  const exchange = await call("GET", "docker.getConfig", { containerId });
+  const state = field(exchange.body, "State");
+  const checks = asArray(field(state, "Health", "Log"));
+  const passing = checks
+    .filter((check) => field(check, "ExitCode") === 0)
+    .map((check) => isoTime(field(check, "End")))
+    .filter((time) => time !== undefined);
+  return {
+    status: field(state, "Status"),
+    exitCode: field(state, "ExitCode"),
+    startedAt: isoTime(field(state, "StartedAt")),
+    finishedAt: isoTime(field(state, "FinishedAt")),
+    firstPassingCheck: passing.length === 0 ? undefined : Math.min(...passing),
+  };
+};
+
+/** The Swarm service's update status by the server's clock. */
+const serviceUpdate = async (serviceId: string, label: string) => {
+  const exchange = ok(await call("GET", "docker.getConfig", { containerId: serviceId }));
+  return {
+    state: field(exchange.body, "UpdateStatus", "State"),
+    startedAt: isoTime(field(exchange.body, "UpdateStatus", "StartedAt")),
+    completedAt: isoTime(field(exchange.body, "UpdateStatus", "CompletedAt")),
+    fixture: fx(
+      exchange,
+      [
+        "$.UpdateStatus.State",
+        "$.UpdateStatus.StartedAt",
+        "$.UpdateStatus.CompletedAt",
+        "$.Spec.TaskTemplate.ForceUpdate",
+        "$.Spec.TaskTemplate.ContainerSpec.Healthcheck",
+        "$.Spec.UpdateConfig",
+      ],
+      label,
+    ),
+  };
+};
+
+const distinct = <A>(items: ReadonlyArray<A>): ReadonlyArray<A> => [...new Set(items)];
+
+const e2ePart = async (): Promise<void> => {
+  // Bundle the three programs before anything is sent.
+  const a = await buildProgram("version-a.ts");
+  const b = await buildProgram("version-b.ts");
+  const failing = await buildProgram("fails.ts");
+  const built = [a, b, failing];
+  const names = new Map([
+    [a.program.hash, "A"],
+    [b.program.hash, "B"],
+    [failing.program.hash, "fail"],
+  ]);
+  const sdkInBundle = built.some((item) =>
+    item.program.modules.some((id) => id.includes("@distilled.cloud")),
+  );
+  const archivesFixture = ownFixture("archives", {
+    files: a.program.files.map((file) => file.path),
+    hashesDistinct: names.size === 3,
+    archiveBytes: built.map((item) => item.program.archive.byteLength),
+    payloadBytes: built.map(
+      (item) => item.program.files.find((file) => file.path === "payload/index.mjs")?.size,
+    ),
+    modules: built.map((item) => item.program.modules.length),
+    sdkInBundle,
+    baseImageIsProbeImage: SERVICE_BASE_IMAGE === NODE_IMAGE,
+    healthCheck: SERVICE_HEALTH_CHECK,
+    bundleMs: built.map((item) => item.ms),
+  });
+  note(
+    "Generated Service archive",
+    "The archives",
+    `Built by \`bundleServiceProgram\` from \`probes/runtime-service/version-a.ts\`, \`version-b.ts\` and \`fails.ts\`. A: ${programText(a)}. B: ${programText(b)}. fail: ${programText(failing)}. Three distinct hashes: ${yesNo(names.size === 3)}; an SDK module in a bundle: ${yesNo(sdkInBundle)}; the base image is the one the earlier parts built: ${yesNo(SERVICE_BASE_IMAGE === NODE_IMAGE)} (${archivesFixture}).`,
+  );
+
+  const { environmentId } = await createProject("e2e");
+  const app = await createApp(environmentId, "e2e");
+  const { applicationId, appName } = app;
+  const env = [
+    `PORT=${APP_PORT}`,
+    `ALCHEMY_STACK_NAME=${PREFIX}e2e`,
+    "ALCHEMY_STAGE=probe",
+    "ALCHEMY_PHASE=runtime",
+    `${CANARY_NAME}=${makeCanary()}`,
+  ].join("\n");
+  const created = await api(ApplicationApi.serviceDetail(applicationId));
+  await api(
+    ApplicationApi.update({
+      applicationId,
+      buildType: "dockerfile",
+      dockerfile: "Dockerfile",
+      dockerContextPath: null,
+      dockerBuildStage: null,
+      createEnvFile: false,
+      env: Redacted.make(env),
+    }),
+  );
+  const configured = await api(ApplicationApi.serviceDetail(applicationId));
+  const envAsSent = configured.env !== null && Redacted.value(configured.env) === env;
+  const configuredFixture = ownFixture("application.serviceDetail.configured", {
+    createEnvFileAtCreate: created.createEnvFile,
+    createEnvFile: configured.createEnvFile,
+    buildType: configured.buildType,
+    dockerfile: configured.dockerfile,
+    envAsSent,
+    hasHealthCheckSwarm: configured.hasHealthCheckSwarm,
+    hasBuildArgs: configured.hasBuildArgs,
+    hasBuildSecrets: configured.hasBuildSecrets,
+    updateRequests: apiRequests.get("application.update") ?? 0,
+  });
+  const host = await addDomain(applicationId, APP_PORT);
+  const domainId = domainIds.get(host);
+
+  try {
+    // Upload A: the build, the container, its health and the route.
+    const upA = await uploadArchive(app, a.program.archive, "upload-a");
+    const logA = await buildLog(upA.watch.row.deploymentId, "upload-a");
+    const afterA = await api(ApplicationApi.serviceDetail(applicationId));
+    const isA = (container: DockerApi.ServiceContainer) => container.bundle === a.program.hash;
+    const settledA = await watchSamples({
+      app,
+      host,
+      since: upA.done,
+      until: (sample) =>
+        sample.containers.length === 1 &&
+        sample.containers.every((container) => isA(container) && container.health === "healthy") &&
+        servedVersion(sample.http) === VERSION_A,
+      timeoutMs: 180_000,
+    });
+    const samplesA = settledA.samples;
+    const containerA = settledA.last.containers.find(isA);
+    const serviceA = settledA.last.service;
+    const specA =
+      containerA?.taskId === undefined
+        ? undefined
+        : await api(DockerApi.taskSpec(containerA.taskId));
+    const runningA = settledA.last.running;
+    const join = {
+      labelIsArchiveHash: containerA?.bundle === a.program.hash,
+      imageIdFull: IMAGE_ID.test(containerA?.image ?? ""),
+      containerIdFull: FULL_ID.test(containerA?.id ?? ""),
+      ownerLabelIsApplication: containerA?.applicationId === applicationId,
+      serviceNameIsAppName: containerA?.serviceName === appName,
+      containerServiceIsResolvedService:
+        containerA?.serviceId !== undefined && containerA.serviceId === serviceA?.id,
+      taskSpecServiceIsContainerService:
+        specA !== undefined && specA.serviceId === containerA?.serviceId,
+      oneRunningTaskIsContainerTask:
+        runningA.length === 1 && containerA?.taskId?.startsWith(runningA[0]!.taskId) === true,
+      taskForceUpdateIsServiceForceUpdate:
+        specA !== undefined && specA.forceUpdate === serviceA?.forceUpdate,
+    };
+    const healthCheckOverride = serviceA?.settings.healthCheck !== undefined;
+    const joinFixture = ownFixture("join.upload-a", {
+      ...join,
+      serviceHealthCheckOverride: healthCheckOverride,
+      restartCount: containerA?.restartCount,
+    });
+    const reportA = settledA.last.http;
+    const reportFixture = ownFixture("report.upload-a", {
+      status: reportA.status,
+      version: reported(reportA, "version"),
+      user: reported(reportA, "user"),
+      canary: reported(reportA, "canary"),
+      appDotenv: reported(reportA, "appDotenv"),
+      cwd: reported(reportA, "cwd"),
+      dotenvUnderCwd: reported(reportA, "dotenvUnderCwd"),
+    });
+    const healthA = (sample: Sample) => sample.containers.find(isA)?.health;
+    const healthSeen = distinct(samplesA.map(healthA).filter((item) => item !== undefined));
+    const taskWhileStarting = distinct(
+      samplesA
+        .filter((sample) => healthA(sample) === "starting")
+        .flatMap((sample) => sample.running.map((task) => task.state)),
+    );
+    const healthWhileTaskRunning = distinct(
+      samplesA
+        .filter((sample) => sample.running.some((task) => task.state === "running"))
+        .map((sample) => healthA(sample) ?? "no container"),
+    );
+    const healthyA = firstAt(samplesA, (sample) => healthA(sample) === "healthy");
+    const servedA = firstAt(samplesA, (sample) => servedVersion(sample.http) === VERSION_A);
+    const servedBeforeHealthy = samplesA.some(
+      (sample) => servedVersion(sample.http) === VERSION_A && healthA(sample) !== "healthy",
+    );
+    const buildMsA = between(isoTime(upA.watch.row.startedAt), isoTime(upA.watch.row.finishedAt));
+    const timesA = ownFixture("times.upload-a", {
+      buildMs: buildMsA,
+      uploadToRowDoneMs: upA.watch.finished,
+      rowDoneToListedMs: firstAt(samplesA, (sample) => sample.containers.some(isA)),
+      rowDoneToHealthyMs: healthyA,
+      rowDoneTo200Ms: servedA,
+      healthSeen,
+      taskStatesWhileHealthStarting: taskWhileStarting,
+      healthWhileTaskRunning,
+      servedBeforeHealthy,
+      settled: settledA.done,
+      samples: samplesA.length,
+    });
+    note(
+      "Generated Service archive",
+      "Upload A",
+      `\`createEnvFile\` ${code(configured.createEnvFile)} through \`application.update\` before the upload (${configuredFixture}). ${uploadText(upA)}; ${buildLogText(logA)}. Afterwards \`sourceType\` ${code(afterA.sourceType)}, \`createEnvFile\` ${code(afterA.createEnvFile)}. From the row's end: ${samplesText(names, samplesA)} (${timesA}).`,
+    );
+
+    // Upload B: only the version string changes.
+    const upB = await uploadArchive(app, b.program.archive, "upload-b");
+    const logB = await buildLog(upB.watch.row.deploymentId, "upload-b");
+    const isB = (container: DockerApi.ServiceContainer) => container.bundle === b.program.hash;
+    const settledB = await watchSamples({
+      app,
+      host,
+      since: upB.done,
+      until: (sample) =>
+        sample.containers.length === 1 &&
+        sample.containers.every((container) => isB(container) && container.health === "healthy") &&
+        servedVersion(sample.http) === VERSION_B &&
+        sample.service?.updateState === "completed",
+      timeoutMs: 180_000,
+    });
+    const samplesB = settledB.samples;
+    const containerB = settledB.last.containers.find(isB);
+    const serviceB = settledB.last.service;
+    const clockOldA = containerA === undefined ? undefined : await containerClock(containerA.id);
+    const clockB = containerB === undefined ? undefined : await containerClock(containerB.id);
+    const updateB =
+      serviceB === undefined ? undefined : await serviceUpdate(serviceB.id, "upload-b");
+    const lastRunningA = lastAt(samplesB, (sample) => sample.containers.some(isA));
+    const switchB = {
+      uploadToRowDoneMs: upB.watch.finished,
+      rowDoneToBListedMs: firstAt(samplesB, (sample) => sample.containers.some(isB)),
+      rowDoneToBHealthyMs: firstAt(samplesB, (sample) =>
+        sample.containers.some((container) => isB(container) && container.health === "healthy"),
+      ),
+      rowDoneToALastSeenMs: lastRunningA,
+      rowDoneToAGoneMs: firstAt(
+        samplesB,
+        (sample) => lastRunningA !== undefined && sample.ms > lastRunningA,
+      ),
+      rowDoneToALastServedMs: lastAt(
+        samplesB,
+        (sample) => servedVersion(sample.http) === VERSION_A,
+      ),
+      rowDoneToBFirstServedMs: firstAt(
+        samplesB,
+        (sample) => servedVersion(sample.http) === VERSION_B,
+      ),
+      rowDoneToCompletedSeenMs: firstAt(
+        samplesB,
+        (sample) => sample.service?.updateState === "completed",
+      ),
+      oldExitCode: clockOldA?.exitCode,
+      oldStatus: clockOldA?.status,
+      serverBHealthyToAExitMs: between(clockB?.firstPassingCheck, clockOldA?.finishedAt),
+      serverBStartToAExitMs: between(clockB?.startedAt, clockOldA?.finishedAt),
+      serverUpdateMs: between(updateB?.startedAt, updateB?.completedAt),
+      serverAExitToUpdateCompletedMs: between(clockOldA?.finishedAt, updateB?.completedAt),
+      updateState: updateB?.state,
+      labelChanged: containerB !== undefined && containerB.bundle !== containerA?.bundle,
+      labelIsArchiveHash: containerB?.bundle === b.program.hash,
+      imageIdChanged: containerB !== undefined && containerB.image !== containerA?.image,
+      imageIdFull: IMAGE_ID.test(containerB?.image ?? ""),
+      sameService: serviceB !== undefined && serviceB.id === serviceA?.id,
+      forceUpdateRaisedBy:
+        serviceB === undefined || serviceA === undefined
+          ? undefined
+          : serviceB.forceUpdate - serviceA.forceUpdate,
+      settled: settledB.done,
+    };
+    const switchFixture = ownFixture("times.upload-b", switchB);
+    note(
+      "Generated Service archive",
+      "Upload B",
+      `${uploadText(upB)}; ${buildLogText(logB)}. From the row's end: ${samplesText(names, samplesB)}. Swarm update ${code(updateB?.state)} (${updateB?.fixture ?? ""}; ${switchFixture}).`,
+    );
+
+    // A third upload, of B's exact bytes.
+    const bootB = reported(settledB.last.http, "boot");
+    const upB2 = await uploadArchive(app, b.program.archive, "re-upload-b");
+    const logB2 = await buildLog(upB2.watch.row.deploymentId, "re-upload-b");
+    const settledB2 = await watchSamples({
+      app,
+      host,
+      since: upB2.done,
+      until: (sample) =>
+        sample.containers.length === 1 &&
+        sample.containers.every(
+          (container) =>
+            isB(container) && container.health === "healthy" && container.id !== containerB?.id,
+        ) &&
+        servedVersion(sample.http) === VERSION_B &&
+        reported(sample.http, "boot") !== bootB &&
+        sample.service?.updateState === "completed",
+      timeoutMs: 120_000,
+    });
+    const containerB2 = settledB2.last.containers[0];
+    const reupload = {
+      uploadToRowDoneMs: upB2.watch.finished,
+      labelSame: containerB2?.bundle === containerB?.bundle,
+      imageIdSame: containerB2 !== undefined && containerB2.image === containerB?.image,
+      containerReplaced: containerB2 !== undefined && containerB2.id !== containerB?.id,
+      processRestarted:
+        servedVersion(settledB2.last.http) === VERSION_B &&
+        reported(settledB2.last.http, "boot") !== bootB,
+      rowDoneToNewHealthyMs: settledB2.done ? settledB2.last.ms : undefined,
+      cachedSteps: logB2.cachedSteps,
+    };
+    const reuploadFixture = ownFixture("times.re-upload-b", reupload);
+    note(
+      "Generated Service archive",
+      "B's bytes again",
+      `${uploadText(upB2)}; ${buildLogText(logB2)}. From the row's end: ${samplesText(names, settledB2.samples)} (${reuploadFixture}).`,
+    );
+
+    // A running process whose health check starts failing.
+    const victim = settledB2.last.containers[0];
+    const isVictim = (container: DockerApi.ServiceContainer) => container.id === victim?.id;
+    const closing = await traefikGet(host, "/close-listener");
+    const unhealthy = await watchSamples({
+      app,
+      host,
+      since: Date.now(),
+      until: (sample) =>
+        !sample.containers.some(isVictim) &&
+        sample.containers.some((container) => isB(container) && container.health === "healthy"),
+      timeoutMs: 90_000,
+    });
+    const victimClock = victim === undefined ? undefined : await containerClock(victim.id);
+    const victimHealth = (sample: Sample) => sample.containers.find(isVictim)?.health;
+    const replaced = {
+      closeAnswer: closing.status,
+      victimHealthSeen: distinct(
+        unhealthy.samples.map(victimHealth).filter((item) => item !== undefined),
+      ),
+      toUnhealthyMs: firstAt(unhealthy.samples, (sample) => victimHealth(sample) === "unhealthy"),
+      toVictimGoneMs: firstAt(unhealthy.samples, (sample) => !sample.containers.some(isVictim)),
+      toReplacementHealthyMs: unhealthy.done ? unhealthy.last.ms : undefined,
+      victimExitCode: victimClock?.exitCode,
+      victimStatus: victimClock?.status,
+      replacementSameImage:
+        unhealthy.last.containers.length === 1 &&
+        unhealthy.last.containers[0]?.image === victim?.image,
+      httpStatusesSeen: distinct(unhealthy.samples.map((sample) => sample.http.status)),
+      failedTasksAtEnd: unhealthy.last.failedTasks,
+      updateStateAtEnd: unhealthy.last.service?.updateState,
+    };
+    const replacedFixture = ownFixture("times.unhealthy", replaced);
+    note(
+      "Generated Service archive",
+      "A running process whose health check fails",
+      `\`/close-listener\` closed the listening socket of the B container (answer ${closing.status}); from then: ${samplesText(names, unhealthy.samples)} (${replacedFixture}).`,
+    );
+
+    // An archive whose program exits as it starts.
+    const servingBefore = unhealthy.last.containers.filter(isB).map((container) => container.id);
+    const upFail = await uploadArchive(app, failing.program.archive, "upload-fails");
+    const logFail = await buildLog(upFail.watch.row.deploymentId, "upload-fails");
+    const failWatch = await watchSamples({
+      app,
+      host,
+      since: upFail.done,
+      until: () => false,
+      timeoutMs: 60_000,
+    });
+    const failSamples = failWatch.samples;
+    const isFail = (container: DockerApi.ServiceContainer) =>
+      container.bundle === failing.program.hash;
+    const failService = failWatch.last.service;
+    const failUpdate =
+      failService === undefined ? undefined : await serviceUpdate(failService.id, "upload-fails");
+    const failed = {
+      rowStatus: upFail.watch.row.status,
+      uploadToRowDoneMs: upFail.watch.finished,
+      failContainerSeen: failSamples.some((sample) => sample.containers.some(isFail)),
+      failHealthSeen: distinct(
+        failSamples.flatMap((sample) =>
+          sample.containers.filter(isFail).map((container) => container.health ?? "none"),
+        ),
+      ),
+      taskStatesSeen: distinct(
+        failSamples.flatMap((sample) => sample.running.map((task) => task.state)),
+      ),
+      failedTasksAtEnd: failWatch.last.failedTasks,
+      updateStatesSeen: distinct(
+        failSamples.map((sample) => sample.service?.updateState ?? "none"),
+      ),
+      applicationStatusesSeen: distinct(failSamples.map((sample) => sample.applicationStatus)),
+      previousKeptRunning: failSamples.every((sample) =>
+        sample.containers.some((container) => servingBefore.includes(container.id)),
+      ),
+      previousKeptServing: failSamples.every((sample) => servedVersion(sample.http) === VERSION_B),
+      lastServedBMs: lastAt(failSamples, (sample) => servedVersion(sample.http) === VERSION_B),
+      httpStatusesSeen: distinct(failSamples.map((sample) => sample.http.status)),
+      serverUpdateState: failUpdate?.state,
+      samples: failSamples.length,
+    };
+    const failedFixture = ownFixture("times.upload-fails", failed);
+    note(
+      "Generated Service archive",
+      "An archive whose program fails at startup",
+      `${uploadText(upFail)}; ${buildLogText(logFail)}. Over 60 s from the row's end: ${samplesText(names, failSamples, 20)} (${failUpdate?.fixture ?? ""}; ${failedFixture}).`,
+    );
+
+    // After the rollback, the task of the container that still serves is replaced.
+    const survivor = failWatch.last.containers.find(isB);
+    const isSurvivor = (container: DockerApi.ServiceContainer) => container.id === survivor?.id;
+    const reclosing = await traefikGet(host, "/close-listener");
+    const afterRollback = await watchSamples({
+      app,
+      host,
+      since: Date.now(),
+      until: (sample) =>
+        !sample.containers.some(isSurvivor) &&
+        sample.containers.some((container) => container.health === "healthy"),
+      timeoutMs: 60_000,
+    });
+    const serviceImage = failService?.image ?? "";
+    const replacedAfterRollback = {
+      closeAnswer: reclosing.status,
+      serviceImageNamesApp: serviceImage.split(/[:@]/)[0] === appName,
+      serviceImagePinnedByDigest: serviceImage.includes("@sha256:"),
+      survivorGoneMs: firstAt(
+        afterRollback.samples,
+        (sample) => !sample.containers.some(isSurvivor),
+      ),
+      replacementsSeen: distinct(
+        afterRollback.samples.flatMap((sample) =>
+          sample.containers
+            .filter((container) => !isSurvivor(container))
+            .map((container) => names.get(container.bundle ?? "") ?? "unknown"),
+        ),
+      ),
+      replacementHealthyMs: afterRollback.done ? afterRollback.last.ms : undefined,
+      failedTasksBefore: failWatch.last.failedTasks,
+      failedTasksAtEnd: afterRollback.last.failedTasks,
+      httpStatusesSeen: distinct(afterRollback.samples.map((sample) => sample.http.status)),
+      lastServedBMs: lastAt(
+        afterRollback.samples,
+        (sample) => servedVersion(sample.http) === VERSION_B,
+      ),
+      updateStateAtEnd: afterRollback.last.service?.updateState,
+    };
+    const afterRollbackFixture = ownFixture("times.after-rollback", replacedAfterRollback);
+    note(
+      "Generated Service archive",
+      "The surviving container's health check fails after the rollback",
+      `After the rollback the service image names the application: ${yesNo(replacedAfterRollback.serviceImageNamesApp)}, pinned by digest: ${yesNo(replacedAfterRollback.serviceImagePinnedByDigest)}. \`/close-listener\` on the B container that kept serving (answer ${reclosing.status}); from then: ${samplesText(names, afterRollback.samples, 20)} (${afterRollbackFixture}).`,
+    );
+
+    row(
+      "F1",
+      "Does the generated archive build on the server (its Dockerfile, the `.dockerignore` that denies `*` then allows `!payload/...`, the pinned Node image), does the bundle start as the `node` user, and how long is a cold build?",
+      upA.watch.row.status === "done" && logA.buildCompleted
+        ? `Yes: row \`done\`, build completed; \`COPY payload/index.mjs\` found its file, so \`!payload/index.mjs\` re-included it after \`*\`. The process runs as ${code(reported(reportA, "user"))}. The first build of A took ${seconds(buildMsA)} (row start to end), the row was \`done\` ${seconds(upA.watch.finished)} after the upload; base layers extracted: ${yesNo(logA.baseLayersExtracted)}.`
+        : "No: see evidence.",
+      "live",
+      `${uploadText(upA)}; ${buildLogText(logA)}; report ${reportFixture}; archives ${archivesFixture}.`,
+    );
+    row(
+      "F2",
+      "Does the container inspect show the bundle label equal to the archive's hash and a full image id, and do the task, container and service ids join?",
+      Object.values(join).every((value) => value)
+        ? "Yes: the label equals the hash, the image id is `sha256:` and 64 hex, the container id is full, the owner label is the application id, the container's service id is the service `resolveService` finds, the task spec names that service with the same ForceUpdate, and the one running task is the container's."
+        : "Not all: see evidence.",
+      "live",
+      `${Object.entries(join)
+        .map(([key, value]) => `${key} ${code(value)}`)
+        .join(", ")} (${joinFixture}).`,
+    );
+    row(
+      "F3",
+      "Does `State.Health` appear and reach `healthy`, does Swarm honour the image HEALTHCHECK with no `healthCheckSwarm` (does a task stay `starting` until healthy), and how long from row `done` to healthy?",
+      `Health seen: ${list(healthSeen.map(code))}; healthy ${seconds(healthyA)} after row \`done\`. Task states while health read \`starting\`: ${list(taskWhileStarting.map(code))}; health whenever a task read \`running\`: ${list(healthWhileTaskRunning.map(code))}. The service spec overrides the health check: ${yesNo(healthCheckOverride)}; \`healthCheckSwarm\` set: ${yesNo(configured.hasHealthCheckSwarm)}.`,
+      "live",
+      `${samplesText(names, samplesA)} (${timesA}, ${joinFixture}).`,
+    );
+    row(
+      "F3-unhealthy",
+      "Is a running task whose image health check fails replaced?",
+      replaced.toVictimGoneMs !== undefined && replaced.toReplacementHealthyMs !== undefined
+        ? `Yes: health read ${list(replaced.victimHealthSeen.map(code))}; \`unhealthy\` after ${seconds(replaced.toUnhealthyMs)}, the container gone after ${seconds(replaced.toVictimGoneMs)} (exit code ${code(replaced.victimExitCode)}), a new healthy container of the same image after ${seconds(replaced.toReplacementHealthyMs)}; HTTP statuses ${list(replaced.httpStatusesSeen.map(String))}.`
+        : `Not within 90 s: health read ${list(replaced.victimHealthSeen.map(code))}.`,
+      "live",
+      `${samplesText(names, unhealthy.samples)} (${replacedFixture}).`,
+    );
+    row(
+      "F4",
+      "A 200 through Traefik with the Host header: the version route's answer and the time from row `done` to the first 200.",
+      `${code(servedVersion(reportA))} after ${seconds(servedA)}; served before the container was healthy: ${yesNo(servedBeforeHealthy)}.`,
+      "live",
+      `${ROUTE}, path \`/\` (${reportFixture}, ${timesA}).`,
+    );
+    row(
+      "F5",
+      "A second archive that changes only the version string: the old container's exit time with the bootstrap handling SIGTERM, the label and image id change, and when Swarm's update reads completed.",
+      `The old container exited with code ${code(switchB.oldExitCode)} ${offset(switchB.serverBHealthyToAExitMs, "B's first passing health check kept")} (server clock; ${offset(switchB.serverBStartToAExitMs, "B started")}); the probe last saw it running ${seconds(switchB.rowDoneToALastSeenMs)} and last served by it ${seconds(switchB.rowDoneToALastServedMs)} after row \`done\`. Label changed: ${yesNo(switchB.labelChanged)}, image id changed: ${yesNo(switchB.imageIdChanged)}. Update ${code(switchB.updateState)} ${offset(switchB.serverAExitToUpdateCompletedMs, "the old container exited")} and ${offset(switchB.serverUpdateMs, "the update started")}; the probe first read \`completed\` ${seconds(switchB.rowDoneToCompletedSeenMs)} after row \`done\`.`,
+      "live",
+      `${samplesText(names, samplesB)} (${switchFixture}, ${updateB?.fixture ?? ""}).`,
+    );
+    row(
+      "F6",
+      "A third upload of the second archive's exact bytes: is the label the same, the image id the same, and does the container restart?",
+      `Label same: ${yesNo(reupload.labelSame)}; image id same: ${yesNo(reupload.imageIdSame)}; container replaced: ${yesNo(reupload.containerReplaced)}, new process: ${yesNo(reupload.processRestarted)} (${reupload.cachedSteps} build step(s) cached).`,
+      "live",
+      `${uploadText(upB2)}; ${samplesText(names, settledB2.samples)} (${reuploadFixture}).`,
+    );
+    row(
+      "F7",
+      "An archive whose program exits at once: what health, task state, Swarm update state and the row say over 60 s, and does the previous container keep serving?",
+      `Row ${code(failed.rowStatus)}; a failing container seen running: ${yesNo(failed.failContainerSeen)}, its health ${list(failed.failHealthSeen.map(code))}; running-task states ${list(failed.taskStatesSeen.map(code))}, ${failed.failedTasksAtEnd} failed task(s) listed at the end; update states ${list(failed.updateStatesSeen.map(code))}; \`applicationStatus\` ${list(failed.applicationStatusesSeen.map(code))}. The previous container kept running: ${yesNo(failed.previousKeptRunning)}, kept serving B: ${yesNo(failed.previousKeptServing)}. The rolled-back service names the image by the application's tag, not a digest: ${yesNo(replacedAfterRollback.serviceImageNamesApp && !replacedAfterRollback.serviceImagePinnedByDigest)}; when that container's health check then failed, its replacements ran ${list(replacedAfterRollback.replacementsSeen.map(code))}, failed tasks went from ${replacedAfterRollback.failedTasksBefore} to ${replacedAfterRollback.failedTasksAtEnd}, ${replacedAfterRollback.replacementHealthyMs === undefined ? "no healthy replacement in 60 s" : `a healthy replacement after ${seconds(replacedAfterRollback.replacementHealthyMs)}`}, HTTP statuses ${list(replacedAfterRollback.httpStatusesSeen.map(String))}.`,
+      "live",
+      `${samplesText(names, failSamples, 20)} (${failedFixture}). After the rollback: ${samplesText(names, afterRollback.samples, 20)} (${afterRollbackFixture}).`,
+    );
+    row(
+      "F8",
+      "With `createEnvFile` false and one `canary-` env var, does the program see the variable, and does `/app/.env` or any `.env` under its working directory exist?",
+      `Variable ${code(reported(reportA, "canary"))}; \`/app/.env\` exists: ${yesNo(reported(reportA, "appDotenv") === true)}; \`.env\` files under the working directory ${code(reported(reportA, "cwd"))}: ${code(reported(reportA, "dotenvUnderCwd"))}.`,
+      "live",
+      `\`createEnvFile\` at create ${code(created.createEnvFile)}, after \`application.update\` ${code(configured.createEnvFile)}, env read back as sent: ${yesNo(envAsSent)} (${configuredFixture}); report ${reportFixture}.`,
+    );
+  } finally {
+    if (domainId !== undefined) await call("POST", "domain.delete", { domainId });
+  }
+};
+
+// ---------------------------------------------------------------------------
 // Notes and RESULTS.md.
 
 const cell = (text: string): string => text.replaceAll("|", "\\|").replaceAll("\n", " ");
@@ -2382,6 +3186,7 @@ const PART_NAMES: Record<Part, string> = {
   race: "Two uploads sent back to back",
   envfile: "The env file: `createEnvFile` and a Dockerfile that copies named files",
   failures: "A build that fails and a server that exits at once",
+  e2e: "The generated Service archive on the server",
 };
 const ROW_ORDER = [
   "A1",
@@ -2404,6 +3209,15 @@ const ROW_ORDER = [
   "D7",
   "E8",
   "E9",
+  "F1",
+  "F2",
+  "F3",
+  "F3-unhealthy",
+  "F4",
+  "F5",
+  "F6",
+  "F7",
+  "F8",
 ];
 const SECTION_ORDER = [
   "Request format and errors",
@@ -2414,6 +3228,7 @@ const SECTION_ORDER = [
   "Which upload runs",
   "Env file",
   "Failure shapes",
+  "Generated Service archive",
 ];
 
 const resultText = (): string => {
@@ -2429,7 +3244,7 @@ const resultText = (): string => {
   const lines = [
     RUNTIME_HEADING,
     "",
-    `Written by \`probes/runtime.ts\` (\`mise exec -- pnpm probes:runtime\`, or one part at a time with \`mise exec -- node probes/runtime.ts <part>\`) against Dokploy ${notes[0]?.version ?? record.dokployVersion}, self-hosted, no license. Parts run: ${runs === "" ? "none" : runs}. Every build ran on the Dokploy server: a static page, and a few-line Node server on \`${NODE_IMAGE}\` that answers every request with a fixed body, whether two env names are set (never their values) and the outcome of a TCP connect to each configured database host. Applications are named \`${PREFIX}*\` and reached only through Traefik at \`http://${TRAEFIK_HOST}:${TRAEFIK_PORT}\` with made-up \`.invalid\` hosts and \`https\` off. Env values and database passwords are made-up canaries, replaced with \`canary-<redacted>\` in fixtures; logs are kept only as line counts, a found or not found per canary, and a few build lines. The probe client sends only reads and an allowlist of writes that each name a project, application, database, volume or image this script made, and keeps their ids in a ledger outside the repository until they are removed. Row ids follow the questions: A for the uploaded archive, B for networking, C for telling which upload runs, D for the env file, E for failure shapes. Parts \`identity\`, \`race\`, \`envfile\` and \`failures\` upload a Dockerfile archive whose image carries the label \`${BUNDLE_LABEL}=<8 hex>\` and whose server answers with that bundle, a random id drawn at start, and whether \`/app/.env\` exists and how many lines it has, never its contents. Fixtures are under \`probes/fixtures/runtime/<part>/\`.`,
+    `Written by \`probes/runtime.ts\` (\`mise exec -- pnpm probes:runtime\`, or one part at a time with \`mise exec -- node probes/runtime.ts <part>\`) against Dokploy ${notes[0]?.version ?? record.dokployVersion}, self-hosted, no license. Parts run: ${runs === "" ? "none" : runs}. Every build ran on the Dokploy server: a static page, and a few-line Node server on \`${NODE_IMAGE}\` that answers every request with a fixed body, whether two env names are set (never their values) and the outcome of a TCP connect to each configured database host. Applications are named \`${PREFIX}*\` and reached only through Traefik at \`http://${TRAEFIK_HOST}:${TRAEFIK_PORT}\` with made-up \`.invalid\` hosts and \`https\` off. Env values and database passwords are made-up canaries, replaced with \`canary-<redacted>\` in fixtures; logs are kept only as line counts, a found or not found per canary, and a few build lines. The probe client sends only reads and an allowlist of writes that each name a project, application, database, volume or image this script made, and keeps their ids in a ledger outside the repository until they are removed. Row ids follow the questions: A for the uploaded archive, B for networking, C for telling which upload runs, D for the env file, E for failure shapes, F for the generated Service archive. Parts \`identity\`, \`race\`, \`envfile\` and \`failures\` upload a Dockerfile archive whose image carries the label \`${BUNDLE_LABEL}=<8 hex>\` and whose server answers with that bundle, a random id drawn at start, and whether \`/app/.env\` exists and how many lines it has, never its contents. Part \`e2e\` uploads instead the archive \`src/internal/ServiceBundle.ts\` generates for a program on the Service bootstrap (\`probes/runtime-service/\`), sends every request about it through the functions of \`src/api/\` behind the same guard, and records booleans, counts and durations; its times are read about once a second and count from when the probe saw the row final unless they say otherwise. Fixtures are under \`probes/fixtures/runtime/<part>/\`.`,
     "",
     "### Answers",
     "",
@@ -2477,6 +3292,7 @@ const RUNNERS: Record<Part, () => Promise<void>> = {
   race: racePart,
   envfile: envfilePart,
   failures: failuresPart,
+  e2e: e2ePart,
 };
 
 /** Run one part between two sweeps; true when it finished and left nothing behind. */
