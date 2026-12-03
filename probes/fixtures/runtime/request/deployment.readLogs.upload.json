@@ -4,18 +4,18 @@
   "method": "GET",
   "path": "/api/deployment.readLogs",
   "request": {
-    "deploymentId": "pD3Gb8bqr88k8zT7dQeYM"
+    "deploymentId": "BurgyTPxdQmgPWz3L55TS"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 981,
+  "bodyBytes": 976,
   "kept": ["$"],
   "sample": {
     "lines": 26,
     "canaryFound": {},
     "shown": [
-      "Building alchemy-test-runtime-request-76a8as",
+      "Building alchemy-test-runtime-request-kfg09c",
       "#0 building with \"default\" instance using docker driver",
       "✅ Docker build completed."
     ]

@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.readLogs",
   "request": {
-    "deploymentId": "BJtr0mMx2spd7hxHAvqiS"
+    "deploymentId": "TKFKxBXd7KiK9QzwIZ7UX"
   },
   "status": 200,
   "contentType": "application/json",
@@ -24,10 +24,10 @@
       "#4 [stage-0  1/10] FROM ghcr.io/railwayapp/nixpacks:ubuntu-1745885067@sha256:d45c89d80e13d7ad0fd555b5130f22a866d9dd10e861f589932303ef2314c7de",
       "#7 [stage-0  3/10] COPY .nixpacks/nixpkgs-ffeebf0acf3ae8b29f8c7049cd911b9636efd7e7.nix .nixpacks/nixpkgs-ffeebf0acf3ae8b29f8c7049cd911b9636efd7e7.nix",
       "#8 [stage-0  4/10] RUN nix-env -if .nixpacks/nixpkgs-ffeebf0acf3ae8b29f8c7049cd911b9636efd7e7.nix && nix-collect-garbage -d",
-      "#12 0.384 alchemy-test build step ran",
-      "#15 naming to docker.io/library/alchemy-test-runtime-nixpacks-h0kq4l done",
+      "#12 0.336 alchemy-test build step ran",
+      "#15 naming to docker.io/library/alchemy-test-runtime-nixpacks-tkigzp done",
       "- UndefinedVar: Usage of undefined variable '$NIXPACKS_PATH' (line 18)",
-      "docker run -it alchemy-test-runtime-nixpacks-h0kq4l",
+      "docker run -it alchemy-test-runtime-nixpacks-tkigzp",
       "✅ Nixpacks build completed."
     ]
   },

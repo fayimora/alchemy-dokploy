@@ -2,11 +2,11 @@
   "closeAnswer": 200,
   "serviceImageNamesApp": true,
   "serviceImagePinnedByDigest": false,
-  "survivorGoneMs": 15992,
+  "survivorGoneMs": 16040,
   "replacementsSeen": ["fail"],
   "failedTasksBefore": 1,
   "failedTasksAtEnd": 4,
   "httpStatusesSeen": [200, 502],
-  "lastServedBMs": 14989,
+  "lastServedBMs": 15024,
   "updateStateAtEnd": "rollback_completed"
 }

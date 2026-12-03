@@ -1,13 +1,13 @@
 {
-  "buildMs": 1168,
-  "uploadToRowDoneMs": 1680,
-  "rowDoneToListedMs": 1821,
-  "rowDoneToHealthyMs": 5792,
-  "rowDoneTo200Ms": 14261,
+  "buildMs": 3268,
+  "uploadToRowDoneMs": 4384,
+  "rowDoneToListedMs": 571,
+  "rowDoneToHealthyMs": 5851,
+  "rowDoneTo200Ms": 5851,
   "healthSeen": ["starting", "healthy"],
   "taskStatesWhileHealthStarting": ["starting"],
   "healthWhileTaskRunning": ["healthy"],
   "servedBeforeHealthy": false,
   "settled": true,
-  "samples": 10
+  "samples": 6
 }

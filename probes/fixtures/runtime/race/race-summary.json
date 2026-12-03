@@ -1,11 +1,11 @@
 {
   "uploads": {
     "a": {
-      "answeredAtMs": 147,
+      "answeredAtMs": 186,
       "status": 200
     },
     "b": {
-      "answeredAtMs": 326,
+      "answeredAtMs": 347,
       "status": 200
     }
   },
@@ -13,13 +13,13 @@
     {
       "title": "Manual deployment",
       "status": "done",
-      "firstSeenMs": 606,
+      "firstSeenMs": 622,
       "bundlesBuilt": ["B"]
     },
     {
       "title": "Manual deployment",
       "status": "done",
-      "firstSeenMs": 1462,
+      "firstSeenMs": 1512,
       "bundlesBuilt": ["B"]
     }
   ],

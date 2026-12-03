@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/application.dropDeployment",
   "request": {
-    "applicationId": "WQyOADwD6ajAh7_THxzmJ",
+    "applicationId": "Wlaxe6iOMZRcVX6wz-AVK",
     "zip": "<40 bytes of plain text named code.zip>"
   },
   "status": 500,

@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.readLogs",
   "request": {
-    "deploymentId": "UJWrpwKxodiwietSWSas0"
+    "deploymentId": "NO9JlUVIfkulkXobhvM14"
   },
   "status": 200,
   "contentType": "application/json",
@@ -18,7 +18,7 @@
       "ALCHEMY_TEST_BUILD_ARG": false
     },
     "shown": [
-      "Building alchemy-test-runtime-app-2cpegu",
+      "Building alchemy-test-runtime-app-kx3nba",
       "#0 building with \"default\" instance using docker driver",
       "✅ Docker build completed."
     ]

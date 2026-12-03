@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.all",
   "request": {
-    "applicationId": "MRZSYl3FIkSY3S3vaILfP"
+    "applicationId": "DDltHHM01OPf2nzM0mUJp"
   },
   "status": 200,
   "contentType": "application/json",
@@ -24,9 +24,9 @@
       "title": "Manual deployment",
       "description": "",
       "status": "done",
-      "createdAt": "2026-12-03T18:51:05.526Z",
-      "startedAt": "2026-12-03T18:51:05.526Z",
-      "finishedAt": "2026-12-03T18:51:06.287Z",
+      "createdAt": "2026-12-03T23:49:28.999Z",
+      "startedAt": "2026-12-03T23:49:28.999Z",
+      "finishedAt": "2026-12-03T23:49:29.740Z",
       "errorMessage": null
     }
   ],

@@ -8,7 +8,7 @@
       "question": "Does nixpacks build an uploaded Node app?",
       "answer": "Yes",
       "basis": "live",
-      "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `Manual deployment`, status `running` then `done`, final after 3.1 s (`nixpacks/deployment.all.upload-first-sighting.json`, `nixpacks/deployment.all.upload-finished.json`); served after 4.0 s (`nixpacks/http.upload.json`)."
+      "evidence": "one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 3.0 s (`nixpacks/deployment.all.upload-first-sighting.json`, `nixpacks/deployment.all.upload-finished.json`); served after 14.4 s (`nixpacks/http.upload.json`)."
     },
     {
       "id": "A5-nixpacks",
@@ -24,7 +24,7 @@
       "items": [
         {
           "topic": "Upload of a Node server",
-          "evidence": "`package.json` (`build` and `start` scripts), `build.js` and `server.js` with build type `nixpacks`: the upload answered 200 with `true` (`nixpacks/application.dropDeployment.upload.json`), queued `Manual deployment` (deploy, active) and made one new row (1 unseen at first sight) after 0.5 s, title `Manual deployment`, status `running` then `done`, final after 3.1 s (`nixpacks/deployment.all.upload-first-sighting.json`, `nixpacks/deployment.all.upload-finished.json`). Log: 65 log line(s); canaries: ALCHEMY_TEST_CANARY not found (`nixpacks/deployment.readLogs.upload.json`); last lines: `#15 naming to docker.io/library/alchemy-test-runtime-nixpacks-h0kq4l done`, `- UndefinedVar: Usage of undefined variable '$NIXPACKS_PATH' (line 18)`, `docker run -it alchemy-test-runtime-nixpacks-h0kq4l`, `✅ Nixpacks build completed.`. Traefik answered with the marker after 4.0 s (`nixpacks/http.upload.json`)."
+          "evidence": "`package.json` (`build` and `start` scripts), `build.js` and `server.js` with build type `nixpacks`: the upload answered 200 with `true` (`nixpacks/application.dropDeployment.upload.json`), queued `Manual deployment` (deploy, active) and made one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 3.0 s (`nixpacks/deployment.all.upload-first-sighting.json`, `nixpacks/deployment.all.upload-finished.json`). Log: 65 log line(s); canaries: ALCHEMY_TEST_CANARY not found (`nixpacks/deployment.readLogs.upload.json`); last lines: `#15 naming to docker.io/library/alchemy-test-runtime-nixpacks-tkigzp done`, `- UndefinedVar: Usage of undefined variable '$NIXPACKS_PATH' (line 18)`, `docker run -it alchemy-test-runtime-nixpacks-tkigzp`, `✅ Nixpacks build completed.`. Traefik answered with the marker after 14.4 s (`nixpacks/http.upload.json`)."
         }
       ]
     }

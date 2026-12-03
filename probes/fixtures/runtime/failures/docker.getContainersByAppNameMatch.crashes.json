@@ -4,27 +4,15 @@
   "method": "GET",
   "path": "/api/docker.getContainersByAppNameMatch",
   "request": {
-    "appName": "alchemy-test-runtime-failures-jfzcgw"
+    "appName": "alchemy-test-runtime-failures-sqw4rg"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 935,
+  "bodyBytes": 2,
   "kept": ["$[].containerId", "$[].name", "$[].state", "$[].status"],
-  "sample": [
-    {
-      "containerId": "eff9fb00b5d7",
-      "name": "alchemy-test-runtime-failures-jfzcgw.1.jkguhwfktnxonux72h9l8inue",
-      "state": "created",
-      "status": "Created"
-    }
-  ],
+  "sample": null,
   "fields": {
-    "$": "array",
-    "$[]": "object",
-    "$[].containerId": "string",
-    "$[].name": "string",
-    "$[].state": "string",
-    "$[].status": "string"
+    "$": "array (empty)"
   }
 }

@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "mwdf7g9qsai5j2cqyzr7gfi4k"
+    "containerId": "29jqrxufbe0v5n85j8cloog7s"
   },
   "status": 200,
   "contentType": "application/json",
@@ -23,7 +23,7 @@
       "TaskTemplate": {
         "ForceUpdate": 0,
         "ContainerSpec": {
-          "Image": "alchemy-test-runtime-failures-jfzcgw:latest"
+          "Image": "alchemy-test-runtime-failures-sqw4rg:latest"
         }
       }
     },

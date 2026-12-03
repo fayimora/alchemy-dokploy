@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "o98cxjmq0pts4tfcdrl3yakso"
+    "containerId": "qeulpu39o7fsghs90ogvy60dr"
   },
   "status": 200,
   "contentType": "application/json",
@@ -21,8 +21,8 @@
   "sample": {
     "UpdateStatus": {
       "State": "completed",
-      "StartedAt": "2026-12-03T22:42:34.66539214Z",
-      "CompletedAt": "2026-12-03T22:42:46.098617681Z"
+      "StartedAt": "2026-12-03T23:51:15.150508705Z",
+      "CompletedAt": "2026-12-03T23:51:26.678189212Z"
     },
     "Spec": {
       "TaskTemplate": {

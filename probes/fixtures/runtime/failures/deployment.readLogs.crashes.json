@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/deployment.readLogs",
   "request": {
-    "deploymentId": "MxOl6dEzrmgCpCTuwR_ms"
+    "deploymentId": "nF7slk2jJ4JLu2LKJmuJY"
   },
   "status": 200,
   "contentType": "application/json",
@@ -12,7 +12,7 @@
   "bodyBytes": 1167,
   "kept": ["$"],
   "sample": {
-    "bundles": ["7df0dfd9"],
+    "bundles": ["6a69ca7e"],
     "cachedSteps": 1,
     "buildCompleted": true,
     "buildFailed": false

@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/postgres.one",
   "request": {
-    "postgresId": "Pi15tp8Jo1slf4JOScToN"
+    "postgresId": "ltPxAFCcWL-82CgAIewek"
   },
   "status": 200,
   "contentType": "application/json",
@@ -12,7 +12,7 @@
   "bodyBytes": 1697,
   "kept": ["$.appName", "$.dockerImage", "$.externalPort", "$.applicationStatus"],
   "sample": {
-    "appName": "alchemy-test-runtime-pg-lycmym",
+    "appName": "alchemy-test-runtime-pg-twxv7y",
     "dockerImage": "postgres:17.5-alpine",
     "externalPort": null,
     "applicationStatus": "done"

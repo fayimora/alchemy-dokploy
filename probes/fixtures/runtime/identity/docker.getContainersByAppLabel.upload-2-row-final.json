@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getContainersByAppLabel",
   "request": {
-    "appName": "alchemy-test-runtime-identity-vvdq8p",
+    "appName": "alchemy-test-runtime-identity-jh2dai",
     "type": "swarm"
   },
   "status": 200,
@@ -14,8 +14,8 @@
   "kept": ["$[].containerId", "$[].name", "$[].state", "$[].status"],
   "sample": [
     {
-      "containerId": "479513ce1ec1",
-      "name": "alchemy-test-runtime-identity-vvdq8p.1.xsxacpep57hs3m615gd7a9vdy",
+      "containerId": "ed602a9f855c",
+      "name": "alchemy-test-runtime-identity-jh2dai.1.mwdz28vnfazpsrj4c4yru7jcw",
       "state": "running"
     }
   ],

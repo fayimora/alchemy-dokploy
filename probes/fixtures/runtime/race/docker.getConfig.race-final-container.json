@@ -4,12 +4,12 @@
   "method": "GET",
   "path": "/api/docker.getConfig",
   "request": {
-    "containerId": "a36f92044b94"
+    "containerId": "0611326aefd3"
   },
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 6036,
+  "bodyBytes": 6034,
   "kept": [
     "$.Config.Labels[\"alchemy.test.bundle\"]",
     "$.Image",
@@ -20,14 +20,14 @@
   "sample": {
     "Config": {
       "Labels": {
-        "alchemy.test.bundle": "63ba2831"
+        "alchemy.test.bundle": "5a9cf354"
       },
-      "Image": "alchemy-test-runtime-race-sv179b:latest"
+      "Image": "alchemy-test-runtime-race-wjg1tc:latest"
     },
-    "Image": "sha256:37e2dab15a7dcaa9b375ad42ace3d7e36d94c1136a3075bf6832c7fd549a743d",
+    "Image": "sha256:9c3880765267bc53fe07c2208bff381c770621c12427c690d6183e71573e3eae",
     "State": {
       "Status": "running",
-      "StartedAt": "2026-12-03T18:48:29.076599773Z"
+      "StartedAt": "2026-12-03T23:47:04.067202843Z"
     }
   },
   "fields": {

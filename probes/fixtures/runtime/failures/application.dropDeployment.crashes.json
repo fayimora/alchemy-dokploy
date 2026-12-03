@@ -4,7 +4,7 @@
   "method": "POST",
   "path": "/api/application.dropDeployment",
   "request": {
-    "applicationId": "MRZSYl3FIkSY3S3vaILfP",
+    "applicationId": "DDltHHM01OPf2nzM0mUJp",
     "zip": "<ZIP of Dockerfile, server.mjs; 1387 bytes>"
   },
   "status": 200,

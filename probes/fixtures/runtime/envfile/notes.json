@@ -24,19 +24,19 @@
       "items": [
         {
           "topic": "1. `createEnvFile: true`, upload with `COPY . .`",
-          "evidence": "one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.1 s (`envfile/deployment.all.on-upload-first-sighting.json`, `envfile/deployment.all.on-upload-finished.json`); `/app/.env` present with 1 line(s), holds the running value: yes, env at runtime: present (`envfile/http.on-upload.json`)."
+          "evidence": "one new row (1 unseen at first sight) after 0.4 s, title `Manual deployment`, status `running` then `done`, final after 1.0 s (`envfile/deployment.all.on-upload-first-sighting.json`, `envfile/deployment.all.on-upload-finished.json`); `/app/.env` present with 1 line(s), holds the running value: yes, env at runtime: present (`envfile/http.on-upload.json`)."
         },
         {
           "topic": "2. `createEnvFile: false` and a new env value, `application.deploy` with no upload",
-          "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `alchemy-test-runtime-off-deploy-8e15b608`, status `running` then `done`, final after 1.2 s (`envfile/deployment.all.off-deploy-first-sighting.json`, `envfile/deployment.all.off-deploy-finished.json`); `/app/.env` present with 1 line(s), holds the running value: no, env at runtime: present (`envfile/http.off-deploy.json`)."
+          "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `alchemy-test-runtime-off-deploy-b93bde60`, status `running` then `done`, final after 1.2 s (`envfile/deployment.all.off-deploy-first-sighting.json`, `envfile/deployment.all.off-deploy-finished.json`); `/app/.env` present with 1 line(s), holds the running value: no, env at runtime: present (`envfile/http.off-deploy.json`)."
         },
         {
           "topic": "3. `createEnvFile: true` and a new env value, `application.deploy`",
-          "evidence": "one new row (1 unseen at first sight) after 0.4 s, title `alchemy-test-runtime-on-deploy-8e9b6e55`, status `running` then `done`, final after 1.0 s (`envfile/deployment.all.on-deploy-first-sighting.json`, `envfile/deployment.all.on-deploy-finished.json`); `/app/.env` present with 1 line(s), holds the running value: yes, env at runtime: present (`envfile/http.on-deploy.json`)."
+          "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `alchemy-test-runtime-on-deploy-91dfd90d`, status `running` then `done`, final after 1.1 s (`envfile/deployment.all.on-deploy-first-sighting.json`, `envfile/deployment.all.on-deploy-finished.json`); `/app/.env` present with 1 line(s), holds the running value: yes, env at runtime: present (`envfile/http.on-deploy.json`)."
         },
         {
           "topic": "4. `createEnvFile: true` and the env cleared, `application.deploy`",
-          "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `alchemy-test-runtime-cleared-deploy-3c5f52bf`, status `running` then `done`, final after 1.1 s (`envfile/deployment.all.cleared-deploy-first-sighting.json`, `envfile/deployment.all.cleared-deploy-finished.json`); `/app/.env` present with 0 line(s), holds the running value: unknown, env at runtime: absent (`envfile/http.cleared-deploy.json`)."
+          "evidence": "one new row (1 unseen at first sight) after 0.4 s, title `alchemy-test-runtime-cleared-deploy-55cadf0b`, status `running` then `done`, final after 1.0 s (`envfile/deployment.all.cleared-deploy-first-sighting.json`, `envfile/deployment.all.cleared-deploy-finished.json`); `/app/.env` present with 0 line(s), holds the running value: unknown, env at runtime: absent (`envfile/http.cleared-deploy.json`)."
         },
         {
           "topic": "5. `createEnvFile: false`, a new upload with `COPY . .`",

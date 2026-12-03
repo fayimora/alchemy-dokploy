@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/dockerImage.getImageConfig",
   "request": {
-    "imageRef": "alchemy-test-runtime-identity-vvdq8p:latest"
+    "imageRef": "alchemy-test-runtime-identity-jh2dai:latest"
   },
   "status": 200,
   "contentType": "application/json",
@@ -12,11 +12,11 @@
   "bodyBytes": 2056,
   "kept": ["$.Id", "$.RepoTags", "$.Config.Labels[\"alchemy.test.bundle\"]"],
   "sample": {
-    "Id": "sha256:c75de583b99488c06e4417ec543fb6a77eb5479b824b2a06f0581f28e05826f2",
-    "RepoTags": ["alchemy-test-runtime-identity-vvdq8p:latest"],
+    "Id": "sha256:b4dd5d02f4b4026aaaf76181ec70b68864e6f11d733fbeef4ac350075f961c24",
+    "RepoTags": ["alchemy-test-runtime-identity-jh2dai:latest"],
     "Config": {
       "Labels": {
-        "alchemy.test.bundle": "e12fe546"
+        "alchemy.test.bundle": "bf5085c6"
       }
     }
   },

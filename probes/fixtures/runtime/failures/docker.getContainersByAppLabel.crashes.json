@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/docker.getContainersByAppLabel",
   "request": {
-    "appName": "alchemy-test-runtime-failures-jfzcgw",
+    "appName": "alchemy-test-runtime-failures-sqw4rg",
     "type": "swarm"
   },
   "status": 200,

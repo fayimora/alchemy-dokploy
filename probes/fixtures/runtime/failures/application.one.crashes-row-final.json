@@ -4,7 +4,7 @@
   "method": "GET",
   "path": "/api/application.one",
   "request": {
-    "applicationId": "MRZSYl3FIkSY3S3vaILfP"
+    "applicationId": "DDltHHM01OPf2nzM0mUJp"
   },
   "status": 200,
   "contentType": "application/json",
