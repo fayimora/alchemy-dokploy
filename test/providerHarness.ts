@@ -21,6 +21,10 @@ import { DnsProvider, DnsProviderProvider } from "../src/DnsProvider.ts";
 import { Environment, EnvironmentProvider } from "../src/Environment.ts";
 import { GiteaConnection, GiteaConnectionProvider } from "../src/GiteaConnection.ts";
 import { GitLabConnection, GitLabConnectionProvider } from "../src/GitLabConnection.ts";
+import {
+  InstanceMaintenancePolicy,
+  InstanceMaintenancePolicyProvider,
+} from "../src/InstanceMaintenancePolicy.ts";
 import { Target, type TargetStamp } from "../src/internal/Target.ts";
 import { Member, MemberProvider } from "../src/Member.ts";
 import { Notification, NotificationProvider } from "../src/Notification.ts";
@@ -84,6 +88,7 @@ export const providersLayer = () =>
       DnsProvider,
       VaultProvider,
       TelemetryProvider,
+      InstanceMaintenancePolicy,
     ]),
   ).pipe(
     Layer.provide(
@@ -109,6 +114,7 @@ export const providersLayer = () =>
         DnsProviderProvider(),
         VaultProviderProvider(),
         TelemetryProviderProvider(),
+        InstanceMaintenancePolicyProvider(),
       ),
     ),
     Layer.provideMerge(Target.layer),

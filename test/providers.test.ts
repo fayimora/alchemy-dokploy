@@ -18,6 +18,7 @@ import type { EnvironmentAttributes } from "../src/Environment.ts";
 import type { GiteaConnectionAttributes } from "../src/GiteaConnection.ts";
 import type { GitLabConnectionAttributes } from "../src/GitLabConnection.ts";
 import * as Dokploy from "../src/index.ts";
+import type { InstanceMaintenancePolicyAttributes } from "../src/InstanceMaintenancePolicy.ts";
 import { encodeMarker } from "../src/internal/ProjectMarker.ts";
 import type { MemberAttributes } from "../src/Member.ts";
 import type { NotificationAttributes } from "../src/Notification.ts";
@@ -176,6 +177,12 @@ const organizationOutput: OrganizationAttributes = {
   createdBy: "answered",
 };
 
+const maintenanceOutput: InstanceMaintenancePolicyAttributes = {
+  settingsId: "instance-1",
+  target: stamp,
+  claimed: true,
+};
+
 const apiKeyOutput: ApiKeyAttributes = {
   apiKeyId: "key-1",
   name: "alchemy-k-0123456789abcdef012345",
@@ -305,6 +312,7 @@ describe("providers()", () => {
           "Dokploy.DnsProvider",
           "Dokploy.VaultProvider",
           "Dokploy.TelemetryProvider",
+          "Dokploy.InstanceMaintenancePolicy",
         ]),
       );
       const collection = yield* Providers;
@@ -830,6 +838,7 @@ describe("renamedFrom", () => {
     "Dokploy.DnsProvider": [dnsProviderOutput, {}],
     "Dokploy.VaultProvider": [vaultProviderOutput, {}],
     "Dokploy.TelemetryProvider": [telemetryProviderOutput, {}],
+    "Dokploy.InstanceMaintenancePolicy": [maintenanceOutput, {}],
   } as const;
   const hooks = (type: keyof typeof outputs) => {
     const [output, props] = outputs[type];
@@ -904,6 +913,7 @@ describe("a state row of another resource type", () => {
     "Dokploy.DnsProvider": [dnsProviderOutput, {}],
     "Dokploy.VaultProvider": [vaultProviderOutput, {}],
     "Dokploy.TelemetryProvider": [telemetryProviderOutput, {}],
+    "Dokploy.InstanceMaintenancePolicy": [maintenanceOutput, {}],
   } as const;
   const hooks = {
     diff: (provider: ProviderService<any>, output: object, props: object) =>

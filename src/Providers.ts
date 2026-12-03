@@ -19,6 +19,10 @@ import { Environment, EnvironmentProvider } from "./Environment.ts";
 import { GiteaConnection, GiteaConnectionProvider } from "./GiteaConnection.ts";
 import { GitHubConnection, GitHubConnectionProvider } from "./GitHubConnection.ts";
 import { GitLabConnection, GitLabConnectionProvider } from "./GitLabConnection.ts";
+import {
+  InstanceMaintenancePolicy,
+  InstanceMaintenancePolicyProvider,
+} from "./InstanceMaintenancePolicy.ts";
 import { Target } from "./internal/Target.ts";
 import { transport } from "./internal/Transport.ts";
 import { MariaDB, MariaDBProvider } from "./MariaDB.ts";
@@ -104,6 +108,7 @@ export const providers = () =>
       OrganizationInvitation,
       AiProvider,
       AiProviderAllowlist,
+      InstanceMaintenancePolicy,
       DnsProvider,
       VaultProvider,
       TelemetryProvider,
@@ -142,6 +147,7 @@ export const providers = () =>
         OrganizationInvitationProvider(),
         AiProviderProvider(),
         AiProviderAllowlistProvider(),
+        InstanceMaintenancePolicyProvider(),
         DnsProviderProvider(),
         VaultProviderProvider(),
         TelemetryProviderProvider(),

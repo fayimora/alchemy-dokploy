@@ -590,6 +590,22 @@ export {
   type AllowedAiProvider,
 } from "./AiProviderAllowlist.ts";
 export {
+  InstanceMaintenancePolicy,
+  InstanceMaintenancePolicyClaimRequired,
+  InstanceMaintenancePolicyConflict,
+  InstanceMaintenancePolicyInvalidProps,
+  InstanceMaintenancePolicyRenameUnsupported,
+  InstanceMaintenancePolicySshBuildsUnacknowledged,
+  InstanceMaintenancePolicyStateInvalid,
+  InstanceMaintenancePolicyTypeChanged,
+  InstanceMaintenancePolicyUnsupported,
+  InstanceMaintenancePolicyWriteUnconfirmed,
+  InstanceMaintenancePolicyWrongAddress,
+  type InstanceMaintenancePolicyAttributes,
+  type InstanceMaintenancePolicyLookup,
+  type InstanceMaintenancePolicyProps,
+} from "./InstanceMaintenancePolicy.ts";
+export {
   DnsProvider,
   DnsProviderCreateUnconfirmed,
   DnsProviderDeleteUnconfirmed,
