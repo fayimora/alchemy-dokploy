@@ -35,21 +35,40 @@ export const fixtureReply = (name: string): Reply => {
   return { status: fixture.status, body: fixture.sample };
 };
 
+/** A part of a multipart request: its field name and, for a file, its length. */
+export interface FormPart {
+  readonly name: string;
+  /** The byte length of a file part, or `undefined` for a text field. */
+  readonly fileBytes: number | undefined;
+}
+
+/** The parts of a multipart body, by name and file length; no value is kept. */
+const formParts = (form: globalThis.FormData): ReadonlyArray<FormPart> =>
+  [...form.entries()].map(([name, value]) => ({
+    name,
+    fileBytes: typeof value === "string" ? undefined : value.size,
+  }));
+
 /**
  * The SDK's services pointed at a fake Dokploy that answers each procedure
  * (`tag.one`, `user.get`, ...) from `routes`. Every request is counted in
- * `calls` by procedure, and each JSON request body in `bodies`. Nothing
+ * `calls` by procedure, each JSON request body kept in `bodies` and the
+ * parts of each multipart body in `forms`, without their contents. Nothing
  * leaves the process. A route that is a function gets the request URL.
  */
 export const fakeDokploy = (routes: Record<string, Route>) => {
   const calls: Record<string, number> = {};
   const bodies: Record<string, Array<unknown>> = {};
+  const forms: Record<string, Array<ReadonlyArray<FormPart>>> = {};
   const client = HttpClient.make((request, url) =>
     Effect.sync(() => {
       const procedure = url.pathname.replace(/^\/api\//, "");
       calls[procedure] = (calls[procedure] ?? 0) + 1;
       if (request.body._tag === "Uint8Array") {
         (bodies[procedure] ??= []).push(JSON.parse(new TextDecoder().decode(request.body.body)));
+      }
+      if (request.body._tag === "FormData") {
+        (forms[procedure] ??= []).push(formParts(request.body.formData));
       }
       const route = routes[procedure];
       const reply =
@@ -71,7 +90,7 @@ export const fakeDokploy = (routes: Record<string, Route>) => {
     Layer.succeed(HttpClient.HttpClient, client),
     credentials({ url: "https://dokploy.test", apiKey: Redacted.make("fake-key") }),
   );
-  return { layer, calls, bodies };
+  return { layer, calls, bodies, forms };
 };
 
 /** A call into the API layer: it needs the SDK's credentials and HTTP client, nothing more. */
