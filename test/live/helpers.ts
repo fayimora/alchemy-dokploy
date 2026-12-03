@@ -32,6 +32,7 @@ import { readInventory } from "../../src/internal/References.ts";
 import { everywhere, vaultUsers } from "../../src/internal/VaultReferences.ts";
 import { apiClients, providers } from "../../src/Providers.ts";
 import { assertTestTarget, readTargetRecord, TestTargetRefused } from "../guard.ts";
+import { refuseOutstandingJournal } from "./maintenanceSettings.ts";
 import { deleteOrganization, fixturesInUse } from "./organizations.ts";
 import {
   isTestAi,
@@ -216,10 +217,14 @@ const removeOrganizationRows = Effect.gen(function* () {
  * connections a test made (see {@link removeTestRows}), and the
  * organization rows, keys and organizations (see
  * {@link removeOrganizationRows}).
- * {@link liveTest} runs it before and after each live file's tests.
+ * {@link liveTest} runs it before and after each live file's tests. It
+ * refuses to run, and so does every live file, while the journal of an
+ * unverified restore of the instance settings is outstanding
+ * (`maintenanceSettings.ts`).
  */
 export const removeLeftovers = Effect.gen(function* () {
   yield* guardResolvedCredentials;
+  yield* refuseOutstandingJournal();
   const projects = (yield* ProjectApi.all()).filter((project) => isTestName(project.name));
   // Removing a project drops its applications' rows but leaves their Swarm
   // services running, so the applications go first.
