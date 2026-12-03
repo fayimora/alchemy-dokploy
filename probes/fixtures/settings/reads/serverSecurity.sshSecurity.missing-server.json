@@ -1,0 +1,33 @@
+{
+  "operation": "serverSecurity.sshSecurity",
+  "variant": "missing-server",
+  "method": "GET",
+  "path": "/api/serverSecurity.sshSecurity",
+  "request": {
+    "serverId": "alchemy-test-settings-missing-server"
+  },
+  "status": 404,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 146,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Server not found",
+    "code": "NOT_FOUND",
+    "data": {
+      "code": "NOT_FOUND",
+      "httpStatus": 404,
+      "path": "serverSecurity.sshSecurity"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "operation": "settings.getPanelPortStatus",
+  "method": "GET",
+  "path": "/api/settings.getPanelPortStatus",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 163,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.enabled",
+    "$.panelHost",
+    "$.accessedViaPanelHost",
+    "$.recoveryCommand"
+  ],
+  "sample": {
+    "enabled": true,
+    "panelHost": null,
+    "accessedViaPanelHost": false,
+    "recoveryCommand": "docker service update --publish-add published=3000,target=3000,mode=host dokploy"
+  },
+  "fields": {
+    "$": "object",
+    "$.enabled": "boolean",
+    "$.panelHost": "null",
+    "$.accessedViaPanelHost": "boolean",
+    "$.recoveryCommand": "string"
+  }
+}

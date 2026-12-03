@@ -1,0 +1,15 @@
+{
+  "operation": "server.publicIp",
+  "method": "GET",
+  "path": "/api/server.publicIp",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 15,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "string"
+  }
+}

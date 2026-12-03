@@ -1,0 +1,186 @@
+{
+  "part": "reads",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "OPS",
+      "claim": "The running instance's OpenAPI document has every operation of the table except the two the source leaves out of it (`settings.readStats`, `settings.readStatsLogs`), and no operation of these routers that the table lacks.",
+      "verdict": "confirmed",
+      "basis": "live",
+      "evidence": "`settings.getOpenApiDocument` lists 74 operations under `settings`, `admin`, `serverSecurity` and `whitelabeling` (`reads/settings.getOpenApiDocument.settings-routers.json`). Table operations it lacks: `settings.readStats`, `settings.readStatsLogs`. Operations of those routers the table lacks: none."
+    },
+    {
+      "id": "PANEL-1",
+      "claim": "The panel settings are one row per instance, read with `settings.getWebServerSettings` by any member's key; every write needs an owner or admin key, and `updateRemoteServersOnly` and `updateEnforceSSO` also need a license. Nothing else needs one. Through `/api` every call needs a key, the procedures the source marks public included.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "With the owner key `getWebServerSettings` 200 with an object, one row with id field: yes (`reads/settings.getWebServerSettings.json`); without a key 401 `Unauthorized` (`reads/settings.getWebServerSettings.no-key.json`), while the public `settings.isCloud` 401 `Unauthorized` (`reads/settings.isCloud.no-key.json`). `getIp` 200 with a string, value not recorded (`reads/settings.getIp.json`); `getPanelPortStatus` 200 with an object, port 3000 published: `true`, panel host `null` (`reads/settings.getPanelPortStatus.json`); `whitelabeling.get` without a license 200 with `null` (`reads/whitelabeling.get.json`). From source: reads are `protectedProcedure` (any member); setters are `adminProcedure` (role `owner` or `admin` in the key's organization); `updateRemoteServersOnly`, `updateEnforceSSO` and `whitelabeling.update`/`reset` are `enterpriseProcedure`, which answers `FORBIDDEN` without a license; a member's read gets `metricsConfig.server.token` blanked."
+    },
+    {
+      "id": "PANEL-2",
+      "claim": "`getWebServerSettings` leaves `sshPrivateKey` out and returns every other field in plain text; `assignDomainServer`, `updateServerIp` and `admin.setupMonitoring` answer the whole row, private key included.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Top-level fields: `id`, `serverIp`, `certificateType`, `https`, `host`, `letsEncryptEmail`, `enableDockerCleanup`, `logCleanupCron`, `telemetryProviderIds`, `vectorAgentOrganizationId`, `metricsConfig`, `whitelabelingConfig`, `remoteServersOnly`, `buildsConcurrency`, `enforceSSO`, `cleanupCacheApplications`, `cleanupCacheOnPreviews`, `cleanupCacheOnCompose`, `createdAt`, `updatedAt` (`reads/settings.getWebServerSettings.json`). Credential fields present: none. `metricsConfig.server.token` is a string, set: no (value not recorded). `whitelabelingConfig` live has the fields `appName`, `docsUrl`, `logoUrl`, `customCss`, `metaTitle`, `faviconUrl`, `footerText`, `supportUrl`, `loginLogoUrl`, `appDescription`, `errorPageTitle`, `errorPageDescription`. From source the private key is stored in the same row and only this read drops it: `updateWebServerSettings` returns the updated row through `.returning()`, which `assignDomainServer` and `updateServerIp` answer as is, and `admin.setupMonitoring` answers `getWebServerSettings()` from the service, which keeps the key. None of the three was called."
+    },
+    {
+      "id": "MAINT-1",
+      "claim": "The maintenance settings are `enableDockerCleanup` (a daily prune at 23:50 on the host's clock) and `logCleanupCron` (when Traefik's access log is trimmed), both on the panel settings row; their setters need an owner or admin key and no license, and the one-off prunes are separate actions.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`getWebServerSettings`: `enableDockerCleanup` `true`, `logCleanupCron` `0 0 * * *` (`reads/settings.getWebServerSettings.json`); `getLogCleanupStatus` 200 with an object (`reads/settings.getLogCleanupStatus.json`). From source: `updateDockerCleanup` and `updateLogCleanup` are `adminProcedure`; `initCronJobs` schedules both jobs from the row when Dokploy starts; the six `clean*` prunes run at once and store nothing. `cleanupCacheApplications`, `cleanupCacheOnPreviews` and `cleanupCacheOnCompose` are on the row (`false`, `false`, `false`) but no v0.31.4 operation writes or reads them."
+    },
+    {
+      "id": "MAINT-2",
+      "claim": "`getLogCleanupStatus` answers `{enabled, cronExpression}` derived from the row alone (`enabled` is `cronExpression !== null`); the maintenance values hold no secret.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Status keys `enabled`, `cronExpression`: `enabled` `true`, `cronExpression` `0 0 * * *`, the row's `logCleanupCron` `0 0 * * *` (`reads/settings.getLogCleanupStatus.json`). From source the status never looks at the scheduled job, so it cannot tell whether a job runs."
+    },
+    {
+      "id": "MON-1",
+      "claim": "Monitoring is `metricsConfig` on the panel settings row (and on each remote server's row); `admin.setupMonitoring` (owner or admin, no license) writes it and starts the `dokploy-monitoring` service, and no operation removes the service.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`metricsConfig` keys `server`, `containers`, `server` keys `port`, `type`, `token`, `cronJob`, `thresholds`, `refreshRate`, `urlCallback`, `retentionDays` (`reads/settings.getWebServerSettings.json`). Live operations naming monitoring: `admin.setupMonitoring`, `settings.cleanMonitoring`. A `dokploy-monitoring` container runs on the host: no. From source `cleanMonitoring` empties the data directory and leaves the service running."
+    },
+    {
+      "id": "MON-2",
+      "claim": "The monitoring read is the row's `metricsConfig`: refresh rates, port, retention, thresholds, the container include and exclude lists, and the bearer token in plain text for an owner or admin.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`server.type` `Dokploy`, `port` `4500`, `refreshRate` `60`, `retentionDays` `2`, `cronJob` `\"\"`, token set: no (`reads/settings.getWebServerSettings.json`). From source a member who is not owner or admin gets the token as an empty string."
+    },
+    {
+      "id": "MON-3",
+      "claim": "`admin.setupMonitoring` is a full write of `metricsConfig`: every field is required, `type` is forced to `Dokploy`, missing include and exclude lists become `[]`; it validates `refreshRate >= 2`, a URL `urlCallback` and a non-empty `cronJob`, then pulls the image and creates or updates the `dokploy-monitoring` service, and answers the row.",
+      "verdict": "confirmed",
+      "basis": "source",
+      "evidence": "Not called: it installs a service with the Docker socket mounted (risky). Source: `apps/dokploy/server/api/routers/admin.ts` (the handler), `apiUpdateWebServerMonitoring` in `packages/server/src/db/schema/web-server-settings.ts` (validation) and `setupWebMonitoring` in `packages/server/src/setup/monitoring-setup.ts` (the service, image `dokploy/monitoring:latest` or `canary`). A safe live test needs a spare host or a second instance, since there is no uninstall."
+    },
+    {
+      "id": "MON-5",
+      "claim": "Monitoring has no reset: the configuration can only be overwritten, and the service, once started, can only be removed outside Dokploy.",
+      "verdict": "confirmed",
+      "basis": "source",
+      "evidence": "No operation in the table clears `metricsConfig` or removes `dokploy-monitoring`; `cleanMonitoring` deletes and recreates the data directory only. The column's default (port 4500, refresh 60 s, retention 2 days, empty token) is a database default no call writes back."
+    },
+    {
+      "id": "MON-6",
+      "claim": "A provider can detect drift in the stored configuration by comparing `metricsConfig` from `getWebServerSettings`, after applying what the write itself changes (`type`, empty lists); whether the service runs with it is not in any settings read.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "The live read returns the whole object (`reads/settings.getWebServerSettings.json`); the running service can only be seen through the Docker listing (`docker.getContainersByAppNameMatch` shows `dokploy-monitoring`: no). From source the service gets the configuration as an environment variable when it is created, so a change to the row alone does not reach it."
+    },
+    {
+      "id": "TRAEFIK-1",
+      "claim": "Traefik's settings are files under one directory and the `dokploy-traefik` container's ports and environment; the file reads and writes need the `traefikFiles` permission (owners and admins have it), the rest an owner or admin key, and none a license.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`readDirectories` 200 with an array of 2: top level `dynamic (directory)`, `traefik.yml (file)`, the dynamic directory is `/etc/dokploy/traefik/dynamic` with 4 entries (`reads/settings.readDirectories.json`). `getTraefikPorts` 200 with an array of 0 (`reads/settings.getTraefikPorts.json`); `haveTraefikDashboardPortEnabled` 200 with `false` (`reads/settings.haveTraefikDashboardPortEnabled.json`); `haveActivateRequests` 200 with `false` (`reads/settings.haveActivateRequests.json`); `getTraefikOverview` 200 with an object: state `running`, image `traefik:v3.7.19`, status `up-to-date` (`reads/settings.getTraefikOverview.json`). `readTraefikConfig`, `readWebServerTraefikConfig` and `readMiddlewareTraefikConfig` were not called."
+    },
+    {
+      "id": "TRAEFIK-2",
+      "claim": "Traefik reads return raw text: `readTraefikEnv` the container's environment with values, `readTraefikFile` any file under the directory, so the certificate store and custom certificate keys under it are readable with the `traefikFiles.read` permission.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`readTraefikEnv` 200: a string of 1 line(s), 0 with a name that looks like a credential; names and values not recorded (`reads/settings.readTraefikEnv.json`). From source `readTraefikFile` reads any path that resolves inside the Traefik directory, `acme.json` (listed by `readDirectories` at `/etc/dokploy/traefik/dynamic/acme.json`) and `dynamic/certificates/*/key.key` included; the probe read only its own file."
+    },
+    {
+      "id": "SEC-1",
+      "claim": "Server security exists only for remote servers: the twelve `serverSecurity` operations take a `serverId` of a server with an SSH key, need the `server.read` or `server.create` permission and no license, and cannot reach the Dokploy host itself.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "The instance has 0 remote server(s) (`reads/server.all.count.json`). `serverSecurity.sshSecurity` on a made-up id: 404 `Server not found` (`reads/serverSecurity.sshSecurity.missing-server.json`); `server.security`: 400 `Server not found` (`reads/server.security.missing-server.json`). From source every handler runs `assertServerAccess`: the server must be in the key's organization and among the member's accessible servers, and must have an SSH key (`PRECONDITION_FAILED` otherwise). The commands run over SSH as the server's user with `sudo`."
+    },
+    {
+      "id": "SEC-2",
+      "claim": "The security reads return observations, not stored settings: effective `sshd -T` values, authorized key fingerprints and comments (no key material) with the one Dokploy uses marked, fail2ban's jails, bans and the `DEFAULT` section of Dokploy's own jail file, listening ports, pending updates and recent logins.",
+      "verdict": "confirmed",
+      "basis": "source",
+      "evidence": "Not called: the instance has no remote server. Source: `getSshSecurity`, `getFail2banStatus`, `getExposedPorts`, `getPendingUpdates` and `getServerActivity` in `packages/server/src/services/server-security.ts`. `fail2banStatus` also answers `panelIps`, the addresses it suggests to keep out of bans."
+    },
+    {
+      "id": "SEC-3",
+      "claim": "Security writes are full writes of a few fields, validated by the router, that answer `true`: `configureFail2ban` rewrites `/etc/fail2ban/jail.d/dokploy.local` (bantime, findtime, maxretry, ignoreip) and restarts fail2ban; `updateSshSettings` writes an sshd drop-in (password login, root login, max tries), checks `sshd -t` and the effective values, reloads sshd, and reverts by itself unless Dokploy connects again within a deadline.",
+      "verdict": "confirmed",
+      "basis": "source",
+      "evidence": "Not called (risky): they change SSH and the firewall of a host. A safe live test needs a spare server added to the test instance with a key the suite owns, a console or snapshot to recover it, and an allowlist for the tunnel's address before any ban. Source: the router `apps/dokploy/server/api/routers/server-security.ts` (zod limits: bantime -1 or 60 to 31,536,000 s, findtime 60 to 86,400 s, maxretry 1 to 100, at most 50 ignoreip entries; maxAuthTries 1 to 10) and `configureFail2ban` and `updateSshSettings` in the service."
+    },
+    {
+      "id": "SEC-4",
+      "claim": "Server security is per server: a key from another organization is refused, and so is a member without access to that server.",
+      "verdict": "confirmed",
+      "basis": "source",
+      "evidence": "`assertServerAccess` in the router compares `server.organizationId` with the session's organization and checks `getAccessibleServerIds`. Not tested live: it needs a remote server."
+    },
+    {
+      "id": "SEC-5",
+      "claim": "Server security has no reset: fail2ban can be stopped (`setFail2banEnabled false`), and its jail file and the sshd drop-in stay; `fail2banStatus` shows the built-in defaults (3600, 600, 5, no ignoreip) when Dokploy's file is absent.",
+      "verdict": "confirmed",
+      "basis": "source",
+      "evidence": "No operation deletes `dokploy.local` or the sshd drop-in; `DEFAULT_FAIL2BAN_CONFIG` is what the read reports when there is no file (`managedByDokploy: false`)."
+    },
+    {
+      "id": "SEC-6",
+      "claim": "A provider can detect drift from the reads: `sshSecurity.settings` gives the effective values of the three SSH fields and `managedByDokploy`, and `fail2banStatus.config` the four jail fields parsed from Dokploy's file.",
+      "verdict": "confirmed",
+      "basis": "source",
+      "evidence": "Both reads parse live command output on each call, so they see changes made outside Dokploy; an sshd setting overridden elsewhere is reported as the effective value, and a jail value Dokploy's parser does not know is invisible."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Reads",
+      "items": [
+        {
+          "topic": "Request statistics",
+          "evidence": "`settings.readStats` at `/api/settings.readStats`: 404 `Not found` (`reads/settings.readStats.json`). The source turns its OpenAPI route off, so an API key cannot reach it."
+        },
+        {
+          "topic": "Other reads",
+          "evidence": "`settings.getDokployVersion`: 200 with `v0.31.4` (`reads/settings.getDokployVersion.json`); `settings.getReleaseTag`: 200 with `latest` (`reads/settings.getReleaseTag.json`); `settings.isCloud`: 200 with `false` (`reads/settings.isCloud.json`); `settings.health`: 200 with an object (`reads/settings.health.json`); `settings.getPostHogConfig`: 200 with `null` (`reads/settings.getPostHogConfig.json`); `settings.isUserSubscribed`: 200 with `false` (`reads/settings.isUserSubscribed.json`); `settings.getDokployCloudIps`: 200 with an array of 0 (`reads/settings.getDokployCloudIps.json`); `settings.checkInfrastructureHealth`: 200 with an object (`reads/settings.checkInfrastructureHealth.json`); `whitelabeling.getPublic`: 200 with `null` (`reads/whitelabeling.getPublic.json`); `settings.checkGPUStatus`: 200 with an object (`reads/settings.checkGPUStatus.json`); `settings.getDockerDiskUsage`: 200 with an array of 4 (`reads/settings.getDockerDiskUsage.json`); `settings.getUpdateData` (a POST that changes nothing): 200 with an object (`reads/settings.getUpdateData.json`); `server.getServerTime`: 200 with an object (`reads/server.getServerTime.json`); `server.publicIp`: 200 with a string, value not recorded (`reads/server.publicIp.json`)."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "docker.getContainersByAppNameMatch",
+    "organization.all",
+    "project.all",
+    "server.all",
+    "server.getServerTime",
+    "server.publicIp",
+    "server.security",
+    "serverSecurity.sshSecurity",
+    "settings.checkGPUStatus",
+    "settings.checkInfrastructureHealth",
+    "settings.getDockerDiskUsage",
+    "settings.getDokployCloudIps",
+    "settings.getDokployVersion",
+    "settings.getIp",
+    "settings.getLogCleanupStatus",
+    "settings.getOpenApiDocument",
+    "settings.getPanelPortStatus",
+    "settings.getPostHogConfig",
+    "settings.getReleaseTag",
+    "settings.getTraefikOverview",
+    "settings.getTraefikPorts",
+    "settings.getUpdateData",
+    "settings.getWebServerSettings",
+    "settings.haveActivateRequests",
+    "settings.haveTraefikDashboardPortEnabled",
+    "settings.health",
+    "settings.isCloud",
+    "settings.isUserSubscribed",
+    "settings.readDirectories",
+    "settings.readStats",
+    "settings.readTraefikEnv",
+    "tag.all",
+    "user.get",
+    "whitelabeling.get",
+    "whitelabeling.getPublic"
+  ],
+  "cleanup": "`project.all` 0, `tag.all` 0 (`reads/*.after-cleanup.json`); organizations and API keys named `alchemy-test-settings-*`: 0 and 0. The final sweep removed nothing. The admin key still reads `user.get` in its organization: yes. Settings fields that differ from the copy kept before the first write, `updatedAt` aside: none."
+}

@@ -1,0 +1,15 @@
+{
+  "operation": "settings.getDokployCloudIps",
+  "method": "GET",
+  "path": "/api/settings.getDokployCloudIps",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": [],
+  "fields": {
+    "$": "array (empty)"
+  }
+}

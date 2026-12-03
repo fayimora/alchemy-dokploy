@@ -1,0 +1,26 @@
+{
+  "operation": "settings.checkInfrastructureHealth",
+  "method": "GET",
+  "path": "/api/settings.checkInfrastructureHealth",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 64,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": {
+    "postgres": {
+      "status": "healthy"
+    },
+    "traefik": {
+      "status": "healthy"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.postgres": "object",
+    "$.postgres.status": "string",
+    "$.traefik": "object",
+    "$.traefik.status": "string"
+  }
+}

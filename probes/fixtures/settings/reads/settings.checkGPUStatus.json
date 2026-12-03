@@ -1,0 +1,35 @@
+{
+  "operation": "settings.checkGPUStatus",
+  "method": "GET",
+  "path": "/api/settings.checkGPUStatus",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 152,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.driverInstalled",
+    "$.availableGPUs",
+    "$.swarmEnabled"
+  ],
+  "sample": {
+    "driverInstalled": false,
+    "availableGPUs": 0,
+    "swarmEnabled": false
+  },
+  "fields": {
+    "$": "object",
+    "$.driverInstalled": "boolean",
+    "$.availableGPUs": "number",
+    "$.runtimeInstalled": "boolean",
+    "$.runtimeConfigured": "boolean",
+    "$.swarmEnabled": "boolean",
+    "$.gpuResources": "number",
+    "$.cudaSupport": "boolean"
+  }
+}

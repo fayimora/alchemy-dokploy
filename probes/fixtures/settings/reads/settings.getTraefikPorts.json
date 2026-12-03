@@ -1,0 +1,24 @@
+{
+  "operation": "settings.getTraefikPorts",
+  "method": "GET",
+  "path": "/api/settings.getTraefikPorts",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].targetPort",
+    "$[].publishedPort",
+    "$[].protocol"
+  ],
+  "sample": null,
+  "fields": {
+    "$": "array (empty)"
+  }
+}

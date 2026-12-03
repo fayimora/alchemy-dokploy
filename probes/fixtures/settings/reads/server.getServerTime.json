@@ -1,0 +1,19 @@
+{
+  "operation": "server.getServerTime",
+  "method": "GET",
+  "path": "/api/server.getServerTime",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 52,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$.timezone"],
+  "sample": {
+    "timezone": "UTC"
+  },
+  "fields": {
+    "$": "object",
+    "$.time": "string",
+    "$.timezone": "string"
+  }
+}

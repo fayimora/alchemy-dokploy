@@ -1,0 +1,25 @@
+{
+  "operation": "settings.readDirectories",
+  "method": "GET",
+  "path": "/api/settings.readDirectories",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 530,
+  "kept": ["$"],
+  "sample": {
+    "topLevel": ["dynamic (directory)", "traefik.yml (file)"],
+    "dynamicDirectory": "/etc/dokploy/traefik/dynamic",
+    "dynamicEntries": 4,
+    "acmeJson": "/etc/dokploy/traefik/dynamic/acme.json"
+  },
+  "fields": {
+    "$": "object",
+    "$.topLevel": "array",
+    "$.topLevel[]": "string",
+    "$.dynamicDirectory": "string",
+    "$.dynamicEntries": "number",
+    "$.acmeJson": "string"
+  }
+}

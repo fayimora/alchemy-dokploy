@@ -1,0 +1,22 @@
+{
+  "operation": "settings.readTraefikEnv",
+  "method": "GET",
+  "path": "/api/settings.readTraefikEnv",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 67,
+  "kept": ["$"],
+  "sample": {
+    "type": "string",
+    "lines": 1,
+    "credentialLooking": 0
+  },
+  "fields": {
+    "$": "object",
+    "$.type": "string",
+    "$.lines": "number",
+    "$.credentialLooking": "number"
+  }
+}

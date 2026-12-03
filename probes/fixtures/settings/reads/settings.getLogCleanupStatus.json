@@ -1,0 +1,28 @@
+{
+  "operation": "settings.getLogCleanupStatus",
+  "method": "GET",
+  "path": "/api/settings.getLogCleanupStatus",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 45,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.enabled",
+    "$.cronExpression"
+  ],
+  "sample": {
+    "enabled": true,
+    "cronExpression": "0 0 * * *"
+  },
+  "fields": {
+    "$": "object",
+    "$.enabled": "boolean",
+    "$.cronExpression": "string"
+  }
+}

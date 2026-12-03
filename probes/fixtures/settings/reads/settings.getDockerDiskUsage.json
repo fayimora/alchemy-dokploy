@@ -1,0 +1,22 @@
+{
+  "operation": "settings.getDockerDiskUsage",
+  "method": "GET",
+  "path": "/api/settings.getDockerDiskUsage",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 459,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].type": "string",
+    "$[].totalCount": "number",
+    "$[].active": "number",
+    "$[].size": "string",
+    "$[].reclaimable": "string",
+    "$[].sizeBytes": "number"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "operation": "server.all",
+  "variant": "count",
+  "method": "GET",
+  "path": "/api/server.all",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": 0,
+  "fields": {
+    "$": "number"
+  }
+}

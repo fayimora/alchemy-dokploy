@@ -1,0 +1,28 @@
+{
+  "operation": "settings.getUpdateData",
+  "method": "POST",
+  "path": "/api/settings.getUpdateData",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 50,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.updateAvailable",
+    "$.latestVersion"
+  ],
+  "sample": {
+    "updateAvailable": true,
+    "latestVersion": "v0.31.7"
+  },
+  "fields": {
+    "$": "object",
+    "$.latestVersion": "string",
+    "$.updateAvailable": "boolean"
+  }
+}
