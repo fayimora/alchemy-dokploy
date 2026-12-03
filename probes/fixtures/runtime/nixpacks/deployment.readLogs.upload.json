@@ -1,0 +1,42 @@
+{
+  "operation": "deployment.readLogs",
+  "variant": "upload",
+  "method": "GET",
+  "path": "/api/deployment.readLogs",
+  "request": {
+    "deploymentId": "BJtr0mMx2spd7hxHAvqiS"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 3067,
+  "kept": ["$"],
+  "sample": {
+    "lines": 65,
+    "canaryFound": {
+      "ALCHEMY_TEST_CANARY": false
+    },
+    "shown": [
+      "Starting nixpacks build...",
+      "╔════════ Nixpacks v1.41.0 ═══════╗",
+      "#0 building with \"default\" instance using docker driver",
+      "#2 [internal] load metadata for ghcr.io/railwayapp/nixpacks:ubuntu-1745885067",
+      "#4 [stage-0  1/10] FROM ghcr.io/railwayapp/nixpacks:ubuntu-1745885067@sha256:d45c89d80e13d7ad0fd555b5130f22a866d9dd10e861f589932303ef2314c7de",
+      "#7 [stage-0  3/10] COPY .nixpacks/nixpkgs-ffeebf0acf3ae8b29f8c7049cd911b9636efd7e7.nix .nixpacks/nixpkgs-ffeebf0acf3ae8b29f8c7049cd911b9636efd7e7.nix",
+      "#8 [stage-0  4/10] RUN nix-env -if .nixpacks/nixpkgs-ffeebf0acf3ae8b29f8c7049cd911b9636efd7e7.nix && nix-collect-garbage -d",
+      "#12 0.384 alchemy-test build step ran",
+      "#15 naming to docker.io/library/alchemy-test-runtime-nixpacks-h0kq4l done",
+      "- UndefinedVar: Usage of undefined variable '$NIXPACKS_PATH' (line 18)",
+      "docker run -it alchemy-test-runtime-nixpacks-h0kq4l",
+      "✅ Nixpacks build completed."
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.lines": "number",
+    "$.canaryFound": "object",
+    "$.canaryFound.ALCHEMY_TEST_CANARY": "boolean",
+    "$.shown": "array",
+    "$.shown[]": "string"
+  }
+}

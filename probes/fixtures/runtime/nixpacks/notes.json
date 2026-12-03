@@ -1,0 +1,33 @@
+{
+  "part": "nixpacks",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "A3-nixpacks",
+      "question": "Does nixpacks build an uploaded Node app?",
+      "answer": "Yes",
+      "basis": "live",
+      "evidence": "one new row (1 unseen at first sight) after 0.5 s, title `Manual deployment`, status `running` then `done`, final after 3.1 s (`nixpacks/deployment.all.upload-first-sighting.json`, `nixpacks/deployment.all.upload-finished.json`); served after 4.0 s (`nixpacks/http.upload.json`)."
+    },
+    {
+      "id": "A5-nixpacks",
+      "question": "Does env reach a nixpacks build, and is it printed?",
+      "answer": "Env at build: present; in the log: no.",
+      "basis": "live and source",
+      "evidence": "The build step saw env `present`; the server saw it at runtime `present`. Canary in the log: not found (65 log line(s); canaries: ALCHEMY_TEST_CANARY not found (`nixpacks/deployment.readLogs.upload.json`)). From source (`getNixpacksCommand`): every env line goes to `nixpacks build --env`, so the values are build-time variables and stay in the image's environment."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Nixpacks builder",
+      "items": [
+        {
+          "topic": "Upload of a Node server",
+          "evidence": "`package.json` (`build` and `start` scripts), `build.js` and `server.js` with build type `nixpacks`: the upload answered 200 with `true` (`nixpacks/application.dropDeployment.upload.json`), queued `Manual deployment` (deploy, active) and made one new row (1 unseen at first sight) after 0.5 s, title `Manual deployment`, status `running` then `done`, final after 3.1 s (`nixpacks/deployment.all.upload-first-sighting.json`, `nixpacks/deployment.all.upload-finished.json`). Log: 65 log line(s); canaries: ALCHEMY_TEST_CANARY not found (`nixpacks/deployment.readLogs.upload.json`); last lines: `#15 naming to docker.io/library/alchemy-test-runtime-nixpacks-h0kq4l done`, `- UndefinedVar: Usage of undefined variable '$NIXPACKS_PATH' (line 18)`, `docker run -it alchemy-test-runtime-nixpacks-h0kq4l`, `✅ Nixpacks build completed.`. Traefik answered with the marker after 4.0 s (`nixpacks/http.upload.json`)."
+        }
+      ]
+    }
+  ],
+  "cleanup": "`project.all` and `tag.all` list 0 and 0 `alchemy-test-` row(s) (`nixpacks/project.all.after-cleanup.json`, `nixpacks/tag.all.after-cleanup.json`); ids still in the ledger: 0. The final sweep removed 1 application(s), 1 image(s), 1 project(s). The admin key still reads `user.get` in its organization: yes. Base images in `dockerImage.getImages`: none; an image a build pulls with `FROM` stays in BuildKit's cache, which the API does not list and this probe does not touch."
+}
