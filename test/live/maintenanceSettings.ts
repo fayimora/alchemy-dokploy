@@ -158,11 +158,13 @@ const setter = (field: Field, value: Baseline[Field]) =>
       : SettingsApi.updateLogCleanup(value as string | null);
 
 /**
- * Put back each value of `baseline` with its own setter: read the row
- * first, skip a value it already holds, so Docker cleanup is never sent
- * the live value, and read it back. A failure does not stop the other
- * fields. Then the row and the log cleanup status must equal the
- * baseline exactly.
+ * Put back each value of `baseline` with its own setter, and read it back.
+ * The build limit is sent when the row differs, and Docker cleanup only
+ * then, since sending its live value schedules a second job. The log
+ * cleanup schedule is always sent: Dokploy reschedules the job before it
+ * writes the row, so a failed write can leave the row at the baseline and
+ * another schedule running. A failure does not stop the other fields.
+ * Then the row and the log cleanup status must equal the baseline exactly.
  */
 export const restore = (baseline: Baseline) =>
   Effect.gen(function* () {
@@ -181,7 +183,7 @@ export const restore = (baseline: Baseline) =>
         failures.push(`${field}: the row has another id`);
         continue;
       }
-      if (live[field] === baseline[field]) continue;
+      if (field !== "logCleanupCron" && live[field] === baseline[field]) continue;
       // A lost answer counts once the read back shows the value.
       const sent = yield* Effect.exit(setter(field, baseline[field]));
       const after = yield* read;

@@ -57,7 +57,12 @@ export const fakeMaintenanceSettings = () => {
   const members = new Map<string, Membership>();
   const intercepts: Record<string, Intercept> = {};
   const sent: Array<Sent> = [];
-  const state = { cloud: false, dockerJobs: 1, settingsId: SETTINGS_ID };
+  const state = {
+    cloud: false,
+    dockerJobs: 1,
+    settingsId: SETTINGS_ID,
+    logJob: BASELINE.logCleanupCron,
+  };
 
   const touch = () => {
     row.updatedAt += 1;
@@ -71,6 +76,7 @@ export const fakeMaintenanceSettings = () => {
     state.cloud = false;
     state.dockerJobs = 1;
     state.settingsId = SETTINGS_ID;
+    state.logJob = BASELINE.logCleanupCron;
   };
 
   /** The whole row as `settings.getWebServerSettings` answers an owner. */
@@ -151,11 +157,13 @@ export const fakeMaintenanceSettings = () => {
       touch();
       return ok(true);
     },
-    // Any text is stored; an empty string and null both turn it off.
+    // Any text is stored; an empty string and null both turn it off. The
+    // job is rescheduled, as `state.logJob` records, before the row is written.
     "settings.updateLogCleanup": (body) => {
       const value = body?.cronExpression;
       if (value !== null && typeof value !== "string") return invalid("settings.updateLogCleanup");
-      row.logCleanupCron = value === "" ? null : value;
+      state.logJob = value === "" ? null : value;
+      row.logCleanupCron = state.logJob;
       touch();
       return ok(true);
     },

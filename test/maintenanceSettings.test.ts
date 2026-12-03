@@ -177,6 +177,30 @@ describe("maintenance settings restore", () => {
     }),
   );
 
+  it.effect("sends the baseline schedule again after a failed write that moved only the job", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const path = journalPath();
+      const body = Effect.gen(function* () {
+        // Dokploy reschedules the job, fails to write the row and answers false.
+        fake.once("settings.updateLogCleanup", (sent) => {
+          fake.state.logJob = sent.cronExpression;
+          return { status: 200, body: false };
+        });
+        return yield* SettingsApi.updateLogCleanup("17 3 * * 1");
+      });
+      const error = yield* Effect.flip(run(withRestore(journal, body, path)));
+      expect(error).toMatchObject({ operation: "settings.updateLogCleanup" });
+      expect(fake.bodies("settings.updateLogCleanup")).toEqual([
+        { cronExpression: "17 3 * * 1" },
+        { cronExpression: BASELINE.logCleanupCron },
+      ]);
+      expect(fake.state.logJob).toBe(BASELINE.logCleanupCron);
+      expect(values()).toEqual(BASELINE);
+      expect(yield* readJournal(path)).toBeUndefined();
+    }),
+  );
+
   it("starts only away from the Docker prune and the baseline log cleanup", () => {
     const at = (time: string) => new Date(`2026-12-03T${time}:00.000Z`);
     expect(timingProblem(at("12:00"), "UTC", BASELINE)).toBeUndefined();
