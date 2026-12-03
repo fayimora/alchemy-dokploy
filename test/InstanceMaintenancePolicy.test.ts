@@ -315,6 +315,38 @@ describe("InstanceMaintenancePolicy claim", () => {
     }),
   );
 
+  test.provider(
+    "recovers a claimed policy from a refused unresolved setting by correcting or destroying",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const refused = Effect.gen(function* () {
+          const echo = yield* Echo("Echo", { value: "not a schedule" });
+          return yield* declare({ logCleanupCron: echo.value as never });
+        });
+        const correctStack = scratch();
+        yield* claim(correctStack);
+        expect(yield* Effect.flip(correctStack.deploy(refused))).toMatchObject({
+          _tag: "Dokploy.InstanceMaintenancePolicyInvalidProps",
+        });
+        expect(writes()).toEqual([]);
+        // The corrected declaration deploys.
+        yield* correctStack.deploy(declare({ logCleanupCron: "17 3 * * 1" }));
+        expect(writes()).toEqual([
+          { procedure: "settings.updateLogCleanup", body: { cronExpression: "17 3 * * 1" } },
+        ]);
+        fake.reset();
+        const destroyStack = scratch();
+        yield* claim(destroyStack);
+        yield* Effect.flip(destroyStack.deploy(refused));
+        // Destroy forgets the claim, and writes nothing.
+        yield* destroyStack.destroy();
+        expect(yield* recorded(destroyStack)).toBeUndefined();
+        expect(writes()).toEqual([]);
+        expect(values()).toEqual(BASELINE);
+      }),
+  );
+
   test.provider("refuses a reconcile with no admitted candidate or recorded claim", () =>
     Effect.gen(function* () {
       fake.reset();
