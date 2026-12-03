@@ -1,0 +1,63 @@
+{
+  "part": "scope",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "PANEL-4",
+      "claim": "The panel settings are instance-wide: a key for another organization reads the same row and its write changes what the first organization reads.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "A second organization, made by the probe and owned by the admin user, with its own key: `getWebServerSettings` 200 with an object, the same row id and the same values as the admin organization's read: yes (`scope/settings.getWebServerSettings.second.json`). Its `updateBuildsConcurrency` to `7`: 200 with `true` (`scope/settings.updateBuildsConcurrency.second.json`); the admin organization then read `7` (`scope/settings.getWebServerSettings.admin-after-second-write.json`). Then writing back `1` 200 with `true` (`scope/settings.updateBuildsConcurrency.restore.json`) and the row then held `1`: the same text: yes. From source `getWebServerSettings` takes the oldest row of `webServerSettings`, a table with no organization column, and `adminProcedure` checks only the role in the caller's own organization, so the owner or an admin of any organization changes the instance's settings."
+    },
+    {
+      "id": "MAINT-4",
+      "claim": "The cleanup schedules are instance-wide too, except the per-server Docker cleanup, which belongs to the server's organization; `updateDockerCleanup` with a `serverId` writes the server's row before it checks that organization.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "The second organization's `getLogCleanupStatus` matched the admin organization's: yes (`scope/settings.getLogCleanupStatus.second.json`). From source, with `serverId` the handler calls `updateServerById` and only then compares the server's `organizationId` with the session's, so a key from another organization changes `enableDockerCleanup` on a server it cannot see before it is refused. Not tested live: the instance has no remote server."
+    },
+    {
+      "id": "MON-4",
+      "claim": "The local monitoring configuration is instance-wide: another organization reads the same `metricsConfig`; a remote server's belongs to that server's organization.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "The second organization's `metricsConfig` matched the admin organization's: yes (`scope/settings.getWebServerSettings.second.json`). From source `admin.setupMonitoring` is `adminProcedure` on the one row, and `server.setupMonitoring` refuses a server of another organization before it writes."
+    },
+    {
+      "id": "TRAEFIK-4",
+      "claim": "Traefik's files are instance-wide: another organization's key lists the same tree, and with `traefikFiles.write` it can write any file in it, routes of other organizations included.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "The second organization's `readDirectories` 200 with an array of 2, the same tree as the admin organization's: yes (`scope/settings.readDirectories.second.json`). From source the read and write handlers check the permission and, only when a `serverId` is given, the server's organization; for the Dokploy host there is no organization check."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Writes",
+      "items": [
+        {
+          "topic": "Second organization written back",
+          "evidence": "writing back `1` 200 with `true` (`scope/settings.updateBuildsConcurrency.restore.json`) and the row then held `1`: the same text: yes. After the part the panel answered `user.get` 200 and Traefik 404 for an unknown host; Dokploy's task was the same: yes; Traefik's start time was the same: yes."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "docker.getContainersByAppNameMatch",
+    "organization.all",
+    "organization.create",
+    "organization.delete",
+    "project.all",
+    "settings.getLogCleanupStatus",
+    "settings.getTraefikOverview",
+    "settings.getWebServerSettings",
+    "settings.readDirectories",
+    "settings.updateBuildsConcurrency",
+    "tag.all",
+    "user.createApiKey",
+    "user.deleteApiKey",
+    "user.get"
+  ],
+  "cleanup": "`project.all` 0, `tag.all` 0 (`scope/*.after-cleanup.json`); organizations and API keys named `alchemy-test-settings-*`: 0 and 0. The final sweep removed nothing. The admin key still reads `user.get` in its organization: yes. Settings fields that differ from the copy kept before the first write, `updatedAt` aside: none."
+}

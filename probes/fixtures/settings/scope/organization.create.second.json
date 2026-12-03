@@ -1,0 +1,37 @@
+{
+  "operation": "organization.create",
+  "variant": "second",
+  "method": "POST",
+  "path": "/api/organization.create",
+  "request": {
+    "name": "alchemy-test-settings-org-bd6c1941"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 236,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.id",
+    "$.name"
+  ],
+  "sample": {
+    "id": "tjUvik5idJntTWlAho5WD",
+    "name": "alchemy-test-settings-org-bd6c1941"
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.name": "string",
+    "$.slug": "string",
+    "$.logo": "null",
+    "$.createdAt": "string",
+    "$.metadata": "null",
+    "$.defaultRole": "null",
+    "$.ownerId": "string"
+  }
+}
