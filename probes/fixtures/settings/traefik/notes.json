@@ -1,0 +1,57 @@
+{
+  "part": "traefik",
+  "date": "2026-12-03",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "TRAEFIK-3",
+      "claim": "`updateTraefikFile` writes the whole file as sent and answers `true`; it does not check the content, refuses only an empty one, answers `true` when the write fails, and Traefik applies a new or changed file under `dynamic/` within seconds without a restart.",
+      "verdict": "confirmed",
+      "basis": "live",
+      "evidence": "Before the write `readTraefikFile` 200 with `null` (`traefik/settings.readTraefikFile.before.json`) and Traefik answered 404 for the made-up host. A new file `dynamic/alchemy-test-settings-traefik-paerdp.yml` with one router: 200 with `true` (`traefik/settings.updateTraefikFile.new-file.json`); Traefik answered 502 (the route to a closed port) after 0.0 s; the panel answered `user.get` 200 and Traefik 404 for an unknown host; Dokploy's task was the same: yes; Traefik's start time was the same: yes; listed by `readDirectories`: yes. Rewritten for another host: 200 with `true` (`traefik/settings.updateTraefikFile.rewrite.json`); the new host answered 502 after 1.2 s and the old one 404 after 0.1 s; the panel answered `user.get` 200 and Traefik 404 for an unknown host; Dokploy's task was the same: yes; Traefik's start time was the same: yes. An empty file: 400 `Input validation failed`, failing `traefikConfig` (`traefik/settings.updateTraefikFile.empty.json`); the file still held the rewrite: yes. A file under the probe's file, as if it were a directory: 200 with `true` (`traefik/settings.updateTraefikFile.under-own-file.json`), and reading it 200 with `null` (`traefik/settings.readTraefikFile.under-own-file.json`). From source `writeTraefikConfigInPath` logs and swallows a failed write. Traefik's file provider watches `dynamic/`; a dedicated setter such as `updateTraefikConfig` writes `traefik.yml`, which Traefik reads only when it starts."
+    },
+    {
+      "id": "TRAEFIK-5",
+      "claim": "There is no operation that removes a Traefik file or resets one: a file can only be overwritten with non-empty text, and the probe's file went away only because `application.delete` removes `dynamic/<appName>.yml`.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`application.delete` 200 with an object (`traefik/application.delete.json`); then `readTraefikFile` 200 with `null` (`traefik/settings.readTraefikFile.after-application-delete.json`), the host answered 404 after 0.6 s, and `readDirectories` listed the file: no; the panel answered `user.get` 200 and Traefik 404 for an unknown host; Dokploy's task was the same: yes; Traefik's start time was the same: yes. From source the application's delete runs `rm -f` on `<appName>.yml` in the dynamic directory whether or not the application had domains. The dedicated setters for `traefik.yml`, `dokploy.yml` and `middlewares.yml` have no reset either, and `updateTraefikPorts` with `[]` removes extra ports by recreating the container."
+    },
+    {
+      "id": "TRAEFIK-6",
+      "claim": "A provider can detect drift on a Traefik file by comparing `readTraefikFile` with what it wrote: the read returns the bytes written, and `null` with a 200 for a file that does not exist.",
+      "verdict": "confirmed",
+      "basis": "live",
+      "evidence": "Both writes read back byte for byte: yes, yes (`traefik/settings.readTraefikFile.new-file.json`, `traefik/settings.readTraefikFile.rewrite.json`); a missing file read as `null` with status 200. From source the dedicated setters store text as sent too, but their reads (`readTraefikConfig` and the like) return `null` for a missing file and the probe did not call them."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Traefik file",
+      "items": [
+        {
+          "topic": "After the file was gone",
+          "evidence": "the panel answered `user.get` 200 and Traefik 404 for an unknown host; Dokploy's task was the same: yes; Traefik's start time was the same: yes."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "application.create",
+    "application.delete",
+    "docker.getContainersByAppNameMatch",
+    "organization.all",
+    "project.all",
+    "project.create",
+    "project.one",
+    "project.remove",
+    "settings.getTraefikOverview",
+    "settings.getWebServerSettings",
+    "settings.readDirectories",
+    "settings.readTraefikFile",
+    "settings.updateTraefikFile",
+    "tag.all",
+    "user.get"
+  ],
+  "cleanup": "`project.all` 0, `tag.all` 0 (`traefik/*.after-cleanup.json`); organizations and API keys named `alchemy-test-settings-*`: 0 and 0. The final sweep removed 1 project(s). The admin key still reads `user.get` in its organization: yes. Settings fields that differ from the copy kept before the first write, `updatedAt` aside: none."
+}

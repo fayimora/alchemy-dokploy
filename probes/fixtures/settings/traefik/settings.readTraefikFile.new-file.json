@@ -1,0 +1,18 @@
+{
+  "operation": "settings.readTraefikFile",
+  "variant": "new-file",
+  "method": "GET",
+  "path": "/api/settings.readTraefikFile",
+  "request": {
+    "path": "/etc/dokploy/traefik/dynamic/alchemy-test-settings-traefik-paerdp.yml"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 373,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": "http:\n  routers:\n    alchemy-test-settings-traefik-paerdp-router:\n      rule: Host(`alchemy-test-settings-traefik-paerdp.invalid`)\n      service: alchemy-test-settings-traefik-paerdp-service\n      entryPoints:\n        - web\n  services:\n    alchemy-test-settings-traefik-paerdp-service:\n      loadBalancer:\n        servers:\n          - url: http://127.0.0.1:1\n",
+  "fields": {
+    "$": "string"
+  }
+}
