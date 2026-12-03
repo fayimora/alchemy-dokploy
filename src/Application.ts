@@ -1487,7 +1487,7 @@ const findApplication = (applicationId: string) =>
     Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
   );
 
-const environmentApplications = (environmentId: string) =>
+export const environmentApplications = (environmentId: string) =>
   EnvironmentApi.applications(environmentId).pipe(
     Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
   );
@@ -2555,7 +2555,7 @@ const checkBuilt = Effect.fn(function* (
  * that can be neither found nor shown absent fails before `withheld` is
  * done.
  */
-const findService = Effect.fn(function* (
+export const findService = Effect.fn(function* (
   query: DockerApi.ServiceQuery,
   withheld: DockerApi.ServiceUnverifiable["withheld"],
 ) {
@@ -2581,7 +2581,7 @@ const checkWitness = (live: ApplicationApi.ApplicationDetail, value: string | un
 const TASKS_GONE_WITHIN = 30;
 
 /** Wait until the deleted application's service runs no task, or note what is left. */
-const awaitTasksGone = Effect.fn(function* (
+export const awaitTasksGone = Effect.fn(function* (
   appName: string,
   session: { readonly note: (note: string) => Effect.Effect<void> },
 ) {

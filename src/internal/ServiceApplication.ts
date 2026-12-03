@@ -1,0 +1,474 @@
+import { randomUUID } from "node:crypto";
+import { Data, Effect, Redacted } from "effect";
+import * as ApplicationApi from "../api/application.ts";
+import type { ServiceDetail } from "../api/application.ts";
+import { BUNDLE_LABEL } from "../api/docker.ts";
+import {
+  appNameBase,
+  awaitTasksGone,
+  environmentApplications,
+  findService,
+  matchesBase,
+} from "../Application.ts";
+import { dokployReads, drain, withApplicationLock } from "./Deploy.ts";
+import { outcomeUnknown } from "./DeployQueue.ts";
+import type { Owner } from "./ProjectMarker.ts";
+import { Target, type TargetStamp } from "./Target.ts";
+import { decodeServiceMarker, markerLabel, serviceMarker, withMarker } from "./WorkloadMarker.ts";
+
+// A generated Service owns one Dokploy application directly. This module
+// holds what touches that row: the create, which a random token in the
+// row's name lets a later run find when its answer was lost, the ownership
+// marker, the checks that decide whether the row may run uploaded code,
+// the build settings the Service writes, and the delete.
+
+/** The Service's resource type. */
+export const SERVICE_TYPE = "Dokploy.Service";
+
+/** The application is not this Service's: its marker is missing, changed or another's. */
+export class ServiceOwnershipChanged extends Data.TaggedError("Dokploy.ServiceOwnershipChanged")<{
+  readonly applicationId: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} no longer carries this Service's ownership label, so nothing was changed. A Service never claims an application it did not create.`;
+  }
+}
+
+/** The application carries the Service marker of another stack, stage or logical id. */
+export class ServiceOwnedElsewhere extends Data.TaggedError("Dokploy.ServiceOwnedElsewhere")<{
+  readonly applicationId: string;
+  readonly owner: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} belongs to the Service ${this.owner}, so nothing was changed.`;
+  }
+}
+
+/** A setting of the application this Service neither writes nor runs with. */
+export type ServiceRefusedField =
+  | "environmentId"
+  | "organizationId"
+  | "name"
+  | "appName"
+  | "serverId"
+  | "buildServerId"
+  | "sourceType"
+  | "dropBuildPath"
+  | "source"
+  | "registry"
+  | "rollbackActive"
+  | "buildArgs"
+  | "buildSecrets"
+  | "command"
+  | "args"
+  | "isPreviewDeploymentsActive"
+  | "swarm"
+  | "labelsSwarm"
+  | "network"
+  | "mounts"
+  | "ports";
+
+/** The application holds a setting that would change what a Service runs or where. */
+export class ServiceUnsupported extends Data.TaggedError("Dokploy.ServiceUnsupported")<{
+  readonly applicationId: string;
+  readonly field: ServiceRefusedField;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} has a ${this.field} setting that a Service does not run with, so nothing was uploaded. Undo the change in the dashboard, then deploy again.`;
+  }
+}
+
+/** The application changed between the config write and the upload, or before the upload counted. */
+export class ServiceConfigChanged extends Data.TaggedError("Dokploy.ServiceConfigChanged")<{
+  readonly applicationId: string;
+  /** `send`: nothing was uploaded. `success`: the upload ran, but its result is not this Service's. */
+  readonly at: "send" | "success";
+}> {
+  override get message() {
+    return this.at === "send"
+      ? `The build settings or env of Dokploy application ${this.applicationId} changed after this Service wrote them, so nothing was uploaded. Stop the other writer, then deploy again.`
+      : `The build settings or env of Dokploy application ${this.applicationId} changed while the upload ran, so what runs may not be this Service's code or env. Stop the other writer, then deploy again: that uploads it afresh.`;
+  }
+}
+
+/** The create's answer was lost, and no row holds its token. */
+export class ServiceCreateUnconfirmed extends Data.TaggedError("Dokploy.ServiceCreateUnconfirmed")<{
+  readonly attemptName: string;
+}> {
+  override get message() {
+    return `The create of the Dokploy application named ${JSON.stringify(this.attemptName)} may have reached Dokploy, but no application has that name. No other application was created. Look for it in the dashboard: if one appears, deploy again to finish it; if none ever does, remove this resource's state for it.`;
+  }
+}
+
+/** More than one application holds this Service's create token. */
+export class ServiceOwnershipAmbiguous extends Data.TaggedError(
+  "Dokploy.ServiceOwnershipAmbiguous",
+)<{
+  readonly applicationIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Several Dokploy applications hold this Service's create token: ${this.applicationIds.join(", ")}. None was claimed or changed. Delete the extra ones in the dashboard, then deploy again.`;
+  }
+}
+
+/** The application still reads back after its delete. */
+export class ServiceDeleteUnconfirmed extends Data.TaggedError("Dokploy.ServiceDeleteUnconfirmed")<{
+  readonly applicationId: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} still exists after its delete. Run destroy again.`;
+  }
+}
+
+/**
+ * What state holds from right before `application.create` is sent until
+ * the row carries the Service's marker: the random token the create puts
+ * in the row's name, the environment it was sent to and the name base of
+ * the generation.
+ */
+export interface ServiceCreateIntent {
+  readonly token: string;
+  readonly environmentId: string;
+  /** The `appName` sent; Dokploy appends `-` and six characters. */
+  readonly base: string;
+  readonly target: TargetStamp;
+}
+
+/** A fresh intent for the generation `instanceId` of the Service `id`. */
+export const newCreateIntent = Effect.fn(function* (input: {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly environmentId: string;
+  readonly target: TargetStamp;
+}) {
+  return {
+    token: randomUUID().replaceAll("-", ""),
+    environmentId: input.environmentId,
+    base: yield* appNameBase(input.id, input.instanceId),
+    target: input.target,
+  } satisfies ServiceCreateIntent;
+});
+
+/** The name a create sends: the base, then a token only this attempt knows. */
+export const intentName = (intent: ServiceCreateIntent) =>
+  `${intent.base} alchemy-attempt-${intent.token}`;
+
+/** An application as `application.one` answers, or `undefined` when it is gone. */
+export const findDetail = (applicationId: string) =>
+  ApplicationApi.serviceDetail(applicationId).pipe(
+    Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
+  );
+
+/** The rows of the intent's environment that hold its name and a generated `appName` of its base. */
+const intentRows = (intent: ServiceCreateIntent) =>
+  Effect.map(environmentApplications(intent.environmentId), (entries) =>
+    entries.filter(
+      (entry) => entry.name === intentName(intent) && matchesBase(entry.appName, intent.base),
+    ),
+  );
+
+/**
+ * The one row an earlier create of `intent` made, or `undefined` when no
+ * row holds its token. Several fail with {@link ServiceOwnershipAmbiguous}.
+ */
+export const findIntent = Effect.fn(function* (intent: ServiceCreateIntent) {
+  const rows = yield* intentRows(intent);
+  if (rows.length > 1) {
+    return yield* new ServiceOwnershipAmbiguous({
+      applicationIds: rows.map((row) => row.applicationId),
+    });
+  }
+  return rows[0];
+});
+
+/**
+ * Send `application.create` once for `intent`, which state must already
+ * hold, and return the row. The token is fresh, so a row that already
+ * holds it fails closed before anything is sent. A refusal is Dokploy's
+ * answer, so no row was made and the intent may be dropped. When the answer
+ * is lost, the row is looked up by its token; none fails with
+ * {@link ServiceCreateUnconfirmed}, and no second create is ever sent.
+ */
+export const createApplication = Effect.fn(function* (intent: ServiceCreateIntent) {
+  const before = yield* intentRows(intent);
+  if (before.length > 0) {
+    return yield* new ServiceOwnershipAmbiguous({
+      applicationIds: before.map((row) => row.applicationId),
+    });
+  }
+  const name = intentName(intent);
+  return yield* ApplicationApi.create({
+    name,
+    appName: intent.base,
+    environmentId: intent.environmentId,
+  }).pipe(
+    Effect.catchIf(outcomeUnknown, () =>
+      Effect.flatMap(findIntent(intent), (row) =>
+        row === undefined
+          ? Effect.fail(new ServiceCreateUnconfirmed({ attemptName: name }))
+          : Effect.succeed(row),
+      ),
+    ),
+  );
+});
+
+/**
+ * Fail unless the application carries exactly this Service's marker for
+ * its id. Another Service's marker for the id fails with
+ * {@link ServiceOwnedElsewhere}; anything else, an Application's marker
+ * included, with {@link ServiceOwnershipChanged}.
+ */
+export const checkOwned = (
+  detail: ServiceDetail,
+  owner: Owner,
+): Effect.Effect<void, ServiceOwnedElsewhere | ServiceOwnershipChanged> => {
+  const value = markerLabel(detail.labelsSwarm);
+  if (value === serviceMarker(owner, detail.applicationId)) return Effect.void;
+  const other = value === undefined ? undefined : decodeServiceMarker(value);
+  return other !== undefined && other.projectId === detail.applicationId
+    ? Effect.fail(
+        new ServiceOwnedElsewhere({
+          applicationId: detail.applicationId,
+          owner: `${other.stack}/${other.stage}/${other.logicalId}`,
+        }),
+      )
+    : Effect.fail(new ServiceOwnershipChanged({ applicationId: detail.applicationId }));
+};
+
+/** Read the application and fail unless this Service owns it. A missing row fails with `ApplicationNotFound`. */
+export const readOwned = (applicationId: string, owner: Owner) =>
+  ApplicationApi.serviceDetail(applicationId).pipe(
+    Effect.tap((detail) => checkOwned(detail, owner)),
+  );
+
+/**
+ * The first setting of `detail` that a Service may not run with, or
+ * `undefined`. A Service builds the uploaded archive's root on the
+ * Dokploy server, with no registry, build arguments or secrets, no command
+ * of its own, no published port, mount, extra network or Swarm override,
+ * and no preview or rollback deploys. Its source is the blank one a new row
+ * has, or the upload it sent. Only the bundle label is refused among the
+ * labels: it belongs to the image. The settings a Service writes itself
+ * (see {@link configure}) are not checked here.
+ */
+export const refusedField = (detail: ServiceDetail): ServiceRefusedField | undefined => {
+  if (detail.serverId !== null) return "serverId";
+  if (detail.buildServerId !== null) return "buildServerId";
+  if (detail.sourceType !== "drop" && detail.sourceType !== "github") return "sourceType";
+  if (detail.dropBuildPath !== null && detail.dropBuildPath !== "") return "dropBuildPath";
+  if (
+    detail.hasDockerImage ||
+    detail.hasCustomGitUrl ||
+    detail.hasRepository ||
+    detail.githubId !== null ||
+    detail.gitlabId !== null ||
+    detail.giteaId !== null ||
+    detail.bitbucketId !== null
+  ) {
+    return "source";
+  }
+  if (
+    detail.registryId !== null ||
+    detail.buildRegistryId !== null ||
+    detail.rollbackRegistryId !== null
+  ) {
+    return "registry";
+  }
+  if (detail.rollbackActive) return "rollbackActive";
+  if (detail.hasBuildArgs) return "buildArgs";
+  if (detail.hasBuildSecrets) return "buildSecrets";
+  if (detail.command !== null && detail.command !== "") return "command";
+  if (detail.args !== null && detail.args.length > 0) return "args";
+  if (detail.isPreviewDeploymentsActive) return "isPreviewDeploymentsActive";
+  if (
+    detail.hasHealthCheckSwarm ||
+    detail.hasRestartPolicySwarm ||
+    detail.hasPlacementSwarm ||
+    detail.hasUpdateConfigSwarm ||
+    detail.hasRollbackConfigSwarm ||
+    detail.hasModeSwarm ||
+    detail.hasNetworkSwarm ||
+    detail.hasStopGracePeriodSwarm ||
+    detail.hasEndpointSpecSwarm ||
+    detail.hasUlimitsSwarm
+  ) {
+    return "swarm";
+  }
+  if (detail.labelsSwarm?.[BUNDLE_LABEL] !== undefined) return "labelsSwarm";
+  if (detail.detachDokployNetwork || detail.networkCount > 0) return "network";
+  if (detail.mountCount > 0) return "mounts";
+  if (detail.portCount > 0) return "ports";
+  return undefined;
+};
+
+/** Fail with {@link ServiceUnsupported} on the first setting in {@link refusedField}. */
+export const admit = (detail: ServiceDetail) => {
+  const field = refusedField(detail);
+  return field === undefined
+    ? Effect.void
+    : Effect.fail(new ServiceUnsupported({ applicationId: detail.applicationId, field }));
+};
+
+/**
+ * The settings a Service writes, as `application.update` takes them: a
+ * Dockerfile build of the archive's root, no env file in the build folder,
+ * no automatic deploys, one replica, and the env.
+ */
+const ownedSettings = (env: Redacted.Redacted<string>) =>
+  ({
+    buildType: "dockerfile",
+    dockerfile: "Dockerfile",
+    dockerContextPath: null,
+    dockerBuildStage: null,
+    publishDirectory: null,
+    createEnvFile: false,
+    autoDeploy: false,
+    replicas: 1,
+    env,
+  }) as const;
+
+/** The owned settings `detail` does not hold yet. The env is compared as the exact string. */
+const settingsChange = (detail: ServiceDetail, env: Redacted.Redacted<string>) => {
+  const owned = ownedSettings(env);
+  const change: Partial<typeof owned> = {};
+  for (const key of Object.keys(owned) as Array<keyof typeof owned>) {
+    const same =
+      key === "env"
+        ? Redacted.value(detail.env ?? Redacted.make("")) === Redacted.value(env)
+        : detail[key] === owned[key];
+    if (!same) Object.assign(change, { [key]: owned[key] });
+  }
+  return change;
+};
+
+/**
+ * Write the settings a Service owns that `detail` does not hold, in one
+ * `application.update`, and nothing when it holds them all. Turning the
+ * env file off cleans nothing already stored; only the upload that follows
+ * replaces the build folder.
+ */
+export const configure = Effect.fn(function* (
+  detail: ServiceDetail,
+  env: Redacted.Redacted<string>,
+) {
+  const change = settingsChange(detail, env);
+  if (Object.keys(change).length === 0) return false;
+  yield* ApplicationApi.update({ applicationId: detail.applicationId, ...change });
+  return true;
+});
+
+/**
+ * Fail with {@link ServiceConfigChanged} unless `detail` is still this
+ * Service's, admitted, and holds every setting {@link configure} writes,
+ * the exact env included. Run it on a fresh read right before the upload
+ * and again before the upload counts.
+ */
+export const checkConfigured = (
+  detail: ServiceDetail,
+  env: Redacted.Redacted<string>,
+  owner: Owner,
+  at: ServiceConfigChanged["at"],
+) =>
+  Effect.gen(function* () {
+    yield* checkOwned(detail, owner);
+    if (refusedField(detail) !== undefined || Object.keys(settingsChange(detail, env)).length > 0) {
+      return yield* new ServiceConfigChanged({ applicationId: detail.applicationId, at });
+    }
+  });
+
+/**
+ * Put this Service's marker on the row a create of `intent` made, keeping
+ * its other labels, once the row is shown to be that create's: in the
+ * intent's environment and organization, with the intent's name, an
+ * `appName` of its base, the blank source of a new row and no marker. A
+ * row that already carries this Service's marker is returned as it is.
+ */
+export const markCreated = Effect.fn(function* (
+  row: { readonly applicationId: string; readonly appName: string },
+  intent: ServiceCreateIntent,
+  owner: Owner,
+) {
+  const { applicationId } = row;
+  const detail = yield* ApplicationApi.serviceDetail(applicationId);
+  const expected = serviceMarker(owner, applicationId);
+  const value = markerLabel(detail.labelsSwarm);
+  if (value === expected) return detail;
+  const refuse = (field: ServiceRefusedField) =>
+    Effect.fail(new ServiceUnsupported({ applicationId, field }));
+  if (value !== undefined) return yield* new ServiceOwnershipChanged({ applicationId });
+  if (detail.environmentId !== intent.environmentId) return yield* refuse("environmentId");
+  if (detail.environment.project.organizationId !== intent.target.organizationId) {
+    return yield* refuse("organizationId");
+  }
+  if (detail.name !== intentName(intent)) return yield* refuse("name");
+  if (detail.appName !== row.appName || !matchesBase(detail.appName, intent.base)) {
+    return yield* refuse("appName");
+  }
+  if (detail.sourceType !== "github") return yield* refuse("sourceType");
+  yield* admit(detail);
+  yield* ApplicationApi.update({
+    applicationId,
+    labelsSwarm: withMarker(detail.labelsSwarm, expected),
+  });
+  return yield* readOwned(applicationId, owner);
+});
+
+/**
+ * Delete the Service's application, under its deploy lock. It goes only
+ * while it carries this Service's marker, or, for a create interrupted
+ * before its marker, no label and the name of `intent`. A deploy still
+ * queued or running finishes first, the marker is read again, and the
+ * Swarm service must be the application's own or absent. The application
+ * is removed once, must then read as gone, and its tasks are waited for.
+ * Images, build cache and files Dokploy keeps are left alone.
+ */
+export const deleteApplication = Effect.fn(function* (input: {
+  readonly applicationId: string;
+  readonly owner: Owner;
+  readonly target: TargetStamp;
+  readonly intent?: ServiceCreateIntent;
+  readonly serviceId?: string;
+  readonly neverDeployed?: boolean;
+  readonly session: { readonly note: (note: string) => Effect.Effect<void> };
+}) {
+  const { applicationId, owner, intent } = input;
+  const witnessed = (detail: ServiceDetail) => {
+    const value = markerLabel(detail.labelsSwarm);
+    if (value === undefined && intent !== undefined) {
+      return detail.name === intentName(intent) && matchesBase(detail.appName, intent.base)
+        ? Effect.void
+        : Effect.fail(new ServiceOwnershipChanged({ applicationId }));
+    }
+    return checkOwned(detail, owner);
+  };
+  yield* Effect.gen(function* () {
+    const live = yield* findDetail(applicationId);
+    if (live === undefined) return;
+    yield* witnessed(live);
+    yield* (yield* Target).assertDeletable;
+    // A deploy still queued or running would recreate the service after
+    // the delete, so it finishes first.
+    yield* drain(dokployReads, { applicationId });
+    const drained = yield* findDetail(applicationId);
+    if (drained === undefined) return;
+    yield* witnessed(drained);
+    // Dokploy removes the service by name, so the delete goes ahead only
+    // when a service of that name is the application's own, or none is.
+    yield* findService(
+      {
+        applicationId,
+        appName: drained.appName,
+        ...(input.serviceId === undefined ? {} : { serviceId: input.serviceId }),
+        neverDeployed: input.neverDeployed === true,
+      },
+      "delete",
+    );
+    yield* ApplicationApi.remove(applicationId).pipe(
+      Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
+    );
+    if ((yield* findDetail(applicationId)) !== undefined) {
+      return yield* new ServiceDeleteUnconfirmed({ applicationId });
+    }
+    yield* awaitTasksGone(drained.appName, input.session);
+  }).pipe(withApplicationLock(input.target.origin, applicationId));
+});
