@@ -1,8 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { Data, Effect, Redacted } from "effect";
 import * as ApplicationApi from "../api/application.ts";
-import type { ServiceDetail } from "../api/application.ts";
+import {
+  CREATE_INPUT_REFUSED,
+  CREATE_PERMISSION_DENIED,
+  type ServiceDetail,
+} from "../api/application.ts";
 import { BUNDLE_LABEL } from "../api/docker.ts";
+import { RequestFailed } from "../api/errors.ts";
 import * as PatchApi from "../api/patch.ts";
 import {
   appNameBase,
@@ -12,7 +17,6 @@ import {
   matchesBase,
 } from "../Application.ts";
 import { dokployReads, drain, withApplicationLock } from "./Deploy.ts";
-import { outcomeUnknown } from "./DeployQueue.ts";
 import type { Owner } from "./ProjectMarker.ts";
 import { Target, type TargetStamp } from "./Target.ts";
 import {
@@ -100,7 +104,7 @@ export class ServiceConfigChanged extends Data.TaggedError("Dokploy.ServiceConfi
   }
 }
 
-/** The create's answer was lost, and no row holds its token. */
+/** The create's answer was lost, or a failure that may come after the insert, and no row holds its token. */
 export class ServiceCreateUnconfirmed extends Data.TaggedError("Dokploy.ServiceCreateUnconfirmed")<{
   readonly attemptName: string;
 }> {
@@ -202,12 +206,50 @@ export const findIntent = Effect.fn(function* (intent: ServiceCreateIntent) {
 });
 
 /**
+ * Whether a failed create is a refusal Dokploy sends before it inserts the
+ * row, so none was made. In Dokploy v0.31.4
+ * (`apps/dokploy/server/api/routers/application.ts:97-155`):
+ *
+ * - a 400 `Input validation failed`: the OpenAPI layer checks the input
+ *   before the procedure runs;
+ * - a 404, the missing environment included: the environment and project
+ *   lookups (lines 101-102) and the organization check of
+ *   `checkServiceAccess` (line 104) come before the insert;
+ * - a 401 or 403 other than `Permission denied`: the access checks
+ *   (lines 104-132) come before the insert.
+ *
+ * Any other failure may come after it. The insert (line 134) is followed
+ * by `addNewService` (line 136), whose member lookup fails with a 401
+ * `Permission denied`, the same refusal `checkServiceAccess` sends, and
+ * the router turns every error that is not a tRPC one into a 400 `Error
+ * creating the application` (lines 144-153), one thrown after the row
+ * was committed included. A 2xx answer that does not decode, a 5xx or a
+ * lost connection may come after it too.
+ */
+const refusedBeforeInsert = (error: { readonly _tag: string }) => {
+  if (error._tag === "Dokploy.EnvironmentNotFound") return true;
+  if (!(error instanceof RequestFailed)) return false;
+  switch (error.reason) {
+    case "NotFound":
+    case "Forbidden":
+      return true;
+    case "BadRequest":
+      return error.description === CREATE_INPUT_REFUSED;
+    case "Unauthorized":
+      return error.description !== CREATE_PERMISSION_DENIED;
+    default:
+      return false;
+  }
+};
+
+/**
  * Send `application.create` once for `intent`, which state must already
  * hold, and return the row. The token is fresh, so a row that already
- * holds it fails closed before anything is sent. A refusal is Dokploy's
- * answer, so no row was made and the intent may be dropped. When the answer
- * is lost, the row is looked up by its token; none fails with
- * {@link ServiceCreateUnconfirmed}, and no second create is ever sent.
+ * holds it fails closed before anything is sent. A refusal Dokploy sends
+ * before it inserts the row is passed on: no row was made, and the intent
+ * may be dropped. On any other failure the row is looked up by its token;
+ * none fails with {@link ServiceCreateUnconfirmed}, which keeps the intent,
+ * and no second create is ever sent.
  */
 export const createApplication = Effect.fn(function* (intent: ServiceCreateIntent) {
   const before = yield* intentRows(intent);
@@ -222,12 +264,13 @@ export const createApplication = Effect.fn(function* (intent: ServiceCreateInten
     appName: intent.base,
     environmentId: intent.environmentId,
   }).pipe(
-    Effect.catchIf(outcomeUnknown, () =>
-      Effect.flatMap(findIntent(intent), (row) =>
-        row === undefined
-          ? Effect.fail(new ServiceCreateUnconfirmed({ attemptName: name }))
-          : Effect.succeed(row),
-      ),
+    Effect.catch(
+      Effect.fnUntraced(function* (error) {
+        if (refusedBeforeInsert(error)) return yield* error;
+        const row = yield* findIntent(intent);
+        if (row === undefined) return yield* new ServiceCreateUnconfirmed({ attemptName: name });
+        return row;
+      }),
     ),
   );
 });

@@ -276,16 +276,54 @@ describe("Service create", () => {
     ),
   );
 
-  it.effect("passes a refused create on, which made no row", () =>
-    withIntent(({ intent, row }) =>
-      Effect.gen(function* () {
-        const refused = refusal("application.create", 400, "Input validation failed");
-        const fake = stateful(row, { create: refused, listed: () => [] });
-        const error = yield* Effect.flip(createApplication(intent).pipe(provide(fake)));
-        expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
-        expect(written(fake.calls)).toEqual({ "application.create": 1 });
-      }),
-    ),
+  const trpc = (status: number, code: string, message: string): Reply => ({
+    status,
+    body: { message, code, data: { code, httpStatus: status, path: "application.create" } },
+  });
+
+  it.effect.each([
+    ["a refused input", refusal("application.create", 400, "Input validation failed")],
+    ["a missing environment", refusal("application.create", 404, "Environment not found")],
+    ["a missing project", refusal("application.create", 404, "Project not found")],
+    [
+      "no access to the project",
+      trpc(401, "UNAUTHORIZED", "You don't have access to this project"),
+    ],
+    ["a forbidden key", trpc(403, "FORBIDDEN", "Forbidden")],
+  ] satisfies ReadonlyArray<readonly [string, Reply]>)(
+    "passes on %s, which Dokploy refuses before the insert",
+    ([, refused]) =>
+      withIntent(({ intent, row }) =>
+        Effect.gen(function* () {
+          const fake = stateful(row, { create: refused });
+          const error = yield* Effect.flip(createApplication(intent).pipe(provide(fake)));
+          expect(error._tag).not.toBe("Dokploy.ServiceCreateUnconfirmed");
+          expect(fake.calls["project.one"] ?? 0).toBe(1);
+          expect(written(fake.calls)).toEqual({ "application.create": 1 });
+        }),
+      ),
+  );
+
+  it.effect.each([
+    ["a later failure", refusal("application.create", 400, "Error creating the application")],
+    ["a denied member lookup", trpc(401, "UNAUTHORIZED", "Permission denied")],
+    ["a server error", trpc(500, "INTERNAL_SERVER_ERROR", "Failed query")],
+  ] satisfies ReadonlyArray<readonly [string, Reply]>)(
+    "finds the row of a create answered with %s after the insert",
+    ([, answer]) =>
+      withIntent(({ intent, row }) =>
+        Effect.gen(function* () {
+          const fake = stateful(row, { create: answer });
+          const made = yield* createApplication(intent).pipe(provide(fake));
+          expect(made).toMatchObject({ applicationId: APP_ID, name: intentName(intent) });
+          expect(written(fake.calls)).toEqual({ "application.create": 1 });
+          const none = stateful(row, { create: answer, listed: () => [] });
+          expect(yield* Effect.flip(createApplication(intent).pipe(provide(none)))).toMatchObject({
+            _tag: "Dokploy.ServiceCreateUnconfirmed",
+          });
+          expect(written(none.calls)).toEqual({ "application.create": 1 });
+        }),
+      ),
   );
 
   it.effect("sends no create when a row already holds the token, and refuses several", () =>

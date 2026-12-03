@@ -1,7 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { EnvironmentNotFound } from "./environment.ts";
-import { mutation, query, whenNotFound } from "./operation.ts";
+import { mutation, query, whenKnown, whenNotFound } from "./operation.ts";
 import { PortRow } from "./port.ts";
 
 /** No application with this id exists in the caller's organization. */
@@ -361,10 +361,18 @@ export type DeletedApplication = typeof DeletedApplication.Type;
 export const missingApplication = (applicationId: string) =>
   whenNotFound(/^Service not found$/, () => new ApplicationNotFound({ applicationId }));
 
+/** `application.create`'s 400 `Input validation failed`, which the OpenAPI layer sends before the procedure runs. */
+export const CREATE_INPUT_REFUSED = "the input failed validation";
+
+/** `application.create`'s 401 `Permission denied`, which Dokploy also sends after it inserted the row. */
+export const CREATE_PERMISSION_DENIED = "permission denied";
+
 /**
  * Create an application. Dokploy appends `-` and six characters to
  * `appName` (`application.create.json`); a missing environment is a 404
- * (`deploy/application.create.not-found.json`).
+ * (`deploy/application.create.not-found.json`). A refused input and a
+ * `Permission denied` carry {@link CREATE_INPUT_REFUSED} and
+ * {@link CREATE_PERMISSION_DENIED}.
  */
 export const create = (input: {
   readonly name: string;
@@ -380,6 +388,8 @@ export const create = (input: {
         /^Environment not found$/,
         () => new EnvironmentNotFound({ environmentId: input.environmentId }),
       ),
+      whenKnown("BadRequest", /^Input validation failed$/, CREATE_INPUT_REFUSED),
+      whenKnown("Unauthorized", /^Permission denied$/, CREATE_PERMISSION_DENIED),
     ),
   );
 
