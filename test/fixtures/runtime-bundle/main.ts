@@ -1,0 +1,50 @@
+// A Service program built on Alchemy's platform primitives. It imports the
+// package root only in a plan-only branch, so its bundle must not carry the
+// providers, the SDK or the bundler.
+import * as Dokploy from "alchemy-dokploy";
+import { Platform, type Main, type PlatformProps } from "alchemy/Platform";
+import type { Resource } from "alchemy/Resource";
+import {
+  createHostRuntimeContext,
+  type HostRuntimeContext,
+  type ServerHost,
+} from "alchemy/Runtime/Process";
+import * as Config from "effect/Config";
+import * as Effect from "effect/Effect";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+
+export const planOnly = globalThis.__ALCHEMY_RUNTIME__ ? undefined : Dokploy.providers;
+
+interface FixtureHostProps extends PlatformProps {
+  main: string;
+}
+
+type FixtureHost = Resource<"Dokploy.FixtureHost", FixtureHostProps, {}>;
+
+const FixtureHost: Platform<
+  FixtureHost,
+  ServerHost,
+  Main<ServerHost>,
+  HostRuntimeContext
+> = Platform("Dokploy.FixtureHost", {
+  createRuntimeContext: createHostRuntimeContext("Dokploy.FixtureHost"),
+});
+
+export default class Fixture extends FixtureHost<Fixture>()(
+  "Fixture",
+  { main: import.meta.url },
+  Effect.gen(function* () {
+    const greeting = yield* Config.String("FIXTURE_GREETING");
+    // Lets a test check that a startup failure never prints its cause.
+    if (greeting.startsWith("fail:")) return yield* Effect.die(new Error(greeting));
+    return {
+      fetch: Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        // Never answers, so a test can stop the process with a request in flight.
+        if (request.url === "/hang") return yield* Effect.never;
+        return HttpServerResponse.text(`fixture:${greeting}`);
+      }),
+    };
+  }),
+) {}
