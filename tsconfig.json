@@ -16,6 +16,12 @@
     "rewriteRelativeImportExtensions": true,
     "verbatimModuleSyntax": true,
     "resolveJsonModule": true,
+    // Alchemy exports this subpath as TypeScript source, which does not
+    // typecheck outside its own repository. Use its published build here:
+    // declarations for tsc, JavaScript for a bundle built in this checkout.
+    "paths": {
+      "alchemy/Runtime/Bootstrap": ["./node_modules/alchemy/lib/Runtime/Bootstrap"]
+    },
 
     "strict": true,
     "skipLibCheck": true,
