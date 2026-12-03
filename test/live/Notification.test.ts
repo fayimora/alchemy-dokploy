@@ -5,12 +5,33 @@ import { Application } from "../../src/Application.ts";
 import { Notification, type NotificationProps } from "../../src/Notification.ts";
 import { Project } from "../../src/Project.ts";
 import { failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
-import { awaitMessages, awaitNtfy, Ntfy, ntfyAlias, ntfyUrl, readTopic } from "./ntfy.ts";
+import { awaitNtfy, Ntfy, ntfyAlias, ntfyUrl, readTopic } from "./ntfy.ts";
 
 const { test } = liveTest();
 
 const WHOAMI = "traefik/whoami:v1.11";
 const rollout = { queueTimeout: "2 minutes", timeout: "2 minutes", settle: "3 seconds" } as const;
+const WEB = `${TEST_PREFIX}notify-web`;
+
+/**
+ * The messages on `topic` that report `Web`. Dokploy reports a Compose
+ * deploy to every appDeploy notification too, so the ntfy Compose's own
+ * deploy also reaches the topics when the server answers in time.
+ */
+const webMessages = (topic: string) =>
+  Effect.map(readTopic(topic), (messages) =>
+    messages.filter((message) => message.body.includes(WEB)),
+  );
+
+/** {@link webMessages} once there are more than `count`, or what there is after 30 seconds. */
+const awaitWebMessages = (topic: string, count: number) =>
+  Effect.gen(function* () {
+    for (let waited = 0; ; waited += 1) {
+      const messages = yield* webMessages(topic);
+      if (messages.length > count || waited >= 30) return messages;
+      yield* Effect.sleep("1 second");
+    }
+  });
 
 interface Declared {
   /** The events of `Deploys`, an ntfy channel. */
@@ -47,7 +68,7 @@ const declared = (alias: string, topic: string, change: Declared) =>
     });
     if (change.run !== undefined) {
       yield* Application("Web", {
-        name: `${TEST_PREFIX}notify-web`,
+        name: WEB,
         environmentId: project.defaultEnvironmentId,
         source: { type: "docker", image: WHOAMI },
         env: { RUN: change.run },
@@ -88,9 +109,9 @@ test.provider(
 
       // A deploy of the application reaches both channels.
       yield* stack.deploy(declared(alias, topic, { ...quiet, run: "1" }));
-      const ntfyMessages = yield* awaitMessages(`${topic}-ntfy`, 0);
+      const ntfyMessages = yield* awaitWebMessages(`${topic}-ntfy`, 0);
       expect(ntfyMessages.map((message) => message.title)).toEqual(["Build Success"]);
-      const customMessages = yield* awaitMessages(`${topic}-custom`, 0);
+      const customMessages = yield* awaitWebMessages(`${topic}-custom`, 0);
       expect(customMessages).toHaveLength(1);
       expect(customMessages[0]!.body).toContain('"title":"Build Success"');
 
@@ -99,14 +120,14 @@ test.provider(
       const updated = yield* stack.deploy(declared(alias, topic, off));
       expect(updated.deploys.notificationId).toBe(first.deploys.notificationId);
       expect((yield* NotificationApi.one(first.deploys.notificationId)).appDeploy).toBe(false);
-      expect(yield* readTopic(`${topic}-custom`)).toHaveLength(1);
+      expect(yield* webMessages(`${topic}-custom`)).toHaveLength(1);
 
       // Then the next deploy of the application reaches only the custom endpoint.
       const redeployed = { ...off, run: "2" };
       yield* stack.deploy(declared(alias, topic, redeployed));
-      expect(yield* awaitMessages(`${topic}-custom`, 1)).toHaveLength(2);
+      expect(yield* awaitWebMessages(`${topic}-custom`, 1)).toHaveLength(2);
       yield* Effect.sleep("5 seconds");
-      expect(yield* readTopic(`${topic}-ntfy`)).toHaveLength(1);
+      expect(yield* webMessages(`${topic}-ntfy`)).toHaveLength(1);
 
       // Another channel type is a new notification; the old one is removed.
       const moved = yield* stack.deploy(
