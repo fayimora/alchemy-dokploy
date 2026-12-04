@@ -1,0 +1,18 @@
+{
+  "operation": "settings.updateWebServerTraefikConfig",
+  "variant": "restore",
+  "method": "POST",
+  "path": "/api/settings.updateWebServerTraefikConfig",
+  "request": {
+    "traefikConfig": "http:\n  routers:\n    dokploy-router-app:\n      rule: Host(`dokploy.docker.localhost`) && PathPrefix(`/`)\n      service: dokploy-service-app\n      entryPoints:\n        - web\n  services:\n    dokploy-service-app:\n      loadBalancer:\n        servers:\n          - url: http://dokploy:3000\n        passHostHeader: true\n"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

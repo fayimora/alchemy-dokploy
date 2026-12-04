@@ -421,10 +421,12 @@ const note = (section: string, topic: string, evidence: string): void => {
   sections.set(section, items);
 };
 
-const code = (value: unknown): string =>
-  value === undefined
-    ? "(absent)"
-    : `\`${typeof value === "string" && value !== "" ? value : JSON.stringify(value)}\``;
+const code = (value: unknown): string => {
+  if (value === undefined) return "(absent)";
+  const text = typeof value === "string" && value !== "" ? value : JSON.stringify(value);
+  // A value holding a backtick, such as a Traefik rule, needs a double-backtick span.
+  return text.includes("`") ? `\`\` ${text} \`\`` : `\`${text}\``;
+};
 const seconds = (ms: number | undefined): string =>
   ms === undefined ? "never" : `${(ms / 1000).toFixed(1)} s`;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -1578,8 +1580,14 @@ const panelPart = async (): Promise<void> => {
         backFile.text === null,
         fileWritten.status === 200 && mainWritten.status === 200,
         knownBack !== undefined,
+        // Only what this part writes: the panel fields, the server IP and the files.
         jsonEqual(
-          left.filter((name) => name !== "acme.json"),
+          left.filter(
+            (name) =>
+              PANEL_FIELDS.some((field) => name === `row.${field}`) ||
+              name === "row.serverIp" ||
+              name.startsWith("file "),
+          ),
           ["row.host"],
         ),
       ],
@@ -2079,6 +2087,41 @@ const waitMonitoringRunning = async (timeoutMs = 300_000): Promise<number | unde
   return undefined;
 };
 
+interface TaskState {
+  readonly state: string;
+  readonly current: string;
+  readonly error: string;
+}
+
+/** The monitoring service's tasks, newest first: desired state, current state without its age, error. */
+const taskStates = async (): Promise<ReadonlyArray<TaskState>> =>
+  asArray(
+    (
+      await call("GET", "docker.getServiceContainersByAppName", {
+        appName: "dokploy-monitoring",
+      })
+    ).body,
+  ).map((task) => ({
+    state: String(field(task, "state")),
+    current: String(field(task, "currentState")).replace(/ (about )?(an?|\d+) \w+ ago$/, ""),
+    error: firstLine(field(task, "error") ?? ""),
+  }));
+
+/** Wait until exactly one task is meant to run and runs, then three seconds more. */
+const waitSettled = async (timeoutMs = 120_000): Promise<number | undefined> => {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const meant = (await taskStates()).filter((task) => task.state === "running");
+    const running = (await monitoringContainers()).filter((item) => item.endsWith(" running"));
+    if (meant.length === 1 && meant[0]?.current.startsWith("Running") && running.length === 1) {
+      await sleep(3_000);
+      return Date.now() - started;
+    }
+    await sleep(2_000);
+  }
+  return undefined;
+};
+
 const monitoringPart = async (): Promise<void> => {
   const S = "Monitoring";
   const before = await keepSnapshot();
@@ -2100,7 +2143,7 @@ const monitoringPart = async (): Promise<void> => {
   const metricsToken = field(metrics.body, "metricsConfig", "server", "token");
   row(
     "MON-1",
-    "`admin.setupMonitoring` stores the configuration on the settings row, then pulls the monitoring image and creates the Swarm service `dokploy-monitoring` before it answers with the whole row, token and `sshPrivateKey` included; the token is also in the service's `METRICS_CONFIG` environment variable, and both settings reads return it in plain text.",
+    "`admin.setupMonitoring` stores the configuration on the settings row, then pulls the monitoring image and creates the Swarm service `dokploy-monitoring` (or updates it) before it answers with the whole row, token and `sshPrivateKey` included; the token is also in the service's `METRICS_CONFIG` environment variable, and both settings reads return it in plain text.",
     "live and source",
     [
       setup.status === 200,
@@ -2133,11 +2176,65 @@ const monitoringPart = async (): Promise<void> => {
     `${answer(again)} (${againFx}); service id the same: ${yesNo(updated.id === service.id)}, \`ForceUpdate\` ${code(service.forceUpdate)} then ${code(updated.forceUpdate)} (${updatedFx}); \`METRICS_CONFIG\` holds the new token and not the old: ${yesNo(updated.metricsConfig.includes(second) && !updated.metricsConfig.includes(first))}; the row's refresh rate ${code(field(afterSecond.body, "metricsConfig", "server", "refreshRate"))}. From source \`deployMonitoringService\` updates the service when it exists and creates it otherwise.`,
   );
 
+  // A settled service: one task meant to run, and running.
+  await waitSettled();
+  const settledContainers = (await monitoringContainers()).filter((item) =>
+    item.endsWith(" running"),
+  );
   const cleaned = await call("POST", "settings.cleanMonitoring", {}, LONG);
   const cleanedFx = fx(cleaned, VALUE_KEEP);
-  await sleep(5_000);
+  await sleep(20_000);
   const afterClean = await monitoringService();
-  const containersAfterClean = await monitoringContainers();
+  const runningAfterClean = (await monitoringContainers()).filter((item) =>
+    item.endsWith(" running"),
+  );
+  // An update right before a clean: the new task starts after the file is gone.
+  const third = makeCanary();
+  const update = await call("POST", "admin.setupMonitoring", monitoringConfig(third, 60, 2), LONG);
+  const cleanedAgain = await call("POST", "settings.cleanMonitoring", {}, LONG);
+  const raceAt = Date.now();
+  let runningAgain: number | undefined;
+  while (Date.now() - raceAt < 60_000) {
+    const tasks = await taskStates();
+    if (tasks.some((task) => task.state === "running" && task.current.startsWith("Running"))) {
+      runningAgain = Date.now() - raceAt;
+      break;
+    }
+    await sleep(3_000);
+  }
+  const tasks = await call("GET", "docker.getServiceContainersByAppName", {
+    appName: "dokploy-monitoring",
+  });
+  const taskLines = (await taskStates())
+    .slice(0, 3)
+    .map(
+      (task) => `${task.state}, ${task.current}${task.error === "" ? "" : `, error ${task.error}`}`,
+    );
+  const tasksFx = fx(
+    withBody(
+      tasks,
+      asArray(tasks.body).map((task) => ({
+        state: field(task, "state"),
+        error: field(task, "error"),
+      })),
+    ),
+    ["$"],
+    "after-clean",
+  );
+  row(
+    "MON-3",
+    "`cleanMonitoring` deletes the data directory, `monitoring.db` included, and leaves the service: a running task keeps running on the deleted file, but any task that starts afterwards is rejected (`bind source path does not exist`), so an update or restart after a clean leaves monitoring down until `setupMonitoring` runs again and recreates the file.",
+    "live and source",
+    [
+      cleaned.status === 200 && afterClean.id === service.id,
+      jsonEqual(runningAfterClean, settledContainers) && settledContainers.length === 1,
+      update.status === 200 && cleanedAgain.status === 200,
+      runningAgain === undefined,
+      taskLines.some((line) => line.includes("bind source path does not exist")),
+    ],
+    `With one task running, \`cleanMonitoring\` ${answer(cleaned)} (${cleanedFx}); 20 s later the service had the same id: ${yesNo(afterClean.id === service.id)}, and the running container was the same: ${yesNo(jsonEqual(runningAfterClean, settledContainers))} (${list(runningAfterClean.map(code))}). \`setupMonitoring\` with another token ${answer(update)}, then at once \`cleanMonitoring\` ${answer(cleanedAgain)}: a task ran again ${waited(runningAgain, 60_000)}; the latest tasks ${list(taskLines.map(code))} (${tasksFx}). From source \`cleanMonitoring\` is \`recreateDirectory(MONITORING_PATH)\`, and \`setupWebMonitoring\` runs \`mkdir -p /etc/dokploy/monitoring && touch /etc/dokploy/monitoring/monitoring.db\` before it deploys.`,
+  );
+
   const defaults = await call("POST", "admin.setupMonitoring", {
     metricsConfig: {
       server: {
@@ -2155,28 +2252,23 @@ const monitoringPart = async (): Promise<void> => {
   const defaultsFx = fx(defaults, VALIDATION_KEEP, "fresh-defaults");
   const surfaces = ["admin.setupMonitoring", "settings.cleanMonitoring", "server.setupMonitoring"];
   row(
-    "MON-3",
-    "Nothing removes monitoring: `cleanMonitoring` only empties the data directory and leaves the service running, and the fresh defaults (empty callback and cron job) cannot be written back, so the configuration can only be overwritten with other values.",
+    "MON-4",
+    "Nothing removes local monitoring: no operation removes the `dokploy-monitoring` service, and the fresh defaults (empty callback and cron job) cannot be written back, so the configuration can only be overwritten with other values.",
     "live and source",
-    [
-      cleaned.status === 200,
-      afterClean.id === service.id &&
-        containersAfterClean.some((item) => item.endsWith(" running")),
-      defaults.status === 400,
-    ],
-    `\`cleanMonitoring\` ${answer(cleaned)} (${cleanedFx}); the service was still there with the same id: ${yesNo(afterClean.id === service.id)}, containers ${list(containersAfterClean.map(code))}. The fresh-install values: ${answer(defaults)}, failing ${failedFields(defaults)} (${defaultsFx}). Operations that name monitoring: ${list(surfaces.map(code))}; none removes the service. From source \`cleanMonitoring\` is \`recreateDirectory(MONITORING_PATH)\`, and \`apiUpdateWebServerMonitoring\` requires \`urlCallback\` to be a URL and \`cronJob\` non-empty.`,
+    [defaults.status === 400],
+    `The fresh-install values: ${answer(defaults)}, failing ${failedFields(defaults)} (${defaultsFx}). Operations that name monitoring: ${list(surfaces.map(code))}; none removes the service, and \`server.setupMonitoring\` is for remote servers. From source \`apiUpdateWebServerMonitoring\` requires \`urlCallback\` to be a URL and \`cronJob\` non-empty.`,
   );
 
   // As near the fresh values as the API allows, with a token nobody knows.
   const nearest = await call("POST", "admin.setupMonitoring", monitoringConfig(last, 60, 2), LONG);
   const nearestFx = fx(nearest, ROW_METRICS_KEEP, "nearest");
-  await waitMonitoringRunning();
+  const back = await waitSettled(300_000);
   const now = await readState();
   const left = differences(before, now);
   note(
     S,
     "What is left",
-    `The nearest writable configuration (refresh 60, retention 2, a random token, an \`.invalid\` callback, cron \`0 0 * * *\`): ${answer(nearest)} (${nearestFx}). What differs from the kept copy: ${list(left.map(code))}. The \`dokploy-monitoring\` service stays until the instance is reinstalled or someone runs \`docker service rm dokploy-monitoring\` on the host.`,
+    `The nearest writable configuration (refresh 60, retention 2, a random token, an \`.invalid\` callback, cron \`0 0 * * *\`): ${answer(nearest)} (${nearestFx}); a monitoring container ran again ${waited(back, 300_000)}. What differs from the kept copy: ${list(left.map(code))}. The \`dokploy-monitoring\` service stays until the instance is reinstalled or someone runs \`docker service rm dokploy-monitoring\` on the host.`,
   );
   const end = await liveness(60_000);
   note(S, "After the part", `${livenessText(start, end)}.`);

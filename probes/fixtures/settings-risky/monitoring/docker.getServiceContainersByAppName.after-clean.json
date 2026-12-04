@@ -1,0 +1,42 @@
+{
+  "operation": "docker.getServiceContainersByAppName",
+  "variant": "after-clean",
+  "method": "GET",
+  "path": "/api/docker.getServiceContainersByAppName",
+  "request": {
+    "appName": "dokploy-monitoring"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1401,
+  "kept": ["$"],
+  "sample": [
+    {
+      "state": "ready",
+      "error": "\"invalid mount config for type \"bind\": bind source path does not exist: /etc/dokploy/monitoring/monitoring.db\""
+    },
+    {
+      "state": "shutdown",
+      "error": "\"invalid mount config for type \"bind\": bind source path does not exist: /etc/dokploy/monitoring/monitoring.db\""
+    },
+    {
+      "state": "shutdown",
+      "error": "\"invalid mount config for type \"bind\": bind source path does not exist: /etc/dokploy/monitoring/monitoring.db\""
+    },
+    {
+      "state": "shutdown",
+      "error": "\"invalid mount config for type \"bind\": bind source path does not exist: /etc/dokploy/monitoring/monitoring.db\""
+    },
+    {
+      "state": "shutdown",
+      "error": "\"invalid mount config for type \"bind\": bind source path does not exist: /etc/dokploy/monitoring/monitoring.db\""
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].state": "string",
+    "$[].error": "string"
+  }
+}

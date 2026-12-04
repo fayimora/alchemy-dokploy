@@ -1,0 +1,16 @@
+{
+  "operation": "settings.readWebServerTraefikConfig",
+  "variant": "empty-host",
+  "method": "GET",
+  "path": "/api/settings.readWebServerTraefikConfig",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": null,
+  "fields": {
+    "$": "null"
+  }
+}

@@ -1,0 +1,117 @@
+{
+  "operation": "admin.setupMonitoring",
+  "variant": "first",
+  "method": "POST",
+  "path": "/api/admin.setupMonitoring",
+  "request": {
+    "metricsConfig": {
+      "server": {
+        "refreshRate": 30,
+        "port": 4500,
+        "token": "canary-<redacted>",
+        "urlCallback": "http://alchemy-test-risky-monitoring.invalid/api/trpc/notification.receiveNotification",
+        "retentionDays": 1,
+        "cronJob": "0 0 * * *",
+        "thresholds": {
+          "cpu": 0,
+          "memory": 0
+        }
+      },
+      "containers": {
+        "refreshRate": 30,
+        "services": {
+          "include": [],
+          "exclude": []
+        }
+      }
+    }
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1126,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.metricsConfig"
+  ],
+  "sample": {
+    "metricsConfig": {
+      "server": {
+        "port": 4500,
+        "type": "Dokploy",
+        "token": "canary-<redacted>",
+        "cronJob": "0 0 * * *",
+        "thresholds": {
+          "cpu": 0,
+          "memory": 0
+        },
+        "refreshRate": 30,
+        "urlCallback": "http://alchemy-test-risky-monitoring.invalid/api/trpc/notification.receiveNotification",
+        "retentionDays": 1
+      },
+      "containers": {
+        "services": {
+          "exclude": [],
+          "include": []
+        },
+        "refreshRate": 30
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.id": "string",
+    "$.serverIp": "string",
+    "$.certificateType": "string",
+    "$.https": "boolean",
+    "$.host": "string",
+    "$.letsEncryptEmail": "null",
+    "$.sshPrivateKey": "null",
+    "$.enableDockerCleanup": "boolean",
+    "$.logCleanupCron": "string",
+    "$.telemetryProviderIds": "array (empty)",
+    "$.vectorAgentOrganizationId": "null",
+    "$.metricsConfig": "object",
+    "$.metricsConfig.server": "object",
+    "$.metricsConfig.server.port": "number",
+    "$.metricsConfig.server.type": "string",
+    "$.metricsConfig.server.token": "string",
+    "$.metricsConfig.server.cronJob": "string",
+    "$.metricsConfig.server.thresholds": "object",
+    "$.metricsConfig.server.thresholds.cpu": "number",
+    "$.metricsConfig.server.thresholds.memory": "number",
+    "$.metricsConfig.server.refreshRate": "number",
+    "$.metricsConfig.server.urlCallback": "string",
+    "$.metricsConfig.server.retentionDays": "number",
+    "$.metricsConfig.containers": "object",
+    "$.metricsConfig.containers.services": "object",
+    "$.metricsConfig.containers.services.exclude": "array (empty)",
+    "$.metricsConfig.containers.services.include": "array (empty)",
+    "$.metricsConfig.containers.refreshRate": "number",
+    "$.whitelabelingConfig": "object",
+    "$.whitelabelingConfig.appName": "null",
+    "$.whitelabelingConfig.docsUrl": "null",
+    "$.whitelabelingConfig.logoUrl": "null",
+    "$.whitelabelingConfig.customCss": "null",
+    "$.whitelabelingConfig.metaTitle": "null",
+    "$.whitelabelingConfig.faviconUrl": "null",
+    "$.whitelabelingConfig.footerText": "null",
+    "$.whitelabelingConfig.supportUrl": "null",
+    "$.whitelabelingConfig.loginLogoUrl": "null",
+    "$.whitelabelingConfig.appDescription": "null",
+    "$.whitelabelingConfig.errorPageTitle": "null",
+    "$.whitelabelingConfig.errorPageDescription": "null",
+    "$.remoteServersOnly": "boolean",
+    "$.buildsConcurrency": "number",
+    "$.enforceSSO": "boolean",
+    "$.cleanupCacheApplications": "boolean",
+    "$.cleanupCacheOnPreviews": "boolean",
+    "$.cleanupCacheOnCompose": "boolean",
+    "$.createdAt": "string",
+    "$.updatedAt": "string"
+  }
+}

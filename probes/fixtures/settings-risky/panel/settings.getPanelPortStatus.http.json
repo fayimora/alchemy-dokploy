@@ -1,0 +1,31 @@
+{
+  "operation": "settings.getPanelPortStatus",
+  "variant": "http",
+  "method": "GET",
+  "path": "/api/settings.getPanelPortStatus",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 193,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.enabled",
+    "$.panelHost"
+  ],
+  "sample": {
+    "enabled": true,
+    "panelHost": "alchemy-test-risky-panel.invalid"
+  },
+  "fields": {
+    "$": "object",
+    "$.enabled": "boolean",
+    "$.panelHost": "string",
+    "$.accessedViaPanelHost": "boolean",
+    "$.recoveryCommand": "string"
+  }
+}

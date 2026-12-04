@@ -1,0 +1,76 @@
+{
+  "operation": "admin.setupMonitoring",
+  "variant": "fresh-defaults",
+  "method": "POST",
+  "path": "/api/admin.setupMonitoring",
+  "request": {
+    "metricsConfig": {
+      "server": {
+        "refreshRate": 60,
+        "port": 4500,
+        "token": "",
+        "urlCallback": "",
+        "retentionDays": 2,
+        "cronJob": "",
+        "thresholds": {
+          "cpu": 0,
+          "memory": 0
+        }
+      },
+      "containers": {
+        "refreshRate": 60,
+        "services": {
+          "include": [],
+          "exclude": []
+        }
+      }
+    }
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 563,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.data.zodError.fieldErrors"
+  ],
+  "sample": {
+    "message": "Input validation failed",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "admin.setupMonitoring",
+      "zodError": {
+        "fieldErrors": {
+          "metricsConfig": ["Invalid URL", "Too small: expected string to have >=1 characters"]
+        }
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "object",
+    "$.data.zodError.formErrors": "array (empty)",
+    "$.data.zodError.fieldErrors": "object",
+    "$.data.zodError.fieldErrors.metricsConfig": "array",
+    "$.data.zodError.fieldErrors.metricsConfig[]": "string",
+    "$.issues": "array",
+    "$.issues[]": "object",
+    "$.issues[].code": "string",
+    "$.issues[].format": "string",
+    "$.issues[].path": "array",
+    "$.issues[].path[]": "string",
+    "$.issues[].message": "string"
+  }
+}

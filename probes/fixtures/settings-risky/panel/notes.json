@@ -1,0 +1,74 @@
+{
+  "part": "panel",
+  "date": "2026-12-04",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "PANEL-1",
+      "claim": "`updateServerIp` stores any string as `serverIp` and answers the whole settings row, `sshPrivateKey` and the monitoring token included; it touches no file and restarts nothing, and writing the kept value back restores it exactly.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "A documentation address: 200 with an object with keys `id`, `serverIp`, `certificateType`, `https`, `host`, `letsEncryptEmail`, `sshPrivateKey`, `enableDockerCleanup`, `logCleanupCron`, `telemetryProviderIds`, `vectorAgentOrganizationId`, `metricsConfig`, `whitelabelingConfig`, `remoteServersOnly`, `buildsConcurrency`, `enforceSSO`, `cleanupCacheApplications`, `cleanupCacheOnPreviews`, `cleanupCacheOnCompose`, `createdAt`, `updatedAt` (`panel/settings.updateServerIp.made-up.json`); `getIp` then `192.0.2.10` (`panel/settings.getIp.made-up.json`); `user.get` 200, the panel port 200, Traefik 200 for `dokploy.docker.localhost` and 404 for an unknown host; Traefik's container the same: yes, started at the same time: yes. The kept address written back: 200 with an object (`panel/settings.updateServerIp.restore.json`); `getIp` equal to it: yes. From source the input is `z.object({ serverIp: z.string() })`, the handler answers `updateWebServerSettings`'s returned row, and `serverIp` feeds Better Auth's trusted origin `http://<ip>:3000`, the canonical origin when no host is set, template and preview domains, and the monitoring callback (`packages/server/src/lib/auth.ts`, `services/domain.ts`, `services/admin.ts`)."
+    },
+    {
+      "id": "PANEL-2",
+      "claim": "`assignDomainServer` with a host writes the row, then rewrites `dynamic/dokploy.yml` from it: the panel router's rule becomes `Host(<host>)` in place of `dokploy.docker.localhost`, so the fresh-install route stops; Traefik routes the new host to the panel within seconds without a restart, and the panel's own port keeps answering.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`host: null`: 400 `Input validation failed`, failing `host` (`panel/settings.assignDomainServer.null-host.json`). Host `alchemy-test-risky-panel.invalid`, certificate `none`, HTTPS off: 200 with an object after 0.1 s, the whole row (`panel/settings.assignDomainServer.http.json`). `dokploy.yml` then has routers `dokploy-router-app` with rules `` Host(`alchemy-test-risky-panel.invalid`) ``, web middlewares `[]`, secure TLS (absent) (`panel/settings.readWebServerTraefikConfig.http.json`). Traefik routed the new host to the panel after 0.4 s and answered 404 for `dokploy.docker.localhost` after 0.0 s; the panel port answered 200 and `user.get` 200; `traefik.yml` unchanged: yes; Traefik restarted: no. `getPanelPortStatus` panel host `alchemy-test-risky-panel.invalid` (`panel/settings.getPanelPortStatus.http.json`). `acme.json` unchanged. From source the handler refuses a changed host while port 3000 is not published, writes the row, then calls `updateServerTraefik` and `updateLetsEncryptEmail` without awaiting them, so a failed file write is only logged (`apps/dokploy/server/api/routers/settings.ts` `assignDomainServer`, `packages/server/src/utils/traefik/web-server.ts`)."
+    },
+    {
+      "id": "PANEL-3",
+      "claim": "With HTTPS on, the file gains `dokploy-router-app-secure` on `websecure` and the web router redirects to HTTPS; certificate `letsencrypt` adds `tls.certResolver: letsencrypt` to that router; an email rewrites `traefik.yml` through `yaml`, which applies only when Traefik restarts.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "HTTPS on, certificate `none`: 200 with an object (`panel/settings.assignDomainServer.https-none.json`); `dokploy.yml` has routers `dokploy-router-app`, `dokploy-router-app-secure` with rules `` Host(`alchemy-test-risky-panel.invalid`) ``, `` Host(`alchemy-test-risky-panel.invalid`) ``, web middlewares `[\"redirect-to-https\"]`, secure TLS (absent) (`panel/settings.readWebServerTraefikConfig.https-none.json`); plain HTTP to the host answered 301 to `https://alchemy-test-risky-panel.invalid/` after 1.4 s. `acme.json` before `3432 bytes, sha256 0c5ae593d07bd118`, after `3432 bytes, sha256 0c5ae593d07bd118`: the entry point `websecure` in the kept `traefik.yml` sets `certResolver: letsencrypt` for every router on it, so a router without TLS of its own still asks Let's Encrypt for a certificate, which it cannot get for `.invalid`. Certificate `letsencrypt` with an `.invalid` email: 200 with an object (`panel/settings.assignDomainServer.letsencrypt.json`); `dokploy.yml` has routers `dokploy-router-app`, `dokploy-router-app-secure` with rules `` Host(`alchemy-test-risky-panel.invalid`) ``, `` Host(`alchemy-test-risky-panel.invalid`) ``, web middlewares `[\"redirect-to-https\"]`, secure TLS `{\"certResolver\":\"letsencrypt\"}` (`panel/settings.readWebServerTraefikConfig.letsencrypt.json`); `traefik.yml` has email `alchemy-test-risky-acme@example.invalid`, the kept bytes: no, equal to the kept file once both are parsed apart from the email: yes (`panel/settings.readTraefikConfig.letsencrypt.json`); Traefik restarted: no. From source `updateLetsEncryptEmail` parses and `stringify`s the whole file, and Traefik reads `traefik.yml` only when it starts."
+    },
+    {
+      "id": "PANEL-4",
+      "claim": "There is no way back to a host of `null`: the nearest is `assignDomainServer` with host `\"\"`, HTTPS off, certificate `none` and email `null`, which deletes `dynamic/dokploy.yml` (so the fresh-install route goes too), after which `updateWebServerTraefikConfig` and `updateTraefikConfig` put the kept files back; the row keeps `host: \"\"`, which every reader treats like `null`. `acme.json` cannot be emptied again: the setters refuse an empty text.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Host `\"\"`: 200 with an object, host `\"\"`, HTTPS `false`, email `null` (`panel/settings.assignDomainServer.empty-host.json`); `readWebServerTraefikConfig` then no file (`panel/settings.readWebServerTraefikConfig.empty-host.json`); Traefik answered 404 for `dokploy.docker.localhost`, 404 for the moved host after 1.9 s, and the panel port 200. The kept `dokploy.yml`: 200 with `true` (`panel/settings.updateWebServerTraefikConfig.restore.json`); the kept `traefik.yml`: 200 with `true` (`panel/settings.updateTraefikConfig.restore.json`); the fresh-install route answered again after 1.6 s. The row then read host `\"\"`, HTTPS `false`, certificate `none`, email `null` (`panel/settings.getWebServerSettings.restored.json`). What still differs from the kept copy: `row.host`, `row.metricsConfig`, `acme.json`, `monitoring containers`. From source the input is `host: z.string()` and `updateServerTraefik` calls `removeTraefikConfig(\"dokploy\")` when the host is empty; Better Auth and `getPanelPortStatus` test the host for truth, so `\"\"` acts as `null`."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Panel identity",
+      "items": [
+        {
+          "topic": "What Traefik asked Let's Encrypt for",
+          "evidence": "With HTTPS on and certificate `none`, `acme.json` held resolver `letsencrypt`: account email `test@localhost.com`, key type (absent), a private key: yes, certificates none: Traefik registered an account with the email in the running `traefik.yml` and kept no certificate, since Let's Encrypt refuses `.invalid` names. From source `apiTraefikConfig` needs at least one character, so no setter writes the empty file back, and the kept copy holds only its size and hash."
+        },
+        {
+          "topic": "Another host",
+          "evidence": "200 with an object (`panel/settings.assignDomainServer.moved.json`); `dokploy.yml` has routers `dokploy-router-app`, `dokploy-router-app-secure` with rules `` Host(`alchemy-test-risky-panel-moved.invalid`) ``, `` Host(`alchemy-test-risky-panel-moved.invalid`) ``, web middlewares `[\"redirect-to-https\"]`, secure TLS `{\"certResolver\":\"letsencrypt\"}`; the new host redirected after 1.8 s and the old one answered 404 after 0.1 s. Both routers are rewritten in place."
+        },
+        {
+          "topic": "After the part",
+          "evidence": "`user.get` 200, the panel port 200, Traefik 200 for `dokploy.docker.localhost` and 404 for an unknown host; Traefik's container the same: yes, started at the same time: yes."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "docker.getContainersByAppNameMatch",
+    "project.all",
+    "settings.assignDomainServer",
+    "settings.getIp",
+    "settings.getPanelPortStatus",
+    "settings.getTraefikPorts",
+    "settings.getWebServerSettings",
+    "settings.haveActivateRequests",
+    "settings.haveTraefikDashboardPortEnabled",
+    "settings.readTraefikConfig",
+    "settings.readTraefikEnv",
+    "settings.readTraefikFile",
+    "settings.readWebServerTraefikConfig",
+    "settings.updateServerIp",
+    "settings.updateTraefikConfig",
+    "settings.updateWebServerTraefikConfig",
+    "tag.all"
+  ],
+  "cleanup": "The final sweep removed nothing; `project.all` then listed 0 and `tag.all` 0. What differs from the values kept before the first write: `row.host`, `row.metricsConfig`, `acme.json`, `monitoring containers`. The panel port answered 200, `user.get` 200, Traefik 200 for `dokploy.docker.localhost`."
+}

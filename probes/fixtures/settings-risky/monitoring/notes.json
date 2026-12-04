@@ -1,0 +1,67 @@
+{
+  "part": "monitoring",
+  "date": "2026-12-04",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "MON-1",
+      "claim": "`admin.setupMonitoring` stores the configuration on the settings row, then pulls the monitoring image and creates the Swarm service `dokploy-monitoring` (or updates it) before it answers with the whole row, token and `sshPrivateKey` included; the token is also in the service's `METRICS_CONFIG` environment variable, and both settings reads return it in plain text.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Monitoring containers before: `dokploy-monitoring.1.gsyyke0t2uonx3sdqj66742s9 running`, `dokploy-monitoring.1.kzpxgbxydg3bfrhyoga6yfahv exited`, `dokploy-monitoring.1.nt7968x2fhcx1j3lxe94olco1 exited`. 200 with an object after 0.9 s with keys `id`, `serverIp`, `certificateType`, `https`, `host`, `letsEncryptEmail`, `sshPrivateKey`, `enableDockerCleanup`, `logCleanupCron`, `telemetryProviderIds`, `vectorAgentOrganizationId`, `metricsConfig`, `whitelabelingConfig`, `remoteServersOnly`, `buildsConcurrency`, `enforceSSO`, `cleanupCacheApplications`, `cleanupCacheOnPreviews`, `cleanupCacheOnCompose`, `createdAt`, `updatedAt` (`monitoring/admin.setupMonitoring.first.json`); a task ran after 0.1 s later. The service: image `dokploy/monitoring:latest`, mounts /var/run/docker.sock on /var/run/docker.sock (read only), /sys on /host/sys (read only), /etc/os-release on /etc/os-release (read only), /proc on /host/proc (read only), /etc/dokploy/monitoring/monitoring.db on /app/monitoring.db, ports `4500->4500/host`, environment names `METRICS_CONFIG` (`monitoring/docker.getConfig.first.json`); `METRICS_CONFIG` holds the token: yes. `getWebServerSettings` returned the token sent: yes; `user.getMetricsToken`: yes. From source the image is `dokploy/monitoring:latest`, or `:canary` when `RELEASE_TAG` is not `latest`; the service publishes the configured port in host mode and mounts the Docker socket, `/sys`, `/proc`, `/etc/os-release` and `/etc/dokploy/monitoring/monitoring.db` (`packages/server/src/setup/monitoring-setup.ts` `setupWebMonitoring`)."
+    },
+    {
+      "id": "MON-2",
+      "claim": "A second `setupMonitoring` with other values replaces the whole configuration and updates the same service in place (same id, `ForceUpdate` one higher, new `METRICS_CONFIG`).",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "200 with an object (`monitoring/admin.setupMonitoring.second.json`); service id the same: yes, `ForceUpdate` `6` then `7` (`monitoring/docker.getConfig.second.json`); `METRICS_CONFIG` holds the new token and not the old: yes; the row's refresh rate `45`. From source `deployMonitoringService` updates the service when it exists and creates it otherwise."
+    },
+    {
+      "id": "MON-3",
+      "claim": "`cleanMonitoring` deletes the data directory, `monitoring.db` included, and leaves the service: a running task keeps running on the deleted file, but any task that starts afterwards is rejected (`bind source path does not exist`), so an update or restart after a clean leaves monitoring down until `setupMonitoring` runs again and recreates the file.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "With one task running, `cleanMonitoring` 200 with `true` (`monitoring/settings.cleanMonitoring.json`); 20 s later the service had the same id: yes, and the running container was the same: yes (`dokploy-monitoring.1.19kq50si2s0ksqjxm6p2rvud8 running`). `setupMonitoring` with another token 200 with an object, then at once `cleanMonitoring` 200 with `true`: a task ran again not within 60.0 s; the latest tasks `ready, Rejected, error \"invalid mount config for type \"bind\": bind source path does not exist: /etc/dokploy/monitoring/monitoring.db\"`, `shutdown, Rejected, error \"invalid mount config for type \"bind\": bind source path does not exist: /etc/dokploy/monitoring/monitoring.db\"`, `shutdown, Rejected, error \"invalid mount config for type \"bind\": bind source path does not exist: /etc/dokploy/monitoring/monitoring.db\"` (`monitoring/docker.getServiceContainersByAppName.after-clean.json`). From source `cleanMonitoring` is `recreateDirectory(MONITORING_PATH)`, and `setupWebMonitoring` runs `mkdir -p /etc/dokploy/monitoring && touch /etc/dokploy/monitoring/monitoring.db` before it deploys."
+    },
+    {
+      "id": "MON-4",
+      "claim": "Nothing removes local monitoring: no operation removes the `dokploy-monitoring` service, and the fresh defaults (empty callback and cron job) cannot be written back, so the configuration can only be overwritten with other values.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "The fresh-install values: 400 `Input validation failed`, failing `metricsConfig` (`monitoring/admin.setupMonitoring.fresh-defaults.json`). Operations that name monitoring: `admin.setupMonitoring`, `settings.cleanMonitoring`, `server.setupMonitoring`; none removes the service, and `server.setupMonitoring` is for remote servers. From source `apiUpdateWebServerMonitoring` requires `urlCallback` to be a URL and `cronJob` non-empty."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Monitoring",
+      "items": [
+        {
+          "topic": "What is left",
+          "evidence": "The nearest writable configuration (refresh 60, retention 2, a random token, an `.invalid` callback, cron `0 0 * * *`): 200 with an object (`monitoring/admin.setupMonitoring.nearest.json`); a monitoring container ran again after 5.4 s. What differs from the kept copy: `row.host`, `row.metricsConfig`, `acme.json`, `monitoring containers`. The `dokploy-monitoring` service stays until the instance is reinstalled or someone runs `docker service rm dokploy-monitoring` on the host."
+        },
+        {
+          "topic": "After the part",
+          "evidence": "`user.get` 200, the panel port 200, Traefik 200 for `dokploy.docker.localhost` and 404 for an unknown host; Traefik's container the same: yes, started at the same time: yes."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "admin.setupMonitoring",
+    "docker.getConfig",
+    "docker.getContainersByAppNameMatch",
+    "docker.getServiceContainersByAppName",
+    "project.all",
+    "settings.cleanMonitoring",
+    "settings.getTraefikPorts",
+    "settings.getWebServerSettings",
+    "settings.haveActivateRequests",
+    "settings.haveTraefikDashboardPortEnabled",
+    "settings.readTraefikEnv",
+    "settings.readTraefikFile",
+    "tag.all",
+    "user.getMetricsToken"
+  ],
+  "cleanup": "The final sweep removed nothing; `project.all` then listed 0 and `tag.all` 0. What differs from the values kept before the first write: `row.host`, `row.metricsConfig`, `acme.json`, `monitoring containers`. The panel port answered 200, `user.get` 200, Traefik 200 for `dokploy.docker.localhost`."
+}

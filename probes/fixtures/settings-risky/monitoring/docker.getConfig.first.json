@@ -1,0 +1,191 @@
+{
+  "operation": "docker.getConfig",
+  "variant": "first",
+  "method": "GET",
+  "path": "/api/docker.getConfig",
+  "request": {
+    "containerId": "dokploy-monitoring"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 3294,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.ID",
+    "$.Spec.Name",
+    "$.Spec.TaskTemplate.ContainerSpec.Image",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts",
+    "$.Spec.TaskTemplate.ForceUpdate",
+    "$.Spec.TaskTemplate.Placement",
+    "$.Spec.EndpointSpec.Ports"
+  ],
+  "sample": {
+    "ID": "58048f59p0dixvfexgagcr64n",
+    "Spec": {
+      "Name": "dokploy-monitoring",
+      "TaskTemplate": {
+        "ContainerSpec": {
+          "Image": "dokploy/monitoring:latest",
+          "Mounts": [
+            {
+              "Type": "bind",
+              "Source": "/var/run/docker.sock",
+              "Target": "/var/run/docker.sock",
+              "ReadOnly": true
+            },
+            {
+              "Type": "bind",
+              "Source": "/sys",
+              "Target": "/host/sys",
+              "ReadOnly": true
+            },
+            {
+              "Type": "bind",
+              "Source": "/etc/os-release",
+              "Target": "/etc/os-release",
+              "ReadOnly": true
+            },
+            {
+              "Type": "bind",
+              "Source": "/proc",
+              "Target": "/host/proc",
+              "ReadOnly": true
+            },
+            {
+              "Type": "bind",
+              "Source": "/etc/dokploy/monitoring/monitoring.db",
+              "Target": "/app/monitoring.db"
+            }
+          ]
+        },
+        "ForceUpdate": 6,
+        "Placement": {
+          "Constraints": ["node.role==manager"]
+        }
+      },
+      "EndpointSpec": {
+        "Ports": [
+          {
+            "Protocol": "tcp",
+            "TargetPort": 4500,
+            "PublishedPort": 4500,
+            "PublishMode": "host"
+          }
+        ]
+      }
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.ID": "string",
+    "$.Version": "object",
+    "$.Version.Index": "number",
+    "$.CreatedAt": "string",
+    "$.UpdatedAt": "string",
+    "$.Spec": "object",
+    "$.Spec.Name": "string",
+    "$.Spec.Labels": "object",
+    "$.Spec.TaskTemplate": "object",
+    "$.Spec.TaskTemplate.ContainerSpec": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Image": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Env": "array",
+    "$.Spec.TaskTemplate.ContainerSpec.Env[]": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts": "array",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[]": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].Type": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].Source": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].Target": "string",
+    "$.Spec.TaskTemplate.ContainerSpec.Mounts[].ReadOnly": "boolean",
+    "$.Spec.TaskTemplate.ContainerSpec.StopGracePeriod": "number",
+    "$.Spec.TaskTemplate.ContainerSpec.DNSConfig": "object",
+    "$.Spec.TaskTemplate.ContainerSpec.Isolation": "string",
+    "$.Spec.TaskTemplate.Resources": "object",
+    "$.Spec.TaskTemplate.RestartPolicy": "object",
+    "$.Spec.TaskTemplate.RestartPolicy.Condition": "string",
+    "$.Spec.TaskTemplate.RestartPolicy.Delay": "number",
+    "$.Spec.TaskTemplate.RestartPolicy.MaxAttempts": "number",
+    "$.Spec.TaskTemplate.Placement": "object",
+    "$.Spec.TaskTemplate.Placement.Constraints": "array",
+    "$.Spec.TaskTemplate.Placement.Constraints[]": "string",
+    "$.Spec.TaskTemplate.ForceUpdate": "number",
+    "$.Spec.TaskTemplate.Runtime": "string",
+    "$.Spec.Mode": "object",
+    "$.Spec.Mode.Replicated": "object",
+    "$.Spec.Mode.Replicated.Replicas": "number",
+    "$.Spec.UpdateConfig": "object",
+    "$.Spec.UpdateConfig.Parallelism": "number",
+    "$.Spec.UpdateConfig.FailureAction": "string",
+    "$.Spec.UpdateConfig.Monitor": "number",
+    "$.Spec.UpdateConfig.MaxFailureRatio": "number",
+    "$.Spec.UpdateConfig.Order": "string",
+    "$.Spec.RollbackConfig": "object",
+    "$.Spec.RollbackConfig.Parallelism": "number",
+    "$.Spec.RollbackConfig.FailureAction": "string",
+    "$.Spec.RollbackConfig.Monitor": "number",
+    "$.Spec.RollbackConfig.MaxFailureRatio": "number",
+    "$.Spec.RollbackConfig.Order": "string",
+    "$.Spec.EndpointSpec": "object",
+    "$.Spec.EndpointSpec.Mode": "string",
+    "$.Spec.EndpointSpec.Ports": "array",
+    "$.Spec.EndpointSpec.Ports[]": "object",
+    "$.Spec.EndpointSpec.Ports[].Protocol": "string",
+    "$.Spec.EndpointSpec.Ports[].TargetPort": "number",
+    "$.Spec.EndpointSpec.Ports[].PublishedPort": "number",
+    "$.Spec.EndpointSpec.Ports[].PublishMode": "string",
+    "$.PreviousSpec": "object",
+    "$.PreviousSpec.Name": "string",
+    "$.PreviousSpec.Labels": "object",
+    "$.PreviousSpec.TaskTemplate": "object",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec": "object",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Image": "string",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Env": "array",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Env[]": "string",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Mounts": "array",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Mounts[]": "object",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Mounts[].Type": "string",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Mounts[].Source": "string",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Mounts[].Target": "string",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Mounts[].ReadOnly": "boolean",
+    "$.PreviousSpec.TaskTemplate.ContainerSpec.Isolation": "string",
+    "$.PreviousSpec.TaskTemplate.Placement": "object",
+    "$.PreviousSpec.TaskTemplate.Placement.Constraints": "array",
+    "$.PreviousSpec.TaskTemplate.Placement.Constraints[]": "string",
+    "$.PreviousSpec.TaskTemplate.ForceUpdate": "number",
+    "$.PreviousSpec.TaskTemplate.Runtime": "string",
+    "$.PreviousSpec.Mode": "object",
+    "$.PreviousSpec.Mode.Replicated": "object",
+    "$.PreviousSpec.Mode.Replicated.Replicas": "number",
+    "$.PreviousSpec.EndpointSpec": "object",
+    "$.PreviousSpec.EndpointSpec.Mode": "string",
+    "$.PreviousSpec.EndpointSpec.Ports": "array",
+    "$.PreviousSpec.EndpointSpec.Ports[]": "object",
+    "$.PreviousSpec.EndpointSpec.Ports[].Protocol": "string",
+    "$.PreviousSpec.EndpointSpec.Ports[].TargetPort": "number",
+    "$.PreviousSpec.EndpointSpec.Ports[].PublishedPort": "number",
+    "$.PreviousSpec.EndpointSpec.Ports[].PublishMode": "string",
+    "$.Endpoint": "object",
+    "$.Endpoint.Spec": "object",
+    "$.Endpoint.Spec.Mode": "string",
+    "$.Endpoint.Spec.Ports": "array",
+    "$.Endpoint.Spec.Ports[]": "object",
+    "$.Endpoint.Spec.Ports[].Protocol": "string",
+    "$.Endpoint.Spec.Ports[].TargetPort": "number",
+    "$.Endpoint.Spec.Ports[].PublishedPort": "number",
+    "$.Endpoint.Spec.Ports[].PublishMode": "string",
+    "$.Endpoint.Ports": "array",
+    "$.Endpoint.Ports[]": "object",
+    "$.Endpoint.Ports[].Protocol": "string",
+    "$.Endpoint.Ports[].TargetPort": "number",
+    "$.Endpoint.Ports[].PublishedPort": "number",
+    "$.Endpoint.Ports[].PublishMode": "string",
+    "$.UpdateStatus": "object",
+    "$.UpdateStatus.State": "string",
+    "$.UpdateStatus.StartedAt": "string",
+    "$.UpdateStatus.Message": "string"
+  }
+}
