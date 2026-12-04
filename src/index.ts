@@ -441,6 +441,7 @@ export {
   ServerRegistrationChanged,
   ServerRenameUnsupported,
   ServerRepairNeedsDeploy,
+  ServerSshKeyNotFound,
   ServerTypeChanged,
   ServerUnusable,
   ServerWriteNotApplied,
@@ -450,6 +451,7 @@ export {
   type ServerRequirement,
 } from "./Server.ts";
 export {
+  ServerAccessDenied,
   ServerHasServices,
   ServerInputRefused,
   ServerNotFound,

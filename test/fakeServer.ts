@@ -8,9 +8,11 @@ export { lost, type Intercept };
 
 // A Dokploy instance that keeps servers, and the SSH keys they use, in
 // memory, and answers as Dokploy v0.31.4 does (`probes/fixtures/deps-a/server/`,
-// `routers/server.ts`, `routers/cluster.ts`, `setup/server-validate.ts`).
-// What `server.validate` and `cluster.getNodes` answer comes from the host
-// at the row's address, which a test sets up. Every answer that holds a
+// `routers/server.ts`, `routers/cluster.ts`, `routers/docker.ts`,
+// `setup/server-validate.ts`). What `server.validate`, `cluster.getNodes`
+// and the container listing answer comes from the host at the row's
+// address, which a test sets up. A test can hide a row from the API key, as
+// Dokploy hides a server a member was not given. Every answer that holds a
 // server row carries {@link SERVER_CANARY} as its metrics token and setup
 // command. Every request is recorded.
 
@@ -46,6 +48,12 @@ export interface NodeRecord {
   Status: { State: string };
 }
 
+/** A container as `docker ps -a` lists it. */
+export interface ContainerRecord {
+  name: string;
+  state: string;
+}
+
 /** The machine at an address, as Dokploy finds it over SSH. */
 export interface HostRecord {
   /** How SSH ends: it works, it cannot connect, or the key is refused. */
@@ -54,9 +62,14 @@ export interface HostRecord {
   swarm: boolean;
   network: boolean;
   directory: boolean;
+  /** Whether a container or service named `dokploy-traefik` names an image, running or not. */
   traefik: boolean;
   nodes: Array<NodeRecord>;
+  containers: Array<ContainerRecord>;
 }
+
+/** Traefik's container, as Dokploy's setup starts it. */
+export const traefik = (state = "running"): ContainerRecord => ({ name: "dokploy-traefik", state });
 
 /** A node as a set-up host's Swarm has one. */
 export const node = (ID: string, change: Partial<NodeRecord> = {}): NodeRecord => ({
@@ -75,6 +88,7 @@ export const readyHost = (nodeId = "node-1"): HostRecord => ({
   directory: true,
   traefik: true,
   nodes: [node(nodeId)],
+  containers: [traefik()],
 });
 
 /** A bare host: SSH works, and nothing else is installed. */
@@ -86,6 +100,7 @@ export const bareHost = (): HostRecord => ({
   directory: false,
   traefik: false,
   nodes: [],
+  containers: [],
 });
 
 // `apiCreateServer` and `apiUpdateServer` in `db/schema/server.ts`: every
@@ -103,6 +118,10 @@ const invalidRegistration = (body: any) =>
 export const fakeServer = () => {
   const servers = new Map<string, ServerRecord>();
   const hosts = new Map<string, HostRecord>();
+  /** The servers `server.all` leaves out and `server.one` refuses, as for a member not given them. */
+  const hidden = new Set<string>();
+  /** What Dokploy deletes with a server, by its id: certificates and schedules. */
+  const dependents = new Map<string, Array<string>>();
   const intercepts: Record<string, Intercept> = {};
   const state = { ids: 0 };
 
@@ -114,6 +133,9 @@ export const fakeServer = () => {
   });
 
   const one = (serverId: string | null) => (serverId === null ? undefined : servers.get(serverId));
+
+  const visible = (row: ServerRecord) =>
+    row.organizationId === "org-1" && !hidden.has(row.serverId);
 
   const hostOf = (row: ServerRecord) => hosts.get(row.ipAddress) ?? bareHost();
 
@@ -145,10 +167,20 @@ export const fakeServer = () => {
     "server.all": () =>
       ok(
         [...servers.values()]
-          .filter((row) => row.organizationId === "org-1")
+          .filter(visible)
           .reverse()
           .map((row) => ({ ...answer(row), totalSum: 0 })),
       ),
+    "server.one": (_body, url) => {
+      const row = one(url.searchParams.get("serverId"));
+      if (row === undefined) return refusal("server.one", 404, "Server not found");
+      if (!visible(row)) {
+        const data = { code: "UNAUTHORIZED", httpStatus: 401, path: "server.one" };
+        const message = "You are not authorized to access this server";
+        return { status: 401, body: { message, code: "UNAUTHORIZED", data } };
+      }
+      return ok({ ...answer(row), sshKey: null, deployments: [] });
+    },
     "server.update": (body) => {
       const row = one(body?.serverId ?? null);
       if (row === undefined) return refusal("server.update", 404, "Server not found");
@@ -171,6 +203,7 @@ export const fakeServer = () => {
         );
       }
       servers.delete(row.serverId);
+      dependents.delete(row.serverId);
       return ok({ ...answer(row), deployments: [], vectorAgentRemovalWarning: undefined });
     },
     "server.validate": (_body, url) => {
@@ -217,6 +250,24 @@ export const fakeServer = () => {
       }
       return ok(hostOf(row).nodes.map((item) => ({ ...item, Version: { Index: 1 } })));
     },
+    // `docker ps -a | grep '^.*Name: <appName>'` over SSH; `[]` on any error.
+    "docker.getContainersByAppNameMatch": (_body, url) => {
+      const row = one(url.searchParams.get("serverId"));
+      if (row === undefined)
+        return refusal("docker.getContainersByAppNameMatch", 404, "Server not found");
+      const host = hostOf(row);
+      if (row.sshKeyId === null || host.ssh !== "ok") return ok([]);
+      const appName = url.searchParams.get("appName") ?? "";
+      return ok(
+        host.containers
+          .filter((container) => container.name.startsWith(appName))
+          .map((container, index) => ({
+            containerId: `c${index}`,
+            ...container,
+            status: container.state === "running" ? "Up 2 hours" : "Exited (0) 1 hour ago",
+          })),
+      );
+    },
   };
 
   const fake = fakeSshKey(intercepted(real, intercepts));
@@ -250,11 +301,23 @@ export const fakeServer = () => {
     fake.reset();
     servers.clear();
     hosts.clear();
+    hidden.clear();
+    dependents.clear();
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     state.ids = 0;
   };
 
-  return { ...fake, servers, hosts, serverIntercepts: intercepts, addServer, serverWrites, reset };
+  return {
+    ...fake,
+    servers,
+    hosts,
+    hidden,
+    dependents,
+    serverIntercepts: intercepts,
+    addServer,
+    serverWrites,
+    reset,
+  };
 };
 
 export type FakeServer = ReturnType<typeof fakeServer>;

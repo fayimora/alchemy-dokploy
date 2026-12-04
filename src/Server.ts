@@ -11,11 +11,13 @@ import * as ServerApi from "./api/server.ts";
 import * as SshKeyApi from "./api/sshKey.ts";
 import { ObjectGone } from "./internal/Gone.ts";
 import type { Owner } from "./internal/ProjectMarker.ts";
+import { requireFullView } from "./internal/References.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import {
   checkpointAttributes,
   failGone,
   refuseTypeChange,
+  stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -31,7 +33,10 @@ export interface ServerProps {
    * new host without moving anything.
    */
   ipAddress: string;
-  /** The `Dokploy.SshKey` Dokploy connects with. Fixed once the server is registered. */
+  /**
+   * The id of the `Dokploy.SshKey` Dokploy connects with: letters, digits,
+   * `_` and `-`. Fixed once the server is registered.
+   */
   sshKeyId: string;
   /** The SSH port. Default 22. Fixed once the server is registered. */
   port?: number;
@@ -44,14 +49,16 @@ export interface ServerProps {
   name?: string;
   /**
    * What a create requires of the host. `verify`, the default and only
-   * value, requires that Dokploy's check passes and that the host runs one
-   * Swarm node. The provider never runs Dokploy's install script.
+   * value, requires that Dokploy's check passes, that the host runs one
+   * Swarm node and that Traefik's container runs. The provider never runs
+   * Dokploy's install script.
    */
   setup?: "verify";
   /**
    * Whether Dokploy prunes unused images, stopped containers and build
    * cache on the host every night. Default `false`, so the disk fills
-   * unless something else cleans it. Fixed once the server is registered.
+   * unless something else cleans it. It is turned on only once the host
+   * passes verification. Fixed once the server is registered.
    */
   dockerCleanup?: boolean;
 }
@@ -68,7 +75,7 @@ export interface ServerAttributes {
    * Another id means another Swarm, and so maybe another machine.
    */
   nodeId: string;
-  /** The cleanup flag the registration was created with; Dokploy's value for a lookup. */
+  /** The declared cleanup flag; Dokploy's value for a lookup. */
   dockerCleanup: boolean;
   /** The Dokploy instance and organization the server is registered in. */
   target: TargetStamp;
@@ -92,8 +99,11 @@ type Fixed = Pick<ServerAttributes, FixedField>;
 /**
  * What state holds from right before the create is sent until the host
  * passes verification: the token the create puts in `description`, the
- * fields it was sent with and, once the row is found, its id. A row with
- * no node id recorded has never passed verification.
+ * declared fields and, once the row is known, its id. A row with no node
+ * id recorded has never passed verification. `refused`: Dokploy refused
+ * the create with this token and no row holds it, so it may be sent again.
+ * Without it, a create may have been sent, and none is sent again until a
+ * row holding the token is found.
  */
 interface ServerAttempt extends Fixed {
   readonly attempt: string;
@@ -102,6 +112,7 @@ interface ServerAttempt extends Fixed {
   readonly name?: string;
   readonly nodeId?: undefined;
   readonly markerValue?: undefined;
+  readonly refused?: true;
 }
 
 type Recorded = ServerAttributes | ServerAttempt;
@@ -122,8 +133,9 @@ export type Server = Resource<
  * A server Dokploy deploys to over SSH, registered in the organization.
  * The host must already run what Dokploy needs: Docker, a Swarm of one
  * node, the `dokploy-network` overlay, `/etc/dokploy` and Traefik. A create
- * checks that with Dokploy's own check and the host's Swarm nodes, and
- * fails naming what is missing.
+ * checks that with Dokploy's own check, the host's Swarm nodes and its
+ * containers, and fails naming what is missing. A registration that fails
+ * is kept and checked again on the next deploy, never removed.
  *
  * Ownership is the row's `description`, which holds the marker. Destroy
  * forgets the registration and leaves the row in Dokploy. Not yet tested
@@ -149,6 +161,19 @@ export class ServerInvalidProps extends Data.TaggedError("Dokploy.ServerInvalidP
 }> {
   override get message() {
     return `The ${this.field} prop of a Dokploy Server ${this.reason} Nothing was written.`;
+  }
+}
+
+/**
+ * The `sshKeyId` prop names no SSH key of the organization. Nothing was
+ * written. The value is left out, since it may be something other than an
+ * id.
+ */
+export class ServerSshKeyNotFound extends Data.TaggedError("Dokploy.ServerSshKeyNotFound")<
+  Record<never, never>
+> {
+  override get message() {
+    return "The sshKeyId prop of a Dokploy Server names no SSH key of this organization. Nothing was written. Pass the sshKeyId attribute of a Dokploy.SshKey.";
   }
 }
 
@@ -207,22 +232,20 @@ const REQUIREMENT_NAMES: Record<ServerRequirement, string> = {
   swarm: "an active Docker Swarm",
   network: "the dokploy-network overlay network",
   directory: "the /etc/dokploy directory",
-  traefik: "Traefik, as an image named dokploy-traefik",
+  traefik: "a running dokploy-traefik container",
   node: "exactly one Swarm node, a ready and active manager",
 };
 
 /**
  * The host did not pass verification: Dokploy could not reach it over
  * SSH, the host refused the key, or it lacks what a deploy server needs.
- * A registration that never passed is removed, unless Dokploy refused.
+ * The registration is kept, and the next deploy checks the same server.
  */
 export class ServerNotVerified extends Data.TaggedError("Dokploy.ServerNotVerified")<{
   readonly serverId: string;
   readonly reason: "connection" | "authentication" | "requirements";
   /** What the host lacks, for `requirements`. */
   readonly missing: ReadonlyArray<ServerRequirement>;
-  /** Whether the registration is still in Dokploy. */
-  readonly registration: "removed" | "kept";
 }> {
   override get message() {
     const why = {
@@ -232,11 +255,7 @@ export class ServerNotVerified extends Data.TaggedError("Dokploy.ServerNotVerifi
         "it refused Dokploy's SSH key. Authorize the key's public half for the server's user",
       requirements: `it lacks ${this.missing.map((item) => REQUIREMENT_NAMES[item]).join(", ")}. Set the host up for Dokploy`,
     }[this.reason];
-    const after =
-      this.registration === "removed"
-        ? "Its registration never passed verification, so it was removed. Deploy again once the host is ready."
-        : "The registration was kept, and the next deploy checks it again.";
-    return `Dokploy server ${this.serverId} did not pass verification: ${why}. ${after}`;
+    return `Dokploy server ${this.serverId} did not pass verification: ${why}. The registration was kept, and the next deploy checks it again.`;
   }
 }
 
@@ -255,12 +274,16 @@ export class ServerNodeChanged extends Data.TaggedError("Dokploy.ServerNodeChang
   }
 }
 
-/** More than one server holds this resource's create token, so none is claimed. */
+/**
+ * More than one server holds this resource's create token, so none is
+ * claimed, or one besides the server this resource registered does.
+ * Nothing was changed.
+ */
 export class ServerOwnershipAmbiguous extends Data.TaggedError("Dokploy.ServerOwnershipAmbiguous")<{
   readonly serverIds: ReadonlyArray<string>;
 }> {
   override get message() {
-    return `Several Dokploy servers hold this resource's create token: ${this.serverIds.join(", ")}. Remove the extra ones in the dashboard and deploy again.`;
+    return `Several Dokploy servers hold this resource's create token: ${this.serverIds.join(", ")}. Nothing was changed. Remove the ones that are not this resource's in the dashboard and deploy again.`;
   }
 }
 
@@ -273,12 +296,18 @@ export class ServerOwnershipChanged extends Data.TaggedError("Dokploy.ServerOwne
   }
 }
 
-/** The create was sent, and no server holds its token. */
+/**
+ * A create may have been sent, its answer was lost, and no server holds
+ * its token. Nothing is sent again while that is so, since the first
+ * create may still insert its row.
+ */
 export class ServerCreateUnconfirmed extends Data.TaggedError("Dokploy.ServerCreateUnconfirmed")<{
   readonly fqn: string;
+  /** The `description` the create sent, which its row holds. */
+  readonly description: string;
 }> {
   override get message() {
-    return `The answer to the create of Dokploy server ${this.fqn} was lost, and no server holds its token yet. Deploy again: it looks for the token before it creates another.`;
+    return `The create of Dokploy server ${this.fqn} may have been sent, and no server's description is ${this.description}. Nothing was sent again. Deploy again later: a server holding it is claimed. If none ever appears, remove the declaration and deploy, which forgets the attempt, then declare the server again.`;
   }
 }
 
@@ -343,6 +372,9 @@ const invalid = (field: string, reason: string) => new ServerInvalidProps({ fiel
 
 const BLANK = /\s/;
 
+/** What a Dokploy id looks like: a nanoid, `[A-Za-z0-9_-]`, 21 characters by default. */
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+
 /** Check the props and fill in the defaults. Nothing is read or written. */
 const checkProps = Effect.fn(function* (props: unknown) {
   if (!isRecord(props)) return yield* invalid("props", "must be an object.");
@@ -356,7 +388,13 @@ const checkProps = Effect.fn(function* (props: unknown) {
   if (!isText(ipAddress) || BLANK.test(ipAddress) || ipAddress.length > 253) {
     return yield* invalid("ipAddress", "must be an address or host name, without blanks.");
   }
-  if (!isText(sshKeyId)) return yield* invalid("sshKeyId", "must be a Dokploy SSH key id.");
+  // The value is never repeated: a wrong wiring could pass key material.
+  if (typeof sshKeyId !== "string" || !ID.test(sshKeyId)) {
+    return yield* invalid(
+      "sshKeyId",
+      "must be a Dokploy SSH key id: 1 to 64 letters, digits, _ or -. Pass the sshKeyId attribute of a Dokploy.SshKey.",
+    );
+  }
   if (
     port !== undefined &&
     !(Number.isInteger(port) && (port as number) >= 1 && (port as number) <= 65_535)
@@ -401,13 +439,26 @@ const currentOwner = Effect.fn(function* (logicalId: string) {
   return { stack: stack.name, stage, logicalId } satisfies Owner;
 });
 
-/** The server's row from `server.all`, or `undefined`. */
-const findServer = (serverId: string) =>
-  Effect.map(ServerApi.rows(), (rows) => rows.find((row) => row.serverId === serverId));
+/**
+ * The server's row, or `undefined` once Dokploy has no server with the id.
+ * `server.all` lists only the servers the API key may see, so a row it
+ * leaves out is read with `server.one`, which tells a deleted server from
+ * one the key may not see: that fails with `ServerAccessDenied`.
+ */
+const readServer = Effect.fn(function* (
+  serverId: string,
+  listed?: ReadonlyArray<ServerApi.ServerRow>,
+) {
+  const row = (listed ?? (yield* ServerApi.rows())).find((item) => item.serverId === serverId);
+  if (row !== undefined) return row;
+  return yield* ServerApi.one(serverId).pipe(
+    Effect.catchTag("Dokploy.ServerNotFound", () => Effect.succeed(undefined)),
+  );
+});
 
 /** Whether the server exists, read once per deploy plan and its apply. */
 const serverExists = (recorded: Registered) =>
-  Effect.map(findServer(recorded.serverId), (row) => row !== undefined).pipe(
+  Effect.map(readServer(recorded.serverId), (row) => row !== undefined).pipe(
     cached(
       JSON.stringify([
         "exists",
@@ -420,16 +471,32 @@ const serverExists = (recorded: Registered) =>
     ),
   );
 
+/** The rows of `rows` that hold the create token `attempt`. */
+const holdingToken = (rows: ReadonlyArray<ServerApi.ServerRow>, attempt: string) =>
+  rows.filter((row) => row.description === attemptDescription(attempt));
+
 /** The server an interrupted create made: the one row holding the token. */
-const findAttempt = Effect.fn(function* (attempt: string | undefined) {
-  if (attempt === undefined) return undefined;
-  const description = attemptDescription(attempt);
-  const found = (yield* ServerApi.rows()).filter((row) => row.description === description);
+const findAttempt = Effect.fn(function* (attempt: string) {
+  const found = holdingToken(yield* ServerApi.rows(), attempt);
   if (found.length > 1) {
     return yield* new ServerOwnershipAmbiguous({ serverIds: found.map((row) => row.serverId) });
   }
   return found[0];
 });
+
+/**
+ * Fail when a server other than the registered one holds the create token:
+ * a create that landed after its row was claimed.
+ */
+const refuseStrays = (rows: ReadonlyArray<ServerApi.ServerRow>, registered: Registered) => {
+  if (registered.attempt === undefined) return Effect.void;
+  const others = holdingToken(rows, registered.attempt)
+    .map((row) => row.serverId)
+    .filter((serverId) => serverId !== registered.serverId);
+  return others.length === 0
+    ? Effect.void
+    : Effect.fail(new ServerOwnershipAmbiguous({ serverIds: [registered.serverId, ...others] }));
+};
 
 /**
  * Whether the row's description is this resource's witness: the marker
@@ -462,6 +529,21 @@ const unusable = (live: ServerApi.ServerRow) =>
       : live.sshKeyId === null
         ? ("keyless" as const)
         : undefined;
+
+/**
+ * Fail unless the live row still holds this resource's witness, the
+ * registration recorded, and is usable. Reads nothing.
+ */
+const checkRow = (live: ServerApi.ServerRow, recorded: Registered, expected: string) => {
+  const { serverId } = live;
+  if (!witnessed(live.description, recorded, expected)) {
+    return Effect.fail(new ServerOwnershipChanged({ serverId }));
+  }
+  const fields = registrationChanges(live, recorded);
+  if (fields.length > 0) return Effect.fail(new ServerRegistrationChanged({ serverId, fields }));
+  const reason = unusable(live);
+  return reason === undefined ? Effect.void : Effect.fail(new ServerUnusable({ serverId, reason }));
+};
 
 /**
  * What the host lacks for deploys, by Dokploy's check. A host without
@@ -503,9 +585,9 @@ type Verification =
     };
 
 /**
- * Check the host with Dokploy's own check, then its Swarm nodes. Neither
- * changes anything on the host. Dokploy's Traefik check finds an image,
- * not a running container.
+ * Check the host with Dokploy's own check, then its Swarm nodes, then that
+ * Traefik's container runs: Dokploy's check finds a stopped one too. None
+ * of them changes anything on the host.
  */
 const verifyHost = Effect.fn(function* (serverId: string) {
   const report = yield* ServerApi.validate(serverId).pipe(
@@ -519,25 +601,13 @@ const verifyHost = Effect.fn(function* (serverId: string) {
     return { _tag: "Failed", reason: "requirements", missing } satisfies Verification;
   }
   const nodeId = yield* singleNode(serverId);
-  return nodeId === undefined
-    ? ({ _tag: "Failed", reason: "requirements", missing: ["node"] } satisfies Verification)
-    : ({ _tag: "Verified", nodeId } satisfies Verification);
-});
-
-/**
- * Remove a registration that never passed verification, and read it gone.
- * Dokploy's removal also removes its Vector and cAdvisor services and the
- * Vector directory from the host over SSH, and goes on when it cannot.
- * Dokploy refuses while a workload row is on it. Returns whether it is
- * gone; a refusal or a failed request keeps it for the next deploy.
- */
-const unregisterUnverified = Effect.fn(function* (serverId: string) {
-  yield* (yield* Target).assertDeletable;
-  const sent = yield* Effect.result(
-    ServerApi.remove(serverId).pipe(Effect.catchTag("Dokploy.ServerNotFound", () => Effect.void)),
-  );
-  if (Result.isFailure(sent)) return false;
-  return (yield* findServer(serverId)) === undefined;
+  if (nodeId === undefined) {
+    return { _tag: "Failed", reason: "requirements", missing: ["node"] } satisfies Verification;
+  }
+  if (!(yield* ServerApi.traefikRunning(serverId))) {
+    return { _tag: "Failed", reason: "requirements", missing: ["traefik"] } satisfies Verification;
+  }
+  return { _tag: "Verified", nodeId } satisfies Verification;
 });
 
 /** The attributes of a verified server. */
@@ -563,6 +633,27 @@ const toAttributes = (
   ...(extra.markerValue === undefined ? {} : { markerValue: extra.markerValue }),
   ...(extra.attempt === undefined ? {} : { attempt: extra.attempt }),
 });
+
+/** The fields of the declared registration the row read back does not hold. */
+const unapplied = (after: ServerApi.ServerRow, sent: ServerApi.Registration) =>
+  (
+    [
+      "name",
+      "description",
+      "ipAddress",
+      "port",
+      "username",
+      "sshKeyId",
+      "serverType",
+      "enableDockerCleanup",
+    ] as const
+  ).filter((field) => after[field] !== sent[field]);
+
+/**
+ * Dokploy answered the create with a refusal, so its handler ended; with
+ * no row holding the token, it inserted nothing.
+ */
+const REFUSALS: ReadonlyArray<string> = ["BadRequest", "NotFound", "Unauthorized", "Forbidden"];
 
 const UPDATE = { action: "update" } as const;
 
@@ -593,14 +684,17 @@ export const ServerProvider = () =>
         return registered.nodeId === undefined ? UPDATE : ({ action: "replace" } as const);
       }
       if (registered.nodeId === undefined || registered.markerValue === undefined) return UPDATE;
-      const live = yield* findServer(registered.serverId);
+      const rows = yield* ServerApi.rows();
+      const live = yield* readServer(registered.serverId, rows);
+      if (live === undefined) return UPDATE;
+      // Unchanged props still need the row to be the one registered.
+      yield* checkRow(live, registered, registered.markerValue);
+      yield* refuseStrays(rows, registered);
       const name = desired.name ?? registered.name;
-      return live === undefined || live.name !== name || live.description !== registered.markerValue
-        ? UPDATE
-        : undefined;
+      return live.name !== name ? UPDATE : undefined;
     }),
 
-    read: Effect.fn(function* ({ fqn, output, previous }) {
+    read: Effect.fn(function* ({ fqn, olds, output, previous }) {
       yield* refuseRename(fqn, (formerFqns) => new ServerRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, TYPE, ServerTypeChanged);
       const target = yield* Target;
@@ -608,10 +702,22 @@ export const ServerProvider = () =>
       if (previous !== undefined) yield* target.bind(previous.target);
       const recorded = output as Recorded | undefined;
       yield* target.bind(recorded?.target);
+      if (recorded === undefined) {
+        // With no state row, the engine admits a fresh declaration before
+        // it records its props, so props known now are checked first.
+        if (
+          previous === undefined &&
+          isResolved(olds) &&
+          (yield* stateRow(fqn, TYPE)) === undefined
+        ) {
+          yield* checkProps(olds);
+        }
+        return undefined;
+      }
       // A create is sent only once its token is in state, so a row without
       // attributes sent nothing, and no server is claimed by its name.
-      if (recorded?.serverId === undefined) return output;
-      const live = yield* findServer(recorded.serverId);
+      if (recorded.serverId === undefined) return output;
+      const live = yield* readServer(recorded.serverId);
       if (live === undefined) return undefined;
       const expected = workloadMarker(yield* currentOwner(fqn), "created", live.serverId);
       if (!witnessed(live.description, recorded, expected)) {
@@ -629,7 +735,7 @@ export const ServerProvider = () =>
      */
     lookup: Effect.fn(function* ({ serverId }) {
       const stamp = yield* (yield* Target).bind();
-      const live = yield* findServer(serverId);
+      const live = yield* readServer(serverId);
       if (live === undefined) return undefined;
       const reason = unusable(live);
       if (reason !== undefined) return yield* new ServerUnusable({ serverId, reason });
@@ -639,7 +745,6 @@ export const ServerProvider = () =>
           serverId,
           reason: "requirements",
           missing: ["node"],
-          registration: "kept",
         });
       }
       const fixed = {
@@ -666,6 +771,9 @@ export const ServerProvider = () =>
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
       yield* target.assertWritable;
+      // A create, a search for its token and a search for rows a late
+      // create left all need every server of the organization listed.
+      yield* requireFullView();
       const owner = yield* currentOwner(fqn);
       const name = desired.name ?? (yield* createPhysicalName({ id, instanceId }));
       const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
@@ -673,12 +781,21 @@ export const ServerProvider = () =>
       let current: Registered | undefined =
         recorded?.serverId === undefined ? undefined : (recorded as Registered);
       if (current === undefined && recorded !== undefined) {
-        const found = yield* findAttempt(recorded.attempt);
+        const attempt = recorded as ServerAttempt;
+        const found = yield* findAttempt(attempt.attempt);
         if (found !== undefined) {
-          current = { ...(recorded as ServerAttempt), serverId: found.serverId, name: found.name };
+          const { refused: _, ...sent } = attempt;
+          current = { ...sent, serverId: found.serverId, name: found.name };
+          yield* checkpoint(current);
+        } else if (attempt.refused !== true) {
+          // The create may have been sent and may still insert its row.
+          return yield* new ServerCreateUnconfirmed({
+            fqn,
+            description: attemptDescription(attempt.attempt),
+          });
         }
       }
-      let live = current === undefined ? undefined : yield* findServer(current.serverId);
+      let live = current === undefined ? undefined : yield* readServer(current.serverId);
       if (current !== undefined && live === undefined) {
         if (current.nodeId !== undefined) {
           const gone = new ObjectGone({
@@ -688,7 +805,8 @@ export const ServerProvider = () =>
           });
           return yield* failGone(fqn, TYPE, instanceId, gone);
         }
-        // Removed before it ever passed verification: register it again.
+        // Deleted before it ever passed verification, and its create
+        // answered: register it again under the same token.
         current = undefined;
       }
       if (current !== undefined) {
@@ -700,7 +818,7 @@ export const ServerProvider = () =>
 
       if (current === undefined || live === undefined) {
         if (!(yield* SshKeyApi.all()).some((key) => key.sshKeyId === desired.sshKeyId)) {
-          return yield* new SshKeyApi.SshKeyNotFound({ sshKeyId: desired.sshKeyId });
+          return yield* new ServerSshKeyNotFound();
         }
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name or address.
@@ -724,24 +842,33 @@ export const ServerProvider = () =>
             username: desired.username,
             sshKeyId: desired.sshKeyId,
             serverType: "deploy",
-            // Dokploy turns nightly cleanup on when the flag is left out.
-            enableDockerCleanup: desired.dockerCleanup,
+            // Off until the host passes verification. Dokploy schedules
+            // the nightly cleanup on create, and turns it on when the flag
+            // is left out.
+            enableDockerCleanup: false,
           }),
         );
-        const refused = Result.isFailure(sent) ? sent.failure : undefined;
-        // The one refusal that proves no row was inserted.
-        if (refused?._tag === "Dokploy.ServerInputRefused") return yield* refused;
-        // Its handler has finished once an answer arrives, so then the
-        // lookup by token is final.
-        const made = yield* findAttempt(token);
-        if (made === undefined) {
-          if (
-            refused?._tag === "Dokploy.RequestFailed" &&
-            (refused.reason === "BadRequest" || refused.reason === "NotFound")
-          ) {
-            return yield* refused;
+        let made: ServerApi.ServerRow | undefined;
+        if (Result.isSuccess(sent)) {
+          made = sent.success;
+        } else {
+          const refused = sent.failure;
+          // An answer of any kind means the handler has finished, so then
+          // the search by token is final.
+          made = yield* findAttempt(token);
+          if (made === undefined) {
+            if (
+              refused._tag === "Dokploy.ServerInputRefused" ||
+              (refused._tag === "Dokploy.RequestFailed" && REFUSALS.includes(refused.reason))
+            ) {
+              yield* checkpoint({ ...attempt, refused: true });
+              return yield* refused;
+            }
+            return yield* new ServerCreateUnconfirmed({
+              fqn,
+              description: attemptDescription(token),
+            });
           }
-          return yield* new ServerCreateUnconfirmed({ fqn });
         }
         current = { ...attempt, serverId: made.serverId, name: made.name };
         live = made;
@@ -750,37 +877,18 @@ export const ServerProvider = () =>
 
       const { serverId } = current;
       const expected = workloadMarker(owner, "created", serverId);
-      if (!witnessed(live.description, current, expected)) {
-        return yield* new ServerOwnershipChanged({ serverId });
-      }
-      const changes = registrationChanges(live, current);
-      if (changes.length > 0) {
-        return yield* new ServerRegistrationChanged({ serverId, fields: changes });
-      }
-      const reason = unusable(live);
-      if (reason !== undefined) return yield* new ServerUnusable({ serverId, reason });
+      yield* refuseStrays(yield* ServerApi.rows(), current);
+      yield* checkRow(live, current, expected);
 
       const verification = yield* verifyHost(serverId);
       if (verification._tag === "Failed") {
-        // A registration that never passed helps nobody, so it is removed
-        // when Dokploy cannot reach the host. A host it reaches keeps it:
-        // the removal also removes Dokploy's Vector and cAdvisor services
-        // from the host, which another registration of it may run.
-        let registration: ServerNotVerified["registration"] = "kept";
-        if (
-          current.nodeId === undefined &&
-          verification.reason !== "requirements" &&
-          (yield* unregisterUnverified(serverId))
-        ) {
-          registration = "removed";
-          const { serverId: _id, name: _name, ...unregistered } = current as ServerAttempt;
-          yield* checkpoint(unregistered);
-        }
+        // Kept, whatever failed: Dokploy's removal also removes its Vector
+        // and cAdvisor services from the host, which another registration
+        // of it may run, and deletes the certificates and schedules on it.
         return yield* new ServerNotVerified({
           serverId,
           reason: verification.reason,
           missing: verification.missing,
-          registration,
         });
       }
       if (current.nodeId !== undefined && verification.nodeId !== current.nodeId) {
@@ -790,12 +898,36 @@ export const ServerProvider = () =>
           live: verification.nodeId,
         });
       }
+      if (current.nodeId === undefined) {
+        // The verified identity is in state before the marker is written,
+        // so a retry after a lost answer compares the node.
+        current = toAttributes(live, current, {
+          nodeId: verification.nodeId,
+          target: current.target,
+          ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
+        });
+        yield* checkpoint(current);
+      }
 
-      if (live.name !== name || live.description !== expected) {
+      // Read again: the host checks take a while, and a full write sends
+      // every field back.
+      const fresh = yield* readServer(serverId);
+      if (fresh === undefined) {
+        return yield* new ObjectGone({ object: "server", id: serverId, replaceable: true });
+      }
+      yield* checkRow(fresh, current, expected);
+      // The declared cleanup is turned on by the write that commits the
+      // verified registration; after it, the flag goes back as Dokploy holds it.
+      const commit = current.markerValue === undefined;
+      const cleanup = (commit && desired.dockerCleanup) || fresh.enableDockerCleanup;
+      live = fresh;
+      if (
+        fresh.name !== name ||
+        fresh.description !== expected ||
+        fresh.enableDockerCleanup !== cleanup
+      ) {
         yield* target.assertWritable;
-        // A full write: the cleanup flag goes back as Dokploy holds it.
-        yield* ServerApi.update({
-          serverId,
+        const registration = {
           name,
           description: expected,
           ipAddress: current.ipAddress,
@@ -803,16 +935,14 @@ export const ServerProvider = () =>
           username: current.username,
           sshKeyId: current.sshKeyId,
           serverType: "deploy",
-          enableDockerCleanup: live.enableDockerCleanup,
-        });
-        const after = yield* findServer(serverId);
+          enableDockerCleanup: cleanup,
+        } satisfies ServerApi.Registration;
+        yield* ServerApi.update({ serverId, ...registration });
+        const after = yield* readServer(serverId);
         if (after === undefined) {
           return yield* new ObjectGone({ object: "server", id: serverId, replaceable: true });
         }
-        const fields = [
-          ...(after.name === name ? [] : ["name"]),
-          ...(after.description === expected ? [] : ["description"]),
-        ];
+        const fields = unapplied(after, registration);
         if (fields.length > 0) return yield* new ServerWriteNotApplied({ serverId, fields });
         live = after;
       }
