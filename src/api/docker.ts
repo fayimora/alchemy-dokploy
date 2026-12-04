@@ -1,5 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
+import { Data, Effect, Option, Redacted, Schema, SchemaGetter } from "effect";
 import { Timestamp } from "./deployment.ts";
 import { UnexpectedResponse } from "./errors.ts";
 import { decodeResponse, query, type ErrorRule } from "./operation.ts";
@@ -1263,7 +1263,9 @@ export interface ServiceQuery {
   readonly serviceId?: string;
   /**
    * The provider's own record says it created the application and has not
-   * sent it a deploy. Only then can empty answers mean there is no service.
+   * sent it a deploy. Only then, and only on the Dokploy host, can empty
+   * answers mean there is no service. On a server they need the server's
+   * own proof, since someone else may have deployed a service of the name.
    */
   readonly neverDeployed: boolean;
 }
@@ -1271,63 +1273,121 @@ export interface ServiceQuery {
 type ServerPlacement = Extract<Placement, { readonly _tag: "Server" }>;
 
 /**
+ * Whether `cluster.getNodes` on the server lists the node recorded for it,
+ * read once with no retry. Another machine at the server's address has
+ * another node id, so this tells the recorded server from one that took
+ * its place. Any failure reads as `false`.
+ */
+const nodeListed = (placement: ServerPlacement) =>
+  clusterNodes(placement).pipe(
+    Dokploy.Retry.none,
+    Effect.map((nodes) => nodes.some((node) => node.id === placement.nodeId)),
+    Effect.orElseSucceed(() => false),
+  );
+
+/**
+ * How long a bracketed proof may take, by the wall clock, from the first
+ * read of the server's node to the last. It holds six reads, each of which
+ * Dokploy makes over its own SSH connection. A proof that runs longer
+ * proves nothing: the server could have dropped and come back between two
+ * of its reads.
+ */
+export const BRACKET_BUDGET = "10 seconds";
+
+/**
+ * Run `reads` on a server between two reads of its node, with no retry and
+ * within {@link BRACKET_BUDGET}. Dokploy reads `cluster.getNodes` through
+ * Docker's API over SSH and fails when the server cannot be reached, while
+ * its CLI reads answer empty (`routers/cluster.ts`, `services/docker.ts`,
+ * v0.31.4). So the recorded node listed before and after shows that the
+ * empty answers in between came from the server's Docker. `undefined`
+ * unless the node is listed both times and everything ends in time. Not
+ * yet seen on a remote server.
+ */
+const bracketed = <A, E, R>(placement: ServerPlacement, reads: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    if (!(yield* nodeListed(placement))) return undefined;
+    const result = yield* reads;
+    return (yield* nodeListed(placement)) ? result : undefined;
+  }).pipe(
+    Dokploy.Retry.none,
+    Effect.timeoutOption(BRACKET_BUDGET),
+    Effect.map((result) => Option.getOrUndefined(result)),
+  );
+
+/**
  * The bracketed proof that the service `appName` is gone from a remote
  * server whose service listing came back empty, where no single answer
- * can show that Docker was read. Dokploy reads `cluster.getNodes` through
- * Docker's API over SSH and fails when the server cannot be reached, while
- * the CLI reads answer empty (`routers/cluster.ts`, `services/docker.ts`,
- * v0.31.4). So the server's recorded node must be listed before and after
- * the reads are made again: the name inspects as nothing or as its image,
- * no task is listed, the listing is still empty, and the full container
- * listing, witnessed as {@link listingWitnessed} asks, holds no task
- * container of the service. Not yet seen on a remote server.
+ * can show that Docker was read. Within {@link bracketed}, the reads are
+ * made again: the name inspects as nothing or as its image, no task is
+ * listed, the listing is still empty, and the full container listing,
+ * witnessed as {@link listingWitnessed} asks, holds no task container of
+ * the service.
  */
 const loneServiceGone = (appName: string, placement: ServerPlacement) =>
-  Effect.gen(function* () {
-    // A retry could succeed after the moment the proof needs, so none is made.
-    const nodeListed = clusterNodes(placement).pipe(
-      Dokploy.Retry.none,
-      Effect.map((nodes) => nodes.some((node) => node.id === placement.nodeId)),
-      Effect.orElseSucceed(() => false),
-    );
-    if (!(yield* nodeListed)) return false;
-    const byName = yield* inspect(appName, placement);
-    const listed = yield* tasks(appName, placement);
-    const listing = yield* listServices(placement);
-    const containers = yield* serverContainers(placement);
-    const empty =
-      (byName.kind === "nothing" || byName.kind === "image") &&
-      listed.length === 0 &&
-      listing.length === 0 &&
-      listingWitnessed(placement, containers) &&
-      !containers.some((container) => container.name.startsWith(`${appName}.`));
-    return empty && (yield* nodeListed);
-  });
+  bracketed(
+    placement,
+    Effect.gen(function* () {
+      const byName = yield* inspect(appName, placement);
+      const listed = yield* tasks(appName, placement);
+      const listing = yield* listServices(placement);
+      const containers = yield* serverContainers(placement);
+      return (
+        (byName.kind === "nothing" || byName.kind === "image") &&
+        listed.length === 0 &&
+        listing.length === 0 &&
+        listingWitnessed(placement, containers) &&
+        !containers.some((container) => container.name.startsWith(`${appName}.`))
+      );
+    }),
+  ).pipe(Effect.map((gone) => gone === true));
 
 /**
  * Whether a service listing with no entry for `appName` came from a Docker
  * that answered. On the Dokploy host the panel's own service `dokploy` is
  * in every such listing. A remote server runs no panel, so there another
- * service in the listing must inspect as itself, and an empty listing needs
- * {@link loneServiceGone}.
+ * service in the listing must inspect as itself, and the server must still
+ * list its recorded node, since another machine at its address would have
+ * services of its own. An empty listing needs {@link loneServiceGone}.
  */
 const listingWorked = (
   listing: ReadonlyArray<typeof ServiceLine.Type>,
   appName: string,
   placement: Placement,
-) => {
-  if (placement._tag === "Local") {
-    return Effect.succeed(listing.some((line) => line.Name === "dokploy"));
-  }
-  const other = listing.find((line) => line.Name !== appName);
-  if (other === undefined) return loneServiceGone(appName, placement);
-  return Effect.map(
-    inspect(other.ID, placement),
-    (inspected) =>
+) =>
+  Effect.gen(function* () {
+    if (placement._tag === "Local") return listing.some((line) => line.Name === "dokploy");
+    const other = listing.find((line) => line.Name !== appName);
+    if (other === undefined) return yield* loneServiceGone(appName, placement);
+    const inspected = yield* inspect(other.ID, placement);
+    const itself =
       inspected.kind === "service" &&
       inspected.name === other.Name &&
-      inspected.service.id.startsWith(other.ID),
-  );
+      inspected.service.id.startsWith(other.ID);
+    return itself && (yield* nodeListed(placement));
+  });
+
+/**
+ * Whether every container of the Compose project `appName` is shown gone
+ * from `placement`: the project lists no container, and the full container
+ * listing, witnessed as {@link listingWitnessed} asks, holds none named
+ * `<appName>-...`. On a server both reads are made within
+ * {@link bracketed}, since the witness alone could come from another
+ * machine at the server's address.
+ */
+export const projectGone = (appName: string, placement: Placement) => {
+  const reads = Effect.gen(function* () {
+    const listed = yield* projectContainers(appName, placement);
+    const everything = yield* serverContainers(placement);
+    return (
+      listed.length === 0 &&
+      listingWitnessed(placement, everything) &&
+      !everything.some((container) => container.name.startsWith(`${appName}-`))
+    );
+  });
+  return placement._tag === "Local"
+    ? reads
+    : Effect.map(bracketed(placement, reads), (gone) => gone === true);
 };
 
 /**
@@ -1346,8 +1406,9 @@ const listingWorked = (
  * full `ID` is, or starts with, the id asked for. A service found must carry
  * the application id in its {@link OWNER_LABEL} label, or the resolution
  * fails with {@link ServiceOwnershipUnclear}. Absence is concluded only
- * when no task is listed, and either the provider created the application
- * and never deployed it and the name inspects as nothing, or the listing
+ * when no task is listed, and either, on the Dokploy host, the provider
+ * created the application and never deployed it and the name inspects as
+ * nothing, or the listing
  * has no entry for the name, the name inspects as nothing or as the image
  * `<appName>:latest`, which a build tags before it pushes, and the listing
  * worked, as {@link listingWorked} shows. The listing drops every name that
@@ -1390,7 +1451,12 @@ export const resolveService = (input: ServiceQuery, placement: Placement) =>
       if (service !== undefined && service.id === spec.spec.serviceId) return yield* found(service);
       break;
     }
-    if (input.neverDeployed && byName.kind === "nothing" && listed.length === 0) {
+    if (
+      input.neverDeployed &&
+      placement._tag === "Local" &&
+      byName.kind === "nothing" &&
+      listed.length === 0
+    ) {
       return { _tag: "Absent" } satisfies ServiceResolution;
     }
 

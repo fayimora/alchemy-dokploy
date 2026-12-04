@@ -16,6 +16,8 @@ export interface Reply {
   readonly contentType?: string;
   /** Fail the connection instead of answering, with this cause under the transport error. */
   readonly unreachable?: unknown;
+  /** Never answer, as a read that stalls. */
+  readonly stalls?: boolean;
 }
 
 /** How a fake procedure answers: always the same, or by the request URL. */
@@ -80,6 +82,7 @@ export const fakeDokploy = (routes: Record<string, Route>) => {
           : typeof route === "function"
             ? route(url)
             : route;
+      if (reply.stalls === true) return Effect.never;
       if (reply.unreachable !== undefined) {
         return Effect.fail(
           new HttpClientError.HttpClientError({

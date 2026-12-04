@@ -14,6 +14,7 @@ export const HOST = "host";
 export interface FakeContainer {
   readonly containerId: string;
   readonly name: string;
+  /** `running`, `exited`, `created`, ... as `docker ps` shows `{{.State}}`. */
   readonly state: string;
   /** The Swarm service whose task it runs. */
   readonly service?: string;
@@ -40,6 +41,10 @@ export interface Daemon {
    * `up` and `nodes`.
    */
   readonly cluster?: Array<ReadonlyArray<string> | undefined>;
+  /** Procedures this Docker's reads never answer, as a read that stalls. */
+  readonly stalls?: ReadonlyArray<string>;
+  /** Procedures whose next read fails with a 500, each listed once per failure. */
+  readonly failOnce?: Array<string>;
 }
 
 /** A Docker with nothing in it but what `change` sets, reachable. */
@@ -124,6 +129,12 @@ export const fakeDocker = (daemons: Record<string, Daemon>) => {
       asked.push({ procedure, serverId, params: rest });
       const docker = daemons[serverId ?? HOST];
       if (docker === undefined) return refusal(procedure, 404, "Server not found");
+      if (docker.stalls?.includes(procedure) === true) return { ...EMPTY, stalls: true };
+      const failing = docker.failOnce?.indexOf(procedure) ?? -1;
+      if (failing >= 0) {
+        docker.failOnce!.splice(failing, 1);
+        return { status: 500, body: { message: "Internal error", code: "INTERNAL_SERVER_ERROR" } };
+      }
       return answer(docker, rest);
     };
   const cli =

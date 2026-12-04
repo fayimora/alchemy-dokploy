@@ -1,6 +1,7 @@
 import type { DokployOpContext } from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import * as DockerApi from "../src/api/docker.ts";
 import {
   fakeDocker,
@@ -177,9 +178,62 @@ describe("absence on a server", () => {
           reason: "absence-unproven",
         });
       }
-      // The provider's own record that it never deployed still stands.
+      // The provider's record that it never deployed says nothing of what
+      // someone else deployed on the server, so it proves nothing there.
       const down = { [HOST]: hostDaemon(), [SERVER]: serverDaemon({ up: false }) };
-      expect(yield* resolve(down, remote, { neverDeployed: true })).toEqual({ _tag: "Absent" });
+      expect(yield* resolve(down, remote, { neverDeployed: true })).toEqual({
+        _tag: "Unverifiable",
+        reason: "absence-unproven",
+      });
+      // On the Dokploy host it still stands, as it always has.
+      const hostDown = { [HOST]: hostDaemon({ up: false }) };
+      expect(yield* resolve(hostDown, DockerApi.LOCAL, { neverDeployed: true })).toEqual({
+        _tag: "Absent",
+      });
+    }),
+  );
+
+  it.effect(
+    "reads a never-deployed name as unproven while the server holds another's service and cannot be reached",
+    () =>
+      Effect.gen(function* () {
+        const foreign = (up: boolean) => ({
+          [HOST]: hostDaemon(),
+          [SERVER]: serverDaemon({
+            up,
+            objects: { [APP]: serviceBody("foreignsvc00000000000000", APP, "someone-else") },
+            services: [{ ID: "foreignsvc00", Name: APP }],
+          }),
+        });
+        expect(yield* resolve(foreign(false), remote, { neverDeployed: true })).toEqual({
+          _tag: "Unverifiable",
+          reason: "absence-unproven",
+        });
+        // Reachable, the service is there and is not the workload's.
+        expect(
+          yield* Effect.flip(resolve(foreign(true), remote, { neverDeployed: true })),
+        ).toMatchObject({ _tag: "Dokploy.ServiceOwnershipUnclear" });
+      }),
+  );
+
+  it.effect("takes no proof from another machine at the server's address", () =>
+    Effect.gen(function* () {
+      // A replacement VM answers with its own node and an unrelated service.
+      const fake = fakeDocker({
+        [HOST]: hostDaemon(),
+        [SERVER]: other({ nodes: ["node-other"] }),
+      });
+      const resolved = yield* run(
+        fake,
+        DockerApi.resolveService(
+          { applicationId: OWNER, appName: APP, neverDeployed: false },
+          remote,
+        ),
+      );
+      expect(resolved).toEqual({ _tag: "Unverifiable", reason: "absence-unproven" });
+      expect(fake.asked.map((asked) => asked.procedure)).toContain("cluster.getNodes");
+      // The recorded node, with the same service, proves it.
+      expect(yield* resolve({ [SERVER]: other() }, remote)).toEqual({ _tag: "Absent" });
     }),
   );
 
@@ -293,6 +347,60 @@ describe("the bracketed proof for the only service on a server", () => {
       );
       // The listing lacks Traefik, so it does not show Docker was read.
       expect((yield* resolveBracketed([[NODE]], { containers: [] })).resolved).toEqual(unproven);
+    }),
+  );
+});
+
+describe("the bracket's time", () => {
+  it.effect("reads a proof that outlasts its budget as unproven", () =>
+    Effect.gen(function* () {
+      // The full container listing, read only inside the bracket, stalls.
+      const fake = fakeDocker({
+        [HOST]: hostDaemon(),
+        [SERVER]: serverDaemon({ stalls: ["docker.getContainersByAppNameMatch"] }),
+      });
+      const fiber = yield* Effect.forkChild(
+        run(
+          fake,
+          DockerApi.resolveService(
+            { applicationId: OWNER, appName: APP, neverDeployed: false },
+            remote,
+          ),
+        ),
+      );
+      while (
+        !fake.asked.some((asked) => asked.procedure === "docker.getContainersByAppNameMatch")
+      ) {
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      yield* TestClock.adjust(DockerApi.BRACKET_BUDGET);
+      expect(yield* Fiber.join(fiber)).toEqual({
+        _tag: "Unverifiable",
+        reason: "absence-unproven",
+      });
+    }),
+  );
+
+  it.live("retries no read inside the bracket", () =>
+    Effect.gen(function* () {
+      // A read that fails once inside the bracket is not made again.
+      const fake = fakeDocker({
+        [HOST]: hostDaemon(),
+        [SERVER]: serverDaemon({ failOnce: ["docker.getContainersByAppNameMatch"] }),
+      });
+      const exit = yield* Effect.exit(
+        run(
+          fake,
+          DockerApi.resolveService(
+            { applicationId: OWNER, appName: APP, neverDeployed: false },
+            remote,
+          ),
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(
+        fake.asked.filter((asked) => asked.procedure === "docker.getContainersByAppNameMatch"),
+      ).toHaveLength(1);
     }),
   );
 });
