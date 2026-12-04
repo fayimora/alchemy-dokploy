@@ -4,6 +4,7 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { Action } from "alchemy/Action";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import { ref } from "alchemy/Ref";
@@ -723,6 +724,31 @@ describe("ConnectPostgres with the engine", () => {
           return { db, api };
         });
         expect(yield* failureOf(timed(stack.plan(through)))).toMatchObject({ reason: "cycle" });
+        // Through an Action between them, by its input or by what it captures.
+        const echo = Action("Test.Echo", (input: { readonly name: string }) =>
+          Effect.succeed(input.name),
+        );
+        const byInput = Effect.gen(function* () {
+          const name = yield* echo("Echo", { name: (ref("Api") as any).appName });
+          const db = yield* Postgres("Db", dbProps({ description: name as never }));
+          const api = yield* boundApi();
+          return { db, api };
+        });
+        expect(yield* failureOf(timed(stack.plan(byInput)))).toMatchObject({ reason: "cycle" });
+        const captured = Action(
+          "Test.Captured",
+          Effect.gen(function* () {
+            const name = yield* (ref("Api") as any).appName;
+            return () => Effect.succeed(String(name));
+          }),
+        );
+        const byCapture = Effect.gen(function* () {
+          const name = yield* captured("Captured", {});
+          const db = yield* Postgres("Db", dbProps({ description: name as never }));
+          const api = yield* boundApi();
+          return { db, api };
+        });
+        expect(yield* failureOf(timed(stack.plan(byCapture)))).toMatchObject({ reason: "cycle" });
         expect(writesSince(count)).toEqual([]);
         expect(postgres.writes().length).toBe(writes);
       }),

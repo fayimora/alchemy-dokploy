@@ -99,7 +99,7 @@ const REFUSALS: Record<ConnectionRefusal, string> = {
     "returns a database whose password is neither a Redacted value nor a Config.Redacted read outside the Service, so the plan could hold it in clear. Give the database Redacted.make(...) or Config.Redacted(...)",
   key: "uses an env key another binding of this Service already uses. Give each database its own alias",
   cycle:
-    "returns a database whose props, or those of a resource they name, refer back to this Service. Destroy could then remove the database first: remove that reference",
+    "returns a database whose props, or those of a resource or Action they name, refer back to this Service. Destroy could then remove the database first: remove that reference",
 };
 
 /** A database binding the plan refused. Names the alias and the database, never a value. */
@@ -206,7 +206,10 @@ const declarationOf = Effect.fn(function* (spec: ConnectSpec, alias: string, val
   return value as ResourceLike;
 });
 
-/** Whether `from`'s props or bindings, or those of a resource they name, reach `to`. */
+/**
+ * Whether `from`'s props or bindings, or those of a resource or Action they
+ * name, reach `to`. An Action's edges are its input and what it captures.
+ */
 const reaches = (stack: Omit<StackSpec, "output">, from: string, to: string) => {
   const seen = new Set<string>();
   const next = [from];
@@ -215,8 +218,14 @@ const reaches = (stack: Omit<StackSpec, "output">, from: string, to: string) => 
     if (seen.has(fqn)) continue;
     seen.add(fqn);
     const resource = stack.resources[fqn];
-    if (resource === undefined) continue;
-    const edges = [resource.Props, stack.bindings[fqn] ?? []];
+    const action = stack.actions?.[fqn];
+    const edges =
+      resource !== undefined
+        ? [resource.Props, stack.bindings[fqn] ?? []]
+        : action !== undefined
+          ? [action.Input, action.Captures]
+          : undefined;
+    if (edges === undefined) continue;
     const refs = collectRefs(edges).filter(
       (ref) =>
         (ref.stack ?? stack.name) === stack.name && (ref.stage ?? stack.stage) === stack.stage,
@@ -230,7 +239,7 @@ const reaches = (stack: Omit<StackSpec, "output">, from: string, to: string) => 
 
 /**
  * Fail when a database a Service binds refers back to that Service, through
- * its own props or those of a resource they name. The engine would drop the
+ * its own props or those of a resource or Action they name. The engine would drop the
  * binding's edge from the cycle, and destroy could remove the database
  * before the Service. Checks every binding that names `fqn`, as the Service
  * or as the database.
