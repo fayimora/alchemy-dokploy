@@ -4,11 +4,12 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import { ref } from "alchemy/Ref";
 import * as State from "alchemy/State";
 import { encodeState, reviveState } from "alchemy/State/StateEncoding";
-import { Cause, Clock, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
+import { Cause, Clock, Config, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
@@ -472,6 +473,64 @@ describe("ConnectPostgres with the engine", () => {
           dokploy.sent().filter((call) => /^(application|postgres)\./.test(call.procedure)),
         ).toEqual([]);
       }),
+  );
+
+  test.provider(
+    "refuses a password that is neither Redacted nor a secret Config, without evaluating it",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const canary = "outputcanary0123456789";
+        const declaration = Effect.gen(function* () {
+          // A sibling the plan does not know yet keeps the database's props unresolved.
+          const other = yield* Postgres("Other", dbProps({ databaseName: "other" }));
+          yield* Postgres(
+            "Db",
+            dbProps({
+              environmentId: other.environmentId as never,
+              password: Output.literal(canary) as never,
+            }),
+          );
+          return yield* boundApi();
+        });
+        const error = yield* failureOf(timed(stack.plan(declaration)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ConnectionRefused",
+          alias: "Orders",
+          reason: "password",
+        });
+        expect(error.message).toContain("password");
+        yield* serializeState(stack);
+        const state = yield* yield* State.State;
+        const rows = yield* Effect.forEach(
+          yield* state.list({ stack: stack.name, stage: stack.stage }),
+          (fqn) => recorded(stack, fqn),
+        );
+        const trail = [JSON.stringify(error), error.message, JSON.stringify(rows)];
+        for (const call of dokploy.sent()) trail.push(JSON.stringify(call.body ?? null));
+        expect(trail.join("\n")).not.toContain(canary);
+      }),
+  );
+
+  test.provider("binds a database whose password is a Config.Redacted read in the stack", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const name = "ALCHEMY_TEST_BOUND_PASSWORD";
+      process.env[name] = ROTATED;
+      const declaration = Effect.gen(function* () {
+        const db = yield* Postgres("Db", dbProps({ password: Config.Redacted(name) as never }));
+        const api = yield* boundApi();
+        return { db, api };
+      });
+      const out = yield* timed(stack.deploy(declaration)).pipe(
+        Effect.ensuring(Effect.sync(() => delete process.env[name])),
+      );
+      expect(rowEnv()).toContain(`${KEY}='${url(ROTATED, out.db.appName)}'`);
+      // Read outside the Service, the config is not captured into its env.
+      expect(rowEnv()).not.toContain(name);
+      const row = yield* recorded(stack, "Api");
+      expect(Redacted.isRedacted(row.bindings[0].data.password)).toBe(true);
+    }),
   );
 
   test.provider("creates no Service when its database fails", (stack) =>

@@ -1,11 +1,31 @@
+import * as Binding from "alchemy/Binding";
 import { isResolved } from "alchemy/Diff";
 import { isResource } from "alchemy/Resource";
-import { Config, Effect, Effectable } from "effect";
+import { Config, Effect, Effectable, Redacted } from "effect";
+import { markSecretConfig } from "./SecretConfig.ts";
 
 const isPlainObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" &&
   value !== null &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
+
+/**
+ * The value the plan will resolve `config` to, or `config` itself when it
+ * does not resolve, for the plan to report. One that resolves to a Redacted
+ * string outside any Service implementation is recorded as a secret.
+ */
+const resolveConfig = (config: Config.Config<unknown>) =>
+  Effect.gen(function* () {
+    const resolved = yield* Effect.orElseSucceed(config, () => config);
+    if (
+      Redacted.isRedacted(resolved) &&
+      typeof Redacted.value(resolved) === "string" &&
+      (yield* Binding.Host) === undefined
+    ) {
+      markSecretConfig(config);
+    }
+    return resolved;
+  });
 
 /**
  * `value` with each `Config` in its plain data replaced by the value the
@@ -16,7 +36,7 @@ const withConfigs = (
   value: unknown,
   ancestors: ReadonlySet<unknown> = new Set(),
 ): Effect.Effect<unknown> => {
-  if (Config.isConfig(value)) return Effect.orElseSucceed(value, () => value);
+  if (Config.isConfig(value)) return resolveConfig(value);
   if (ancestors.has(value) || isResource(value)) return Effect.succeed(value);
   const nested = new Set(ancestors).add(value);
   if (Array.isArray(value)) return Effect.forEach(value, (item) => withConfigs(item, nested));

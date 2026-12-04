@@ -20,6 +20,7 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import { isSecretConfig } from "./SecretConfig.ts";
 import type { TargetStamp } from "./Target.ts";
 
 /** The database engines a Service can connect to. */
@@ -45,7 +46,7 @@ export interface DatabaseBinding {
   readonly externalPort: number | null;
   /** The database's own revision of its applied password. */
   readonly passwordRevision: string | undefined;
-  /** The declaration's own password input. */
+  /** The declaration's own password: Redacted, or a secret Config the plan resolves to one. */
   readonly password: Redacted.Redacted<string>;
 }
 
@@ -80,6 +81,7 @@ export type ConnectionRefusal =
   | "unregistered"
   | "type"
   | "adopted"
+  | "password"
   | "key";
 
 const REFUSALS: Record<ConnectionRefusal, string> = {
@@ -93,6 +95,8 @@ const REFUSALS: Record<ConnectionRefusal, string> = {
     "returns a database that is not declared in this stack. Declare it in the stack before the Service",
   type: "returns a resource of another type",
   adopted: "returns a database adopted by id. Only a database this stack created can be bound",
+  password:
+    "returns a database whose password is neither a Redacted value nor a Config.Redacted read outside the Service, so the plan could hold it in clear. Give the database Redacted.make(...) or Config.Redacted(...)",
   key: "uses an env key another binding of this Service already uses. Give each database its own alias",
 };
 
@@ -146,6 +150,19 @@ const readUrl = (key: string): DatabaseConnection["connectionString"] =>
       ? Effect.fail(new ConnectionUrlMissing({ key }))
       : Effect.succeed(Redacted.make(value));
   });
+
+/**
+ * Whether a database's password input is sure to stay Redacted in the
+ * plan: a Redacted string, or a Config its declaration resolved to one
+ * outside any Service. An output, or anything else, could resolve to the
+ * password in clear, so it is never evaluated.
+ */
+const isSecretPassword = (password: unknown) =>
+  isSecretConfig(password) ||
+  (!isOutput(password) &&
+    !Effect.isEffect(password) &&
+    Redacted.isRedacted(password) &&
+    typeof Redacted.value(password) === "string");
 
 /** The env keys of each Service's bindings, by the sid that holds each. */
 const reserved = new WeakMap<object, Map<string, string>>();
@@ -215,6 +232,7 @@ export const connect = (spec: ConnectSpec, alias: string, supplier: unknown) =>
     const database = yield* declarationOf(spec, alias, supplier());
     const props = (database.Props ?? {}) as Readonly<Record<string, unknown>>;
     if (props[spec.idField] !== undefined) return yield* refuse("adopted");
+    if (!isSecretPassword(props.password)) return yield* refuse("password");
 
     const sid = `Dokploy.${spec.binding}(${alias}, ${database.FQN})`;
     let keys = reserved.get(host);
@@ -238,7 +256,6 @@ export const connect = (spec: ConnectSpec, alias: string, supplier: unknown) =>
       port: attribute("port"),
       externalPort: attribute("externalPort"),
       passwordRevision: attribute("passwordRevision"),
-      // The database refuses a plain-string password itself.
       password: props.password,
     };
     for (const field of spec.fields) data[field] = attribute(field);
