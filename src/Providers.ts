@@ -47,6 +47,7 @@ import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
 import { Redis, RedisProvider } from "./Redis.ts";
 import { Registry, RegistryProvider } from "./Registry.ts";
 import { Schedule, ScheduleProvider } from "./Schedule.ts";
+import { Server, ServerProvider } from "./Server.ts";
 import { ServiceResource } from "./Service.ts";
 import { ServicePlanBuildLive, ServiceProvider } from "./ServiceProvider.ts";
 import { SshKey, SshKeyProvider } from "./SshKey.ts";
@@ -104,6 +105,7 @@ export const providers = () =>
       VolumeBackup,
       Network,
       SshKey,
+      Server,
       Registry,
       Certificate,
       Notification,
@@ -147,6 +149,7 @@ export const providers = () =>
         VolumeBackupProvider(),
         NetworkProvider(),
         SshKeyProvider(),
+        ServerProvider(),
         RegistryProvider(),
         CertificateProvider(),
         NotificationProvider(),

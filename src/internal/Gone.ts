@@ -27,6 +27,7 @@ export class ObjectGone extends Data.TaggedError("Dokploy.ObjectGone")<{
     | "dns-provider"
     | "telemetry-provider"
     | "vault-provider"
+    | "server"
     | Engine;
   readonly id: string;
   /**

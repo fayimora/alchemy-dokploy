@@ -430,6 +430,32 @@ export {
 } from "./SshKey.ts";
 export { SshKeyInputRefused, SshKeyNotFound } from "./api/sshKey.ts";
 export {
+  Server,
+  ServerChangeRefused,
+  ServerCreateUnconfirmed,
+  ServerInvalidProps,
+  ServerNodeChanged,
+  ServerNotVerified,
+  ServerOwnershipAmbiguous,
+  ServerOwnershipChanged,
+  ServerRegistrationChanged,
+  ServerRenameUnsupported,
+  ServerRepairNeedsDeploy,
+  ServerTypeChanged,
+  ServerUnusable,
+  ServerWriteNotApplied,
+  type ServerAttributes,
+  type ServerLookup,
+  type ServerProps,
+  type ServerRequirement,
+} from "./Server.ts";
+export {
+  ServerHasServices,
+  ServerInputRefused,
+  ServerNotFound,
+  ServerUnreachable,
+} from "./api/server.ts";
+export {
   Registry,
   RegistryUnsupported,
   type RegistryAttributes,
