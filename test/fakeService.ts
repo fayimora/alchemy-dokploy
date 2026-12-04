@@ -473,6 +473,12 @@ export const fakeService = () => {
         const outcome = state.next;
         state.next = "sent";
         if (outcome === "refused") {
+          // Dokploy sets the drop source and empties the code folder before
+          // it opens the archive, so a refused one leaves no code stored.
+          const row = rows.get(applicationId)!;
+          row.sourceType = "drop";
+          row.dropBuildPath = "";
+          stored.delete(applicationId);
           return yield* new ServiceUploadRefused({ applicationId, reason: "extraction failed" });
         }
         stored.set(applicationId, bundle);

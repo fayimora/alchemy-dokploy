@@ -1155,7 +1155,7 @@ describe("a Service upload Dokploy did not build as sent", () => {
   test.provider("makes no row when Dokploy refuses to extract the upload", (stack) =>
     Effect.gen(function* () {
       fresh();
-      yield* deploy(stack, declare());
+      const first = yield* deploy(stack, declare());
       const rows = fake.deployments.get("app1")!.length;
       setVersion("b");
       fake.state.next = "refused";
@@ -1163,6 +1163,9 @@ describe("a Service upload Dokploy did not build as sent", () => {
       expect(error).toMatchObject({ _tag: "Dokploy.ServiceUploadRefused", applicationId: "app1" });
       expect(error.message).toContain("never deploy the application from the dashboard");
       expect(fake.deployments.get("app1")!.length).toBe(rows);
+      // The old code still runs, and no archive is left stored to build.
+      expect(fake.running.get("app1")!.bundle).toBe(first.bundleHash);
+      expect(fake.stored.has("app1")).toBe(false);
     }),
   );
 });
