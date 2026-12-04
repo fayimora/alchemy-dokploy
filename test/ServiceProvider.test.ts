@@ -337,6 +337,30 @@ describe("Service create, update and destroy", () => {
   );
 
   test.provider(
+    "reads again a drift reading with no container running, never taking it as clean",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* deploy(stack, declare());
+        const before = fake.writes().length;
+        // The container is replaced, and runs again within the settle window.
+        fake.state.hiddenContainers = 3;
+        expect(yield* actionOf(stack, declare())).toBe("noop");
+        expect(fake.state.hiddenContainers).toBe(0);
+        // It stays down.
+        fake.state.hiddenContainers = Number.POSITIVE_INFINITY;
+        const error = yield* Effect.flip(timed(stack.plan(declare())));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceDriftUnverified",
+          applicationId: "app1",
+          reason: "no-containers",
+        });
+        expect(error.message).toContain("A retry usually succeeds");
+        expect(writesSince(before)).toEqual([]);
+      }),
+  );
+
+  test.provider(
     "writes again the env a failed deploy left, when the declaration reverts",
     (stack) =>
       Effect.gen(function* () {

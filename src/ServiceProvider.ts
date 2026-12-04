@@ -4,7 +4,7 @@ import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Context, Data, Effect, FileSystem, Path, Redacted } from "effect";
+import { Clock, Context, Data, Duration, Effect, FileSystem, Path, Redacted } from "effect";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import { environmentApplications } from "./Application.ts";
@@ -36,8 +36,10 @@ import { bundleServiceProgram } from "./internal/ServiceBundle.ts";
 import {
   driftOf,
   runningContainers,
+  SERVICE_SETTLE,
   serviceReads,
   uploadRollout,
+  type DriftCoverage,
   type ServiceDrift,
   type ServiceProof,
   type ServiceReads,
@@ -111,6 +113,23 @@ export class ServiceDrifted extends Data.TaggedError("Dokploy.ServiceDrifted")<{
 }> {
   override get message() {
     return `Dokploy application ${this.applicationId} changed since the last deploy proved it (${this.drift.join(", ")}): another writer, such as a dashboard upload or deploy, ran. Nothing was sent, and no new env reached it. Stop the other writer, then change reuploadRevision in the declaration and deploy: that uploads the local code afresh.`;
+  }
+}
+
+/**
+ * No running container of the application could be compared with the last
+ * proof, through the settle window. Nothing was sent.
+ */
+export class ServiceDriftUnverified extends Data.TaggedError("Dokploy.ServiceDriftUnverified")<{
+  readonly applicationId: string;
+  readonly reason: Extract<DriftCoverage, { readonly _tag: "Unverified" }>["reason"];
+}> {
+  override get message() {
+    const why =
+      this.reason === "no-containers"
+        ? "no container of it was running"
+        : "its containers kept changing while they were read";
+    return `Could not check what runs in Dokploy application ${this.applicationId}: ${why}, so whether another writer deployed to it is not known. Nothing was sent. A retry usually succeeds once its container runs again. If it stays down, change reuploadRevision in the declaration and deploy: that uploads the local code afresh.`;
   }
 }
 
@@ -225,33 +244,45 @@ const knownInputs = (news: ServiceInputs) => {
   return isResolved(known) ? (known as ServiceInputs) : undefined;
 };
 
-/** How what runs differs from the last proof, read now. */
+/**
+ * How what runs differs from the last proof. A reading with no running
+ * container to compare is never taken as clean: it is read again for up to
+ * the settle window, then fails with {@link ServiceDriftUnverified}.
+ */
 const observeDrift = Effect.fn(function* (
   record: ServiceRecord & { readonly proof: ServiceProof },
 ) {
   const reads = yield* ServiceRolloutReads;
   const applicationId = record.applicationId!;
   const appName = record.appName!;
-  const [rows, jobs, resolved, containers] = yield* Effect.all([
-    reads.rows(applicationId),
-    reads.queue(),
-    reads.service({
-      applicationId,
-      appName,
-      serviceId: record.proof.serviceId,
-      neverDeployed: false,
-    }),
-    runningContainers(reads, appName),
-  ]);
-  return driftOf(
-    { ...record.proof, applicationId },
-    {
-      rows,
-      jobs,
-      service: resolved._tag === "Found" ? resolved.service : undefined,
-      containers,
-    },
-  ).drift;
+  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(SERVICE_SETTLE);
+  while (true) {
+    const [rows, jobs, resolved, containers] = yield* Effect.all([
+      reads.rows(applicationId),
+      reads.queue(),
+      reads.service({
+        applicationId,
+        appName,
+        serviceId: record.proof.serviceId,
+        neverDeployed: false,
+      }),
+      runningContainers(reads, appName),
+    ]);
+    const { drift, coverage } = driftOf(
+      { ...record.proof, applicationId },
+      {
+        rows,
+        jobs,
+        service: resolved._tag === "Found" ? resolved.service : undefined,
+        containers,
+      },
+    );
+    if (drift.length > 0 || coverage._tag === "Verified") return drift;
+    if ((yield* Clock.currentTimeMillis) >= deadline) {
+      return yield* new ServiceDriftUnverified({ applicationId, reason: coverage.reason });
+    }
+    yield* Effect.sleep("2 seconds");
+  }
 });
 
 const successAttributes = (
@@ -310,9 +341,12 @@ export const ServiceProvider = () =>
           // deploy then refuses to send other code than the plan built.
           const program = yield* build(inputs.main);
           yield* (yield* Artifacts).set("bundleHash", program.hash);
-          const drift = yield* observeDrift({ ...record, proof });
-          if (drift.length > 0 && inputs.reuploadRevision === record.reuploadRevision) {
-            return yield* new ServiceDrifted({ applicationId: record.applicationId, drift });
+          // Another writer's rollout fails the plan until reuploadRevision changes.
+          if (inputs.reuploadRevision === record.reuploadRevision) {
+            const drift = yield* observeDrift({ ...record, proof });
+            if (drift.length > 0) {
+              return yield* new ServiceDrifted({ applicationId: record.applicationId, drift });
+            }
           }
           const known = knownInputs(inputs);
           if (known === undefined) return undefined;
@@ -323,7 +357,6 @@ export const ServiceProvider = () =>
             Redacted.value(yield* desiredEnv(known, port)) !==
               Redacted.value(yield* desiredEnv(previous, previous.port ?? DEFAULT_PORT));
           const changed =
-            drift.length > 0 ||
             program.hash !== proof.bundleHash ||
             port !== record.port ||
             known.reuploadRevision !== record.reuploadRevision ||
@@ -463,25 +496,24 @@ export const ServiceProvider = () =>
           const { proof } = current;
           // A rollout of this Service that was not proven explains any change
           // since the last proof; the upload checks for other writers itself.
-          const drift =
-            proof === undefined || current.pending !== undefined
-              ? []
-              : yield* observeDrift({ ...current, proof });
-          if (drift.length > 0 && inputs.reuploadRevision === current.reuploadRevision) {
-            return yield* new ServiceDrifted({ applicationId, drift });
+          // Another writer's rollout fails until reuploadRevision changes.
+          const checked =
+            proof !== undefined &&
+            current.pending === undefined &&
+            inputs.reuploadRevision === current.reuploadRevision;
+          if (checked) {
+            const drift = yield* observeDrift({ ...current, proof });
+            if (drift.length > 0) return yield* new ServiceDrifted({ applicationId, drift });
           }
           const configured = yield* checkConfigured(detail, env, owner, "send").pipe(
             Effect.as(true),
             Effect.catchTag("Dokploy.ServiceConfigChanged", () => Effect.succeed(false)),
           );
           if (
-            proof !== undefined &&
-            current.pending === undefined &&
+            checked &&
             current.neverDeployed !== true &&
-            drift.length === 0 &&
             configured &&
-            program.hash === proof.bundleHash &&
-            inputs.reuploadRevision === current.reuploadRevision
+            program.hash === proof.bundleHash
           ) {
             return successAttributes(current, proof, inputs);
           }

@@ -148,6 +148,7 @@ export {
 export { ApplicationNotFound } from "./api/application.ts";
 export {
   ServiceDrifted,
+  ServiceDriftUnverified,
   ServicePlanStale,
   ServiceRenameUnsupported,
   ServiceReplacementRefused,

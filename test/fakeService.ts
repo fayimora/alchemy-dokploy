@@ -127,6 +127,8 @@ export const fakeService = () => {
     next: "sent" as UploadOutcome,
     /** The key may not list containers. */
     refuseContainers: false,
+    /** How many of the next container listings find none running, as while a task restarts. */
+    hiddenContainers: 0,
     /** Runs on each read of the deployment rows. */
     onRows: undefined as (() => void) | undefined,
   };
@@ -407,6 +409,10 @@ export const fakeService = () => {
       state.refuseContainers
         ? Effect.fail(new RolloutUnverifiable({ operation: "docker.getContainersByAppLabel" }))
         : Effect.sync(() => {
+            if (state.hiddenContainers > 0) {
+              state.hiddenContainers -= 1;
+              return [];
+            }
             const row = appOf(appName);
             const run = row === undefined ? undefined : running.get(row.applicationId);
             return run === undefined ? [] : [run.task];
@@ -451,6 +457,7 @@ export const fakeService = () => {
       suffix: "k2m9xq",
       next: "sent",
       refuseContainers: false,
+      hiddenContainers: 0,
       onRows: undefined,
     });
   };
