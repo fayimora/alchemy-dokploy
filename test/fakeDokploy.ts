@@ -3,6 +3,7 @@ import type { DokployOpContext } from "@distilled.cloud/dokploy";
 import { credentials } from "@distilled.cloud/dokploy/Credentials";
 import { Effect, Layer, Redacted } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 /**
@@ -13,6 +14,8 @@ export interface Reply {
   readonly status: number;
   readonly body: unknown;
   readonly contentType?: string;
+  /** Fail the connection instead of answering, with this cause under the transport error. */
+  readonly unreachable?: unknown;
 }
 
 /** How a fake procedure answers: always the same, or by the request URL. */
@@ -61,7 +64,7 @@ export const fakeDokploy = (routes: Record<string, Route>) => {
   const bodies: Record<string, Array<unknown>> = {};
   const forms: Record<string, Array<ReadonlyArray<FormPart>>> = {};
   const client = HttpClient.make((request, url) =>
-    Effect.sync(() => {
+    Effect.suspend(() => {
       const procedure = url.pathname.replace(/^\/api\//, "");
       calls[procedure] = (calls[procedure] ?? 0) + 1;
       if (request.body._tag === "Uint8Array") {
@@ -77,12 +80,25 @@ export const fakeDokploy = (routes: Record<string, Route>) => {
           : typeof route === "function"
             ? route(url)
             : route;
+      if (reply.unreachable !== undefined) {
+        return Effect.fail(
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              request,
+              description: "connection reset",
+              cause: reply.unreachable,
+            }),
+          }),
+        );
+      }
       const text = typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
       const contentType =
         reply.contentType ?? (typeof reply.body === "string" ? "text/html" : "application/json");
-      return HttpClientResponse.fromWeb(
-        request,
-        new Response(text, { status: reply.status, headers: { "content-type": contentType } }),
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(text, { status: reply.status, headers: { "content-type": contentType } }),
+        ),
       );
     }),
   );
