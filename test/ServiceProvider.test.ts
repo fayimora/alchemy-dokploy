@@ -1130,6 +1130,43 @@ describe("Service env and journal edges", () => {
   );
 });
 
+describe("a Service upload Dokploy did not build as sent", () => {
+  test.provider("proves nothing when other code replaced the upload before its job ran", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      const proven = (yield* recorded(stack))!.attr.proof;
+      setVersion("b");
+      // A dashboard upload lands between the store and the build.
+      fake.state.beforeJob = (applicationId) => {
+        fake.state.beforeJob = undefined;
+        fake.stored.set(applicationId, "e".repeat(64));
+      };
+      const error = yield* Effect.flip(deploy(stack, declare()));
+      expect(fake.running.get("app1")!.bundle).toBe("e".repeat(64));
+      expect(error._tag).toBe("Dokploy.ServiceRolloutFailed");
+      expect(error.message).toContain("runs another bundle");
+      const row = yield* recorded(stack);
+      expect(row?.attr?.proof).toEqual(proven);
+      expect(row?.attr?.pending).toMatchObject({ sent: true });
+    }),
+  );
+
+  test.provider("makes no row when Dokploy refuses to extract the upload", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      const rows = fake.deployments.get("app1")!.length;
+      setVersion("b");
+      fake.state.next = "refused";
+      const error = yield* Effect.flip(deploy(stack, declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceUploadRefused", applicationId: "app1" });
+      expect(error.message).toContain("never deploy the application from the dashboard");
+      expect(fake.deployments.get("app1")!.length).toBe(rows);
+    }),
+  );
+});
+
 /** Run `use` on the provider of `Dokploy.Service`, with `origin` as the nuke origin. */
 const hooks = (use: (provider: any) => Effect.Effect<any, any, any>, origin?: string) =>
   Effect.flatMap(providerOf("Dokploy.Service"), use).pipe(
