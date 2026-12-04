@@ -1,0 +1,184 @@
+import type { ResourceBinding } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import { Data, Effect, Redacted } from "effect";
+import * as DatabaseApi from "../api/database.ts";
+import { MONGO } from "../Mongo.ts";
+import { MYSQL } from "../MySQL.ts";
+import { POSTGRES } from "../Postgres.ts";
+import { REDIS } from "../Redis.ts";
+import { connectionKey, type ConnectEngine, type DatabaseBinding } from "./Connect.ts";
+import { checkSupport, type AnyEngine } from "./DatabaseChecks.ts";
+import type { EnvMap } from "./Env.ts";
+import { ServiceEnvRefused } from "./ServiceHost.ts";
+import { Target } from "./Target.ts";
+import { markerLabel, workloadMarker } from "./WorkloadMarker.ts";
+
+// The database bindings of a Service, as its provider receives them: named
+// inputs of each bound database, checked and turned into one connection URL
+// per binding. Nothing here keeps or reports a URL or a password.
+
+/** Why a binding cannot reach the Service's process. */
+export type ServiceBindingRefusal =
+  | "field"
+  | "unmanaged"
+  | "published"
+  | "revision"
+  | "placement"
+  | "owner";
+
+/** A database binding the Service cannot use. Names the env key and a field, never a value. */
+export class ServiceBindingRefused extends Data.TaggedError("Dokploy.ServiceBindingRefused")<{
+  readonly key: string;
+  readonly reason: ServiceBindingRefusal;
+  readonly field?: string;
+}> {
+  override get message() {
+    const why = {
+      field: `has no valid ${this.field} input`,
+      unmanaged: "names a database this stack did not create, or whose create did not finish",
+      published:
+        "names a database that publishes a port. A binding connects over Dokploy's internal network only: remove externalPort",
+      revision:
+        "names a database whose declared password is not applied yet. Deploy the database, then the Service",
+      placement:
+        "names a database that does not run on the Dokploy server on its default network, or is gone",
+      owner: "names a database whose ownership label is not the one this stack wrote",
+    }[this.reason];
+    return `The Service binding ${this.key} ${why}. Nothing was written.`;
+  }
+}
+
+const ENGINES: Record<ConnectEngine, AnyEngine> = {
+  postgres: POSTGRES as unknown as AnyEngine,
+  mysql: MYSQL as unknown as AnyEngine,
+  mongo: MONGO as unknown as AnyEngine,
+  redis: REDIS as unknown as AnyEngine,
+};
+
+/** A generated Docker service name, as Dokploy gives one to a database. */
+const HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+const nonEmpty = (value: unknown): value is string => typeof value === "string" && value !== "";
+
+/**
+ * The connection URL of one engine. Every part is encoded on its own, so a
+ * reserved character in a user, password or database name stays inside it.
+ */
+export const connectionUrl = (
+  engine: ConnectEngine,
+  parts: {
+    readonly host: string;
+    readonly user?: string;
+    readonly password: string;
+    readonly database?: string;
+  },
+): Redacted.Redacted<string> => {
+  const encode = encodeURIComponent;
+  const password = encode(parts.password);
+  switch (engine) {
+    case "postgres":
+      return Redacted.make(
+        `postgresql://${encode(parts.user!)}:${password}@${parts.host}:5432/${encode(parts.database!)}`,
+      );
+    case "mysql":
+      return Redacted.make(
+        `mysql://${encode(parts.user!)}:${password}@${parts.host}:3306/${encode(parts.database!)}`,
+      );
+    case "mongo":
+      return Redacted.make(
+        `mongodb://${encode(parts.user!)}:${password}@${parts.host}:27017/?authSource=admin&directConnection=true`,
+      );
+    case "redis":
+      return Redacted.make(`redis://default:${password}@${parts.host}:6379`);
+  }
+};
+
+/** The checked binding, or why it cannot be used. */
+const checkBinding = (data: Readonly<Record<string, unknown>>) => {
+  const key = typeof data.key === "string" ? data.key : "(unnamed)";
+  const refuse = (reason: ServiceBindingRefusal, field?: string) =>
+    Effect.fail(
+      new ServiceBindingRefused({ key, reason, ...(field === undefined ? {} : { field }) }),
+    );
+  const engine = data.engine as ConnectEngine;
+  if (!Object.hasOwn(ENGINES, String(engine))) return refuse("field", "engine");
+  if (!nonEmpty(data.alias) || data.key !== connectionKey(engine, data.alias)) {
+    return refuse("field", "alias");
+  }
+  if (data.adopted !== false || data.claimed !== true) return refuse("unmanaged");
+  if (!nonEmpty(data.databaseId)) return refuse("field", "databaseId");
+  if (!nonEmpty(data.fqn)) return refuse("field", "fqn");
+  if (data.externalPort !== null) return refuse("published");
+  if (!nonEmpty(data.passwordRevision)) return refuse("revision");
+  if (!Redacted.isRedacted(data.password) || !nonEmpty(Redacted.value(data.password))) {
+    return refuse("field", "password");
+  }
+  if (typeof data.host !== "string" || !HOST.test(data.host)) return refuse("field", "host");
+  if (data.port !== ENGINES[engine].port) return refuse("field", "port");
+  for (const field of ["databaseName", "databaseUser"] as const) {
+    const needed = engine === "redis" ? false : field === "databaseUser" || engine !== "mongo";
+    if (needed && !nonEmpty(data[field])) return refuse("field", field);
+  }
+  return Effect.succeed(data as unknown as DatabaseBinding);
+};
+
+/**
+ * The env entries of the Service's bindings: one connection URL per
+ * binding, by its key. Fails before anything is written when a binding is
+ * malformed, names a database this stack did not create, publishes a port
+ * or lacks an applied password, or when two bindings share a key.
+ */
+export const bindingEnv = Effect.fn(function* (bindings: ReadonlyArray<ResourceBinding<unknown>>) {
+  const env: Record<string, Redacted.Redacted<string>> = {};
+  for (const { data } of bindings) {
+    const binding = yield* checkBinding((data ?? {}) as Readonly<Record<string, unknown>>);
+    if (Object.hasOwn(env, binding.key)) {
+      return yield* new ServiceEnvRefused({ key: binding.key, reason: "duplicate" });
+    }
+    env[binding.key] = connectionUrl(binding.engine, {
+      host: binding.host,
+      password: Redacted.value(binding.password),
+      ...(binding.databaseUser === undefined ? {} : { user: binding.databaseUser }),
+      ...(binding.databaseName === undefined ? {} : { database: binding.databaseName }),
+    });
+  }
+  return env as EnvMap;
+});
+
+/**
+ * Check each bound database against Dokploy now: on the Service's target,
+ * on the Dokploy server and its default network, with no published port,
+ * under the bound host name, and labelled as created by this stack.
+ */
+export const checkBoundDatabases = Effect.fn(function* (
+  bindings: ReadonlyArray<ResourceBinding<unknown>>,
+) {
+  const target = yield* Target;
+  const stack = (yield* Stack).name;
+  const stage = yield* Stage;
+  for (const { data } of bindings) {
+    const binding = yield* checkBinding((data ?? {}) as Readonly<Record<string, unknown>>);
+    yield* target.bind(binding.target);
+    const engine = ENGINES[binding.engine];
+    const refuse = (reason: ServiceBindingRefusal, field?: string) =>
+      new ServiceBindingRefused({
+        key: binding.key,
+        reason,
+        ...(field === undefined ? {} : { field }),
+      });
+    const live = yield* DatabaseApi.one(binding.engine, binding.databaseId).pipe(
+      Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.fail(refuse("placement"))),
+    );
+    yield* Effect.mapError(
+      Effect.suspend(() => checkSupport(engine, live)),
+      () => refuse("placement"),
+    );
+    if (live.externalPort !== null) return yield* refuse("published");
+    if (live.appName !== binding.host) return yield* refuse("field", "host");
+    const owner = { stack, stage, logicalId: binding.fqn };
+    if (markerLabel(live.labelsSwarm) !== workloadMarker(owner, "created", binding.databaseId)) {
+      return yield* refuse("owner");
+    }
+  }
+});

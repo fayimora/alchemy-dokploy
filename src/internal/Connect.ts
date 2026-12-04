@@ -1,0 +1,241 @@
+/**
+ * What the database bindings of a Dokploy Service share. A Service program
+ * imports this module, and so does its deployed bundle, so it holds no
+ * provider, SDK, auth or bundler code.
+ *
+ * During the plan a binding checks the database declaration it is given and
+ * registers named inputs on its Service. The provider turns them into one
+ * connection URL per binding in the Service's env. In the deployed process
+ * a binding only reads that env key.
+ */
+import * as Binding from "alchemy/Binding";
+import { isOutput } from "alchemy/Output";
+// Declares the global `__ALCHEMY_RUNTIME__`, which bundling folds to true.
+import type {} from "alchemy/Phase";
+import { getRefMetadata, isRef } from "alchemy/Ref";
+import { isResourceOfType, type ResourceLike } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import type { TargetStamp } from "./Target.ts";
+
+/** The database engines a Service can connect to. */
+export type ConnectEngine = "postgres" | "mysql" | "mongo" | "redis";
+
+/** What one binding registers on its Service: named inputs of one database. */
+export interface DatabaseBinding {
+  readonly engine: ConnectEngine;
+  readonly alias: string;
+  /** The env key the URL reaches the process in. */
+  readonly key: string;
+  /** The database declaration's FQN. */
+  readonly fqn: string;
+  readonly databaseId: string;
+  readonly target: TargetStamp;
+  readonly environmentId: string;
+  readonly claimed: boolean;
+  readonly adopted: boolean;
+  readonly host: string;
+  readonly port: number;
+  readonly databaseName?: string;
+  readonly databaseUser?: string;
+  readonly externalPort: number | null;
+  /** The database's own revision of its applied password. */
+  readonly passwordRevision: string | undefined;
+  /** The declaration's own password input. */
+  readonly password: Redacted.Redacted<string>;
+}
+
+/** A binding as the bundled program sees it: where its URL arrives, and a reader of it. */
+export interface DatabaseConnection {
+  /** The env key the URL reaches the process in. */
+  readonly key: string;
+  /**
+   * The connection URL, read from the process env when run. Running it
+   * during the plan is a defect: the URL exists only in the deployed process.
+   */
+  readonly connectionString: Effect.Effect<Redacted.Redacted<string>, ConnectionUrlMissing>;
+}
+
+/** How one engine's binding finds its database. */
+export interface ConnectSpec {
+  readonly binding: string;
+  readonly engine: ConnectEngine;
+  readonly type: string;
+  readonly idField: string;
+  /** The attributes the URL takes besides host, port and password. */
+  readonly fields: ReadonlyArray<"databaseName" | "databaseUser">;
+}
+
+/** Why a binding was refused during the plan. */
+export type ConnectionRefusal =
+  | "alias"
+  | "host"
+  | "supplier"
+  | "declaration"
+  | "other-stack"
+  | "unregistered"
+  | "type"
+  | "adopted"
+  | "key";
+
+const REFUSALS: Record<ConnectionRefusal, string> = {
+  alias: "has an alias that is not a letter followed by up to 47 letters, digits or _",
+  host: "is used outside a Dokploy.Service implementation",
+  supplier: "must be given a function that returns the database",
+  declaration:
+    "must return a database declared in this stack, or a ref to one by its logical id; a declaration Effect, an id, a lookup or an output is not one",
+  "other-stack": "returns a ref to a database of another stack or stage",
+  unregistered:
+    "returns a database that is not declared in this stack. Declare it in the stack before the Service",
+  type: "returns a resource of another type",
+  adopted: "returns a database adopted by id. Only a database this stack created can be bound",
+  key: "uses an env key another binding of this Service already uses. Give each database its own alias",
+};
+
+/** A database binding the plan refused. Names the alias and the database, never a value. */
+export class ConnectionRefused extends Data.TaggedError("Dokploy.ConnectionRefused")<{
+  readonly binding: string;
+  readonly alias: string;
+  readonly reason: ConnectionRefusal;
+}> {
+  override get message() {
+    return `Dokploy.${this.binding}(${JSON.stringify(this.alias)}) ${REFUSALS[this.reason]}.`;
+  }
+}
+
+/** The deployed process has no URL in the binding's env key. */
+export class ConnectionUrlMissing extends Data.TaggedError("Dokploy.ConnectionUrlMissing")<{
+  readonly key: string;
+}> {
+  override get message() {
+    return `The env key ${this.key} is not set in this process. Deploy the Service with its database binding.`;
+  }
+}
+
+/** A connection URL was read during the plan, where none exists. */
+export class ConnectionRuntimeOnly extends Data.TaggedError("Dokploy.ConnectionRuntimeOnly")<{
+  readonly key: string;
+}> {
+  override get message() {
+    return `The connection URL in ${this.key} exists only in the deployed Service. Read it inside a request or a background run, not while the stack is planned.`;
+  }
+}
+
+const ALIAS = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
+
+/** The env key of a binding: `DOKPLOY_<ENGINE>_<ALIAS>_URL`, upper case. */
+export const connectionKey = (engine: ConnectEngine, alias: string) =>
+  `DOKPLOY_${engine.toUpperCase()}_${alias.toUpperCase()}_URL`;
+
+/** The value of `key` in the running process's own env. */
+const processEnv = (key: string): string | undefined => globalThis.process?.env?.[key];
+
+/** Read `key` from the running process, and only from it. */
+const readUrl = (key: string): DatabaseConnection["connectionString"] =>
+  Effect.suspend(() => {
+    if (!globalThis.__ALCHEMY_RUNTIME__) return Effect.die(new ConnectionRuntimeOnly({ key }));
+    const value = processEnv(key);
+    return value === undefined || value === ""
+      ? Effect.fail(new ConnectionUrlMissing({ key }))
+      : Effect.succeed(Redacted.make(value));
+  });
+
+/** The env keys of each Service's bindings, by the sid that holds each. */
+const reserved = new WeakMap<object, Map<string, string>>();
+
+/**
+ * The database a supplier returned: a resource declared in this stack, or a
+ * ref to one by its logical id in this stack and stage. Nothing else is
+ * evaluated, so a declaration's props are never read inside the Service.
+ */
+const declarationOf = Effect.fn(function* (spec: ConnectSpec, alias: string, value: unknown) {
+  const refuse = (reason: ConnectionRefusal) =>
+    Effect.die(new ConnectionRefused({ binding: spec.binding, alias, reason }));
+  const stack = Option.getOrUndefined(yield* Effect.serviceOption(Stack));
+  if (stack === undefined) return yield* refuse("host");
+  // An output of another resource answers to every key, a ref's included.
+  if (isOutput(value) || Effect.isEffect(value)) return yield* refuse("declaration");
+  if (isRef(value)) {
+    const ref = getRefMetadata(value);
+    const stage = Option.getOrUndefined(yield* Effect.serviceOption(Stage));
+    if (
+      (ref.stack !== undefined && ref.stack !== stack.name) ||
+      (ref.stage !== undefined && ref.stage !== stage)
+    ) {
+      return yield* refuse("other-stack");
+    }
+    const declared = stack.resources[ref.id];
+    if (declared === undefined) return yield* refuse("unregistered");
+    if (!isResourceOfType(declared, spec.type)) return yield* refuse("type");
+    return declared as ResourceLike;
+  }
+  if (typeof value !== "object" || value === null || !("FQN" in value)) {
+    return yield* refuse("declaration");
+  }
+  const fqn = (value as { readonly FQN: unknown }).FQN;
+  if (typeof fqn !== "string" || stack.resources[fqn] !== value) {
+    return yield* refuse("unregistered");
+  }
+  if (!isResourceOfType(value, spec.type)) return yield* refuse("type");
+  return value as ResourceLike;
+});
+
+/**
+ * Bind one database to the Service whose implementation runs this, and
+ * return its connection. In the deployed process only the env key is
+ * computed: the supplier never runs there.
+ */
+export const connect = (spec: ConnectSpec, alias: string, supplier: unknown) =>
+  Effect.gen(function* () {
+    const refuse = (reason: ConnectionRefusal) =>
+      Effect.die(new ConnectionRefused({ binding: spec.binding, alias: String(alias), reason }));
+    if (typeof alias !== "string" || !ALIAS.test(alias)) return yield* refuse("alias");
+    const key = connectionKey(spec.engine, alias);
+    const connection: DatabaseConnection = { key, connectionString: readUrl(key) };
+    if (globalThis.__ALCHEMY_RUNTIME__) return connection;
+
+    const host = yield* Binding.Host;
+    if (host === undefined || !isResourceOfType(host, "Dokploy.Service")) {
+      return yield* refuse("host");
+    }
+    if (typeof supplier !== "function") return yield* refuse("supplier");
+    const database = yield* declarationOf(spec, alias, supplier());
+    const props = (database.Props ?? {}) as Readonly<Record<string, unknown>>;
+    if (props[spec.idField] !== undefined) return yield* refuse("adopted");
+
+    const sid = `Dokploy.${spec.binding}(${alias}, ${database.FQN})`;
+    let keys = reserved.get(host);
+    if (keys === undefined) reserved.set(host, (keys = new Map()));
+    const holder = keys.get(key);
+    if (holder !== undefined && holder !== sid) return yield* refuse("key");
+    keys.set(key, sid);
+
+    const attribute = (name: string) => (database as unknown as Record<string, unknown>)[name];
+    const data: Record<string, unknown> = {
+      engine: spec.engine,
+      alias,
+      key,
+      fqn: database.FQN,
+      databaseId: attribute(spec.idField),
+      target: attribute("target"),
+      environmentId: attribute("environmentId"),
+      claimed: attribute("claimed"),
+      adopted: attribute("adopted"),
+      host: attribute("host"),
+      port: attribute("port"),
+      externalPort: attribute("externalPort"),
+      passwordRevision: attribute("passwordRevision"),
+      // The database refuses a plain-string password itself.
+      password: props.password,
+    };
+    for (const field of spec.fields) data[field] = attribute(field);
+    const service = host as unknown as {
+      readonly bind: (sid: string, data: unknown) => Effect.Effect<void>;
+    };
+    yield* service.bind(sid, data);
+    return connection;
+  });

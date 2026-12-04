@@ -62,6 +62,11 @@ export {
   type ServiceProps,
   type ServiceShape,
 } from "./Service.ts";
+export { ConnectPostgres, ConnectPostgresLive } from "./ConnectPostgres.ts";
+export { ConnectMySQL, ConnectMySQLLive } from "./ConnectMySQL.ts";
+export { ConnectMongo, ConnectMongoLive } from "./ConnectMongo.ts";
+export { ConnectRedis, ConnectRedisLive } from "./ConnectRedis.ts";
+export type { DatabaseConnection } from "./internal/Connect.ts";
 export type { EnvMap } from "./internal/Env.ts";
 export type { TargetStamp } from "./internal/Target.ts";
 
@@ -176,6 +181,12 @@ export {
 } from "./internal/ServiceDeploy.ts";
 export { ServiceBundleError } from "./internal/ServiceBundle.ts";
 export { ServiceEnvRefused, ServiceProgramRefused } from "./internal/ServiceHost.ts";
+export {
+  ConnectionRefused,
+  ConnectionRuntimeOnly,
+  ConnectionUrlMissing,
+} from "./internal/Connect.ts";
+export { ServiceBindingRefused } from "./internal/ServiceBindings.ts";
 export { PortCreateFailed, PortNotFound } from "./api/port.ts";
 export { RolloutUnverifiable, ServiceOwnershipUnclear, ServiceUnverifiable } from "./api/docker.ts";
 export { PortConflict } from "./internal/Ports.ts";
