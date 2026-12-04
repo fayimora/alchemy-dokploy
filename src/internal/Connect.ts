@@ -127,6 +127,9 @@ export class ConnectionRuntimeOnly extends Data.TaggedError("Dokploy.ConnectionR
 
 const ALIAS = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
 
+/** What a refusal names in place of an alias that is not one. */
+const INVALID_ALIAS = "<invalid alias>";
+
 /** The env key of a binding: `DOKPLOY_<ENGINE>_<ALIAS>_URL`, upper case. */
 export const connectionKey = (engine: ConnectEngine, alias: string) =>
   `DOKPLOY_${engine.toUpperCase()}_${alias.toUpperCase()}_URL`;
@@ -191,9 +194,15 @@ const declarationOf = Effect.fn(function* (spec: ConnectSpec, alias: string, val
  */
 export const connect = (spec: ConnectSpec, alias: string, supplier: unknown) =>
   Effect.gen(function* () {
+    // An alias that fails the check may be anything, a URL included, so
+    // the refusal shows a placeholder in its place.
+    if (typeof alias !== "string" || !ALIAS.test(alias)) {
+      return yield* Effect.die(
+        new ConnectionRefused({ binding: spec.binding, alias: INVALID_ALIAS, reason: "alias" }),
+      );
+    }
     const refuse = (reason: ConnectionRefusal) =>
-      Effect.die(new ConnectionRefused({ binding: spec.binding, alias: String(alias), reason }));
-    if (typeof alias !== "string" || !ALIAS.test(alias)) return yield* refuse("alias");
+      Effect.die(new ConnectionRefused({ binding: spec.binding, alias, reason }));
     const key = connectionKey(spec.engine, alias);
     const connection: DatabaseConnection = { key, connectionString: readUrl(key) };
     if (globalThis.__ALCHEMY_RUNTIME__) return connection;

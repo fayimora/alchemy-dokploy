@@ -170,16 +170,19 @@ describe("the connection key and alias", () => {
     expect(connectionKey("mysql", "a")).toBe("DOKPLOY_MYSQL_A_URL");
   });
 
-  it.effect("refuses an alias that is not a short identifier, by the alias only", () =>
+  it.effect("refuses an alias that is not a short identifier, without showing it", () =>
     Effect.gen(function* () {
-      for (const alias of ["", "1a", "_a", "a-b", "a b", "é", "a".repeat(49)]) {
+      const dsn = url(PASSWORD, "db-host");
+      for (const alias of ["", "1a", "_a", "a-b", "a b", "é", "a".repeat(49), dsn, 7]) {
         const error = yield* failureOf(
-          ConnectPostgres(alias, () => ref<Postgres>("Db")).pipe(
+          ConnectPostgres(alias as string, () => ref<Postgres>("Db")).pipe(
             Effect.provide(ConnectPostgresLive),
           ),
         );
         expect(error).toBeInstanceOf(ConnectionRefused);
-        expect(error).toMatchObject({ reason: "alias", alias });
+        expect(error).toMatchObject({ reason: "alias", alias: "<invalid alias>" });
+        expect(error.message).toContain("<invalid alias>");
+        expect(JSON.stringify(error) + error.message).not.toContain(PASSWORD);
       }
     }),
   );
