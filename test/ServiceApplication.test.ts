@@ -286,10 +286,19 @@ describe("Service create", () => {
     ["a missing environment", refusal("application.create", 404, "Environment not found")],
     ["a missing project", refusal("application.create", 404, "Project not found")],
     [
+      "a project of another organization",
+      trpc(401, "UNAUTHORIZED", "You are not authorized to access this project"),
+    ],
+    ["a member with no valid role", trpc(401, "UNAUTHORIZED", "Invalid role")],
+    [
       "no access to the project",
       trpc(401, "UNAUTHORIZED", "You don't have access to this project"),
     ],
-    ["a forbidden key", trpc(403, "FORBIDDEN", "Forbidden")],
+    [
+      "an instance that builds only on remote servers",
+      trpc(401, "UNAUTHORIZED", "You need to use a server to create an application"),
+    ],
+    ["a taken appName", trpc(409, "CONFLICT", "Application with this 'AppName' already exists")],
   ] satisfies ReadonlyArray<readonly [string, Reply]>)(
     "passes on %s, which Dokploy refuses before the insert",
     ([, refused]) =>
@@ -307,6 +316,9 @@ describe("Service create", () => {
   it.effect.each([
     ["a later failure", refusal("application.create", 400, "Error creating the application")],
     ["a denied member lookup", trpc(401, "UNAUTHORIZED", "Permission denied")],
+    ["a 401 whose body a proxy replaced", { status: 401, body: "<html>Unauthorized</html>" }],
+    ["a 401 Unauthorized", { status: 401, body: { message: "Unauthorized" } }],
+    ["a 403", trpc(403, "FORBIDDEN", "Forbidden")],
     ["a server error", trpc(500, "INTERNAL_SERVER_ERROR", "Failed query")],
   ] satisfies ReadonlyArray<readonly [string, Reply]>)(
     "finds the row of a create answered with %s after the insert",

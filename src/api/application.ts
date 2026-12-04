@@ -1,6 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import { EnvironmentNotFound } from "./environment.ts";
+import { RequestFailed } from "./errors.ts";
 import { mutation, query, whenKnown, whenNotFound } from "./operation.ts";
 import { PortRow } from "./port.ts";
 
@@ -361,18 +362,78 @@ export type DeletedApplication = typeof DeletedApplication.Type;
 export const missingApplication = (applicationId: string) =>
   whenNotFound(/^Service not found$/, () => new ApplicationNotFound({ applicationId }));
 
-/** `application.create`'s 400 `Input validation failed`, which the OpenAPI layer sends before the procedure runs. */
-export const CREATE_INPUT_REFUSED = "the input failed validation";
+/**
+ * The refusals `application.create` sends only before it inserts the row,
+ * by status and exact message, with the description the provider gives
+ * each. In Dokploy v0.31.4 the procedure
+ * (`apps/dokploy/server/api/routers/application.ts:93-151`) inserts the
+ * row through `createApplication` at line 130, and each of these comes
+ * before it:
+ *
+ * - 400 `Input validation failed`: `@dokploy/trpc-openapi` 0.0.18
+ *   (`apps/dokploy/package.json:69`) checks the input against
+ *   `apiCreateApplication` (router line 94) before the procedure runs.
+ * - 404 `Project not found`: `findProjectById` (router line 98,
+ *   `packages/server/src/services/project.ts:114-119`) and the project
+ *   check of `checkServiceAccess` (router line 100,
+ *   `packages/server/src/services/permission.ts:380,289-294`).
+ * - 401 `You are not authorized to access this project`: the same check
+ *   (`permission.ts:295-300`) and the router's own (lines 113-118).
+ * - 401 `Invalid role`: `checkPermission` (`permission.ts:385,108-113`).
+ * - 401 `You don't have access to this project`: `checkServiceAccess`
+ *   (`permission.ts:389-394`).
+ * - 401 `You need to use a server to create an application`: router lines
+ *   103-111.
+ * - 409 `Application with this 'AppName' already exists`:
+ *   `createApplication` checks the generated name
+ *   (`packages/server/src/services/application.ts:61-67`) before its
+ *   insert transaction (line 69).
+ */
+const CREATE_REFUSALS = [
+  ["BadRequest", /^Input validation failed$/, "the input failed validation"],
+  ["NotFound", /^Project not found$/, "the environment's project was not found"],
+  [
+    "Unauthorized",
+    /^You are not authorized to access this project$/,
+    "the project is not in the key's organization",
+  ],
+  ["Unauthorized", /^Invalid role$/, "the key's member has no valid role"],
+  [
+    "Unauthorized",
+    /^You don't have access to this project$/,
+    "the key's member may not use the project",
+  ],
+  [
+    "Unauthorized",
+    /^You need to use a server to create an application$/,
+    "Dokploy creates applications only on remote servers",
+  ],
+  [
+    "Conflict",
+    /^Application with this 'AppName' already exists$/,
+    "another application has the generated appName",
+  ],
+] as const;
 
-/** `application.create`'s 401 `Permission denied`, which Dokploy also sends after it inserted the row. */
-export const CREATE_PERMISSION_DENIED = "permission denied";
+/**
+ * Whether a failed {@link create} is a refusal Dokploy v0.31.4 sends only
+ * before it inserts the row: a missing environment (router line 97,
+ * `packages/server/src/services/environment.ts:195-200`), or one of
+ * {@link CREATE_REFUSALS}.
+ */
+export const createRefused = (error: { readonly _tag: string }): boolean =>
+  error instanceof EnvironmentNotFound ||
+  (error instanceof RequestFailed &&
+    error.operation === "application.create" &&
+    CREATE_REFUSALS.some(
+      ([tag, , description]) => error.reason === tag && error.description === description,
+    ));
 
 /**
  * Create an application. Dokploy appends `-` and six characters to
  * `appName` (`application.create.json`); a missing environment is a 404
- * (`deploy/application.create.not-found.json`). A refused input and a
- * `Permission denied` carry {@link CREATE_INPUT_REFUSED} and
- * {@link CREATE_PERMISSION_DENIED}.
+ * (`deploy/application.create.not-found.json`). The refusals of
+ * {@link CREATE_REFUSALS} carry their description.
  */
 export const create = (input: {
   readonly name: string;
@@ -388,8 +449,7 @@ export const create = (input: {
         /^Environment not found$/,
         () => new EnvironmentNotFound({ environmentId: input.environmentId }),
       ),
-      whenKnown("BadRequest", /^Input validation failed$/, CREATE_INPUT_REFUSED),
-      whenKnown("Unauthorized", /^Permission denied$/, CREATE_PERMISSION_DENIED),
+      ...CREATE_REFUSALS.map(([tag, message, description]) => whenKnown(tag, message, description)),
     ),
   );
 

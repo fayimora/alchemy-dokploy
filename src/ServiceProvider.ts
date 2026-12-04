@@ -5,6 +5,7 @@ import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { Clock, Context, Data, Duration, Effect, FileSystem, Path, Redacted } from "effect";
+import * as ApplicationApi from "./api/application.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import { environmentApplications } from "./Application.ts";
@@ -26,7 +27,6 @@ import {
   markCreated,
   newCreateIntent,
   readOwned,
-  refusedBeforeInsert,
   ServiceCreateUnconfirmed,
   ServiceOwnershipChanged,
   SERVICE_TYPE,
@@ -470,7 +470,7 @@ export const ServiceProvider = () =>
               made = yield* createApplication(fresh).pipe(
                 // Dokploy refused the create, so no row exists to find later.
                 Effect.tapError((error) =>
-                  refusedBeforeInsert(error) ? checkpoint(base) : Effect.void,
+                  ApplicationApi.createRefused(error) ? checkpoint(base) : Effect.void,
                 ),
               );
             }
