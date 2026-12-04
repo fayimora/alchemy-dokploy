@@ -700,6 +700,58 @@ describe("a Dokploy.Service program with database bindings", () => {
       running.child.kill("SIGKILL");
     }
   });
+
+  it("bundles the drivers the live fixtures import, and logs in only where a server answers", async () => {
+    writeFileSync(
+      join(repo, "test/fixtures/runtime-bindings/version.ts"),
+      'export const version = "offline";\n',
+    );
+    // A Redis that accepts exactly `AUTH default p` and `PING`, framed as RESP.
+    const redis = createServer((socket) => {
+      const expected = "*3\r\n$4\r\nAUTH\r\n$7\r\ndefault\r\n$1\r\np\r\n*1\r\n$4\r\nPING\r\n";
+      let received = "";
+      socket.on("data", (chunk) => {
+        received += chunk.toString("utf8");
+        if (received === expected) socket.end("+OK\r\n+PONG\r\n");
+        else if (!expected.startsWith(received)) socket.end("-ERR Protocol error\r\n");
+      });
+    });
+    await new Promise<void>((listening) => redis.listen(0, "127.0.0.1", listening));
+    const redisPort = (redis.address() as AddressInfo).port;
+    // Nothing listens on port 1, so every other login fails fast.
+    const cases = [
+      [
+        "postgres.ts",
+        { DOKPLOY_POSTGRES_ORDERS_URL: "postgresql://u:p@127.0.0.1:1/d" },
+        "postgres:false version:offline",
+      ],
+      [
+        "engines.ts",
+        {
+          DOKPLOY_MYSQL_SHOP_URL: "mysql://u:p@127.0.0.1:1/d",
+          DOKPLOY_MONGO_DOCS_URL:
+            "mongodb://u:p@127.0.0.1:1/?authSource=admin&directConnection=true",
+          DOKPLOY_REDIS_CACHE_URL: `redis://default:p@127.0.0.1:${redisPort}`,
+        },
+        "mysql:false mongo:false redis:true",
+      ],
+    ] as const;
+    for (const [main, urls, body] of cases) {
+      const built = await build(join(repo, "test/fixtures/runtime-bindings", main));
+      const { dir } = await installImage(built);
+      const port = await freePort();
+      const { FIXTURE_GREETING: _, ...env } = runtimeEnv(port, "unused");
+      const running = start(dir, { ...env, ...urls });
+      try {
+        expect(await getText(port, running)).toEqual({ status: 200, body });
+        running.child.kill("SIGTERM");
+        expect(await running.exited).toEqual({ code: 0, signal: null });
+      } finally {
+        running.child.kill("SIGKILL");
+      }
+    }
+    redis.close();
+  }, 120_000);
 });
 
 describe("the packed package", () => {
