@@ -26,37 +26,61 @@ test.provider("reads the panel, Traefik and monitoring of the fresh instance", (
       })),
     );
     yield* stack.destroy();
+    const { panel, traefik, monitoring } = found;
 
-    // The server address is checked by type only, so a failure never prints it.
-    const { serverIp, ...panel } = found.panel;
-    expect(typeof serverIp).toBe("string");
-    expect(panel).toEqual({
-      settingsId: expect.any(String),
-      host: null,
-      https: false,
-      certificateType: "none",
-      target: expect.objectContaining({ instanceId: panel.settingsId }),
-    });
+    // Each check names one field, so a failure never prints the others,
+    // and the server address is checked by type only.
+    expect(Object.keys(panel).sort()).toEqual([
+      "certificateType",
+      "host",
+      "https",
+      "serverIp",
+      "settingsId",
+      "target",
+    ]);
+    expect(typeof panel.settingsId).toBe("string");
+    expect(panel.host).toBeNull();
+    expect(panel.https).toBe(false);
+    expect(panel.certificateType).toBe("none");
+    expect(typeof panel.serverIp).toBe("string");
+    expect(panel.target.instanceId).toBe(panel.settingsId);
 
-    expect(found.traefik).toEqual({
-      running: true,
-      runsAs: "container",
-      image: expect.stringMatching(/^traefik:v\d+\.\d+\.\d+$/),
-      dashboardPublished: false,
-      accessLogFileConfigured: false,
-      extraPorts: [],
-      target: panel.target,
-    });
+    expect(Object.keys(traefik).sort()).toEqual([
+      "accessLogFileConfigured",
+      "dashboardPublished",
+      "extraPorts",
+      "image",
+      "running",
+      "runsAs",
+      "target",
+    ]);
+    expect(traefik.running).toBe(true);
+    expect(traefik.runsAs).toBe("container");
+    expect(traefik.image).toMatch(/^traefik:v\d+\.\d+\.\d+$/);
+    expect(traefik.dashboardPublished).toBe(false);
+    expect(traefik.accessLogFileConfigured).toBe(false);
+    expect(traefik.extraPorts).toEqual([]);
+    expect(traefik.target).toEqual(panel.target);
 
-    expect(found.monitoring).toEqual({
-      installed: "unknown",
-      running: "unknown",
-      port: 4500,
-      refreshRate: 60,
-      containerRefreshRate: 60,
-      retentionDays: 2,
-      thresholds: { cpu: 0, memory: 0 },
-      target: panel.target,
-    });
+    expect(Object.keys(monitoring).sort()).toEqual([
+      "containerRefreshRate",
+      "installed",
+      "port",
+      "refreshRate",
+      "retentionDays",
+      "running",
+      "target",
+      "thresholds",
+    ]);
+    expect(monitoring.installed).toBe("unknown");
+    expect(monitoring.running).toBe("unknown");
+    expect(monitoring.port).toBe(4500);
+    expect(monitoring.refreshRate).toBe(60);
+    expect(monitoring.containerRefreshRate).toBe(60);
+    expect(monitoring.retentionDays).toBe(2);
+    expect(Object.keys(monitoring.thresholds).sort()).toEqual(["cpu", "memory"]);
+    expect(monitoring.thresholds.cpu).toBe(0);
+    expect(monitoring.thresholds.memory).toBe(0);
+    expect(monitoring.target).toEqual(panel.target);
   }),
 );
