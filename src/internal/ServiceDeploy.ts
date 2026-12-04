@@ -101,15 +101,19 @@ export class ServiceUploadUnconfirmed extends Data.TaggedError("Dokploy.ServiceU
   readonly deploymentId: string | undefined;
   /** That row's last status seen, if known. */
   readonly status: DeploymentStatus | undefined;
+  /** The fresh upload rows seen afterwards when there were several, so none is named. */
+  readonly ambiguousIds: ReadonlyArray<string>;
   /** Whether the uploaded bundle was then seen running, stable. */
   readonly codeObserved: boolean;
 }> {
   override get message() {
     const status = this.status === undefined ? "" : ` (${this.status})`;
     const seen =
-      this.deploymentId === undefined
-        ? "No deployment was seen afterwards."
-        : `Deployment ${this.deploymentId}${status} was seen afterwards, and the uploaded code was ${this.codeObserved ? "" : "not "}seen running, but it cannot be told to be this upload's.`;
+      this.deploymentId !== undefined
+        ? `Deployment ${this.deploymentId}${status} was seen afterwards, and the uploaded code was ${this.codeObserved ? "" : "not "}seen running, but it cannot be told to be this upload's.`
+        : this.ambiguousIds.length > 0
+          ? `Upload deployments ${this.ambiguousIds.join(", ")} were seen afterwards, and which one, if any, is this upload's is not known.`
+          : "No deployment was seen afterwards.";
     return `The answer to the upload to Dokploy application ${this.applicationId} was lost, so it may have replaced the stored code and queued a build. ${seen} Nothing was uploaded again. Check the application in the dashboard, let any running deploy finish, then deploy again: that uploads the code afresh.`;
   }
 }
@@ -310,6 +314,9 @@ export const uploadRollout = <E, R, E2, R2>(
     let sending = false;
     let quietRows: ReadonlyArray<string> = [];
     let own: { readonly row: DeploymentRow; readonly seenAt: bigint } | undefined;
+    // Every fresh upload row seen since the send, with its last status: the
+    // evidence a lost answer reports when a failure names no row.
+    const candidates = new Map<string, DeploymentStatus>();
     const timedOut = Effect.flatMap(Clock.monotonicTimeNanos, (now) => {
       const phase: DeployPhase =
         own === undefined
@@ -345,6 +352,9 @@ export const uploadRollout = <E, R, E2, R2>(
       Effect.flatMap(Clock.monotonicTimeNanos, (now) =>
         Effect.sync(() => {
           if (!sending) return;
+          for (const item of fresh(rows, quietRows)) {
+            if (item.title === UPLOAD_TITLE) candidates.set(item.deploymentId, item.status);
+          }
           const row = fresh(rows, quietRows).find((item) =>
             own === undefined
               ? item.title === UPLOAD_TITLE
@@ -451,9 +461,15 @@ export const uploadRollout = <E, R, E2, R2>(
       // After a lost answer, a failed build, rollout or read is no more this
       // upload's than a success would be.
       if (answer === "unknown") {
+        const named = observedRow(error);
+        const deploymentId =
+          named.deploymentId ?? (candidates.size === 1 ? [...candidates.keys()][0] : undefined);
         return yield* new ServiceUploadUnconfirmed({
           applicationId,
-          ...observedRow(error),
+          deploymentId,
+          status:
+            named.status ?? (deploymentId === undefined ? undefined : candidates.get(deploymentId)),
+          ambiguousIds: deploymentId === undefined ? [...candidates.keys()] : [],
           codeObserved: false,
         });
       }
@@ -465,6 +481,7 @@ export const uploadRollout = <E, R, E2, R2>(
         applicationId,
         deploymentId: succeeded.deploymentId,
         status: "done",
+        ambiguousIds: [],
         codeObserved: true,
       });
     }

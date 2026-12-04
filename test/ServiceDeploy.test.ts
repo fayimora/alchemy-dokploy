@@ -213,6 +213,8 @@ const scripted = (
     readonly answer?: "sent" | "unknown";
     readonly refuseContainers?: boolean;
     readonly unverifiable?: boolean;
+    /** Whether a queue read fails, given the seconds since the upload. */
+    readonly failQueue?: (since: number | undefined) => boolean;
     /** Whether a read, or the upload once recorded, never answers, given the seconds since the upload. */
     readonly stall?: (read: "rows" | "containers" | "upload", since: number | undefined) => boolean;
   } = {},
@@ -241,7 +243,13 @@ const scripted = (
         "rows",
         Effect.map(frame, (f) => f.rows),
       ),
-    queue: () => Effect.map(frame, (f) => f.jobs),
+    queue: () =>
+      Effect.flatMap(now, (at) => {
+        const sent = uploads[0];
+        return options.failQueue?.(sent === undefined ? undefined : at - sent) === true
+          ? Effect.fail(new RolloutUnverifiable({ operation: "deployment.queueList" }))
+          : Effect.map(frame, (f) => f.jobs);
+      }),
     service: () =>
       Effect.map(frame, (f) =>
         options.unverifiable === true
@@ -692,6 +700,39 @@ describe("uploadRollout", () => {
       });
       expect(script.uploads).toHaveLength(1);
     }),
+  );
+
+  it.effect.each([
+    ["the one upload row", ["d1"], { deploymentId: "d1", status: "running", ambiguousIds: [] }],
+    [
+      "both upload rows, as ambiguous,",
+      ["d1", "d2"],
+      { deploymentId: undefined, status: undefined, ambiguousIds: ["d1", "d2"] },
+    ],
+  ] as const)(
+    "reports %s a lost answer was followed by, when the queue read then fails",
+    ([, ids, seen]) =>
+      Effect.gen(function* () {
+        // One poll lists the fresh rows, then fails to read the queue.
+        const script = scripted(
+          uploadWorld({
+            change: (since) =>
+              since >= 1
+                ? { rows: [row("d0", "done"), ...ids.map((id) => row(id, "running"))] }
+                : {},
+          }),
+          { answer: "unknown", failQueue: (since) => since !== undefined && since >= 1 },
+        );
+        const { exit } = yield* run(script);
+        const error = failureOf(exit);
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceUploadUnconfirmed",
+          ...seen,
+          codeObserved: false,
+        });
+        expect((error as Error).message).not.toContain("No deployment was seen");
+        expect(script.uploads).toHaveLength(1);
+      }),
   );
 
   it.effect("cuts a container read off at the rollout deadline, counted from the row", () =>
