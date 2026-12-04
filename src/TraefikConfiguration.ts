@@ -24,7 +24,11 @@ export interface TraefikPort {
   readonly target: number;
   /** `tcp`, `udp` or `sctp`. */
   readonly protocol: string;
-  /** The one host address the port is bound to; left out when it is bound to every address. */
+  /**
+   * The host address the port is bound to: one address, `0.0.0.0` for every
+   * IPv4 address, or `::` for every IPv6 address. Left out when it is bound
+   * to every address of both, and for a service's ports.
+   */
   readonly hostIp?: string;
 }
 

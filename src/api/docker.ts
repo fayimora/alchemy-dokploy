@@ -417,7 +417,11 @@ export interface PublishedBinding {
   readonly target: number;
   /** `tcp`, `udp` or `sctp`. */
   readonly protocol: string;
-  /** The one host address the port is bound to; left out when it is bound to every address. */
+  /**
+   * The host address the port is bound to: one address, `0.0.0.0` for every
+   * IPv4 address, or `::` for every IPv6 address. Left out when it is bound
+   * to every address of both.
+   */
   readonly hostIp?: string;
 }
 
@@ -485,10 +489,33 @@ const NamedService = Schema.Struct({
   }),
 });
 
-/** Host addresses that bind a port on every interface, IPv4 and IPv6 alike. */
-const ANY_ADDRESS = new Set(["", "0.0.0.0", "::"]);
+/** The addresses that bind a port on every interface of one address family. */
+const WILDCARDS = new Set(["0.0.0.0", "::"]);
 
-/** The bindings without repeats, such as the IPv4 and IPv6 copies of one port, in a fixed order. */
+/**
+ * One binding with no `hostIp` in place of the bindings of a port on both
+ * `0.0.0.0` and `::`. A port bound on only one of them keeps its address,
+ * so an IPv4-only or IPv6-only binding stays one.
+ */
+const pairWildcards = (
+  bindings: ReadonlyArray<PublishedBinding>,
+): ReadonlyArray<PublishedBinding> => {
+  const port = (binding: PublishedBinding) =>
+    JSON.stringify([binding.published, binding.target, binding.protocol]);
+  const families = new Map<string, Set<string>>();
+  for (const binding of bindings) {
+    if (binding.hostIp === undefined || !WILDCARDS.has(binding.hostIp)) continue;
+    const seen = families.get(port(binding)) ?? new Set();
+    families.set(port(binding), seen.add(binding.hostIp));
+  }
+  return bindings.map(({ hostIp, ...binding }) =>
+    hostIp !== undefined && !(WILDCARDS.has(hostIp) && families.get(port(binding))?.size === 2)
+      ? { ...binding, hostIp }
+      : binding,
+  );
+};
+
+/** The bindings without repeats, in a fixed order. */
 const distinct = (bindings: ReadonlyArray<PublishedBinding>): ReadonlyArray<PublishedBinding> => {
   const byKey = new Map<string, PublishedBinding>();
   for (const binding of bindings) {
@@ -525,11 +552,11 @@ const containerBindings = (
         published: Number(host.HostPort),
         target: Number(target),
         protocol,
-        ...(ANY_ADDRESS.has(host.HostIp) ? {} : { hostIp: host.HostIp }),
+        ...(host.HostIp === "" ? {} : { hostIp: host.HostIp }),
       });
     }
   }
-  return distinct(bindings);
+  return distinct(pairWildcards(bindings));
 };
 
 /** The allowlisted fields of `docker inspect <name>`; every other field, the env included, is dropped. */

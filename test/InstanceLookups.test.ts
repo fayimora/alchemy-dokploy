@@ -433,6 +433,38 @@ describe("TraefikConfiguration", () => {
     }),
   );
 
+  it.effect("keeps the address family of a port bound to every address of only one", () =>
+    Effect.gen(function* () {
+      reset({
+        "docker.getConfig": inspects({
+          "dokploy-traefik": traefikPublishing({
+            "8081/tcp": [{ HostIp: "0.0.0.0", HostPort: "8081" }],
+            "8082/tcp": [{ HostIp: "::", HostPort: "8082" }],
+            "8083/tcp": [
+              { HostIp: "::", HostPort: "8083" },
+              { HostIp: "0.0.0.0", HostPort: "8083" },
+            ],
+            // Each family on its own host port: no port is bound on both.
+            "8084/tcp": [
+              { HostIp: "0.0.0.0", HostPort: "18084" },
+              { HostIp: "::", HostPort: "28084" },
+            ],
+          }),
+        }),
+      });
+      expect(yield* run("TraefikConfiguration")).toEqual({
+        ...TRAEFIK_FRESH,
+        extraPorts: [
+          { published: 8081, target: 8081, protocol: "tcp", hostIp: "0.0.0.0" },
+          { published: 8082, target: 8082, protocol: "tcp", hostIp: "::" },
+          { published: 8083, target: 8083, protocol: "tcp" },
+          { published: 18084, target: 8084, protocol: "tcp", hostIp: "0.0.0.0" },
+          { published: 28084, target: 8084, protocol: "tcp", hostIp: "::" },
+        ],
+      });
+    }),
+  );
+
   it.effect("fails when the settings row is not the one the target was resolved from", () =>
     Effect.gen(function* () {
       reset({
