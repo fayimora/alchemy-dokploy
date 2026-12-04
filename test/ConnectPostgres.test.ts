@@ -311,6 +311,37 @@ describe("ConnectPostgres with the engine", () => {
     }),
   );
 
+  test.provider("rolls out a password revision that moved while the URL reads the same", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf()));
+      expect((yield* recorded(stack, "Api")).attr.bound).toEqual([
+        {
+          key: KEY,
+          databaseId: [...postgres.rows.keys()][0],
+          passwordRevision: (yield* recorded(stack, "Db")).attr.passwordRevision,
+        },
+      ]);
+      // As after the database rotated to another password and back, each
+      // time without the Service.
+      const state = yield* yield* State.State;
+      const key = { stack: stack.name, stage: stack.stage, fqn: "Db" };
+      const row = yield* recorded(stack, "Db");
+      yield* state.set({
+        ...key,
+        value: { ...row, attr: { ...row.attr, passwordRevision: "moved" } },
+      });
+      expect(((yield* timed(stack.plan(stackOf()))) as any).resources.Api.action).toBe("update");
+      const count = service.writes().length;
+      const uploads = service.uploads.length;
+      yield* timed(stack.deploy(stackOf()));
+      expect(service.uploads.length).toBe(uploads + 1);
+      expect(writesSince(count)).toContain("upload");
+      expect((yield* recorded(stack, "Api")).attr.bound[0].passwordRevision).toBe("moved");
+      expect(((yield* timed(stack.plan(stackOf()))) as any).resources.Api.action).toBe("noop");
+    }),
+  );
+
   test.provider("rolls out a password change once, after the database changes it", (stack) =>
     Effect.gen(function* () {
       fresh();

@@ -36,7 +36,13 @@ import {
   type ServiceCreateIntent,
   type ServiceParent,
 } from "./internal/ServiceApplication.ts";
-import { bindingEnv, checkBoundDatabases } from "./internal/ServiceBindings.ts";
+import {
+  bindingEnv,
+  boundRevisions,
+  checkBoundDatabases,
+  sameBoundRevisions,
+  type BoundRevision,
+} from "./internal/ServiceBindings.ts";
 import { bundleServiceProgram } from "./internal/ServiceBundle.ts";
 import {
   driftOf,
@@ -203,6 +209,8 @@ interface ServiceRecord {
   readonly pending?: { readonly bundleHash: string; readonly sent: boolean };
   readonly port?: number;
   readonly reuploadRevision?: string;
+  /** The database and password revision of each binding the last proof rolled out. */
+  readonly bound?: ReadonlyArray<BoundRevision>;
   /** The marker `list` saw, for a delete that has no state. */
   readonly markerValue?: string;
   readonly propsUnapplied?: boolean;
@@ -362,6 +370,7 @@ const successAttributes = (
   record: ServiceRecord & { readonly applicationId: string; readonly appName: string },
   proof: ServiceProof,
   inputs: { readonly port: number; readonly reuploadRevision: string | undefined },
+  bound: ReadonlyArray<BoundRevision>,
 ): ServiceAttributes & ServiceRecord => ({
   applicationId: record.applicationId,
   appName: record.appName,
@@ -374,6 +383,7 @@ const successAttributes = (
   target: record.target,
   proof,
   ...(inputs.reuploadRevision === undefined ? {} : { reuploadRevision: inputs.reuploadRevision }),
+  ...(bound.length === 0 ? {} : { bound }),
 });
 
 /** What `read` reports of how a Service moved on, in categories that hold no live value. */
@@ -498,6 +508,9 @@ export const ServiceProvider = () =>
             known.reuploadRevision !== record.reuploadRevision ||
             known.main !== previous?.main ||
             envChanged ||
+            // A password revision that moved rolls out even when the URL
+            // reads as before, as after a rotation and back.
+            !sameBoundRevisions(record.bound, boundRevisions(newBindings as Bindings)) ||
             // The service may run another env, its PORT included, than the
             // one this Service last rolled out.
             !runsEnv(running, env);
@@ -680,17 +693,20 @@ export const ServiceProvider = () =>
             Effect.as(true),
             Effect.catchTag("Dokploy.ServiceConfigChanged", () => Effect.succeed(false)),
           );
-          // The last proof stands only for its code, the port it verified
-          // and the env the service runs, not just the env the row holds.
+          const bound = boundRevisions(bindings);
+          // The last proof stands only for its code, the port it verified,
+          // the env the service runs, not just the env the row holds, and
+          // the password revisions it rolled out.
           if (
             checked &&
             current.neverDeployed !== true &&
             configured &&
             program.hash === proof.bundleHash &&
             current.port === inputs.port &&
-            runsEnv(running, env)
+            runsEnv(running, env) &&
+            sameBoundRevisions(current.bound, bound)
           ) {
-            return successAttributes(current, proof, inputs);
+            return successAttributes(current, proof, inputs, bound);
           }
 
           yield* target.assertWritable;
@@ -731,7 +747,7 @@ export const ServiceProvider = () =>
             beforeSend,
             beforeSuccess,
           });
-          return successAttributes(current, verified, inputs);
+          return successAttributes(current, verified, inputs, bound);
         }),
 
         delete: Effect.fn(function* ({ fqn, output, session, force }) {

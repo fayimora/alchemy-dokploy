@@ -153,6 +153,38 @@ export const bindingEnv = Effect.fn(function* (bindings: ReadonlyArray<ResourceB
   return env as EnvMap;
 });
 
+/** What a rollout used of one binding, none of it secret. */
+export interface BoundRevision {
+  readonly key: string;
+  readonly databaseId: string;
+  readonly passwordRevision: string;
+}
+
+/**
+ * The database and password revision of each binding, by env key. A
+ * rollout records them, so one whose password revision moved rolls out
+ * again even when its URL reads the same as before.
+ */
+export const boundRevisions = (
+  bindings: ReadonlyArray<ResourceBinding<unknown>>,
+): ReadonlyArray<BoundRevision> =>
+  bindings
+    .map(({ data }) => {
+      const { key, databaseId, passwordRevision } = (data ?? {}) as Record<string, unknown>;
+      return {
+        key: String(key),
+        databaseId: String(databaseId),
+        passwordRevision: String(passwordRevision),
+      };
+    })
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+
+/** Whether a rollout recorded with `recorded` used the same bindings as `bound`. */
+export const sameBoundRevisions = (
+  recorded: ReadonlyArray<BoundRevision> | undefined,
+  bound: ReadonlyArray<BoundRevision>,
+) => JSON.stringify(recorded ?? []) === JSON.stringify(bound);
+
 /**
  * Check each bound database against Dokploy now: on the Service's target,
  * still in the environment and organization it was created in, holding
