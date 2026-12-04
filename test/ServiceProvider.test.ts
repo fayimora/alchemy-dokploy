@@ -794,6 +794,34 @@ describe("a Service planned before its code changed", () => {
     }),
   );
 
+  test.provider("builds a main given as a literal Output, and refuses one not yet known", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const api = yield* deploy(stack, declare({ main: Output.literal(MAIN) as never }));
+      expect(api.bundleHash).toBe(fake.uploads[0]!.bundle);
+      expect(yield* actionOf(stack, declare())).toBe("noop");
+      const error = yield* Effect.flip(
+        timed(
+          stack.plan(
+            Effect.gen(function* () {
+              const first = yield* declare();
+              class Other extends Service<Other>()(
+                "Other",
+                { environmentId: "e1", main: first.appName as never },
+                Effect.succeed({ fetch: Effect.succeed(HttpServerResponse.text("ok")) }),
+              ) {}
+              return yield* Other;
+            }),
+          ),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceInvalidProps", field: "main" });
+      expect(error.message).toBe(
+        "The Service prop main is not known when the plan builds the code. Give the module's path, import.meta.url or Output.literal(path).",
+      );
+    }),
+  );
+
   test.provider("fails the plan of a main that does not build, before any request", (stack) =>
     Effect.gen(function* () {
       fresh();

@@ -5,7 +5,7 @@
  */
 import type { InputProps } from "alchemy/Input";
 import type { Named, Tag } from "alchemy/Named";
-import { isOutput, isRefExpr } from "alchemy/Output";
+import { isLiteralExpr, isOutput, isRefExpr } from "alchemy/Output";
 // Declares the global `__ALCHEMY_RUNTIME__`, which bundling folds to true.
 import type {} from "alchemy/Phase";
 import {
@@ -219,7 +219,14 @@ const transformProps = (_id: string, props: Record<string, unknown>) =>
       }
     }
     const environmentId = yield* environmentIdOf(props.environmentId);
-    const { main } = props;
+    // The plan builds the code now, so only a main known now can be built.
+    const main = isLiteralExpr(props.main) ? props.main.value : props.main;
+    if (isOutput(main)) {
+      return yield* invalid(
+        "main",
+        "is not known when the plan builds the code. Give the module's path, import.meta.url or Output.literal(path)",
+      );
+    }
     if (typeof main !== "string" || main === "") {
       return yield* invalid("main", "must name a local module");
     }
@@ -233,6 +240,7 @@ const transformProps = (_id: string, props: Record<string, unknown>) =>
     return {
       ...rest,
       environmentId,
+      main,
       ...(env === undefined ? {} : { userEnv: env }),
       env: {},
       bundleHash: yield* planner.value.bundleHash(main),
