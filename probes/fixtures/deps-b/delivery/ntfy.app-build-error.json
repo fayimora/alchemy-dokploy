@@ -15,7 +15,7 @@
       "tags": [],
       "priority": 3,
       "attachment": false,
-      "body": "{\"title\":\"Build Error\",\"message\":\"Build failed with errors\",\"projectName\":\"alchemy-test-depb-delivery\",\"applicationName\":\"alchemy-test-depb-app\",\"applicationType\":\"application\",\"errorMessage\":\"Initializing deployment\\nPulling traefik/whoami:alchemy-test-no-such-tag\\nError response from daemon: manifest for traefik/whoami:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown\\n❌ Pulling image failed\",\"buildLink\":\"http://46.225.66.205:3000/dashboard/project/Coy07ZDFli0kFx2PsodLy/environment/dB1oq7N7rFf0mQD890Pec/services/application/_vo5u7xm9TpjTtV2X2a42?tab=deployments\",\"timestamp\":\"2026-12-01T18:57:13.257Z\",\"date\":\"12/1/2026, 6:57:13 PM\",\"status\":\"error\",\"type\":\"build\"}",
+      "body": "{\"title\":\"Build Error\",\"message\":\"Build failed with errors\",\"projectName\":\"alchemy-test-depb-delivery\",\"applicationName\":\"alchemy-test-depb-app\",\"applicationType\":\"application\",\"errorMessage\":\"Initializing deployment\\nPulling traefik/whoami:alchemy-test-no-such-tag\\nError response from daemon: manifest for traefik/whoami:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown\\n❌ Pulling image failed\",\"buildLink\":\"http://192.0.2.1:3000/dashboard/project/Coy07ZDFli0kFx2PsodLy/environment/dB1oq7N7rFf0mQD890Pec/services/application/_vo5u7xm9TpjTtV2X2a42?tab=deployments\",\"timestamp\":\"2026-12-01T18:57:13.257Z\",\"date\":\"12/1/2026, 6:57:13 PM\",\"status\":\"error\",\"type\":\"build\"}",
       "bodyLength": 694
     }
   ],
@@ -25,7 +25,7 @@
       "tags": [],
       "priority": 3,
       "attachment": false,
-      "body": "{\"channel\":\"\",\"attachments\":[{\"color\":\"#FF0000\",\"pretext\":\":warning: *Build Failed*\",\"fields\":[{\"title\":\"Project\",\"value\":\"alchemy-test-depb-delivery\",\"short\":true},{\"title\":\"Application\",\"value\":\"alchemy-test-depb-app\",\"short\":true},{\"title\":\"Type\",\"value\":\"application\",\"short\":true},{\"title\":\"Time\",\"value\":\"12/1/2026, 6:57:13 PM\",\"short\":true},{\"title\":\"Error\",\"value\":\"```Initializing deployment\\nPulling traefik/whoami:alchemy-test-no-such-tag\\nError response from daemon: manifest for traefik/whoami:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown\\n❌ Pulling image failed```\",\"short\":false},{\"title\":\"Details\",\"value\":\"<http://46.225.66.205:3000/dashboard/project/Coy07ZDFli0kFx2PsodLy/environment/dB1oq7N7rFf0mQD890Pec/services/application/_vo5u7xm9TpjTtV2X2a42?tab=dep…",
+      "body": "{\"channel\":\"\",\"attachments\":[{\"color\":\"#FF0000\",\"pretext\":\":warning: *Build Failed*\",\"fields\":[{\"title\":\"Project\",\"value\":\"alchemy-test-depb-delivery\",\"short\":true},{\"title\":\"Application\",\"value\":\"alchemy-test-depb-app\",\"short\":true},{\"title\":\"Type\",\"value\":\"application\",\"short\":true},{\"title\":\"Time\",\"value\":\"12/1/2026, 6:57:13 PM\",\"short\":true},{\"title\":\"Error\",\"value\":\"```Initializing deployment\\nPulling traefik/whoami:alchemy-test-no-such-tag\\nError response from daemon: manifest for traefik/whoami:alchemy-test-no-such-tag not found: manifest unknown: manifest unknown\\n❌ Pulling image failed```\",\"short\":false},{\"title\":\"Details\",\"value\":\"<http://192.0.2.1:3000/dashboard/project/Coy07ZDFli0kFx2PsodLy/environment/dB1oq7N7rFf0mQD890Pec/services/application/_vo5u7xm9TpjTtV2X2a42?tab=dep…",
       "bodyLength": 871
     }
   ],

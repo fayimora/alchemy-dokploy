@@ -180,9 +180,23 @@ const fixture = (exchange: Exchange, keep: ReadonlyArray<string>, variant?: stri
 /** The same exchange with another body, for lists filtered to what this run made. */
 const withBody = (exchange: Exchange, body: unknown): Exchange => ({ ...exchange, body });
 /** Write a fixture that is not a Dokploy exchange, such as messages read from ntfy. */
+/** Public IPv4 addresses, such as the server's in a build link, as a documentation address. */
+const scrubPublicAddresses = (text: string): string =>
+  text.replace(/\b(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}\b/g, (address, a: string, b: string) => {
+    const first = Number(a);
+    const second = Number(b);
+    const internal =
+      first === 0 ||
+      first === 10 ||
+      first === 127 ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168);
+    return internal ? address : "192.0.2.1";
+  });
+
 const plainFixture = (name: string, value: unknown): string => {
   const path = `${currentPart}/${name}.json`;
-  writeSafe(join(DIR, path), `${JSON.stringify(value, null, 2)}\n`);
+  writeSafe(join(DIR, path), scrubPublicAddresses(`${JSON.stringify(value, null, 2)}\n`));
   return path;
 };
 

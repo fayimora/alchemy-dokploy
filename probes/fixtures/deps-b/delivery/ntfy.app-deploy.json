@@ -15,7 +15,7 @@
       "tags": [],
       "priority": 3,
       "attachment": false,
-      "body": "{\"title\":\"Build Success\",\"message\":\"Build completed successfully\",\"projectName\":\"alchemy-test-depb-delivery\",\"applicationName\":\"alchemy-test-depb-app\",\"applicationType\":\"application\",\"buildLink\":\"http://46.225.66.205:3000/dashboard/project/Coy07ZDFli0kFx2PsodLy/environment/dB1oq7N7rFf0mQD890Pec/services/application/_vo5u7xm9TpjTtV2X2a42?tab=deployments\",\"timestamp\":\"2026-12-01T18:57:08.422Z\",\"date\":\"12/1/2026, 6:57:08 PM\",\"domains\":\"\",\"status\":\"success\",\"type\":\"build\"}",
+      "body": "{\"title\":\"Build Success\",\"message\":\"Build completed successfully\",\"projectName\":\"alchemy-test-depb-delivery\",\"applicationName\":\"alchemy-test-depb-app\",\"applicationType\":\"application\",\"buildLink\":\"http://192.0.2.1:3000/dashboard/project/Coy07ZDFli0kFx2PsodLy/environment/dB1oq7N7rFf0mQD890Pec/services/application/_vo5u7xm9TpjTtV2X2a42?tab=deployments\",\"timestamp\":\"2026-12-01T18:57:08.422Z\",\"date\":\"12/1/2026, 6:57:08 PM\",\"domains\":\"\",\"status\":\"success\",\"type\":\"build\"}",
       "bodyLength": 473
     }
   ],
@@ -25,7 +25,7 @@
       "tags": [],
       "priority": 3,
       "attachment": false,
-      "body": "{\"channel\":\"\",\"attachments\":[{\"color\":\"#00FF00\",\"pretext\":\":white_check_mark: *Build Success*\",\"fields\":[{\"title\":\"Project\",\"value\":\"alchemy-test-depb-delivery\",\"short\":true},{\"title\":\"Application\",\"value\":\"alchemy-test-depb-app\",\"short\":true},{\"title\":\"Environment\",\"value\":\"production\",\"short\":true},{\"title\":\"Type\",\"value\":\"application\",\"short\":true},{\"title\":\"Time\",\"value\":\"12/1/2026, 6:57:08 PM\",\"short\":true},{\"title\":\"Details\",\"value\":\"<http://46.225.66.205:3000/dashboard/project/Coy07ZDFli0kFx2PsodLy/environment/dB1oq7N7rFf0mQD890Pec/services/application/_vo5u7xm9TpjTtV2X2a42?tab=deployments|View Build Details>\",\"short\":false}],\"mrkdwn_in\":[\"fields\"]}]}",
+      "body": "{\"channel\":\"\",\"attachments\":[{\"color\":\"#00FF00\",\"pretext\":\":white_check_mark: *Build Success*\",\"fields\":[{\"title\":\"Project\",\"value\":\"alchemy-test-depb-delivery\",\"short\":true},{\"title\":\"Application\",\"value\":\"alchemy-test-depb-app\",\"short\":true},{\"title\":\"Environment\",\"value\":\"production\",\"short\":true},{\"title\":\"Type\",\"value\":\"application\",\"short\":true},{\"title\":\"Time\",\"value\":\"12/1/2026, 6:57:08 PM\",\"short\":true},{\"title\":\"Details\",\"value\":\"<http://192.0.2.1:3000/dashboard/project/Coy07ZDFli0kFx2PsodLy/environment/dB1oq7N7rFf0mQD890Pec/services/application/_vo5u7xm9TpjTtV2X2a42?tab=deployments|View Build Details>\",\"short\":false}],\"mrkdwn_in\":[\"fields\"]}]}",
       "bodyLength": 666
     }
   ],
