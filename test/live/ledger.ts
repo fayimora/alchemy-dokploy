@@ -13,10 +13,12 @@ import { join } from "node:path";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Schedule, Schema } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
+import * as DatabaseApi from "../../src/api/database.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DockerApi from "../../src/api/docker.ts";
 import { mutation, query } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
+import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { SERVICE_BUNDLE_LABEL } from "../../src/internal/ServiceBundle.ts";
 import { markerLabel } from "../../src/internal/WorkloadMarker.ts";
 import { isTestName } from "./testRows.ts";
@@ -45,10 +47,21 @@ export interface LedgerApplication {
   readonly marker: string;
 }
 
+/** A database a fixture created, recorded as its create answered, before its deploy. */
+export interface LedgerDatabase {
+  readonly engine: DatabaseApi.Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly environmentId: string;
+  /** The data volume Dokploy keeps after the database's delete. */
+  readonly volume: string;
+}
+
 /** What a live fixture builds on one target. It holds no secret. */
 interface Ledger {
   readonly target: LedgerTarget;
   readonly applications: ReadonlyArray<LedgerApplication>;
+  readonly databases: ReadonlyArray<LedgerDatabase>;
   /** The bundle label of each upload, recorded before it was sent. */
   readonly bundles: ReadonlyArray<string>;
 }
@@ -56,9 +69,10 @@ interface Ledger {
 /** A ledger file a live test keeps up to date while its fixture builds. */
 export interface FixtureLedger {
   readonly path: string;
-  /** Add applications and bundle labels; the file is replaced at once when that changes it. */
+  /** Add applications, databases and bundle labels; the file is replaced at once when that changes it. */
   readonly add: (entries: {
     readonly applications?: ReadonlyArray<LedgerApplication>;
+    readonly databases?: ReadonlyArray<LedgerDatabase>;
     readonly bundles?: ReadonlyArray<string>;
   }) => void;
 }
@@ -78,18 +92,23 @@ const replaceFile = (path: string, text: string) => {
 export const createLedger = (dir: string, name: string, target: LedgerTarget): FixtureLedger => {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, `${name}.json`);
-  let ledger: Ledger = { target, applications: [], bundles: [] };
+  let ledger: Ledger = { target, applications: [], databases: [], bundles: [] };
   let written = JSON.stringify(ledger, null, 2);
   replaceFile(path, written);
   return {
     path,
     add: (entries) => {
       const known = new Set(ledger.applications.map((entry) => entry.applicationId));
+      const knownDatabases = new Set(ledger.databases.map((entry) => entry.databaseId));
       ledger = {
         target,
         applications: [
           ...ledger.applications,
           ...(entries.applications ?? []).filter((entry) => !known.has(entry.applicationId)),
+        ],
+        databases: [
+          ...ledger.databases,
+          ...(entries.databases ?? []).filter((entry) => !knownDatabases.has(entry.databaseId)),
         ],
         bundles: [...new Set([...ledger.bundles, ...(entries.bundles ?? [])])],
       };
@@ -116,6 +135,18 @@ const LedgerFile = Schema.Struct({
       marker: Schema.String,
     }),
   ),
+  // A ledger written before databases were recorded lists none.
+  databases: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        engine: Schema.Literals(DatabaseApi.ENGINES),
+        databaseId: Schema.String,
+        appName: Schema.String,
+        environmentId: Schema.String,
+        volume: Schema.String,
+      }),
+    ),
+  ),
   bundles: Schema.Array(Schema.String),
 });
 
@@ -141,14 +172,19 @@ const readLedger = (path: string) =>
 const sameTarget = (a: LedgerTarget, b: LedgerTarget) =>
   a.origin === b.origin && a.organizationId === b.organizationId && a.marker === b.marker;
 
-/** An application a ledger lists is no longer the fixture's to remove. Nothing was changed. */
+/** An application or database a ledger lists is no longer the fixture's to remove. It was not changed. */
 export class LedgerCleanupRefused extends Data.TaggedError("LedgerCleanupRefused")<{
   readonly path: string;
-  readonly applicationId: string;
+  readonly applicationId?: string;
+  readonly databaseId?: string;
   readonly reason: string;
 }> {
   override get message() {
-    return `The fixture ledger ${this.path} lists application ${this.applicationId}, which ${this.reason}, so it was not removed and the ledger is kept. Check it, remove it by hand if it is a leftover, then delete the file.`;
+    const what =
+      this.databaseId === undefined
+        ? `application ${this.applicationId}`
+        : `database ${this.databaseId}`;
+    return `The fixture ledger ${this.path} lists ${what}, which ${this.reason}, so it was not removed and the ledger is kept. Check it, remove it by hand if it is a leftover, then delete the file.`;
   }
 }
 
@@ -290,6 +326,89 @@ const removeListed = (path: string, entry: LedgerApplication) =>
     yield* serviceGone(entry);
   });
 
+/**
+ * Whether the database the ledger at `path` lists still exists, failing
+ * with {@link LedgerCleanupRefused} unless it still has the recorded name
+ * and environment, in a test project, and carries no label or the created
+ * marker of its own id.
+ */
+const stillTheFixturesDatabase = (path: string, entry: LedgerDatabase) =>
+  Effect.gen(function* () {
+    const refuse = (reason: string) =>
+      Effect.fail(new LedgerCleanupRefused({ path, databaseId: entry.databaseId, reason }));
+    const live = yield* DatabaseApi.one(entry.engine, entry.databaseId).pipe(
+      Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.undefined),
+    );
+    if (live === undefined) return false;
+    if (live.appName !== entry.appName || live.environmentId !== entry.environmentId) {
+      return yield* refuse("is no longer in the environment it was recorded in");
+    }
+    const project = (yield* ProjectApi.all()).find(
+      (row) => row.projectId === live.environment.projectId,
+    );
+    if (project === undefined || !isTestName(project.name)) {
+      return yield* refuse("is no longer in a test project");
+    }
+    const value = markerLabel(live.labelsSwarm);
+    const marker = value === undefined ? undefined : decodeMarker(value);
+    if (
+      value !== undefined &&
+      (marker?.origin !== "created" || marker.projectId !== entry.databaseId)
+    ) {
+      return yield* refuse("carries another marker than its own");
+    }
+    return true;
+  });
+
+const VolumeLine = Schema.Struct({ Name: Schema.String });
+
+/** Dokploy answers `[]` when Docker fails, so an empty list proves nothing. */
+const volumeNames = Dokploy.dockerVolume.getDockerVolumes({}).pipe(
+  query("dockerVolume.getVolumes", Schema.Array(VolumeLine)),
+  Effect.flatMap((lines) =>
+    lines.length === 0
+      ? Effect.fail("VolumeListEmpty" as const)
+      : Effect.succeed(new Set(lines.map((line) => line.Name))),
+  ),
+);
+
+/**
+ * Remove a database the ledger at `path` lists, checked as
+ * {@link stillTheFixturesDatabase} checks it, wait until its Swarm service
+ * is gone, then remove its recorded data volume. Docker refuses that until
+ * the service's last container is gone, so it is retried for a minute. A
+ * volume list read again afterwards must not show it.
+ */
+const removeListedDatabase = (path: string, entry: LedgerDatabase) =>
+  Effect.gen(function* () {
+    if (yield* stillTheFixturesDatabase(path, entry)) {
+      yield* DatabaseApi.remove(entry.engine, entry.databaseId).pipe(
+        Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
+      );
+    }
+    yield* DockerApi.resolveService({
+      applicationId: entry.databaseId,
+      appName: entry.appName,
+      workload: entry.engine,
+      neverDeployed: false,
+    }).pipe(
+      Effect.flatMap((resolved) =>
+        resolved._tag === "Absent" ? Effect.void : Effect.fail("present" as const),
+      ),
+      Effect.retry({
+        schedule: Schedule.spaced("2 seconds"),
+        while: (error) => error === "present",
+      }),
+      Effect.timeout(SERVICE_GONE_TIMEOUT),
+    );
+    if ((yield* volumeNames).has(entry.volume)) {
+      yield* Dokploy.dockerVolume
+        .removeDockerVolume({ volumeName: entry.volume })
+        .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }));
+    }
+    if ((yield* volumeNames).has(entry.volume)) return yield* Effect.fail("VolumeLeft" as const);
+  });
+
 const ImageLine = Schema.Struct({
   Repository: Schema.String,
   Tag: Schema.String,
@@ -331,16 +450,19 @@ const inventory = listImages.pipe(
  * the ledger recorded. A tag of another repository stays, even on the same
  * image. A list read again afterwards must show none of them.
  */
-const removeImages = (ledger: Ledger) =>
+const removeImages = (
+  applications: ReadonlyArray<LedgerApplication>,
+  bundles: ReadonlyArray<string>,
+) =>
   Effect.gen(function* () {
-    if (ledger.bundles.length === 0) return 0;
-    const names = new Set(ledger.applications.map((entry) => entry.appName));
+    if (bundles.length === 0) return 0;
+    const names = new Set(applications.map((entry) => entry.appName));
     const isOurs = (line: ImageLine) =>
       names.has(line.Repository)
         ? Effect.succeed(true)
         : line.Repository === DANGLING
           ? Effect.map(bundleOf(line.ID), (bundle) =>
-              bundle === undefined ? false : ledger.bundles.includes(bundle),
+              bundle === undefined ? false : bundles.includes(bundle),
             )
           : Effect.succeed(false);
     const ours = yield* Effect.filter(yield* inventory, isOurs);
@@ -361,11 +483,17 @@ const removeImages = (ledger: Ledger) =>
     return ours.length;
   });
 
+/** What a cleanup step failed with: a refusal as it is, anything else by its tag. */
+const describeFailure = (error: unknown) =>
+  error instanceof LedgerCleanupRefused ? error.message : tagOf(error);
+
 /**
  * Remove what the ledger at `path` lists, on its own five-minute budget:
- * each application as {@link removeListed} does, then its images as
- * {@link removeImages} does. The file goes only once every step
- * succeeded; otherwise it stays, and the cleanup fails naming it.
+ * each application as {@link removeListed} does, then each database and
+ * its volume as {@link removeListedDatabase} does, then the images as
+ * {@link removeImages} does. A step that fails does not stop the others.
+ * The file goes only once every step succeeded; otherwise it stays, and
+ * the cleanup fails naming it and each failure.
  */
 export const cleanLedgerFor = (path: string, target: LedgerTarget) =>
   Effect.gen(function* () {
@@ -373,14 +501,36 @@ export const cleanLedgerFor = (path: string, target: LedgerTarget) =>
     if (!sameTarget(ledger.target, target)) {
       return yield* Effect.fail("AnotherTarget" as const);
     }
-    yield* Effect.forEach(ledger.applications, (entry) => removeListed(path, entry));
-    const removed = yield* removeImages(ledger);
+    const results = [
+      ...(yield* Effect.forEach(ledger.applications, (entry) =>
+        Effect.result(removeListed(path, entry)),
+      )),
+      ...(yield* Effect.forEach(ledger.databases ?? [], (entry) =>
+        Effect.result(removeListedDatabase(path, entry)),
+      )),
+    ];
+    const failures = results.flatMap((result) =>
+      result._tag === "Failure" ? [result.failure] : [],
+    );
+    if (failures.length === 1 && failures[0] instanceof LedgerCleanupRefused) {
+      return yield* failures[0];
+    }
+    if (failures.length > 0) {
+      return yield* new LedgerCleanupFailed({
+        path,
+        cause: failures.map(describeFailure).join("; "),
+      });
+    }
+    // Images go only once every application is gone, as no build can then make another.
+    const removed = yield* removeImages(ledger.applications, ledger.bundles);
     rmSync(path);
     return removed;
   }).pipe(
     Effect.timeout("5 minutes"),
     Effect.mapError((error): LedgerCleanupRefused | LedgerUnreadable | LedgerCleanupFailed =>
-      error instanceof LedgerCleanupRefused || error instanceof LedgerUnreadable
+      error instanceof LedgerCleanupRefused ||
+      error instanceof LedgerUnreadable ||
+      error instanceof LedgerCleanupFailed
         ? error
         : new LedgerCleanupFailed({ path, cause: tagOf(error) }),
     ),

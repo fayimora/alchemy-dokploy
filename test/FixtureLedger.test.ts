@@ -5,8 +5,9 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
-import { MARKER_LABEL, serviceMarker } from "../src/internal/WorkloadMarker.ts";
+import { MARKER_LABEL, serviceMarker, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
+import { pgRow } from "./fakePostgres.ts";
 import { blankRow } from "./fakeService.ts";
 import {
   cleanLedgerFor,
@@ -14,6 +15,7 @@ import {
   createLedger,
   DRAIN_TIMEOUT,
   type LedgerApplication,
+  type LedgerDatabase,
   removeApplication,
 } from "./live/ledger.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
@@ -34,6 +36,17 @@ const listed: LedgerApplication = {
   projectId: "p1",
   environmentId: "e1",
   marker: MARKER,
+};
+
+const DB_NAME = "alchemy-test-db-w1theu";
+const DB_MARKER = workloadMarker({ ...owner, logicalId: "Db" }, "created", "pg1");
+
+const database: LedgerDatabase = {
+  engine: "postgres",
+  databaseId: "pg1",
+  appName: DB_NAME,
+  environmentId: "e1",
+  volume: `${DB_NAME}-data`,
 };
 
 interface Image {
@@ -66,6 +79,25 @@ const fakeInstance = () => {
       ],
     ]),
     projectName: "alchemy-test-service-1",
+    databases: new Map<string, Record<string, unknown>>([
+      [
+        "pg1",
+        pgRow({
+          postgresId: "pg1",
+          appName: DB_NAME,
+          environmentId: "e1",
+          labelsSwarm: { [MARKER_LABEL]: DB_MARKER },
+          environment: {
+            environmentId: "e1",
+            projectId: "p1",
+            project: { projectId: "p1", organizationId: "org-1" },
+          },
+        }),
+      ],
+    ]),
+    volumes: [{ Name: `${DB_NAME}-data` }, { Name: "dokploy-postgres" }] as Array<{
+      Name: string;
+    }>,
     queue: (): Reply | Effect.Effect<Reply> => ok([]),
     services: new Map<string, Reply>(),
     images: [
@@ -107,6 +139,22 @@ const fakeInstance = () => {
           ],
         },
       ]),
+    "postgres.one": (_body, url) => {
+      const row = state.databases.get(url.searchParams.get("postgresId") ?? "");
+      return row === undefined
+        ? refusal("postgres.one", 404, "Postgres not found")
+        : ok(structuredClone(row));
+    },
+    "postgres.remove": (body) => {
+      const row = state.databases.get(body.postgresId)!;
+      state.databases.delete(body.postgresId);
+      return ok(row);
+    },
+    "dockerVolume.getVolumes": () => ok(state.volumes),
+    "dockerVolume.removeVolume": (body) => {
+      state.volumes = state.volumes.filter((volume) => volume.Name !== body.volumeName);
+      return ok(null);
+    },
     "deployment.queueList": () => state.queue(),
     "docker.getConfig": (_body, url) =>
       state.services.get(url.searchParams.get("containerId") ?? "") ?? ok({}),
@@ -136,11 +184,11 @@ const fakeInstance = () => {
   return { ...http, state };
 };
 
-/** A ledger in a fresh folder that lists `app1` and one upload of `BUNDLE`. */
-const ledgerOf = (name = "service-1", ledgerTarget = target) => {
+/** A ledger in a fresh folder that lists `app1`, by default `pg1`, and one upload of `BUNDLE`. */
+const ledgerOf = (name = "service-1", ledgerTarget = target, databases = [database]) => {
   const dir = mkdtempSync(join(tmpdir(), "ledger-"));
   const ledger = createLedger(dir, name, ledgerTarget);
-  ledger.add({ applications: [listed], bundles: [BUNDLE] });
+  ledger.add({ applications: [listed], databases, bundles: [BUNDLE] });
   return { dir, ...ledger };
 };
 
@@ -154,6 +202,7 @@ describe("a fixture ledger", () => {
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
       target,
       applications: [listed],
+      databases: [database],
       bundles: [BUNDLE],
     });
     // A change replaces the file rather than rewriting it in place.
@@ -163,7 +212,7 @@ describe("a fixture ledger", () => {
     expect(readdirSync(dir)).toEqual(["service-1.json"]);
     // Nothing new: no write at all.
     writeFileSync(path, "untouched");
-    add({ applications: [listed], bundles: [BUNDLE] });
+    add({ applications: [listed], databases: [database], bundles: [BUNDLE] });
     expect(readFileSync(path, "utf8")).toBe("untouched");
   });
 });
@@ -175,6 +224,9 @@ describe("the cleanup of a fixture ledger", () => {
       const { path, dir } = ledgerOf();
       expect(yield* run(fake, cleanLedgerFor(path, target))).toBe(2);
       expect(fake.state.rows.size).toBe(0);
+      // The database goes with its recorded volume, and no other volume.
+      expect(fake.state.databases.size).toBe(0);
+      expect(fake.state.volumes).toEqual([{ Name: "dokploy-postgres" }]);
       expect(fake.state.images.map((image) => `${image.Repository}:${image.ID}`)).toEqual([
         "registry.invalid/copy:sha256:aaa",
         "<none>:sha256:ccc",
@@ -206,7 +258,7 @@ describe("the cleanup of a fixture ledger", () => {
       for (const change of cases) {
         const fake = fakeInstance();
         change(fake);
-        const { path } = ledgerOf();
+        const { path } = ledgerOf("service-1", target, []);
         const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
         expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", path, applicationId: "app1" });
         expect(error.message).toContain(path);
@@ -215,6 +267,74 @@ describe("the cleanup of a fixture ledger", () => {
         expect(fake.count("dockerImage.removeImage")).toBe(0);
         expect(readFileSync(path, "utf8")).toContain("app1");
       }
+    }),
+  );
+
+  it.live("removes the volume of a database already gone", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.databases.clear();
+      const { path, dir } = ledgerOf();
+      yield* run(fake, cleanLedgerFor(path, target));
+      expect(fake.state.volumes).toEqual([{ Name: "dokploy-postgres" }]);
+      expect(fake.count("postgres.remove")).toBe(0);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("keeps the ledger when the volume list is empty, as on a Docker error", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.volumes = [];
+      const { path } = ledgerOf();
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", path, cause: "VolumeListEmpty" });
+      expect(readFileSync(path, "utf8")).toContain("pg1");
+    }),
+  );
+
+  it.live("refuses a database no longer the fixture's, deleting nothing of it", () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<
+        (row: Record<string, any>, fake: ReturnType<typeof fakeInstance>) => void
+      > = [
+        (_row, fake) => void (fake.state.projectName = "production"),
+        (row) => void (row.environmentId = "e2"),
+        (row) => void (row.appName = "alchemy-test-db-other"),
+        (row) => void (row.labelsSwarm = { [MARKER_LABEL]: MARKER }),
+      ];
+      for (const change of cases) {
+        const fake = fakeInstance();
+        // The application goes, so only the database is refused.
+        change(fake.state.databases.get("pg1")!, fake);
+        const { path } = ledgerOf();
+        const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+        if (fake.state.projectName === "production") {
+          expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", path });
+          expect(error.message).toContain("database pg1");
+        } else {
+          expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", path, databaseId: "pg1" });
+        }
+        expect(fake.count("postgres.remove")).toBe(0);
+        expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+        expect(fake.count("dockerImage.removeImage")).toBe(0);
+        expect(readFileSync(path, "utf8")).toContain("pg1");
+      }
+    }),
+  );
+
+  it.live("removes the database when its application cannot go, and keeps the ledger", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.get("app1")!.environmentId = "e2";
+      const { path } = ledgerOf();
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", applicationId: "app1" });
+      expect(fake.state.databases.size).toBe(0);
+      expect(fake.state.volumes).toEqual([{ Name: "dokploy-postgres" }]);
+      // Images go only once every application has gone.
+      expect(fake.count("dockerImage.removeImage")).toBe(0);
+      expect(readFileSync(path, "utf8")).toContain("app1");
     }),
   );
 
