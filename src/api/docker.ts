@@ -409,6 +409,32 @@ const inspect = (containerId: string) =>
     }),
   );
 
+/** What a name inspects as: a Swarm service or a container of that name, nothing, or anything else. */
+export type NamedObject = "service" | "container" | "nothing" | "other";
+
+/**
+ * What `docker inspect <name>` finds. Only the name is read: a container's
+ * inspection carries its env, which is dropped with everything else.
+ * Dokploy answers an empty body when Docker writes to stderr, for a
+ * missing name and for any Docker error alike, so `nothing` never proves
+ * that the name is free (`deploy/docker.getConfig.service-missing.json`,
+ * `settings-risky/reads/docker.getConfig.traefik.json`).
+ */
+export const inspectName = (name: string) =>
+  Dokploy.docker.getDockerConfig({ containerId: name }).pipe(
+    query("docker.getConfig", Schema.Unknown),
+    Effect.map((body): NamedObject => {
+      if (!isObject(body)) return "other";
+      if (Object.keys(body).length === 0) return "nothing";
+      if (isObject(body.Spec) && body.Spec.Name === name && isObject(body.Spec.TaskTemplate)) {
+        return "service";
+      }
+      return body.Name === `/${name}` && isObject(body.State) && isObject(body.Config)
+        ? "container"
+        : "other";
+    }),
+  );
+
 /** Dokploy's own Swarm network, which every service it deploys joins by default. */
 export const DEFAULT_NETWORK = "dokploy-network";
 

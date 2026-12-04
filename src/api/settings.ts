@@ -49,6 +49,100 @@ export const readMaintenance = () =>
     .pipe(query("settings.getWebServerSettings", MaintenanceSettings));
 
 /**
+ * The panel's identity on the settings row: its id, domain, HTTPS,
+ * certificate type and the server address Dokploy puts in generated
+ * domains (`settings-risky/reads/settings.getWebServerSettings.json`).
+ * Nothing else is decoded: the row also holds the Let's Encrypt email and
+ * the monitoring token, and some answers carry the private SSH key.
+ */
+export const PanelSettings = Schema.Struct({
+  id: Schema.String,
+  host: Schema.NullOr(Schema.String),
+  https: Schema.Boolean,
+  certificateType: Schema.String,
+  serverIp: Schema.NullOr(Schema.String),
+});
+export type PanelSettings = typeof PanelSettings.Type;
+
+export const readPanel = () =>
+  Dokploy.settings
+    .getWebServerSettings({})
+    .pipe(query("settings.getWebServerSettings", PanelSettings));
+
+/**
+ * The stored monitoring configuration on the settings row, and its id:
+ * port, refresh rates, retention and thresholds
+ * (`settings-risky/reads/settings.getWebServerSettings.json`). The token,
+ * the callback URL, which can carry credentials, and the container lists
+ * are not decoded.
+ */
+export const MonitoringSettings = Schema.Struct({
+  id: Schema.String,
+  metricsConfig: Schema.Struct({
+    server: Schema.Struct({
+      port: Schema.Int,
+      refreshRate: Schema.Number,
+      retentionDays: Schema.Number,
+      thresholds: Schema.Struct({ cpu: Schema.Number, memory: Schema.Number }),
+    }),
+    containers: Schema.Struct({ refreshRate: Schema.Number }),
+  }),
+});
+export type MonitoringSettings = typeof MonitoringSettings.Type;
+
+export const readMonitoring = () =>
+  Dokploy.settings
+    .getWebServerSettings({})
+    .pipe(query("settings.getWebServerSettings", MonitoringSettings));
+
+/**
+ * Traefik as Dokploy finds it on the Dokploy host: the container's or the
+ * Swarm task's state, start time and image reference
+ * (`settings-risky/reads/settings.getTraefikOverview.json`). Dokploy
+ * checks that Docker answers first and fails otherwise, so all three
+ * `null` means Docker answered and has no `dokploy-traefik`. The version
+ * fields are not decoded.
+ */
+export const TraefikOverview = Schema.Struct({
+  state: Schema.NullOr(Schema.String),
+  startedAt: Schema.NullOr(Schema.String),
+  image: Schema.NullOr(Schema.String),
+});
+export type TraefikOverview = typeof TraefikOverview.Type;
+
+export const traefikOverview = () =>
+  Dokploy.settings
+    .getSettingsTraefikOverview({})
+    .pipe(query("settings.getTraefikOverview", TraefikOverview));
+
+/**
+ * Traefik's published ports other than 80 and 443
+ * (`settings-risky/recreate/settings.getTraefikPorts.dashboard.json`).
+ * Dokploy reads a container's from its live network settings, so a
+ * stopped container answers `[]` whatever it publishes when it runs.
+ */
+export const TraefikPorts = Schema.Array(
+  Schema.Struct({ publishedPort: Schema.Int, targetPort: Schema.Int, protocol: Schema.String }),
+);
+export type TraefikPorts = typeof TraefikPorts.Type;
+
+export const traefikPorts = () =>
+  Dokploy.settings
+    .getSettingsTraefikPorts({})
+    .pipe(query("settings.getTraefikPorts", TraefikPorts));
+
+/**
+ * Whether `traefik.yml` turns the access log on
+ * (`settings-risky/main/settings.haveActivateRequests.on.json`). Traefik
+ * reads the file when it starts, and Dokploy answers `false` when the file
+ * is missing.
+ */
+export const accessLogEnabled = () =>
+  Dokploy.settings
+    .haveActivateRequests({})
+    .pipe(query("settings.haveActivateRequests", Schema.Boolean));
+
+/**
  * Whether the access-log cleanup is on, as Dokploy derives it from the row
  * alone: `enabled` is whether `cronExpression` is set
  * (`settings.getLogCleanupStatus.json`). An answer whose two fields
