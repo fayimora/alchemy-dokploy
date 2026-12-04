@@ -1,4 +1,5 @@
 import { Data, Effect } from "effect";
+import type { TaskState } from "../api/docker.ts";
 import { Target, TargetMismatch } from "./Target.ts";
 
 /** The instance-wide resources this provider only looks up. */
@@ -39,6 +40,22 @@ export const selfHosted = Effect.fn(function* (resource: InstanceLookupResource)
 /** Fail unless a settings row read now is the one the target was resolved from. */
 export const sameRow = (id: string, instanceId: string) =>
   id === instanceId ? Effect.void : Effect.fail(new TargetMismatch({ part: "instanceId" }));
+
+/**
+ * Whether the Swarm service `service` runs, from its task listing: `true`
+ * when one of its tasks runs, `false` when every listed task is one of its
+ * own and none runs, and `"unknown"` otherwise. An empty listing is
+ * unknown, since Dokploy answers one for a failed read too.
+ */
+export const runningFrom = (
+  service: string,
+  tasks: ReadonlyArray<TaskState>,
+): boolean | "unknown" => {
+  const own = (task: TaskState) =>
+    task.name.startsWith(`${service}.`) && /^[a-z0-9]+$/.test(task.name.slice(service.length + 1));
+  if (tasks.some((task) => own(task) && task.state === "running")) return true;
+  return tasks.length > 0 && tasks.every(own) ? false : "unknown";
+};
 
 /** The provider hooks of an instance-wide lookup: a declaration is refused, and nothing is ever deleted. */
 export const lookupOnly = (resource: InstanceLookupResource) => ({

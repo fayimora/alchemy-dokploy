@@ -161,16 +161,14 @@ const monitoringService = swarmService(
   ]),
 );
 
-const DOKPLOY = {
-  containerId: "1a2b3c4d5e6f",
-  name: "dokploy.1.dpca4vnvs65bggfng1b6tfgi0",
-  state: "running",
-};
-const TRAEFIK = { containerId: "2a2b3c4d5e6f", name: "dokploy-traefik", state: "running" };
-const monitor = (state: string) => ({
-  containerId: "3a2b3c4d5e6f",
-  name: "dokploy-monitoring.1.gsyyke0t2uonx3sdqj66742s9",
-  state,
+/** A line of `docker service ps` as Dokploy parses it. */
+const task = (name: string, currentState: string, node = "manager-1") => ({
+  containerId: "gsyyke0t2uonx3sdqj66742s9",
+  name,
+  state: currentState.startsWith("Running") ? "Running" : "Shutdown",
+  node,
+  currentState,
+  error: "",
 });
 
 /** Answer `docker.getConfig` by name; any other name inspects as nothing. */
@@ -199,7 +197,7 @@ const READS = new Set([
   "settings.getTraefikPorts",
   "settings.haveActivateRequests",
   "docker.getConfig",
-  "docker.getContainersByAppNameMatch",
+  "docker.getServiceContainersByAppName",
 ]);
 
 const BASE: Record<string, Route> = {
@@ -211,7 +209,7 @@ const BASE: Record<string, Route> = {
   "settings.getTraefikPorts": ok([]),
   "settings.haveActivateRequests": ok(false),
   "docker.getConfig": inspects({ "dokploy-traefik": traefikContainer }),
-  "docker.getContainersByAppNameMatch": ok([DOKPLOY, TRAEFIK]),
+  "docker.getServiceContainersByAppName": ok([]),
 };
 
 const routes: Record<string, Route> = {};
@@ -460,61 +458,94 @@ describe("TraefikConfiguration", () => {
 });
 
 describe("MonitoringConfiguration", () => {
-  it.effect("reads monitoring that is not installed on a host Docker answered for", () =>
+  it.effect("reports monitoring as unknown when neither read finds it", () =>
     Effect.gen(function* () {
+      // A fresh instance: the name inspects as nothing and `docker service ps`
+      // fails, which Dokploy answers just as it answers any Docker error.
       reset();
       expect(yield* run("MonitoringConfiguration")).toEqual({
-        installed: false,
-        running: false,
+        installed: "unknown",
+        running: "unknown",
         ...MONITORING_CONFIG,
       });
       expectOnlyReads();
     }),
   );
 
-  it.effect("reads installed monitoring, running or not", () =>
+  it.effect("reads a running task of the service on any node of the Swarm", () =>
     Effect.gen(function* () {
       reset({
         "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }),
-        "docker.getContainersByAppNameMatch": ok([DOKPLOY, monitor("exited"), monitor("running")]),
+        // The task runs on another manager than the panel's node.
+        "docker.getServiceContainersByAppName": ok([
+          task("dokploy-monitoring.1", "Running 2 minutes ago", "manager-2"),
+          task("dokploy-monitoring.1", "Shutdown 3 minutes ago", "manager-1"),
+        ]),
       });
       expect(yield* run("MonitoringConfiguration")).toEqual({
         installed: true,
         running: true,
         ...MONITORING_CONFIG,
       });
+      // No listing of the local node's containers is read.
+      expect(fake.calls["docker.getContainersByAppNameMatch"]).toBeUndefined();
+      expectOnlyReads();
+    }),
+  );
+
+  it.effect("reads monitoring as not running only when Docker listed its tasks", () =>
+    Effect.gen(function* () {
       reset({
         "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }),
-        "docker.getContainersByAppNameMatch": ok([DOKPLOY, monitor("exited")]),
+        "docker.getServiceContainersByAppName": ok([
+          task("dokploy-monitoring.1", "Ready 1 second ago"),
+          task("dokploy-monitoring.1", "Rejected 6 seconds ago"),
+        ]),
       });
       expect(yield* run("MonitoringConfiguration")).toMatchObject({
         installed: true,
         running: false,
       });
-    }),
-  );
-
-  it.effect("reports what an empty Docker answer cannot prove as unknown", () =>
-    Effect.gen(function* () {
-      // Docker failed for both reads: Dokploy answers nothing either way.
-      reset({ "docker.getConfig": inspects({}), "docker.getContainersByAppNameMatch": ok([]) });
-      expect(yield* run("MonitoringConfiguration")).toMatchObject({
-        installed: "unknown",
-        running: "unknown",
-      });
-      // The service is there, and the listing failed.
+      // The task read failed, which Dokploy answers with no tasks.
       reset({
         "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }),
-        "docker.getContainersByAppNameMatch": ok([]),
+        "docker.getServiceContainersByAppName": ok([]),
       });
       expect(yield* run("MonitoringConfiguration")).toMatchObject({
         installed: true,
         running: "unknown",
       });
-      // The inspect failed while a monitoring container is listed.
+      // A line that is not the service's own task proves nothing.
       reset({
-        "docker.getConfig": inspects({}),
-        "docker.getContainersByAppNameMatch": ok([DOKPLOY, monitor("running")]),
+        "docker.getConfig": inspects({ "dokploy-monitoring": monitoringService }),
+        "docker.getServiceContainersByAppName": ok([
+          task("dokploy-monitoring.1", "Shutdown 1 second ago"),
+          task("dokploy-monitoring-exporter.1", "Running 1 second ago"),
+        ]),
+      });
+      expect(yield* run("MonitoringConfiguration")).toMatchObject({
+        installed: true,
+        running: "unknown",
+      });
+    }),
+  );
+
+  it.effect("takes a listed task as proof of the service when its inspection failed", () =>
+    Effect.gen(function* () {
+      reset({
+        "docker.getServiceContainersByAppName": ok([
+          task("dokploy-monitoring.1", "Running 2 minutes ago"),
+        ]),
+      });
+      expect(yield* run("MonitoringConfiguration")).toMatchObject({
+        installed: true,
+        running: true,
+      });
+      // A container of that name hides the service from `docker inspect`.
+      reset({
+        "docker.getConfig": inspects({
+          "dokploy-monitoring": { ...traefikContainer, Name: "/dokploy-monitoring" },
+        }),
       });
       expect(yield* run("MonitoringConfiguration")).toMatchObject({
         installed: "unknown",
@@ -525,11 +556,12 @@ describe("MonitoringConfiguration", () => {
 
   it.effect("fails as a refused read when the key may not read Docker", () =>
     Effect.gen(function* () {
-      reset({ "docker.getContainersByAppNameMatch": { status: 403, body: { message: "no" } } });
+      reset({ "docker.getServiceContainersByAppName": { status: 403, body: { message: "no" } } });
       const error = yield* Effect.flip(run("MonitoringConfiguration"));
       expect(error).toMatchObject({
         _tag: "Dokploy.RequestFailed",
-        operation: "docker.getContainersByAppNameMatch",
+        operation: "docker.getServiceContainersByAppName",
+        reason: "Forbidden",
       });
     }),
   );
@@ -569,8 +601,8 @@ describe("instance lookups and secrets", () => {
         ),
       },
       failed: {
-        "docker.getContainersByAppNameMatch": refusedWithMarkers(
-          "docker.getContainersByAppNameMatch",
+        "docker.getServiceContainersByAppName": refusedWithMarkers(
+          "docker.getServiceContainersByAppName",
         ),
       },
     },
@@ -584,7 +616,9 @@ describe("instance lookups and secrets", () => {
             "dokploy-traefik": traefikContainer,
             "dokploy-monitoring": monitoringService,
           }),
-          "docker.getContainersByAppNameMatch": ok([DOKPLOY, TRAEFIK, monitor("running")]),
+          "docker.getServiceContainersByAppName": ok([
+            task("dokploy-monitoring.1", "Running 2 minutes ago"),
+          ]),
         };
         reset(monitored);
         const read = yield* trail(kind);
@@ -630,7 +664,7 @@ describe("instance lookups through the engine", () => {
       expect(found).toEqual({
         panel: PANEL,
         traefik: TRAEFIK_FRESH,
-        monitoring: { installed: false, running: false, ...MONITORING_CONFIG },
+        monitoring: { installed: "unknown", running: "unknown", ...MONITORING_CONFIG },
       });
       expectOnlyReads();
     }),

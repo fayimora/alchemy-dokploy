@@ -9,8 +9,9 @@ import { guardResolvedCredentials } from "./helpers.ts";
 
 // The three instance-wide lookups against the test instance as it was
 // installed: no panel domain, Traefik a running container with no extra
-// ports, its dashboard and access log off, and no local monitoring. The
-// lookups only read, so this file makes nothing and sweeps nothing.
+// ports, its dashboard and access log off, and no local monitoring, which
+// no read can prove absent, so it reads as unknown. The lookups only read,
+// so this file makes nothing and sweeps nothing.
 
 const { test } = Test.make({ providers: providers() });
 
@@ -48,8 +49,8 @@ test.provider("reads the panel, Traefik and monitoring of the fresh instance", (
     });
 
     expect(found.monitoring).toEqual({
-      installed: false,
-      running: false,
+      installed: "unknown",
+      running: "unknown",
       port: 4500,
       refreshRate: 60,
       containerRefreshRate: 60,

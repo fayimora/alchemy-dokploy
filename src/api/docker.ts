@@ -598,6 +598,38 @@ export const inspectNamed = (name: string) =>
     .getDockerConfig({ containerId: name })
     .pipe(query("docker.getConfig", Named(name)));
 
+/** A task of a Swarm service: its name and its current state. */
+export interface TaskState {
+  /** `<service>.<slot>`, or `<service>.<node id>` for a global service. */
+  readonly name: string;
+  /** The first word of the current state, lowercased: `running`, `failed`, `preparing`. */
+  readonly state: string;
+}
+
+const TaskStateLine = Schema.Struct({ name: Schema.String, currentState: Schema.String });
+
+/**
+ * The tasks of the Swarm service `name`, current and past, on every node
+ * of the Swarm: `docker service ps` asks the Swarm, not the local Docker.
+ * Dokploy answers `[]` whenever the command writes to stderr, for a
+ * missing service and any Docker error alike, so only a listed task proves
+ * anything (`settings-risky/monitoring/docker.getServiceContainersByAppName.after-clean.json`,
+ * `deploy/docker.getServiceContainersByAppName.missing.json`).
+ */
+export const serviceTaskStates = (name: string) =>
+  Dokploy.docker.getDockerServiceContainersByAppName({ appName: name }).pipe(
+    query(
+      "docker.getServiceContainersByAppName",
+      Schema.Union([Schema.Array(TaskStateLine), NoObject]),
+    ),
+    Effect.map((lines): ReadonlyArray<TaskState> =>
+      (lines ?? []).map((line) => ({
+        name: line.name,
+        state: (line.currentState.split(" ")[0] ?? "").toLowerCase(),
+      })),
+    ),
+  );
+
 /** Dokploy's own Swarm network, which every service it deploys joins by default. */
 export const DEFAULT_NETWORK = "dokploy-network";
 
