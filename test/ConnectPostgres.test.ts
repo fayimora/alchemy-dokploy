@@ -34,6 +34,7 @@ import { refusal } from "./fakeDokploy.ts";
 import { fakePostgres } from "./fakePostgres.ts";
 import { fakeService } from "./fakeService.ts";
 import { noteTaker, providerOf } from "./providerHarness.ts";
+import { ok } from "./recordingDokploy.ts";
 import { recordingLogger, recordingTracer, exported } from "./telemetry.ts";
 
 // ConnectPostgres driven by the Alchemy engine, with the Service and
@@ -828,6 +829,21 @@ describe("ConnectPostgres with the engine", () => {
       service.intercepts["application.one"] = () => refusal("application.one", 400, "down");
       const error = yield* failureOf(nukeDatabase(stack));
       expect(error._tag).toBe("Dokploy.RequestFailed");
+      expect(removes()).toEqual([]);
+      expect(postgres.rows.size).toBe(1);
+    }),
+  );
+
+  test.provider("nukes no database when the API key may see only some Services", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf()));
+      // A member's key: Dokploy answers, but leaves out what it was not given.
+      service.intercepts["user.get"] = () => ok({ organizationId: "org-1", role: "member" });
+      service.intercepts["project.one"] = () =>
+        ok({ environments: [{ environmentId: "e1", applications: [] }] });
+      const error = yield* failureOf(nukeDatabase(stack));
+      expect(error).toMatchObject({ _tag: "Dokploy.ReferenceInventoryIncomplete", reason: "role" });
       expect(removes()).toEqual([]);
       expect(postgres.rows.size).toBe(1);
     }),

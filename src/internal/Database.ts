@@ -64,6 +64,7 @@ import { prepareEnv, sameEnv, swarmEnv, type EnvMap } from "./Env.ts";
 import { confirmedExists, existsNow, ObjectGone } from "./Gone.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
+import { requireFullView } from "./References.ts";
 import { refuseRename } from "./Rename.ts";
 import { managedServices } from "./ServiceApplication.ts";
 import {
@@ -1307,7 +1308,8 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           witness = output.markerValue;
           // Nuke orders only the Services it listed, so a Service it could
           // not list may still use this database. A read that fails stops
-          // the delete too.
+          // the delete too, and so does a key Dokploy shows only some of them.
+          yield* requireFullView();
           const services = yield* managedServices();
           if (services.length > 0) {
             return yield* new DatabaseServicesRemain({

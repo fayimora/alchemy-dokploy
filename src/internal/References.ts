@@ -43,19 +43,27 @@ export interface Inventory {
 const none = () => Effect.succeed(undefined);
 
 /**
+ * Fail with {@link ReferenceInventoryIncomplete} unless `user.get`, read
+ * fresh, gives the API key an owner's or an admin's role: only then is a
+ * list Dokploy answers every row of the organization.
+ */
+export const requireFullView = Effect.fn("Dokploy.References.role")(function* () {
+  const membership = yield* UserApi.get();
+  if (membership.role !== "owner" && membership.role !== "admin") {
+    return yield* new ReferenceInventoryIncomplete({ reason: "role" });
+  }
+});
+
+/**
  * Read what every application, Compose service and server of the
- * organization uses, fresh: `user.get` must give an owner's or an admin's
- * role, then `project.all`, `application.one` and `compose.one` per
+ * organization uses, fresh: {@link requireFullView}, then `project.all`, `application.one` and `compose.one` per
  * service, and `server.all`. One request per service.
  *
  * A reference a dashboard user adds after this read and before the caller
  * acts on it is not seen.
  */
 export const readInventory = Effect.fn("Dokploy.References")(function* () {
-  const membership = yield* UserApi.get();
-  if (membership.role !== "owner" && membership.role !== "admin") {
-    return yield* new ReferenceInventoryIncomplete({ reason: "role" });
-  }
+  yield* requireFullView();
   const applications: Array<ApplicationApi.ApplicationReferences> = [];
   const compose: Array<ComposeApi.ComposeReferences> = [];
   for (const environment of yield* ProjectApi.serviceIds()) {
