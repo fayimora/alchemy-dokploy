@@ -15,7 +15,6 @@ import {
   SERVICE_SETTLE,
   serviceReads,
   uploadRollout,
-  UPLOAD_TITLE,
   type ServiceProof,
   type ServiceReads,
   type UploadInput,
@@ -38,6 +37,8 @@ const IMAGE_B = `sha256:${"2".repeat(64)}`;
 const ENV = Redacted.make("PORT=3000\nTOKEN=secret-canary");
 const STARTED = Date.parse("2026-12-03T22:42:34.000Z");
 const ZIP = new Uint8Array([80, 75, 5, 6]);
+/** The title Dokploy gave every upload's job and row in the probes. */
+const UPLOAD_TITLE = "Manual deployment";
 
 const row = (deploymentId: string, status: DeploymentRow["status"], title = UPLOAD_TITLE) => ({
   deploymentId,

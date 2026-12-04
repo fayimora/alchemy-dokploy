@@ -10,16 +10,22 @@ import {
 } from "../src/api/docker.ts";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { swarmEnv } from "../src/internal/Env.ts";
-import { UPLOAD_TITLE, type ServiceReads } from "../src/internal/ServiceDeploy.ts";
+import { ServiceUploadRefused, type ServiceReads } from "../src/internal/ServiceDeploy.ts";
 import type { Intercept } from "./fakeDatabase.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
 
 // A fake Dokploy for generated Services: application rows and domains over
 // HTTP, as `application.one` and `domain.*` answer, and the rollout reads
-// and upload a Service uses, in memory. An upload builds at once: its row
-// is `done`, the Swarm service gets the next `ForceUpdate`, and one healthy
-// container runs the uploaded bundle, unless the test says otherwise.
+// and upload a Service uses, in memory. An upload first replaces the
+// stored code, then its job builds whatever is stored when it runs, at once
+// unless the test says otherwise: its row is `done`, the Swarm service gets
+// the next `ForceUpdate` and the row's env as it was then, and one healthy
+// container runs the built bundle. The row env and what runs stay apart, so
+// an env saved without a deploy does not reach the container.
+
+/** The title Dokploy gives every upload's job and row, as the probes saw it. */
+const UPLOAD_TITLE = "Manual deployment";
 
 export const ENVIRONMENT_ID = "e1";
 
@@ -105,11 +111,16 @@ interface Running {
   readonly createdAt: number;
   readonly bundle: string;
   readonly image: string;
+  /** The env the service was given when it was built, as Dokploy stores it. */
+  readonly env: string;
   restartCount: number;
 }
 
-/** A request the reads or the upload saw that a test interferes with. */
-export type UploadOutcome = "sent" | "unknown" | "build-fails";
+/**
+ * How the next upload goes: answered, its answer lost, its build failed,
+ * or refused before Dokploy extracted it, with no job or row.
+ */
+export type UploadOutcome = "sent" | "unknown" | "build-fails" | "refused";
 
 export const fakeService = () => {
   const rows = new Map<string, Row>();
@@ -118,6 +129,8 @@ export const fakeService = () => {
   /** Whether each file patch of an application is enabled. */
   const patches = new Map<string, Array<boolean>>();
   const running = new Map<string, Running>();
+  /** The bundle each application's stored code builds, which the next job builds. */
+  const stored = new Map<string, string>();
   /** The bundle hash of each upload, in order. */
   const uploads: Array<{ readonly applicationId: string; readonly bundle: string }> = [];
   const state = {
@@ -131,6 +144,17 @@ export const fakeService = () => {
     hiddenContainers: 0,
     /** Runs on each read of the deployment rows. */
     onRows: undefined as (() => void) | undefined,
+    /** Runs once an upload stored its code, before its job builds what is stored. */
+    beforeJob: undefined as ((applicationId: string) => void) | undefined,
+    /** The organization the API key belongs to. */
+    organizationId: "org-1",
+    /** The Dokploy release the instance reports. */
+    version: "v0.31.4",
+    /** The Swarm nodes, as `swarm.getNodes` lists them. */
+    nodes: [{ Status: "Ready", Availability: "Active" }] as Array<{
+      Status: string;
+      Availability: string;
+    }>,
   };
   /** Answers that replace the real one for requests to a procedure, until removed. */
   const intercepts: Record<string, Intercept> = {};
@@ -233,6 +257,9 @@ export const fakeService = () => {
           enabled,
         })),
       ),
+    "user.get": () => ok({ organizationId: state.organizationId, role: "owner" }),
+    "settings.getDokployVersion": () => ok(state.version),
+    "swarm.getNodes": () => ok(state.nodes.map((node, index) => ({ ID: `node${index}`, ...node }))),
     "deployment.all": () => ok([]),
     "deployment.queueList": () => ok([]),
     "docker.getConfig": () => ok({}),
@@ -305,7 +332,7 @@ export const fakeService = () => {
     command: null,
     args: Redacted.make([]),
     resources: { memoryLimit: null, memoryReservation: null, cpuLimit: null, cpuReservation: null },
-    env: swarmEnv(Redacted.make(typeof row.env === "string" ? row.env : "")),
+    env: swarmEnv(Redacted.make(run.env)),
     ports: [],
     labels: { "dokploy.application.id": row.applicationId },
     mounts: [],
@@ -339,8 +366,19 @@ export const fakeService = () => {
       return /run\.alchemy\.service\.bundle="([0-9a-f]{64})"/.exec(dockerfile)![1]!;
     });
 
-  /** Build and run an upload of `bundle` to `row` now, as Dokploy would. */
-  const deploy = (row: Row, bundle: string, at: number, status: DeploymentRow["status"]) => {
+  /**
+   * Run a job of an upload to `row` now, as Dokploy would, with the row's
+   * env: of `given`, stored first as a dashboard upload stores it, or of the
+   * code already stored.
+   */
+  const deploy = (
+    row: Row,
+    given: string | undefined,
+    at: number,
+    status: DeploymentRow["status"],
+  ) => {
+    if (given !== undefined) stored.set(row.applicationId, given);
+    const bundle = stored.get(row.applicationId)!;
     const list = deployments.get(row.applicationId) ?? [];
     const deploymentId = `dep${++state.ids}`;
     list.push({
@@ -365,6 +403,7 @@ export const fakeService = () => {
       createdAt: at,
       bundle,
       image: `sha256:${bundle.split("").reverse().join("")}`,
+      env: typeof row.env === "string" ? row.env : "",
       restartCount: 0,
     });
   };
@@ -433,8 +472,13 @@ export const fakeService = () => {
         log.push("upload");
         const outcome = state.next;
         state.next = "sent";
+        if (outcome === "refused") {
+          return yield* new ServiceUploadRefused({ applicationId, reason: "extraction failed" });
+        }
+        stored.set(applicationId, bundle);
+        state.beforeJob?.(applicationId);
         const row = rows.get(applicationId)!;
-        deploy(row, bundle, at, outcome === "build-fails" ? "error" : "done");
+        deploy(row, undefined, at, outcome === "build-fails" ? "error" : "done");
         return outcome === "unknown" ? ("unknown" as const) : ("sent" as const);
       }),
   };
@@ -448,6 +492,7 @@ export const fakeService = () => {
     deployments.clear();
     patches.clear();
     running.clear();
+    stored.clear();
     uploads.length = 0;
     log.length = 0;
     http.sent.length = 0;
@@ -459,6 +504,10 @@ export const fakeService = () => {
       refuseContainers: false,
       hiddenContainers: 0,
       onRows: undefined,
+      beforeJob: undefined,
+      organizationId: "org-1",
+      version: "v0.31.4",
+      nodes: [{ Status: "Ready", Availability: "Active" }],
     });
   };
 
@@ -469,6 +518,7 @@ export const fakeService = () => {
     deployments,
     patches,
     running,
+    stored,
     uploads,
     intercepts,
     state,
