@@ -97,6 +97,9 @@ export const serviceBody = (id: string, name: string, owner: string) => {
 };
 
 const ok = (body: unknown): Reply => ({ status: 200, body });
+
+/** The states `docker ps` lists without `-a`: a container that is not stopped. */
+const LISTED_BY_PS = new Set(["running", "paused", "restarting"]);
 const EMPTY: Reply = { status: 200, body: "", contentType: "application/json" };
 
 const line = (container: FakeContainer) => ({
@@ -166,10 +169,18 @@ export const fakeDocker = (daemons: Record<string, Daemon>) => {
         ),
       ),
     ),
+    // `docker ps` without `-a`: only containers that are not stopped
+    // (`getContainersByAppLabel` in `services/docker.ts`, v0.31.4).
     "docker.getContainersByAppLabel": route(
       "docker.getContainersByAppLabel",
       cli(ok([]), (docker, { appName = "" }) =>
-        ok(docker.containers.filter((container) => container.service === appName).map(line)),
+        ok(
+          docker.containers
+            .filter(
+              (container) => container.service === appName && LISTED_BY_PS.has(container.state),
+            )
+            .map(line),
+        ),
       ),
     ),
     "swarm.getNodeApps": route(

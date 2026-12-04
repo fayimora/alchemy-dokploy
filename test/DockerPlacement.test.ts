@@ -404,3 +404,23 @@ describe("the bracket's time", () => {
     }),
   );
 });
+
+describe("the running containers of a service", () => {
+  it.effect("lists a running container and not an exited one, as docker ps does", () =>
+    Effect.gen(function* () {
+      const container = (containerId: string, state: string) => ({
+        containerId,
+        name: `${APP}.1.${containerId}x8c2v7b1n5m3k`,
+        state,
+        service: APP,
+      });
+      const fake = fakeDocker({
+        [HOST]: hostDaemon({
+          containers: [container("eeeeeeeeeeee", "running"), container("ffffffffffff", "exited")],
+        }),
+      });
+      const listed = yield* run(fake, DockerApi.listRunningSwarmContainers(APP, DockerApi.LOCAL));
+      expect(listed.map((line) => line.containerId)).toEqual(["eeeeeeeeeeee"]);
+    }),
+  );
+});
