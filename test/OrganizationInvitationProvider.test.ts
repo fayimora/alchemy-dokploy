@@ -417,7 +417,7 @@ describe("OrganizationInvitation", () => {
         email: EMAIL,
         role: "member",
         status: "pending",
-        expiresAt: "2026-12-04T00:00:00.000Z",
+        expiresAt: "2099-12-04T00:00:00.000Z",
         inviterId: SCOPE.userId,
       });
       yield* stack.destroy();
@@ -437,7 +437,7 @@ describe("OrganizationInvitation", () => {
         email: EMAIL,
         role: "member",
         status: "pending",
-        expiresAt: "2026-12-04T00:00:00.000Z",
+        expiresAt: "2099-12-04T00:00:00.000Z",
         inviterId: SCOPE.userId,
       });
       const pending = yield* Effect.flip(stack.deploy(declare()));
@@ -520,7 +520,7 @@ describe("OrganizationInvitation hooks called directly", () => {
     email: EMAIL,
     role: "member",
     status: "pending",
-    expiresAt: "2026-12-04T00:00:00.000Z",
+    expiresAt: "2099-12-04T00:00:00.000Z",
     reissue: 0,
     deliveryRevision: 0,
     link: Redacted.make("https://dokploy.test/invitation?token=x"),

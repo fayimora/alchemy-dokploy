@@ -98,7 +98,7 @@ const pendingInvitation = (email: string) =>
     email,
     role: "member",
     status: "pending",
-    expiresAt: "2026-12-04T00:00:00.000Z",
+    expiresAt: "2099-12-04T00:00:00.000Z",
     inviterId: SCOPE.userId,
   });
 

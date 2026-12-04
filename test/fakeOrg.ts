@@ -202,7 +202,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
         name: body.name,
         prefix: body.prefix ?? null,
         enabled: true,
-        expiresAt: body.expiresIn === undefined ? null : "2026-12-31T00:00:00.000Z",
+        expiresAt: body.expiresIn === undefined ? null : "2099-12-31T00:00:00.000Z",
         createdAt: "2026-12-02T00:00:00.000Z",
       };
       apiKeys.set(id, { ...key, organizationId });
@@ -304,7 +304,7 @@ export const fakeOrg = (routes: Record<string, Route> = {}) => {
         email: body.email,
         role: body.role,
         status: "pending",
-        expiresAt: "2026-12-04T00:00:00.000Z",
+        expiresAt: "2099-12-04T00:00:00.000Z",
         createdAt: "2026-12-02T00:00:00.000Z",
         inviterId: SCOPE.userId,
         teamId: null,
