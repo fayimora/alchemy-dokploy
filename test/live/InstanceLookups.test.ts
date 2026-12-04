@@ -2,6 +2,7 @@ import * as Test from "@alchemy.run/test/Vitest";
 import { expect } from "@effect/vitest";
 import { Effect } from "effect";
 import { InstancePanelSettings } from "../../src/InstancePanelSettings.ts";
+import type { TargetStamp } from "../../src/internal/Target.ts";
 import { MonitoringConfiguration } from "../../src/MonitoringConfiguration.ts";
 import { providers } from "../../src/Providers.ts";
 import { TraefikConfiguration } from "../../src/TraefikConfiguration.ts";
@@ -14,6 +15,17 @@ import { guardResolvedCredentials } from "./helpers.ts";
 // so this file makes nothing and sweeps nothing.
 
 const { test } = Test.make({ providers: providers() });
+
+const STAMP_KEYS = ["instanceId", "organizationId", "origin"] as const;
+
+/**
+ * Fail unless `target` holds the stamp's fields alone, each equal to
+ * `expected`'s. Each check is a boolean, so a failure prints no value.
+ */
+const expectSameTarget = (target: TargetStamp, expected: TargetStamp) => {
+  expect(Object.keys(target).sort()).toEqual([...STAMP_KEYS]);
+  for (const key of STAMP_KEYS) expect(target[key] === expected[key]).toBe(true);
+};
 
 test.provider("reads the panel, Traefik and monitoring of the fresh instance", (stack) =>
   Effect.gen(function* () {
@@ -29,7 +41,8 @@ test.provider("reads the panel, Traefik and monitoring of the fresh instance", (
     const { panel, traefik, monitoring } = found;
 
     // Each check names one field, so a failure never prints the others,
-    // and the server address is checked by type only.
+    // and the server address is checked by type only. Lists and targets are
+    // checked through booleans, so a failure prints no nested value.
     expect(Object.keys(panel).sort()).toEqual([
       "certificateType",
       "host",
@@ -43,7 +56,8 @@ test.provider("reads the panel, Traefik and monitoring of the fresh instance", (
     expect(panel.https).toBe(false);
     expect(panel.certificateType).toBe("none");
     expect(typeof panel.serverIp).toBe("string");
-    expect(panel.target.instanceId).toBe(panel.settingsId);
+    expect(Object.keys(panel.target).sort()).toEqual([...STAMP_KEYS]);
+    expect(panel.target.instanceId === panel.settingsId).toBe(true);
 
     expect(Object.keys(traefik).sort()).toEqual([
       "accessLogFileConfigured",
@@ -59,8 +73,8 @@ test.provider("reads the panel, Traefik and monitoring of the fresh instance", (
     expect(traefik.image).toMatch(/^traefik:v\d+\.\d+\.\d+$/);
     expect(traefik.dashboardPublished).toBe(false);
     expect(traefik.accessLogFileConfigured).toBe(false);
-    expect(traefik.extraPorts).toEqual([]);
-    expect(traefik.target).toEqual(panel.target);
+    expect(Array.isArray(traefik.extraPorts) && traefik.extraPorts.length === 0).toBe(true);
+    expectSameTarget(traefik.target, panel.target);
 
     expect(Object.keys(monitoring).sort()).toEqual([
       "containerRefreshRate",
@@ -81,6 +95,6 @@ test.provider("reads the panel, Traefik and monitoring of the fresh instance", (
     expect(Object.keys(monitoring.thresholds).sort()).toEqual(["cpu", "memory"]);
     expect(monitoring.thresholds.cpu).toBe(0);
     expect(monitoring.thresholds.memory).toBe(0);
-    expect(monitoring.target).toEqual(panel.target);
+    expectSameTarget(monitoring.target, panel.target);
   }),
 );
