@@ -55,18 +55,17 @@ INSTALLER_SHA256="9793e1c3b1d7586064e4e513a092f7c4a6362cf16a6e00503286704fd5672b
 
 # ssh ignores the user's own config, agent and known hosts. It trusts only the
 # host key recorded when the server was created.
-SSH_OPTS=(
+SSH_BASE_OPTS=(
   -F /dev/null
-  -i "$SSH_KEY"
   -o IdentitiesOnly=yes
   -o IdentityAgent=none
-  -o UserKnownHostsFile="$KNOWN_HOSTS"
   -o GlobalKnownHostsFile=/dev/null
   -o StrictHostKeyChecking=yes
   -o BatchMode=yes
   -o ConnectTimeout=10
   -o ServerAliveInterval=30
 )
+SSH_OPTS=("${SSH_BASE_OPTS[@]}" -i "$SSH_KEY" -o UserKnownHostsFile="$KNOWN_HOSTS")
 
 die() {
   printf 'error: %s\n' "$*" >&2
@@ -96,4 +95,58 @@ with_hetzner_token() {
 hetzner_get() {
   printf 'Authorization: Bearer %s' "$HCLOUD_TOKEN" |
     curl -fsS --max-time 20 -H @- "https://api.hetzner.cloud/v1/$1"
+}
+
+# This machine's public IPv4 address.
+my_ipv4() {
+  local ip
+  ip="$(curl -4fsS --max-time 10 https://api.ipify.org)"
+  [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "could not find this machine's public IPv4 address"
+  printf '%s\n' "$ip"
+}
+
+# The Hetzner server named $1, as one line of JSON. Stops unless a firewall is
+# applied to it.
+firewalled_server() {
+  local server applied
+  server="$(hetzner_get "servers?name=$1" | jq -c '.servers[0] // empty')"
+  [ -n "$server" ] || die "the server $1 was not found"
+  applied="$(jq -r '[.public_net.firewalls[] | select(.status == "applied")] | length' <<<"$server")"
+  [ "$applied" -ge 1 ] || die "no firewall is applied to $1. Not going on."
+  printf '%s\n' "$server"
+}
+
+# Trust the host key that $1 offers on first contact, and only that key
+# afterwards: it is written to the known hosts file $2.
+pin_host_key() {
+  rm -f "$2"
+  echo "==> Waiting for SSH on $1"
+  for _ in $(seq 1 60); do
+    if ssh-keyscan -T 5 -t ed25519 "$1" 2>/dev/null >"$2.new" && [ -s "$2.new" ]; then
+      break
+    fi
+    sleep 5
+  done
+  [ -s "$2.new" ] || die "$1 did not answer on SSH"
+  mv "$2.new" "$2"
+}
+
+# Reinstall the Hetzner server with id $1 from Ubuntu 24.04 and wait for it.
+# Hetzner keeps the server, its address, firewall and slot.
+hetzner_rebuild() {
+  local action_id status
+  action_id="$(printf 'Authorization: Bearer %s' "$HCLOUD_TOKEN" |
+    curl -fsS --max-time 30 -H @- -H 'Content-Type: application/json' \
+      -d '{"image":"ubuntu-24.04"}' "https://api.hetzner.cloud/v1/servers/$1/actions/rebuild" |
+    jq -r '.action.id')"
+  [[ "$action_id" =~ ^[0-9]+$ ]] || die "Hetzner did not start the rebuild"
+  for _ in $(seq 1 120); do
+    status="$(hetzner_get "actions/$action_id" | jq -r '.action.status')"
+    case "$status" in
+      success) return 0 ;;
+      error) die "the rebuild failed" ;;
+    esac
+    sleep 5
+  done
+  die "the rebuild did not finish in ten minutes"
 }

@@ -20,21 +20,7 @@ fi
 "$ROOT/infra/tunnel.sh" stop || true
 
 echo "==> Rebuilding $SERVER_NAME ($server_id) from ubuntu-24.04"
-action_id="$(printf 'Authorization: Bearer %s' "$HCLOUD_TOKEN" |
-  curl -fsS --max-time 30 -H @- -H 'Content-Type: application/json' \
-    -d '{"image":"ubuntu-24.04"}' "https://api.hetzner.cloud/v1/servers/$server_id/actions/rebuild" |
-  jq -r '.action.id')"
-[[ "$action_id" =~ ^[0-9]+$ ]] || die "Hetzner did not start the rebuild"
-
-for _ in $(seq 1 120); do
-  status="$(hetzner_get "actions/$action_id" | jq -r '.action.status')"
-  case "$status" in
-    success) break ;;
-    error) die "the rebuild failed" ;;
-  esac
-  sleep 5
-done
-[ "$status" = success ] || die "the rebuild did not finish in ten minutes"
+hetzner_rebuild "$server_id"
 
 # The rebuilt server has a new host key. up.sh trusts the key seen on first
 # contact when the recorded server id differs, so forget the old id and key.

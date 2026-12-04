@@ -13,8 +13,7 @@ if [ ! -f "$SSH_KEY" ]; then
 fi
 
 # Only this machine's address may reach the server.
-my_ip="$(curl -4fsS --max-time 10 https://api.ipify.org)"
-[[ "$my_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "could not find this machine's public IPv4 address"
+my_ip="$(my_ipv4)"
 
 echo "==> Deploying the server and its firewall (allowing $my_ip only)"
 TEST_SERVER_SSH_PUBLIC_KEY="$(cat "$SSH_KEY.pub")" \
@@ -24,28 +23,15 @@ TEST_SERVER_SSH_PUBLIC_KEY="$(cat "$SSH_KEY.pub")" \
   TEST_SERVER_ALLOWED_CIDRS="$my_ip/32" \
   pnpm exec alchemy deploy infra/alchemy.run.ts --stage "$STAGE" --yes --no-input
 
-server="$(hetzner_get "servers?name=$SERVER_NAME" | jq -c '.servers[0] // empty')"
-[ -n "$server" ] || die "the server $SERVER_NAME was not found after the deploy"
+# Refuse to go on unless a firewall is applied to the server.
+server="$(firewalled_server "$SERVER_NAME")"
 server_id="$(jq -r '.id' <<<"$server")"
 host="$(jq -r '.public_net.ipv4.ip' <<<"$server")"
-
-# Refuse to go on unless a firewall is applied to the server.
-applied="$(jq -r '[.public_net.firewalls[] | select(.status == "applied")] | length' <<<"$server")"
-[ "$applied" -ge 1 ] || die "no firewall is applied to the server. Not installing anything."
 
 # A new server gets a new host key. Trust the key seen on first contact, and
 # only that key afterwards.
 if [ "$(cat "$SERVER_ID_FILE" 2>/dev/null || true)" != "$server_id" ]; then
-  rm -f "$KNOWN_HOSTS"
-  echo "==> Waiting for SSH on $host"
-  for _ in $(seq 1 60); do
-    if ssh-keyscan -T 5 -t ed25519 "$host" 2>/dev/null >"$KNOWN_HOSTS.new" && [ -s "$KNOWN_HOSTS.new" ]; then
-      break
-    fi
-    sleep 5
-  done
-  [ -s "$KNOWN_HOSTS.new" ] || die "the server did not answer on SSH"
-  mv "$KNOWN_HOSTS.new" "$KNOWN_HOSTS"
+  pin_host_key "$host" "$KNOWN_HOSTS"
   printf '%s\n' "$server_id" >"$SERVER_ID_FILE"
 fi
 printf '%s\n' "$host" >"$HOST_FILE"
