@@ -327,7 +327,7 @@ dockerImage.removeImage	POST	removeDockerImage	internal	yes	Host cache eviction,
 dockerDiskUsage.getDiskUsage	GET	getDockerDiskUsage	internal	yes	Host disk-usage telemetry.	missing
 dockerDiskUsage.getBuildCache	GET	getDockerDiskUsageBuildCache	internal	yes	Host build cache inventory.	missing
 dockerDiskUsage.pruneBuildCache	POST	pruneDockerDiskUsageBuildCache	internal	yes	Host-wide admin cleanup, not resource convergence.	missing
-server.create	POST	createServer	resource-lifecycle	yes	Insert remote host and attempt cleanup scheduling (`apps/dokploy/server/api/routers/server.ts:103`).	missing
+server.create	POST	createServer	resource-lifecycle	yes	Insert remote host and attempt cleanup scheduling (`apps/dokploy/server/api/routers/server.ts:103`).	tested
 server.generateConnectCommand	POST	generateServerConnectCommand	internal	no	Interactive bootstrap token; creates SSH key (`apps/dokploy/server/api/routers/server.ts:137`).	missing
 server.connectStatus	GET	getServerConnectStatus	internal	no	Onboarding status by SSH key (`apps/dokploy/server/api/routers/server.ts:183`).	missing
 server.connectFailure	GET	getServerConnectFailure	internal	no	Onboarding error for caller (`apps/dokploy/server/api/routers/server.ts:197`).	missing
@@ -335,17 +335,17 @@ server.setupLog	GET	setupServerLog	action	no	Read setup status and log (`apps/do
 server.one	GET	getServer	resource-lifecycle	yes	Read redacted host (`apps/dokploy/server/api/routers/server.ts:222`).	missing
 server.getDefaultCommand	GET	getServerDefaultCommand	internal	yes	Setup script preview (`apps/dokploy/server/api/routers/server.ts:243`).	missing
 server.getServices	GET	getServerServices	internal	yes	Inventory services; deletion preflight (`apps/dokploy/server/api/routers/server.ts:250`).	missing
-server.all	GET	listServers	resource-lifecycle	yes	List visible hosts (`apps/dokploy/server/api/routers/server.ts:285`).	implemented
+server.all	GET	listServers	resource-lifecycle	yes	List visible hosts (`apps/dokploy/server/api/routers/server.ts:285`).	tested
 server.allForPermissions	GET	listServersForPermissions	internal	yes	Licensed permission picker (`apps/dokploy/server/api/routers/server.ts:307`).	missing
 server.count	GET	countServers	internal	yes	Host count for UI (`apps/dokploy/server/api/routers/server.ts:330`).	missing
 server.withSSHKey	GET	getServerWithSSHKey	internal	yes	Connection-target selector (`apps/dokploy/server/api/routers/server.ts:342`).	missing
 server.buildServers	GET	buildServers	internal	yes	Build host selector (`apps/dokploy/server/api/routers/server.ts:365`).	missing
 server.setup	POST	setupServer	action	yes	Install host requirements; verify setup log (`apps/dokploy/server/api/routers/server.ts:388`).	missing
-server.validate	GET	validateServer	action	yes	Probe installed requirements (`apps/dokploy/server/api/routers/server.ts:444`).	missing
+server.validate	GET	validateServer	action	yes	Probe installed requirements (`apps/dokploy/server/api/routers/server.ts:444`).	tested
 server.security	GET	getServerSecurity	internal	yes	Inspect host hardening (`apps/dokploy/server/api/routers/server.ts:496`).	missing
 server.setupMonitoring	POST	setupServerMonitoring	binding	yes	Write collector config and install (`apps/dokploy/server/api/routers/server.ts:546`).	missing
-server.remove	POST	deleteServer	resource-lifecycle	yes	Delete registration; refuse active services (`apps/dokploy/server/api/routers/server.ts:594`).	missing
-server.update	POST	updateServer	resource-lifecycle	yes	Update host and cleanup schedule (`apps/dokploy/server/api/routers/server.ts:642`).	missing
+server.remove	POST	deleteServer	resource-lifecycle	yes	Delete registration; refuse active services (`apps/dokploy/server/api/routers/server.ts:594`).	tested
+server.update	POST	updateServer	resource-lifecycle	yes	Update host and cleanup schedule (`apps/dokploy/server/api/routers/server.ts:642`).	implemented
 server.updateBuildsConcurrency	POST	updateServerBuildsConcurrency	resource-lifecycle	yes	Set host build concurrency (`apps/dokploy/server/api/routers/server.ts:685`).	missing
 server.publicIp	GET	getServerPublicIp	internal	yes	Discover local IP (`apps/dokploy/server/api/routers/server.ts:699`).	missing
 server.getServerTime	GET	getServerTime	internal	yes	Clock/timezone probe (`apps/dokploy/server/api/routers/server.ts:706`).	tested
@@ -381,7 +381,7 @@ certificates.one	GET	getCertificate	resource-lifecycle	yes	Read certificate, inc
 certificates.remove	POST	deleteCertificate	resource-lifecycle	yes	Remove certificate and host files (`apps/dokploy/server/api/routers/certificate.ts:57`).	implemented
 certificates.all	GET	listCertificates	resource-lifecycle	yes	List org certificates (`apps/dokploy/server/api/routers/certificate.ts:76`).	implemented
 certificates.update	POST	updateCertificate	resource-lifecycle	yes	Update PEMs/name; target fixed (`apps/dokploy/server/api/routers/certificate.ts:84`).	implemented
-cluster.getNodes	GET	getClusterNodes	internal	yes	Docker inventory (`apps/dokploy/server/api/routers/cluster.ts:17`).	missing
+cluster.getNodes	GET	getClusterNodes	internal	yes	Docker inventory (`apps/dokploy/server/api/routers/cluster.ts:17`).	implemented
 cluster.removeWorker	POST	removeClusterWorker	action	yes	Drain and force-remove node (`apps/dokploy/server/api/routers/cluster.ts:39`).	missing
 cluster.addWorker	GET	addClusterWorker	internal	yes	Read secret worker join command, does not join (`apps/dokploy/server/api/routers/cluster.ts:84`).	missing
 cluster.addManager	GET	addClusterManager	internal	yes	Read secret manager join command, does not join (`apps/dokploy/server/api/routers/cluster.ts:119`).	missing
