@@ -19,6 +19,8 @@ export default Alchemy.Stack(
   Effect.gen(function* () {
     const publicKey = yield* Config.String("TEST_SERVER_SSH_PUBLIC_KEY");
     const name = yield* Config.String("TEST_SERVER_NAME").pipe(Config.withDefault("dokploy-test"));
+    const location = yield* Config.String("TEST_SERVER_LOCATION").pipe(Config.withDefault("nbg1"));
+    const serverType = yield* Config.String("TEST_SERVER_TYPE").pipe(Config.withDefault("cx33"));
     const allowedCidrs = (yield* Config.String("TEST_SERVER_ALLOWED_CIDRS"))
       .split(",")
       .map((cidr) => cidr.trim())
@@ -41,9 +43,9 @@ export default Alchemy.Stack(
 
     const server = yield* Hetzner.Server("Server", {
       name,
-      serverType: "cx33",
+      serverType,
       image: "ubuntu-24.04",
-      location: "nbg1",
+      location,
       sshKeys: [key],
       firewalls: [firewall],
     });

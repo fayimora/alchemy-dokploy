@@ -25,6 +25,11 @@ TUNNEL_SOCKET="$SERVER_DIR/tunnel.sock"
 SERVER_NAME="dokploy-$TEST_INSTANCE"
 STAGE="$TEST_INSTANCE"
 
+# Hetzner location and server type. Set DOKPLOY_SERVER_LOCATION (fsn1, hel1)
+# or DOKPLOY_SERVER_TYPE (cx43) when nbg1 has no capacity for cx33.
+SERVER_LOCATION="${DOKPLOY_SERVER_LOCATION:-nbg1}"
+SERVER_TYPE="${DOKPLOY_SERVER_TYPE:-cx33}"
+
 # Port 3000 on this machine may be taken, so the tunnel uses another one.
 TUNNEL_PORT="${DOKPLOY_TUNNEL_PORT:-$PANEL_PORT}"
 
