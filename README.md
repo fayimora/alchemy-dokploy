@@ -1212,18 +1212,43 @@ Run them in a shell where mise is active, or put `mise exec --` in front.
 
 Everything under `.alchemy/` is local and gitignored. It holds the Alchemy state for the server, an SSH key for it, and the made-up owner login. The state is not encrypted, so treat the folder as secret.
 
+## Remote test server
+
+Tests for workloads on a server other than the panel host use a second Hetzner VM, a cx23 running Ubuntu 24.04 with nothing else installed. The test instance registers it and sets it up over SSH. It needs the test instance from the section above, set up and bootstrapped.
+
+```sh
+mise exec -- infra/remote-up.sh              # create the VM and its firewall, write the remote record
+mise exec -- infra/remote-tunnel.sh start    # the VM's Traefik at http://127.0.0.1:33080, test ports 33081 and 33082 under their own numbers
+mise exec -- infra/remote-block.sh block     # cut SSH from the panel host to the VM
+mise exec -- infra/remote-block.sh restore   # let it in again
+mise exec -- infra/remote-rebuild.sh --yes   # wipe the VM back to bare Ubuntu, keeping its address
+mise exec -- infra/remote-down.sh            # delete the VM, which stops the billing
+```
+
+- The firewall lets in TCP port 22 from the panel host's IPv4 address and from the address of the machine that ran `remote-up.sh`, and nothing else. Run `remote-up.sh` again if your address changes. It keeps an existing VM and sets its firewall back to both rules.
+- `remote-up.sh` makes two key pairs in `.alchemy/test-server/remote/`. `id_ed25519` is for the scripts, and `dokploy_ed25519` is the key the panel connects with. Both are authorized for root when the VM is created, and the scripts never print them.
+- It writes `.alchemy/dokploy-test-remote.json` with the panel's origin and organization, the Hetzner server id, the VM's address, its SSH host key fingerprint and its creation time. Registering the VM in Dokploy adds the Dokploy server id and the Swarm node id. The record holds no key.
+- Set `DOKPLOY_REMOTE_LOCATION` or `DOKPLOY_REMOTE_SERVER_TYPE` before the first `remote-up.sh` if nbg1 has no cx23 left. An existing VM keeps its location and type, because changing either would replace it.
+- `remote-block.sh block` removes the panel's rule from the firewall and leaves the VM alone, so Dokploy loses SSH while your own session keeps it.
+- `remote-rebuild.sh` keeps the Dokploy registration and drops the Swarm node id from the record, so the remote tests refuse to run until the VM is set up again.
+- `remote-down.sh` first removes every Dokploy server row at the VM's address, and then each SSH key row they used that holds the VM's Dokploy key. While any of those servers still holds an application, Compose project or database row, it lists the rows and deletes nothing, because rows on a deleted VM point at nothing and `server.remove` refuses them. `--force` deletes the VM anyway and leaves those rows in Dokploy.
+
+Hetzner bills the VM and its IPv4 address by the hour until `remote-down.sh` deletes them. Create the VM at the start of a work session and delete it at the end. `remote-up.sh` and `pnpm test:live:remote` print the VM's age, so one left running shows up.
+
 ## Running the tests
 
 ```sh
 mise exec -- pnpm test       # both suites
 mise exec -- pnpm test:unit  # no instance needed
 mise exec -- pnpm test:live  # against the test instance
+mise exec -- pnpm test:live:remote  # against the test instance and the remote test server
 ```
 
-The tests run on Node 24 with Vitest, in two projects.
+The tests run on Node 24 with Vitest, in three projects. `pnpm test` runs the first two.
 
 - `unit` is every file under `test/` outside `test/live/`. These files send no request to a Dokploy instance and need no credentials, so the files run in parallel. CI runs them. Those that call the SDK get answers from `probes/fixtures/` through a fake HTTP client (`test/fakeDokploy.ts`). `test/Env.test.ts` checks the env format against `dotenv` 16.4.5, the parser Dokploy uses.
-- `live` is `test/live/`. It needs the test instance and its tunnel (see above), `DOKPLOY_URL` and `DOKPLOY_API_KEY` in `mise.local.toml`, and the record `pnpm bootstrap` wrote. It runs after the unit project, and its files run one at a time, because they share the one instance.
+- `live` is `test/live/` outside `test/live/remote/`. It needs the test instance and its tunnel (see above), `DOKPLOY_URL` and `DOKPLOY_API_KEY` in `mise.local.toml`, and the record `pnpm bootstrap` wrote. It runs after the unit project, and its files run one at a time, because they share the one instance.
+- `live-remote` is `test/live/remote/`, which has no test file yet, so Vitest ends the run with "No test files found". It needs what `live` needs and the remote test server, registered in Dokploy. `pnpm test:live:remote` fails with a message, and never skips, when `.alchemy/dokploy-test-remote.json` is missing or incomplete. Before any remote file runs, `test/live/remote/setup.ts` calls `assertRemoteTarget` from `test/guard.ts`. After the panel checks, it requires that the record belongs to that panel and organization, that the VM's address is not the one the panel reports as its own (`settings.getIp`), that `server.one` reports the recorded server in the recorded organization at the recorded address, and that `cluster.getNodes` for the server lists the recorded Swarm node. Run it under the same lock as `test:live`.
 
 In the live project:
 
