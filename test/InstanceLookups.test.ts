@@ -119,6 +119,17 @@ const traefikContainer = {
   },
 };
 
+/** Traefik's container after it stopped, on an older image than its service's. */
+const stoppedTraefikContainer = {
+  ...traefikContainer,
+  State: { Status: "exited", Running: false, StartedAt: "2026-11-02T09:14:03.51276248Z" },
+  Config: { ...traefikContainer.Config, Image: "traefik:v3.1.2" },
+  NetworkSettings: { Ports: {} },
+};
+
+const TRAEFIK_SERVICE_ID = "u".repeat(25);
+const TRAEFIK_TASK_ID = "k".repeat(25);
+
 /** The env of a service's current and previous spec, each with its own marker. */
 const serviceEnv = (current: ReadonlyArray<string>) => ({
   current: [`ALCHEMY_TEST_SECRET=${SERVICE_ENV}`, ...current],
@@ -429,9 +440,9 @@ describe("TraefikConfiguration", () => {
           { published: 30081, target: 30081, protocol: "udp", hostIp: "127.0.0.1" },
         ],
       });
-      // A container is read in one inspection: no task read, no second inspection.
+      // A container is read in one inspection, and the tasks of a service by its name are listed.
       expect(fake.calls["docker.getConfig"]).toBe(1);
-      expect(fake.calls["docker.getServiceContainersByAppName"]).toBeUndefined();
+      expect(fake.calls["docker.getServiceContainersByAppName"]).toBe(1);
       expectOnlyReads();
     }),
   );
@@ -499,22 +510,51 @@ describe("TraefikConfiguration", () => {
     }),
   );
 
-  it.effect("reads a stopped container's state and image, and its ports as unknown", () =>
+  it.effect("reports a stopped container as unknown, since a service may run in its place", () =>
     Effect.gen(function* () {
-      reset({
+      // No task listed, which Dokploy also answers when the listing fails.
+      reset({ "docker.getConfig": inspects({ "dokploy-traefik": stoppedTraefikContainer }) });
+      expect(yield* run("TraefikConfiguration")).toEqual({ ...TRAEFIK_FRESH, ...UNKNOWN_TRAEFIK });
+    }),
+  );
+
+  it.effect("prefers a service by Traefik's name over a container of that name", () =>
+    Effect.gen(function* () {
+      // A container left behind when Traefik moved to a service: `docker
+      // inspect` finds it, while the service, on another image, runs.
+      const service = { ...traefikService, ID: TRAEFIK_SERVICE_ID };
+      const collision = {
         "docker.getConfig": inspects({
-          "dokploy-traefik": {
-            ...traefikPublishing({}),
-            State: { Status: "exited", Running: false, StartedAt: "2026-12-04T15:07:48Z" },
+          "dokploy-traefik": stoppedTraefikContainer,
+          [TRAEFIK_SERVICE_ID]: service,
+          [TRAEFIK_TASK_ID]: {
+            ID: TRAEFIK_TASK_ID,
+            ServiceID: TRAEFIK_SERVICE_ID,
+            Spec: { ContainerSpec: { Image: service.Spec.TaskTemplate.ContainerSpec.Image } },
           },
         }),
+        "docker.getServiceContainersByAppName": ok([
+          { ...task("dokploy-traefik.1", "Running 5 minutes ago"), containerId: TRAEFIK_TASK_ID },
+        ]),
+      };
+      reset(collision);
+      expect(yield* run("TraefikConfiguration")).toEqual({ ...TRAEFIK_FRESH, ...UNKNOWN_TRAEFIK });
+      // The same, read again: the answer does not depend on timing.
+      expect(yield* run("TraefikConfiguration")).toEqual({ ...TRAEFIK_FRESH, ...UNKNOWN_TRAEFIK });
+      expectOnlyReads();
+      // A running container beside a service of its name is no clearer.
+      reset({
+        ...collision,
+        "docker.getConfig": inspects({ "dokploy-traefik": traefikContainer }),
       });
-      expect(yield* run("TraefikConfiguration")).toEqual({
-        ...TRAEFIK_FRESH,
-        running: false,
-        dashboardPublished: "unknown",
-        extraPorts: "unknown",
+      expect(yield* run("TraefikConfiguration")).toEqual({ ...TRAEFIK_FRESH, ...UNKNOWN_TRAEFIK });
+      // Neither is a service whose listed tasks all stopped.
+      reset({
+        "docker.getServiceContainersByAppName": ok([
+          task("dokploy-traefik.1", "Shutdown 1 second ago"),
+        ]),
       });
+      expect(yield* run("TraefikConfiguration")).toEqual({ ...TRAEFIK_FRESH, ...UNKNOWN_TRAEFIK });
     }),
   );
 
@@ -810,11 +850,7 @@ describe("task and container states", () => {
         });
         const read = yield* trail("TraefikConfiguration");
         expect(read.exit).toBe("Success");
-        expect(read.value).toMatchObject({
-          running: "unknown",
-          dashboardPublished: "unknown",
-          extraPorts: "unknown",
-        });
+        expect(read.value).toMatchObject(UNKNOWN_TRAEFIK);
         expect(read.spans).toContain("Dokploy.docker.getConfig");
         expectNoMarker(read.text);
       }),
@@ -838,9 +874,12 @@ const WITH_SECRETS: Record<string, Route> = {
     "dokploy-traefik": traefikContainer,
     "dokploy-monitoring": monitoringService,
   }),
-  "docker.getServiceContainersByAppName": ok([
-    task("dokploy-monitoring.1", "Running 2 minutes ago"),
-  ]),
+  "docker.getServiceContainersByAppName": (url) =>
+    ok(
+      url.searchParams.get("appName") === "dokploy-monitoring"
+        ? [task("dokploy-monitoring.1", "Running 2 minutes ago")]
+        : [],
+    ),
 };
 
 /** An inspection whose shape the lookups do not read, env and previous env included. */

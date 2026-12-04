@@ -38,9 +38,17 @@ export interface TraefikPort {
  * Docker reads with nothing when Docker fails.
  */
 export interface TraefikConfigurationAttributes {
-  /** Whether Traefik runs, from the container or the service's tasks that the inspection found. */
+  /**
+   * Whether Traefik runs: `true` for a running container, or from the
+   * service's tasks. A container that does not run gives `"unknown"`, since
+   * a service of its name may run in its place.
+   */
   running: boolean | "unknown";
-  /** Whether Traefik is a standalone container or a Swarm service. */
+  /**
+   * Whether Traefik is a standalone container or a Swarm service. A
+   * container counts only while it runs and Docker lists no task of a
+   * service by its name.
+   */
   runsAs: "container" | "service" | "unknown";
   /**
    * The image reference of the container, or the one the service's spec
@@ -122,23 +130,33 @@ const sameService = (
   second.image === first.image;
 
 /**
- * How Traefik runs, from one object its name inspects as. A container's
- * state, image and ports come from that one inspection. A service's state
- * comes from its tasks, so the service is inspected again after them: if
- * it changed, or the name now finds something else, nothing is known.
+ * How Traefik runs, from one object its name inspects as, and the tasks of
+ * a Swarm service by that name.
+ *
+ * Dokploy takes a service named `dokploy-traefik` as Traefik before a
+ * container of that name, but `docker inspect` finds the container first.
+ * So a container counts only while it runs and Docker lists no task of a
+ * service by its name. A listed task shows that a service exists too, and
+ * a container that does not run may be one left behind when Traefik moved
+ * to a service whose tasks Dokploy failed to list, which it answers like
+ * no tasks. Either way nothing is known.
+ *
+ * A service's state comes from its tasks, so the service is inspected again
+ * after them: if it changed, or the name now finds something else, nothing
+ * is known.
  */
 const observe = Effect.fn(function* (named: DockerApi.NamedObject) {
+  if (named.kind !== "container" && named.kind !== "service") return UNKNOWN;
+  const tasks = yield* DockerApi.serviceTaskStates(TRAEFIK);
   if (named.kind === "container") {
+    if (tasks.length > 0 || named.running !== true) return UNKNOWN;
     return {
-      running: named.running,
+      running: true,
       runsAs: "container",
       image: named.image,
-      // A container that is not running publishes nothing.
-      extraPorts: named.running === true ? extra(named.ports) : "unknown",
+      extraPorts: extra(named.ports),
     } as const;
   }
-  if (named.kind !== "service") return UNKNOWN;
-  const tasks = yield* DockerApi.serviceTaskStates(TRAEFIK);
   if (!sameService(named, yield* DockerApi.inspectNamed(TRAEFIK))) return UNKNOWN;
   return {
     running: runningFrom(tasks),
