@@ -581,6 +581,23 @@ describe("Service admission", () => {
     }),
   );
 
+  test.provider("refuses an enabled file patch, before any write or upload", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      setVersion("b");
+      fake.patches.set("app1", [false, true]);
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(deploy(stack, declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceUnsupported",
+        applicationId: "app1",
+        field: "patches",
+      });
+      expect(writesSince(before)).toEqual([]);
+    }),
+  );
+
   test.provider("refuses an application relabeled as an Application, before any write", (stack) =>
     Effect.gen(function* () {
       fresh();
