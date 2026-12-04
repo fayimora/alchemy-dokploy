@@ -78,7 +78,7 @@ export type MariaDB = Resource<
 export const MariaDB = guardDeclaration(
   Resource<MariaDB>("Dokploy.MariaDB"),
   (props) => checkSecrets(MARIADB, props),
-  { resolved: true },
+  { resolved: true, secrets: ["password", "rootPassword"] },
 );
 
 export const MARIADB: DatabaseEngine<"mariadb", "mariadbId", MariaDBProps> = {

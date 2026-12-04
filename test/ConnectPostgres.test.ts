@@ -10,7 +10,18 @@ import { ref } from "alchemy/Ref";
 import * as State from "alchemy/State";
 import { encodeState, reviveState } from "alchemy/State/StateEncoding";
 import { unzipFiles } from "alchemy/Util/zip";
-import { Cause, Clock, Config, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
+import {
+  Cause,
+  Clock,
+  Config,
+  ConfigProvider,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Redacted,
+  References,
+} from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
@@ -619,6 +630,52 @@ describe("ConnectPostgres with the engine", () => {
       const row = yield* recorded(stack, "Api");
       expect(Redacted.isRedacted(row.bindings[0].data.password)).toBe(true);
     }),
+  );
+
+  test.provider(
+    "binds the password the declaration checked, whatever provider the plan reads with",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const canary = "providercanary0123456789";
+        process.env.ALCHEMY_TEST_PLAN_PASSWORD = canary;
+        // Redacted under the declaration's provider, a plain string under the plan's.
+        const password = Config.Redacted("ALCHEMY_TEST_DECLARED_PASSWORD").pipe(
+          Config.orElse(() => Config.String("ALCHEMY_TEST_PLAN_PASSWORD")),
+        );
+        const declaration = Effect.gen(function* () {
+          // A sibling the plan does not know yet keeps the database's props unresolved.
+          const other = yield* Postgres("Other", dbProps({ databaseName: "other" }));
+          const db = yield* Postgres(
+            "Db",
+            dbProps({ environmentId: other.environmentId as never, password: password as never }),
+          ).pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromUnknown({ ALCHEMY_TEST_DECLARED_PASSWORD: PASSWORD }),
+              ),
+            ),
+          );
+          const api = yield* boundApi();
+          return { db, api };
+        });
+        const [plan, out] = yield* Effect.all([
+          timed(stack.plan(declaration)),
+          timed(stack.deploy(declaration)),
+        ]).pipe(Effect.ensuring(Effect.sync(() => delete process.env.ALCHEMY_TEST_PLAN_PASSWORD)));
+        expect(rowEnv()).toContain(`${KEY}='${url(PASSWORD, out.db.appName)}'`);
+        const api = yield* recorded(stack, "Api");
+        expect(Redacted.isRedacted(api.bindings[0].data.password)).toBe(true);
+        yield* serializeState(stack);
+        const state = yield* yield* State.State;
+        const rows = yield* Effect.forEach(
+          yield* state.list({ stack: stack.name, stage: stack.stage }),
+          (fqn) => recorded(stack, fqn),
+        );
+        const trail = [JSON.stringify(plan), JSON.stringify(rows)];
+        for (const call of dokploy.sent()) trail.push(JSON.stringify(call.body ?? null));
+        expect(trail.join("\n")).not.toContain(canary);
+      }),
   );
 
   // A database whose description names the Service it is bound to.

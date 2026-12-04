@@ -20,7 +20,6 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import { isSecretConfig } from "./SecretConfig.ts";
 import type { TargetStamp } from "./Target.ts";
 
 /** The database engines a Service can connect to. */
@@ -46,7 +45,7 @@ export interface DatabaseBinding {
   readonly externalPort: number | null;
   /** The database's own revision of its applied password. */
   readonly passwordRevision: string | undefined;
-  /** The declaration's own password: Redacted, or a secret Config the plan resolves to one. */
+  /** The declaration's own password, the Redacted value it checked. */
   readonly password: Redacted.Redacted<string>;
 }
 
@@ -156,16 +155,16 @@ const readUrl = (key: string): DatabaseConnection["connectionString"] =>
 
 /**
  * Whether a database's password input is sure to stay Redacted in the
- * plan: a Redacted string, or a Config its declaration resolved to one
- * outside any Service. An output, or anything else, could resolve to the
- * password in clear, so it is never evaluated.
+ * plan: a Redacted string. A declaration outside any Service declares a
+ * Config it resolved to one as that value. An output, a Config, or
+ * anything else, could resolve to the password in clear, so it is never
+ * evaluated.
  */
 const isSecretPassword = (password: unknown) =>
-  isSecretConfig(password) ||
-  (!isOutput(password) &&
-    !Effect.isEffect(password) &&
-    Redacted.isRedacted(password) &&
-    typeof Redacted.value(password) === "string");
+  !isOutput(password) &&
+  !Effect.isEffect(password) &&
+  Redacted.isRedacted(password) &&
+  typeof Redacted.value(password) === "string";
 
 /** The env keys of each Service's bindings, by the sid that holds each. */
 const reserved = new WeakMap<object, Map<string, string>>();

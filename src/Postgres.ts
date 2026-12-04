@@ -73,7 +73,7 @@ export type Postgres = Resource<
 export const Postgres = guardDeclaration(
   Resource<Postgres>("Dokploy.Postgres"),
   (props) => checkSecrets(POSTGRES, props),
-  { resolved: true },
+  { resolved: true, secrets: ["password"] },
 );
 
 export const POSTGRES: DatabaseEngine<"postgres", "postgresId", PostgresProps> = {

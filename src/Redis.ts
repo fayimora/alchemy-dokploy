@@ -61,7 +61,7 @@ export type Redis = Resource<
 export const Redis = guardDeclaration(
   Resource<Redis>("Dokploy.Redis"),
   (props) => checkSecrets(REDIS, props),
-  { resolved: true },
+  { resolved: true, secrets: ["password"] },
 );
 
 export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {

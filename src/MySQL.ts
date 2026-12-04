@@ -78,7 +78,7 @@ export type MySQL = Resource<
 export const MySQL = guardDeclaration(
   Resource<MySQL>("Dokploy.MySQL"),
   (props) => checkSecrets(MYSQL, props),
-  { resolved: true },
+  { resolved: true, secrets: ["password", "rootPassword"] },
 );
 
 export const MYSQL: DatabaseEngine<"mysql", "mysqlId", MySQLProps> = {

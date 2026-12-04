@@ -2,7 +2,6 @@ import * as Binding from "alchemy/Binding";
 import { isResolved } from "alchemy/Diff";
 import { isResource } from "alchemy/Resource";
 import { Config, Effect, Effectable, Redacted } from "effect";
-import { markSecretConfig } from "./SecretConfig.ts";
 
 const isPlainObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" &&
@@ -10,21 +9,33 @@ const isPlainObject = (value: unknown): value is Readonly<Record<string, unknown
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
 /**
- * The value the plan will resolve `config` to, or `config` itself when it
- * does not resolve, for the plan to report. One that resolves to a Redacted
- * string outside any Service implementation is recorded as a secret.
+ * The value `config` resolves to here, or `config` itself when it does
+ * not resolve, for the plan to report.
  */
 const resolveConfig = (config: Config.Config<unknown>) =>
+  Effect.orElseSucceed(config, () => config);
+
+/**
+ * `props` with each of `secrets` that is a `Config` replaced by the
+ * Redacted string `checked` holds for it, the value the check saw. The
+ * plan would evaluate the `Config` again, under whatever provider it runs
+ * with, and could get another value, a plain string included. Inside a
+ * Service implementation a config read belongs to the Service, so nothing
+ * is replaced there.
+ */
+const pinSecrets = (props: unknown, checked: unknown, secrets: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const resolved = yield* Effect.orElseSucceed(config, () => config);
-    if (
-      Redacted.isRedacted(resolved) &&
-      typeof Redacted.value(resolved) === "string" &&
-      (yield* Binding.Host) === undefined
-    ) {
-      markSecretConfig(config);
-    }
-    return resolved;
+    if (!isPlainObject(props) || !isPlainObject(checked)) return props;
+    const fields = secrets.filter((field) => {
+      const value = checked[field];
+      return (
+        Config.isConfig(props[field]) &&
+        Redacted.isRedacted(value) &&
+        typeof Redacted.value(value) === "string"
+      );
+    });
+    if (fields.length === 0 || (yield* Binding.Host) !== undefined) return props;
+    return { ...props, ...Object.fromEntries(fields.map((field) => [field, checked[field]])) };
   });
 
 /**
@@ -59,27 +70,35 @@ const withConfigs = (
  * given as an Effect, as it produced them. Yielding the resource gives
  * the same checked constructor. With `resolved`, props that are all known
  * are checked too, for a refusal that must come before anything reads them.
+ * Each top-level prop named in `secrets` that is a `Config` the check saw
+ * as a Redacted string is declared as that value, so the plan and anything
+ * that reads the declaration's props get the value that was checked.
  */
 export const guardDeclaration = <C extends object, E>(
   resource: C,
   check: (props: unknown) => Effect.Effect<void, E>,
-  options: { readonly resolved?: boolean } = {},
+  options: { readonly resolved?: boolean; readonly secrets?: ReadonlyArray<string> } = {},
 ): C => {
   const verify = (props: unknown) =>
     options.resolved !== true && isResolved(props)
-      ? Effect.void
-      : Effect.orDie(Effect.flatMap(withConfigs(props), check));
+      ? Effect.succeed(props)
+      : Effect.orDie(
+          Effect.flatMap(withConfigs(props), (checked) =>
+            Effect.andThen(check(checked), pinSecrets(props, checked, options.secrets ?? [])),
+          ),
+        );
   const declare = (self: unknown, args: Array<unknown>) => {
-    const declared: Effect.Effect<{ readonly Props: unknown }> = Reflect.apply(
-      resource as never,
-      self,
-      args,
-    );
-    const [id, props] = args;
-    if (typeof id !== "string") return declared;
+    const [id, props, ...rest] = args;
+    const construct = (...declared: Array<unknown>): Effect.Effect<{ Props: unknown }> =>
+      Reflect.apply(resource as never, self, declared);
+    if (typeof id !== "string") return construct(...args);
     return Effect.isEffect(props)
-      ? Effect.tap(declared, (declaration) => verify(declaration.Props))
-      : Effect.andThen(verify(props), declared);
+      ? Effect.tap(construct(...args), (declaration) =>
+          Effect.map(verify(declaration.Props), (pinned) => {
+            declaration.Props = pinned;
+          }),
+        )
+      : Effect.flatMap(verify(props), (pinned) => construct(id, pinned, ...rest));
   };
   // The resource is an Effect too, which gives its constructor.
   const yielded = Effectable.Prototype<Effect.Effect<(id: string, props: unknown) => unknown>>({

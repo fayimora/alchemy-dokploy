@@ -67,7 +67,7 @@ export type Mongo = Resource<
 export const Mongo = guardDeclaration(
   Resource<Mongo>("Dokploy.Mongo"),
   (props) => checkSecrets(MONGO, props),
-  { resolved: true },
+  { resolved: true, secrets: ["password"] },
 );
 
 export const MONGO: DatabaseEngine<"mongo", "mongoId", MongoProps> = {
