@@ -45,6 +45,7 @@ const PREVIOUS_ENV = "alchemy-test-previous-env-canary-91d7";
 const METRICS_TOKEN = "alchemy-test-metrics-token-canary-e24b";
 const METRICS_CALLBACK = "alchemy-test-metrics-callback-canary-58f6";
 const TRANSPORT = "alchemy-test-transport-canary-d07c";
+const STATE = "alchemy-test-state-canary-4e1b";
 const MARKERS = [
   SSH,
   EMAIL,
@@ -56,6 +57,7 @@ const MARKERS = [
   METRICS_TOKEN,
   METRICS_CALLBACK,
   TRANSPORT,
+  STATE,
 ];
 
 const expectNoMarker = (text: string) => {
@@ -288,8 +290,8 @@ const causes = (error: unknown): string => {
 
 /**
  * Run `kind` once with debug logs, the SDK's debug telemetry and a
- * recording tracer, and return its exit, its error, the names of its spans
- * and everything it left: the exit and every cause in it, each log line,
+ * recording tracer, and return its exit, its value or error, the names of
+ * its spans and everything it left: the exit and every cause in it, each log line,
  * and each span with the value a successful one ended with.
  */
 const trail = (kind: Kind) =>
@@ -321,6 +323,7 @@ const trail = (kind: Kind) =>
     ].join("\n");
     return {
       exit: exit._tag,
+      value: Exit.isSuccess(exit) ? exit.value : undefined,
       error: error as any,
       spans: traced.spans.map((span) => span.name),
       text,
@@ -742,6 +745,81 @@ describe("MonitoringConfiguration", () => {
       });
     }),
   );
+});
+
+describe("task and container states", () => {
+  // A state is read as running, as a state Docker gives a task or container
+  // that does not run, or as unknown; its text never reaches a span.
+  const TASKS: ReadonlyArray<{ name: string; currentState: string; running: boolean | "unknown" }> =
+    [
+      { name: "an empty task state", currentState: "", running: "unknown" },
+      {
+        name: "an unfamiliar task state",
+        currentState: "Hibernating 2 minutes ago",
+        running: "unknown",
+      },
+      { name: "a marker in place of a task state", currentState: STATE, running: "unknown" },
+      {
+        name: "a marker after a running task state",
+        currentState: `Running ${STATE}`,
+        running: true,
+      },
+      {
+        name: "a marker after a stopped task state",
+        currentState: `Shutdown ${STATE}`,
+        running: false,
+      },
+    ];
+  for (const { name, currentState, running } of TASKS) {
+    it.effect(`reads ${name} as running ${running}, and keeps its text out of every span`, () =>
+      Effect.gen(function* () {
+        for (const [kind, service, inspection] of [
+          ["MonitoringConfiguration", "dokploy-monitoring", monitoringService],
+          ["TraefikConfiguration", "dokploy-traefik", traefikService],
+        ] as const) {
+          reset({
+            "docker.getConfig": inspects({ [service]: inspection }),
+            "docker.getServiceContainersByAppName": ok([task(`${service}.1`, currentState)]),
+          });
+          const read = yield* trail(kind);
+          expect(read.exit).toBe("Success");
+          expect(read.value.running).toBe(running);
+          expect(read.spans).toContain("Dokploy.docker.getServiceContainersByAppName");
+          expectNoMarker(read.text);
+        }
+      }),
+    );
+  }
+
+  const CONTAINERS: ReadonlyArray<{ name: string; status: string }> = [
+    { name: "an empty container state", status: "" },
+    { name: "an unfamiliar container state", status: "hibernating" },
+    { name: "a marker in place of a container state", status: STATE },
+    { name: "a marker after a container state", status: `running ${STATE}` },
+  ];
+  for (const { name, status } of CONTAINERS) {
+    it.effect(`reads ${name} as running unknown, and keeps its text out of every span`, () =>
+      Effect.gen(function* () {
+        reset({
+          "docker.getConfig": inspects({
+            "dokploy-traefik": {
+              ...traefikContainer,
+              State: { ...traefikContainer.State, Status: status },
+            },
+          }),
+        });
+        const read = yield* trail("TraefikConfiguration");
+        expect(read.exit).toBe("Success");
+        expect(read.value).toMatchObject({
+          running: "unknown",
+          dashboardPublished: "unknown",
+          extraPorts: "unknown",
+        });
+        expect(read.spans).toContain("Dokploy.docker.getConfig");
+        expectNoMarker(read.text);
+      }),
+    );
+  }
 });
 
 /** The answers to read Traefik as a Swarm service with a running task. */

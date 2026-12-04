@@ -129,20 +129,19 @@ const sameService = (
  */
 const observe = Effect.fn(function* (named: DockerApi.NamedObject) {
   if (named.kind === "container") {
-    const running = named.status === "running";
     return {
-      running,
+      running: named.running,
       runsAs: "container",
       image: named.image,
       // A container that is not running publishes nothing.
-      extraPorts: running ? extra(named.ports) : "unknown",
+      extraPorts: named.running === true ? extra(named.ports) : "unknown",
     } as const;
   }
   if (named.kind !== "service") return UNKNOWN;
   const tasks = yield* DockerApi.serviceTaskStates(TRAEFIK);
   if (!sameService(named, yield* DockerApi.inspectNamed(TRAEFIK))) return UNKNOWN;
   return {
-    running: runningFrom(TRAEFIK, tasks),
+    running: runningFrom(tasks),
     runsAs: "service",
     image: named.image,
     extraPorts: extra(named.ports),

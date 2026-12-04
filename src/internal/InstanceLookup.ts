@@ -42,19 +42,17 @@ export const sameRow = (id: string | undefined, instanceId: string) =>
   id === instanceId ? Effect.void : Effect.fail(new TargetMismatch({ part: "instanceId" }));
 
 /**
- * Whether the Swarm service `service` runs, from its task listing: `true`
- * when one of its tasks runs, `false` when every listed task is one of its
- * own and none runs, and `"unknown"` otherwise. An empty listing is
- * unknown, since Dokploy answers one for a failed read too.
+ * Whether a Swarm service runs, from its task listing: `true` when one of
+ * its own tasks runs, `false` when every listed task is its own and in a
+ * state Docker gives a task that does not run, and `"unknown"` otherwise.
+ * An empty listing is unknown, since Dokploy answers one for a failed read
+ * too.
  */
-export const runningFrom = (
-  service: string,
-  tasks: ReadonlyArray<TaskState>,
-): boolean | "unknown" => {
-  const own = (task: TaskState) =>
-    task.name.startsWith(`${service}.`) && /^[a-z0-9]+$/.test(task.name.slice(service.length + 1));
-  if (tasks.some((task) => own(task) && task.state === "running")) return true;
-  return tasks.length > 0 && tasks.every(own) ? false : "unknown";
+export const runningFrom = (tasks: ReadonlyArray<TaskState>): boolean | "unknown" => {
+  if (tasks.some((task) => task.own && task.running === true)) return true;
+  return tasks.length > 0 && tasks.every((task) => task.own && task.running === false)
+    ? false
+    : "unknown";
 };
 
 /** The provider hooks of an instance-wide lookup: a declaration is refused, and nothing is ever deleted. */

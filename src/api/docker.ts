@@ -435,8 +435,11 @@ export interface PublishedBinding {
 export type NamedObject =
   | {
       readonly kind: "container";
-      /** `created`, `running`, `paused`, `restarting`, `removing`, `exited` or `dead`. */
-      readonly status: string;
+      /**
+       * `true` when its state is `running`, `false` for another state Docker
+       * gives a container, and `"unknown"` for anything else.
+       */
+      readonly running: boolean | "unknown";
       readonly image: string;
       readonly ports: ReadonlyArray<PublishedBinding>;
     }
@@ -488,6 +491,38 @@ const NamedService = Schema.Struct({
     ),
   }),
 });
+
+/** The states Docker gives a container that does not run. */
+const CONTAINER_STOPPED = new Set([
+  "created",
+  "paused",
+  "restarting",
+  "removing",
+  "exited",
+  "dead",
+]);
+
+/** The states `docker service ps` shows for a task that does not run. */
+const TASK_STOPPED = new Set([
+  "new",
+  "allocated",
+  "pending",
+  "assigned",
+  "accepted",
+  "preparing",
+  "ready",
+  "starting",
+  "complete",
+  "shutdown",
+  "failed",
+  "rejected",
+  "remove",
+  "orphaned",
+]);
+
+/** Whether `state` is `running`, another of the `stopped` states, or anything else. */
+const runningState = (state: string, stopped: ReadonlySet<string>): boolean | "unknown" =>
+  state === "running" ? true : stopped.has(state) ? false : "unknown";
 
 /** The addresses that bind a port on every interface of one address family. */
 const WILDCARDS = new Set(["0.0.0.0", "::"]);
@@ -585,7 +620,7 @@ const projectNamed =
       if (ports === undefined) return { kind: "other" };
       return {
         kind: "container",
-        status: body.State.Status,
+        running: runningState(body.State.Status, CONTAINER_STOPPED),
         image: body.Config.Image,
         ports,
       };
@@ -623,15 +658,55 @@ export const inspectNamed = (name: string) =>
     .getDockerConfig({ containerId: name })
     .pipe(query("docker.getConfig", Named(name)));
 
-/** A task of a Swarm service: its name and its current state. */
+/** A line of `docker service ps <service>`, reduced to two bounded values. */
 export interface TaskState {
-  /** `<service>.<slot>`, or `<service>.<node id>` for a global service. */
-  readonly name: string;
-  /** The first word of the current state, lowercased: `running`, `failed`, `preparing`. */
-  readonly state: string;
+  /**
+   * Whether it names a task of the service: `<service>.<slot>`, or
+   * `<service>.<node id>` for a global service.
+   */
+  readonly own: boolean;
+  /**
+   * `true` when its current state is `running`, `false` for another state
+   * Docker gives a task, and `"unknown"` for anything else, such as the
+   * empty state Dokploy reports when the field is missing.
+   */
+  readonly running: boolean | "unknown";
 }
 
 const TaskStateLine = Schema.Struct({ name: Schema.String, currentState: Schema.String });
+
+const TaskStateSchema = Schema.Struct({
+  own: Schema.Boolean,
+  running: Schema.Union([Schema.Boolean, Schema.Literal("unknown")]),
+});
+
+/**
+ * Decodes the listing straight to {@link TaskState}s, so the call's span
+ * ends with them alone, never with a task's name or state text.
+ */
+const TaskStates = (service: string) =>
+  Schema.Union([Schema.Array(TaskStateLine), NoObject]).pipe(
+    Schema.decodeTo(Schema.Array(TaskStateSchema), {
+      decode: SchemaGetter.transform((lines) =>
+        (lines ?? []).map((line): TaskState => ({
+          own:
+            line.name.startsWith(`${service}.`) &&
+            /^[a-z0-9]+$/.test(line.name.slice(service.length + 1)),
+          // Docker writes the state, then when it began: `Running 5 minutes ago`.
+          running: runningState(
+            (line.currentState.split(" ")[0] ?? "").toLowerCase(),
+            TASK_STOPPED,
+          ),
+        })),
+      ),
+      encode: SchemaGetter.transform((states) =>
+        states.map((state) => ({
+          name: state.own ? `${service}.1` : "",
+          currentState: { true: "Running", false: "Shutdown", unknown: "" }[`${state.running}`],
+        })),
+      ),
+    }),
+  );
 
 /**
  * The tasks of the Swarm service `name`, current and past, on every node
@@ -642,18 +717,9 @@ const TaskStateLine = Schema.Struct({ name: Schema.String, currentState: Schema.
  * `deploy/docker.getServiceContainersByAppName.missing.json`).
  */
 export const serviceTaskStates = (name: string) =>
-  Dokploy.docker.getDockerServiceContainersByAppName({ appName: name }).pipe(
-    query(
-      "docker.getServiceContainersByAppName",
-      Schema.Union([Schema.Array(TaskStateLine), NoObject]),
-    ),
-    Effect.map((lines): ReadonlyArray<TaskState> =>
-      (lines ?? []).map((line) => ({
-        name: line.name,
-        state: (line.currentState.split(" ")[0] ?? "").toLowerCase(),
-      })),
-    ),
-  );
+  Dokploy.docker
+    .getDockerServiceContainersByAppName({ appName: name })
+    .pipe(query("docker.getServiceContainersByAppName", TaskStates(name)));
 
 /** Dokploy's own Swarm network, which every service it deploys joins by default. */
 export const DEFAULT_NETWORK = "dokploy-network";
