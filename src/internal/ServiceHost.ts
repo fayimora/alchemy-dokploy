@@ -16,7 +16,7 @@ export type ServiceEnvRefusal = "name" | "reserved" | "duplicate" | "nested-reda
 const ENV_REFUSALS: Record<ServiceEnvRefusal, string> = {
   name: "is not a variable name: a letter or _, then letters, digits or _",
   reserved:
-    "is reserved: the Service sets PORT, HOST and the ALCHEMY_ keys itself, DOKPLOY_ keys belong to the deployer, and loader settings such as NODE_OPTIONS are refused",
+    "is reserved: the Service sets PORT and the ALCHEMY_ keys itself and reserves HOST, DOKPLOY_ keys belong to the deployer, and loader settings such as NODE_OPTIONS are refused",
   duplicate:
     "is set twice, by two config reads with different values or by a config read and the env prop. Give each value its own name",
   "nested-redacted":
