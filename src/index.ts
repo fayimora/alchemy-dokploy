@@ -151,7 +151,9 @@ export {
   ServiceDriftUnverified,
   ServicePlanStale,
   ServiceRenameUnsupported,
+  ServiceRepairNeedsDeploy,
   ServiceReplacementRefused,
+  ServiceSingleNodeRequired,
   ServiceTypeChanged,
 } from "./ServiceProvider.ts";
 export {
@@ -159,6 +161,7 @@ export {
   ServiceCreateUnconfirmed,
   ServiceDeleteUnconfirmed,
   ServiceHasDomains,
+  ServiceMoved,
   ServiceOwnedElsewhere,
   ServiceOwnershipAmbiguous,
   ServiceOwnershipChanged,
