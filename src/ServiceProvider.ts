@@ -1,6 +1,7 @@
 import type { DokployOpContext } from "@distilled.cloud/dokploy";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
+import type { ResourceBinding } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { Clock, Context, Data, Duration, Effect, FileSystem, Layer, Path, Redacted } from "effect";
@@ -34,6 +35,7 @@ import {
   type ServiceCreateIntent,
   type ServiceParent,
 } from "./internal/ServiceApplication.ts";
+import { bindingEnv, checkBoundDatabases } from "./internal/ServiceBindings.ts";
 import { bundleServiceProgram } from "./internal/ServiceBundle.ts";
 import {
   driftOf,
@@ -270,19 +272,23 @@ const checkInputs = Effect.fn(function* (news: ServiceInputs) {
   return { environmentId, main, port, reuploadRevision, bundleHash };
 });
 
+type Bindings = ReadonlyArray<ResourceBinding<unknown>>;
+
 /**
  * The env the process gets, as Dokploy stores it: the env prop, what config
- * reads captured, and the host's own keys. A key from two sources fails,
- * equal values included, as does a reserved key or a value that uses
- * Dokploy's `${{...}}` interpolation.
+ * reads captured, one connection URL per database binding, and the host's
+ * own keys. A key from two sources fails, equal values included, as does a
+ * reserved key or a value that uses Dokploy's `${{...}}` interpolation.
  */
-const desiredEnv = Effect.fn(function* (news: ServiceInputs, port: number) {
+const desiredEnv = Effect.fn(function* (news: ServiceInputs, port: number, bindings: Bindings) {
   const user: EnvMap = news.userEnv ?? {};
   const captured: EnvMap = news.env ?? {};
+  const bound = yield* bindingEnv(bindings);
   for (const key of [...Object.keys(user), ...Object.keys(captured)]) {
     const reason = envKeyRefusal(key);
     if (reason !== undefined) return yield* new ServiceEnvRefused({ key, reason });
   }
+  // A bound key starts with DOKPLOY_, which neither of the others may use.
   for (const key of Object.keys(captured)) {
     if (Object.hasOwn(user, key)) return yield* new ServiceEnvRefused({ key, reason: "duplicate" });
   }
@@ -298,6 +304,7 @@ const desiredEnv = Effect.fn(function* (news: ServiceInputs, port: number) {
   return yield* serializeEnv({
     ...user,
     ...captured,
+    ...bound,
     PORT: String(port),
     ALCHEMY_STACK_NAME: (yield* Stack).name,
     ALCHEMY_STAGE: yield* Stage,
@@ -435,7 +442,7 @@ export const ServiceProvider = () =>
         // Physical ids only: the rest changes on every rollout.
         stables: ["applicationId", "appName"],
 
-        diff: Effect.fn(function* ({ fqn, olds, news, output }) {
+        diff: Effect.fn(function* ({ fqn, olds, news, output, oldBindings, newBindings }) {
           yield* refuseMoved(fqn);
           if (output === undefined) return undefined;
           const record = output as unknown as ServiceRecord;
@@ -470,14 +477,18 @@ export const ServiceProvider = () =>
             running = observed.service;
           }
           const known = knownInputs(inputs);
-          if (known === undefined) return undefined;
+          if (known === undefined || !isResolved(newBindings)) return undefined;
           const port = known.port ?? DEFAULT_PORT;
           const previous = olds as unknown as ServiceInputs | undefined;
-          const env = yield* desiredEnv(known, port);
-          const envChanged =
-            previous === undefined ||
-            Redacted.value(env) !==
-              Redacted.value(yield* desiredEnv(previous, previous.port ?? DEFAULT_PORT));
+          const env = yield* desiredEnv(known, port, newBindings as Bindings);
+          const envBefore =
+            previous === undefined
+              ? undefined
+              : yield* desiredEnv(previous, previous.port ?? DEFAULT_PORT, oldBindings).pipe(
+                  Effect.map(Redacted.value),
+                  Effect.orElseSucceed(() => undefined),
+                );
+          const envChanged = Redacted.value(env) !== envBefore;
           // The plan built the code when it evaluated the declaration.
           const changed =
             known.bundleHash !== proof.bundleHash ||
@@ -548,7 +559,7 @@ export const ServiceProvider = () =>
         // database it may use.
         nuke: { dependsOn: ["Dokploy.Project", "Dokploy.Environment", "Dokploy.Postgres"] },
 
-        reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, ...given }) {
+        reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, bindings, ...given }) {
           const begun = yield* beginReconcile(
             fqn,
             SERVICE_TYPE,
@@ -565,7 +576,9 @@ export const ServiceProvider = () =>
           if (record !== undefined && inputs.environmentId !== record.environmentId) {
             return yield* new ServiceReplacementRefused({ applicationId: record.applicationId });
           }
-          const env = yield* desiredEnv(declared, inputs.port);
+          // Each bound database is checked before any write or URL is made.
+          yield* checkBoundDatabases(bindings);
+          const env = yield* desiredEnv(declared, inputs.port, bindings);
           // Only the code the plan built is ever sent.
           const program = yield* build(inputs.main);
           if (inputs.bundleHash !== program.hash) {
