@@ -23,6 +23,7 @@ export const testInstance = (name: string = process.env.DOKPLOY_TEST_INSTANCE ??
     name,
     ...INSTANCES[name],
     targetRecordPath: `.alchemy/dokploy-${name}-target.json`,
+    remoteRecordPath: `.alchemy/dokploy-${name}-remote.json`,
     adminPath: `.alchemy/dokploy-${name}-admin.json`,
     serverDir: name === "test" ? ".alchemy/test-server" : `.alchemy/test-server-${name}`,
     miseLocal: name === "test" ? "mise.local.toml" : `mise.${name}.local.toml`,
