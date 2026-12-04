@@ -11,7 +11,7 @@ import * as Redacted from "effect/Redacted";
 // process runs it too, so it imports nothing but Alchemy's runtime.
 
 /** Why an env key cannot reach a Service's process. */
-export type ServiceEnvRefusal = "name" | "reserved" | "duplicate";
+export type ServiceEnvRefusal = "name" | "reserved" | "duplicate" | "nested-redacted";
 
 const ENV_REFUSALS: Record<ServiceEnvRefusal, string> = {
   name: "is not a variable name: a letter or _, then letters, digits or _",
@@ -19,6 +19,8 @@ const ENV_REFUSALS: Record<ServiceEnvRefusal, string> = {
     "is reserved: the Service sets PORT, HOST and the ALCHEMY_ keys itself, DOKPLOY_ keys belong to the deployer, and loader settings such as NODE_OPTIONS are refused",
   duplicate:
     "is set twice, by two config reads with different values or by a config read and the env prop. Give each value its own name",
+  "nested-redacted":
+    "holds a Redacted value inside another value, which would reach the process as a placeholder. Read the secret as a config of its own",
 };
 
 /** An env key of a Service that cannot reach its process. Names the key, never a value. */
@@ -68,6 +70,19 @@ export const envKeyRefusal = (key: string): ServiceEnvRefusal | undefined => {
 const literalOf = (output: Output.Output): { readonly value: unknown } | undefined =>
   Output.isLiteralExpr(output) ? { value: output.value } : undefined;
 
+/** Whether a Redacted value sits anywhere inside `value`, below its top. */
+const holdsRedacted = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  !Redacted.isRedacted(value) &&
+  Object.values(value).some((field) => Redacted.isRedacted(field) || holdsRedacted(field));
+
+/** Pack a config read's value as {@link packEnvValueKeepRedacted} does, refusing a nested secret. */
+const packCapture = (key: string) => (value: unknown) => {
+  if (holdsRedacted(value)) throw new ServiceEnvRefused({ key, reason: "nested-redacted" });
+  return packEnvValueKeepRedacted(value);
+};
+
 const sameValue = (a: unknown, b: unknown) =>
   Redacted.isRedacted(a) && Redacted.isRedacted(b)
     ? Redacted.value(a) === Redacted.value(b)
@@ -76,8 +91,9 @@ const sameValue = (a: unknown, b: unknown) =>
 /**
  * The runtime context of one Service. A config read during the plan lands
  * in `env` packed so that a Redacted value stays Redacted on the outside
- * until the request that writes the env. Each key is checked as it is
- * written; a key written again must carry the same value, as when the
+ * until the request that writes the env; a value with a Redacted value
+ * inside it is refused, as packing would turn that into a placeholder.
+ * Each key is checked as it is written; a key written again must carry the same value, as when the
  * program reads one config twice, since two config paths can normalize to
  * one key and their source can no longer be told apart. `exports` fails
  * unless the program served one `fetch` handler and no RPC methods.
@@ -96,6 +112,10 @@ export const createServiceRuntimeContext =
           if (refusal !== undefined) {
             return Effect.die(new ServiceEnvRefused({ key, reason: refusal }));
           }
+          const literal = literalOf(output);
+          if (literal !== undefined && holdsRedacted(literal.value)) {
+            return Effect.die(new ServiceEnvRefused({ key, reason: "nested-redacted" }));
+          }
           const earlier = written.get(key);
           if (earlier !== undefined) {
             const [a, b] = [literalOf(earlier), literalOf(output)];
@@ -104,7 +124,7 @@ export const createServiceRuntimeContext =
               : Effect.die(new ServiceEnvRefused({ key, reason: "duplicate" }));
           }
           written.set(key, output);
-          base.env[key] = output.pipe(Output.map(packEnvValueKeepRedacted));
+          base.env[key] = output.pipe(Output.map(packCapture(key)));
           return Effect.succeed(key);
         }),
       serve: ((handler, options) =>

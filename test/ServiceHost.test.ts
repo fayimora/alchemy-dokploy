@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Output from "alchemy/Output";
+import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Redacted } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import {
@@ -18,6 +19,12 @@ const defectOf = <A, E>(effect: Effect.Effect<A, E>) =>
   );
 
 const fetch = Effect.succeed(HttpServerResponse.text("ok"));
+
+/** The value `output` has once a deploy evaluates it. */
+const evaluated = (output: unknown) =>
+  Output.evaluate(output, {}).pipe(
+    Effect.provideService(State.State, State.InMemoryService({}) as never),
+  );
 
 describe("envKeyRefusal", () => {
   it.each([
@@ -47,6 +54,45 @@ describe("the Service runtime context", () => {
       expect(refused).toBeInstanceOf(ServiceEnvRefused);
       expect(refused).toMatchObject({ key: "PORT", reason: "reserved" });
       expect(ctx.env.PORT).toBeUndefined();
+    }),
+  );
+
+  it.effect("keeps a captured secret Redacted on the outside once evaluated", () =>
+    Effect.gen(function* () {
+      const ctx = context();
+      yield* ctx.set("TOKEN", Output.literal(Redacted.make("canary-1")));
+      yield* ctx.set("GREETING", Output.literal("hi"));
+      const token = yield* evaluated(ctx.env.TOKEN);
+      expect(Redacted.isRedacted(token)).toBe(true);
+      expect(JSON.parse(Redacted.value(token as Redacted.Redacted<string>))).toEqual({
+        _tag: "Redacted",
+        value: "canary-1",
+      });
+      expect(yield* evaluated(ctx.env.GREETING)).toBe("hi");
+    }),
+  );
+
+  it.effect("refuses a secret inside a captured value, naming only its key", () =>
+    Effect.gen(function* () {
+      const ctx = context();
+      const nested = { user: "u", password: Redacted.make("canary-2") };
+      const refused = yield* defectOf(ctx.set("DB", Output.literal(nested)));
+      expect(refused).toMatchObject({
+        _tag: "Dokploy.ServiceEnvRefused",
+        key: "DB",
+        reason: "nested-redacted",
+      });
+      expect(String(refused)).not.toContain("canary-2");
+      expect(ctx.env.DB).toBeUndefined();
+      // A value only known once evaluated is refused then.
+      yield* ctx.set(
+        "LATER",
+        Output.literal([{ token: Redacted.make("canary-3") }]).pipe(Output.map((v) => v)),
+      );
+      const later = yield* defectOf(evaluated(ctx.env.LATER));
+      expect(later).toMatchObject({ key: "LATER", reason: "nested-redacted" });
+      // A whole Redacted value is still taken.
+      expect(yield* ctx.set("WHOLE", Output.literal(Redacted.make({ a: 1 })))).toBe("WHOLE");
     }),
   );
 
