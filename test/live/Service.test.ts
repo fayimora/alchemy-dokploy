@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@effect/vitest";
 import { unzipFiles } from "alchemy/Util/zip";
-import { Effect, Layer, Schedule } from "effect";
+import { Cause, Effect, Exit, Layer, Schedule } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
@@ -276,19 +276,28 @@ test.provider(
           ),
         ).toBe("gone");
       }).pipe(
-        // The destroy gets its own five minutes, then the ledger's cleanup its own.
+        // The destroy gets its own five minutes, then the ledger's cleanup its
+        // own; a failure of either fails the test.
         Effect.ensuring(
-          stack.destroy().pipe(
-            Effect.timeout("5 minutes"),
-            Effect.ignore,
-            Effect.andThen(cleanLedger(opened.path)),
-            Effect.tap((removed) => Effect.logInfo(`removed ${removed} built images`)),
+          Effect.gen(function* () {
+            const destroyed = yield* Effect.exit(stack.destroy().pipe(Effect.timeout("5 minutes")));
+            const cleaned = yield* Effect.exit(cleanLedger(opened.path));
+            if (Exit.isSuccess(cleaned)) {
+              yield* Effect.logInfo(`removed ${cleaned.value} built images`);
+            }
+            const causes = [
+              ...(Exit.isFailure(destroyed) ? [destroyed.cause] : []),
+              ...(Exit.isFailure(cleaned) ? [cleaned.cause] : []),
+            ] as Array<Cause.Cause<unknown>>;
+            if (causes.length > 0) {
+              return yield* Effect.die(Cause.squash(causes.reduce((a, b) => Cause.combine(a, b))));
+            }
+          }).pipe(
             Effect.ensuring(
               Effect.sync(() => {
                 ledger = undefined;
               }),
             ),
-            Effect.orDie,
           ),
         ),
       );

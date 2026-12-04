@@ -228,6 +228,16 @@ const currentTarget = Effect.map(
 );
 
 /**
+ * How long a sweep of leftovers may take, by the wall clock. It interrupts
+ * whatever is still waiting, such as the drain of an application whose
+ * build runs on, so the sweep ends before {@link SWEEP_HOOK_TIMEOUT}.
+ */
+const SWEEP_TIMEOUT = "14 minutes";
+
+/** The timeout of a hook that sweeps leftovers, above {@link SWEEP_TIMEOUT}. */
+export const SWEEP_HOOK_TIMEOUT = 15 * 60_000;
+
+/**
  * Remove every tag, project, network and backup destination whose name
  * starts with {@link TEST_PREFIX}, with the applications, databases and
  * Compose services in those projects, after checking the target, and the
@@ -241,7 +251,8 @@ const currentTarget = Effect.map(
  * refuses to run, and so does every live file, while the journal of an
  * unverified restore of the instance settings is outstanding
  * (`maintenanceSettings.ts`). The fixture ledgers of the target are
- * cleaned up last (see `ledger.ts`).
+ * cleaned up last (see `ledger.ts`). The whole sweep is bounded by
+ * {@link SWEEP_TIMEOUT}.
  */
 export const removeLeftovers = Effect.gen(function* () {
   const target = yield* currentTarget;
@@ -338,7 +349,7 @@ export const removeLeftovers = Effect.gen(function* () {
     ...rows,
     ...organizationRows,
   };
-});
+}).pipe(Effect.timeout(SWEEP_TIMEOUT));
 
 const tagOf = (error: unknown): string =>
   typeof error === "object" && error !== null && "_tag" in error
@@ -421,7 +432,8 @@ export const failureTag = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
  * The test API for a live file, with the Dokploy providers unless
  * `providers` names another layer, such as `apiClients()` for a file that
  * calls only the API layer. Leftovers are removed, after the target check,
- * before the file's first test and after its last; `leftoversBefore` gives
+ * before the file's first test and after its last, each in a hook with
+ * {@link SWEEP_HOOK_TIMEOUT}; `leftoversBefore` gives
  * what the first removal found. Each `test.provider` gets a scratch stack
  * with fresh in-memory state, which the harness destroys when the test ends.
  */
@@ -430,8 +442,8 @@ export const liveTest = (options: { readonly providers?: Test.MakeOptions["provi
     providers: options.providers ?? providers(),
   });
   const cleanup = removeLeftovers.pipe(Effect.provide(apiClients()));
-  const leftoversBefore = beforeAll(cleanup);
-  afterAll(cleanup);
+  const leftoversBefore = beforeAll(cleanup, { timeout: SWEEP_HOOK_TIMEOUT });
+  afterAll(cleanup, { timeout: SWEEP_HOOK_TIMEOUT });
   return { test, leftoversBefore };
 };
 

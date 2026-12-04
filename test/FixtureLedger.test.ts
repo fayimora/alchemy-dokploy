@@ -2,7 +2,8 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Exit, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { MARKER_LABEL, serviceMarker } from "../src/internal/WorkloadMarker.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
@@ -11,7 +12,9 @@ import {
   cleanLedgerFor,
   cleanLedgersIn,
   createLedger,
+  DRAIN_TIMEOUT,
   type LedgerApplication,
+  removeApplication,
 } from "./live/ledger.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
 
@@ -238,6 +241,34 @@ describe("the cleanup of a fixture ledger", () => {
       expect(error.message).not.toContain(path);
       expect(readdirSync(dir).toSorted()).toEqual(["a-broken.json", "c-elsewhere.json"]);
       expect(fake.state.rows.size).toBe(0);
+    }),
+  );
+});
+
+describe("the drain of an application", () => {
+  it.effect("ends at its wall-clock bound while the queue does not answer", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.queue = () => Effect.never;
+      const fiber = yield* Effect.forkChild(Effect.exit(run(fake, removeApplication(listed))));
+      while (fake.count("deployment.queueList") === 0) {
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      yield* TestClock.adjust(DRAIN_TIMEOUT);
+      const exit = yield* Fiber.join(fiber);
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(fake.count("application.delete")).toBe(0);
+    }),
+  );
+
+  it.live("fails at once on a Swarm service another workload owns", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.services.set(APP_NAME, foreignService(APP_NAME));
+      const error = yield* Effect.flip(
+        run(fake, removeApplication(listed)).pipe(Effect.timeout("1 second")),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceOwnershipUnclear" });
     }),
   );
 });

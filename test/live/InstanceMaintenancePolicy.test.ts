@@ -16,7 +16,12 @@ import {
 } from "../../src/InstanceMaintenancePolicy.ts";
 import { apiClients, providers } from "../../src/Providers.ts";
 import { inPlan } from "../providerHarness.ts";
-import { guardResolvedCredentials, removeLeftovers, TEST_PREFIX } from "./helpers.ts";
+import {
+  guardResolvedCredentials,
+  removeLeftovers,
+  SWEEP_HOOK_TIMEOUT,
+  TEST_PREFIX,
+} from "./helpers.ts";
 import {
   MARGIN_MINUTES,
   quietCron,
@@ -55,8 +60,9 @@ const recovered = beforeAll(
     yield* removeLeftovers;
     return found;
   }).pipe(Effect.provide(apiClients())),
+  { timeout: SWEEP_HOOK_TIMEOUT },
 );
-afterAll(removeLeftovers.pipe(Effect.provide(apiClients())));
+afterAll(removeLeftovers.pipe(Effect.provide(apiClients())), { timeout: SWEEP_HOOK_TIMEOUT });
 
 /** The row and the log cleanup status must hold `expected`. */
 const expectRow = (expected: Baseline) =>

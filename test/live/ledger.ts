@@ -176,7 +176,13 @@ const tagOf = (error: unknown): string =>
     ? String(error._tag)
     : String(error);
 
-/** Wait, up to five minutes, until Dokploy's deploy queue holds no job of the application. */
+/** How long the drain waits for an application's deploy jobs, by the wall clock. */
+export const DRAIN_TIMEOUT = "4 minutes";
+
+/** How long the drain waits for an application's Swarm service to go, by the wall clock. */
+const SERVICE_GONE_TIMEOUT = "2 minutes";
+
+/** Wait until Dokploy's deploy queue holds no job of the application, interrupting a stalled read. */
 const drainJobs = (applicationId: string) =>
   DeploymentApi.queue().pipe(
     Effect.flatMap((jobs) =>
@@ -186,12 +192,16 @@ const drainJobs = (applicationId: string) =>
     ),
     Effect.retry({
       schedule: Schedule.spaced("2 seconds"),
-      times: 150,
       while: (error) => error === "queued",
     }),
+    Effect.timeout(DRAIN_TIMEOUT),
   );
 
-/** Wait, up to three minutes, until the application's Swarm service is shown gone. */
+/**
+ * Wait until the application's Swarm service is shown gone, interrupting a
+ * stalled read. A service of its name that another workload owns fails at
+ * once: nothing is waited for on it.
+ */
 const serviceGone = (application: { readonly applicationId: string; readonly appName: string }) =>
   DockerApi.resolveService({ ...application, neverDeployed: false }).pipe(
     Effect.flatMap((resolved) =>
@@ -199,15 +209,16 @@ const serviceGone = (application: { readonly applicationId: string; readonly app
     ),
     Effect.retry({
       schedule: Schedule.spaced("2 seconds"),
-      times: 90,
-      while: (error) => error === "present" || error._tag === "Dokploy.ServiceOwnershipUnclear",
+      while: (error) => error === "present",
     }),
+    Effect.timeout(SERVICE_GONE_TIMEOUT),
   );
 
 /**
  * Take an application down for good: let its queued and running jobs
  * finish, since a running build can still create the Swarm service after
  * the row is gone, then delete the row and wait until the service is gone.
+ * Each wait has its own wall-clock bound.
  */
 export const removeApplication = (application: {
   readonly applicationId: string;
