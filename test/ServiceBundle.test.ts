@@ -23,6 +23,7 @@ import {
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtureMain = join(repo, "test/fixtures/runtime-bundle/main.ts");
+const serviceFixture = join(repo, "test/fixtures/runtime-bundle/service.ts");
 const MiB = 1024 * 1024;
 
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -611,10 +612,9 @@ describe("bundleServiceProgram", () => {
 });
 
 describe("a Dokploy.Service program", () => {
-  const serviceMain = join(repo, "test/fixtures/runtime-bundle/service.ts");
   let program: ServiceProgram;
   beforeAll(async () => {
-    program = await build(serviceMain);
+    program = await build(serviceFixture);
   }, 60_000);
 
   it("compiles the Service declaration and no SDK, auth, bundler or provider module", () => {
@@ -689,6 +689,7 @@ describe("the packed package", () => {
         }),
       );
       copyFileSync(fixtureMain, join(consumer, "main.ts"));
+      copyFileSync(serviceFixture, join(consumer, "service.ts"));
       run(
         ["install", "--prefer-offline", "--store-dir", store, "--package-import-method", "copy"],
         consumer,
@@ -716,4 +717,57 @@ describe("the packed package", () => {
 
     await serveAndStop(built, "SIGTERM");
   }, 120_000);
+
+  it("type-checks, bundles and serves the public Service class from the install", async () => {
+    const [consumer] = consumers as [string];
+    writeFileSync(
+      join(consumer, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          target: "es2022",
+          module: "nodenext",
+          moduleResolution: "nodenext",
+          strict: true,
+          noEmit: true,
+          skipLibCheck: true,
+          types: [],
+        },
+        files: ["service.ts"],
+      }),
+    );
+    const checked = spawnSync(join(repo, "node_modules/.bin/tsc"), ["-p", consumer], {
+      encoding: "utf8",
+      timeout: 120_000,
+    });
+    expect(checked.stdout + checked.stderr).toBe("");
+    expect(checked.status).toBe(0);
+
+    const built = await build(join(consumer, "service.ts"));
+    const outside = built.modules.filter(
+      (id) =>
+        !id.startsWith(`${consumer}/`) && !id.startsWith("\0") && id !== "rolldown/runtime.js",
+    );
+    expect(outside).toEqual([]);
+    const own = built.modules.filter((id) => id.includes("/node_modules/alchemy-dokploy/"));
+    expect(
+      own.map((id) => id.slice(id.indexOf("/node_modules/alchemy-dokploy/"))).toSorted(),
+    ).toEqual([
+      "/node_modules/alchemy-dokploy/lib/Bootstrap.js",
+      "/node_modules/alchemy-dokploy/lib/Service.js",
+      "/node_modules/alchemy-dokploy/lib/internal/ServiceHost.js",
+    ]);
+
+    const { dir } = await installImage(built);
+    const port = await freePort();
+    const greeting = `hello-${randomBytes(4).toString("hex")}`;
+    const { FIXTURE_GREETING: _, ...env } = runtimeEnv(port, greeting);
+    const running = start(dir, { ...env, SERVICE_GREETING: packEnvValue(Redacted.make(greeting)) });
+    try {
+      expect(await getText(port, running)).toEqual({ status: 200, body: `service:${greeting}` });
+      running.child.kill("SIGTERM");
+      expect(await running.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      running.child.kill("SIGKILL");
+    }
+  }, 180_000);
 });
