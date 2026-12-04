@@ -1,0 +1,31 @@
+{
+  "operation": "settings.getTraefikPorts",
+  "variant": "dashboard",
+  "method": "GET",
+  "path": "/api/settings.getTraefikPorts",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 119,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": [
+    {
+      "targetPort": 30081,
+      "publishedPort": 30081,
+      "protocol": "tcp"
+    },
+    {
+      "targetPort": 8080,
+      "publishedPort": 8080,
+      "protocol": "tcp"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].targetPort": "number",
+    "$[].publishedPort": "number",
+    "$[].protocol": "string"
+  }
+}

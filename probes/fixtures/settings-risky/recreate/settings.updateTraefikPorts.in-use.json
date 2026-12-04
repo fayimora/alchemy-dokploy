@@ -1,0 +1,39 @@
+{
+  "operation": "settings.updateTraefikPorts",
+  "variant": "in-use",
+  "method": "POST",
+  "path": "/api/settings.updateTraefikPorts",
+  "request": {
+    "additionalPorts": [
+      {
+        "targetPort": 80,
+        "publishedPort": 80,
+        "protocol": "tcp"
+      }
+    ]
+  },
+  "status": 400,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 184,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": {
+    "message": "Port 80 is already in use by a host-level service",
+    "code": "BAD_REQUEST",
+    "data": {
+      "code": "BAD_REQUEST",
+      "httpStatus": 400,
+      "path": "settings.updateTraefikPorts"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.message": "string",
+    "$.code": "string",
+    "$.data": "object",
+    "$.data.code": "string",
+    "$.data.httpStatus": "number",
+    "$.data.path": "string",
+    "$.data.zodError": "null"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "operation": "settings.updateTraefikPorts",
+  "variant": "extra",
+  "method": "POST",
+  "path": "/api/settings.updateTraefikPorts",
+  "request": {
+    "additionalPorts": [
+      {
+        "targetPort": 30081,
+        "publishedPort": 30081,
+        "protocol": "tcp"
+      }
+    ]
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

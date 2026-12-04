@@ -1,0 +1,34 @@
+{
+  "operation": "settings.readTraefikEnv",
+  "variant": "after-write",
+  "method": "GET",
+  "path": "/api/settings.readTraefikEnv",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 155,
+  "kept": ["$"],
+  "sample": {
+    "names": [
+      "PATH",
+      "ALCHEMY_TEST_RISKY_PLAIN",
+      "ALCHEMY_TEST_RISKY_QUOTED",
+      "ALCHEMY_TEST_RISKY_HASH"
+    ],
+    "madeUp": {
+      "ALCHEMY_TEST_RISKY_PLAIN": "one",
+      "ALCHEMY_TEST_RISKY_QUOTED": "a b",
+      "ALCHEMY_TEST_RISKY_HASH": "a"
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.names": "array",
+    "$.names[]": "string",
+    "$.madeUp": "object",
+    "$.madeUp.ALCHEMY_TEST_RISKY_PLAIN": "string",
+    "$.madeUp.ALCHEMY_TEST_RISKY_QUOTED": "string",
+    "$.madeUp.ALCHEMY_TEST_RISKY_HASH": "string"
+  }
+}

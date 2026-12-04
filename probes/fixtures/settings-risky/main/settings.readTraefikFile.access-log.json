@@ -9,7 +9,7 @@
   "status": 200,
   "contentType": "application/json",
   "emptyBody": false,
-  "bodyBytes": 5581,
+  "bodyBytes": 15670,
   "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
   "sample": "a string",
   "fields": {

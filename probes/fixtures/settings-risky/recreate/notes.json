@@ -1,0 +1,59 @@
+{
+  "part": "recreate",
+  "date": "2026-12-04",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "RECREATE-1",
+      "claim": "`writeTraefikEnv` answers `true` at once and recreates Traefik in the background with the environment parsed by dotenv and the current ports; every route stops for several seconds; the read afterwards is the container's environment, not the text sent.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "200 with `true` after 0.1 s (`recreate/settings.writeTraefikEnv.json`); the panel's route stopped answering 3.3 s after the request and answered again 9.2 s after it (statuses 200 at 0.2 s, -1 at 3.3 s, 404 at 8.9 s, 200 at 9.2 s); Traefik's container is a new one, started again: yes, image `traefik:v3.7.19`, running: yes (`recreate/docker.getConfig.after-env.json`). `readTraefikEnv` then had names `PATH`, `ALCHEMY_TEST_RISKY_PLAIN`, `ALCHEMY_TEST_RISKY_QUOTED`, `ALCHEMY_TEST_RISKY_HASH`, the made-up values `{\"ALCHEMY_TEST_RISKY_PLAIN\":\"one\",\"ALCHEMY_TEST_RISKY_QUOTED\":\"a b\",\"ALCHEMY_TEST_RISKY_HASH\":\"a\"}`, equal to the text sent: no (`recreate/settings.readTraefikEnv.after-write.json`). From source the handler reads the current ports, then calls `writeTraefikSetup` without awaiting it; `recreateStandaloneTraefik` creates `dokploy-traefik-next`, stops and renames the old one, waits 5 s, starts the new one and checks it stays up for 5 s, and puts the old one back if it does not, logging the error. The answer cannot report any of that."
+    },
+    {
+      "id": "RECREATE-2",
+      "claim": "`updateTraefikPorts` replaces the whole list of extra ports (80 and 443 are always there), keeps the environment, and recreates Traefik the same way; a published port already in use is refused with 400 before anything changes.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Port 30081: 200 with `true` (`recreate/settings.updateTraefikPorts.extra.json`); the panel's route stopped answering 4.5 s after the request and answered again 12.2 s after it (statuses 200 at 2.4 s, -1 at 4.5 s, 200 at 12.2 s); Traefik's container is a new one, started again: yes, image `traefik:v3.7.19`, running: yes; `getTraefikPorts` `[{\"targetPort\":30081,\"publishedPort\":30081,\"protocol\":\"tcp\"}]` (`recreate/settings.getTraefikPorts.extra.json`); the environment unchanged: yes. Port 80 again: 400 `Port 80 is already in use by a host-level service` (`recreate/settings.updateTraefikPorts.in-use.json`); the container stayed: yes. From source `checkPortInUse` asks Docker for another container publishing the port, then runs `busybox` with host networking and `nc -z`; when the check itself fails it reports the port free."
+    },
+    {
+      "id": "RECREATE-3",
+      "claim": "`toggleDashboard` adds or removes port 8080 in the extra ports (keeping the others) and recreates Traefik; `haveTraefikDashboardPortEnabled` is only whether 8080 is published, since `api.insecure: true` is already in the fresh `traefik.yml`.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "On: 200 with `true` (`recreate/settings.toggleDashboard.on.json`); the panel's route stopped answering 0.9 s after the request and answered again 8.5 s after it (statuses 200 at 0.5 s, -1 at 0.9 s, 200 at 8.5 s); Traefik's container is a new one, started again: yes, image `traefik:v3.7.19`, running: yes; `haveTraefikDashboardPortEnabled` `true`, ports `[{\"targetPort\":30081,\"publishedPort\":30081,\"protocol\":\"tcp\"},{\"targetPort\":8080,\"publishedPort\":8080,\"protocol\":\"tcp\"}]` (`recreate/settings.getTraefikPorts.dashboard.json`). Off: 200 with `true` (`recreate/settings.toggleDashboard.off.json`); the panel's route stopped answering 4.5 s after the request and answered again 11.0 s after it (statuses 200 at 0.3 s, -1 at 4.5 s, 404 at 10.7 s, 200 at 11.0 s); Traefik's container is a new one, started again: yes, image `traefik:v3.7.19`, running: yes; ports `[{\"targetPort\":30081,\"publishedPort\":30081,\"protocol\":\"tcp\"}]`. From source the handler checks port 8080 only when enabling."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Recreating Traefik",
+      "items": [
+        {
+          "topic": "Written back in finally",
+          "evidence": "`Traefik's ports`, `Traefik's environment`"
+        },
+        {
+          "topic": "After the part",
+          "evidence": "`user.get` 200, the panel port 200, Traefik 200 for `dokploy.docker.localhost` and 404 for an unknown host; Traefik's container the same: no, started at the same time: no. Traefik's environment equals the kept text: yes; ports `[]`; dashboard `false`; image `traefik:v3.7.19`, kept `traefik:v3.8.0`."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "docker.getContainersByAppNameMatch",
+    "project.all",
+    "settings.getTraefikOverview",
+    "settings.getTraefikPorts",
+    "settings.getWebServerSettings",
+    "settings.haveActivateRequests",
+    "settings.haveTraefikDashboardPortEnabled",
+    "settings.readTraefikEnv",
+    "settings.readTraefikFile",
+    "settings.toggleDashboard",
+    "settings.updateTraefikPorts",
+    "settings.writeTraefikEnv",
+    "tag.all"
+  ],
+  "cleanup": "The final sweep removed nothing; `project.all` then listed 0 and `tag.all` 0. What differs from the values kept before the first write: `row.host`, `row.metricsConfig`, `acme.json`, `Traefik image (traefik:v3.8.0 became traefik:v3.7.19)`, `monitoring containers`. The panel port answered 200, `user.get` 200, Traefik 200 for `dokploy.docker.localhost`."
+}
