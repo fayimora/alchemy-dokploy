@@ -109,8 +109,9 @@ const deploy = <E = never, R = never>(
 
 /** The application's Swarm service, or `undefined` when none is found. */
 const serviceOf = (application: ApplicationApi.ApplicationRow) =>
-  Effect.map(DockerApi.resolveService({ ...application, neverDeployed: false }), (resolved) =>
-    resolved._tag === "Found" ? resolved.service : undefined,
+  Effect.map(
+    DockerApi.resolveService({ ...application, neverDeployed: false }, DockerApi.LOCAL),
+    (resolved) => (resolved._tag === "Found" ? resolved.service : undefined),
   );
 
 test.provider(

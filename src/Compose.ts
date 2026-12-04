@@ -884,8 +884,11 @@ const readLive = (composeId: string) =>
   );
 
 /** Fail unless Swarm lists exactly one node, the one whose Docker the provider reads. */
-const checkSingleNode = Effect.fn(function* (composeId: string | undefined) {
-  const nodes = yield* DockerApi.nodes();
+const checkSingleNode = Effect.fn(function* (
+  composeId: string | undefined,
+  placement: DockerApi.Placement,
+) {
+  const nodes = yield* DockerApi.nodes(placement);
   if (nodes?.length !== 1) {
     return yield* new ComposeSingleNodeRequired({ composeId, nodes: nodes?.length });
   }
@@ -893,7 +896,7 @@ const checkSingleNode = Effect.fn(function* (composeId: string | undefined) {
 
 /** Fail unless Docker's listing holds the panel's own container, which destroy needs as proof. */
 const checkPanelContainer = Effect.fn(function* () {
-  const everything = yield* DockerApi.serverContainers();
+  const everything = yield* DockerApi.serverContainers(DockerApi.LOCAL);
   if (!everything.some(DockerApi.isDokployContainer)) {
     return yield* new ComposePanelContainerMissing();
   }
@@ -1068,7 +1071,7 @@ const converge = Effect.fn(function* (input: Converge) {
   // the file is saved and rolled out.
   if (writesFile || deploying) yield* checkVolumeBackups(composeId, live.appName, desired.model);
 
-  yield* checkSingleNode(composeId);
+  yield* checkSingleNode(composeId, DockerApi.LOCAL);
   yield* target.assertWritable;
   const identity = { composeId, appName: live.appName, marker: expected };
   // Every container in the project must be this Compose's, or shown
@@ -1218,8 +1221,8 @@ const awaitContainersGone = Effect.fn(function* (output: ComposeAttributes) {
   let left: ReadonlyArray<string> = [];
   for (let second = 0; second < CONTAINERS_GONE_WITHIN; second++) {
     if (second > 0) yield* Effect.sleep(Duration.seconds(1));
-    const listed = yield* DockerApi.projectContainers(appName);
-    const everything = yield* DockerApi.serverContainers();
+    const listed = yield* DockerApi.projectContainers(appName, DockerApi.LOCAL);
+    const everything = yield* DockerApi.serverContainers(DockerApi.LOCAL);
     const named = everything.filter(
       (line) =>
         line.name.startsWith(`${appName}-`) ||
@@ -1549,7 +1552,7 @@ export const ComposeProvider = () =>
           stamp,
         }));
       if (current === undefined) {
-        yield* checkSingleNode(undefined);
+        yield* checkSingleNode(undefined, DockerApi.LOCAL);
         yield* checkPanelContainer();
         const base = yield* appNameBase(id, instanceId);
         yield* target.assertWritable;
@@ -1616,7 +1619,7 @@ export const ComposeProvider = () =>
           // generated name.
           return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
         }
-        yield* checkSingleNode(composeId);
+        yield* checkSingleNode(composeId, DockerApi.LOCAL);
         yield* target.assertDeletable;
         // A deploy still queued or running would bring the project up again
         // after the delete, so it finishes first.

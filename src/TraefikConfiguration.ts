@@ -147,7 +147,7 @@ const sameService = (
  */
 const observe = Effect.fn(function* (named: DockerApi.NamedObject) {
   if (named.kind !== "container" && named.kind !== "service") return UNKNOWN;
-  const tasks = yield* DockerApi.serviceTaskStates(TRAEFIK);
+  const tasks = yield* DockerApi.serviceTaskStates(TRAEFIK, DockerApi.LOCAL);
   if (named.kind === "container") {
     if (tasks.length > 0 || named.running !== true) return UNKNOWN;
     return {
@@ -157,7 +157,7 @@ const observe = Effect.fn(function* (named: DockerApi.NamedObject) {
       extraPorts: extra(named.ports),
     } as const;
   }
-  if (!sameService(named, yield* DockerApi.inspectNamed(TRAEFIK))) return UNKNOWN;
+  if (!sameService(named, yield* DockerApi.inspectNamed(TRAEFIK, DockerApi.LOCAL))) return UNKNOWN;
   return {
     running: runningFrom(tasks),
     runsAs: "service",
@@ -170,7 +170,7 @@ export const TraefikConfigurationProvider = () =>
   Provider.succeed(TraefikConfiguration, {
     lookup: Effect.fn(function* () {
       const { stamp, instanceId } = yield* selfHosted("TraefikConfiguration");
-      const observed = yield* observe(yield* DockerApi.inspectNamed(TRAEFIK));
+      const observed = yield* observe(yield* DockerApi.inspectNamed(TRAEFIK, DockerApi.LOCAL));
       const accessLogFileConfigured = yield* SettingsApi.accessLogFileConfigured();
       // The target may have been resolved long before; Docker must have
       // been read on the instance it names.

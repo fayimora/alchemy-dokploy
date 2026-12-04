@@ -2534,22 +2534,27 @@ const takeSample = async (
 ): Promise<Sample> => {
   const ms = Date.now() - since;
   const [containers, tasks, resolved, detail, http] = await Promise.all([
-    api(DockerApi.listRunningSwarmContainers(app.appName)).then(async (listed) => {
+    api(DockerApi.listRunningSwarmContainers(app.appName, DockerApi.LOCAL)).then(async (listed) => {
       const inspected: Array<DockerApi.ServiceContainer> = [];
       for (const item of listed) {
-        const container = await api(DockerApi.inspectServiceContainer(item.containerId));
+        const container = await api(
+          DockerApi.inspectServiceContainer(item.containerId, DockerApi.LOCAL),
+        );
         if (container !== undefined) inspected.push(container);
       }
       return inspected;
     }),
-    api(DockerApi.tasks(app.appName)),
+    api(DockerApi.tasks(app.appName, DockerApi.LOCAL)),
     api(
-      DockerApi.resolveService({
-        applicationId: app.applicationId,
-        appName: app.appName,
-        neverDeployed: false,
-        ...(serviceId === undefined ? {} : { serviceId }),
-      }),
+      DockerApi.resolveService(
+        {
+          applicationId: app.applicationId,
+          appName: app.appName,
+          neverDeployed: false,
+          ...(serviceId === undefined ? {} : { serviceId }),
+        },
+        DockerApi.LOCAL,
+      ),
     ),
     api(ApplicationApi.serviceDetail(app.applicationId)),
     traefikGet(host, "/", 2_000),
@@ -2782,7 +2787,7 @@ const e2ePart = async (): Promise<void> => {
     const specA =
       containerA?.taskId === undefined
         ? undefined
-        : await api(DockerApi.taskSpec(containerA.taskId));
+        : await api(DockerApi.taskSpec(containerA.taskId, DockerApi.LOCAL));
     const runningA = settledA.last.running;
     const join = {
       labelIsArchiveHash: containerA?.bundle === a.program.hash,

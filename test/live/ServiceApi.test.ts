@@ -120,10 +120,13 @@ test.provider(
           expect(row).toMatchObject({ title: "Manual deployment", status: "done" });
 
           // Swarm starts the task after the row is final.
-          const container = yield* DockerApi.listRunningSwarmContainers(application.appName).pipe(
+          const container = yield* DockerApi.listRunningSwarmContainers(
+            application.appName,
+            DockerApi.LOCAL,
+          ).pipe(
             Effect.flatMap((listed) =>
               listed.length === 1
-                ? DockerApi.inspectServiceContainer(listed[0]!.containerId)
+                ? DockerApi.inspectServiceContainer(listed[0]!.containerId, DockerApi.LOCAL)
                 : Effect.succeed(undefined),
             ),
             Effect.flatMap((inspected) =>
@@ -145,16 +148,19 @@ test.provider(
           expect(container.id).toMatch(/^[0-9a-f]{64}$/);
 
           // The container's Swarm labels name the service and its running task.
-          const resolved = yield* DockerApi.resolveService({
-            applicationId,
-            appName: application.appName,
-            neverDeployed: false,
-          });
+          const resolved = yield* DockerApi.resolveService(
+            {
+              applicationId,
+              appName: application.appName,
+              neverDeployed: false,
+            },
+            DockerApi.LOCAL,
+          );
           expect(resolved._tag).toBe("Found");
           expect(resolved._tag === "Found" ? resolved.service.id : undefined).toBe(
             container.serviceId,
           );
-          const running = (yield* DockerApi.tasks(application.appName)).filter(
+          const running = (yield* DockerApi.tasks(application.appName, DockerApi.LOCAL)).filter(
             (task) => task.desired === "running",
           );
           expect(running).toHaveLength(1);

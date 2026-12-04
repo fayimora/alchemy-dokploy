@@ -159,9 +159,9 @@ export const databaseReads: DatabaseReads<
   ApiError | RolloutUnverifiable | ServiceOwnershipUnclear,
   DokployOpContext
 > = {
-  service: DockerApi.resolveService,
-  tasks: DockerApi.tasks,
-  taskSpec: DockerApi.taskSpec,
+  service: (query) => DockerApi.resolveService(query, DockerApi.LOCAL),
+  tasks: (appName) => DockerApi.tasks(appName, DockerApi.LOCAL),
+  taskSpec: (taskId) => DockerApi.taskSpec(taskId, DockerApi.LOCAL),
 };
 
 const locks = new Map<string, Semaphore.Semaphore>();

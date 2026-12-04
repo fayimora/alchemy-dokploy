@@ -239,7 +239,7 @@ const drainJobs = (applicationId: string) =>
  * once: nothing is waited for on it.
  */
 const serviceGone = (application: { readonly applicationId: string; readonly appName: string }) =>
-  DockerApi.resolveService({ ...application, neverDeployed: false }).pipe(
+  DockerApi.resolveService({ ...application, neverDeployed: false }, DockerApi.LOCAL).pipe(
     Effect.flatMap((resolved) =>
       resolved._tag === "Absent" ? Effect.void : Effect.fail("present" as const),
     ),
@@ -298,7 +298,10 @@ const stillTheFixtures = (path: string, entry: LedgerApplication) =>
         return yield* refuse("no longer carries the fixture's Service marker");
       }
     }
-    const resolved = yield* DockerApi.resolveService({ ...entry, neverDeployed: false }).pipe(
+    const resolved = yield* DockerApi.resolveService(
+      { ...entry, neverDeployed: false },
+      DockerApi.LOCAL,
+    ).pipe(
       Effect.catchTag("Dokploy.ServiceOwnershipUnclear", () =>
         refuse("has a Swarm service of its name that another workload owns"),
       ),
@@ -393,12 +396,15 @@ const removeListedDatabase = (path: string, entry: LedgerDatabase) =>
       Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.succeed(false)),
     );
     if (left) return yield* Effect.fail("DatabaseLeft" as const);
-    yield* DockerApi.resolveService({
-      applicationId: entry.databaseId,
-      appName: entry.appName,
-      workload: entry.engine,
-      neverDeployed: false,
-    }).pipe(
+    yield* DockerApi.resolveService(
+      {
+        applicationId: entry.databaseId,
+        appName: entry.appName,
+        workload: entry.engine,
+        neverDeployed: false,
+      },
+      DockerApi.LOCAL,
+    ).pipe(
       Effect.flatMap((resolved) =>
         resolved._tag === "Absent" ? Effect.void : Effect.fail("present" as const),
       ),

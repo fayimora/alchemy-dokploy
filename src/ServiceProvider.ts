@@ -223,8 +223,11 @@ const parentOf = (record: ServiceRecord): ServiceParent => ({
 });
 
 /** Fail unless Swarm lists exactly one node, ready and active, where the containers are read. */
-const checkSingleNode = Effect.fn(function* (applicationId: string | undefined) {
-  const nodes = yield* DockerApi.nodes();
+const checkSingleNode = Effect.fn(function* (
+  applicationId: string | undefined,
+  placement: DockerApi.Placement,
+) {
+  const nodes = yield* DockerApi.nodes(placement);
   const ready = (nodes ?? []).filter(
     (node) => node.status === "Ready" && node.availability === "Active",
   ).length;
@@ -644,7 +647,7 @@ export const ServiceProvider = () =>
               yield* EnvironmentApi.one(inputs.environmentId);
               yield* (yield* ServiceRolloutReads).containers(fresh.base);
               yield* target.assertWritable;
-              yield* checkSingleNode(undefined);
+              yield* checkSingleNode(undefined, DockerApi.LOCAL);
               yield* checkpoint({ ...base, intent: fresh });
               made = yield* createApplication(fresh).pipe(
                 // Dokploy refused the create, so no row exists to find later.
@@ -710,7 +713,7 @@ export const ServiceProvider = () =>
           }
 
           yield* target.assertWritable;
-          yield* checkSingleNode(applicationId);
+          yield* checkSingleNode(applicationId, DockerApi.LOCAL);
           const pending = { bundleHash: program.hash, sent: false };
           const prepare = Effect.gen(function* () {
             const live = yield* readOwned(applicationId, owner, parent);

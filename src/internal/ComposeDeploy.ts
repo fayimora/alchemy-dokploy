@@ -255,9 +255,10 @@ export type ComposeReadError = ApiError | ComposeNotFound | RolloutUnverifiable;
 export const dokployComposeReads: ComposeReads<ComposeReadError, DokployOpContext> = {
   rows: DeploymentApi.allByCompose,
   queue: DeploymentApi.queue,
-  containers: DockerApi.projectContainers,
-  serverContainers: DockerApi.serverContainers,
-  inspect: DockerApi.projectContainer,
+  containers: (appName) => DockerApi.projectContainers(appName, DockerApi.LOCAL),
+  serverContainers: () => DockerApi.serverContainers(DockerApi.LOCAL),
+  inspect: (containerId, appName) =>
+    DockerApi.projectContainer(containerId, appName, DockerApi.LOCAL),
   send: (input) =>
     ComposeApi.deploy(input).pipe(
       Effect.as("sent" as const),

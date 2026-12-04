@@ -776,9 +776,9 @@ const checkMount = Effect.fn(function* (
   volumeName: string,
   mountPoints: ReadonlyArray<string>,
 ) {
-  const listed = yield* DockerApi.projectContainers(identity.appName);
+  const listed = yield* DockerApi.projectContainers(identity.appName, DockerApi.LOCAL);
   const inspected = yield* Effect.forEach(listed, (line) =>
-    DockerApi.projectContainer(line.containerId, identity.appName),
+    DockerApi.projectContainer(line.containerId, identity.appName, DockerApi.LOCAL),
   );
   const serving = inspected.filter(
     (container): container is DockerApi.Container =>

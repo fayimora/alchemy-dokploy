@@ -80,6 +80,35 @@ const refused: ErrorRule<RolloutUnverifiable> = (failure, operation) =>
     ? new RolloutUnverifiable({ operation })
     : undefined;
 
+/**
+ * The Docker a read asks: the Dokploy host's own, or a remote server's,
+ * which Dokploy reaches over SSH with the server's key. A remote server is
+ * a Swarm of its own, so the same name can be a different object on each.
+ * A server carries the id of its one Swarm node as the provider recorded
+ * it, which {@link resolveService} needs to prove a lone service absent.
+ */
+export type Placement =
+  | { readonly _tag: "Local" }
+  | { readonly _tag: "Server"; readonly serverId: string; readonly nodeId: string };
+
+/** The Dokploy host. Its reads send no `serverId`, exactly as before servers were supported. */
+export const LOCAL: Placement = { _tag: "Local" };
+
+/**
+ * A remote server by its Dokploy id, with the id of its Swarm node. Dokploy
+ * reads an empty `serverId` as the Dokploy host, so neither may be empty.
+ */
+export const onServer = (serverId: string, nodeId: string): Placement => {
+  if (serverId === "" || nodeId === "") {
+    throw new Error("A server placement needs a server id and a node id.");
+  }
+  return { _tag: "Server", serverId, nodeId };
+};
+
+/** The request field that sends a read to `placement`: nothing for the Dokploy host. */
+const at = (placement: Placement): { readonly serverId?: string } =>
+  placement._tag === "Local" ? {} : { serverId: placement.serverId };
+
 // `docker inspect` and `docker service ps` write to stderr when the name or
 // id is no Docker object, and Dokploy then answers 200 with an empty body,
 // which the SDK reads as `{}` (`deploy/docker.getConfig.service-missing.json`).
@@ -367,8 +396,8 @@ const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
  * (`extras/docker.getConfig.git-app-name.json`), so only an id is sure to
  * read the service (`service/docker.getConfig.service-by-id.json`).
  */
-const inspect = (containerId: string) =>
-  Dokploy.docker.getDockerConfig({ containerId }).pipe(
+const inspect = (containerId: string, placement: Placement) =>
+  Dokploy.docker.getDockerConfig({ containerId, ...at(placement) }).pipe(
     query("docker.getConfig", Schema.Unknown, refused),
     Effect.flatMap((body): Effect.Effect<Inspected, UnexpectedResponse> => {
       if (!isObject(body) || Object.keys(body).length === 0)
@@ -653,9 +682,9 @@ const Named = (name: string) =>
  * `settings-risky/reads/docker.getConfig.traefik.json`,
  * `settings-risky/monitoring/docker.getConfig.first.json`).
  */
-export const inspectNamed = (name: string) =>
+export const inspectNamed = (name: string, placement: Placement) =>
   Dokploy.docker
-    .getDockerConfig({ containerId: name })
+    .getDockerConfig({ containerId: name, ...at(placement) })
     .pipe(query("docker.getConfig", Named(name)));
 
 /** A line of `docker service ps <service>`, reduced to two bounded values. */
@@ -716,9 +745,9 @@ const TaskStates = (service: string) =>
  * anything (`settings-risky/monitoring/docker.getServiceContainersByAppName.after-clean.json`,
  * `deploy/docker.getServiceContainersByAppName.missing.json`).
  */
-export const serviceTaskStates = (name: string) =>
+export const serviceTaskStates = (name: string, placement: Placement) =>
   Dokploy.docker
-    .getDockerServiceContainersByAppName({ appName: name })
+    .getDockerServiceContainersByAppName({ appName: name, ...at(placement) })
     .pipe(query("docker.getServiceContainersByAppName", TaskStates(name)));
 
 /** Dokploy's own Swarm network, which every service it deploys joins by default. */
@@ -731,8 +760,8 @@ const NetworkInspect = Schema.Struct({ Id: Schema.String, Name: Schema.String })
  * it, or `undefined` when Docker shows no such network.
  * Fixture: `databases/docker.getConfig.postgres.json` joins it by id.
  */
-export const defaultNetworkId = () =>
-  Dokploy.docker.getDockerConfig({ containerId: DEFAULT_NETWORK }).pipe(
+export const defaultNetworkId = (placement: Placement) =>
+  Dokploy.docker.getDockerConfig({ containerId: DEFAULT_NETWORK, ...at(placement) }).pipe(
     query("docker.getConfig", Schema.Unknown, refused),
     Effect.flatMap((body) =>
       Schema.is(NetworkInspect)(body) && body.Name === DEFAULT_NETWORK
@@ -742,8 +771,8 @@ export const defaultNetworkId = () =>
   );
 
 /** The spec of the task `taskId`, or `undefined` when Docker no longer has it. */
-export const taskSpec = (taskId: string) =>
-  Effect.map(inspect(taskId), (inspected): TaskSpec | undefined =>
+export const taskSpec = (taskId: string, placement: Placement) =>
+  Effect.map(inspect(taskId, placement), (inspected): TaskSpec | undefined =>
     inspected.kind === "task" ? { taskId, ...inspected.spec } : undefined,
   );
 
@@ -753,8 +782,8 @@ export const taskSpec = (taskId: string) =>
  * no tasks or no service, never that the service is healthy
  * (`deploy/docker.getServiceContainersByAppName.missing.json`).
  */
-export const tasks = (appName: string) =>
-  Dokploy.docker.getDockerServiceContainersByAppName({ appName }).pipe(
+export const tasks = (appName: string, placement: Placement) =>
+  Dokploy.docker.getDockerServiceContainersByAppName({ appName, ...at(placement) }).pipe(
     query(
       "docker.getServiceContainersByAppName",
       Schema.Union([Schema.Array(TaskLine), NoObject]),
@@ -788,15 +817,17 @@ const ContainerLine = Schema.Struct({
  * so an empty list never proves that the project has no container
  * (`compose/failures/docker.getContainersByAppNameMatch.fresh-missing-image.json`).
  */
-export const projectContainers = (appName: string) =>
-  Dokploy.docker.getDockerContainersByAppNameMatch({ appName, appType: "docker-compose" }).pipe(
-    query(
-      "docker.getContainersByAppNameMatch",
-      Schema.Union([Schema.Array(ContainerLine), NoObject]),
-      refused,
-    ),
-    Effect.map((lines): ReadonlyArray<ProjectContainer> => lines ?? []),
-  );
+export const projectContainers = (appName: string, placement: Placement) =>
+  Dokploy.docker
+    .getDockerContainersByAppNameMatch({ appName, appType: "docker-compose", ...at(placement) })
+    .pipe(
+      query(
+        "docker.getContainersByAppNameMatch",
+        Schema.Union([Schema.Array(ContainerLine), NoObject]),
+        refused,
+      ),
+      Effect.map((lines): ReadonlyArray<ProjectContainer> => lines ?? []),
+    );
 
 /**
  * Every container on the server, Dokploy's own included, as `docker ps -a`
@@ -808,8 +839,8 @@ export const projectContainers = (appName: string) =>
  * listing that holds {@link isDokployContainer} shows that Docker was read
  * (`compose/absence/docker.getContainersByAppNameMatch.all-absence-failed.json`).
  */
-export const serverContainers = () =>
-  Dokploy.docker.getDockerContainersByAppNameMatch({ appName: "." }).pipe(
+export const serverContainers = (placement: Placement) =>
+  Dokploy.docker.getDockerContainersByAppNameMatch({ appName: ".", ...at(placement) }).pipe(
     query(
       "docker.getContainersByAppNameMatch",
       Schema.Union([Schema.Array(ContainerLine), NoObject]),
@@ -909,8 +940,8 @@ const ContainerInspect = Schema.Struct({
  * (`deploy/docker.getConfig.service-missing.json`), or the id names another
  * kind of object.
  */
-export const projectContainer = (containerId: string, appName: string) =>
-  Dokploy.docker.getDockerConfig({ containerId }).pipe(
+export const projectContainer = (containerId: string, appName: string, placement: Placement) =>
+  Dokploy.docker.getDockerConfig({ containerId, ...at(placement) }).pipe(
     query("docker.getConfig", Schema.Unknown, refused),
     Effect.flatMap((body): Effect.Effect<Container | undefined, UnexpectedResponse> => {
       if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
@@ -975,8 +1006,8 @@ const SwarmContainerLine = Schema.Struct({
  * `docker ps` fails, so an empty list never proves that nothing runs.
  * Fixture: `runtime/identity/docker.getContainersByAppLabel.upload-2.json`.
  */
-export const listRunningSwarmContainers = (appName: string) =>
-  Dokploy.docker.getDockerContainersByAppLabel({ appName, type: "swarm" }).pipe(
+export const listRunningSwarmContainers = (appName: string, placement: Placement) =>
+  Dokploy.docker.getDockerContainersByAppLabel({ appName, type: "swarm", ...at(placement) }).pipe(
     query(
       "docker.getContainersByAppLabel",
       Schema.Union([Schema.Array(SwarmContainerLine), NoObject]),
@@ -1034,8 +1065,8 @@ const ServiceContainerInspect = Schema.Struct({
  * A container whose id, image id or state does not have the expected shape
  * fails with `UnexpectedResponse`.
  */
-export const inspectServiceContainer = (containerId: string) =>
-  Dokploy.docker.getDockerConfig({ containerId }).pipe(
+export const inspectServiceContainer = (containerId: string, placement: Placement) =>
+  Dokploy.docker.getDockerConfig({ containerId, ...at(placement) }).pipe(
     query("docker.getConfig", Schema.Unknown, refused),
     Effect.flatMap((body): Effect.Effect<ServiceContainer | undefined, UnexpectedResponse> => {
       if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
@@ -1075,8 +1106,8 @@ const ServiceLine = Schema.Struct({ ID: Schema.String, Name: Schema.String });
  * out every name that starts `dokploy-`, and answers `[]` or nothing on
  * any error, so a name missing from the list proves nothing.
  */
-export const listServices = () =>
-  Dokploy.swarm.getSwarmNodeApps({}).pipe(
+export const listServices = (placement: Placement) =>
+  Dokploy.swarm.getSwarmNodeApps({ ...at(placement) }).pipe(
     query("swarm.getNodeApps", Schema.Union([Schema.Array(ServiceLine), NoObject]), refused),
     Effect.map((lines) => lines ?? []),
   );
@@ -1099,8 +1130,8 @@ const NodeLine = Schema.Struct({
  * read them: it answers nothing on any error, never a partial list.
  * Fixture: `service/swarm.getNodes.json`.
  */
-export const nodes = () =>
-  Dokploy.swarm.getSwarmNodes({}).pipe(
+export const nodes = (placement: Placement) =>
+  Dokploy.swarm.getSwarmNodes({ ...at(placement) }).pipe(
     query("swarm.getNodes", Schema.Union([Schema.Array(NodeLine), NoObject]), refused),
     Effect.map((lines): ReadonlyArray<SwarmNode> | undefined =>
       lines === undefined || lines.length === 0
@@ -1137,9 +1168,9 @@ export interface ServiceQuery {
 
 /**
  * Find the Swarm service of an application or a database by id, the
- * workload's id standing for the application's throughout. A database's
- * service runs a registry image, so its name always reads the service.
- * Each step stops at the first conclusive answer:
+ * workload's id standing for the application's throughout, on the Docker
+ * of `placement`. A database's service runs a registry image, so its name
+ * always reads the service. Each step stops at the first conclusive answer:
  *
  * 1. The recorded id, when given.
  * 2. The app name, which reads the service until a build tags an image
@@ -1153,13 +1184,14 @@ export interface ServiceQuery {
  * fails with {@link ServiceOwnershipUnclear}. Absence is concluded only
  * when no task is listed, and either the provider created the application
  * and never deployed it and the name inspects as nothing, or the listing
- * worked, which its entry for Dokploy's own service `dokploy` shows, has
- * no entry for the name, and the name inspects as nothing or as the image
- * `<appName>:latest`, which a build tags before it pushes. The listing
- * drops every name that starts `dokploy-`, so such a name is never absent.
- * Every other miss is `Unverifiable`.
+ * has no entry for the name, the name inspects as nothing or as the image
+ * `<appName>:latest`, which a build tags before it pushes, and the listing
+ * worked, which on the Dokploy host its entry for Dokploy's own service
+ * `dokploy` shows. A remote server's listing shows nothing of the kind.
+ * The listing drops every name that starts `dokploy-`, so such a name is
+ * never absent. Every other miss is `Unverifiable`.
  */
-export const resolveService = (input: ServiceQuery) =>
+export const resolveService = (input: ServiceQuery, placement: Placement) =>
   Effect.gen(function* () {
     const { applicationId, appName, workload } = input;
     const verified = (asked: string, inspected: Inspected) =>
@@ -1181,17 +1213,17 @@ export const resolveService = (input: ServiceQuery) =>
           );
 
     if (input.serviceId !== undefined && input.serviceId !== "") {
-      const stored = verified(input.serviceId, yield* inspect(input.serviceId));
+      const stored = verified(input.serviceId, yield* inspect(input.serviceId, placement));
       if (stored !== undefined) return yield* found(stored);
     }
-    const byName = yield* inspect(appName);
+    const byName = yield* inspect(appName, placement);
     if (byName.kind === "service" && byName.name === appName) return yield* found(byName.service);
 
-    const listed = yield* tasks(appName);
+    const listed = yield* tasks(appName, placement);
     for (const task of listed) {
-      const spec = yield* inspect(task.taskId);
+      const spec = yield* inspect(task.taskId, placement);
       if (spec.kind !== "task") continue;
-      const service = verified(spec.spec.serviceId, yield* inspect(spec.spec.serviceId));
+      const service = verified(spec.spec.serviceId, yield* inspect(spec.spec.serviceId, placement));
       if (service !== undefined && service.id === spec.spec.serviceId) return yield* found(service);
       break;
     }
@@ -1199,11 +1231,11 @@ export const resolveService = (input: ServiceQuery) =>
       return { _tag: "Absent" } satisfies ServiceResolution;
     }
 
-    const listing = yield* listServices();
+    const listing = yield* listServices(placement);
     const named = listing.filter((line) => line.Name === appName);
     if (named.length === 1) {
       const short = named[0]!.ID;
-      const service = verified(short, yield* inspect(short));
+      const service = verified(short, yield* inspect(short, placement));
       if (service !== undefined) return yield* found(service);
       return { _tag: "Unverifiable", reason: "id-mismatch" } satisfies ServiceResolution;
     }
@@ -1214,6 +1246,7 @@ export const resolveService = (input: ServiceQuery) =>
       (byName.kind === "nothing" || byName.kind === "image") &&
       listed.length === 0 &&
       !appName.startsWith("dokploy-") &&
+      placement._tag === "Local" &&
       listing.some((line) => line.Name === "dokploy")
     ) {
       return { _tag: "Absent" } satisfies ServiceResolution;

@@ -2500,7 +2500,7 @@ const admitSource = Effect.fn(function* (
 
 /** Fail unless the application's Git source builds on one node, with no enabled patch. */
 const checkGitHost = Effect.fn(function* (applicationId: string) {
-  yield* checkSingleNode(applicationId);
+  yield* checkSingleNode(applicationId, DockerApi.LOCAL);
   if ((yield* PatchApi.enabledCount(applicationId)) > 0) {
     return yield* new ApplicationUnsupported({ applicationId, field: "patches" });
   }
@@ -2532,8 +2532,11 @@ const checkMountedPlacement = (
 };
 
 /** Fail unless Swarm lists exactly one node, where a Git build's image stays. */
-const checkSingleNode = Effect.fn(function* (applicationId: string | undefined) {
-  const nodes = yield* DockerApi.nodes();
+const checkSingleNode = Effect.fn(function* (
+  applicationId: string | undefined,
+  placement: DockerApi.Placement,
+) {
+  const nodes = yield* DockerApi.nodes(placement);
   if (nodes?.length !== 1) {
     return yield* new ApplicationSingleNodeRequired({ applicationId, nodes: nodes?.length });
   }
@@ -2572,7 +2575,7 @@ export const findService = Effect.fn(function* (
   query: DockerApi.ServiceQuery,
   withheld: DockerApi.ServiceUnverifiable["withheld"],
 ) {
-  const resolved = yield* DockerApi.resolveService(query);
+  const resolved = yield* DockerApi.resolveService(query, DockerApi.LOCAL);
   if (resolved._tag === "Unverifiable") {
     return yield* new DockerApi.ServiceUnverifiable({
       applicationId: query.applicationId,
@@ -2599,7 +2602,7 @@ export const awaitTasksGone = Effect.fn(function* (
   session: { readonly note: (note: string) => Effect.Effect<void> },
 ) {
   for (let second = 0; second < TASKS_GONE_WITHIN; second++) {
-    const tasks = yield* DockerApi.tasks(appName).pipe(
+    const tasks = yield* DockerApi.tasks(appName, DockerApi.LOCAL).pipe(
       Effect.catchTag("Dokploy.RolloutUnverifiable", () => Effect.succeed(undefined)),
     );
     if (tasks === undefined) break;
@@ -2912,7 +2915,7 @@ export const ApplicationProvider = () =>
       if (current === undefined) {
         // A Git source needs one node, so none is created on another Swarm,
         // nor for a source that names something unusable.
-        if (desired.git !== undefined) yield* checkSingleNode(undefined);
+        if (desired.git !== undefined) yield* checkSingleNode(undefined, DockerApi.LOCAL);
         yield* admitSource(undefined, desired, stamp);
         const base = yield* appNameBase(id, instanceId);
         yield* target.assertWritable;

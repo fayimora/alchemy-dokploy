@@ -234,15 +234,18 @@ export const checkBoundDatabases = Effect.fn(function* (
     }
     // The row is what the next deploy writes, not what runs: a deploy that
     // failed after a row change leaves the old service running.
-    const resolved = yield* DockerApi.resolveService({
-      applicationId: binding.databaseId,
-      appName: live.appName,
-      workload: binding.engine,
-      neverDeployed: false,
-    });
+    const resolved = yield* DockerApi.resolveService(
+      {
+        applicationId: binding.databaseId,
+        appName: live.appName,
+        workload: binding.engine,
+        neverDeployed: false,
+      },
+      DockerApi.LOCAL,
+    );
     if (resolved._tag !== "Found") return yield* refuse("placement");
     if (resolved.service.ports.length > 0) return yield* refuse("published");
-    network ??= yield* DockerApi.defaultNetworkId();
+    network ??= yield* DockerApi.defaultNetworkId(DockerApi.LOCAL);
     const { networks } = resolved.service;
     if (network === undefined || networks.length !== 1 || networks[0] !== network) {
       return yield* refuse("placement");

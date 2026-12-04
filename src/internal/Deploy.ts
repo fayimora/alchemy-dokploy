@@ -219,9 +219,9 @@ export type DokployReadError =
 export const dokployReads: DeployReads<DokployReadError, DokployOpContext> = {
   rows: DeploymentApi.all,
   queue: DeploymentApi.queue,
-  service: DockerApi.resolveService,
-  tasks: DockerApi.tasks,
-  taskSpec: DockerApi.taskSpec,
+  service: (query) => DockerApi.resolveService(query, DockerApi.LOCAL),
+  tasks: (appName) => DockerApi.tasks(appName, DockerApi.LOCAL),
+  taskSpec: (taskId) => DockerApi.taskSpec(taskId, DockerApi.LOCAL),
   send: (input) =>
     ApplicationApi.deploy(input).pipe(
       Effect.as("sent" as const),

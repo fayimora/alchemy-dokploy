@@ -653,12 +653,15 @@ describe("ForceUpdate", () => {
     if (forceUpdate === undefined) delete body.Spec.TaskTemplate.ForceUpdate;
     else body.Spec.TaskTemplate.ForceUpdate = forceUpdate;
     const answer: Reply = { ...reply, body };
-    return DockerApi.resolveService({
-      applicationId: DB,
-      appName: APP_NAME,
-      workload: "postgres",
-      neverDeployed: false,
-    }).pipe(
+    return DockerApi.resolveService(
+      {
+        applicationId: DB,
+        appName: APP_NAME,
+        workload: "postgres",
+        neverDeployed: false,
+      },
+      DockerApi.LOCAL,
+    ).pipe(
       Effect.provide(
         fakeDokploy({
           "docker.getConfig": answer,

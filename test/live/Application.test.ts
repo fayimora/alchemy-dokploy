@@ -62,7 +62,7 @@ const answers = (port: number, text: string) =>
  * always listed, so an empty list is an error, not an answer.
  */
 const serviceListed = (appName: string) =>
-  Effect.flatMap(DockerApi.listServices(), (lines) =>
+  Effect.flatMap(DockerApi.listServices(DockerApi.LOCAL), (lines) =>
     lines.length === 0
       ? Effect.fail("unlisted")
       : Effect.succeed(lines.some((line) => line.Name === appName)),
@@ -274,12 +274,15 @@ test.provider(
 
 /** The application's Swarm service, found by its recorded id. */
 const service = (app: ApplicationAttributes) =>
-  DockerApi.resolveService({
-    applicationId: app.applicationId,
-    appName: app.appName,
-    serviceId: app.serviceId,
-    neverDeployed: false,
-  }).pipe(
+  DockerApi.resolveService(
+    {
+      applicationId: app.applicationId,
+      appName: app.appName,
+      serviceId: app.serviceId,
+      neverDeployed: false,
+    },
+    DockerApi.LOCAL,
+  ).pipe(
     Effect.flatMap((resolved) =>
       resolved._tag === "Found" ? Effect.succeed(resolved.service) : Effect.fail(resolved),
     ),

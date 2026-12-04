@@ -96,12 +96,15 @@ const web = (environmentId: Input<string>, source: Input<ApplicationProps["sourc
 
 /** The image the application's Swarm service runs. */
 const imageOf = (app: ApplicationAttributes) =>
-  DockerApi.resolveService({
-    applicationId: app.applicationId,
-    appName: app.appName,
-    serviceId: app.serviceId,
-    neverDeployed: false,
-  }).pipe(
+  DockerApi.resolveService(
+    {
+      applicationId: app.applicationId,
+      appName: app.appName,
+      serviceId: app.serviceId,
+      neverDeployed: false,
+    },
+    DockerApi.LOCAL,
+  ).pipe(
     Effect.flatMap((resolved) =>
       resolved._tag === "Found" ? Effect.succeed(resolved.service.image) : Effect.fail(resolved),
     ),

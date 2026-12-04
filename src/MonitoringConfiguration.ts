@@ -78,8 +78,8 @@ export const MonitoringConfigurationProvider = () =>
       const { stamp, instanceId } = yield* selfHosted("MonitoringConfiguration");
       const row = yield* SettingsApi.readMonitoring();
       yield* sameRow(row.id, instanceId);
-      const named = yield* DockerApi.inspectNamed(MONITORING);
-      const running = runningFrom(yield* DockerApi.serviceTaskStates(MONITORING));
+      const named = yield* DockerApi.inspectNamed(MONITORING, DockerApi.LOCAL);
+      const running = runningFrom(yield* DockerApi.serviceTaskStates(MONITORING, DockerApi.LOCAL));
       // A task listed as the service's proves the service as much as its inspection.
       const installed = named.kind === "service" || running !== "unknown" ? true : "unknown";
       const { server, containers: containerMetrics } = row.metricsConfig;

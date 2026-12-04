@@ -106,9 +106,9 @@ export const waitFor = (host: string, body: string | undefined) => {
 /** The bundle labels of the application's running Swarm containers, and their ids. */
 export const running = (appName: string) =>
   Effect.gen(function* () {
-    const listed = yield* DockerApi.listRunningSwarmContainers(appName);
+    const listed = yield* DockerApi.listRunningSwarmContainers(appName, DockerApi.LOCAL);
     const inspected = yield* Effect.forEach(listed, (item) =>
-      DockerApi.inspectServiceContainer(item.containerId),
+      DockerApi.inspectServiceContainer(item.containerId, DockerApi.LOCAL),
     );
     return inspected.flatMap((container) =>
       container === undefined ? [] : [{ id: container.id, bundle: container.bundle }],

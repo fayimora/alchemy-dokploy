@@ -499,7 +499,7 @@ const inspectReply = (body: unknown): Reply => ({ status: 200, body });
 
 const inspect = (reply: Reply, containerId = "43f61a1f35f9") =>
   Effect.provide(
-    DockerApi.inspectServiceContainer(containerId),
+    DockerApi.inspectServiceContainer(containerId, DockerApi.LOCAL),
     fakeDokploy({ "docker.getConfig": reply }).layer,
   );
 
@@ -520,7 +520,7 @@ describe("docker reads for a Service", () => {
         },
       });
       const listed = yield* Effect.provide(
-        DockerApi.listRunningSwarmContainers(appName),
+        DockerApi.listRunningSwarmContainers(appName, DockerApi.LOCAL),
         fake.layer,
       );
       expect(asked).toEqual([{ appName, type: "swarm" }]);
@@ -534,7 +534,7 @@ describe("docker reads for a Service", () => {
     Effect.gen(function* () {
       const list = (reply: Reply) =>
         Effect.provide(
-          DockerApi.listRunningSwarmContainers("app"),
+          DockerApi.listRunningSwarmContainers("app", DockerApi.LOCAL),
           fakeDokploy({ "docker.getContainersByAppLabel": reply }).layer,
         );
       expect(yield* list({ status: 200, body: [] })).toEqual([]);
@@ -640,7 +640,7 @@ describe("docker reads for a Service", () => {
       const listed = yield* failAgainst(
         "docker.getContainersByAppLabel",
         forbidden,
-        DockerApi.listRunningSwarmContainers("app"),
+        DockerApi.listRunningSwarmContainers("app", DockerApi.LOCAL),
       );
       expect(listed).toMatchObject({
         _tag: "Dokploy.RolloutUnverifiable",
@@ -649,7 +649,7 @@ describe("docker reads for a Service", () => {
       const inspected = yield* failAgainst(
         "docker.getConfig",
         forbidden,
-        DockerApi.inspectServiceContainer("43f61a1f35f9"),
+        DockerApi.inspectServiceContainer("43f61a1f35f9", DockerApi.LOCAL),
       );
       expect(inspected).toMatchObject({
         _tag: "Dokploy.RolloutUnverifiable",
@@ -684,8 +684,8 @@ describe("Service reads and the upload", () => {
       });
       const trail = yield* secretTrail(fake.layer, [
         ApplicationApi.serviceDetail(APPLICATION_ID),
-        DockerApi.inspectServiceContainer("43f61a1f35f9"),
-        DockerApi.listRunningSwarmContainers("app"),
+        DockerApi.inspectServiceContainer("43f61a1f35f9", DockerApi.LOCAL),
+        DockerApi.listRunningSwarmContainers("app", DockerApi.LOCAL),
         drop(),
       ]);
       expect(trail.exits).toEqual(["Success", "Success", "Success", "Failure"]);
@@ -704,7 +704,7 @@ describe("Service reads and the upload", () => {
       });
       const failed = yield* secretTrail(broken.layer, [
         ApplicationApi.serviceDetail(APPLICATION_ID),
-        DockerApi.inspectServiceContainer("43f61a1f35f9"),
+        DockerApi.inspectServiceContainer("43f61a1f35f9", DockerApi.LOCAL),
       ]);
       expect(failed.exits).toEqual(["Failure", "Failure"]);
       expect(failed.text).not.toContain(CANARY);

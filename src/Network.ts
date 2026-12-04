@@ -490,7 +490,8 @@ const checkAttached = Effect.fn(function* (
       continue;
     }
     // No app name: only the marker and Compose labels are read.
-    const labels = (yield* DockerApi.projectContainer(containerId, ""))?.labels ?? {};
+    const labels =
+      (yield* DockerApi.projectContainer(containerId, "", DockerApi.LOCAL))?.labels ?? {};
     const marker = decodeMarker(labels[MARKER_LABEL] ?? "");
     const ours =
       marker !== undefined &&

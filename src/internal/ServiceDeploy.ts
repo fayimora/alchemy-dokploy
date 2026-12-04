@@ -161,10 +161,10 @@ export const serviceReads: ServiceReads<DokployReadError, DokployOpContext> = {
   tasks: dokployReads.tasks,
   taskSpec: dokployReads.taskSpec,
   containers: (appName) =>
-    DockerApi.listRunningSwarmContainers(appName).pipe(
+    DockerApi.listRunningSwarmContainers(appName, DockerApi.LOCAL).pipe(
       Effect.map((lines) => lines.map((line) => line.containerId)),
     ),
-  inspect: DockerApi.inspectServiceContainer,
+  inspect: (containerId) => DockerApi.inspectServiceContainer(containerId, DockerApi.LOCAL),
   upload: (input) =>
     ApplicationApi.dropDeployment(input).pipe(
       Effect.as("sent" as const),

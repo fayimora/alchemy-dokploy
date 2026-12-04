@@ -98,7 +98,7 @@ const container = (
       Object.assign(body, change.body);
       return { ...reply, body };
     })(),
-    DockerApi.projectContainer("", appName),
+    DockerApi.projectContainer("", appName, DockerApi.LOCAL),
   ).pipe(
     Effect.flatMap((found) =>
       found === undefined ? Effect.die(`no container in ${name}`) : Effect.succeed(found),
@@ -697,7 +697,7 @@ const deployWorld =
 const serverAfterFailure = against(
   "docker.getContainersByAppNameMatch",
   fixtureReply("compose/absence/docker.getContainersByAppNameMatch.all-absence-failed"),
-  DockerApi.serverContainers(),
+  DockerApi.serverContainers(DockerApi.LOCAL),
 );
 
 describe("projectInventory", () => {
@@ -745,7 +745,7 @@ describe("projectInventory", () => {
       const after = yield* against(
         "docker.getContainersByAppNameMatch",
         fixtureReply("compose/absence/docker.getContainersByAppNameMatch.all-absence-retry"),
-        DockerApi.serverContainers(),
+        DockerApi.serverContainers(DockerApi.LOCAL),
       );
       const server = [...(yield* serverAfterFailure), ...after];
       const error = yield* Effect.flip(

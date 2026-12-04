@@ -157,8 +157,12 @@ export type AttributesOf<Id extends string> = DatabaseAttributes & { readonly [K
 const STOP_FIRST_ROLLBACK = { Parallelism: 1, Order: "stop-first" } as const;
 
 /** Fail unless Swarm lists exactly one node, which holds the data volume. */
-const checkSingleNode = Effect.fn(function* (engine: Engine, databaseId: string | undefined) {
-  const nodes = yield* DockerApi.nodes();
+const checkSingleNode = Effect.fn(function* (
+  engine: Engine,
+  databaseId: string | undefined,
+  placement: DockerApi.Placement,
+) {
+  const nodes = yield* DockerApi.nodes(placement);
   if (nodes?.length !== 1) {
     return yield* new DatabaseSingleNodeRequired({ engine, databaseId, nodes: nodes?.length });
   }
@@ -173,7 +177,7 @@ const findService = Effect.fn(function* (
   query: Omit<DockerApi.ServiceQuery, "workload">,
   withheld: DockerApi.ServiceUnverifiable["withheld"],
 ) {
-  const resolved = yield* DockerApi.resolveService({ ...query, workload: engine });
+  const resolved = yield* DockerApi.resolveService({ ...query, workload: engine }, DockerApi.LOCAL);
   if (resolved._tag === "Unverifiable") {
     return yield* new DockerApi.ServiceUnverifiable({
       applicationId: query.applicationId,
@@ -469,9 +473,9 @@ interface Converge<Id extends string, P extends DatabaseProps> {
  */
 const runsCurrentGeneration = Effect.fn(function* (appName: string, service: DockerApi.Service) {
   if (service.updateState !== undefined && service.updateState !== "completed") return false;
-  for (const task of yield* DockerApi.tasks(appName)) {
+  for (const task of yield* DockerApi.tasks(appName, DockerApi.LOCAL)) {
     if (task.desired !== "running" || task.state !== "running") continue;
-    const spec = yield* DockerApi.taskSpec(task.taskId);
+    const spec = yield* DockerApi.taskSpec(task.taskId, DockerApi.LOCAL);
     if (
       spec?.serviceId === service.id &&
       spec.forceUpdate === service.forceUpdate &&
@@ -502,7 +506,7 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   if (news.env !== undefined) yield* checkEnvKeysNamed(engine.engine, live, [news.env]);
   // The service must be the database's own, or shown absent, and one this
   // provider deploys over, before anything is reserved or written.
-  yield* checkSingleNode(engine.engine, databaseId);
+  yield* checkSingleNode(engine.engine, databaseId, DockerApi.LOCAL);
   const service = yield* findService(
     engine.engine,
     { applicationId: databaseId, appName: live.appName, neverDeployed: false },
@@ -664,7 +668,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
           "writes",
         )
       : undefined;
-  if (writes || deploying) yield* checkSingleNode(kind, databaseId);
+  if (writes || deploying) yield* checkSingleNode(kind, databaseId, DockerApi.LOCAL);
   yield* checkAdmission(engine, live, service, desired, news.env, recordedImage(current));
   // A plain deploy publishes the stored port without Dokploy's check that
   // it is free, so it never goes out while the service does not publish it.
@@ -806,12 +810,15 @@ const portReport = (
   Effect.gen(function* () {
     const row = yield* Effect.option(DatabaseApi.one(engine.engine, databaseId));
     const service = yield* Effect.option(
-      DockerApi.resolveService({
-        applicationId: databaseId,
-        appName,
-        workload: engine.engine,
-        neverDeployed: false,
-      }),
+      DockerApi.resolveService(
+        {
+          applicationId: databaseId,
+          appName,
+          workload: engine.engine,
+          neverDeployed: false,
+        },
+        DockerApi.LOCAL,
+      ),
     );
     const stored = row._tag === "None" ? "unknown" : row.value.externalPort === port ? "yes" : "no";
     const published =
@@ -900,13 +907,16 @@ const awaitServiceGone = Effect.fn(function* (
   serviceId: string | undefined,
 ) {
   for (let second = 0; second < SERVICE_GONE_WITHIN; second++) {
-    const resolved = yield* DockerApi.resolveService({
-      applicationId: databaseId,
-      appName,
-      workload: engine,
-      serviceId,
-      neverDeployed: false,
-    });
+    const resolved = yield* DockerApi.resolveService(
+      {
+        applicationId: databaseId,
+        appName,
+        workload: engine,
+        serviceId,
+        neverDeployed: false,
+      },
+      DockerApi.LOCAL,
+    );
     if (resolved._tag === "Absent") return;
     if (resolved._tag === "Found") serviceId = resolved.service.id;
     yield* Effect.sleep(Duration.seconds(1));
@@ -1195,7 +1205,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         });
       }
       if (current === undefined) {
-        yield* checkSingleNode(kind, undefined);
+        yield* checkSingleNode(kind, undefined, DockerApi.LOCAL);
         const base = yield* appNameBase(id, instanceId);
         yield* target.assertWritable;
         const created = yield* DatabaseApi.create(kind, {

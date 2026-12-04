@@ -541,15 +541,18 @@ describe("service inspection", () => {
 
       logged.length = 0;
       const traced = recordingTracer();
-      const resolved = yield* DockerApi.resolveService({
-        applicationId: "a1",
-        appName,
-        neverDeployed: false,
-      }).pipe(Effect.withTracer(traced.tracer), Effect.provide(debug));
+      const resolved = yield* DockerApi.resolveService(
+        {
+          applicationId: "a1",
+          appName,
+          neverDeployed: false,
+        },
+        DockerApi.LOCAL,
+      ).pipe(Effect.withTracer(traced.tracer), Effect.provide(debug));
       const service = resolved._tag === "Found" ? resolved.service : undefined;
       taskBody.ServiceID = "svc-1";
       reply = { status: 200, body: taskBody };
-      const spec = yield* DockerApi.taskSpec("t1").pipe(
+      const spec = yield* DockerApi.taskSpec("t1", DockerApi.LOCAL).pipe(
         Effect.withTracer(traced.tracer),
         Effect.provide(debug),
       );

@@ -152,7 +152,7 @@ test.provider(
         expect(yield* failure(ComposeApi.one(created.composeId))).toMatchObject({
           _tag: "Dokploy.ComposeNotFound",
         });
-        const left = yield* DockerApi.serverContainers();
+        const left = yield* DockerApi.serverContainers(DockerApi.LOCAL);
         expect(left.some(DockerApi.isDokployContainer)).toBe(true);
         expect(left.some((container) => container.name.startsWith(`${created.appName}-`))).toBe(
           false,

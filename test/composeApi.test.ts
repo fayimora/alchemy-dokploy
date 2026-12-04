@@ -553,7 +553,7 @@ describe("containers", () => {
             "deploy/docker.getContainersByAppNameMatch.docker-compose",
           ),
         },
-        DockerApi.projectContainers(APP_NAME),
+        DockerApi.projectContainers(APP_NAME, DockerApi.LOCAL),
       );
       expect(exit).toMatchObject({
         _tag: "Success",
@@ -562,7 +562,7 @@ describe("containers", () => {
       const empty = yield* against(
         "docker.getContainersByAppNameMatch",
         { status: 200, body: [] },
-        DockerApi.projectContainers(APP_NAME),
+        DockerApi.projectContainers(APP_NAME, DockerApi.LOCAL),
       );
       expect(empty).toEqual([]);
     }),
@@ -572,7 +572,7 @@ describe("containers", () => {
     Effect.gen(function* () {
       const urls: Array<URL> = [];
       yield* Effect.provide(
-        DockerApi.projectContainers(APP_NAME),
+        DockerApi.projectContainers(APP_NAME, DockerApi.LOCAL),
         fakeDokploy({
           "docker.getContainersByAppNameMatch": (url) => {
             urls.push(url);
@@ -593,7 +593,7 @@ describe("containers", () => {
       Effect.gen(function* () {
         const urls: Array<URL> = [];
         const listed = yield* Effect.provide(
-          DockerApi.serverContainers(),
+          DockerApi.serverContainers(DockerApi.LOCAL),
           fakeDokploy({
             "docker.getContainersByAppNameMatch": (url) => {
               urls.push(url);
@@ -635,7 +635,7 @@ describe("containers", () => {
           body.Config.Labels["run.alchemy.owner"] = "marker";
           body.Config.Labels["run.alchemy.revision"] = "0123456789abcdef";
         }),
-        DockerApi.projectContainer("70a3df258216", APP_NAME),
+        DockerApi.projectContainer("70a3df258216", APP_NAME, DockerApi.LOCAL),
       );
       const router = `${APP_NAME}-529-web`;
       expect(web).toEqual({
@@ -673,7 +673,7 @@ describe("containers", () => {
         against(
           "docker.getConfig",
           inspectReply(name),
-          DockerApi.projectContainer("", "alchemy-test-compose-x"),
+          DockerApi.projectContainer("", "alchemy-test-compose-x", DockerApi.LOCAL),
         );
       expect(yield* read("deploy/docker.getConfig.box")).toMatchObject({
         status: "running",
@@ -703,7 +703,11 @@ describe("containers", () => {
   it.effect("reads no container from an empty answer, a service or another id", () =>
     Effect.gen(function* () {
       const read = (reply: Reply, containerId = "70a3df258216") =>
-        against("docker.getConfig", reply, DockerApi.projectContainer(containerId, APP_NAME));
+        against(
+          "docker.getConfig",
+          reply,
+          DockerApi.projectContainer(containerId, APP_NAME, DockerApi.LOCAL),
+        );
       expect(yield* read(fixtureReply("deploy/docker.getConfig.service-missing"))).toBeUndefined();
       expect(yield* read(fixtureReply("deploy/docker.getConfig.service-fresh"))).toBeUndefined();
       expect(
@@ -719,7 +723,7 @@ describe("containers", () => {
         inspectReply("deploy/docker.getConfig.box", (body) => {
           body.RestartCount = CANARY;
         }),
-        DockerApi.projectContainer("", APP_NAME),
+        DockerApi.projectContainer("", APP_NAME, DockerApi.LOCAL),
       );
       expect(error).toMatchObject({
         _tag: "Dokploy.UnexpectedResponse",
@@ -772,7 +776,7 @@ describe("secrets in logs and spans", () => {
           }),
         ),
         yield* run(ComposeApi.remove(ID)),
-        yield* run(DockerApi.projectContainer("", APP_NAME)),
+        yield* run(DockerApi.projectContainer("", APP_NAME, DockerApi.LOCAL)),
       ];
       expect(results.map((exit) => exit._tag)).toEqual([
         "Success",
