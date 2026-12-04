@@ -205,7 +205,7 @@ mysql.one	GET	getMysql	resource-lifecycle	yes	Read hydrated row by ID.	tested
 mysql.start	POST	startMysql	action	yes	Scale to 1; returns previous row.	missing
 mysql.stop	POST	stopMysql	action	yes	Scale to 0; returns previous row.	missing
 mysql.saveExternalPort	POST	saveMysqlExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	tested
-mysql.deploy	POST	deployMysql	action	yes	Await image pull and Swarm convergence.	implemented
+mysql.deploy	POST	deployMysql	action	yes	Await image pull and Swarm convergence. The live binding test deploys a private MySQL and logs into it through the bound URL.	tested
 mysql.changeStatus	POST	changeMysqlStatus	internal	yes	Writes UI status only; does not control service.	missing
 mysql.reload	POST	reloadMysql	action	yes	Scale down and up; not a config deploy.	missing
 mysql.remove	POST	deleteMysql	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	tested
@@ -237,7 +237,7 @@ mongo.one	GET	getMongo	resource-lifecycle	yes	Read hydrated row by ID.	tested
 mongo.start	POST	startMongo	action	yes	Scale to 1; returns previous row.	missing
 mongo.stop	POST	stopMongo	action	yes	Scale to 0; returns previous row.	missing
 mongo.saveExternalPort	POST	saveMongoExternalPort	resource-lifecycle	yes	Publish/unpublish port and redeploy.	tested
-mongo.deploy	POST	deployMongo	action	yes	Await image pull and Swarm convergence.	implemented
+mongo.deploy	POST	deployMongo	action	yes	Await image pull and Swarm convergence. The live binding test deploys a private Mongo and logs into it through the bound URL.	tested
 mongo.changeStatus	POST	changeMongoStatus	internal	yes	Writes UI status only; does not control service.	missing
 mongo.reload	POST	reloadMongo	action	yes	Scale down and up; not a config deploy.	missing
 mongo.remove	POST	deleteMongo	resource-lifecycle	yes	Best-effort service cleanup and row delete; retains data volume.	tested
@@ -304,14 +304,14 @@ volumeBackups.one	GET	getVolumeBackup	resource-lifecycle	yes	Read hydrated sched
 volumeBackups.delete	POST	deleteVolumeBackup	resource-lifecycle	yes	Delete row; disable first to cancel the job.	tested
 volumeBackups.update	POST	updateVolumeBackup	resource-lifecycle	yes	Write schedule/config without moving owner.	tested
 volumeBackups.runManually	POST	runVolumeBackupManually	action	yes	Tar and upload now; check deployment outcome.	missing
-dockerVolume.getVolumes	GET	getDockerVolumes	resource-lifecycle	yes	Inventory for lookup/adoption only; empty can be error.	missing
+dockerVolume.getVolumes	GET	getDockerVolumes	resource-lifecycle	yes	Inventory for lookup/adoption only; empty can be error. The live binding cleanup lists the data volumes of its fixture databases.	tested
 dockerVolume.getVolumesSize	GET	getDockerVolumesSize	internal	yes	Volume size telemetry only.	missing
 dockerVolume.listVolumeFiles	GET	listDockerVolumeFiles	binding	yes	Inspect directory entries inside a volume.	missing
 dockerVolume.readVolumeFile	GET	readDockerVolumeFile	binding	yes	Read a data file, base64 output.	missing
 dockerVolume.writeVolumeFile	POST	writeDockerVolumeFile	binding	yes	Write file content, not volume config.	missing
 dockerVolume.deleteVolumeFile	POST	deleteDockerVolumeFile	binding	yes	Delete file/path contents, not the volume object.	missing
 dockerVolume.getVolumeConfig	GET	getDockerVolumeConfig	resource-lifecycle	yes	Read external volume by name and host.	missing
-dockerVolume.removeVolume	POST	removeDockerVolume	resource-lifecycle	yes	Optional explicit destroy of an adopted volume; default retain.	missing
+dockerVolume.removeVolume	POST	removeDockerVolume	resource-lifecycle	yes	Optional explicit destroy of an adopted volume; default retain. The live binding cleanup removes the data volumes of its fixture databases and lists them again.	tested
 network.all	GET	listNetworks	resource-lifecycle	yes	Enumerate rows per org/host.	tested
 network.one	GET	getNetwork	resource-lifecycle	yes	Read Dokploy row.	tested
 network.create	POST	createNetwork	resource-lifecycle	yes	Create row and backing Docker network.	tested
