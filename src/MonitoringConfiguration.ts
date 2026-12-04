@@ -83,7 +83,7 @@ export const MonitoringConfigurationProvider = () =>
       const { stamp, instanceId } = yield* selfHosted("MonitoringConfiguration");
       const row = yield* SettingsApi.readMonitoring();
       yield* sameRow(row.id, instanceId);
-      const named = yield* DockerApi.inspectName(MONITORING);
+      const { kind: named } = yield* DockerApi.inspectNamed(MONITORING);
       const listing = yield* containers;
       // Only a listing that holds Dokploy's own container shows Docker answered.
       const listed = listing.some(DockerApi.isDokployContainer);

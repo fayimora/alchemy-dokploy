@@ -86,7 +86,7 @@ export const TraefikConfiguration = Resource<TraefikConfiguration>("Dokploy.Trae
 /** Whether the overview shows Traefik running, given what its name inspects as. */
 const runningOf = (
   overview: SettingsApi.TraefikOverview,
-  named: DockerApi.NamedObject,
+  named: DockerApi.NamedObject["kind"],
 ): boolean | "unknown" => {
   if (overview.state !== null) return overview.state === "running";
   // Docker answered and has no Traefik, unless the name inspects as something.
@@ -99,7 +99,7 @@ export const TraefikConfigurationProvider = () =>
     lookup: Effect.fn(function* () {
       const { stamp } = yield* selfHosted("TraefikConfiguration");
       const before = yield* SettingsApi.traefikOverview();
-      const named = yield* DockerApi.inspectName(TRAEFIK);
+      const { kind: named } = yield* DockerApi.inspectNamed(TRAEFIK);
       const accessLog = yield* SettingsApi.accessLogEnabled();
       let overview = before;
       let extraPorts: ReadonlyArray<TraefikPort> | "unknown" = "unknown";

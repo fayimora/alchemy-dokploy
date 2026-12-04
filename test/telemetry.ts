@@ -45,3 +45,17 @@ export const exported = (span: Tracer.NativeSpan): string => {
   );
   return `${span.name} ${attributes} ${events} ${ended}`;
 };
+
+/**
+ * {@link exported}, and the value a span that succeeded ended with: the span
+ * keeps it, so a custom exporter could send it.
+ */
+export const exportedWithValue = (span: Tracer.NativeSpan): string => {
+  const value =
+    span.status._tag === "Ended" && Exit.isSuccess(span.status.exit)
+      ? JSON.stringify(span.status.exit.value, (_, value: unknown) =>
+          typeof value === "bigint" ? String(value) : value,
+        )
+      : "";
+  return `${exported(span)} ${value}`;
+};

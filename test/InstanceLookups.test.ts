@@ -2,7 +2,7 @@ import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
-import { Cause, Effect, Exit, Layer } from "effect";
+import { Cause, Effect, Exit, Layer, Logger, References } from "effect";
 import {
   InstancePanelSettings,
   InstancePanelSettingsProvider,
@@ -17,20 +17,41 @@ import { TraefikConfiguration, TraefikConfigurationProvider } from "../src/Traef
 import { fakeDokploy, type ApiCall, type Reply, type Route } from "./fakeDokploy.ts";
 import { stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { secretTrail } from "./secretTrail.ts";
+import {
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The three instance-wide lookups against a fake Dokploy v0.31.4 whose
 // answers carry a distinct marker in every secret-bearing field: the
 // settings row's private SSH key, Let's Encrypt email, monitoring token and
-// callback URL, and the env of Traefik's container and of the monitoring
-// service. None may reach an attribute, an error or a log line.
+// callback URL, the env of Traefik's container, and the current and
+// previous env of a service, where the monitoring service keeps its token
+// and callback. None may reach an attribute, an error, a log line or a
+// span, whether the span ended in success or failure.
 
 const SSH = "alchemy-test-ssh-canary-5b1e";
 const EMAIL = "alchemy-test-email-canary-c6e8";
 const TOKEN = "alchemy-test-token-canary-77c2";
 const CALLBACK = "alchemy-test-callback-canary-0d4f";
 const ENV = "alchemy-test-env-canary-a913";
-const MARKERS = [SSH, EMAIL, TOKEN, CALLBACK, ENV];
+const SERVICE_ENV = "alchemy-test-service-env-canary-3c0a";
+const PREVIOUS_ENV = "alchemy-test-previous-env-canary-91d7";
+const METRICS_TOKEN = "alchemy-test-metrics-token-canary-e24b";
+const METRICS_CALLBACK = "alchemy-test-metrics-callback-canary-58f6";
+const MARKERS = [
+  SSH,
+  EMAIL,
+  TOKEN,
+  CALLBACK,
+  ENV,
+  SERVICE_ENV,
+  PREVIOUS_ENV,
+  METRICS_TOKEN,
+  METRICS_CALLBACK,
+];
 
 const expectNoMarker = (text: string) => {
   for (const marker of MARKERS) expect(text).not.toContain(marker);
@@ -82,35 +103,63 @@ const overview = (change: Record<string, unknown> = {}) => ({
 const traefikContainer = {
   Id: "a".repeat(64),
   Name: "/dokploy-traefik",
-  State: { Status: "running", Running: true },
+  State: { Status: "running", Running: true, StartedAt: "2026-12-04T15:07:48.86676369Z" },
   Config: { Image: "traefik:v3.8.0", Env: [`ALCHEMY_TEST_SECRET=${ENV}`, "PATH=/usr/bin"] },
   HostConfig: { Binds: ["/etc/dokploy/traefik/traefik.yml:/etc/traefik/traefik.yml"] },
+  NetworkSettings: {
+    Ports: {
+      "80/tcp": [
+        { HostIp: "0.0.0.0", HostPort: "80" },
+        { HostIp: "::", HostPort: "80" },
+      ],
+      "443/tcp": [
+        { HostIp: "0.0.0.0", HostPort: "443" },
+        { HostIp: "::", HostPort: "443" },
+      ],
+      "443/udp": [
+        { HostIp: "0.0.0.0", HostPort: "443" },
+        { HostIp: "::", HostPort: "443" },
+      ],
+    },
+  },
 };
+
+/** The env of a service's current and previous spec, each with its own marker. */
+const serviceEnv = (current: ReadonlyArray<string>) => ({
+  current: [`ALCHEMY_TEST_SECRET=${SERVICE_ENV}`, ...current],
+  previous: [`ALCHEMY_TEST_SECRET=${PREVIOUS_ENV}`],
+});
+
+/** `docker inspect` of the Swarm service `name`, with its current and previous env. */
+const swarmService = (
+  name: string,
+  image: string,
+  env: { readonly current: ReadonlyArray<string>; readonly previous: ReadonlyArray<string> },
+) => ({
+  ID: name === "dokploy-traefik" ? "s".repeat(25) : "m".repeat(25),
+  Version: { Index: 42 },
+  Spec: {
+    Name: name,
+    TaskTemplate: { ContainerSpec: { Image: image, Env: env.current } },
+    EndpointSpec: { Ports: [] },
+  },
+  PreviousSpec: {
+    Name: name,
+    TaskTemplate: { ContainerSpec: { Image: image, Env: env.previous } },
+  },
+});
 
 /** `docker inspect dokploy-traefik` of a Swarm service, env included. */
-const traefikService = {
-  ID: "s".repeat(25),
-  Spec: {
-    Name: "dokploy-traefik",
-    TaskTemplate: {
-      ContainerSpec: { Image: "traefik:v3.8.0@sha256:0", Env: [`ALCHEMY_TEST_SECRET=${ENV}`] },
-    },
-  },
-};
+const traefikService = swarmService("dokploy-traefik", "traefik:v3.8.0@sha256:0", serviceEnv([]));
 
 /** `docker inspect dokploy-monitoring`: the service, its config with token and callback in the env. */
-const monitoringService = {
-  ID: "m".repeat(25),
-  Spec: {
-    Name: "dokploy-monitoring",
-    TaskTemplate: {
-      ContainerSpec: {
-        Image: "dokploy/monitoring:latest",
-        Env: [`METRICS_CONFIG={"server":{"token":"${TOKEN}","urlCallback":"${CALLBACK}"}}`],
-      },
-    },
-  },
-};
+const monitoringService = swarmService(
+  "dokploy-monitoring",
+  "dokploy/monitoring:latest",
+  serviceEnv([
+    `METRICS_CONFIG={"server":{"token":"${METRICS_TOKEN}","urlCallback":"${METRICS_CALLBACK}"}}`,
+  ]),
+);
 
 const DOKPLOY = {
   containerId: "1a2b3c4d5e6f",
@@ -212,19 +261,49 @@ const lookup = (kind: Kind) =>
 
 const run = (kind: Kind) => Effect.provide(lookup(kind), fake.layer);
 
-/** Run `kind` with debug logs and tracing, and return its exit, its error and everything it left. */
+/** An error's message, and each cause under it, as text to search. */
+const causes = (error: unknown): string => {
+  const parts: Array<string> = [];
+  for (let next = error, depth = 0; next !== undefined && depth < 10; depth++) {
+    parts.push(next instanceof Error ? `${next.name} ${next.message}` : String(next));
+    next = next instanceof Error ? next.cause : undefined;
+  }
+  return parts.join("\n");
+};
+
+/**
+ * Run `kind` once with debug logs, the SDK's debug telemetry and a
+ * recording tracer, and return its exit, its error, the names of its spans
+ * and everything it left: the exit and every cause in it, each log line,
+ * and each span with the value a successful one ended with.
+ */
 const trail = (kind: Kind) =>
   Effect.gen(function* () {
-    const kept = yield* secretTrail(fake.layer, [lookup(kind)]);
-    const exit = yield* Effect.exit(run(kind));
+    const { logger, logged } = recordingLogger();
+    const traced = recordingTracer();
+    const debug = Layer.mergeAll(
+      fake.layer,
+      Logger.layer([logger]),
+      Layer.succeed(References.MinimumLogLevel, "Debug"),
+      yield* telemetryDebug,
+    );
+    const exit = yield* Effect.exit(
+      lookup(kind).pipe(Effect.withTracer(traced.tracer), Effect.provide(debug)),
+    );
     const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
     const text = [
-      kept.text,
       JSON.stringify(exit),
       Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "",
-      error instanceof Error ? `${error.message} ${String(error.cause)}` : "",
+      causes(error),
+      ...logged,
+      ...traced.spans.map(exportedWithValue),
     ].join("\n");
-    return { exit: kept.exits[0], error: error as any, text };
+    return {
+      exit: exit._tag,
+      error: error as any,
+      spans: traced.spans.map((span) => span.name),
+      text,
+    };
   });
 
 const PANEL = {
@@ -510,6 +589,10 @@ describe("instance lookups and secrets", () => {
         reset(monitored);
         const read = yield* trail(kind);
         expect(read.exit).toBe("Success");
+        if (kind !== "InstancePanelSettings") {
+          // The inspection ended its span with a value, which must hold no env.
+          expect(read.spans).toContain("Dokploy.docker.getConfig");
+        }
         expectNoMarker(read.text);
 
         reset({ ...monitored, ...malformed });

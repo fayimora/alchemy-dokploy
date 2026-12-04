@@ -409,31 +409,194 @@ const inspect = (containerId: string) =>
     }),
   );
 
-/** What a name inspects as: a Swarm service or a container of that name, nothing, or anything else. */
-export type NamedObject = "service" | "container" | "nothing" | "other";
+/** A port an inspected container or service publishes. */
+export interface PublishedBinding {
+  /** The port on the host. */
+  readonly published: number;
+  /** The port inside the container. */
+  readonly target: number;
+  /** `tcp`, `udp` or `sctp`. */
+  readonly protocol: string;
+  /** The one host address the port is bound to; left out when it is bound to every address. */
+  readonly hostIp?: string;
+}
 
 /**
- * What `docker inspect <name>` finds. Only the name is read: a container's
- * inspection carries its env, which is dropped with everything else.
- * Dokploy answers an empty body when Docker writes to stderr, for a
- * missing name and for any Docker error alike, so `nothing` never proves
- * that the name is free (`deploy/docker.getConfig.service-missing.json`,
- * `settings-risky/reads/docker.getConfig.traefik.json`).
+ * What `docker inspect <name>` finds, reduced to what the instance lookups
+ * read. A container named `name` keeps its state, start time, image
+ * reference and the bindings Docker published for it. A Swarm service
+ * named `name` keeps its id, version, image reference and the ports its
+ * endpoint spec asks for. Anything else is `other`.
  */
-export const inspectName = (name: string) =>
-  Dokploy.docker.getDockerConfig({ containerId: name }).pipe(
-    query("docker.getConfig", Schema.Unknown),
-    Effect.map((body): NamedObject => {
-      if (!isObject(body)) return "other";
-      if (Object.keys(body).length === 0) return "nothing";
-      if (isObject(body.Spec) && body.Spec.Name === name && isObject(body.Spec.TaskTemplate)) {
-        return "service";
-      }
-      return body.Name === `/${name}` && isObject(body.State) && isObject(body.Config)
-        ? "container"
-        : "other";
+export type NamedObject =
+  | {
+      readonly kind: "container";
+      /** `created`, `running`, `paused`, `restarting`, `removing`, `exited` or `dead`. */
+      readonly status: string;
+      readonly startedAt: string;
+      readonly image: string;
+      readonly ports: ReadonlyArray<PublishedBinding>;
+    }
+  | {
+      readonly kind: "service";
+      readonly id: string;
+      /** `Version.Index`, which every change to the service raises. */
+      readonly version: number;
+      readonly image: string;
+      readonly ports: ReadonlyArray<PublishedBinding>;
+    }
+  | { readonly kind: "nothing" }
+  | { readonly kind: "other" };
+
+const NamedContainer = Schema.Struct({
+  Name: Schema.String,
+  State: Schema.Struct({ Status: Schema.String, StartedAt: Schema.String }),
+  Config: Schema.Struct({ Image: Schema.String }),
+  NetworkSettings: Schema.Struct({
+    Ports: Schema.NullOr(
+      Schema.Record(
+        Schema.String,
+        Schema.NullOr(
+          Schema.Array(Schema.Struct({ HostIp: Schema.String, HostPort: Schema.String })),
+        ),
+      ),
+    ),
+  }),
+});
+
+const NamedService = Schema.Struct({
+  ID: Schema.String,
+  Version: Schema.Struct({ Index: Schema.Number }),
+  Spec: Schema.Struct({
+    Name: Schema.String,
+    TaskTemplate: Schema.Struct({ ContainerSpec: Schema.Struct({ Image: Schema.String }) }),
+    EndpointSpec: Schema.optional(
+      Schema.Struct({
+        Ports: Schema.optional(
+          Schema.Array(
+            Schema.Struct({
+              Protocol: Schema.String,
+              TargetPort: Schema.Number,
+              PublishedPort: Schema.Number,
+            }),
+          ),
+        ),
+      }),
+    ),
+  }),
+});
+
+/** Host addresses that bind a port on every interface, IPv4 and IPv6 alike. */
+const ANY_ADDRESS = new Set(["", "0.0.0.0", "::"]);
+
+/** The bindings without repeats, such as the IPv4 and IPv6 copies of one port, in a fixed order. */
+const distinct = (bindings: ReadonlyArray<PublishedBinding>): ReadonlyArray<PublishedBinding> => {
+  const byKey = new Map<string, PublishedBinding>();
+  for (const binding of bindings) {
+    const key = [binding.target, binding.published, binding.protocol, binding.hostIp ?? ""];
+    byKey.set(JSON.stringify(key), binding);
+  }
+  return [...byKey.values()].sort(
+    (a, b) =>
+      a.target - b.target ||
+      a.published - b.published ||
+      a.protocol.localeCompare(b.protocol) ||
+      (a.hostIp ?? "").localeCompare(b.hostIp ?? ""),
+  );
+};
+
+const PORT_NUMBER = /^\d+$/;
+
+/**
+ * The bindings Docker published for a container, from
+ * `NetworkSettings.Ports`, keyed `<target>/<protocol>`: every host port
+ * of each target while it runs, none once it stopped. `undefined` when a
+ * key or a host port is not a port number.
+ */
+const containerBindings = (
+  ports: typeof NamedContainer.Type.NetworkSettings.Ports,
+): ReadonlyArray<PublishedBinding> | undefined => {
+  const bindings: Array<PublishedBinding> = [];
+  for (const [key, hosts] of Object.entries(ports ?? {})) {
+    const [target = "", protocol = ""] = key.split("/");
+    if (!PORT_NUMBER.test(target) || protocol === "") return undefined;
+    for (const host of hosts ?? []) {
+      if (!PORT_NUMBER.test(host.HostPort)) return undefined;
+      bindings.push({
+        published: Number(host.HostPort),
+        target: Number(target),
+        protocol,
+        ...(ANY_ADDRESS.has(host.HostIp) ? {} : { hostIp: host.HostIp }),
+      });
+    }
+  }
+  return distinct(bindings);
+};
+
+/** The allowlisted fields of `docker inspect <name>`; every other field, the env included, is dropped. */
+const projectNamed =
+  (name: string) =>
+  (body: unknown): NamedObject => {
+    if (!isObject(body)) return { kind: "other" };
+    if (Object.keys(body).length === 0) return { kind: "nothing" };
+    if (Schema.is(NamedService)(body) && body.Spec.Name === name) {
+      return {
+        kind: "service",
+        id: body.ID,
+        version: body.Version.Index,
+        image: body.Spec.TaskTemplate.ContainerSpec.Image,
+        ports: distinct(
+          (body.Spec.EndpointSpec?.Ports ?? []).map((port) => ({
+            published: port.PublishedPort,
+            target: port.TargetPort,
+            protocol: port.Protocol,
+          })),
+        ),
+      };
+    }
+    if (Schema.is(NamedContainer)(body) && body.Name === `/${name}`) {
+      const ports = containerBindings(body.NetworkSettings.Ports);
+      if (ports === undefined) return { kind: "other" };
+      return {
+        kind: "container",
+        status: body.State.Status,
+        startedAt: body.State.StartedAt,
+        image: body.Config.Image,
+        ports,
+      };
+    }
+    return { kind: "other" };
+  };
+
+const isNamedObject = (value: unknown): value is NamedObject =>
+  isObject(value) && typeof value.kind === "string";
+
+/**
+ * Decodes an inspection straight to its {@link NamedObject}. The schema
+ * makes the projection, so the call's provider span ends with the
+ * projection alone, never with the inspection and its env.
+ */
+const Named = (name: string) =>
+  Schema.Unknown.pipe(
+    Schema.decodeTo(Schema.declare(isNamedObject), {
+      decode: SchemaGetter.transform(projectNamed(name)),
+      encode: SchemaGetter.transform((named) => named),
     }),
   );
+
+/**
+ * What `docker inspect <name>` finds (see {@link NamedObject}). Docker
+ * looks for a container of that name before a service. Dokploy answers an
+ * empty body when Docker writes to stderr, for a missing name and for any
+ * Docker error alike, so `nothing` never proves that the name is free
+ * (`deploy/docker.getConfig.service-missing.json`,
+ * `settings-risky/reads/docker.getConfig.traefik.json`,
+ * `settings-risky/monitoring/docker.getConfig.first.json`).
+ */
+export const inspectNamed = (name: string) =>
+  Dokploy.docker
+    .getDockerConfig({ containerId: name })
+    .pipe(query("docker.getConfig", Named(name)));
 
 /** Dokploy's own Swarm network, which every service it deploys joins by default. */
 export const DEFAULT_NETWORK = "dokploy-network";
