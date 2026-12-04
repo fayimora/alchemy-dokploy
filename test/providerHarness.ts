@@ -157,8 +157,13 @@ export const provide =
         State.State,
         State.InMemoryService({ "test-stack": { test: rows } } as never),
       ),
-      // The hooks read only the stack's name and declarations.
-      Effect.provideService(Stack, { name: "test-stack", resources } as never),
+      // The hooks read only the stack's name, declarations and bindings.
+      Effect.provideService(Stack, {
+        name: "test-stack",
+        stage: "test",
+        resources,
+        bindings: {},
+      } as never),
       Effect.provideService(Stage, "test"),
     );
 

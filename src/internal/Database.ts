@@ -11,6 +11,7 @@ import * as VolumeBackupApi from "../api/volumeBackup.ts";
 import { appNameBase } from "../Application.ts";
 import { keptOnDestroy } from "./Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./Claim.ts";
+import { refuseBindingCycles } from "./Connect.ts";
 import {
   identityChange,
   checkAdmission,
@@ -945,6 +946,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
     }) {
       const { fqn, olds, output } = input;
       yield* refusals(fqn);
+      yield* refuseBindingCycles(fqn);
       yield* checkSecrets(engine, input.news);
       if (output === undefined) return undefined;
       yield* (yield* Target).bind(output.target);

@@ -9,12 +9,12 @@
  * a binding only reads that env key.
  */
 import * as Binding from "alchemy/Binding";
-import { isOutput } from "alchemy/Output";
+import { collectRefs, isOutput, upstreamAny } from "alchemy/Output";
 // Declares the global `__ALCHEMY_RUNTIME__`, which bundling folds to true.
 import type {} from "alchemy/Phase";
 import { getRefMetadata, isRef } from "alchemy/Ref";
 import { isResourceOfType, type ResourceLike } from "alchemy/Resource";
-import { Stack } from "alchemy/Stack";
+import { Stack, type StackSpec } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -82,7 +82,8 @@ export type ConnectionRefusal =
   | "type"
   | "adopted"
   | "password"
-  | "key";
+  | "key"
+  | "cycle";
 
 const REFUSALS: Record<ConnectionRefusal, string> = {
   alias: "has an alias that is not a letter followed by up to 47 letters, digits or _",
@@ -98,6 +99,8 @@ const REFUSALS: Record<ConnectionRefusal, string> = {
   password:
     "returns a database whose password is neither a Redacted value nor a Config.Redacted read outside the Service, so the plan could hold it in clear. Give the database Redacted.make(...) or Config.Redacted(...)",
   key: "uses an env key another binding of this Service already uses. Give each database its own alias",
+  cycle:
+    "returns a database whose props, or those of a resource they name, refer back to this Service. Destroy could then remove the database first: remove that reference",
 };
 
 /** A database binding the plan refused. Names the alias and the database, never a value. */
@@ -202,6 +205,50 @@ const declarationOf = Effect.fn(function* (spec: ConnectSpec, alias: string, val
   }
   if (!isResourceOfType(value, spec.type)) return yield* refuse("type");
   return value as ResourceLike;
+});
+
+/** Whether `from`'s props or bindings, or those of a resource they name, reach `to`. */
+const reaches = (stack: Omit<StackSpec, "output">, from: string, to: string) => {
+  const seen = new Set<string>();
+  const next = [from];
+  while (next.length > 0) {
+    const fqn = next.pop()!;
+    if (seen.has(fqn)) continue;
+    seen.add(fqn);
+    const resource = stack.resources[fqn];
+    if (resource === undefined) continue;
+    const edges = [resource.Props, stack.bindings[fqn] ?? []];
+    const refs = collectRefs(edges).filter(
+      (ref) =>
+        (ref.stack ?? stack.name) === stack.name && (ref.stage ?? stack.stage) === stack.stage,
+    );
+    const named = [...Object.keys(upstreamAny(edges)), ...refs.map((ref) => ref.resourceId)];
+    if (named.includes(to)) return true;
+    next.push(...named);
+  }
+  return false;
+};
+
+/**
+ * Fail when a database a Service binds refers back to that Service, through
+ * its own props or those of a resource they name. The engine would drop the
+ * binding's edge from the cycle, and destroy could remove the database
+ * before the Service. Checks every binding that names `fqn`, as the Service
+ * or as the database.
+ */
+export const refuseBindingCycles = Effect.fn(function* (fqn: string) {
+  const stack = yield* Stack;
+  for (const [host, bindings] of Object.entries(stack.bindings)) {
+    for (const { sid, data } of bindings) {
+      const binding = /^Dokploy\.(Connect\w+)\(/.exec(sid)?.[1];
+      const bound = data as { readonly fqn?: unknown; readonly alias?: unknown } | undefined;
+      if (binding === undefined || typeof bound?.fqn !== "string") continue;
+      if (typeof bound.alias !== "string" || (host !== fqn && bound.fqn !== fqn)) continue;
+      if (reaches(stack, bound.fqn, host)) {
+        return yield* new ConnectionRefused({ binding, alias: bound.alias, reason: "cycle" });
+      }
+    }
+  }
 });
 
 /**

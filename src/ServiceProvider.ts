@@ -11,6 +11,7 @@ import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import { environmentApplications } from "./Application.ts";
+import { refuseBindingCycles } from "./internal/Connect.ts";
 import type { DokployReadError } from "./internal/Deploy.ts";
 import { serializeEnv, swarmEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
@@ -444,6 +445,7 @@ export const ServiceProvider = () =>
 
         diff: Effect.fn(function* ({ fqn, olds, news, output, oldBindings, newBindings }) {
           yield* refuseMoved(fqn);
+          yield* refuseBindingCycles(fqn);
           if (output === undefined) return undefined;
           const record = output as unknown as ServiceRecord;
           yield* (yield* Target).bind(record.target);

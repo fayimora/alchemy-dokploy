@@ -533,6 +533,56 @@ describe("ConnectPostgres with the engine", () => {
     }),
   );
 
+  // A database whose description names the Service it is bound to.
+  const cyclic = Effect.gen(function* () {
+    const db = yield* Postgres("Db", dbProps({ description: (ref("Api") as any).appName }));
+    const api = yield* boundApi();
+    return { db, api };
+  });
+
+  test.provider("refuses a database that refers back to a new Service, before any write", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(Postgres("Db", dbProps())));
+      const writes = postgres.writes().length;
+      const error = yield* failureOf(timed(stack.plan(cyclic)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ConnectionRefused",
+        alias: "Orders",
+        reason: "cycle",
+      });
+      expect(service.writes()).toEqual([]);
+      expect(postgres.writes().length).toBe(writes);
+    }),
+  );
+
+  test.provider(
+    "refuses an update that makes a bound database refer back to its Service",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* timed(stack.deploy(stackOf()));
+        const count = service.writes().length;
+        const writes = postgres.writes().length;
+        const error = yield* failureOf(timed(stack.plan(cyclic)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ConnectionRefused",
+          alias: "Orders",
+          reason: "cycle",
+        });
+        // Through a resource between them too.
+        const through = Effect.gen(function* () {
+          const db = yield* Postgres("Db", dbProps({ description: (ref("Other") as any).appName }));
+          yield* Postgres("Other", dbProps({ description: (ref("Api") as any).appName }));
+          const api = yield* boundApi();
+          return { db, api };
+        });
+        expect(yield* failureOf(timed(stack.plan(through)))).toMatchObject({ reason: "cycle" });
+        expect(writesSince(count)).toEqual([]);
+        expect(postgres.writes().length).toBe(writes);
+      }),
+  );
+
   test.provider("creates no Service when its database fails", (stack) =>
     Effect.gen(function* () {
       fresh();
