@@ -557,7 +557,16 @@ export const ServiceProvider = () =>
 
         // A Service goes before its environment and project, and before a
         // database it may use.
-        nuke: { dependsOn: ["Dokploy.Project", "Dokploy.Environment", "Dokploy.Postgres"] },
+        nuke: {
+          dependsOn: [
+            "Dokploy.Project",
+            "Dokploy.Environment",
+            "Dokploy.Postgres",
+            "Dokploy.MySQL",
+            "Dokploy.Mongo",
+            "Dokploy.Redis",
+          ],
+        },
 
         reconcile: Effect.fn(function* ({ id, fqn, instanceId, news, bindings, ...given }) {
           const begun = yield* beginReconcile(
