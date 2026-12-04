@@ -44,6 +44,18 @@ export default class Fixture extends FixtureHost<Fixture>()(
         const request = yield* HttpServerRequest.HttpServerRequest;
         // Never answers, so a test can stop the process with a request in flight.
         if (request.url === "/hang") return yield* Effect.never;
+        // Answers 32 MiB half a second later, more than the socket buffers
+        // hold, so a client that does not read leaves the response unsent.
+        if (request.url === "/large") {
+          return yield* Effect.as(
+            Effect.sleep("500 millis"),
+            HttpServerResponse.text("x".repeat(32 * 1024 * 1024)),
+          );
+        }
+        // Answers two seconds later, after a stream started with it ended.
+        if (request.url === "/later") {
+          return yield* Effect.as(Effect.sleep("2 seconds"), HttpServerResponse.text("later"));
+        }
         // Answers after a second, so a test can stop the process while it is in flight.
         if (request.url === "/slow") yield* Effect.sleep("1 second");
         // Sends its first part at once and the rest a second later, so a test

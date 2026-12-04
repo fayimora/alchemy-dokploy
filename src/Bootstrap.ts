@@ -6,8 +6,9 @@
  * Runtime only: never import the providers, auth, the SDK or the bundler
  * here. The process gets no panel credentials.
  */
+import type { Socket } from "node:net";
 import { NodeServices } from "@effect/platform-node";
-import { toServerResponse } from "@effect/platform-node/NodeHttpServerRequest";
+import { toIncomingMessage, toServerResponse } from "@effect/platform-node/NodeHttpServerRequest";
 import { HttpServer, NodeHttpServer, safeHttpEffect } from "alchemy/Http";
 import { reifyBoundConfigProvider } from "alchemy/Runtime";
 import {
@@ -45,7 +46,10 @@ const SHUTDOWN_BUDGET_MS = 8_000;
  * proxy that reuses a connection busy at that moment would keep it open with
  * new requests until the drain deadline. A response that began before
  * shutdown and ends after it leaves its connection idle once the server
- * already closed the idle ones, so it is closed as soon as it ends.
+ * already closed the idle ones, so that connection is closed once its
+ * response is sent and no other request on it waits for an answer. No other
+ * connection is touched: one still sending a response stays open until it
+ * is sent.
  */
 const ServiceHttpServer = Layer.effect(
   HttpServer,
@@ -56,21 +60,24 @@ const ServiceHttpServer = Layer.effect(
         Effect.gen(function* () {
           const shutdown = yield* Effect.serviceOption(ManagedHttpShutdown);
           if (shutdown._tag === "None") return yield* server.serve(handler, options);
-          const { isStopping, servers } = shutdown.value;
+          const { isStopping } = shutdown.value;
+          // The requests on each connection whose response is not sent yet.
+          const unanswered = new WeakMap<Socket, number>();
           return yield* server.serve(
-            safeHttpEffect(handler).pipe(
-              Effect.flatMap((response) =>
+            Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+              const { socket } = toIncomingMessage(request);
+              unanswered.set(socket, (unanswered.get(socket) ?? 0) + 1);
+              toServerResponse(request).once("finish", () => {
+                const left = unanswered.get(socket)! - 1;
+                unanswered.set(socket, left);
+                if (left === 0 && isStopping()) socket.destroySoon();
+              });
+              return Effect.map(safeHttpEffect(handler), (response) =>
                 isStopping()
-                  ? Effect.succeed(HttpServerResponse.setHeader(response, "connection", "close"))
-                  : Effect.map(HttpServerRequest.HttpServerRequest, (request) => {
-                      toServerResponse(request).once("finish", () => {
-                        if (!isStopping()) return;
-                        for (const running of servers) running.closeIdleConnections();
-                      });
-                      return response;
-                    }),
-              ),
-            ),
+                  ? HttpServerResponse.setHeader(response, "connection", "close")
+                  : response,
+              );
+            }),
             options,
           );
         }),

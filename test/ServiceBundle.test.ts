@@ -1,8 +1,8 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { Agent, get } from "node:http";
-import { createServer, type AddressInfo } from "node:net";
+import { Agent, get, type IncomingMessage } from "node:http";
+import { createServer, Socket, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -502,6 +502,100 @@ describe("bundleServiceProgram", () => {
       expect(Date.now() - stopping).toBeLessThan(3_000);
     } finally {
       agent.destroy();
+      running.child.kill("SIGKILL");
+    }
+  }, 60_000);
+
+  it("closes only the connection whose stream ended, and sends a slow reader's body whole", async () => {
+    const { dir } = await installImage(program);
+    const port = await freePort();
+    const running = start(dir, runtimeEnv(port, "hello"));
+    const streamAgent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const largeAgent = new Agent({ keepAlive: true, maxSockets: 1 });
+    try {
+      await getText(port, running);
+      // A client that reads nothing yet of a buffered response larger than
+      // the socket buffers, answered after the stop signal.
+      const large = new Promise<IncomingMessage>((done, reject) => {
+        const sent = get(`http://127.0.0.1:${port}/large`, { agent: largeAgent }, (response) => {
+          response.pause();
+          done(response);
+        });
+        sent.on("error", reject);
+      });
+      let started: () => void = () => undefined;
+      const streaming = new Promise<void>((done) => {
+        started = done;
+      });
+      const streamed = new Promise<string>((done, reject) => {
+        const sent = get(`http://127.0.0.1:${port}/stream`, { agent: streamAgent }, (response) => {
+          let text = "";
+          response.setEncoding("utf8");
+          response.on("data", (chunk: string) => {
+            text += chunk;
+            started();
+          });
+          response.on("end", () => done(text));
+        });
+        sent.on("error", reject);
+      });
+      await streaming;
+      const stopping = Date.now();
+      running.child.kill("SIGTERM");
+      const response = await large;
+      // The other stream ends while the large body is still unsent.
+      expect(await streamed).toBe("stream:hello");
+      await new Promise((wait) => setTimeout(wait, 300));
+      const received = await new Promise<number>((done) => {
+        let length = 0;
+        response.on("data", (chunk: Buffer) => (length += chunk.length));
+        response.on("error", () => undefined);
+        response.on("close", () => done(length));
+        response.resume();
+      });
+      expect(received).toBe(32 * MiB);
+      expect(await running.exited).toEqual({ code: 0, signal: null });
+      expect(Date.now() - stopping).toBeLessThan(8_000);
+    } finally {
+      streamAgent.destroy();
+      largeAgent.destroy();
+      running.child.kill("SIGKILL");
+    }
+  }, 60_000);
+
+  it("keeps a connection open while a pipelined request on it waits for its answer", async () => {
+    const { dir } = await installImage(program);
+    const port = await freePort();
+    const running = start(dir, runtimeEnv(port, "hello"));
+    const socket = new Socket();
+    try {
+      await getText(port, running);
+      const chunks: Array<Buffer> = [];
+      let started: () => void = () => undefined;
+      const streaming = new Promise<void>((done) => {
+        started = done;
+      });
+      const closed = new Promise<void>((done) => socket.on("close", () => done()));
+      socket.on("error", () => undefined);
+      socket.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+        started();
+      });
+      await new Promise<void>((done) => socket.connect(port, "127.0.0.1", done));
+      // Two requests sent at once: the second is answered after the first
+      // stream ended, which happens after the stop signal.
+      socket.write(
+        "GET /stream HTTP/1.1\r\nHost: service\r\n\r\nGET /later HTTP/1.1\r\nHost: service\r\n\r\n",
+      );
+      await streaming;
+      running.child.kill("SIGTERM");
+      await closed;
+      const text = Buffer.concat(chunks).toString("latin1");
+      expect(text).toContain("hello");
+      expect(text.endsWith("\r\n\r\nlater")).toBe(true);
+      expect(await running.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      socket.destroy();
       running.child.kill("SIGKILL");
     }
   }, 60_000);
