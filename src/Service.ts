@@ -30,6 +30,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import type { Environment } from "./Environment.ts";
+import type { DatabaseBinding } from "./internal/Connect.ts";
 import type { EnvMap } from "./internal/Env.ts";
 import type { ServiceBundleError } from "./internal/ServiceBundle.ts";
 import { createServiceRuntimeContext, envKeyRefusal } from "./internal/ServiceHost.ts";
@@ -73,7 +74,7 @@ export type Service = Resource<
   "Dokploy.Service",
   ServiceProps,
   ServiceAttributes,
-  never,
+  DatabaseBinding,
   Providers
 >;
 
