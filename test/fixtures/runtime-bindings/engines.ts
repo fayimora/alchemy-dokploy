@@ -1,7 +1,8 @@
 import { connect } from "node:net";
 // A Service bound to the stack's MySQL `My`, Mongo `Mo` and Redis `Rd`.
 // Each request logs into each with its driver, using only the bound URL,
-// and answers three booleans, never a URL or a driver error.
+// and answers three booleans, never a URL or a driver error. Mongo's
+// answer also proves the login: `ping` alone needs no credentials.
 import * as Dokploy from "alchemy-dokploy";
 import { ref } from "alchemy/Ref";
 import * as Effect from "effect/Effect";
@@ -11,41 +12,80 @@ import * as Redacted from "effect/Redacted";
 import { MongoClient } from "mongodb";
 import * as mysql from "mysql2/promise";
 
-/** Whether `login` succeeds with the bound URL, false on any failure. */
-const check = (connection: Dokploy.DatabaseConnection, login: (url: string) => Promise<boolean>) =>
+type Login = (url: string, signal: AbortSignal) => Promise<boolean>;
+
+/**
+ * Whether `login` succeeds with the bound URL, false on any failure. The
+ * route answers within a proxy's timeout: the login is aborted after four
+ * seconds, which closes its client.
+ */
+const check = (connection: Dokploy.DatabaseConnection, login: Login) =>
   connection.connectionString.pipe(
-    Effect.flatMap((url) => Effect.tryPromise(() => login(Redacted.value(url)))),
-    // Bounded, so the route answers within a proxy's timeout.
+    Effect.flatMap((url) => Effect.tryPromise((signal) => login(Redacted.value(url), signal))),
     Effect.timeout("4 seconds"),
     Effect.orElseSucceed(() => false),
   );
 
-const mysqlLogin = async (url: string) => {
-  const connection = await mysql.createConnection({ uri: url, connectTimeout: 5_000 });
+const mysqlLogin: Login = async (url, signal) => {
+  const connection = await mysql.createConnection({ uri: url, connectTimeout: 3_000 });
+  const close = () => connection.destroy();
+  signal.addEventListener("abort", close);
   try {
-    const [rows] = await connection.query("SELECT 1 AS ok");
+    const [rows] = await connection.query({ sql: "SELECT 1 AS ok", timeout: 3_000 });
     return (rows as Array<{ ok: number }>)[0]?.ok === 1;
   } finally {
-    await connection.end();
+    signal.removeEventListener("abort", close);
+    connection.destroy();
   }
 };
 
-const mongoLogin = async (url: string) => {
-  const client = new MongoClient(url, { serverSelectionTimeoutMS: 5_000 });
+/** The users a Mongo connection authenticated as, by user and auth database. */
+const mongoUsers = async (url: string, signal: AbortSignal) => {
+  const client = new MongoClient(url, {
+    serverSelectionTimeoutMS: 3_000,
+    connectTimeoutMS: 3_000,
+    socketTimeoutMS: 3_000,
+  });
+  const close = () => void client.close(true);
+  signal.addEventListener("abort", close);
   try {
     await client.connect();
-    const answer = await client.db("admin").command({ ping: 1 });
-    return answer.ok === 1;
+    const status = await client.db("admin").command({ connectionStatus: 1 });
+    const users = (status.authInfo?.authenticatedUsers ?? []) as Array<{
+      user: string;
+      db: string;
+    }>;
+    return status.ok === 1 ? users : undefined;
   } finally {
-    await client.close();
+    signal.removeEventListener("abort", close);
+    await client.close(true);
   }
+};
+
+/**
+ * Whether the bound URL authenticates as its own user against `admin`,
+ * and the same server without the URL's credentials authenticates no one.
+ * `ping` alone needs no login.
+ */
+const mongoLogin: Login = async (url, signal) => {
+  const parsed = new URL(url);
+  const users = await mongoUsers(url, signal);
+  const signedIn =
+    users?.length === 1 &&
+    users[0]!.user === decodeURIComponent(parsed.username) &&
+    users[0]!.db === "admin";
+  const anonymous = await mongoUsers(
+    `mongodb://${parsed.host}/?directConnection=true`,
+    signal,
+  ).catch(() => undefined);
+  return signedIn && anonymous?.length === 0;
 };
 
 /**
  * `AUTH default <password>` and `PING` over RESP. The `redis` driver does
  * not bundle: its client imports the optional native `@node-rs/xxhash`.
  */
-const redisLogin = (url: string) =>
+const redisLogin: Login = (url, signal) =>
   new Promise<boolean>((resolve) => {
     const parsed = new URL(url);
     const command = (...parts: ReadonlyArray<string>) =>
@@ -56,7 +96,8 @@ const redisLogin = (url: string) =>
       socket.destroy();
       resolve(ok);
     };
-    socket.setTimeout(5_000, () => done(false));
+    socket.setTimeout(3_000, () => done(false));
+    signal.addEventListener("abort", () => done(false));
     socket.on("error", () => done(false));
     socket.on("connect", () =>
       socket.write(
