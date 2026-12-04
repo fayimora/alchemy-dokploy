@@ -13,7 +13,17 @@ import { ref } from "alchemy/Ref";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, Clock, Config, ConfigProvider, Context, Effect, Fiber, Layer } from "effect";
+import {
+  Cause,
+  Clock,
+  Config,
+  ConfigProvider,
+  Context,
+  Effect,
+  Fiber,
+  Layer,
+  Redacted,
+} from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
@@ -996,6 +1006,126 @@ describe("a Service in an Environment of its stack", () => {
         });
         expect(error.reason).toContain(reason);
       }
+    }),
+  );
+});
+
+describe("Service env and journal edges", () => {
+  /** \`Api\` that reads \`GREETING\` from config, with \`props\` over the fixture's. */
+  const reading = (props: Partial<ServiceProps> = {}) => {
+    class Api extends Service<Api>()(
+      "Api",
+      { environmentId: "e1", main: MAIN, ...props },
+      Effect.gen(function* () {
+        const greeting = yield* Config.String("GREETING");
+        return { fetch: Effect.succeed(HttpServerResponse.text(greeting)) };
+      }),
+    ) {}
+    return Api;
+  };
+  const withGreeting =
+    (greeting: string) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { GREETING: greeting } }),
+        ),
+      );
+
+  test.provider("refuses a key the env prop and a config read both set to one value", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const error = yield* Effect.flip(
+        withGreeting("hi")(deploy(stack, reading({ env: { GREETING: "hi" } }))),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceEnvRefused",
+        key: "GREETING",
+        reason: "duplicate",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses Dokploy interpolation in plain, Redacted and captured values", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const interpolated = "\${{project.SECRET}}";
+      for (const effect of [
+        deploy(stack, declare({ env: { GREETING: interpolated } })),
+        deploy(stack, declare({ env: { GREETING: Redacted.make(interpolated) } })),
+        withGreeting(interpolated)(deploy(stack, reading())),
+      ]) {
+        const error = yield* Effect.flip(effect);
+        expect(error).toMatchObject({ _tag: "Dokploy.ServiceInvalidProps", field: "env.GREETING" });
+        expect(error.reason).toContain("interpolation");
+      }
+      expect(fake.writes()).toEqual([]);
+      expect(fake.uploads).toEqual([]);
+    }),
+  );
+
+  test.provider("clears the create token once Dokploy refuses the create", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      once("application.create", () =>
+        refusal("application.create", 400, "Input validation failed"),
+      );
+      yield* Effect.flip(deploy(stack, declare()));
+      const row = yield* recorded(stack);
+      expect(row?.attr?.intent).toBeUndefined();
+      expect(row?.attr?.applicationId).toBeUndefined();
+      const api = yield* deploy(stack, declare());
+      expect([...fake.rows.keys()]).toEqual([api.applicationId]);
+    }),
+  );
+
+  test.provider(
+    "keeps a send pending, with no new proof, when the upload's answer is lost",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const first = yield* deploy(stack, declare());
+        const proven = (yield* recorded(stack))!.attr.proof;
+        setVersion("b");
+        fake.state.next = "unknown";
+        const error = yield* Effect.flip(deploy(stack, declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceUploadUnconfirmed",
+          codeObserved: true,
+        });
+        // The new code runs, yet only a confirmed upload is proof of it.
+        expect(fake.running.get("app1")!.bundle).not.toBe(first.bundleHash);
+        const row = yield* recorded(stack);
+        expect(row?.attr?.pending).toMatchObject({ sent: true });
+        expect(row?.attr?.pending.bundleHash).toBe(fake.running.get("app1")!.bundle);
+        expect(row?.attr?.proof).toEqual(proven);
+      }),
+  );
+
+  test.provider("refuses a changed or unresolved environment before any write", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      const before = fake.writes().length;
+      const moved = yield* Effect.flip(deploy(stack, declare({ environmentId: "e2" })));
+      expect(moved).toMatchObject({
+        _tag: "Dokploy.ServiceReplacementRefused",
+        applicationId: "app1",
+      });
+      // An environment the deploy makes first is not known at plan time.
+      const unresolved = yield* Effect.flip(
+        deploy(
+          stack,
+          Effect.gen(function* () {
+            const env = yield* Environment("Env", { projectId: "p1", name: "staging" });
+            return yield* declare({ environmentId: env });
+          }),
+        ),
+      );
+      expect(unresolved).toMatchObject({ _tag: "Dokploy.ServiceReplacementRefused" });
+      expect(writesSince(before)).toEqual([]);
     }),
   );
 });
