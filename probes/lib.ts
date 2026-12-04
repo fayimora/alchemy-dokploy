@@ -15,7 +15,7 @@ export const FIXTURES_DIR = join(PROBES_DIR, "fixtures");
 export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
 
 /**
- * `RESULTS.md` holds the output of fourteen scripts. probes/run.ts writes the
+ * `RESULTS.md` holds the output of fifteen scripts. probes/run.ts writes the
  * top, probes/deploy.ts writes the part from {@link DEPLOY_HEADING},
  * probes/application-extras.ts the part from {@link EXTRAS_HEADING},
  * probes/service-identity.ts the part from {@link SERVICE_HEADING},
@@ -27,8 +27,9 @@ export const RESULTS_PATH = join(PROBES_DIR, "RESULTS.md");
  * probes/org-a.ts the part from {@link ORG_A_HEADING},
  * probes/org-b.ts the part from {@link ORG_B_HEADING},
  * probes/settings.ts the part from {@link SETTINGS_HEADING},
- * probes/runtime.ts the part from {@link RUNTIME_HEADING} and
- * probes/settings-risky.ts the part from {@link SETTINGS_RISKY_HEADING}; each
+ * probes/runtime.ts the part from {@link RUNTIME_HEADING},
+ * probes/settings-risky.ts the part from {@link SETTINGS_RISKY_HEADING} and
+ * probes/remote.ts the part from {@link REMOTE_HEADING}; each
  * keeps the others' parts when it rewrites the file.
  */
 export const DEPLOY_HEADING = "## Deploy probes";
@@ -44,6 +45,7 @@ export const ORG_B_HEADING = "## AI, DNS, vault and telemetry probes";
 export const SETTINGS_HEADING = "## Instance and host settings probes";
 export const RUNTIME_HEADING = "## Uploaded archive and networking probes";
 export const SETTINGS_RISKY_HEADING = "## Disruptive instance settings probes";
+export const REMOTE_HEADING = "## Remote server probes";
 
 export interface Results {
   readonly main: string;
@@ -60,6 +62,7 @@ export interface Results {
   readonly settings: string;
   readonly runtime: string;
   readonly settingsRisky: string;
+  readonly remote: string;
 }
 
 const PARTS = [
@@ -76,6 +79,7 @@ const PARTS = [
   ["settings", SETTINGS_HEADING],
   ["runtime", RUNTIME_HEADING],
   ["settingsRisky", SETTINGS_RISKY_HEADING],
+  ["remote", REMOTE_HEADING],
 ] as const;
 
 /** The current `RESULTS.md`, split at the part headings. */
@@ -99,6 +103,7 @@ export const readResults = (): Results => {
       settings: "",
       runtime: "",
       settingsRisky: "",
+      remote: "",
     };
   }
   const starts = PARTS.map(([name, heading]) => {
@@ -127,6 +132,7 @@ export const readResults = (): Results => {
     settings: part("settings"),
     runtime: part("runtime"),
     settingsRisky: part("settingsRisky"),
+    remote: part("remote"),
   };
 };
 
@@ -147,6 +153,7 @@ export const joinResults = (results: Results): string =>
     results.settings,
     results.runtime,
     results.settingsRisky,
+    results.remote,
   ]
     .map((part) => part.trimEnd())
     .filter((part) => part !== "")

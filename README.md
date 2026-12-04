@@ -1261,6 +1261,8 @@ mise exec -- infra/remote-down.sh            # delete the VM, which stops the bi
 
 Hetzner bills the VM and its IPv4 address by the hour until `remote-down.sh` deletes them. Create the VM at the start of a work session and delete it at the end. `remote-up.sh` and `pnpm test:live:remote` print the VM's age, so one left running shows up.
 
+`mise exec -- pnpm probes:remote [main | identity]` records what Dokploy does on the VM and writes the answers to the "Remote server probes" part of `probes/RESULTS.md`, with fixtures under `probes/fixtures/remote/`. Run it with the tunnel open and under the same lock as `test:live`. It registers the VM under server rows and an SSH key row of its own, and removes them and every workload it deployed when it ends. It replaces both addresses with placeholders in everything it writes. The steps that cut SSH with `remote-block.sh` or run an install bound to fail run only with `ALCHEMY_PROBE_ALLOW_REMOTE_DISRUPT=1`, and the script puts SSH back before it exits. The `main` part keeps the Swarm node id in `.alchemy/test-server/remote/probe-identity.json`. Reboot the VM, then run the `identity` part to check that the id is unchanged.
+
 ## Running the tests
 
 ```sh

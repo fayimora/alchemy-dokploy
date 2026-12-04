@@ -71,7 +71,8 @@
     "probes:org-a": "node probes/org-a.ts && oxfmt probes/fixtures/org-a",
     "probes:settings": "node probes/settings.ts && oxfmt probes/fixtures/settings",
     "probes:runtime": "sh -c 'node probes/runtime.ts \"$@\" && oxfmt probes/fixtures/runtime' --",
-    "probes:settings-risky": "sh -c 'node probes/settings-risky.ts \"$@\" && oxfmt probes/fixtures/settings-risky' --"
+    "probes:settings-risky": "sh -c 'node probes/settings-risky.ts \"$@\" && oxfmt probes/fixtures/settings-risky' --",
+    "probes:remote": "sh -c 'node probes/remote.ts \"$@\" && oxfmt probes/fixtures/remote' --"
   },
   "dependencies": {
     "@distilled.cloud/dokploy": "1.0.0-rc.20",
