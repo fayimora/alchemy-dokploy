@@ -105,6 +105,10 @@ const fakeInstance = () => {
       return ok(row);
     },
     services: new Map<string, Reply>(),
+    /** The service listing of each remote server, by server id. */
+    serverServices: new Map<string, ReadonlyArray<{ ID: string; Name: string }>>(),
+    /** The `serverId` of each Docker read, `null` for the Dokploy host. */
+    readServers: [] as Array<string | null>,
     images: [
       { Repository: APP_NAME, Tag: "latest", ID: "sha256:aaa", bundle: BUNDLE },
       // Another repository's tag of the same image.
@@ -151,16 +155,32 @@ const fakeInstance = () => {
         : ok(structuredClone(row));
     },
     "postgres.remove": (body) => state.remove(body.postgresId),
-    "dockerVolume.getVolumes": () => ok(state.volumes),
+    "dockerVolume.getVolumes": (_body, url) => {
+      state.readServers.push(url.searchParams.get("serverId"));
+      return ok(state.volumes);
+    },
     "dockerVolume.removeVolume": (body) => {
       state.volumes = state.volumes.filter((volume) => volume.Name !== body.volumeName);
       return ok(null);
     },
     "deployment.queueList": () => state.queue(),
-    "docker.getConfig": (_body, url) =>
-      state.services.get(url.searchParams.get("containerId") ?? "") ?? ok({}),
-    "docker.getServiceContainersByAppName": ok([]),
-    "swarm.getNodeApps": ok([{ ID: "dokploy00000", Name: "dokploy" }]),
+    "docker.getConfig": (_body, url) => {
+      state.readServers.push(url.searchParams.get("serverId"));
+      return state.services.get(url.searchParams.get("containerId") ?? "") ?? ok({});
+    },
+    "docker.getServiceContainersByAppName": (_body, url) => {
+      state.readServers.push(url.searchParams.get("serverId"));
+      return ok([]);
+    },
+    "swarm.getNodeApps": (_body, url) => {
+      const serverId = url.searchParams.get("serverId");
+      state.readServers.push(serverId);
+      return ok(
+        serverId === null
+          ? [{ ID: "dokploy00000", Name: "dokploy" }]
+          : (state.serverServices.get(serverId) ?? []),
+      );
+    },
     "dockerImage.getImages": () =>
       ok(state.images.map(({ Repository, Tag, ID }) => ({ Repository, Tag, ID }))),
     "dockerImage.getImageConfig": (_body, url) => {
@@ -186,10 +206,15 @@ const fakeInstance = () => {
 };
 
 /** A ledger in a fresh folder that lists `app1`, by default `pg1`, and one upload of `BUNDLE`. */
-const ledgerOf = (name = "service-1", ledgerTarget = target, databases = [database]) => {
+const ledgerOf = (
+  name = "service-1",
+  ledgerTarget = target,
+  databases: ReadonlyArray<LedgerDatabase> = [database],
+  application: LedgerApplication = listed,
+) => {
   const dir = mkdtempSync(join(tmpdir(), "ledger-"));
   const ledger = createLedger(dir, name, ledgerTarget);
-  ledger.add({ applications: [listed], databases, bundles: [BUNDLE] });
+  ledger.add({ applications: [application], databases, bundles: [BUNDLE] });
   return { dir, ...ledger };
 };
 
@@ -377,6 +402,85 @@ describe("the cleanup of a fixture ledger", () => {
       expect(error.message).not.toContain(path);
       expect(readdirSync(dir).toSorted()).toEqual(["a-broken.json", "c-elsewhere.json"]);
       expect(fake.state.rows.size).toBe(0);
+    }),
+  );
+});
+
+describe("the cleanup of a fixture ledger's rows on a server", () => {
+  const SERVER = "srv-1";
+  const remote = Effect.succeed({ serverId: SERVER, nodeId: "node-1" });
+  const onServer = (fake: ReturnType<typeof fakeInstance>) => {
+    fake.state.rows.get("app1")!.serverId = SERVER;
+    fake.state.databases.get("pg1")!.serverId = SERVER;
+    // Another service on the server shows that its listing was read.
+    fake.state.serverServices.set(SERVER, [{ ID: "mdkuso4hooxv", Name: "alchemy-test-other" }]);
+    fake.state.services.set("mdkuso4hooxv", foreignService("alchemy-test-other"));
+  };
+  const ledgerOn = (serverId: string | undefined) =>
+    ledgerOf("service-1", target, [{ ...database, ...(serverId && { serverId }) }], {
+      ...listed,
+      ...(serverId && { serverId }),
+    });
+
+  it.live("reads and removes a row on the remote test server there", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      onServer(fake);
+      const { path, dir } = ledgerOn(SERVER);
+      expect(yield* run(fake, cleanLedgerFor(path, target, remote))).toBe(1);
+      expect(fake.state.rows.size).toBe(0);
+      expect(fake.state.databases.size).toBe(0);
+      expect(fake.state.readServers.length).toBeGreaterThan(0);
+      expect(new Set(fake.state.readServers)).toEqual(new Set([SERVER]));
+      expect(fake.bodies("dockerVolume.removeVolume")).toEqual([
+        { volumeName: `${DB_NAME}-data`, serverId: SERVER },
+      ]);
+      // Bundles are built on the Dokploy host, so only the bundle's untagged
+      // image goes there; the application's repository is not the host's.
+      expect(fake.state.images.map((image) => `${image.Repository}:${image.ID}`)).toEqual([
+        `${APP_NAME}:sha256:aaa`,
+        "registry.invalid/copy:sha256:aaa",
+        "<none>:sha256:ccc",
+        "dokploy/dokploy:sha256:ddd",
+      ]);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("refuses a row on another server, or with no remote server checked, by name", () =>
+    Effect.gen(function* () {
+      const cases = [
+        { lookup: Effect.succeed({ serverId: "srv-2", nodeId: "node-2" }), reason: "srv-2" },
+        { lookup: undefined, reason: "No remote test server was checked" },
+      ];
+      for (const { lookup, reason } of cases) {
+        const fake = fakeInstance();
+        onServer(fake);
+        const { path } = ledgerOn(SERVER);
+        const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, lookup)));
+        expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", path });
+        expect(error.message).toContain("test row app1 is on server srv-1");
+        expect(error.message).toContain("test row pg1 is on server srv-1");
+        if (lookup === undefined) expect(error.message).toContain(reason);
+        expect(fake.state.readServers).toEqual([]);
+        expect(fake.count("deployment.queueList")).toBe(0);
+        expect(fake.count("application.delete")).toBe(0);
+        expect(fake.count("postgres.remove")).toBe(0);
+        expect(readFileSync(path, "utf8")).toContain("app1");
+      }
+    }),
+  );
+
+  it.live("refuses a row whose server is not the one recorded", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      onServer(fake);
+      const { path } = ledgerOn(undefined);
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(error.message).toContain("is no longer on the server it was recorded on");
+      expect(fake.state.readServers).toEqual([]);
+      expect(fake.count("application.delete")).toBe(0);
+      expect(fake.count("postgres.remove")).toBe(0);
     }),
   );
 });

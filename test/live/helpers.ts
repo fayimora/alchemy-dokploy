@@ -11,6 +11,7 @@ import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DestinationApi from "../../src/api/destination.ts";
 import * as DnsApi from "../../src/api/dnsProvider.ts";
+import * as DockerApi from "../../src/api/docker.ts";
 import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as GitProviderApi from "../../src/api/gitProvider.ts";
 import * as NetworkApi from "../../src/api/network.ts";
@@ -30,14 +31,21 @@ import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { readInventory } from "../../src/internal/References.ts";
 import { everywhere, vaultUsers } from "../../src/internal/VaultReferences.ts";
 import { apiClients, providers } from "../../src/Providers.ts";
-import { assertTestTarget, readTargetRecord, TestTargetRefused } from "../guard.ts";
+import {
+  assertRemoteTarget,
+  assertTestTarget,
+  readTargetRecord,
+  TestTargetRefused,
+} from "../guard.ts";
 import {
   cleanLedgerFor,
   cleanLedgersIn,
   createLedger,
   LEDGER_DIR,
+  placementOf,
   removeApplication,
   type LedgerTarget,
+  type RemoteLookup,
 } from "./ledger.ts";
 import { refuseOutstandingJournal } from "./maintenanceSettings.ts";
 import { deleteOrganization, fixturesInUse } from "./organizations.ts";
@@ -82,19 +90,59 @@ export const guardResolvedCredentials = Effect.gen(function* () {
 });
 
 /**
- * Remove a test database and then its data volume, which Dokploy keeps.
- * Docker refuses to remove the volume until the service's last container
- * is gone, so that is retried for a minute.
+ * Remove a test database and then its data volume, which Dokploy keeps,
+ * from the Docker `placement` names. Docker refuses to remove the volume
+ * until the service's last container is gone, so that is retried for a
+ * minute.
  */
-export const removeDatabase = (engine: DatabaseApi.Engine, databaseId: string, appName: string) =>
+export const removeDatabase = (
+  engine: DatabaseApi.Engine,
+  databaseId: string,
+  appName: string,
+  placement: DockerApi.Placement = DockerApi.LOCAL,
+) =>
   DatabaseApi.remove(engine, databaseId).pipe(
     Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
     Effect.andThen(
       Dokploy.dockerVolume
-        .removeDockerVolume({ volumeName: `${appName}-data` })
+        .removeDockerVolume({ volumeName: `${appName}-data`, ...DockerApi.serverField(placement) })
         .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 })),
     ),
   );
+
+/**
+ * The remote test server as {@link assertRemoteTarget} checks it with the
+ * resolved credentials, run the first time a row on a server needs it and
+ * then remembered. A missing remote record refuses, so a row on a server
+ * stops the sweep unless that server is the recorded one.
+ */
+const remoteLookup = Effect.gen(function* () {
+  const config = yield* yield* Credentials;
+  const check = Effect.tryPromise({
+    try: () => assertRemoteTarget({ url: config.url, apiKey: Redacted.value(config.apiKey) }),
+    catch: (cause) =>
+      cause instanceof TestTargetRefused
+        ? cause
+        : new TestTargetRefused({ message: "The remote target check could not run." }),
+  }).pipe(Effect.map(({ serverId, nodeId }) => ({ serverId, nodeId })));
+  return (yield* Effect.cached(check)) satisfies RemoteLookup;
+});
+
+/** The server a workload row runs on, as `project.one` lists it (`serviceColumns`, v0.31.4). */
+const ServerColumn = { serverId: Schema.optional(Schema.NullOr(Schema.String)) };
+
+const SweptApplication = Schema.Struct({
+  applicationId: Schema.String,
+  appName: Schema.String,
+  ...ServerColumn,
+});
+
+const sweptDatabase = (engine: DatabaseApi.Engine) =>
+  Schema.Struct({ databaseId: Schema.String, appName: Schema.String, ...ServerColumn }).pipe(
+    Schema.encodeKeys({ databaseId: DatabaseApi.ID_FIELDS[engine] }),
+  );
+
+const SweptCompose = Schema.Struct({ composeId: Schema.String, ...ServerColumn });
 
 const removeTag = (tagId: string) =>
   TagApi.remove(tagId).pipe(Effect.catchTag("Dokploy.NotFoundOrNotPermitted", () => Effect.void));
@@ -247,6 +295,10 @@ export const SWEEP_HOOK_TIMEOUT = 15 * 60_000;
  * connections a test made (see {@link removeTestRows}), and the
  * organization rows, keys and organizations (see
  * {@link removeOrganizationRows}).
+ * Each application, database and Compose is read and removed where its
+ * `serverId` says it runs. A row on a server stops the sweep, naming the
+ * row, before anything is removed, unless that server is the remote test
+ * server and passes the remote guard (see {@link placementOf}).
  * {@link liveTest} runs it before and after each live file's tests. It
  * refuses to run, and so does every live file, while the journal of an
  * unverified restore of the instance settings is outstanding
@@ -257,44 +309,54 @@ export const SWEEP_HOOK_TIMEOUT = 15 * 60_000;
 export const removeLeftovers = Effect.gen(function* () {
   const target = yield* currentTarget;
   yield* refuseOutstandingJournal();
+  const remote = yield* remoteLookup;
   const projects = (yield* ProjectApi.all()).filter((project) => isTestName(project.name));
-  // Removing a project drops its applications' rows but leaves their Swarm
-  // services running, so the applications go first.
-  const applications = yield* Effect.forEach(
-    projects.flatMap((project) => project.environments),
-    (environment) =>
-      EnvironmentApi.applications(environment.environmentId).pipe(
-        Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
-      ),
+  const environments = projects.flatMap((project) => project.environments);
+  const applications = yield* Effect.forEach(environments, (environment) =>
+    EnvironmentApi.listed(environment.environmentId, "applications", SweptApplication).pipe(
+      Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
+    ),
   ).pipe(Effect.map((lists) => lists.flat()));
-  yield* Effect.forEach(applications, ({ applicationId, appName }) =>
-    removeApplication({ applicationId, appName }),
-  );
-  // So do the databases' services, and their data volumes outlive them.
   const databases = yield* Effect.forEach(
-    projects.flatMap((project) =>
-      project.environments.flatMap((environment) =>
-        DatabaseApi.ENGINES.map((engine) => ({ engine, environment })),
-      ),
+    environments.flatMap((environment) =>
+      DatabaseApi.ENGINES.map((engine) => ({ engine, environment })),
     ),
     ({ engine, environment }) =>
-      DatabaseApi.inEnvironment(environment.environmentId, engine).pipe(
+      EnvironmentApi.listed(environment.environmentId, engine, sweptDatabase(engine)).pipe(
         Effect.map((entries) => entries.map((entry) => ({ engine, ...entry }))),
         Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
       ),
   ).pipe(Effect.map((lists) => lists.flat()));
-  yield* Effect.forEach(databases, (database) =>
-    removeDatabase(database.engine, database.databaseId, database.appName),
+  const composes = yield* Effect.forEach(environments, (environment) =>
+    EnvironmentApi.listed(environment.environmentId, "compose", SweptCompose).pipe(
+      Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
+    ),
+  ).pipe(Effect.map((lists) => lists.flat()));
+  // Every row's server is settled before anything is removed.
+  const placed = <A extends { readonly serverId?: string | null | undefined }>(
+    rows: ReadonlyArray<A>,
+    id: (row: A) => string,
+  ) =>
+    Effect.forEach(rows, (row) =>
+      Effect.map(placementOf(id(row), row.serverId, remote), (placement) => ({
+        row,
+        placement,
+      })),
+    );
+  const placedApplications = yield* placed(applications, (row) => row.applicationId);
+  const placedDatabases = yield* placed(databases, (row) => row.databaseId);
+  yield* placed(composes, (row) => row.composeId);
+  // Removing a project drops its applications' rows but leaves their Swarm
+  // services running, so the applications go first.
+  yield* Effect.forEach(placedApplications, ({ row, placement }) =>
+    removeApplication({ applicationId: row.applicationId, appName: row.appName }, placement),
+  );
+  // So do the databases' services, and their data volumes outlive them.
+  yield* Effect.forEach(placedDatabases, ({ row, placement }) =>
+    removeDatabase(row.engine, row.databaseId, row.appName, placement),
   );
   // A project's removal drops its Compose rows without taking their
   // containers down, so each Compose goes first, its volumes kept.
-  const composes = yield* Effect.forEach(
-    projects.flatMap((project) => project.environments),
-    (environment) =>
-      EnvironmentApi.composes(environment.environmentId).pipe(
-        Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
-      ),
-  ).pipe(Effect.map((lists) => lists.flat()));
   yield* Effect.forEach(composes, (compose) =>
     ComposeApi.remove(compose.composeId).pipe(
       Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.void),
@@ -336,7 +398,7 @@ export const removeLeftovers = Effect.gen(function* () {
     return marker !== undefined && !remaining.has(marker.projectId);
   });
   yield* Effect.forEach(tags, (tag) => removeTag(tag.tagId));
-  const ledgers = yield* cleanLedgersIn(LEDGER_DIR, target);
+  const ledgers = yield* cleanLedgersIn(LEDGER_DIR, target, remote);
   return {
     ledgers,
     tags: tags.length,
@@ -393,7 +455,10 @@ export const openLedger = (name: string) =>
 
 /** Clean up the ledger at `path` and what it lists (see `ledger.ts`). */
 export const cleanLedger = (path: string) =>
-  Effect.flatMap(currentTarget, (target) => cleanLedgerFor(path, target));
+  Effect.gen(function* () {
+    const target = yield* currentTarget;
+    return yield* cleanLedgerFor(path, target, yield* remoteLookup);
+  });
 
 /**
  * What an effect failed or died with, or `undefined` on success. A destroy

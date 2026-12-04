@@ -21,6 +21,7 @@ import * as ProjectApi from "../../src/api/project.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { SERVICE_BUNDLE_LABEL } from "../../src/internal/ServiceBundle.ts";
 import { markerLabel } from "../../src/internal/WorkloadMarker.ts";
+import { TestTargetRefused } from "../guard.ts";
 import { isTestName } from "./testRows.ts";
 
 // What a live fixture builds, kept in a file outside the repository so a
@@ -45,6 +46,8 @@ export interface LedgerApplication {
   readonly environmentId: string;
   /** The Service marker label the application carried then. */
   readonly marker: string;
+  /** The server it runs on; left out for the Dokploy host. */
+  readonly serverId?: string;
 }
 
 /** A database a fixture created, recorded as its create answered, before its deploy. */
@@ -55,7 +58,70 @@ export interface LedgerDatabase {
   readonly environmentId: string;
   /** The data volume Dokploy keeps after the database's delete. */
   readonly volume: string;
+  /** The server it runs on; left out for the Dokploy host. */
+  readonly serverId?: string;
 }
+
+/** The remote test server as the remote guard checked it. */
+export interface RemoteServer {
+  readonly serverId: string;
+  readonly nodeId: string;
+}
+
+/** The remote test server, checked when first needed, or why it cannot be used. */
+export type RemoteLookup = Effect.Effect<RemoteServer, TestTargetRefused>;
+
+/** No remote test server: a row on any server is refused. */
+export const NO_REMOTE: RemoteLookup = Effect.fail(
+  new TestTargetRefused({ message: "No remote test server was checked for this cleanup." }),
+);
+
+/** A test row on a server the cleanup may not read or remove. Nothing of it was changed. */
+export class RowOnOtherServer extends Data.TaggedError("RowOnOtherServer")<{
+  readonly row: string;
+  readonly serverId: string;
+  /** Why, completing "which ...". */
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The test row ${this.row} is on server ${this.serverId}, which ${this.reason}, so nothing was removed. Check the server, and remove the row by hand if it is a leftover.`;
+  }
+}
+
+/**
+ * Where a test row's Docker objects are: the Dokploy host for a row with
+ * no server, the remote test server for a row on it. A row on any other
+ * server fails naming the row, and so does a row on a server while the
+ * remote test server does not pass its guard.
+ */
+export const placementOf = (
+  row: string,
+  serverId: string | null | undefined,
+  remote: RemoteLookup,
+): Effect.Effect<DockerApi.Placement, RowOnOtherServer> =>
+  serverId === null || serverId === undefined
+    ? Effect.succeed(DockerApi.LOCAL)
+    : remote.pipe(
+        Effect.mapError(
+          (refused) =>
+            new RowOnOtherServer({
+              row,
+              serverId,
+              reason: `cannot be checked as the remote test server (${refused.message})`,
+            }),
+        ),
+        Effect.flatMap((server) =>
+          server.serverId === serverId
+            ? Effect.succeed(DockerApi.onServer(server.serverId, server.nodeId))
+            : Effect.fail(
+                new RowOnOtherServer({
+                  row,
+                  serverId,
+                  reason: "is not the recorded remote test server",
+                }),
+              ),
+        ),
+      );
 
 /** What a live fixture builds on one target. It holds no secret. */
 interface Ledger {
@@ -133,6 +199,7 @@ const LedgerFile = Schema.Struct({
       projectId: Schema.String,
       environmentId: Schema.String,
       marker: Schema.String,
+      serverId: Schema.optional(Schema.String),
     }),
   ),
   // A ledger written before databases were recorded lists none.
@@ -144,6 +211,7 @@ const LedgerFile = Schema.Struct({
         appName: Schema.String,
         environmentId: Schema.String,
         volume: Schema.String,
+        serverId: Schema.optional(Schema.String),
       }),
     ),
   ),
@@ -238,8 +306,18 @@ const drainJobs = (applicationId: string) =>
  * stalled read. A service of its name that another workload owns fails at
  * once: nothing is waited for on it.
  */
-const serviceGone = (application: { readonly applicationId: string; readonly appName: string }) =>
-  DockerApi.resolveService({ ...application, neverDeployed: false }, DockerApi.LOCAL).pipe(
+const serviceGone = (
+  application: { readonly applicationId: string; readonly appName: string },
+  placement: DockerApi.Placement,
+) =>
+  DockerApi.resolveService(
+    {
+      applicationId: application.applicationId,
+      appName: application.appName,
+      neverDeployed: false,
+    },
+    placement,
+  ).pipe(
     Effect.flatMap((resolved) =>
       resolved._tag === "Absent" ? Effect.void : Effect.fail("present" as const),
     ),
@@ -254,28 +332,33 @@ const serviceGone = (application: { readonly applicationId: string; readonly app
  * Take an application down for good: let its queued and running jobs
  * finish, since a running build can still create the Swarm service after
  * the row is gone, then delete the row and wait until the service is gone.
- * Each wait has its own wall-clock bound.
+ * Each wait has its own wall-clock bound. The service is read where
+ * `placement` says the application runs.
  */
-export const removeApplication = (application: {
-  readonly applicationId: string;
-  readonly appName: string;
-}) =>
+export const removeApplication = (
+  application: {
+    readonly applicationId: string;
+    readonly appName: string;
+  },
+  placement: DockerApi.Placement = DockerApi.LOCAL,
+) =>
   drainJobs(application.applicationId).pipe(
     Effect.andThen(
       ApplicationApi.remove(application.applicationId).pipe(
         Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
       ),
     ),
-    Effect.andThen(serviceGone(application)),
+    Effect.andThen(serviceGone(application, placement)),
   );
 
 /**
  * Whether the application the ledger at `path` lists still exists, failing
  * with {@link LedgerCleanupRefused} unless it is still in the environment
- * and the test project it was recorded in, carries the marker recorded and
- * has no Swarm service of its name that another workload owns.
+ * and the test project it was recorded in, on the server it was recorded
+ * on, carries the marker recorded and has no Swarm service of its name that
+ * another workload owns where `placement` says it runs.
  */
-const stillTheFixtures = (path: string, entry: LedgerApplication) =>
+const stillTheFixtures = (path: string, entry: LedgerApplication, placement: DockerApi.Placement) =>
   Effect.gen(function* () {
     const refuse = (reason: string) =>
       Effect.fail(new LedgerCleanupRefused({ path, applicationId: entry.applicationId, reason }));
@@ -290,6 +373,9 @@ const stillTheFixtures = (path: string, entry: LedgerApplication) =>
       ) {
         return yield* refuse("is no longer in the environment it was recorded in");
       }
+      if ((live.serverId ?? undefined) !== entry.serverId) {
+        return yield* refuse("is no longer on the server it was recorded on");
+      }
       const project = (yield* ProjectApi.all()).find((row) => row.projectId === entry.projectId);
       if (project === undefined || !isTestName(project.name)) {
         return yield* refuse("is no longer in a test project");
@@ -299,8 +385,8 @@ const stillTheFixtures = (path: string, entry: LedgerApplication) =>
       }
     }
     const resolved = yield* DockerApi.resolveService(
-      { ...entry, neverDeployed: false },
-      DockerApi.LOCAL,
+      { applicationId: entry.applicationId, appName: entry.appName, neverDeployed: false },
+      placement,
     ).pipe(
       Effect.catchTag("Dokploy.ServiceOwnershipUnclear", () =>
         refuse("has a Swarm service of its name that another workload owns"),
@@ -317,16 +403,16 @@ const stillTheFixtures = (path: string, entry: LedgerApplication) =>
  * {@link stillTheFixtures} checks it before the drain and again before the
  * delete.
  */
-const removeListed = (path: string, entry: LedgerApplication) =>
+const removeListed = (path: string, entry: LedgerApplication, placement: DockerApi.Placement) =>
   Effect.gen(function* () {
-    yield* stillTheFixtures(path, entry);
+    yield* stillTheFixtures(path, entry, placement);
     yield* drainJobs(entry.applicationId);
-    if (yield* stillTheFixtures(path, entry)) {
+    if (yield* stillTheFixtures(path, entry, placement)) {
       yield* ApplicationApi.remove(entry.applicationId).pipe(
         Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
       );
     }
-    yield* serviceGone(entry);
+    yield* serviceGone(entry, placement);
   });
 
 /**
@@ -345,6 +431,9 @@ const stillTheFixturesDatabase = (path: string, entry: LedgerDatabase) =>
     if (live === undefined) return false;
     if (live.appName !== entry.appName || live.environmentId !== entry.environmentId) {
       return yield* refuse("is no longer in the environment it was recorded in");
+    }
+    if ((live.serverId ?? undefined) !== entry.serverId) {
+      return yield* refuse("is no longer on the server it was recorded on");
     }
     const project = (yield* ProjectApi.all()).find(
       (row) => row.projectId === live.environment.projectId,
@@ -366,14 +455,15 @@ const stillTheFixturesDatabase = (path: string, entry: LedgerDatabase) =>
 const VolumeLine = Schema.Struct({ Name: Schema.String });
 
 /** Dokploy answers `[]` when Docker fails, so an empty list proves nothing. */
-const volumeNames = Dokploy.dockerVolume.getDockerVolumes({}).pipe(
-  query("dockerVolume.getVolumes", Schema.Array(VolumeLine)),
-  Effect.flatMap((lines) =>
-    lines.length === 0
-      ? Effect.fail("VolumeListEmpty" as const)
-      : Effect.succeed(new Set(lines.map((line) => line.Name))),
-  ),
-);
+const volumeNames = (placement: DockerApi.Placement) =>
+  Dokploy.dockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }).pipe(
+    query("dockerVolume.getVolumes", Schema.Array(VolumeLine)),
+    Effect.flatMap((lines) =>
+      lines.length === 0
+        ? Effect.fail("VolumeListEmpty" as const)
+        : Effect.succeed(new Set(lines.map((line) => line.Name))),
+    ),
+  );
 
 /**
  * Remove a database the ledger at `path` lists, checked as
@@ -382,9 +472,14 @@ const volumeNames = Dokploy.dockerVolume.getDockerVolumes({}).pipe(
  * worked, wait until its Swarm service is gone, then remove its recorded
  * data volume. Docker refuses that until
  * the service's last container is gone, so it is retried for a minute. A
- * volume list read again afterwards must not show it.
+ * volume list read again afterwards must not show it. Its service and
+ * volume are read where `placement` says the database runs.
  */
-const removeListedDatabase = (path: string, entry: LedgerDatabase) =>
+const removeListedDatabase = (
+  path: string,
+  entry: LedgerDatabase,
+  placement: DockerApi.Placement,
+) =>
   Effect.gen(function* () {
     if (yield* stillTheFixturesDatabase(path, entry)) {
       yield* DatabaseApi.remove(entry.engine, entry.databaseId).pipe(
@@ -403,7 +498,7 @@ const removeListedDatabase = (path: string, entry: LedgerDatabase) =>
         workload: entry.engine,
         neverDeployed: false,
       },
-      DockerApi.LOCAL,
+      placement,
     ).pipe(
       Effect.flatMap((resolved) =>
         resolved._tag === "Absent" ? Effect.void : Effect.fail("present" as const),
@@ -414,12 +509,14 @@ const removeListedDatabase = (path: string, entry: LedgerDatabase) =>
       }),
       Effect.timeout(SERVICE_GONE_TIMEOUT),
     );
-    if ((yield* volumeNames).has(entry.volume)) {
+    if ((yield* volumeNames(placement)).has(entry.volume)) {
       yield* Dokploy.dockerVolume
-        .removeDockerVolume({ volumeName: entry.volume })
+        .removeDockerVolume({ volumeName: entry.volume, ...DockerApi.serverField(placement) })
         .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }));
     }
-    if ((yield* volumeNames).has(entry.volume)) return yield* Effect.fail("VolumeLeft" as const);
+    if ((yield* volumeNames(placement)).has(entry.volume)) {
+      return yield* Effect.fail("VolumeLeft" as const);
+    }
   });
 
 const ImageLine = Schema.Struct({
@@ -498,17 +595,27 @@ const removeImages = (
 
 /** What a cleanup step failed with: a refusal as it is, anything else by its tag. */
 const describeFailure = (error: unknown) =>
-  error instanceof LedgerCleanupRefused ? error.message : tagOf(error);
+  error instanceof LedgerCleanupRefused || error instanceof RowOnOtherServer
+    ? error.message
+    : tagOf(error);
 
 /**
  * Remove what the ledger at `path` lists, on its own five-minute budget:
  * each application as {@link removeListed} does, then each database and
  * its volume as {@link removeListedDatabase} does, then the images as
  * {@link removeImages} does. A step that fails does not stop the others.
+ * Each entry is read and removed where its recorded `serverId` says it
+ * runs, as {@link placementOf} decides with `remote`. Images are read on
+ * the Dokploy host, where builds run, so an application on a server has
+ * none of its repository's tags removed there.
  * The file goes only once every step succeeded; otherwise it stays, and
  * the cleanup fails naming it and each failure.
  */
-export const cleanLedgerFor = (path: string, target: LedgerTarget) =>
+export const cleanLedgerFor = (
+  path: string,
+  target: LedgerTarget,
+  remote: RemoteLookup = NO_REMOTE,
+) =>
   Effect.gen(function* () {
     const ledger = yield* readLedger(path);
     if (!sameTarget(ledger.target, target)) {
@@ -516,10 +623,18 @@ export const cleanLedgerFor = (path: string, target: LedgerTarget) =>
     }
     const results = [
       ...(yield* Effect.forEach(ledger.applications, (entry) =>
-        Effect.result(removeListed(path, entry)),
+        Effect.result(
+          Effect.flatMap(placementOf(entry.applicationId, entry.serverId, remote), (placement) =>
+            removeListed(path, entry, placement),
+          ),
+        ),
       )),
       ...(yield* Effect.forEach(ledger.databases ?? [], (entry) =>
-        Effect.result(removeListedDatabase(path, entry)),
+        Effect.result(
+          Effect.flatMap(placementOf(entry.databaseId, entry.serverId, remote), (placement) =>
+            removeListedDatabase(path, entry, placement),
+          ),
+        ),
       )),
     ];
     const failures = results.flatMap((result) =>
@@ -535,7 +650,10 @@ export const cleanLedgerFor = (path: string, target: LedgerTarget) =>
       });
     }
     // Images go only once every application is gone, as no build can then make another.
-    const removed = yield* removeImages(ledger.applications, ledger.bundles);
+    const removed = yield* removeImages(
+      ledger.applications.filter((entry) => entry.serverId === undefined),
+      ledger.bundles,
+    );
     rmSync(path);
     return removed;
   }).pipe(
@@ -554,7 +672,11 @@ export const cleanLedgerFor = (path: string, target: LedgerTarget) =>
  * {@link cleanLedgerFor}), each whatever became of the others, and fail
  * naming every one that was kept. A ledger of another target is left alone.
  */
-export const cleanLedgersIn = (dir: string, target: LedgerTarget) =>
+export const cleanLedgersIn = (
+  dir: string,
+  target: LedgerTarget,
+  remote: RemoteLookup = NO_REMOTE,
+) =>
   Effect.gen(function* () {
     const paths = existsSync(dir)
       ? readdirSync(dir)
@@ -566,7 +688,7 @@ export const cleanLedgersIn = (dir: string, target: LedgerTarget) =>
       readLedger(path).pipe(
         Effect.flatMap((ledger) =>
           sameTarget(ledger.target, target)
-            ? Effect.as(cleanLedgerFor(path, target), true)
+            ? Effect.as(cleanLedgerFor(path, target, remote), true)
             : Effect.succeed(false),
         ),
         Effect.result,

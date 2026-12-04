@@ -106,7 +106,7 @@ export const onServer = (serverId: string, nodeId: string): Placement => {
 };
 
 /** The request field that sends a read to `placement`: nothing for the Dokploy host. */
-const at = (placement: Placement): { readonly serverId?: string } =>
+export const serverField = (placement: Placement): { readonly serverId?: string } =>
   placement._tag === "Local" ? {} : { serverId: placement.serverId };
 
 /**
@@ -411,7 +411,7 @@ const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
  * read the service (`service/docker.getConfig.service-by-id.json`).
  */
 const inspect = (containerId: string, placement: Placement) =>
-  Dokploy.docker.getDockerConfig({ containerId, ...at(placement) }).pipe(
+  Dokploy.docker.getDockerConfig({ containerId, ...serverField(placement) }).pipe(
     query("docker.getConfig", Schema.Unknown, refused),
     Effect.flatMap((body): Effect.Effect<Inspected, UnexpectedResponse> => {
       if (!isObject(body) || Object.keys(body).length === 0)
@@ -698,7 +698,7 @@ const Named = (name: string) =>
  */
 export const inspectNamed = (name: string, placement: Placement) =>
   Dokploy.docker
-    .getDockerConfig({ containerId: name, ...at(placement) })
+    .getDockerConfig({ containerId: name, ...serverField(placement) })
     .pipe(query("docker.getConfig", Named(name)));
 
 /** A line of `docker service ps <service>`, reduced to two bounded values. */
@@ -761,7 +761,7 @@ const TaskStates = (service: string) =>
  */
 export const serviceTaskStates = (name: string, placement: Placement) =>
   Dokploy.docker
-    .getDockerServiceContainersByAppName({ appName: name, ...at(placement) })
+    .getDockerServiceContainersByAppName({ appName: name, ...serverField(placement) })
     .pipe(query("docker.getServiceContainersByAppName", TaskStates(name)));
 
 /** Dokploy's own Swarm network, which every service it deploys joins by default. */
@@ -775,7 +775,7 @@ const NetworkInspect = Schema.Struct({ Id: Schema.String, Name: Schema.String })
  * Fixture: `databases/docker.getConfig.postgres.json` joins it by id.
  */
 export const defaultNetworkId = (placement: Placement) =>
-  Dokploy.docker.getDockerConfig({ containerId: DEFAULT_NETWORK, ...at(placement) }).pipe(
+  Dokploy.docker.getDockerConfig({ containerId: DEFAULT_NETWORK, ...serverField(placement) }).pipe(
     query("docker.getConfig", Schema.Unknown, refused),
     Effect.flatMap((body) =>
       Schema.is(NetworkInspect)(body) && body.Name === DEFAULT_NETWORK
@@ -797,7 +797,7 @@ export const taskSpec = (taskId: string, placement: Placement) =>
  * (`deploy/docker.getServiceContainersByAppName.missing.json`).
  */
 export const tasks = (appName: string, placement: Placement) =>
-  Dokploy.docker.getDockerServiceContainersByAppName({ appName, ...at(placement) }).pipe(
+  Dokploy.docker.getDockerServiceContainersByAppName({ appName, ...serverField(placement) }).pipe(
     query(
       "docker.getServiceContainersByAppName",
       Schema.Union([Schema.Array(TaskLine), NoObject]),
@@ -833,7 +833,11 @@ const ContainerLine = Schema.Struct({
  */
 export const projectContainers = (appName: string, placement: Placement) =>
   Dokploy.docker
-    .getDockerContainersByAppNameMatch({ appName, appType: "docker-compose", ...at(placement) })
+    .getDockerContainersByAppNameMatch({
+      appName,
+      appType: "docker-compose",
+      ...serverField(placement),
+    })
     .pipe(
       query(
         "docker.getContainersByAppNameMatch",
@@ -856,24 +860,26 @@ export const projectContainers = (appName: string, placement: Placement) =>
  * from the Dokploy host and fails with {@link DockerReadMisplaced}.
  */
 export const serverContainers = (placement: Placement) =>
-  Dokploy.docker.getDockerContainersByAppNameMatch({ appName: ".", ...at(placement) }).pipe(
-    query(
-      "docker.getContainersByAppNameMatch",
-      Schema.Union([Schema.Array(ContainerLine), NoObject]),
-      refused,
-    ),
-    Effect.flatMap((lines) => {
-      const listed: ReadonlyArray<ProjectContainer> = lines ?? [];
-      return placement._tag === "Server" && listed.some(isDokployContainer)
-        ? Effect.fail(
-            new DockerReadMisplaced({
-              operation: "docker.getContainersByAppNameMatch",
-              serverId: placement.serverId,
-            }),
-          )
-        : Effect.succeed(listed);
-    }),
-  );
+  Dokploy.docker
+    .getDockerContainersByAppNameMatch({ appName: ".", ...serverField(placement) })
+    .pipe(
+      query(
+        "docker.getContainersByAppNameMatch",
+        Schema.Union([Schema.Array(ContainerLine), NoObject]),
+        refused,
+      ),
+      Effect.flatMap((lines) => {
+        const listed: ReadonlyArray<ProjectContainer> = lines ?? [];
+        return placement._tag === "Server" && listed.some(isDokployContainer)
+          ? Effect.fail(
+              new DockerReadMisplaced({
+                operation: "docker.getContainersByAppNameMatch",
+                serverId: placement.serverId,
+              }),
+            )
+          : Effect.succeed(listed);
+      }),
+    );
 
 /**
  * Whether a listed container is Dokploy's own: the task container of its
@@ -986,7 +992,7 @@ const ContainerInspect = Schema.Struct({
  * kind of object.
  */
 export const projectContainer = (containerId: string, appName: string, placement: Placement) =>
-  Dokploy.docker.getDockerConfig({ containerId, ...at(placement) }).pipe(
+  Dokploy.docker.getDockerConfig({ containerId, ...serverField(placement) }).pipe(
     query("docker.getConfig", Schema.Unknown, refused),
     Effect.flatMap((body): Effect.Effect<Container | undefined, UnexpectedResponse> => {
       if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
@@ -1052,14 +1058,16 @@ const SwarmContainerLine = Schema.Struct({
  * Fixture: `runtime/identity/docker.getContainersByAppLabel.upload-2.json`.
  */
 export const listRunningSwarmContainers = (appName: string, placement: Placement) =>
-  Dokploy.docker.getDockerContainersByAppLabel({ appName, type: "swarm", ...at(placement) }).pipe(
-    query(
-      "docker.getContainersByAppLabel",
-      Schema.Union([Schema.Array(SwarmContainerLine), NoObject]),
-      refused,
-    ),
-    Effect.map((lines): ReadonlyArray<SwarmContainer> => lines ?? []),
-  );
+  Dokploy.docker
+    .getDockerContainersByAppLabel({ appName, type: "swarm", ...serverField(placement) })
+    .pipe(
+      query(
+        "docker.getContainersByAppLabel",
+        Schema.Union([Schema.Array(SwarmContainerLine), NoObject]),
+        refused,
+      ),
+      Effect.map((lines): ReadonlyArray<SwarmContainer> => lines ?? []),
+    );
 
 /** A Swarm service's container as `docker inspect` shows it, narrowed to what proves the code it runs. */
 export interface ServiceContainer {
@@ -1111,7 +1119,7 @@ const ServiceContainerInspect = Schema.Struct({
  * fails with `UnexpectedResponse`.
  */
 export const inspectServiceContainer = (containerId: string, placement: Placement) =>
-  Dokploy.docker.getDockerConfig({ containerId, ...at(placement) }).pipe(
+  Dokploy.docker.getDockerConfig({ containerId, ...serverField(placement) }).pipe(
     query("docker.getConfig", Schema.Unknown, refused),
     Effect.flatMap((body): Effect.Effect<ServiceContainer | undefined, UnexpectedResponse> => {
       if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
@@ -1154,7 +1162,7 @@ const ServiceLine = Schema.Struct({ ID: Schema.String, Name: Schema.String });
  * the Dokploy host and fails with {@link DockerReadMisplaced}.
  */
 export const listServices = (placement: Placement) =>
-  Dokploy.swarm.getSwarmNodeApps({ ...at(placement) }).pipe(
+  Dokploy.swarm.getSwarmNodeApps({ ...serverField(placement) }).pipe(
     query("swarm.getNodeApps", Schema.Union([Schema.Array(ServiceLine), NoObject]), refused),
     Effect.flatMap((lines) => {
       const listed = lines ?? [];
@@ -1188,7 +1196,7 @@ const NodeLine = Schema.Struct({
  * Fixture: `service/swarm.getNodes.json`.
  */
 export const nodes = (placement: Placement) =>
-  Dokploy.swarm.getSwarmNodes({ ...at(placement) }).pipe(
+  Dokploy.swarm.getSwarmNodes({ ...serverField(placement) }).pipe(
     query("swarm.getNodes", Schema.Union([Schema.Array(NodeLine), NoObject]), refused),
     Effect.map((lines): ReadonlyArray<SwarmNode> | undefined =>
       lines === undefined || lines.length === 0
@@ -1226,7 +1234,7 @@ const ClusterNodeLine = Schema.Struct({
  * in `services/cluster.ts`, v0.31.4). Not yet seen on a remote server.
  */
 export const clusterNodes = (placement: Placement) =>
-  Dokploy.cluster.getClusterNodes({ ...at(placement) }).pipe(
+  Dokploy.cluster.getClusterNodes({ ...serverField(placement) }).pipe(
     query("cluster.getNodes", Schema.Array(ClusterNodeLine), refused),
     Effect.map((lines) =>
       lines.map((line): ClusterNode => ({
