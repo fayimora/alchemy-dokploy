@@ -749,6 +749,22 @@ describe("a Service's last proof", () => {
     }),
   );
 
+  test.provider("rolls out a declaration unchanged since a port changed in what runs", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      // The Swarm service spec gets another PORT, with no deploy and the same task.
+      const run = fake.running.get("app1")!;
+      fake.running.set("app1", { ...run, env: run.env.replace("PORT='3000'", "PORT='8080'") });
+      expect(yield* actionOf(stack, declare())).toBe("update");
+      const before = fake.writes().length;
+      const api = yield* deploy(stack, declare());
+      expect(writesSince(before)).toEqual(["upload"]);
+      expect(api.port).toBe(3000);
+      expect(fake.running.get("app1")!.env).toContain("PORT='3000'");
+    }),
+  );
+
   test.provider("rolls out an env the row holds already but the service does not run", (stack) =>
     Effect.gen(function* () {
       fresh();

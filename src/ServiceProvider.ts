@@ -458,19 +458,25 @@ export const ServiceProvider = () =>
           const owner = yield* currentOwner(fqn);
           yield* admit(yield* readOwned(record.applicationId, owner, parentOf(record)));
           // Another writer's rollout fails the plan until reuploadRevision changes.
+          let running: SwarmService | undefined;
           if (inputs.reuploadRevision === record.reuploadRevision) {
-            const { drift } = yield* observeDrift({ ...record, proof });
-            if (drift.length > 0) {
-              return yield* new ServiceDrifted({ applicationId: record.applicationId, drift });
+            const observed = yield* observeDrift({ ...record, proof });
+            if (observed.drift.length > 0) {
+              return yield* new ServiceDrifted({
+                applicationId: record.applicationId,
+                drift: observed.drift,
+              });
             }
+            running = observed.service;
           }
           const known = knownInputs(inputs);
           if (known === undefined) return undefined;
           const port = known.port ?? DEFAULT_PORT;
           const previous = olds as unknown as ServiceInputs | undefined;
+          const env = yield* desiredEnv(known, port);
           const envChanged =
             previous === undefined ||
-            Redacted.value(yield* desiredEnv(known, port)) !==
+            Redacted.value(env) !==
               Redacted.value(yield* desiredEnv(previous, previous.port ?? DEFAULT_PORT));
           // The plan built the code when it evaluated the declaration.
           const changed =
@@ -478,7 +484,10 @@ export const ServiceProvider = () =>
             port !== record.port ||
             known.reuploadRevision !== record.reuploadRevision ||
             known.main !== previous?.main ||
-            envChanged;
+            envChanged ||
+            // The service may run another env, its PORT included, than the
+            // one this Service last rolled out.
+            !runsEnv(running, env);
           return { action: changed ? ("update" as const) : ("noop" as const) };
         }),
 
