@@ -71,6 +71,7 @@ const service = (forceUpdate: number, change: Partial<Service> = {}): Service =>
   resources: { memoryLimit: null, memoryReservation: null, cpuLimit: null, cpuReservation: null },
   env: Redacted.make(Redacted.value(EXPECTED.env).toSorted()),
   ports: [],
+  networks: [],
   labels: { [DockerApi.OWNER_LABEL]: DB, [MARKER_LABEL]: MARKER },
   mounts: [{ type: "volume", source: `${APP_NAME}-data`, target: "/var/lib/postgresql/data" }],
   settings: {

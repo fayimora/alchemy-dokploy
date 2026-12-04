@@ -152,6 +152,7 @@ const ServiceInspect = Schema.Struct({
       Resources: Schema.optional(Schema.Struct({ Limits: Resources, Reservations: Resources })),
       RestartPolicy: Setting,
       Placement: Setting,
+      Networks: Schema.optional(Schema.Array(Schema.Struct({ Target: Schema.String }))),
     }),
     UpdateConfig: Setting,
     RollbackConfig: Setting,
@@ -252,6 +253,8 @@ export interface Service {
   /** The container env, one `KEY=value` each, sorted. It holds secrets: compare it, never show it. */
   readonly env: Redacted.Redacted<ReadonlyArray<string>>;
   readonly ports: ReadonlyArray<PublishedPort>;
+  /** The ids of the networks its tasks join, as Docker reports them. */
+  readonly networks: ReadonlyArray<string>;
   /** The container labels, Dokploy's own included. */
   readonly labels: Readonly<Record<string, string>>;
   readonly mounts: ReadonlyArray<ServiceMount>;
@@ -314,6 +317,7 @@ const toService = (inspect: typeof ServiceInspect.Type): Service => {
       protocol: port.Protocol ?? "tcp",
       publishMode: port.PublishMode ?? "ingress",
     })),
+    networks: (TaskTemplate.Networks ?? []).map((network) => network.Target),
     labels: ContainerSpec.Labels ?? {},
     mounts: (ContainerSpec.Mounts ?? []).map((mount) => ({
       type: mount.Type,
@@ -403,6 +407,26 @@ const inspect = (containerId: string) =>
           : { kind: "other" },
       );
     }),
+  );
+
+/** Dokploy's own Swarm network, which every service it deploys joins by default. */
+export const DEFAULT_NETWORK = "dokploy-network";
+
+const NetworkInspect = Schema.Struct({ Id: Schema.String, Name: Schema.String });
+
+/**
+ * The id of {@link DEFAULT_NETWORK}, as a service's task template names
+ * it, or `undefined` when Docker shows no such network.
+ * Fixture: `databases/docker.getConfig.postgres.json` joins it by id.
+ */
+export const defaultNetworkId = () =>
+  Dokploy.docker.getDockerConfig({ containerId: DEFAULT_NETWORK }).pipe(
+    query("docker.getConfig", Schema.Unknown, refused),
+    Effect.flatMap((body) =>
+      Schema.is(NetworkInspect)(body) && body.Name === DEFAULT_NETWORK
+        ? Effect.succeed<string | undefined>(body.Id)
+        : Effect.succeed(undefined),
+    ),
   );
 
 /** The spec of the task `taskId`, or `undefined` when Docker no longer has it. */

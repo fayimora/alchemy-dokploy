@@ -3,6 +3,7 @@ import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { Data, Effect, Redacted } from "effect";
 import * as DatabaseApi from "../api/database.ts";
+import * as DockerApi from "../api/docker.ts";
 import { MONGO } from "../Mongo.ts";
 import { MYSQL } from "../MySQL.ts";
 import { POSTGRES } from "../Postgres.ts";
@@ -44,7 +45,7 @@ export class ServiceBindingRefused extends Data.TaggedError("Dokploy.ServiceBind
       revision:
         "names a database whose declared password is not applied yet. Deploy the database, then the Service",
       placement:
-        "names a database that does not run on the Dokploy server on its default network, or is gone",
+        "names a database that does not run on the Dokploy server on its default network only, or is gone",
       owner: "names a database whose ownership label is not the one this stack wrote",
       moved:
         "names a database that is no longer in the environment and organization it was created in. Move it back, or deploy the database first",
@@ -155,9 +156,10 @@ export const bindingEnv = Effect.fn(function* (bindings: ReadonlyArray<ResourceB
 /**
  * Check each bound database against Dokploy now: on the Service's target,
  * still in the environment and organization it was created in, holding
- * the declared password, on the
- * Dokploy server and its default network, with no published port, under
- * the bound host name, and labelled as created by this stack.
+ * the declared password, on the Dokploy server, under the bound host name,
+ * and labelled as created by this stack; and its running Swarm service
+ * publishing no port and joining Dokploy's default network only. The
+ * Service checks before any write that Swarm has a single node.
  */
 export const checkBoundDatabases = Effect.fn(function* (
   bindings: ReadonlyArray<ResourceBinding<unknown>>,
@@ -165,6 +167,7 @@ export const checkBoundDatabases = Effect.fn(function* (
   const target = yield* Target;
   const stack = (yield* Stack).name;
   const stage = yield* Stage;
+  let network: string | undefined;
   for (const { data } of bindings) {
     const binding = yield* checkBinding((data ?? {}) as Readonly<Record<string, unknown>>);
     yield* target.bind(binding.target);
@@ -196,6 +199,21 @@ export const checkBoundDatabases = Effect.fn(function* (
     const owner = { stack, stage, logicalId: binding.fqn };
     if (markerLabel(live.labelsSwarm) !== workloadMarker(owner, "created", binding.databaseId)) {
       return yield* refuse("owner");
+    }
+    // The row is what the next deploy writes, not what runs: a deploy that
+    // failed after a row change leaves the old service running.
+    const resolved = yield* DockerApi.resolveService({
+      applicationId: binding.databaseId,
+      appName: live.appName,
+      workload: binding.engine,
+      neverDeployed: false,
+    });
+    if (resolved._tag !== "Found") return yield* refuse("placement");
+    if (resolved.service.ports.length > 0) return yield* refuse("published");
+    network ??= yield* DockerApi.defaultNetworkId();
+    const { networks } = resolved.service;
+    if (network === undefined || networks.length !== 1 || networks[0] !== network) {
+      return yield* refuse("placement");
     }
   }
 });

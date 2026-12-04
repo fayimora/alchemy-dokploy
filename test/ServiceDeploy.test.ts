@@ -68,6 +68,7 @@ const service = (forceUpdate: number, updateState: string | undefined): Service 
   resources: { memoryLimit: null, memoryReservation: null, cpuLimit: null, cpuReservation: null },
   env: swarmEnv(ENV),
   ports: [],
+  networks: [],
   labels: { "dokploy.application.id": APP },
   mounts: [],
   settings: {

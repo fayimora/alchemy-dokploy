@@ -334,6 +334,7 @@ export const fakeService = () => {
     resources: { memoryLimit: null, memoryReservation: null, cpuLimit: null, cpuReservation: null },
     env: swarmEnv(Redacted.make(run.env)),
     ports: [],
+    networks: [],
     labels: { "dokploy.application.id": row.applicationId },
     mounts: [],
     settings: {

@@ -595,6 +595,63 @@ describe("ConnectPostgres with the engine", () => {
     );
   }
 
+  // Changed in what runs while the row reads as before, as after a deploy
+  // that failed once Dokploy had written the row.
+  const runningSince: ReadonlyArray<readonly [string, (inspect: any) => void, string]> = [
+    [
+      "publishes a port",
+      (inspect) => {
+        inspect.Spec.EndpointSpec.Ports = [
+          { Protocol: "tcp", TargetPort: 5432, PublishedPort: 15432, PublishMode: "host" },
+        ];
+      },
+      "published",
+    ],
+    [
+      "joins another network too",
+      (inspect) => inspect.Spec.TaskTemplate.Networks.push({ Target: "othernetwork" }),
+      "placement",
+    ],
+    [
+      "left the default network",
+      (inspect) => {
+        inspect.Spec.TaskTemplate.Networks = [{ Target: "othernetwork" }];
+      },
+      "placement",
+    ],
+  ];
+  for (const [since, change, reason] of runningSince) {
+    test.provider(
+      `refuses a database whose service ${since}, before any application write`,
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          yield* timed(stack.deploy(stackOf({}, [])));
+          change([...postgres.services.values()][0]!.inspect);
+          const count = service.writes().length;
+          const error = yield* failureOf(timed(stack.deploy(stackOf())));
+          expect(error).toMatchObject({ _tag: "Dokploy.ServiceBindingRefused", key: KEY, reason });
+          expect(writesSince(count)).toEqual([]);
+        }),
+    );
+  }
+
+  test.provider("refuses a database whose service is gone, before any application write", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf({}, [])));
+      postgres.services.clear();
+      const count = service.writes().length;
+      const error = yield* failureOf(timed(stack.deploy(stackOf())));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceBindingRefused",
+        key: KEY,
+        reason: "placement",
+      });
+      expect(writesSince(count)).toEqual([]);
+    }),
+  );
+
   test.provider("destroys the Service before its database", (stack) =>
     Effect.gen(function* () {
       fresh();

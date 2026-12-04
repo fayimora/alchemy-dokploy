@@ -43,6 +43,9 @@ export type Intercept = (body: any, url: URL, real: () => Reply) => Reply;
 /** A 502 from the gateway: the request may or may not have been applied. */
 export const lost: Reply = { status: 502, body: "<html>502 Bad Gateway</html>" };
 
+/** The id Docker gives `dokploy-network`, as a service's task template names it. */
+export const DEFAULT_NETWORK_ID = "l90df3wk1vt2jsiz2pdvcx1ii";
+
 export const ENVIRONMENT_ID = "e1";
 export const PROJECT_ID = "p1";
 
@@ -239,6 +242,10 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
             StopGracePeriod: row.stopGracePeriodSwarm ?? shape.stopGracePeriod,
           },
           Placement: row.placementSwarm ?? { Constraints: ["node.role==manager"] },
+          Networks: [
+            ...(row.detachDokployNetwork ? [] : [{ Target: DEFAULT_NETWORK_ID }]),
+            ...row.networkIds.map((id: string) => ({ Target: id })),
+          ],
         },
         UpdateConfig: row.updateConfigSwarm ?? {
           Parallelism: 1,
@@ -392,6 +399,9 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     },
     "docker.getConfig": (_body, url) => {
       const asked = url.searchParams.get("containerId") ?? "";
+      if (asked === "dokploy-network") {
+        return ok({ Name: asked, Id: DEFAULT_NETWORK_ID, Driver: "overlay", Scope: "swarm" });
+      }
       const service = serviceOf(asked);
       if (service !== undefined) return ok(structuredClone(service.inspect));
       for (const owner of services.values()) {

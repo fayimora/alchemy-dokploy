@@ -589,6 +589,7 @@ describe("docker", () => {
         },
         env: expect.anything(),
         ports: [{ published: 30080, target: 80, protocol: "tcp", publishMode: "ingress" }],
+        networks: [],
         labels: { "dokploy.application.id": "a1" },
         mounts: [],
         settings: {
@@ -602,6 +603,17 @@ describe("docker", () => {
       });
       expect(Redacted.value(fresh!.env)).toEqual([]);
       expect(Redacted.value(fresh!.args)).toEqual([]);
+    }),
+  );
+
+  it.effect("reads the networks a service joins, by id", () =>
+    Effect.gen(function* () {
+      const joined = yield* service(
+        named("deploy/docker.getConfig.service-fresh", (body) => {
+          body.Spec.TaskTemplate.Networks = [{ Target: "l90df3wk1vt2jsiz2pdvcx1ii" }];
+        }),
+      );
+      expect(joined?.networks).toEqual(["l90df3wk1vt2jsiz2pdvcx1ii"]);
     }),
   );
 

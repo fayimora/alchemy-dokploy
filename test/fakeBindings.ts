@@ -69,7 +69,11 @@ export const combinedDokploy = (
       const router = procedure.split(".")[0]!;
       if (clients.has(router as Engine))
         return yield* clients.get(router as Engine)!.execute(request);
-      if (procedure === "volumeBackups.list" || procedure === "swarm.getNodes") {
+      if (
+        procedure === "volumeBackups.list" ||
+        procedure === "swarm.getNodes" ||
+        url.searchParams.get("containerId") === "dokploy-network"
+      ) {
         return yield* [...clients.values()][0]!.execute(request);
       }
       if (router === "docker") {
