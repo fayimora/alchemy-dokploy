@@ -48,8 +48,13 @@ export interface TraefikConfigurationAttributes {
    * check that the dashboard answers.
    */
   dashboardPublished: boolean | "unknown";
-  /** Whether `traefik.yml` turns the access log on; Traefik applies it when it starts. */
-  accessLog: boolean;
+  /**
+   * Whether `traefik.yml` sets a file for the access log, as Dokploy's
+   * toggle does; Traefik applies it when it starts. `false` does not prove
+   * that requests go unlogged: an access log without a file logs to
+   * standard output.
+   */
+  accessLogFileConfigured: boolean;
   /**
    * The ports Traefik publishes, without those whose target is 80 or 443.
    * A container's are the bindings Docker published, known only while it
@@ -145,7 +150,7 @@ export const TraefikConfigurationProvider = () =>
     lookup: Effect.fn(function* () {
       const { stamp } = yield* selfHosted("TraefikConfiguration");
       const observed = yield* observe(yield* DockerApi.inspectNamed(TRAEFIK));
-      const accessLog = yield* SettingsApi.accessLogEnabled();
+      const accessLogFileConfigured = yield* SettingsApi.accessLogFileConfigured();
       const { extraPorts } = observed;
       return {
         ...observed,
@@ -153,7 +158,7 @@ export const TraefikConfigurationProvider = () =>
           extraPorts === "unknown"
             ? "unknown"
             : extraPorts.some((port) => port.target === DASHBOARD_PORT),
-        accessLog,
+        accessLogFileConfigured,
         target: stamp,
       } satisfies TraefikConfigurationAttributes;
     }),

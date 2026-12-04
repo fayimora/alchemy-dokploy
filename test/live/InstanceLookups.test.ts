@@ -43,7 +43,7 @@ test.provider("reads the panel, Traefik and monitoring of the fresh instance", (
       runsAs: "container",
       image: expect.stringMatching(/^traefik:v\d+\.\d+\.\d+$/),
       dashboardPublished: false,
-      accessLog: false,
+      accessLogFileConfigured: false,
       extraPorts: [],
       target: panel.target,
     });

@@ -330,7 +330,7 @@ const TRAEFIK_FRESH = {
   runsAs: "container",
   image: "traefik:v3.8.0",
   dashboardPublished: false,
-  accessLog: false,
+  accessLogFileConfigured: false,
   extraPorts: [],
   target: stamp,
 };
@@ -408,7 +408,7 @@ describe("TraefikConfiguration", () => {
       expect(yield* run("TraefikConfiguration")).toEqual({
         ...TRAEFIK_FRESH,
         dashboardPublished: true,
-        accessLog: true,
+        accessLogFileConfigured: true,
         extraPorts: [
           { published: 8080, target: 8080, protocol: "tcp" },
           { published: 18080, target: 8080, protocol: "tcp" },

@@ -96,12 +96,15 @@ export const readMonitoring = () =>
     .pipe(query("settings.getWebServerSettings", MonitoringSettings));
 
 /**
- * Whether `traefik.yml` turns the access log on
- * (`settings-risky/main/settings.haveActivateRequests.on.json`). Traefik
- * reads the file when it starts, and Dokploy answers `false` when the file
- * is missing.
+ * Whether `traefik.yml` sets `accessLog.filePath`, the file-backed access
+ * log Dokploy's toggle writes
+ * (`settings-risky/main/settings.haveActivateRequests.on.json`). Dokploy
+ * answers `false` when the file is missing and for an access log without
+ * a file path, such as `accessLog: {}`, which logs to standard output, so
+ * `false` does not mean that Traefik logs no requests. Traefik reads the
+ * file when it starts.
  */
-export const accessLogEnabled = () =>
+export const accessLogFileConfigured = () =>
   Dokploy.settings
     .haveActivateRequests({})
     .pipe(query("settings.haveActivateRequests", Schema.Boolean));
