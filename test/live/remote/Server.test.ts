@@ -1,44 +1,72 @@
+import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { expect } from "@effect/vitest";
-import { Effect } from "effect";
+import * as State from "alchemy/State";
+import { Effect, Redacted } from "effect";
 import * as ServerApi from "../../../src/api/server.ts";
 import { Server } from "../../../src/Server.ts";
 import { SshKey } from "../../../src/SshKey.ts";
-import { readRemoteRecord } from "../../guard.ts";
-import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "../helpers.ts";
+import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
+import { failure, liveTest, stateKey, TEST_PREFIX, type StackName } from "../helpers.ts";
 
 // Dokploy.Server against the remote test server, a host that is already set
-// up for Dokploy and registered under the id in the remote record. The
-// global setup has checked the record against the panel and the host.
+// up for Dokploy and registered under the id in the remote record. Each
+// test checks the record against the panel and the host before any write.
 
 const { test } = liveTest();
 
-const remote = readRemoteRecord();
 const NAME = `${TEST_PREFIX}remote-server`;
 
-const lookupRecorded = () => Server.lookup({ serverId: remote.serverId! });
+/** The remote test server, checked against the panel and its Swarm. */
+const guardRemote = Effect.gen(function* () {
+  const config = yield* yield* Credentials;
+  return yield* Effect.tryPromise({
+    try: () => assertRemoteTarget({ url: config.url, apiKey: Redacted.value(config.apiKey) }),
+    catch: (cause) =>
+      cause instanceof TestTargetRefused
+        ? cause
+        : new TestTargetRefused({ message: "The remote target check could not run." }),
+  });
+});
 
-/** The server rows named as these tests name their own. */
-const named = Effect.map(ServerApi.rows(), (rows) =>
-  rows.filter((row) => row.name.startsWith(NAME)),
-);
+/** The id and create token the state row of `Edge` records, once it has both. */
+const recordedRegistration = (stack: StackName) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const row = yield* state.get(stateKey(stack, "Edge"));
+    const attr = (row !== undefined && "attr" in row ? row.attr : undefined) as
+      | { readonly serverId?: unknown; readonly attempt?: unknown }
+      | undefined;
+    return typeof attr?.serverId === "string" && typeof attr.attempt === "string"
+      ? { serverId: attr.serverId, description: `alchemy-create-attempt/v1/${attr.attempt}` }
+      : undefined;
+  });
 
 /**
- * Remove the rows these tests registered. Dokploy's removal also removes its
- * Vector and cAdvisor services from the host, which the remote test server
- * does not run.
+ * Remove the registration this run made, only while the row still holds
+ * this run's create token and `unreachable` holds for it: an SSH port or a
+ * key the host refuses. Dokploy's removal then cannot reach the host, so
+ * the host's monitoring services stay.
  */
-const removeNamed = Effect.flatMap(named, (rows) =>
-  Effect.forEach(rows, (row) =>
-    ServerApi.remove(row.serverId).pipe(
+const removeOwnUnreachable = (
+  stack: StackName,
+  unreachable: (row: ServerApi.ServerRow) => boolean,
+) =>
+  Effect.gen(function* () {
+    const own = yield* recordedRegistration(stack);
+    if (own === undefined) return;
+    const row = (yield* ServerApi.rows()).find((item) => item.serverId === own.serverId);
+    if (row === undefined || row.description !== own.description || !unreachable(row)) return;
+    yield* ServerApi.remove(own.serverId).pipe(
       Effect.catchTag("Dokploy.ServerNotFound", () => Effect.void),
-    ),
-  ),
-);
+    );
+  });
 
 test.provider("looks up the recorded server with its one Swarm node", (stack) =>
   Effect.gen(function* () {
-    yield* guardResolvedCredentials;
-    const found = yield* stack.deploy(Effect.sync(lookupRecorded));
+    const remote = yield* guardRemote;
+    const found = yield* stack.deploy(
+      Effect.sync(() => Server.lookup({ serverId: remote.serverId })),
+    );
     yield* stack.destroy();
     expect(Object.keys(found).sort()).toEqual([
       "dockerCleanup",
@@ -57,12 +85,18 @@ test.provider("looks up the recorded server with its one Swarm node", (stack) =>
   }),
 );
 
+// The second registration stays in Dokploy after the test: removing it
+// while SSH works would also remove the host's Vector and cAdvisor
+// services, which the recorded registration may run. infra/remote-down.sh
+// removes every registration of the host before it deletes the server.
 test.provider(
   "registers the host again, verifies the same node, renames it, and forgets it on destroy",
   (stack) =>
     Effect.gen(function* () {
-      yield* guardResolvedCredentials;
-      const recorded = yield* stack.deploy(Effect.sync(lookupRecorded));
+      const remote = yield* guardRemote;
+      const recorded = yield* stack.deploy(
+        Effect.sync(() => Server.lookup({ serverId: remote.serverId })),
+      );
       const declare = (name: string) =>
         Server("Edge", { name, ipAddress: remote.address, sshKeyId: recorded.sshKeyId });
 
@@ -70,9 +104,12 @@ test.provider(
       expect(server.serverId).not.toBe(remote.serverId);
       expect(server.nodeId).toBe(remote.nodeId);
       expect(server.dockerCleanup).toBe(false);
-      expect(yield* named).toEqual([
+      const own = Effect.map(ServerApi.rows(), (rows) =>
+        rows.filter((row) => row.serverId === server.serverId),
+      );
+      expect(yield* own).toEqual([
         expect.objectContaining({
-          serverId: server.serverId,
+          name: NAME,
           description: server.markerValue,
           enableDockerCleanup: false,
           serverType: "deploy",
@@ -82,56 +119,71 @@ test.provider(
 
       const renamed = yield* stack.deploy(declare(`${NAME}-renamed`));
       expect(renamed.serverId).toBe(server.serverId);
-      expect(yield* named).toEqual([
+      expect(yield* own).toEqual([
         expect.objectContaining({ name: `${NAME}-renamed`, enableDockerCleanup: false }),
       ]);
 
       yield* stack.destroy();
-      expect((yield* named).map((row) => row.serverId)).toEqual([server.serverId]);
-    }).pipe(Effect.ensuring(removeNamed.pipe(Effect.ignore))),
+      expect((yield* own).map((row) => row.serverId)).toEqual([server.serverId]);
+    }),
 );
 
-test.provider("removes a registration on a port where nothing answers SSH", (stack) =>
+test.provider("keeps a registration on a port where nothing answers SSH", (stack) =>
   Effect.gen(function* () {
-    yield* guardResolvedCredentials;
-    const recorded = yield* stack.deploy(Effect.sync(lookupRecorded));
-    const error = yield* failure(
-      stack.deploy(
-        Server("Edge", {
-          name: NAME,
-          ipAddress: remote.address,
-          port: 1,
-          sshKeyId: recorded.sshKeyId,
-        }),
-      ),
+    const remote = yield* guardRemote;
+    yield* Effect.gen(function* () {
+      const recorded = yield* stack.deploy(
+        Effect.sync(() => Server.lookup({ serverId: remote.serverId })),
+      );
+      const error = yield* failure(
+        stack.deploy(
+          Server("Edge", {
+            name: NAME,
+            ipAddress: remote.address,
+            port: 1,
+            sshKeyId: recorded.sshKeyId,
+          }),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "connection" });
+      const own = (yield* recordedRegistration(stack))!;
+      expect(
+        (yield* ServerApi.rows()).filter((row) => row.description === own.description),
+      ).toEqual([expect.objectContaining({ serverId: own.serverId, port: 1 })]);
+    }).pipe(
+      Effect.ensuring(removeOwnUnreachable(stack, (row) => row.port === 1).pipe(Effect.ignore)),
     );
-    expect(error).toMatchObject({
-      _tag: "Dokploy.ServerNotVerified",
-      reason: "connection",
-      registration: "removed",
-    });
-    expect(yield* named).toEqual([]);
-  }).pipe(Effect.ensuring(removeNamed.pipe(Effect.ignore))),
+  }),
 );
 
-test.provider("removes a registration whose key the host does not authorize", (stack) =>
+test.provider("keeps a registration whose key the host does not authorize", (stack) =>
   Effect.gen(function* () {
-    yield* guardResolvedCredentials;
-    const keyOf = SshKey("StrangerKey", { name: `${TEST_PREFIX}remote-stranger-key` });
-    const key = yield* stack.deploy(keyOf);
-    const error = yield* failure(
-      stack.deploy(
-        Effect.all([
-          keyOf,
-          Server("Edge", { name: NAME, ipAddress: remote.address, sshKeyId: key.sshKeyId }),
-        ]),
+    const remote = yield* guardRemote;
+    const keys: { stranger?: string } = {};
+    yield* Effect.gen(function* () {
+      const keyOf = SshKey("StrangerKey", { name: `${TEST_PREFIX}remote-stranger-key` });
+      const key = yield* stack.deploy(keyOf);
+      keys.stranger = key.sshKeyId;
+      const error = yield* failure(
+        stack.deploy(
+          Effect.all([
+            keyOf,
+            Server("Edge", { name: NAME, ipAddress: remote.address, sshKeyId: key.sshKeyId }),
+          ]),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "authentication" });
+      const own = (yield* recordedRegistration(stack))!;
+      expect(
+        (yield* ServerApi.rows()).filter((row) => row.description === own.description),
+      ).toEqual([expect.objectContaining({ serverId: own.serverId, sshKeyId: key.sshKeyId })]);
+    }).pipe(
+      Effect.ensuring(
+        removeOwnUnreachable(
+          stack,
+          (row) => keys.stranger !== undefined && row.sshKeyId === keys.stranger,
+        ).pipe(Effect.ignore),
       ),
     );
-    expect(error).toMatchObject({
-      _tag: "Dokploy.ServerNotVerified",
-      reason: "authentication",
-      registration: "removed",
-    });
-    expect(yield* named).toEqual([]);
-  }).pipe(Effect.ensuring(removeNamed.pipe(Effect.ignore))),
+  }),
 );

@@ -1,53 +1,103 @@
 import { expect } from "@effect/vitest";
+import * as State from "alchemy/State";
 import { Effect } from "effect";
 import * as ServerApi from "../../src/api/server.ts";
 import { Server } from "../../src/Server.ts";
 import { SshKey } from "../../src/SshKey.ts";
-import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
+import {
+  failure,
+  guardResolvedCredentials,
+  liveTest,
+  stateKey,
+  TEST_PREFIX,
+  type StackName,
+} from "./helpers.ts";
 
 const { test } = liveTest();
 
-const NAME = `${TEST_PREFIX}server`;
+const HOST = "alchemy-test-server.invalid";
 
-/** The server rows named as this test names its own. */
-const named = Effect.map(ServerApi.rows(), (rows) => rows.filter((row) => row.name === NAME));
+/** The id and create token the state row of `Edge` records, once it has both. */
+const recordedRegistration = (stack: StackName) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const row = yield* state.get(stateKey(stack, "Edge"));
+    const attr = (row !== undefined && "attr" in row ? row.attr : undefined) as
+      | { readonly serverId?: unknown; readonly attempt?: unknown }
+      | undefined;
+    return typeof attr?.serverId === "string" && typeof attr.attempt === "string"
+      ? { serverId: attr.serverId, description: `alchemy-create-attempt/v1/${attr.attempt}` }
+      : undefined;
+  });
 
-/** Remove the rows a failure left; a passing test leaves none. */
-const removeNamed = Effect.flatMap(named, (rows) =>
-  Effect.forEach(rows, (row) =>
-    ServerApi.remove(row.serverId).pipe(
+/**
+ * Remove the server this run registered: the id its state records, while
+ * the row still holds this run's create token and the unroutable address,
+ * so Dokploy's removal reaches no host.
+ */
+const removeOwn = (stack: StackName) =>
+  Effect.gen(function* () {
+    const own = yield* recordedRegistration(stack);
+    if (own === undefined) return;
+    const row = (yield* ServerApi.rows()).find((item) => item.serverId === own.serverId);
+    if (row?.description !== own.description || row.ipAddress !== HOST) return;
+    yield* ServerApi.remove(own.serverId).pipe(
       Effect.catchTag("Dokploy.ServerNotFound", () => Effect.void),
-    ),
-  ),
-);
+    );
+  });
 
 // Dokploy does not contact the host when it registers a server, so a
 // registration at an address that cannot resolve is safe on the test
-// instance. Its check then fails over SSH, and the provider removes the row
-// it made.
-test.provider("removes a registration whose host cannot be reached", (stack) =>
+// instance. Its check then fails over SSH, and the provider keeps the row.
+test.provider("keeps a registration whose host cannot be reached, and checks it again", (stack) =>
   Effect.gen(function* () {
     yield* guardResolvedCredentials;
-    const keyOf = SshKey("ServerKey", { name: `${TEST_PREFIX}server-key` });
-    const key = yield* stack.deploy(keyOf);
-    const error = yield* failure(
-      stack.deploy(
+    // Cleanup starts only once the guard passed, and only for this run's row.
+    yield* Effect.gen(function* () {
+      const keyOf = SshKey("ServerKey", { name: `${TEST_PREFIX}server-key` });
+      const key = yield* stack.deploy(keyOf);
+      const declare = () =>
         Effect.all([
           keyOf,
           Server("Edge", {
-            name: NAME,
-            ipAddress: "alchemy-test-server.invalid",
+            name: `${TEST_PREFIX}server`,
+            ipAddress: HOST,
             sshKeyId: key.sshKeyId,
+            dockerCleanup: true,
           }),
-        ]),
-      ),
-    );
-    expect(error).toMatchObject({
-      _tag: "Dokploy.ServerNotVerified",
-      reason: "connection",
-      missing: [],
-      registration: "removed",
-    });
-    expect(yield* named).toEqual([]);
-  }).pipe(Effect.ensuring(removeNamed.pipe(Effect.ignore))),
+        ]);
+      const error = yield* failure(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerNotVerified",
+        reason: "connection",
+        missing: [],
+      });
+      const own = (yield* recordedRegistration(stack))!;
+      expect(own).toBeDefined();
+      const holding = Effect.map(ServerApi.rows(), (rows) =>
+        rows.filter((row) => row.description === own.description),
+      );
+      // Kept with cleanup off, since the host never passed.
+      expect(yield* holding).toEqual([
+        expect.objectContaining({
+          serverId: own.serverId,
+          ipAddress: HOST,
+          serverType: "deploy",
+          enableDockerCleanup: false,
+        }),
+      ]);
+
+      // The next deploy checks the same registration and makes no other.
+      const again = yield* failure(stack.deploy(declare()));
+      expect(again).toMatchObject({
+        _tag: "Dokploy.ServerNotVerified",
+        serverId: own.serverId,
+        reason: "connection",
+      });
+      expect((yield* holding).map((row) => row.serverId)).toEqual([own.serverId]);
+
+      yield* removeOwn(stack);
+      expect(yield* holding).toEqual([]);
+    }).pipe(Effect.ensuring(removeOwn(stack).pipe(Effect.ignore)));
+  }),
 );
