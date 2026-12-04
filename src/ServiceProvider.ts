@@ -9,7 +9,6 @@ import * as ApplicationApi from "./api/application.ts";
 import type { Service as SwarmService } from "./api/docker.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
-import * as ProjectApi from "./api/project.ts";
 import { environmentApplications } from "./Application.ts";
 import { refuseBindingCycles } from "./internal/Connect.ts";
 import type { DokployReadError } from "./internal/Deploy.ts";
@@ -27,6 +26,7 @@ import {
   findDetail,
   findIntent,
   intentName,
+  managedServices,
   markCreated,
   newCreateIntent,
   readOwned,
@@ -58,7 +58,7 @@ import {
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
-import { decodeServiceMarker, markerLabel } from "./internal/WorkloadMarker.ts";
+import { decodeServiceMarker } from "./internal/WorkloadMarker.ts";
 import {
   ServiceInvalidProps,
   ServicePlanBuild,
@@ -537,23 +537,15 @@ export const ServiceProvider = () =>
         list: Effect.fn(function* () {
           const stamp = yield* (yield* Target).bind();
           yield* checkNukeOrigin(stamp);
-          const environments = (yield* ProjectApi.all()).flatMap((project) => project.environments);
-          const entries = (yield* Effect.forEach(environments, (environment) =>
-            environmentApplications(environment.environmentId),
-          )).flat();
-          const found = yield* Effect.forEach(entries, (entry) => findDetail(entry.applicationId));
-          return found.flatMap((live) => {
-            const value = live === undefined ? undefined : markerLabel(live.labelsSwarm);
-            const marker = value === undefined ? undefined : decodeServiceMarker(value);
-            if (live === undefined || marker?.projectId !== live.applicationId) return [];
+          return (yield* managedServices()).map(({ live, markerValue }) => {
             const record: ServiceRecord & { readonly applicationId: string } = {
               applicationId: live.applicationId,
               appName: live.appName,
               environmentId: live.environmentId,
               target: stamp,
-              markerValue: value,
+              markerValue,
             };
-            return [record as unknown as ServiceAttributes];
+            return record as unknown as ServiceAttributes;
           });
         }),
 

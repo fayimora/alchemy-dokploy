@@ -458,7 +458,15 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
           })
         : refusal("environment.one", 404, "Environment not found"),
     "project.one": () =>
-      ok({ environments: [{ environmentId: ENVIRONMENT_ID, [engine]: entries() }] }),
+      ok({
+        environments: [
+          {
+            environmentId: ENVIRONMENT_ID,
+            ...Object.fromEntries(WORKLOAD_LISTS.map((list) => [list, []])),
+            [engine]: entries(),
+          },
+        ],
+      }),
     "project.all": () =>
       ok([
         {

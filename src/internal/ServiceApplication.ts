@@ -4,6 +4,7 @@ import * as ApplicationApi from "../api/application.ts";
 import type { ServiceDetail } from "../api/application.ts";
 import { BUNDLE_LABEL } from "../api/docker.ts";
 import * as PatchApi from "../api/patch.ts";
+import * as ProjectApi from "../api/project.ts";
 import {
   appNameBase,
   awaitTasksGone,
@@ -198,6 +199,28 @@ export const findDetail = (applicationId: string) =>
   ApplicationApi.serviceDetail(applicationId).pipe(
     Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
   );
+
+/**
+ * Every application a Service created on the bound target, from any stack
+ * and stage: those whose label is a Service marker naming the
+ * application's own id. Fails, rather than return a partial list, when any
+ * read fails.
+ */
+export const managedServices = Effect.fn(function* () {
+  const environments = (yield* ProjectApi.all()).flatMap((project) => project.environments);
+  const entries = (yield* Effect.forEach(environments, (environment) =>
+    environmentApplications(environment.environmentId),
+  )).flat();
+  const found = yield* Effect.forEach(entries, (entry) => findDetail(entry.applicationId));
+  return found.flatMap((live) => {
+    const value = live === undefined ? undefined : markerLabel(live.labelsSwarm);
+    const marker = value === undefined ? undefined : decodeServiceMarker(value);
+    if (live === undefined || value === undefined || marker?.projectId !== live.applicationId) {
+      return [];
+    }
+    return [{ live, markerValue: value }];
+  });
+});
 
 /** The rows of the intent's environment that hold its name and a generated `appName` of its base. */
 const intentRows = (intent: ServiceCreateIntent) =>

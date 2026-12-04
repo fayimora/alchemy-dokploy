@@ -37,6 +37,7 @@ import {
   DatabaseRenameUnsupported,
   DatabaseReplacementRefused,
   DatabaseServiceLeft,
+  DatabaseServicesRemain,
   DatabaseSingleNodeRequired,
   DatabaseTypeChanged,
   DatabaseUnsupported,
@@ -64,6 +65,7 @@ import { confirmedExists, existsNow, ObjectGone } from "./Gone.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
 import { refuseRename } from "./Rename.ts";
+import { managedServices } from "./ServiceApplication.ts";
 import {
   beginReconcile,
   checkpointAttempt,
@@ -1303,6 +1305,17 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           }
           yield* checkWitness(kind, live, output.markerValue);
           witness = output.markerValue;
+          // Nuke orders only the Services it listed, so a Service it could
+          // not list may still use this database. A read that fails stops
+          // the delete too.
+          const services = yield* managedServices();
+          if (services.length > 0) {
+            return yield* new DatabaseServicesRemain({
+              engine: kind,
+              databaseId,
+              applicationIds: services.map(({ live }) => live.applicationId),
+            });
+          }
         } else if (
           output.markerValue !== undefined ||
           markerLabel(live.labelsSwarm) !== undefined

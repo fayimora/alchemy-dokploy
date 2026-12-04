@@ -32,6 +32,7 @@ import { combinedDokploy } from "./fakeBindings.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { fakePostgres } from "./fakePostgres.ts";
 import { fakeService } from "./fakeService.ts";
+import { noteTaker, providerOf } from "./providerHarness.ts";
 import { recordingLogger, recordingTracer, exported } from "./telemetry.ts";
 
 // ConnectPostgres driven by the Alchemy engine, with the Service and
@@ -699,6 +700,62 @@ describe("ConnectPostgres with the engine", () => {
         reason: "placement",
       });
       expect(writesSince(count)).toEqual([]);
+    }),
+  );
+
+  /** Delete the database as nuke does, with what its state row holds. */
+  const nukeDatabase = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      const row = yield* recorded(stack, "Db");
+      const provider = yield* providerOf<Postgres>("Dokploy.Postgres");
+      return yield* provider.delete({
+        id: "Db",
+        fqn: "Db",
+        instanceId: row.instanceId,
+        output: row.attr,
+        session: noteTaker().session,
+        force: true,
+        bindings: [],
+      } as never);
+    });
+
+  const removes = () => dokploy.sent().filter((call) => call.procedure === "postgres.remove");
+
+  test.provider("nukes no database while a Service remains on the target", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf()));
+      const error = yield* failureOf(nukeDatabase(stack));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseServicesRemain",
+        applicationIds: [[...service.rows.keys()][0]],
+      });
+      expect(removes()).toEqual([]);
+      expect(postgres.rows.size).toBe(1);
+    }),
+  );
+
+  test.provider("nukes no database while the Services cannot be read", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf()));
+      service.intercepts["application.one"] = () => refusal("application.one", 400, "down");
+      const error = yield* failureOf(nukeDatabase(stack));
+      expect(error._tag).toBe("Dokploy.RequestFailed");
+      expect(removes()).toEqual([]);
+      expect(postgres.rows.size).toBe(1);
+    }),
+  );
+
+  test.provider("nukes a database once no Service remains", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf()));
+      yield* timed(stack.deploy(Postgres("Db", dbProps())));
+      expect(service.rows.size).toBe(0);
+      yield* nukeDatabase(stack);
+      expect(removes()).toHaveLength(1);
+      expect(postgres.rows.size).toBe(0);
     }),
   );
 

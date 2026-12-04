@@ -485,6 +485,21 @@ export class DatabaseHasDependents extends Data.TaggedError("Dokploy.DatabaseHas
   }
 }
 
+/**
+ * Nuke would remove a database while a Service may still use it. Nuke may
+ * not order a Service it failed to list before the database, so a database
+ * goes only once no Service remains on the target.
+ */
+export class DatabaseServicesRemain extends Data.TaggedError("Dokploy.DatabaseServicesRemain")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly applicationIds: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `The ${this.engine} database ${this.databaseId} was not deleted: the target still has ${this.applicationIds.length} Service application(s) (${this.applicationIds.join(", ")}) that may use it. Destroy or nuke the Services first, then run again.`;
+  }
+}
+
 /** Dokploy answered the delete, but still lists the database. */
 export class DatabaseDeleteUnconfirmed extends Data.TaggedError(
   "Dokploy.DatabaseDeleteUnconfirmed",
