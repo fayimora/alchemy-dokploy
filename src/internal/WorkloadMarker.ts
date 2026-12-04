@@ -88,9 +88,28 @@ export const isServiceMarker = (value: string): boolean => value.startsWith(SERV
 export const serviceAttemptName = (base: string, token: string): string =>
   `${base} alchemy-attempt-${token}`;
 
-/** Whether `name` has the form of {@link serviceAttemptName}. */
-export const isServiceAttemptName = (name: string): boolean =>
-  /^[a-z0-9-]{1,48} alchemy-attempt-[0-9a-f]{32}$/.test(name);
+/** Whether `appName` is `base` with the six characters Dokploy appends. */
+export const matchesBase = (appName: string, base: string) =>
+  appName.length === base.length + 7 &&
+  appName.startsWith(`${base}-`) &&
+  /^[a-z0-9]{6}$/.test(appName.slice(base.length + 1));
+
+/**
+ * A {@link serviceAttemptName}: a generated name base, then a token that is
+ * a version 4 UUID without its dashes, as a Service create draws it.
+ */
+const SERVICE_ATTEMPT =
+  /^([a-z0-9-]{1,48}) alchemy-attempt-[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/;
+
+/**
+ * Whether a row's `name` and `appName` are those a Service create gives
+ * it: the name of {@link serviceAttemptName}, and `appName` its base with
+ * the six characters Dokploy appends.
+ */
+export const isServiceAttemptName = (name: string, appName: string): boolean => {
+  const base = SERVICE_ATTEMPT.exec(name)?.[1];
+  return base !== undefined && matchesBase(appName, base);
+};
 
 /**
  * The marker a Service writes on the application `id` it created:

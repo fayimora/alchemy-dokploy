@@ -4,11 +4,11 @@ import {
   checkProps,
   checkSupported,
   fingerprintOf,
-  matchesBase,
   rolloutCount,
   type ApplicationProps,
   type RolloutFingerprint,
 } from "../src/Application.ts";
+import { matchesBase } from "../src/internal/WorkloadMarker.ts";
 
 const props: ApplicationProps = {
   environmentId: "e1",

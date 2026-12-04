@@ -8,7 +8,7 @@ import type { DatabaseDetail, Engine } from "../api/database.ts";
 import * as DockerApi from "../api/docker.ts";
 import * as ProjectApi from "../api/project.ts";
 import * as VolumeBackupApi from "../api/volumeBackup.ts";
-import { appNameBase, matchesBase } from "../Application.ts";
+import { appNameBase } from "../Application.ts";
 import { keptOnDestroy } from "./Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./Claim.ts";
 import {
@@ -74,6 +74,7 @@ import {
 import { Target, type TargetStamp } from "./Target.ts";
 import {
   markerLabel,
+  matchesBase,
   readMarker,
   withMarker,
   withoutMarker,

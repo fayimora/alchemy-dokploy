@@ -2733,15 +2733,50 @@ describe("Application adoption", () => {
         owner: "a Dokploy Service whose create was interrupted",
       });
       expect(written(fake.calls)).toEqual({});
-      // Another name, or a row that carries a label, is no Service attempt.
-      for (const change of [
-        { name: `${listed.name}x` },
-        { name: "web alchemy-attempt-5f0c9e2a7b1d4c3e8a6f0b2d9c7e1a3" },
-      ]) {
-        const other = instance(routes(detail({ ...change, labelsSwarm: null, ports: [] })));
-        yield* reconcile(candidate, byId).pipe(provide(other));
-        expect(written(other.calls)).toEqual({ "application.update": 1 });
-      }
+      // The plan offers it to no one.
+      const attempt = detail({
+        name: listed.name,
+        appName: listed.appName,
+        labelsSwarm: null,
+        ports: [],
+      });
+      expect(yield* Effect.flip(read(byId, {}, instance(routes(attempt))))).toMatchObject({
+        _tag: "Dokploy.ApplicationOwnedElsewhere",
+        applicationId: "a1",
+      });
+      // Nor does the last read under the lock, when only it shows the row so.
+      const turned = instance({
+        ...routes(),
+        "application.one": () =>
+          ok(
+            (turned.calls["application.one"] ?? 0) > 1
+              ? attempt
+              : detail({ labelsSwarm: null, ports: [] }),
+          ),
+      });
+      expect(yield* Effect.flip(reconcile(candidate, byId).pipe(provide(turned)))).toMatchObject({
+        _tag: "Dokploy.ApplicationOwnedElsewhere",
+        applicationId: "a1",
+      });
+      expect(written(turned.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each([
+    ["another name", { name: "api alchemy-attempt-5f0c9e2a7b1d4c3e8a6f0b2d9c7e1a34x" }],
+    [
+      "a token that is no version 4 UUID",
+      { name: "web alchemy-attempt-5f0c9e2a7b1d0c3e8a6f0b2d9c7e1a34" },
+    ],
+    // A name of the form, and an appName its base did not make.
+    ["an unrelated appName", { name: "web alchemy-attempt-5f0c9e2a7b1d4c3e8a6f0b2d9c7e1a34" }],
+  ] as const)("adopts an unmarked row with a name like a Service create's and %s", ([, change]) =>
+    Effect.gen(function* () {
+      const live = detail({ ...change, labelsSwarm: null, ports: [] });
+      expect(yield* read(byId, {}, instance(routes(live)))).toMatchObject({ applicationId: "a1" });
+      const fake = instance(routes(live));
+      yield* reconcile(candidate, byId).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
     }),
   );
 

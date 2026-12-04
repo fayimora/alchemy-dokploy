@@ -9,7 +9,6 @@ import {
   awaitTasksGone,
   environmentApplications,
   findService,
-  matchesBase,
 } from "../Application.ts";
 import { dokployReads, drain, withApplicationLock } from "./Deploy.ts";
 import type { Owner } from "./ProjectMarker.ts";
@@ -17,6 +16,7 @@ import { Target, type TargetStamp } from "./Target.ts";
 import {
   decodeServiceMarker,
   markerLabel,
+  matchesBase,
   serviceAttemptName,
   serviceMarker,
   withMarker,

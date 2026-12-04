@@ -98,6 +98,7 @@ import {
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import {
   isServiceAttemptName,
+  matchesBase,
   MARKER_LABEL,
   markerLabel,
   readMarker,
@@ -1477,12 +1478,6 @@ export const appNameBase = Effect.fn(function* (id: string, instanceId: string) 
   return name.replaceAll(/[^a-z0-9-]/g, "-");
 });
 
-/** Whether `appName` is `base` with the six characters Dokploy appends. */
-export const matchesBase = (appName: string, base: string) =>
-  appName.length === base.length + 7 &&
-  appName.startsWith(`${base}-`) &&
-  /^[a-z0-9]{6}$/.test(appName.slice(base.length + 1));
-
 const findApplication = (applicationId: string) =>
   ApplicationApi.one(applicationId).pipe(
     Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
@@ -1898,6 +1893,21 @@ const readLive = (current: ApplicationAttributes, news: ApplicationProps) =>
       : Effect.succeed(live),
   );
 
+/**
+ * A Service's create leaves its row unmarked until a second write, and
+ * finds it again by its name and `appName`; claimed, the Service could not
+ * recover it.
+ */
+const refuseServiceAttempt = (live: ApplicationApi.ApplicationDetail) =>
+  markerLabel(live.labelsSwarm) === undefined && isServiceAttemptName(live.name, live.appName)
+    ? Effect.fail(
+        new ApplicationOwnedElsewhere({
+          applicationId: live.applicationId,
+          owner: "a Dokploy Service whose create was interrupted",
+        }),
+      )
+    : Effect.void;
+
 /** The first reconcile of an adoption: checks, then the label and nothing else. */
 const claim = Effect.fn(function* (input: Converge) {
   const { current, news, owner, stamp } = input;
@@ -1911,14 +1921,7 @@ const claim = Effect.fn(function* (input: Converge) {
       owner: reading.owner,
     });
   }
-  // A Service's create leaves its row unmarked until a second write, and
-  // finds it again by this name; claimed, the Service could not recover it.
-  if (markerLabel(live.labelsSwarm) === undefined && isServiceAttemptName(live.name)) {
-    return yield* new ApplicationOwnedElsewhere({
-      applicationId: live.applicationId,
-      owner: "a Dokploy Service whose create was interrupted",
-    });
-  }
+  yield* refuseServiceAttempt(live);
   if (news.env !== undefined) {
     const keys = droppedEnvKeys(live.env ?? Redacted.make(""), news.env);
     if (keys.length > 0) {
@@ -1974,6 +1977,7 @@ const claim = Effect.fn(function* (input: Converge) {
     // Dokploy replaces the whole map, so it is built from the latest read,
     // which must not hold a listed key either.
     const fresh = yield* guardWitness(live.applicationId, marker);
+    yield* refuseServiceAttempt(fresh);
     yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], fresh.labelsSwarm);
     yield* ApplicationApi.update({
       applicationId: live.applicationId,
@@ -2776,6 +2780,7 @@ export const ApplicationProvider = () =>
         // before it writes anything.
         const declared = yield* Effect.option(checkProps(olds));
         yield* checkSupported(live, false, Option.isSome(declared) ? [refsOf(declared.value)] : []);
+        yield* refuseServiceAttempt(live);
         return Unowned(toAttributes(live, unmanaged(stamp, true)));
       }
 
