@@ -446,7 +446,8 @@ describe("the packed package", () => {
     };
     run(["pack", "--pack-destination", packDir], repo);
     // A store on another file system cannot be hard linked, so pnpm would pick
-    // an empty one beside the consumer; copy from the usual store instead.
+    // an empty one beside the consumer; copy from the usual store instead. A
+    // fresh CI store lacks the registry metadata, so pnpm may fetch it.
     const store = dirname(run(["store", "path"], repo));
     for (const name of ["a", "b"]) {
       const consumer = temporaryDir(`service-consumer-${name}`);
@@ -474,7 +475,7 @@ describe("the packed package", () => {
       );
       copyFileSync(fixtureMain, join(consumer, "main.ts"));
       run(
-        ["install", "--offline", "--store-dir", store, "--package-import-method", "copy"],
+        ["install", "--prefer-offline", "--store-dir", store, "--package-import-method", "copy"],
         consumer,
       );
       consumers.push(consumer);
