@@ -1,16 +1,14 @@
 import { randomBytes } from "node:crypto";
-import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
 import { zipFiles } from "alchemy/Util/zip";
-import { Effect, Schedule, Schema } from "effect";
+import { Effect, Schedule } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DockerApi from "../../src/api/docker.ts";
-import { mutation, query } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import { apiClients } from "../../src/Providers.ts";
-import { guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
+import { guardResolvedCredentials, liveTest, removeBuiltImage, TEST_PREFIX } from "./helpers.ts";
 
 const { test } = liveTest({ providers: apiClients() });
 
@@ -57,34 +55,6 @@ const countingRequests = <A, E, R>(procedure: string, effect: Effect.Effect<A, E
       ),
     );
     return { result, sent };
-  });
-
-const ImageLine = Schema.Struct({
-  Repository: Schema.String,
-  Tag: Schema.String,
-  ID: Schema.String,
-});
-
-/**
- * Remove the image `<appName>:latest` the build tagged, and only that.
- * Docker refuses while the service's last container is still stopping,
- * so that is retried for a minute.
- */
-const removeBuiltImage = (appName: string) =>
-  Effect.gen(function* () {
-    const images = yield* Dokploy.dockerImage
-      .getDockerImages({})
-      .pipe(query("dockerImage.getImages", Schema.Array(ImageLine)));
-    const built = images.filter((line) => line.Repository === appName && line.Tag === "latest");
-    yield* Effect.forEach(built, (line) =>
-      Dokploy.dockerImage
-        .removeDockerImage({ repository: line.Repository, tag: line.Tag, id: line.ID })
-        .pipe(
-          mutation("dockerImage.removeImage", Schema.Unknown),
-          Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 30 }),
-        ),
-    );
-    return built.length;
   });
 
 test.provider(

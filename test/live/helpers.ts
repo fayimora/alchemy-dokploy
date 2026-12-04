@@ -16,7 +16,7 @@ import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as GitProviderApi from "../../src/api/gitProvider.ts";
 import * as NetworkApi from "../../src/api/network.ts";
 import * as NotificationApi from "../../src/api/notification.ts";
-import { mutation, whenNotFound } from "../../src/api/operation.ts";
+import { mutation, query, whenNotFound } from "../../src/api/operation.ts";
 import * as OrganizationApi from "../../src/api/organization.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as RegistryApi from "../../src/api/registry.ts";
@@ -323,6 +323,34 @@ const tagOf = (error: unknown): string =>
   typeof error === "object" && error !== null && "_tag" in error
     ? String(error._tag)
     : String(error);
+
+const ImageLine = Schema.Struct({
+  Repository: Schema.String,
+  Tag: Schema.String,
+  ID: Schema.String,
+});
+
+/**
+ * Remove the image `<appName>:latest` a build of the application tagged,
+ * and only that. Docker refuses while the service's last container is
+ * still stopping, so that is retried for a minute.
+ */
+export const removeBuiltImage = (appName: string) =>
+  Effect.gen(function* () {
+    const images = yield* Dokploy.dockerImage
+      .getDockerImages({})
+      .pipe(query("dockerImage.getImages", Schema.Array(ImageLine)));
+    const built = images.filter((line) => line.Repository === appName && line.Tag === "latest");
+    yield* Effect.forEach(built, (line) =>
+      Dokploy.dockerImage
+        .removeDockerImage({ repository: line.Repository, tag: line.Tag, id: line.ID })
+        .pipe(
+          mutation("dockerImage.removeImage", Schema.Unknown),
+          Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 30 }),
+        ),
+    );
+    return built.length;
+  });
 
 /**
  * What an effect failed or died with, or `undefined` on success. A destroy
