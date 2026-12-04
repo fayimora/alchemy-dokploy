@@ -508,24 +508,24 @@ const fixtureSample = (name: string) => fixtureReply(name).body as any;
 describe("docker reads for a Service", () => {
   it.effect("lists the running containers of the Swarm service by app name", () =>
     Effect.gen(function* () {
+      const reply = fixtureReply("runtime/identity/docker.getContainersByAppLabel.upload-2");
+      const [running] = reply.body as ReadonlyArray<{ containerId: string; name: string }>;
+      // The app name is the container name up to its task slot.
+      const appName = running!.name.slice(0, running!.name.indexOf("."));
       const asked: Array<Record<string, string>> = [];
       const fake = fakeDokploy({
         "docker.getContainersByAppLabel": (url) => {
           asked.push(Object.fromEntries(url.searchParams));
-          return fixtureReply("runtime/identity/docker.getContainersByAppLabel.upload-2");
+          return reply;
         },
       });
       const listed = yield* Effect.provide(
-        DockerApi.listRunningSwarmContainers("alchemy-test-runtime-identity-vvdq8p"),
+        DockerApi.listRunningSwarmContainers(appName),
         fake.layer,
       );
-      expect(asked).toEqual([{ appName: "alchemy-test-runtime-identity-vvdq8p", type: "swarm" }]);
+      expect(asked).toEqual([{ appName, type: "swarm" }]);
       expect(listed).toEqual([
-        {
-          containerId: "43f61a1f35f9",
-          name: "alchemy-test-runtime-identity-vvdq8p.1.8t7wpyaj44y9ke1684css4kl1",
-          state: "running",
-        },
+        { containerId: running!.containerId, name: running!.name, state: "running" },
       ]);
     }),
   );
