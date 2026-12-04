@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@effect/vitest";
-import { Effect, Schedule } from "effect";
+import { Effect, Layer, Schedule } from "effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DockerApi from "../../src/api/docker.ts";
@@ -12,15 +13,43 @@ import * as DomainApi from "../../src/api/domain.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import { Domain } from "../../src/Domain.ts";
 import { Environment } from "../../src/Environment.ts";
+import { serviceReads } from "../../src/internal/ServiceDeploy.ts";
 import { Project } from "../../src/Project.ts";
-import { guardResolvedCredentials, liveTest, removeBuiltImage, TEST_PREFIX } from "./helpers.ts";
+import { providers } from "../../src/Providers.ts";
+import { ServiceRolloutReads } from "../../src/ServiceProvider.ts";
+import {
+  cleanLedger,
+  type FixtureLedger,
+  guardResolvedCredentials,
+  liveTest,
+  openLedger,
+  TEST_PREFIX,
+} from "./helpers.ts";
 
-const { test } = liveTest();
+/** The ledger of the running test, which learns each application before its upload. */
+let ledger: FixtureLedger | undefined;
+
+const { test } = liveTest({
+  providers: providers().pipe(
+    Layer.provideMerge(
+      Layer.succeed(ServiceRolloutReads, {
+        ...serviceReads,
+        service: (query) =>
+          Effect.suspend(() => {
+            ledger?.add({
+              applications: [{ applicationId: query.applicationId, appName: query.appName }],
+            });
+            return serviceReads.service(query);
+          }),
+      }),
+    ),
+  ),
+});
 
 /** Traefik on the test instance, through the tunnel. */
 const TRAEFIK = { host: "127.0.0.1", port: 13080 };
 
-const fixture = join(dirname(fileURLToPath(import.meta.url)), "../fixtures/runtime-service");
+const fixture = join(dirname(fileURLToPath(import.meta.url)), "../fixtures/runtime-service-live");
 
 /** Write the version the fixture serves, in its git-ignored sibling module. */
 const setVersion = (version: string) =>
@@ -29,24 +58,31 @@ const setVersion = (version: string) =>
     `export const version = ${JSON.stringify(version)};\n`,
   );
 
-/** GET / through Traefik with `host` as the `Host` header, on a new connection. */
+/**
+ * GET / through Traefik with `host` as the `Host` header, on a new connection.
+ * The request is aborted when the effect is interrupted, so a timeout
+ * around it bounds it whatever the server sends.
+ */
 const traefikGet = (host: string) =>
   Effect.promise(
-    () =>
+    (signal) =>
       new Promise<{ readonly status: number; readonly body: string }>((resolve) => {
+        const failed = () => resolve({ status: -1, body: "" });
         const sent = request(
-          { ...TRAEFIK, path: "/", headers: { host }, agent: false, timeout: 5_000 },
+          { ...TRAEFIK, path: "/", headers: { host }, agent: false, timeout: 5_000, signal },
           (response) => {
             let body = "";
             response.setEncoding("utf8");
             response.on("data", (chunk: string) => {
               body += chunk;
             });
+            response.on("error", failed);
+            response.on("aborted", failed);
             response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
           },
         );
         sent.on("timeout", () => sent.destroy());
-        sent.on("error", () => resolve({ status: -1, body: "" }));
+        sent.on("error", failed);
         sent.end();
       }),
   );
@@ -54,15 +90,21 @@ const traefikGet = (host: string) =>
 /**
  * Poll Traefik until `host` answers `body`, or, with no body, until it no
  * longer routes; Traefik lags the container's health by several seconds.
+ * Each request has ten seconds, and the wait three minutes, by the wall clock.
  */
 const waitFor = (host: string, body: string | undefined) =>
   traefikGet(host).pipe(
+    Effect.timeoutOrElse({
+      duration: "10 seconds",
+      orElse: () => Effect.succeed({ status: -1, body: "" }),
+    }),
     Effect.flatMap((answer) =>
       (body === undefined ? answer.status === 404 : answer.status === 200 && answer.body === body)
         ? Effect.succeed(answer)
         : Effect.fail(answer),
     ),
-    Effect.retry({ schedule: Schedule.spaced("1 second"), times: 90 }),
+    Effect.retry({ schedule: Schedule.spaced("1 second") }),
+    Effect.timeout("3 minutes"),
     Effect.orDie,
   );
 
@@ -78,6 +120,24 @@ const running = (appName: string) =>
     );
   });
 
+/** The requests `effect` sends that upload code or start a deploy. */
+const countingRollouts = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const sent = { uploads: 0, deploys: 0 };
+    const result = yield* effect.pipe(
+      Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const procedure = new URL(url).pathname.split("/").at(-1);
+        if (procedure === "application.dropDeployment") sent.uploads += 1;
+        if (procedure === "application.deploy" || procedure === "application.redeploy") {
+          sent.deploys += 1;
+        }
+        return globalThis.fetch(input, init);
+      }),
+    );
+    return { result, sent };
+  });
+
 const seconds = (since: number) => ((Date.now() - since) / 1000).toFixed(1);
 
 test.provider(
@@ -90,7 +150,7 @@ test.provider(
       setVersion(`a-${suffix}`);
       // The entry imports the version module, so it is loaded once that exists.
       const { default: Api } = yield* Effect.promise(
-        () => import("../fixtures/runtime-service/main.ts"),
+        () => import("../fixtures/runtime-service-live/main.ts"),
       );
       const declaration = Effect.gen(function* () {
         const project = yield* Project("Project", { name: `${TEST_PREFIX}service-${suffix}` });
@@ -106,51 +166,67 @@ test.provider(
         });
         return { project, api, route };
       });
-      let appName: string | undefined;
+      // Written before anything is built; each upload is listed in it first.
+      const opened = yield* openLedger(`service-${suffix}`);
+      ledger = opened;
       yield* Effect.gen(function* () {
         let started = Date.now();
-        const first = yield* stack.deploy(declaration);
-        appName = first.api.appName;
-        const applicationId = first.api.applicationId;
+        const first = yield* countingRollouts(stack.deploy(declaration));
         yield* Effect.logInfo(`create and first rollout: ${seconds(started)} s`);
+        expect(first.sent).toEqual({ uploads: 1, deploys: 0 });
+        const { api } = first.result;
+        opened.add({ images: [api.imageId] });
+        const applicationId = api.applicationId;
+        // The upload listed its application before it was sent.
+        expect(statSync(opened.path).mode & 0o777).toBe(0o600);
+        expect(JSON.parse(readFileSync(opened.path, "utf8")).applications).toContainEqual({
+          applicationId,
+          appName: api.appName,
+        });
         started = Date.now();
         yield* waitFor(host, `version:a-${suffix}`);
         yield* Effect.logInfo(`first answer through Traefik: ${seconds(started)} s`);
-        const before = yield* running(first.api.appName);
-        expect(before).toEqual([{ id: expect.any(String), bundle: first.api.bundleHash }]);
+        const before = yield* running(api.appName);
+        expect(before).toEqual([{ id: expect.any(String), bundle: api.bundleHash }]);
         const rows = (yield* DeploymentApi.all(applicationId)).length;
         expect(rows).toBe(1);
 
-        // Unchanged: no upload, no new container.
-        expect((yield* stack.plan(declaration)).resources.Api?.action).toBe("noop");
+        // Unchanged: no upload, no deploy, no new container.
+        const plan = yield* countingRollouts(stack.plan(declaration));
+        expect(plan.result.resources.Api?.action).toBe("noop");
+        expect(plan.sent).toEqual({ uploads: 0, deploys: 0 });
         started = Date.now();
-        const again = yield* stack.deploy(declaration);
+        const again = yield* countingRollouts(stack.deploy(declaration));
         yield* Effect.logInfo(`unchanged deploy: ${seconds(started)} s`);
-        expect(again.api).toEqual(first.api);
+        expect(again.sent).toEqual({ uploads: 0, deploys: 0 });
+        expect(again.result.api).toEqual(api);
         expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows);
-        expect(yield* running(first.api.appName)).toEqual(before);
+        expect(yield* running(api.appName)).toEqual(before);
 
         // A new version: one upload, a new label, version B served.
         setVersion(`b-${suffix}`);
         expect((yield* stack.plan(declaration)).resources.Api?.action).toBe("update");
         started = Date.now();
-        const changed = yield* stack.deploy(declaration);
+        const changed = yield* countingRollouts(stack.deploy(declaration));
         yield* Effect.logInfo(`code change rollout: ${seconds(started)} s`);
-        expect(changed.api.applicationId).toBe(applicationId);
-        expect(changed.api.bundleHash).not.toBe(first.api.bundleHash);
+        expect(changed.sent).toEqual({ uploads: 1, deploys: 0 });
+        const next = changed.result.api;
+        opened.add({ images: [next.imageId] });
+        expect(next.applicationId).toBe(applicationId);
+        expect(next.bundleHash).not.toBe(api.bundleHash);
         expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows + 1);
-        const after = yield* running(first.api.appName);
-        expect(after).toEqual([{ id: expect.any(String), bundle: changed.api.bundleHash }]);
+        const after = yield* running(api.appName);
+        expect(after).toEqual([{ id: expect.any(String), bundle: next.bundleHash }]);
         expect(after[0]!.id).not.toBe(before[0]!.id);
         yield* waitFor(host, `version:b-${suffix}`);
-        expect(changed.route.domainId).toBe(first.route.domainId);
+        expect(changed.result.route.domainId).toBe(first.result.route.domainId);
 
         started = Date.now();
         yield* stack.destroy();
         yield* Effect.logInfo(`destroy: ${seconds(started)} s`);
         yield* waitFor(host, undefined);
         expect(
-          yield* DomainApi.one(first.route.domainId).pipe(
+          yield* DomainApi.one(first.result.route.domainId).pipe(
             Effect.catchTag("Dokploy.DomainNotFound", () => Effect.succeed("gone")),
           ),
         ).toBe("gone");
@@ -160,24 +236,27 @@ test.provider(
           ),
         ).toBe("gone");
         expect(
-          yield* ProjectApi.one(first.project.projectId).pipe(
+          yield* ProjectApi.one(first.result.project.projectId).pipe(
             Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.succeed("gone")),
           ),
         ).toBe("gone");
       }).pipe(
+        // The destroy gets its own five minutes, then the ledger's cleanup its own.
         Effect.ensuring(
-          Effect.suspend(() =>
-            appName === undefined
-              ? Effect.void
-              : stack.destroy().pipe(
-                  Effect.ignore,
-                  Effect.andThen(removeBuiltImage(appName)),
-                  Effect.tap((removed) => Effect.logInfo(`removed ${removed} built image`)),
-                  Effect.orDie,
-                ),
+          stack.destroy().pipe(
+            Effect.timeout("5 minutes"),
+            Effect.ignore,
+            Effect.andThen(cleanLedger(opened.path)),
+            Effect.tap((removed) => Effect.logInfo(`removed ${removed} built images`)),
+            Effect.ensuring(
+              Effect.sync(() => {
+                ledger = undefined;
+              }),
+            ),
+            Effect.orDie,
           ),
         ),
       );
     }),
-  { timeout: 600_000 },
+  { timeout: 900_000 },
 );
