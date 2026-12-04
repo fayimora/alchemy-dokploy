@@ -67,6 +67,29 @@ SSH_BASE_OPTS=(
 )
 SSH_OPTS=("${SSH_BASE_OPTS[@]}" -i "$SSH_KEY" -o UserKnownHostsFile="$KNOWN_HOSTS")
 
+# The remote test server: a bare VM that the test instance registers and sets
+# up over SSH, so that tests can deploy to a server other than the panel host.
+# It has its own operator key, and a second key pair that Dokploy connects with.
+REMOTE_DIR="$SERVER_DIR/remote"
+REMOTE_SSH_KEY="$REMOTE_DIR/id_ed25519"
+REMOTE_DOKPLOY_KEY="$REMOTE_DIR/dokploy_ed25519"
+REMOTE_KNOWN_HOSTS="$REMOTE_DIR/known_hosts"
+REMOTE_TUNNEL_SOCKET="$REMOTE_DIR/tunnel.sock"
+REMOTE_SSH_OPTS=("${SSH_BASE_OPTS[@]}" -i "$REMOTE_SSH_KEY" -o UserKnownHostsFile="$REMOTE_KNOWN_HOSTS")
+# What test/guard.ts checks before a remote test. It holds no key.
+REMOTE_RECORD="$ROOT/.alchemy/dokploy-$TEST_INSTANCE-remote.json"
+# The panel's record, written by test/bootstrap.ts.
+TARGET_RECORD="$ROOT/.alchemy/dokploy-$TEST_INSTANCE-target.json"
+REMOTE_NAME="dokploy-$TEST_INSTANCE-remote"
+# Set DOKPLOY_REMOTE_LOCATION or DOKPLOY_REMOTE_SERVER_TYPE when nbg1 has no
+# capacity for cx23. An existing server keeps its own.
+REMOTE_LOCATION="${DOKPLOY_REMOTE_LOCATION:-nbg1}"
+REMOTE_TYPE="${DOKPLOY_REMOTE_SERVER_TYPE:-cx23}"
+# The remote tunnel forwards the server's Traefik to this port, and the ports
+# the remote tests publish under their own numbers.
+REMOTE_TRAEFIK_PORT=33080
+REMOTE_TEST_PORTS=(33081 33082)
+
 die() {
   printf 'error: %s\n' "$*" >&2
   exit 1
@@ -149,4 +172,39 @@ hetzner_rebuild() {
     sleep 5
   done
   die "the rebuild did not finish in ten minutes"
+}
+
+# Run `alchemy $1` (deploy or destroy) on the remote server's stack. The
+# firewall lets SSH in from the CIDR $2, and from the CIDR $3 unless it is
+# empty. An existing server keeps its location and type, because changing
+# either would replace it.
+remote_stack() {
+  local location="$REMOTE_LOCATION" server_type="$REMOTE_TYPE" existing
+  existing="$(hetzner_get "servers?name=$REMOTE_NAME" | jq -c '.servers[0] // empty')"
+  if [ -n "$existing" ]; then
+    location="$(jq -r '.location.name // .datacenter.location.name' <<<"$existing")"
+    server_type="$(jq -r '.server_type.name' <<<"$existing")"
+    if [ "$location/$server_type" != "$REMOTE_LOCATION/$REMOTE_TYPE" ]; then
+      echo "$REMOTE_NAME keeps its location $location and type $server_type. Delete it to change them."
+    fi
+  fi
+  # The stack reads every value while it loads, even to destroy.
+  REMOTE_OPERATOR_PUBLIC_KEY="$(cat "$REMOTE_SSH_KEY.pub" 2>/dev/null || echo unused)" \
+    REMOTE_DOKPLOY_PUBLIC_KEY="$(cat "$REMOTE_DOKPLOY_KEY.pub" 2>/dev/null || echo unused)" \
+    REMOTE_SERVER_NAME="$REMOTE_NAME" \
+    REMOTE_SERVER_LOCATION="$location" \
+    REMOTE_SERVER_TYPE="$server_type" \
+    REMOTE_OPERATOR_CIDR="$2" \
+    REMOTE_PANEL_CIDR="$3" \
+    pnpm exec alchemy "$1" infra/remote.run.ts --stage "$STAGE" --yes --no-input
+}
+
+# The inbound rules of the firewalls applied to the server JSON $1, one line
+# per source: protocol, port and CIDR.
+inbound_rules() {
+  local id
+  for id in $(jq -r '.public_net.firewalls[] | select(.status == "applied") | .id' <<<"$1"); do
+    hetzner_get "firewalls/$id" |
+      jq -r '.firewall.rules[] | select(.direction == "in") | "\(.protocol) \(.port // "any") \(.source_ips[])"'
+  done
 }
