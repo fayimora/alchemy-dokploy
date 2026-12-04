@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
@@ -20,11 +18,9 @@ import {
   removeDatabase,
   TEST_PREFIX,
 } from "./helpers.ts";
-import { gone, seconds, setVersion, waitFor } from "./serviceRoute.ts";
+import { gone, seconds, waitFor } from "./serviceRoute.ts";
 
 const { test } = liveTest();
-
-const fixture = join(dirname(fileURLToPath(import.meta.url)), "../fixtures/runtime-bindings");
 
 const password = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
@@ -38,7 +34,6 @@ test.provider(
       yield* guardResolvedCredentials;
       const suffix = randomUUID().slice(0, 8);
       const host = `${TEST_PREFIX}${suffix}.invalid`;
-      setVersion(fixture, `a-${suffix}`);
       const { default: Api } = yield* Effect.promise(
         () => import("../fixtures/runtime-bindings/engines.ts"),
       );

@@ -702,10 +702,15 @@ describe("a Dokploy.Service program with database bindings", () => {
   });
 
   it("bundles the drivers the live fixtures import, and logs in only where a server answers", async () => {
-    writeFileSync(
-      join(repo, "test/fixtures/runtime-bindings/version.ts"),
-      'export const version = "offline";\n',
+    // A copy of the Postgres entry with its own version module, so a live
+    // test writing the fixture's version runs alongside this one.
+    const offline = mkdtempSync(join(repo, "test/fixtures/runtime-bindings-offline-"));
+    temporaryDirs.push(offline);
+    copyFileSync(
+      join(repo, "test/fixtures/runtime-bindings/postgres.ts"),
+      join(offline, "postgres.ts"),
     );
+    writeFileSync(join(offline, "version.ts"), 'export const version = "offline";\n');
     // A Redis that accepts exactly `AUTH default p` and `PING`, framed as RESP.
     const redis = createServer((socket) => {
       const expected = "*3\r\n$4\r\nAUTH\r\n$7\r\ndefault\r\n$1\r\np\r\n*1\r\n$4\r\nPING\r\n";
@@ -721,12 +726,12 @@ describe("a Dokploy.Service program with database bindings", () => {
     // Nothing listens on port 1, so every other login fails fast.
     const cases = [
       [
-        "postgres.ts",
+        join(offline, "postgres.ts"),
         { DOKPLOY_POSTGRES_ORDERS_URL: "postgresql://u:p@127.0.0.1:1/d" },
         "postgres:false version:offline",
       ],
       [
-        "engines.ts",
+        join(repo, "test/fixtures/runtime-bindings/engines.ts"),
         {
           DOKPLOY_MYSQL_SHOP_URL: "mysql://u:p@127.0.0.1:1/d",
           DOKPLOY_MONGO_DOCS_URL:
@@ -737,7 +742,7 @@ describe("a Dokploy.Service program with database bindings", () => {
       ],
     ] as const;
     for (const [main, urls, body] of cases) {
-      const built = await build(join(repo, "test/fixtures/runtime-bindings", main));
+      const built = await build(main);
       const { dir } = await installImage(built);
       const port = await freePort();
       const { FIXTURE_GREETING: _, ...env } = runtimeEnv(port, "unused");

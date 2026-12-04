@@ -13,3 +13,5 @@ mise.local.toml
 
 # Version modules the Service tests write beside their fixture entry.
 test/fixtures/*/version.ts
+# The offline copy of a live fixture entry, made and removed by its test.
+test/fixtures/runtime-bindings-offline-*/
