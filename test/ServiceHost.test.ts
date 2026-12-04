@@ -91,8 +91,17 @@ describe("the Service runtime context", () => {
       );
       const later = yield* defectOf(evaluated(ctx.env.LATER));
       expect(later).toMatchObject({ key: "LATER", reason: "nested-redacted" });
-      // A whole Redacted value is still taken.
+      // A secret inside a whole Redacted value is refused too, written or evaluated.
+      const wrapped = Redacted.make({ password: Redacted.make("canary-4") });
+      const outer = yield* defectOf(ctx.set("OUTER", Output.literal(wrapped)));
+      expect(outer).toMatchObject({ key: "OUTER", reason: "nested-redacted" });
+      expect(String(outer)).not.toContain("canary-4");
+      yield* ctx.set("OUTER_LATER", Output.literal(wrapped).pipe(Output.map((v) => v)));
+      const outerLater = yield* defectOf(evaluated(ctx.env.OUTER_LATER));
+      expect(outerLater).toMatchObject({ key: "OUTER_LATER", reason: "nested-redacted" });
+      // A whole Redacted value with nothing Redacted inside is still taken.
       expect(yield* ctx.set("WHOLE", Output.literal(Redacted.make({ a: 1 })))).toBe("WHOLE");
+      expect(yield* ctx.set("SECRET", Output.literal(Redacted.make("canary-5")))).toBe("SECRET");
     }),
   );
 

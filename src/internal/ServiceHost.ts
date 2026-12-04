@@ -70,12 +70,21 @@ export const envKeyRefusal = (key: string): ServiceEnvRefusal | undefined => {
 const literalOf = (output: Output.Output): { readonly value: unknown } | undefined =>
   Output.isLiteralExpr(output) ? { value: output.value } : undefined;
 
-/** Whether a Redacted value sits anywhere inside `value`, below its top. */
-const holdsRedacted = (value: unknown): boolean =>
+/** Whether a Redacted value sits anywhere inside `value`, a plain value. */
+const containsRedacted = (value: unknown): boolean =>
   typeof value === "object" &&
   value !== null &&
-  !Redacted.isRedacted(value) &&
-  Object.values(value).some((field) => Redacted.isRedacted(field) || holdsRedacted(field));
+  Object.values(value).some((field) => Redacted.isRedacted(field) || containsRedacted(field));
+
+/**
+ * Whether a Redacted value sits anywhere inside `value`, below its top: in
+ * its fields or, for a Redacted top, in the payload it wraps. The payload
+ * is only inspected, never printed.
+ */
+const holdsRedacted = (value: unknown): boolean => {
+  const payload = Redacted.isRedacted(value) ? Redacted.value(value) : value;
+  return Redacted.isRedacted(payload) || containsRedacted(payload);
+};
 
 /** Pack a config read's value as {@link packEnvValueKeepRedacted} does, refusing a nested secret. */
 const packCapture = (key: string) => (value: unknown) => {
