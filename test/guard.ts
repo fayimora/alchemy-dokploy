@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as Data from "effect/Data";
+import { testInstance } from "./instance.ts";
 
 /**
  * The record the bootstrap writes for the one disposable Dokploy instance the
@@ -20,7 +21,7 @@ export interface TargetRecord {
   readonly createdAt: string;
 }
 
-export const TARGET_RECORD_PATH = ".alchemy/dokploy-test-target.json";
+export const TARGET_RECORD_PATH = testInstance().targetRecordPath;
 
 /** Raised when the credentials in use do not point at the recorded test instance. */
 export class TestTargetRefused extends Data.TaggedError("TestTargetRefused")<{

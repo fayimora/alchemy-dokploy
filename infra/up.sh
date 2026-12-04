@@ -18,6 +18,7 @@ my_ip="$(curl -4fsS --max-time 10 https://api.ipify.org)"
 
 echo "==> Deploying the server and its firewall (allowing $my_ip only)"
 TEST_SERVER_SSH_PUBLIC_KEY="$(cat "$SSH_KEY.pub")" \
+  TEST_SERVER_NAME="$SERVER_NAME" \
   TEST_SERVER_ALLOWED_CIDRS="$my_ip/32" \
   pnpm exec alchemy deploy infra/alchemy.run.ts --stage "$STAGE" --yes --no-input
 

@@ -10,6 +10,7 @@ lib/
 .env
 .env.*
 mise.local.toml
+mise.*.local.toml
 
 # Version modules the Service tests write beside their fixture entry.
 test/fixtures/*/version.ts

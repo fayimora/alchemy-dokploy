@@ -4,10 +4,14 @@
  * It creates the first user (the owner), puts a random marker in the
  * organization's name, creates an API key, and writes:
  *
- * - `.alchemy/dokploy-test-admin.json`: the owner's made-up login
- * - `.alchemy/dokploy-test-target.json`: the record test/guard.ts checks
- * - `DOKPLOY_URL` and `DOKPLOY_API_KEY` in `mise.local.toml`, or in the file
- *   named by `DOKPLOY_BOOTSTRAP_ENV_FILE`
+ * - `.alchemy/dokploy-<instance>-admin.json`: the owner's made-up login
+ * - `.alchemy/dokploy-<instance>-target.json`: the record test/guard.ts checks
+ * - `DOKPLOY_URL` and `DOKPLOY_API_KEY` in `mise.local.toml` (or `mise.<instance>.local.toml`
+ *   for an instance other than `test`), or in the file named by
+ *   `DOKPLOY_BOOTSTRAP_ENV_FILE`
+ *
+ * The instance is `test` unless `DOKPLOY_TEST_INSTANCE` names another, see
+ * test/instance.ts.
  *
  * Run it again at any time. It does nothing if the instance is already set
  * up, and it stops if the instance has an owner it did not create.
@@ -23,12 +27,15 @@ import {
   TestTargetRefused,
   type TargetRecord,
 } from "./guard.ts";
+import { testInstance } from "./instance.ts";
 
-const ADMIN_PATH = ".alchemy/dokploy-test-admin.json";
-const MISE_LOCAL = "mise.local.toml";
-const KNOWN_HOSTS = ".alchemy/test-server/known_hosts";
+const instance = testInstance();
+const ADMIN_PATH = instance.adminPath;
+const MISE_LOCAL = instance.miseLocal;
+const KNOWN_HOSTS = `${instance.serverDir}/known_hosts`;
 
-const base = new URL(process.env.DOKPLOY_BOOTSTRAP_URL ?? "http://127.0.0.1:13000").origin;
+const base = new URL(process.env.DOKPLOY_BOOTSTRAP_URL ?? `http://127.0.0.1:${instance.panelPort}`)
+  .origin;
 const envFile = process.env.DOKPLOY_BOOTSTRAP_ENV_FILE;
 
 const say = (message: string) => console.log(`bootstrap: ${message}`);

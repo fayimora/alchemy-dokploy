@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Open, close or check the SSH tunnel to the Dokploy panel.
 # The panel is then at http://127.0.0.1:13000 on this machine, and Traefik,
-# which serves deployed apps, at http://127.0.0.1:13080. The ports the live
+# which serves deployed apps, at http://127.0.0.1:13080 (23000 and 23080 for
+# the spare server, DOKPLOY_TEST_INSTANCE=spare). The ports the live
 # tests publish (TEST_PORTS in lib.sh) are forwarded under the same numbers.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

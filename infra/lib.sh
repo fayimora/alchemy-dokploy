@@ -4,26 +4,42 @@
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # Everything here is local to this machine and gitignored.
-SERVER_DIR="$ROOT/.alchemy/test-server"
+TEST_INSTANCE="${DOKPLOY_TEST_INSTANCE:-test}"
+case "$TEST_INSTANCE" in
+  # The usual test server.
+  test) SERVER_DIR="$ROOT/.alchemy/test-server" PANEL_PORT=13000 TRAEFIK_PORT=13080 ;;
+  # A second server for tests that can break an instance: panel, Traefik,
+  # monitoring, server security.
+  spare) SERVER_DIR="$ROOT/.alchemy/test-server-spare" PANEL_PORT=23000 TRAEFIK_PORT=23080 ;;
+  *)
+    printf 'error: DOKPLOY_TEST_INSTANCE must be test or spare, not %s\n' "$TEST_INSTANCE" >&2
+    exit 1
+    ;;
+esac
 SSH_KEY="$SERVER_DIR/id_ed25519"
 KNOWN_HOSTS="$SERVER_DIR/known_hosts"
 HOST_FILE="$SERVER_DIR/host"
 SERVER_ID_FILE="$SERVER_DIR/server-id"
 TUNNEL_SOCKET="$SERVER_DIR/tunnel.sock"
 
-SERVER_NAME="dokploy-test"
-STAGE="test"
+SERVER_NAME="dokploy-$TEST_INSTANCE"
+STAGE="$TEST_INSTANCE"
 
 # Port 3000 on this machine may be taken, so the tunnel uses another one.
-TUNNEL_PORT="${DOKPLOY_TUNNEL_PORT:-13000}"
+TUNNEL_PORT="${DOKPLOY_TUNNEL_PORT:-$PANEL_PORT}"
 
 # Traefik serves deployed apps on the server's port 80, which the firewall
 # keeps closed, so the tunnel forwards it too.
-TRAEFIK_TUNNEL_PORT="${DOKPLOY_TRAEFIK_TUNNEL_PORT:-13080}"
+TRAEFIK_TUNNEL_PORT="${DOKPLOY_TRAEFIK_TUNNEL_PORT:-$TRAEFIK_PORT}"
 
 # Ports the live tests publish on the server. Each is forwarded under the
 # same number, so a test reaches a published port at 127.0.0.1:<port>.
-TEST_PORTS=(30080 30081 30082 30083)
+# The spare server forwards none, so both tunnels can be open at once.
+if [ "$TEST_INSTANCE" = test ]; then
+  TEST_PORTS=(30080 30081 30082 30083)
+else
+  TEST_PORTS=()
+fi
 
 # The Dokploy version to install, and the SHA-256 of the installer script that
 # was read before it was first run. If dokploy.com serves a different script,

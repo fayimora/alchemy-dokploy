@@ -11,6 +11,7 @@ fi
 
 # The stack still reads these two values while it loads, even to destroy.
 TEST_SERVER_SSH_PUBLIC_KEY="$(cat "$SSH_KEY.pub" 2>/dev/null || echo unused)" \
+  TEST_SERVER_NAME="$SERVER_NAME" \
   TEST_SERVER_ALLOWED_CIDRS="127.0.0.1/32" \
   pnpm exec alchemy destroy infra/alchemy.run.ts --stage "$STAGE" --yes --no-input
 

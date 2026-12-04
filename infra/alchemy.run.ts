@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 /**
  * The disposable Hetzner server that hosts the test Dokploy instance.
  *
- * Deploy it with `infra/up.sh`, which supplies the two variables below. The
+ * Deploy it with `infra/up.sh`, which supplies the variables below. The
  * firewall is attached in the same request that creates the server, so the
  * server is never reachable without it.
  */
@@ -18,6 +18,7 @@ export default Alchemy.Stack(
   },
   Effect.gen(function* () {
     const publicKey = yield* Config.String("TEST_SERVER_SSH_PUBLIC_KEY");
+    const name = yield* Config.String("TEST_SERVER_NAME").pipe(Config.withDefault("dokploy-test"));
     const allowedCidrs = (yield* Config.String("TEST_SERVER_ALLOWED_CIDRS"))
       .split(",")
       .map((cidr) => cidr.trim())
@@ -39,7 +40,7 @@ export default Alchemy.Stack(
     });
 
     const server = yield* Hetzner.Server("Server", {
-      name: "dokploy-test",
+      name,
       serverType: "cx33",
       image: "ubuntu-24.04",
       location: "nbg1",
