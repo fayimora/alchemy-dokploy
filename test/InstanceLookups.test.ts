@@ -1,7 +1,10 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
 import type { ProviderService } from "alchemy/Provider";
+import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Layer, Logger, References } from "effect";
 import {
   InstancePanelSettings,
@@ -41,6 +44,7 @@ const SERVICE_ENV = "alchemy-test-service-env-canary-3c0a";
 const PREVIOUS_ENV = "alchemy-test-previous-env-canary-91d7";
 const METRICS_TOKEN = "alchemy-test-metrics-token-canary-e24b";
 const METRICS_CALLBACK = "alchemy-test-metrics-callback-canary-58f6";
+const TRANSPORT = "alchemy-test-transport-canary-d07c";
 const MARKERS = [
   SSH,
   EMAIL,
@@ -51,6 +55,7 @@ const MARKERS = [
   PREVIOUS_ENV,
   METRICS_TOKEN,
   METRICS_CALLBACK,
+  TRANSPORT,
 ];
 
 const expectNoMarker = (text: string) => {
@@ -297,8 +302,14 @@ const trail = (kind: Kind) =>
       Layer.succeed(References.MinimumLogLevel, "Debug"),
       yield* telemetryDebug,
     );
+    // The SDK retries a failed connection after a delay, which the test
+    // clock never reaches, so every call gets one attempt.
     const exit = yield* Effect.exit(
-      lookup(kind).pipe(Effect.withTracer(traced.tracer), Effect.provide(debug)),
+      lookup(kind).pipe(
+        Dokploy.Retry.none,
+        Effect.withTracer(traced.tracer),
+        Effect.provide(debug),
+      ),
     );
     const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
     const text = [
@@ -675,6 +686,19 @@ describe("MonitoringConfiguration", () => {
     }),
   );
 
+  it.effect("fails when the settings row is not the one the target was resolved from", () =>
+    Effect.gen(function* () {
+      reset({
+        ...WITH_SECRETS,
+        "settings.getWebServerSettings": inTurn(ok(row()), ok(row({ id: "instance-2" }))),
+      });
+      const error = yield* Effect.flip(run("MonitoringConfiguration"));
+      expect(error).toMatchObject({ _tag: "Dokploy.TargetMismatch", part: "instanceId" });
+      // No Docker read is sent for another instance's row.
+      expect(fake.calls["docker.getConfig"]).toBeUndefined();
+    }),
+  );
+
   it.effect("fails as a refused read when the key may not read Docker", () =>
     Effect.gen(function* () {
       reset({ "docker.getServiceContainersByAppName": { status: 403, body: { message: "no" } } });
@@ -688,105 +712,259 @@ describe("MonitoringConfiguration", () => {
   );
 });
 
-describe("instance lookups and secrets", () => {
-  const cases: ReadonlyArray<{
-    readonly kind: Kind;
-    readonly malformed: Record<string, Route>;
-    readonly failed: Record<string, Route>;
-  }> = [
+/** The answers to read Traefik as a Swarm service with a running task. */
+const TRAEFIK_AS_SERVICE: Record<string, Route> = {
+  "docker.getConfig": inspects({
+    "dokploy-traefik": traefikService,
+    "dokploy-monitoring": monitoringService,
+  }),
+  "docker.getServiceContainersByAppName": (url) =>
+    ok([task(`${url.searchParams.get("appName")}.1`, "Running 2 minutes ago")]),
+};
+
+/** Every secret-bearing answer at once: the row, Traefik's container and the monitoring service. */
+const WITH_SECRETS: Record<string, Route> = {
+  "docker.getConfig": inspects({
+    "dokploy-traefik": traefikContainer,
+    "dokploy-monitoring": monitoringService,
+  }),
+  "docker.getServiceContainersByAppName": ok([
+    task("dokploy-monitoring.1", "Running 2 minutes ago"),
+  ]),
+};
+
+/** An inspection whose shape the lookups do not read, env and previous env included. */
+const malformedService = (name: string) => ({
+  ...swarmService(name, "image:v1", serviceEnv([`METRICS_CONFIG={"token":"${METRICS_TOKEN}"}`])),
+  Version: { Index: `${SERVICE_ENV}` },
+});
+
+/** A connection that fails, with a marker two causes down. */
+const unreachable = (): Reply => ({
+  status: 0,
+  body: null,
+  unreachable: new Error("socket closed", { cause: new Error(`peer sent ${TRANSPORT}`) }),
+});
+
+/** The second settings read, after the target's own. */
+const secondRow = (reply: Reply): Route => inTurn(ok(row()), reply);
+
+type Outcome = "Success" | "Dokploy.UnexpectedResponse" | "Dokploy.RequestFailed";
+
+const SCENARIOS: Record<
+  Kind,
+  ReadonlyArray<{
+    readonly name: string;
+    readonly routes: Record<string, Route>;
+    readonly outcome: Outcome;
+  }>
+> = {
+  InstancePanelSettings: [
+    { name: "a successful read", routes: {}, outcome: "Success" },
     {
-      kind: "InstancePanelSettings",
-      malformed: {
-        "settings.getWebServerSettings": inTurn(ok(row()), ok(row({ https: TOKEN }))),
-      },
-      failed: {
-        "settings.getWebServerSettings": inTurn(
-          ok(row()),
+      name: "a malformed settings row",
+      routes: { "settings.getWebServerSettings": ok(row({ https: "yes" })) },
+      outcome: "Dokploy.UnexpectedResponse",
+    },
+    {
+      name: "a refused settings read",
+      routes: {
+        "settings.getWebServerSettings": secondRow(
           refusedWithMarkers("settings.getWebServerSettings"),
         ),
       },
+      outcome: "Dokploy.RequestFailed",
     },
     {
-      kind: "TraefikConfiguration",
-      malformed: { "settings.haveActivateRequests": ok(ENV) },
-      failed: { "docker.getConfig": refusedWithMarkers("docker.getConfig") },
+      name: "a failed connection",
+      routes: { "settings.getWebServerSettings": secondRow(unreachable()) },
+      outcome: "Dokploy.RequestFailed",
+    },
+  ],
+  TraefikConfiguration: [
+    { name: "a successful read of a container", routes: {}, outcome: "Success" },
+    { name: "a successful read of a service", routes: TRAEFIK_AS_SERVICE, outcome: "Success" },
+    {
+      name: "a malformed access log answer",
+      // The whole row where a boolean belongs.
+      routes: { "settings.haveActivateRequests": ok(row()) },
+      outcome: "Dokploy.UnexpectedResponse",
     },
     {
-      kind: "MonitoringConfiguration",
-      malformed: {
-        "settings.getWebServerSettings": inTurn(
-          ok(row()),
-          ok(row({ metricsConfig: { server: { port: CALLBACK, token: TOKEN } } })),
+      name: "a malformed settings row",
+      routes: { "settings.getWebServerSettings": secondRow(ok(row({ id: 7 }))) },
+      outcome: "Dokploy.UnexpectedResponse",
+    },
+    {
+      name: "a refused access log read",
+      routes: {
+        "settings.haveActivateRequests": refusedWithMarkers("settings.haveActivateRequests"),
+      },
+      outcome: "Dokploy.RequestFailed",
+    },
+    {
+      name: "a refused settings read",
+      routes: {
+        "settings.getWebServerSettings": secondRow(
+          refusedWithMarkers("settings.getWebServerSettings"),
         ),
       },
-      failed: {
+      outcome: "Dokploy.RequestFailed",
+    },
+    {
+      name: "a malformed inspection",
+      routes: {
+        "docker.getConfig": inspects({ "dokploy-traefik": malformedService("dokploy-traefik") }),
+      },
+      outcome: "Success",
+    },
+    {
+      name: "a refused inspection",
+      routes: { "docker.getConfig": refusedWithMarkers("docker.getConfig") },
+      outcome: "Dokploy.RequestFailed",
+    },
+    {
+      name: "a refused task read",
+      routes: {
+        ...TRAEFIK_AS_SERVICE,
         "docker.getServiceContainersByAppName": refusedWithMarkers(
           "docker.getServiceContainersByAppName",
         ),
       },
+      outcome: "Dokploy.RequestFailed",
     },
-  ];
-
-  for (const { kind, malformed, failed } of cases) {
-    it.effect(`${kind} keeps every secret out of its result, errors and logs`, () =>
-      Effect.gen(function* () {
-        const monitored = {
-          "docker.getConfig": inspects({
-            "dokploy-traefik": traefikContainer,
-            "dokploy-monitoring": monitoringService,
+    {
+      name: "a failed connection",
+      routes: { "docker.getConfig": unreachable() },
+      outcome: "Dokploy.RequestFailed",
+    },
+  ],
+  MonitoringConfiguration: [
+    { name: "a successful read", routes: {}, outcome: "Success" },
+    {
+      name: "a malformed settings row",
+      routes: {
+        "settings.getWebServerSettings": ok(
+          row({
+            metricsConfig: {
+              ...row().metricsConfig,
+              server: { ...row().metricsConfig.server, port: "not-a-port" },
+            },
           }),
-          "docker.getServiceContainersByAppName": ok([
-            task("dokploy-monitoring.1", "Running 2 minutes ago"),
-          ]),
-        };
-        reset(monitored);
-        const read = yield* trail(kind);
-        expect(read.exit).toBe("Success");
-        if (kind !== "InstancePanelSettings") {
-          // The inspection ended its span with a value, which must hold no env.
-          expect(read.spans).toContain("Dokploy.docker.getConfig");
-        }
-        expectNoMarker(read.text);
+        ),
+      },
+      outcome: "Dokploy.UnexpectedResponse",
+    },
+    {
+      name: "a refused settings read",
+      routes: {
+        "settings.getWebServerSettings": secondRow(
+          refusedWithMarkers("settings.getWebServerSettings"),
+        ),
+      },
+      outcome: "Dokploy.RequestFailed",
+    },
+    {
+      name: "a malformed inspection",
+      routes: {
+        "docker.getConfig": inspects({
+          "dokploy-monitoring": malformedService("dokploy-monitoring"),
+        }),
+      },
+      outcome: "Success",
+    },
+    {
+      name: "a refused inspection",
+      routes: { "docker.getConfig": refusedWithMarkers("docker.getConfig") },
+      outcome: "Dokploy.RequestFailed",
+    },
+    {
+      name: "a refused task read",
+      routes: {
+        "docker.getServiceContainersByAppName": refusedWithMarkers(
+          "docker.getServiceContainersByAppName",
+        ),
+      },
+      outcome: "Dokploy.RequestFailed",
+    },
+    {
+      name: "a failed connection",
+      routes: { "docker.getServiceContainersByAppName": unreachable() },
+      outcome: "Dokploy.RequestFailed",
+    },
+  ],
+};
 
-        reset({ ...monitored, ...malformed });
-        const broken = yield* trail(kind);
-        expect(broken.exit).toBe("Failure");
-        expect(broken.error).toMatchObject({ _tag: "Dokploy.UnexpectedResponse" });
-        expectNoMarker(broken.text);
-
-        reset({ ...monitored, ...failed });
-        const refused = yield* trail(kind);
-        expect(refused.exit).toBe("Failure");
-        expect(refused.error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "Forbidden" });
-        expectNoMarker(refused.text);
-        expectOnlyReads();
-      }),
-    );
+describe("instance lookups and secrets", () => {
+  for (const [kind, scenarios] of Object.entries(SCENARIOS) as Array<
+    [Kind, (typeof SCENARIOS)[Kind]]
+  >) {
+    for (const { name, routes: change, outcome } of scenarios) {
+      it.effect(
+        `${kind} keeps every secret out of its result, errors, logs and spans after ${name}`,
+        () =>
+          Effect.gen(function* () {
+            reset({ ...WITH_SECRETS, ...change });
+            const read = yield* trail(kind);
+            expect(read.exit === "Success" ? "Success" : read.error?._tag).toBe(outcome);
+            if (outcome === "Dokploy.RequestFailed") {
+              // Dokploy's message and the transport's cause are both dropped.
+              expect(Object.keys(read.error).sort()).toEqual(["_tag", "operation", "reason"]);
+            }
+            expect(read.spans.length).toBeGreaterThan(0);
+            expectNoMarker(read.text);
+            expectOnlyReads();
+          }),
+      );
+    }
   }
 });
+
+/** Everything the engine recorded for `stack`: each resource's state and the stack output. */
+const recordedState = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const key = { stack: stack.name, stage: stack.stage };
+    const fqns = yield* state.list(key);
+    const rows = yield* Effect.forEach(fqns, (fqn) => state.get({ ...key, fqn }));
+    return { fqns, text: JSON.stringify({ rows, output: yield* state.getOutput(key) }) };
+  }).pipe(Effect.provide(stack.state));
 
 const { test } = Test.make({
   providers: lookups.pipe(Layer.provideMerge(fake.layer)) as never,
 });
 
 describe("instance lookups through the engine", () => {
-  test.provider("look up all three in a stack, and send nothing but reads", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      const found = yield* stack.deploy(
-        Effect.sync(() => ({
-          panel: InstancePanelSettings.lookup({}),
-          traefik: TraefikConfiguration.lookup({}),
-          monitoring: MonitoringConfiguration.lookup({}),
-        })),
-      );
-      expect(found).toEqual({
-        panel: PANEL,
-        traefik: TRAEFIK_FRESH,
-        monitoring: { installed: "unknown", running: "unknown", ...MONITORING_CONFIG },
-      });
-      expectOnlyReads();
-    }),
+  test.provider(
+    "look up all three in a stack, and deploy and destroy it with reads alone",
+    (stack) =>
+      Effect.gen(function* () {
+        reset(WITH_SECRETS);
+        const found = yield* stack.deploy(
+          Effect.sync(() => ({
+            panel: InstancePanelSettings.lookup({}),
+            traefik: TraefikConfiguration.lookup({}),
+            monitoring: MonitoringConfiguration.lookup({}),
+          })),
+        );
+        expect(found).toEqual({
+          panel: PANEL,
+          traefik: TRAEFIK_FRESH,
+          monitoring: { installed: true, running: true, ...MONITORING_CONFIG },
+        });
+        expectNoMarker(JSON.stringify(found));
+        const deployed = yield* recordedState(stack);
+        // A lookup records no resource; the stack output keeps what it read.
+        expect(deployed.fqns).toEqual([]);
+        expect(deployed.text).toContain('"settingsId":"instance-1"');
+        expectNoMarker(deployed.text);
+        expectOnlyReads();
+
+        reset(WITH_SECRETS);
+        yield* stack.destroy();
+        expectNoMarker((yield* recordedState(stack)).text);
+        expectOnlyReads();
+      }),
   );
 
   test.provider("refuse a declaration, and on Dokploy Cloud a lookup, writing nothing", (stack) =>
@@ -805,6 +983,8 @@ describe("instance lookups through the engine", () => {
           reason: "declared",
           fqn: "Instance",
         });
+        // Checked before the next reset, which clears the call log.
+        expectOnlyReads();
         reset({ "settings.isCloud": ok(true), "settings.getWebServerSettings": ok(null) });
         const cloud = yield* Effect.flip(run(kind));
         expect(cloud).toMatchObject({
