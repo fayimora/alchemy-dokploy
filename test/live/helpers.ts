@@ -1,30 +1,16 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { defaultStage } from "@alchemy.run/test/Core";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { DestroyError } from "alchemy/Apply";
 import * as State from "alchemy/State";
-import { Cause, Data, Effect, Exit, Redacted, Schedule, Schema } from "effect";
+import { Cause, Effect, Exit, Redacted, Schedule, Schema } from "effect";
 import * as AiApi from "../../src/api/ai.ts";
-import * as ApplicationApi from "../../src/api/application.ts";
 import * as CertificateApi from "../../src/api/certificate.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
-import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DestinationApi from "../../src/api/destination.ts";
 import * as DnsApi from "../../src/api/dnsProvider.ts";
-import * as DockerApi from "../../src/api/docker.ts";
 import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as GitProviderApi from "../../src/api/gitProvider.ts";
 import * as NetworkApi from "../../src/api/network.ts";
@@ -45,6 +31,14 @@ import { readInventory } from "../../src/internal/References.ts";
 import { everywhere, vaultUsers } from "../../src/internal/VaultReferences.ts";
 import { apiClients, providers } from "../../src/Providers.ts";
 import { assertTestTarget, readTargetRecord, TestTargetRefused } from "../guard.ts";
+import {
+  cleanLedgerFor,
+  cleanLedgersIn,
+  createLedger,
+  LEDGER_DIR,
+  removeApplication,
+  type LedgerTarget,
+} from "./ledger.ts";
 import { refuseOutstandingJournal } from "./maintenanceSettings.ts";
 import { deleteOrganization, fixturesInUse } from "./organizations.ts";
 import {
@@ -64,14 +58,21 @@ import {
 } from "./testRows.ts";
 
 export { TEST_PREFIX } from "./testRows.ts";
+export {
+  LedgerCleanupFailed,
+  LedgerCleanupRefused,
+  type FixtureLedger,
+  type LedgerApplication,
+} from "./ledger.ts";
 
 /**
  * Check the credentials the provider resolved, through its own
- * `Credentials` service, against the recorded test instance.
+ * `Credentials` service, against the recorded test instance, and return
+ * its record.
  */
 export const guardResolvedCredentials = Effect.gen(function* () {
   const config = yield* yield* Credentials;
-  yield* Effect.tryPromise({
+  return yield* Effect.tryPromise({
     try: () => assertTestTarget({ url: config.url, apiKey: Redacted.value(config.apiKey) }),
     catch: (cause) =>
       cause instanceof TestTargetRefused
@@ -220,6 +221,12 @@ const removeOrganizationRows = Effect.gen(function* () {
   };
 });
 
+/** The instance the resolved credentials reach, once checked against the record. */
+const currentTarget = Effect.map(
+  guardResolvedCredentials,
+  ({ origin, organizationId, marker }): LedgerTarget => ({ origin, organizationId, marker }),
+);
+
 /**
  * Remove every tag, project, network and backup destination whose name
  * starts with {@link TEST_PREFIX}, with the applications, databases and
@@ -233,10 +240,11 @@ const removeOrganizationRows = Effect.gen(function* () {
  * {@link liveTest} runs it before and after each live file's tests. It
  * refuses to run, and so does every live file, while the journal of an
  * unverified restore of the instance settings is outstanding
- * (`maintenanceSettings.ts`).
+ * (`maintenanceSettings.ts`). The fixture ledgers of the target are
+ * cleaned up last (see `ledger.ts`).
  */
 export const removeLeftovers = Effect.gen(function* () {
-  yield* guardResolvedCredentials;
+  const target = yield* currentTarget;
   yield* refuseOutstandingJournal();
   const projects = (yield* ProjectApi.all()).filter((project) => isTestName(project.name));
   // Removing a project drops its applications' rows but leaves their Swarm
@@ -317,7 +325,7 @@ export const removeLeftovers = Effect.gen(function* () {
     return marker !== undefined && !remaining.has(marker.projectId);
   });
   yield* Effect.forEach(tags, (tag) => removeTag(tag.tagId));
-  const ledgers = yield* cleanLedgers;
+  const ledgers = yield* cleanLedgersIn(LEDGER_DIR, target);
   return {
     ledgers,
     tags: tags.length,
@@ -365,178 +373,16 @@ export const removeBuiltImage = (appName: string) =>
     return built.length;
   });
 
-/** Where live tests list what their fixtures build, outside the repository. */
-const LEDGER_DIR = join(homedir(), ".local/state/alchemy-dokploy/fixtures");
-
-/** An application a fixture deployed, by id and Swarm name. */
-export interface LedgerApplication {
-  readonly applicationId: string;
-  readonly appName: string;
-}
-
-/**
- * What a live fixture builds on one target: its applications and the ids
- * of the images their builds made. It holds no secret.
- */
-interface Ledger {
-  readonly origin: string;
-  readonly applications: ReadonlyArray<LedgerApplication>;
-  readonly images: ReadonlyArray<string>;
-}
-
-/** A ledger file a live test keeps up to date while its fixture builds. */
-export interface FixtureLedger {
-  readonly path: string;
-  /** Add applications and image ids; the file is rewritten at once. */
-  readonly add: (entries: {
-    readonly applications?: ReadonlyArray<LedgerApplication>;
-    readonly images?: ReadonlyArray<string>;
-  }) => void;
-}
-
-const writeLedger = (path: string, ledger: Ledger) => {
-  writeFileSync(path, JSON.stringify(ledger, null, 2), { mode: 0o600 });
-  chmodSync(path, 0o600);
-};
-
-/** The origin of the instance the resolved credentials reach. */
-const currentOrigin = Effect.gen(function* () {
-  const config = yield* yield* Credentials;
-  return new URL(config.url).origin;
-});
-
 /**
  * Open the ledger `name` for the target, empty, before the fixture
- * builds anything. Cleanup removes what it lists, then the file.
+ * builds anything (see `ledger.ts`).
  */
 export const openLedger = (name: string) =>
-  Effect.map(currentOrigin, (origin): FixtureLedger => {
-    mkdirSync(LEDGER_DIR, { recursive: true, mode: 0o700 });
-    const path = join(LEDGER_DIR, `${name}.json`);
-    let ledger: Ledger = { origin, applications: [], images: [] };
-    writeLedger(path, ledger);
-    return {
-      path,
-      add: (entries) => {
-        const known = new Set(ledger.applications.map((entry) => entry.applicationId));
-        ledger = {
-          origin,
-          applications: [
-            ...ledger.applications,
-            ...(entries.applications ?? []).filter((entry) => !known.has(entry.applicationId)),
-          ],
-          images: [...new Set([...ledger.images, ...(entries.images ?? [])])],
-        };
-        writeLedger(path, ledger);
-      },
-    };
-  });
+  Effect.map(currentTarget, (target) => createLedger(LEDGER_DIR, name, target));
 
-/** Wait, up to five minutes, until Dokploy's deploy queue holds no job of the application. */
-const drainJobs = (applicationId: string) =>
-  DeploymentApi.queue().pipe(
-    Effect.flatMap((jobs) =>
-      jobs.some((job) => job.data.applicationId === applicationId)
-        ? Effect.fail("queued" as const)
-        : Effect.void,
-    ),
-    Effect.retry({
-      schedule: Schedule.spaced("2 seconds"),
-      times: 150,
-      while: (error) => error === "queued",
-    }),
-  );
-
-/** Wait, up to three minutes, until the application's Swarm service is shown gone. */
-const serviceGone = (application: LedgerApplication) =>
-  DockerApi.resolveService({ ...application, neverDeployed: false }).pipe(
-    Effect.flatMap((resolved) =>
-      resolved._tag === "Absent" ? Effect.void : Effect.fail("present" as const),
-    ),
-    Effect.retry({
-      schedule: Schedule.spaced("2 seconds"),
-      times: 90,
-      while: (error) => error === "present" || error._tag === "Dokploy.ServiceOwnershipUnclear",
-    }),
-  );
-
-/**
- * Take an application down for good: let its queued and running jobs
- * finish, since a running build can still create the Swarm service after
- * the row is gone, then delete the row and wait until the service is gone.
- */
-const removeApplication = (application: LedgerApplication) =>
-  drainJobs(application.applicationId).pipe(
-    Effect.andThen(
-      ApplicationApi.remove(application.applicationId).pipe(
-        Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
-      ),
-    ),
-    Effect.andThen(serviceGone(application)),
-  );
-
-/** Whether `listed`, an image id as Docker lists it, is the image `id`. */
-const sameImage = (listed: string, id: string) => {
-  const [a, b] = [listed, id].map((value) => value.replace(/^sha256:/, ""));
-  return a!.length > 0 && b!.length > 0 && (a!.startsWith(b!) || b!.startsWith(a!));
-};
-
-/**
- * Remove what the ledger at `path` lists, on its own five-minute budget:
- * each application as {@link removeApplication} does, then each image it
- * lists and each `<appName>:latest`. The file goes only once every step
- * succeeded; otherwise it stays and the cleanup fails, naming it.
- */
+/** Clean up the ledger at `path` and what it lists (see `ledger.ts`). */
 export const cleanLedger = (path: string) =>
-  Effect.gen(function* () {
-    const ledger = JSON.parse(readFileSync(path, "utf8")) as Ledger;
-    yield* Effect.forEach(ledger.applications, removeApplication);
-    const names = new Set(ledger.applications.map((entry) => entry.appName));
-    const images = yield* Dokploy.dockerImage
-      .getDockerImages({})
-      .pipe(query("dockerImage.getImages", Schema.Array(ImageLine)));
-    const built = images.filter(
-      (line) =>
-        (names.has(line.Repository) && line.Tag === "latest") ||
-        ledger.images.some((id) => sameImage(line.ID, id)),
-    );
-    yield* Effect.forEach(built, (line) =>
-      Dokploy.dockerImage
-        .removeDockerImage({ repository: line.Repository, tag: line.Tag, id: line.ID })
-        .pipe(
-          mutation("dockerImage.removeImage", Schema.Unknown),
-          Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 30 }),
-        ),
-    );
-    rmSync(path);
-    return built.length;
-  }).pipe(
-    Effect.timeout("5 minutes"),
-    Effect.mapError((error) => new LedgerCleanupFailed({ path, cause: tagOf(error) })),
-  );
-
-/** A fixture's cleanup did not finish; its ledger stays for the next sweep. */
-export class LedgerCleanupFailed extends Data.TaggedError("LedgerCleanupFailed")<{
-  readonly path: string;
-  readonly cause: string;
-}> {
-  override get message() {
-    return `The cleanup of the fixtures listed in ${this.path} failed (${this.cause}). The ledger is kept; the next live run cleans it up.`;
-  }
-}
-
-/** Clean up every ledger left for the current target (see {@link cleanLedger}). */
-const cleanLedgers = Effect.gen(function* () {
-  const origin = yield* currentOrigin;
-  const files = existsSync(LEDGER_DIR)
-    ? readdirSync(LEDGER_DIR).filter((file) => file.endsWith(".json"))
-    : [];
-  const ours = files
-    .map((file) => join(LEDGER_DIR, file))
-    .filter((path) => (JSON.parse(readFileSync(path, "utf8")) as Ledger).origin === origin);
-  yield* Effect.forEach(ours, cleanLedger);
-  return ours.length;
-});
+  Effect.flatMap(currentTarget, (target) => cleanLedgerFor(path, target));
 
 /**
  * What an effect failed or died with, or `undefined` on success. A destroy

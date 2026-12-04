@@ -4,6 +4,7 @@ import { request } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@effect/vitest";
+import { unzipFiles } from "alchemy/Util/zip";
 import { Effect, Layer, Schedule } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ApplicationApi from "../../src/api/application.ts";
@@ -13,7 +14,9 @@ import * as DomainApi from "../../src/api/domain.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import { Domain } from "../../src/Domain.ts";
 import { Environment } from "../../src/Environment.ts";
+import { SERVICE_BUNDLE_LABEL } from "../../src/internal/ServiceBundle.ts";
 import { serviceReads } from "../../src/internal/ServiceDeploy.ts";
+import { markerLabel } from "../../src/internal/WorkloadMarker.ts";
 import { Project } from "../../src/Project.ts";
 import { providers } from "../../src/Providers.ts";
 import { ServiceRolloutReads } from "../../src/ServiceProvider.ts";
@@ -26,21 +29,48 @@ import {
   TEST_PREFIX,
 } from "./helpers.ts";
 
-/** The ledger of the running test, which learns each application before its upload. */
+/** The ledger of the running test, which learns each upload's application and bundle before it is sent. */
 let ledger: FixtureLedger | undefined;
+
+/** The bundle label the Dockerfile in an upload's archive sets. */
+const bundleOf = (zip: Uint8Array) =>
+  Effect.map(unzipFiles(zip), (files) => {
+    const dockerfile = new TextDecoder().decode(files.Dockerfile!);
+    return new RegExp(`${SERVICE_BUNDLE_LABEL}="([0-9a-f]{64})"`).exec(dockerfile)![1]!;
+  });
+
+/** Record the application an upload goes to, where it is and what it is marked with, and its bundle. */
+const recordUpload = (open: FixtureLedger, applicationId: string, zip: Uint8Array) =>
+  Effect.gen(function* () {
+    const live = yield* ApplicationApi.serviceDetail(applicationId);
+    open.add({
+      applications: [
+        {
+          applicationId,
+          appName: live.appName,
+          projectId: live.environment.projectId,
+          environmentId: live.environmentId,
+          marker: markerLabel(live.labelsSwarm) ?? "",
+        },
+      ],
+      bundles: [yield* bundleOf(zip)],
+    });
+  }).pipe(Effect.orDie);
 
 const { test } = liveTest({
   providers: providers().pipe(
     Layer.provideMerge(
       Layer.succeed(ServiceRolloutReads, {
         ...serviceReads,
-        service: (query) =>
-          Effect.suspend(() => {
-            ledger?.add({
-              applications: [{ applicationId: query.applicationId, appName: query.appName }],
-            });
-            return serviceReads.service(query);
-          }),
+        upload: (input) =>
+          Effect.suspend(() =>
+            ledger === undefined
+              ? serviceReads.upload(input)
+              : Effect.andThen(
+                  recordUpload(ledger, input.applicationId, input.zip),
+                  serviceReads.upload(input),
+                ),
+          ),
       }),
     ),
   ),
@@ -175,14 +205,20 @@ test.provider(
         yield* Effect.logInfo(`create and first rollout: ${seconds(started)} s`);
         expect(first.sent).toEqual({ uploads: 1, deploys: 0 });
         const { api } = first.result;
-        opened.add({ images: [api.imageId] });
         const applicationId = api.applicationId;
-        // The upload listed its application before it was sent.
+        // The upload listed its application and bundle before it was sent.
         expect(statSync(opened.path).mode & 0o777).toBe(0o600);
-        expect(JSON.parse(readFileSync(opened.path, "utf8")).applications).toContainEqual({
-          applicationId,
-          appName: api.appName,
-        });
+        const listed = JSON.parse(readFileSync(opened.path, "utf8"));
+        expect(listed.applications).toEqual([
+          {
+            applicationId,
+            appName: api.appName,
+            projectId: first.result.project.projectId,
+            environmentId: api.environmentId,
+            marker: expect.stringMatching(/./),
+          },
+        ]);
+        expect(listed.bundles).toEqual([api.bundleHash]);
         started = Date.now();
         yield* waitFor(host, `version:a-${suffix}`);
         yield* Effect.logInfo(`first answer through Traefik: ${seconds(started)} s`);
@@ -211,7 +247,6 @@ test.provider(
         yield* Effect.logInfo(`code change rollout: ${seconds(started)} s`);
         expect(changed.sent).toEqual({ uploads: 1, deploys: 0 });
         const next = changed.result.api;
-        opened.add({ images: [next.imageId] });
         expect(next.applicationId).toBe(applicationId);
         expect(next.bundleHash).not.toBe(api.bundleHash);
         expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows + 1);
