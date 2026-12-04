@@ -295,7 +295,7 @@ test.provider(
         expect(created.db.externalPort).toBeNull();
         expect((yield* DatabaseApi.one("postgres", created.db.postgresId)).externalPort).toBeNull();
         started = Date.now();
-        yield* waitFor(host, `postgres:true version:a-${suffix}`);
+        yield* waitFor(host, `postgres:true envfile:false version:a-${suffix}`);
         yield* Effect.logInfo(`first SELECT 1 through Traefik: ${seconds(started)} s`);
         const rows = (yield* DeploymentApi.all(applicationId)).length;
         expect(rows).toBe(1);
@@ -317,7 +317,7 @@ test.provider(
         expect(changed.api.applicationId).toBe(applicationId);
         expect(changed.api.bundleHash).not.toBe(created.api.bundleHash);
         expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows + 1);
-        yield* waitFor(host, `postgres:true version:b-${suffix}`);
+        yield* waitFor(host, `postgres:true envfile:false version:b-${suffix}`);
         const coded = yield* running(appName);
 
         // A password change: a new revision, then one upload of the same bundle.
@@ -335,7 +335,7 @@ test.provider(
         expect(after[0]!.id).not.toBe(coded[0]!.id);
         // Only the new container runs, so this is a new login with the new password.
         started = Date.now();
-        yield* waitFor(host, `postgres:true version:b-${suffix}`);
+        yield* waitFor(host, `postgres:true envfile:false version:b-${suffix}`);
         yield* Effect.logInfo(`SELECT 1 after the password change: ${seconds(started)} s`);
 
         started = Date.now();

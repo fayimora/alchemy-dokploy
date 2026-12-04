@@ -729,7 +729,7 @@ describe("a Dokploy.Service program with database bindings", () => {
       [
         join(offline, "postgres.ts"),
         { DOKPLOY_POSTGRES_ORDERS_URL: "postgresql://u:p@127.0.0.1:1/d" },
-        "postgres:false version:offline",
+        "postgres:false envfile:false version:offline",
       ],
       [
         join(repo, "test/fixtures/runtime-bindings/engines.ts"),
