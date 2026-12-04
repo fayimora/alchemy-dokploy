@@ -332,7 +332,7 @@ server.generateConnectCommand	POST	generateServerConnectCommand	internal	no	Inte
 server.connectStatus	GET	getServerConnectStatus	internal	no	Onboarding status by SSH key (`apps/dokploy/server/api/routers/server.ts:183`).	missing
 server.connectFailure	GET	getServerConnectFailure	internal	no	Onboarding error for caller (`apps/dokploy/server/api/routers/server.ts:197`).	missing
 server.setupLog	GET	setupServerLog	action	no	Read setup status and log (`apps/dokploy/server/api/routers/server.ts:202`).	missing
-server.one	GET	getServer	resource-lifecycle	yes	Read redacted host (`apps/dokploy/server/api/routers/server.ts:222`).	missing
+server.one	GET	getServer	resource-lifecycle	yes	Read redacted host (`apps/dokploy/server/api/routers/server.ts:222`).	implemented
 server.getDefaultCommand	GET	getServerDefaultCommand	internal	yes	Setup script preview (`apps/dokploy/server/api/routers/server.ts:243`).	missing
 server.getServices	GET	getServerServices	internal	yes	Inventory services; deletion preflight (`apps/dokploy/server/api/routers/server.ts:250`).	missing
 server.all	GET	listServers	resource-lifecycle	yes	List visible hosts (`apps/dokploy/server/api/routers/server.ts:285`).	tested

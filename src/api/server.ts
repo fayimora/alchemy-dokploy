@@ -3,11 +3,12 @@ import { Data, Effect, Schema } from "effect";
 import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 
 // `server.all` nests each server's metrics configuration, whose token is a
-// secret (`deps-a/server/server.all.json`), and `server.create`,
+// secret (`deps-a/server/server.all.json`), `server.create`,
 // `server.update` and `server.remove` answer the row with it
-// (`server.create.json`). Every schema here lists only the columns the
-// provider reads, so the token, the setup `command` and the nested SSH key
-// are dropped. `server.one` is never called.
+// (`server.create.json`), and `server.one` answers the row with its SSH
+// key and deployments (`server.one.json`). Every schema here lists only the
+// columns the provider reads, so the token, the setup `command` and the
+// nested SSH key are dropped.
 
 /** No server with this id exists in the caller's organization. */
 export class ServerNotFound extends Data.TaggedError("Dokploy.ServerNotFound")<{
@@ -15,6 +16,21 @@ export class ServerNotFound extends Data.TaggedError("Dokploy.ServerNotFound")<{
 }> {
   override get message() {
     return `Dokploy has no server ${this.serverId} in this organization.`;
+  }
+}
+
+/**
+ * The API key cannot see this server: Dokploy shows a member of an
+ * organization with a license only the servers it was given, and answers
+ * the same refusal for a server of another organization (`R/server.ts`
+ * `one`, `P/services/server.ts` `getAccessibleServerIds`). The server may
+ * still exist.
+ */
+export class ServerAccessDenied extends Data.TaggedError("Dokploy.ServerAccessDenied")<{
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `The API key cannot see Dokploy server ${this.serverId}, so it is not known whether it still exists. Nothing was changed. Use an owner's or an admin's API key, or give this member access to the server.`;
   }
 }
 
@@ -86,12 +102,35 @@ export const all = () =>
   Dokploy.server.listServers({}).pipe(query("server.all", Schema.Array(ServerRef)));
 
 /**
- * Every server of the caller's organization, newest first. `server.all`
- * filters by the active organization (`R/server.ts` `all`), so a server of
- * another organization is never listed. A listing has no 404 to misread.
+ * The servers of the caller's organization the API key may see, newest
+ * first. `server.all` filters by the active organization and, for a member
+ * of an organization with a license, by the servers the member was given
+ * (`R/server.ts` `all`, `P/services/server.ts` `getAccessibleServerIds`),
+ * so a server missing from it may still exist. A listing has no 404 to
+ * misread.
  */
 export const rows = () =>
   Dokploy.server.listServers({}).pipe(query("server.all", Schema.Array(ServerRow)));
+
+/**
+ * One server by id. Dokploy answers 404 only when no server has the id,
+ * in any organization, and 401 when the server is another organization's
+ * or the API key may not see it (`R/server.ts` `one`,
+ * `P/services/server.ts` `findServerById`, `server.one.after-remove.json`).
+ */
+export const one = (serverId: string) =>
+  Dokploy.server.getServer({ serverId }).pipe(
+    query(
+      "server.one",
+      ServerRow,
+      whenNotFound(/^Server not found$/, () => new ServerNotFound({ serverId })),
+      (failure) =>
+        failure._tag === "Unauthorized" &&
+        /^You are not authorized to access this server$/.test(failure.message)
+          ? new ServerAccessDenied({ serverId })
+          : undefined,
+    ),
+  );
 
 /** The registration fields `server.create` and `server.update` require. */
 export interface Registration {
@@ -137,10 +176,13 @@ export const update = (input: Registration & { readonly serverId: string }) =>
 
 /**
  * Delete a registration. Dokploy refuses while a workload row is on the
- * server, then tries to remove its Vector agent over SSH and reports a
- * failure as a warning, deletes the server's deployment rows, and deletes the
- * row (`R/server.ts` `remove`, `server.remove.json`). Nothing else on the
- * host is removed. Sent once.
+ * server. Otherwise it removes its `dokploy-vector` and cAdvisor services
+ * and its Vector directory from the host over SSH, whichever registration
+ * of the host runs them, and reports a failure as a warning; deletes the
+ * server's deployment rows; and deletes the row, which deletes the
+ * server's certificate and schedule rows with it (`R/server.ts` `remove`,
+ * `P/setup/vector-setup.ts`, `server.remove.json`). The provider never
+ * sends it. Sent once.
  */
 export const remove = (serverId: string) =>
   Dokploy.server.deleteServer({ serverId }).pipe(
@@ -161,8 +203,9 @@ const Check = Schema.Struct({ enabled: Schema.Boolean });
 /**
  * What `server.validate` reports about the host, decoded to the checks a
  * deploy server needs (`setup/server-validate.ts`). The Traefik check only
- * finds an image under the name `dokploy-traefik`; it does not show that a
- * container runs.
+ * reads the image of a service or container named `dokploy-traefik`, so a
+ * stopped one passes. The network check is a substring match on
+ * `docker network ls`.
  */
 export const ValidationReport = Schema.Struct({
   docker: Check,
@@ -194,6 +237,27 @@ export const validate = (serverId: string) =>
         () => new ServerUnreachable({ serverId, reason: "authentication" }),
       ),
       whenBadRequest(/^Server not found$/, () => new ServerNotFound({ serverId })),
+    ),
+  );
+
+/** Traefik's container, as Dokploy's setup starts it (`P/setup/server-setup.ts`). */
+export const TRAEFIK_CONTAINER = "dokploy-traefik";
+
+const ContainerLine = Schema.Struct({ name: Schema.String, state: Schema.String });
+
+/**
+ * Whether the server runs a container named exactly `dokploy-traefik`.
+ * `docker.getContainersByAppNameMatch` lists the server's `docker ps -a`
+ * through `grep '^.*Name: <appName>'` over SSH, with each container's
+ * state. It answers `[]` on any error, so `false` may also mean that
+ * Docker could not be read (`R/docker.ts` `getContainersByAppNameMatch`,
+ * `P/services/docker.ts`).
+ */
+export const traefikRunning = (serverId: string) =>
+  Dokploy.docker.getDockerContainersByAppNameMatch({ appName: TRAEFIK_CONTAINER, serverId }).pipe(
+    query("docker.getContainersByAppNameMatch", Schema.Array(ContainerLine)),
+    Effect.map((lines) =>
+      lines.some((line) => line.name === TRAEFIK_CONTAINER && line.state === "running"),
     ),
   );
 
