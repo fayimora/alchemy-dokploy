@@ -1,0 +1,613 @@
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Test from "@alchemy.run/test/Vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import * as Provider from "alchemy/Provider";
+import { ref } from "alchemy/Ref";
+import * as State from "alchemy/State";
+import { encodeState, reviveState } from "alchemy/State/StateEncoding";
+import { Cause, Clock, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { TestClock } from "effect/testing";
+import { vi } from "vitest";
+import { ConnectPostgres, ConnectPostgresLive } from "../src/ConnectPostgres.ts";
+import {
+  connectionKey,
+  ConnectionRefused,
+  type DatabaseConnection,
+} from "../src/internal/Connect.ts";
+import { Target } from "../src/internal/Target.ts";
+import { Postgres, PostgresProvider, type PostgresProps } from "../src/Postgres.ts";
+import { Providers } from "../src/Providers.ts";
+import { Service, ServiceResource } from "../src/Service.ts";
+import {
+  ServicePlanBuildLive,
+  ServiceProvider,
+  ServiceRolloutReads,
+} from "../src/ServiceProvider.ts";
+import { combinedDokploy } from "./fakeBindings.ts";
+import { refusal } from "./fakeDokploy.ts";
+import { fakePostgres } from "./fakePostgres.ts";
+import { fakeService } from "./fakeService.ts";
+import { recordingLogger, recordingTracer, exported } from "./telemetry.ts";
+
+// ConnectPostgres driven by the Alchemy engine, with the Service and
+// Postgres providers against fake Dokploys. A deploy runs under a test
+// clock that moves one second per turn of the event loop.
+
+// Every plan and deploy bundles the fixture, which a busy machine makes slow.
+vi.setConfig({ testTimeout: 60_000 });
+
+const service = fakeService();
+const postgres = fakePostgres();
+const dokploy = combinedDokploy(service, { postgres });
+
+const providers = Layer.effect(Providers, Provider.collection([ServiceResource, Postgres])).pipe(
+  Layer.provide(Layer.mergeAll(ServiceProvider(), PostgresProvider())),
+  Layer.merge(ServicePlanBuildLive),
+  Layer.provideMerge(Target.layer),
+  Layer.provideMerge(dokploy.layer),
+  Layer.provideMerge(Layer.succeed(ServiceRolloutReads, service.reads)),
+  Layer.provide(NodeServices.layer),
+);
+
+const { test } = Test.make({ providers: providers as never });
+
+// A main no other test writes to, so its bundle never changes.
+const MAIN = join(dirname(fileURLToPath(import.meta.url)), "fixtures/runtime-bundle/service.ts");
+
+const PASSWORD = "canarypassword0123456789";
+const ROTATED = "rotatedcanary9876543210";
+const KEY = "DOKPLOY_POSTGRES_ORDERS_URL";
+
+const dbProps = (change: Partial<PostgresProps> = {}): PostgresProps => ({
+  environmentId: "e1",
+  image: "postgres:17.5-alpine",
+  databaseName: "app",
+  databaseUser: "app",
+  password: Redacted.make(PASSWORD),
+  settle: "10 millis",
+  ...change,
+});
+
+/** The test clock's time when the last `timed` effect ended, so time only moves forward. */
+let clockAt = 0;
+
+/** Run `effect` under a test clock that moves one second per turn of the event loop. */
+const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(clockAt);
+    const fiber = yield* Effect.forkChild(Effect.exit(effect));
+    while (fiber.pollUnsafe() === undefined) {
+      yield* TestClock.adjust("1 second");
+      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+    }
+    clockAt = yield* Clock.currentTimeMillis;
+    return yield* Effect.flatten(Fiber.join(fiber));
+  }).pipe(Effect.provide(TestClock.layer()));
+
+/** What `effect` failed or died with. */
+const failureOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.map(Effect.exit(effect), (exit) =>
+    exit._tag === "Failure" ? (Cause.squash(exit.cause) as any) : undefined,
+  );
+
+/** The connections the last evaluated implementation got. */
+let connections: Array<DatabaseConnection> = [];
+
+/** A Service bound with each `[alias, supplier]`. */
+const boundApi = (
+  bindings: ReadonlyArray<readonly [string, () => unknown]> = [
+    ["Orders", () => ref<Postgres>("Db")],
+  ],
+  env?: Record<string, string>,
+) => {
+  class Api extends Service<Api>()(
+    "Api",
+    { environmentId: "e1", main: MAIN, ...(env === undefined ? {} : { env }) },
+    Effect.gen(function* () {
+      connections = [];
+      for (const [alias, supplier] of bindings) {
+        connections.push(yield* ConnectPostgres(alias, supplier as () => Postgres));
+      }
+      return { fetch: Effect.succeed(HttpServerResponse.text("ok")) };
+    }).pipe(Effect.provide(ConnectPostgresLive)),
+  ) {}
+  return Api;
+};
+
+/** `Db` and a Service bound to it. */
+const stackOf = (
+  change: Partial<PostgresProps> = {},
+  bindings?: ReadonlyArray<readonly [string, () => unknown]>,
+) =>
+  Effect.gen(function* () {
+    const db = yield* Postgres("Db", dbProps(change));
+    const api = yield* boundApi(bindings);
+    return { db, api };
+  });
+
+const fresh = () => {
+  service.reset();
+  postgres.reset();
+  dokploy.reset();
+  connections = [];
+};
+
+/** The env the Service's application row holds. */
+const rowEnv = () => String([...service.rows.values()][0]?.env ?? "");
+
+const url = (password: string, host: string) => `postgresql://app:${password}@${host}:5432/app`;
+
+/** The state row at `fqn`. */
+const recorded = (stack: ScratchStack, fqn: string) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn })) as any;
+  });
+
+/** Write each state row back as a store that serializes it would read it. */
+const serializeState = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const key = { stack: stack.name, stage: stack.stage };
+    for (const fqn of yield* state.list(key)) {
+      const row = yield* state.get({ ...key, fqn });
+      if (row === undefined) continue;
+      const value = JSON.parse(JSON.stringify(encodeState(row)), reviveState);
+      yield* state.set({ ...key, fqn, value });
+    }
+  });
+
+/** Application writes and uploads since `count` of them. */
+const writesSince = (count: number) => service.writes().slice(count);
+
+describe("the connection key and alias", () => {
+  it("is DOKPLOY_<ENGINE>_<ALIAS>_URL, upper case", () => {
+    expect(connectionKey("postgres", "Orders_2")).toBe("DOKPLOY_POSTGRES_ORDERS_2_URL");
+    expect(connectionKey("mysql", "a")).toBe("DOKPLOY_MYSQL_A_URL");
+  });
+
+  it.effect("refuses an alias that is not a short identifier, by the alias only", () =>
+    Effect.gen(function* () {
+      for (const alias of ["", "1a", "_a", "a-b", "a b", "é", "a".repeat(49)]) {
+        const error = yield* failureOf(
+          ConnectPostgres(alias, () => ref<Postgres>("Db")).pipe(
+            Effect.provide(ConnectPostgresLive),
+          ),
+        );
+        expect(error).toBeInstanceOf(ConnectionRefused);
+        expect(error).toMatchObject({ reason: "alias", alias });
+      }
+    }),
+  );
+
+  it.effect("binds only inside a Service", () =>
+    Effect.gen(function* () {
+      const error = yield* failureOf(
+        ConnectPostgres("a".repeat(48), () => ref<Postgres>("Db")).pipe(
+          Effect.provide(ConnectPostgresLive),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ConnectionRefused", reason: "host" });
+    }),
+  );
+});
+
+describe("the deployed process", () => {
+  const runtime = <A, E>(effect: Effect.Effect<A, E>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const before = globalThis.__ALCHEMY_RUNTIME__;
+        (globalThis as { __ALCHEMY_RUNTIME__?: boolean }).__ALCHEMY_RUNTIME__ = true;
+        return before;
+      }),
+      () => effect,
+      (before) =>
+        Effect.sync(() => {
+          (globalThis as { __ALCHEMY_RUNTIME__?: boolean }).__ALCHEMY_RUNTIME__ = before;
+          delete process.env[KEY];
+          delete process.env.DATABASE_URL;
+          delete process.env.DOKPLOY_POSTGRES_ORDER_URL;
+        }),
+    );
+  const supplierRan = () => {
+    throw new Error("the supplier ran");
+  };
+
+  it.effect("reads the URL from its own key and never runs the supplier", () =>
+    runtime(
+      Effect.gen(function* () {
+        process.env[KEY] = url(PASSWORD, "db-host");
+        const connection = yield* ConnectPostgres("Orders", supplierRan).pipe(
+          Effect.provide(ConnectPostgresLive),
+        );
+        expect(connection.key).toBe(KEY);
+        const value = yield* connection.connectionString;
+        expect(Redacted.value(value)).toBe(url(PASSWORD, "db-host"));
+        expect(String(value)).not.toContain(PASSWORD);
+      }),
+    ),
+  );
+
+  it.effect("fails by the key's name when it is missing or empty, with no fallback", () =>
+    runtime(
+      Effect.gen(function* () {
+        process.env.DATABASE_URL = url(PASSWORD, "db-host");
+        process.env.DOKPLOY_POSTGRES_ORDER_URL = url(PASSWORD, "db-host");
+        const connection = yield* ConnectPostgres("Orders", supplierRan).pipe(
+          Effect.provide(ConnectPostgresLive),
+        );
+        for (const value of [undefined, ""]) {
+          if (value === undefined) delete process.env[KEY];
+          else process.env[KEY] = value;
+          const error = yield* Effect.flip(connection.connectionString);
+          expect(error).toMatchObject({ _tag: "Dokploy.ConnectionUrlMissing", key: KEY });
+          expect(error.message).toContain(KEY);
+          expect(JSON.stringify(error) + error.message).not.toContain(PASSWORD);
+        }
+      }),
+    ),
+  );
+});
+
+describe("ConnectPostgres with the engine", () => {
+  test.provider("puts the URL in the env, after the database, with one upload", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const out = yield* timed(stack.deploy(stackOf()));
+      expect(rowEnv()).toContain(`${KEY}='${url(PASSWORD, out.db.appName)}'`);
+      expect(service.uploads.length).toBe(1);
+      const sent = dokploy.sent().map((call) => call.procedure);
+      expect(sent.indexOf("postgres.deploy")).toBeLessThan(sent.indexOf("application.create"));
+
+      // Unchanged: a noop, nothing sent.
+      const plan: any = yield* timed(stack.plan(stackOf()));
+      expect(plan.resources.Api.action).toBe("noop");
+      const count = service.writes().length;
+      yield* timed(stack.deploy(stackOf()));
+      expect(writesSince(count)).toEqual([]);
+
+      // During the plan the URL cannot be read.
+      const error = yield* failureOf(connections[0]!.connectionString);
+      expect(error).toMatchObject({ _tag: "Dokploy.ConnectionRuntimeOnly", key: KEY });
+    }),
+  );
+
+  test.provider("adds and removes a binding with one upload each, keeping the bundle", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const first = yield* timed(stack.deploy(stackOf({}, [])));
+      expect(rowEnv()).not.toContain(KEY);
+      expect(rowEnv()).toContain("PORT='3000'");
+
+      expect(((yield* timed(stack.plan(stackOf()))) as any).resources.Api.action).toBe("update");
+      let count = service.writes().length;
+      const added = yield* timed(stack.deploy(stackOf()));
+      expect(writesSince(count)).toEqual(["application.update", "upload"]);
+      expect(added.api.bundleHash).toBe(first.api.bundleHash);
+      expect(rowEnv()).toContain(`${KEY}='${url(PASSWORD, first.db.appName)}'`);
+
+      expect(((yield* timed(stack.plan(stackOf({}, [])))) as any).resources.Api.action).toBe(
+        "update",
+      );
+      count = service.writes().length;
+      const removed = yield* timed(stack.deploy(stackOf({}, [])));
+      expect(writesSince(count)).toEqual(["application.update", "upload"]);
+      expect(removed.api.bundleHash).toBe(first.api.bundleHash);
+      // The whole env is written again, without the key.
+      expect(rowEnv()).not.toContain(KEY);
+      expect(rowEnv()).toContain("PORT='3000'");
+      expect(service.uploads.map((upload) => upload.bundle)).toEqual(
+        Array(3).fill(first.api.bundleHash),
+      );
+    }),
+  );
+
+  test.provider("rolls out a password change once, after the database changes it", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const first = yield* timed(stack.deploy(stackOf()));
+      const revision = (yield* recorded(stack, "Db")).attr.passwordRevision;
+      const rotated = { password: Redacted.make(ROTATED) };
+      expect(((yield* timed(stack.plan(stackOf(rotated)))) as any).resources.Api.action).toBe(
+        "update",
+      );
+      const before = dokploy.sent().length;
+      const count = service.writes().length;
+      const after = yield* timed(stack.deploy(stackOf(rotated)));
+      expect(writesSince(count)).toEqual(["application.update", "upload"]);
+      expect(after.api.bundleHash).toBe(first.api.bundleHash);
+      expect((yield* recorded(stack, "Db")).attr.passwordRevision).not.toBe(revision);
+      expect(rowEnv()).toContain(`${KEY}='${url(ROTATED, first.db.appName)}'`);
+      expect(rowEnv()).not.toContain(PASSWORD);
+      const sent = dokploy
+        .sent()
+        .slice(before)
+        .map((call) => call.procedure);
+      expect(sent.indexOf("postgres.changePassword")).toBeGreaterThanOrEqual(0);
+      expect(sent.indexOf("postgres.changePassword")).toBeLessThan(
+        sent.indexOf("application.update"),
+      );
+    }),
+  );
+
+  test.provider("rebinds two aliases to two databases", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const two = (orders: string, reports: string) =>
+        Effect.gen(function* () {
+          const db = yield* Postgres("Db", dbProps());
+          const other = yield* Postgres("Other", dbProps({ databaseName: "other" }));
+          const api = yield* boundApi([
+            ["Orders", () => ref<Postgres>(orders)],
+            ["Reports", () => ref<Postgres>(reports)],
+          ]);
+          return { db, other, api };
+        });
+      const first = yield* timed(stack.deploy(two("Db", "Other")));
+      const at = (host: string, database: string) =>
+        `postgresql://app:${PASSWORD}@${host}:5432/${database}`;
+      expect(rowEnv()).toContain(`${KEY}='${at(first.db.appName, "app")}'`);
+      expect(rowEnv()).toContain(
+        `DOKPLOY_POSTGRES_REPORTS_URL='${at(first.other.appName, "other")}'`,
+      );
+      const count = service.writes().length;
+      yield* timed(stack.deploy(two("Other", "Db")));
+      expect(writesSince(count)).toEqual(["application.update", "upload"]);
+      expect(rowEnv()).toContain(`${KEY}='${at(first.other.appName, "other")}'`);
+      expect(rowEnv()).toContain(`DOKPLOY_POSTGRES_REPORTS_URL='${at(first.db.appName, "app")}'`);
+    }),
+  );
+
+  test.provider("refuses two aliases with one key, before anything is sent", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const error = yield* failureOf(
+        timed(
+          stack.plan(
+            Effect.gen(function* () {
+              yield* Postgres("Db", dbProps());
+              yield* Postgres("Other", dbProps());
+              return yield* boundApi([
+                ["Orders", () => ref<Postgres>("Db")],
+                ["ORDERS", () => ref<Postgres>("Other")],
+              ]);
+            }),
+          ),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ConnectionRefused",
+        alias: "ORDERS",
+        reason: "key",
+      });
+      expect(dokploy.sent()).toEqual([]);
+      // The same database under the same alias twice is one binding.
+      const plan: any = yield* timed(
+        stack.plan(
+          stackOf({}, [
+            ["Orders", () => ref<Postgres>("Db")],
+            ["Orders", () => ref<Postgres>("Db")],
+          ]),
+        ),
+      );
+      expect(plan.resources.Api.action).toBe("create");
+    }),
+  );
+
+  test.provider(
+    "refuses a binding key the env prop sets too, before any application write",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const error = yield* failureOf(
+          timed(
+            stack.deploy(
+              Effect.gen(function* () {
+                yield* Postgres("Db", dbProps());
+                return yield* boundApi(undefined, { [KEY]: "postgresql://elsewhere" });
+              }),
+            ),
+          ),
+        );
+        // DOKPLOY_ is reserved for bindings: the env prop cannot set the key.
+        expect(error).toMatchObject({ _tag: "Dokploy.ServiceInvalidProps" });
+        expect(error.message).toContain(KEY);
+        expect(service.writes()).toEqual([]);
+      }),
+  );
+
+  test.provider(
+    "refuses what is not a database declared in this stack, evaluating none of it",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        let evaluated = false;
+        const unregistered = Postgres(
+          "Elsewhere",
+          Effect.sync(() => {
+            evaluated = true;
+            return dbProps();
+          }),
+        );
+        const lookalike = {
+          Type: "Dokploy.Postgres",
+          FQN: "Ghost",
+          get Props() {
+            evaluated = true;
+            return dbProps();
+          },
+        };
+        const cases: ReadonlyArray<readonly [() => unknown, string]> = [
+          [() => "pg1", "declaration"],
+          [() => (ref<Postgres>("Db") as any).appName, "declaration"],
+          [() => unregistered, "declaration"],
+          [() => lookalike, "unregistered"],
+          [() => ref<Postgres>("Nowhere"), "unregistered"],
+          [() => ref<Postgres>("Db", { stage: "other" }), "other-stack"],
+          [() => ref<Postgres>("Db", { stack: "other" }), "other-stack"],
+          [() => ref<Postgres>("Api"), "type"],
+          ["not a function" as never, "supplier"],
+        ];
+        for (const [supplier, reason] of cases) {
+          const error = yield* failureOf(timed(stack.plan(stackOf({}, [["Orders", supplier]]))));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ConnectionRefused",
+            alias: "Orders",
+            reason,
+          });
+        }
+        expect(evaluated).toBe(false);
+
+        // A database adopted by id is not bound.
+        const adopted = yield* failureOf(timed(stack.plan(stackOf({ postgresId: "pgx" }))));
+        expect(adopted).toMatchObject({ reason: "adopted" });
+        expect(
+          dokploy.sent().filter((call) => /^(application|postgres)\./.test(call.procedure)),
+        ).toEqual([]);
+      }),
+  );
+
+  test.provider("creates no Service when its database fails", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      postgres.intercepts["postgres.create"] = () =>
+        refusal("postgres.create", 400, "Environment not found");
+      yield* failureOf(timed(stack.deploy(stackOf())));
+      expect(service.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a database that publishes a port, before any application write", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const error = yield* failureOf(timed(stack.deploy(stackOf({ externalPort: 15432 }))));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceBindingRefused",
+        key: KEY,
+        reason: "published",
+      });
+      expect(service.writes()).toEqual([]);
+      expect(error.message).not.toContain(PASSWORD);
+    }),
+  );
+
+  // Changed in Dokploy after the database's last deploy, which the database's
+  // own plan does not see while its declaration is unchanged.
+  const changedSince: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
+    ["relabeled", { labelsSwarm: { "alchemy.owner": "someone-else" } }, "owner"],
+    ["published a port", { externalPort: 15432 }, "published"],
+    ["moved to another server", { serverId: "s1" }, "placement"],
+    ["detached from the default network", { detachDokployNetwork: true }, "placement"],
+  ];
+  for (const [since, change, reason] of changedSince) {
+    test.provider(`refuses a database ${since} since, before any application write`, (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* timed(stack.deploy(stackOf({}, [])));
+        Object.assign([...postgres.rows.values()][0]!, change);
+        const count = service.writes().length;
+        const error = yield* failureOf(timed(stack.deploy(stackOf())));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServiceBindingRefused", key: KEY, reason });
+        expect(writesSince(count)).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("destroys the Service before its database", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf()));
+      const before = dokploy.sent().length;
+      yield* timed(stack.destroy());
+      const sent = dokploy
+        .sent()
+        .slice(before)
+        .map((call) => call.procedure);
+      expect(sent.indexOf("application.delete")).toBeGreaterThanOrEqual(0);
+      expect(sent.indexOf("application.delete")).toBeLessThan(sent.indexOf("postgres.remove"));
+    }),
+  );
+
+  test.provider("keeps the password Redacted through a serialized state store", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf()));
+      yield* serializeState(stack);
+      const row = yield* recorded(stack, "Api");
+      expect(Redacted.isRedacted(row.bindings[0].data.password)).toBe(true);
+      expect(((yield* timed(stack.plan(stackOf()))) as any).resources.Api.action).toBe("noop");
+      yield* timed(stack.deploy(stackOf({ password: Redacted.make(ROTATED) })));
+      expect(rowEnv()).toContain(ROTATED);
+    }),
+  );
+
+  test.provider(
+    "recovers from a failed rollout of a rotation when the password is set back",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const first = yield* timed(stack.deploy(stackOf()));
+        service.state.next = "build-fails";
+        const error = yield* failureOf(
+          timed(stack.deploy(stackOf({ password: Redacted.make(ROTATED) }))),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.ServiceBuildFailed" });
+        expect(JSON.stringify(error) + error.message).not.toContain(ROTATED);
+        const count = service.writes().length;
+        yield* timed(stack.deploy(stackOf()));
+        expect(writesSince(count)).toEqual(["application.update", "upload"]);
+        expect(rowEnv()).toContain(`${KEY}='${url(PASSWORD, first.db.appName)}'`);
+        expect(rowEnv()).not.toContain(ROTATED);
+      }),
+  );
+
+  test.provider("leaves the password only in the requests that carry it", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const { logger, logged } = recordingLogger();
+      const traced = recordingTracer();
+      const debug = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.withTracer(traced.tracer),
+          Effect.provide(
+            Layer.mergeAll(
+              Logger.layer([logger]),
+              Layer.succeed(References.MinimumLogLevel, "Debug"),
+            ),
+          ),
+        );
+      const plan = yield* debug(timed(stack.plan(stackOf())));
+      yield* debug(timed(stack.deploy(stackOf())));
+      const rotated = stackOf({ password: Redacted.make(ROTATED) });
+      const rotation = yield* debug(timed(stack.plan(rotated)));
+      yield* debug(timed(stack.deploy(rotated)));
+      const api = yield* recorded(stack, "Api");
+      const trail = [
+        JSON.stringify(plan),
+        JSON.stringify(rotation),
+        JSON.stringify(api.attr),
+        ...logged,
+        ...traced.spans.map(exported),
+      ].join("\n");
+      for (const secret of [PASSWORD, ROTATED]) {
+        expect(trail).not.toContain(secret);
+        // Only the application env and the database's own password requests carry it.
+        const carriers = dokploy
+          .sent()
+          .filter((call) => JSON.stringify(call.body ?? null).includes(secret))
+          .map((call) => call.procedure);
+        expect(new Set(carriers)).toEqual(
+          new Set(
+            secret === PASSWORD
+              ? ["postgres.create", "application.update"]
+              : ["postgres.changePassword", "application.update"],
+          ),
+        );
+      }
+    }),
+  );
+});

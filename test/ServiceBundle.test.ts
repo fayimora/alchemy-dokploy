@@ -646,6 +646,62 @@ describe("a Dokploy.Service program", () => {
   });
 });
 
+describe("a Dokploy.Service program with database bindings", () => {
+  const bindingsMain = join(repo, "test/fixtures/runtime-bundle/bindings.ts");
+  let program: ServiceProgram;
+  beforeAll(async () => {
+    program = await build(bindingsMain);
+  }, 60_000);
+
+  it("compiles the bindings and no SDK, auth, bundler or provider module", () => {
+    const own = program.modules
+      .filter((id) => id.startsWith(`${repo}/src/`))
+      .map((id) => id.slice(repo.length + 1));
+    expect(own.toSorted()).toEqual([
+      "src/Bootstrap.ts",
+      "src/ConnectMongo.ts",
+      "src/ConnectMySQL.ts",
+      "src/ConnectPostgres.ts",
+      "src/ConnectRedis.ts",
+      "src/Service.ts",
+      "src/internal/Connect.ts",
+      "src/internal/ServiceHost.ts",
+    ]);
+    expect(program.modules.filter((id) => /@distilled\.cloud|[/+]rolldown@/.test(id))).toEqual([]);
+    expect(program.modules.filter((id) => /\/alchemy\/(?:src|lib)\/Bundle\//.test(id))).toEqual([]);
+  });
+
+  it("reads each URL from its own key only, and never runs a supplier", async () => {
+    const { dir } = await installImage(program);
+    const port = await freePort();
+    const { FIXTURE_GREETING: _, ...env } = runtimeEnv(port, "unused");
+    const running = start(dir, {
+      ...env,
+      DOKPLOY_POSTGRES_ORDERS_URL: "fixture:postgresql://u:p@h:5432/d",
+      DOKPLOY_MONGO_ORDERS_URL: "fixture:mongodb://u:p@h:27017/",
+      // Another engine's key, or a near miss, does not stand in for a binding's own.
+      DOKPLOY_MYSQL_ORDER_URL: "fixture:mysql://u:p@h:3306/d",
+      DOKPLOY_REDIS_CACHE_URL: "",
+    });
+    try {
+      expect(await getText(port, running)).toEqual({
+        status: 200,
+        body: [
+          "DOKPLOY_POSTGRES_ORDERS_URL=true",
+          "DOKPLOY_MYSQL_ORDERS_URL=missing",
+          "DOKPLOY_MONGO_ORDERS_URL=true",
+          "DOKPLOY_REDIS_CACHE_URL=missing",
+        ].join(","),
+      });
+      running.child.kill("SIGTERM");
+      expect(await running.exited).toEqual({ code: 0, signal: null });
+      expect(running.output()).not.toContain("supplier");
+    } finally {
+      running.child.kill("SIGKILL");
+    }
+  });
+});
+
 describe("the packed package", () => {
   const consumers: string[] = [];
   beforeAll(() => {
