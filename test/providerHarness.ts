@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   Artifacts,
   ArtifactStore,
@@ -37,6 +38,8 @@ import { Postgres, PostgresProvider } from "../src/Postgres.ts";
 import { Project, ProjectProvider } from "../src/Project.ts";
 import { ProjectTag, ProjectTagProvider } from "../src/ProjectTag.ts";
 import { Providers } from "../src/Providers.ts";
+import { ServiceResource } from "../src/Service.ts";
+import { ServiceProvider } from "../src/ServiceProvider.ts";
 import { SshKey, SshKeyProvider } from "../src/SshKey.ts";
 import { Tag, TagProvider } from "../src/Tag.ts";
 import { TelemetryProvider, TelemetryProviderProvider } from "../src/TelemetryProvider.ts";
@@ -72,6 +75,7 @@ export const providersLayer = () =>
       ProjectTag,
       Environment,
       Application,
+      ServiceResource,
       Postgres,
       Compose,
       SshKey,
@@ -98,6 +102,7 @@ export const providersLayer = () =>
         ProjectTagProvider(),
         EnvironmentProvider(),
         ApplicationProvider(),
+        ServiceProvider(),
         PostgresProvider(),
         ComposeProvider(),
         SshKeyProvider(),
@@ -118,6 +123,8 @@ export const providersLayer = () =>
       ),
     ),
     Layer.provideMerge(Target.layer),
+    // The Service provider bundles its program from local files.
+    Layer.provide(NodeServices.layer),
   );
 
 /** Run as the engine runs one deploy plan and its apply: with a fresh artifact store. */

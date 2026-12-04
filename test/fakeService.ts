@@ -1,0 +1,453 @@
+import { unzipFiles } from "alchemy/Util/zip";
+import { Clock, Effect, Redacted } from "effect";
+import type { DeploymentRow } from "../src/api/deployment.ts";
+import {
+  RolloutUnverifiable,
+  type Service,
+  type ServiceContainer,
+  type Task,
+  type TaskSpec,
+} from "../src/api/docker.ts";
+import { WORKLOAD_LISTS } from "../src/api/environment.ts";
+import { swarmEnv } from "../src/internal/Env.ts";
+import { UPLOAD_TITLE, type ServiceReads } from "../src/internal/ServiceDeploy.ts";
+import type { Intercept } from "./fakeDatabase.ts";
+import { refusal, type Reply } from "./fakeDokploy.ts";
+import { ok, recordingDokploy } from "./recordingDokploy.ts";
+
+// A fake Dokploy for generated Services: application rows and domains over
+// HTTP, as `application.one` and `domain.*` answer, and the rollout reads
+// and upload a Service uses, in memory. An upload builds at once: its row
+// is `done`, the Swarm service gets the next `ForceUpdate`, and one healthy
+// container runs the uploaded bundle, unless the test says otherwise.
+
+export const ENVIRONMENT_ID = "e1";
+
+const missing = (procedure: string, message: string) => refusal(procedure, 404, message);
+
+/** The columns `application.one` holds for a row `application.create` just made. */
+export const blankRow = (change: Record<string, unknown>) => ({
+  description: null,
+  environment: { projectId: "p1", project: { organizationId: "org-1" } },
+  serverId: null,
+  buildServerId: null,
+  applicationStatus: "idle",
+  sourceType: "github",
+  dropBuildPath: null,
+  dockerImage: null,
+  customGitUrl: null,
+  repository: null,
+  githubId: null,
+  gitlabId: null,
+  giteaId: null,
+  bitbucketId: null,
+  registryId: null,
+  buildRegistryId: null,
+  rollbackRegistryId: null,
+  buildType: "nixpacks",
+  dockerfile: null,
+  dockerContextPath: null,
+  dockerBuildStage: null,
+  publishDirectory: null,
+  createEnvFile: true,
+  cleanCache: false,
+  buildArgs: null,
+  buildSecrets: null,
+  env: null,
+  command: null,
+  args: null,
+  autoDeploy: true,
+  triggerType: "push",
+  isPreviewDeploymentsActive: false,
+  rollbackActive: false,
+  replicas: 1,
+  labelsSwarm: null,
+  healthCheckSwarm: null,
+  restartPolicySwarm: null,
+  placementSwarm: null,
+  updateConfigSwarm: null,
+  rollbackConfigSwarm: null,
+  modeSwarm: null,
+  networkSwarm: null,
+  stopGracePeriodSwarm: null,
+  endpointSpecSwarm: null,
+  ulimitsSwarm: null,
+  detachDokployNetwork: false,
+  networkIds: [],
+  mounts: [],
+  ports: [],
+  ...change,
+});
+
+type Row = Record<string, any> & {
+  applicationId: string;
+  name: string;
+  appName: string;
+  environmentId: string;
+};
+
+interface Domain {
+  domainId: string;
+  applicationId: string;
+  host: string;
+  path: string | null;
+  port: number | null;
+  https: boolean;
+  certificateType: string;
+}
+
+/** What one Swarm service of an application runs. */
+interface Running {
+  readonly serviceId: string;
+  forceUpdate: number;
+  readonly task: string;
+  readonly createdAt: number;
+  readonly bundle: string;
+  readonly image: string;
+  restartCount: number;
+}
+
+/** A request the reads or the upload saw that a test interferes with. */
+export type UploadOutcome = "sent" | "unknown" | "build-fails";
+
+export const fakeService = () => {
+  const rows = new Map<string, Row>();
+  const domains = new Map<string, Domain>();
+  const deployments = new Map<string, Array<DeploymentRow>>();
+  const running = new Map<string, Running>();
+  /** The bundle hash of each upload, in order. */
+  const uploads: Array<{ readonly applicationId: string; readonly bundle: string }> = [];
+  const state = {
+    ids: 0,
+    suffix: "k2m9xq",
+    /** How the next upload goes. */
+    next: "sent" as UploadOutcome,
+    /** The key may not list containers. */
+    refuseContainers: false,
+    /** Runs on each read of the deployment rows. */
+    onRows: undefined as (() => void) | undefined,
+  };
+  /** Answers that replace the real one for requests to a procedure, until removed. */
+  const intercepts: Record<string, Intercept> = {};
+
+  const entries = () =>
+    [...rows.values()].map((row) => ({
+      applicationId: row.applicationId,
+      appName: row.appName,
+      name: row.name,
+    }));
+
+  const real: Record<string, (body: any, url: URL) => Reply> = {
+    "application.create": (body) => {
+      const applicationId = `app${++state.ids}`;
+      const row = blankRow({
+        applicationId,
+        name: body.name,
+        appName: `${body.appName}-${state.suffix}`,
+        environmentId: body.environmentId,
+      }) as unknown as Row;
+      rows.set(applicationId, row);
+      return ok({
+        applicationId,
+        name: row.name,
+        appName: row.appName,
+        description: null,
+        environmentId: row.environmentId,
+      });
+    },
+    "application.one": (_body, url) => {
+      const row = rows.get(url.searchParams.get("applicationId") ?? "");
+      return row === undefined
+        ? missing("application.one", "Service not found")
+        : ok(structuredClone(row));
+    },
+    "application.update": (body) => {
+      const { applicationId, ...fields } = body;
+      const row = rows.get(applicationId);
+      if (row === undefined) return missing("application.update", "Service not found");
+      Object.assign(row, fields);
+      return ok(true);
+    },
+    "application.delete": (body) => {
+      const row = rows.get(body.applicationId);
+      if (row === undefined) return missing("application.delete", "Service not found");
+      rows.delete(body.applicationId);
+      running.delete(body.applicationId);
+      for (const domain of domains.values()) {
+        if (domain.applicationId === body.applicationId) domains.delete(domain.domainId);
+      }
+      return ok({ applicationId: row.applicationId, name: row.name });
+    },
+    "environment.one": (_body, url) =>
+      url.searchParams.get("environmentId") === ENVIRONMENT_ID
+        ? ok({
+            environmentId: ENVIRONMENT_ID,
+            name: "production",
+            description: null,
+            projectId: "p1",
+            isDefault: true,
+            env: "",
+          })
+        : missing("environment.one", "Environment not found"),
+    "project.one": () =>
+      ok({ environments: [{ environmentId: ENVIRONMENT_ID, applications: entries() }] }),
+    "project.all": () =>
+      ok([
+        {
+          projectId: "p1",
+          name: "app",
+          description: null,
+          organizationId: "org-1",
+          env: "",
+          projectTags: [],
+          environments: [
+            {
+              environmentId: ENVIRONMENT_ID,
+              name: "production",
+              isDefault: true,
+              ...Object.fromEntries(WORKLOAD_LISTS.map((list) => [list, []])),
+              applications: entries(),
+            },
+          ],
+        },
+      ]),
+    "deployment.all": () => ok([]),
+    "deployment.queueList": () => ok([]),
+    "docker.getConfig": () => ok({}),
+    "docker.getServiceContainersByAppName": () => ok([]),
+    "swarm.getNodeApps": () => ok([{ ID: "dokploy00000", Name: "dokploy" }]),
+    "domain.create": (body) => {
+      if (!rows.has(body.applicationId)) {
+        return refusal("domain.create", 400, "Service not found");
+      }
+      const domain: Domain = {
+        domainId: `dom${++state.ids}`,
+        applicationId: body.applicationId,
+        host: body.host,
+        path: body.path ?? "/",
+        port: body.port,
+        https: body.https,
+        certificateType: body.certificateType,
+      };
+      domains.set(domain.domainId, domain);
+      return ok({ ...domain, domainType: "application", enabled: true });
+    },
+    "domain.one": (_body, url) => {
+      const domain = domains.get(url.searchParams.get("domainId") ?? "");
+      return domain === undefined
+        ? missing("domain.one", "Domain not found")
+        : ok({ ...domain, domainType: "application", enabled: true });
+    },
+    "domain.byApplicationId": (_body, url) => {
+      const applicationId = url.searchParams.get("applicationId") ?? "";
+      if (!rows.has(applicationId)) return missing("domain.byApplicationId", "Service not found");
+      return ok([...domains.values()].filter((domain) => domain.applicationId === applicationId));
+    },
+    "domain.update": (body) => {
+      const domain = domains.get(body.domainId);
+      if (domain === undefined) return missing("domain.update", "Domain not found");
+      const { domainId: _, ...fields } = body;
+      Object.assign(domain, fields);
+      return ok({ ...domain, domainType: "application", enabled: true });
+    },
+    "domain.delete": (body) => {
+      const domain = domains.get(body.domainId);
+      if (domain === undefined) return missing("domain.delete", "Domain not found");
+      domains.delete(body.domainId);
+      return ok({ ...domain, domainType: "application", enabled: true });
+    },
+  };
+
+  const log: Array<string> = [];
+  const WRITE = /^(application|domain)\.(create|update|delete)$/;
+  const wired = Object.fromEntries(
+    Object.entries(real).map(([procedure, answer]) => [
+      procedure,
+      (body: any, url: URL) => {
+        if (WRITE.test(procedure)) log.push(procedure);
+        const intercept = intercepts[procedure];
+        if (intercept === undefined) return answer(body, url);
+        return intercept(body, url, () => answer(body, url));
+      },
+    ]),
+  );
+  const http = recordingDokploy(wired);
+
+  const appOf = (appName: string) => [...rows.values()].find((row) => row.appName === appName);
+  const serviceOf = (row: Row, run: Running): Service => ({
+    id: run.serviceId,
+    forceUpdate: run.forceUpdate,
+    image: `${row.appName}:latest`,
+    replicas: 1,
+    updateState: "completed",
+    command: null,
+    args: Redacted.make([]),
+    resources: { memoryLimit: null, memoryReservation: null, cpuLimit: null, cpuReservation: null },
+    env: swarmEnv(Redacted.make(typeof row.env === "string" ? row.env : "")),
+    ports: [],
+    labels: { "dokploy.application.id": row.applicationId },
+    mounts: [],
+    settings: {
+      healthCheck: undefined,
+      restartPolicy: undefined,
+      updateConfig: undefined,
+      rollbackConfig: undefined,
+      placement: undefined,
+      stopGracePeriod: undefined,
+    },
+  });
+  const containerOf = (row: Row, run: Running): ServiceContainer => ({
+    id: run.task.padEnd(64, "0"),
+    image: run.image,
+    status: "running",
+    health: "healthy",
+    startedAt: run.createdAt,
+    restartCount: run.restartCount,
+    bundle: run.bundle,
+    applicationId: row.applicationId,
+    serviceId: run.serviceId,
+    serviceName: row.appName,
+    taskId: run.task,
+  });
+
+  /** The bundle label the Dockerfile in `zip` sets. */
+  const bundleOf = (zip: Uint8Array) =>
+    Effect.map(unzipFiles(zip), (files) => {
+      const dockerfile = new TextDecoder().decode(files.Dockerfile!);
+      return /run\.alchemy\.service\.bundle="([0-9a-f]{64})"/.exec(dockerfile)![1]!;
+    });
+
+  /** Build and run an upload of `bundle` to `row` now, as Dokploy would. */
+  const deploy = (row: Row, bundle: string, at: number, status: DeploymentRow["status"]) => {
+    const list = deployments.get(row.applicationId) ?? [];
+    const deploymentId = `dep${++state.ids}`;
+    list.push({
+      deploymentId,
+      title: UPLOAD_TITLE,
+      status,
+      createdAt: at,
+      startedAt: at,
+      finishedAt: at + 1000,
+      hasErrorMessage: status === "error",
+      commit: undefined,
+    } as DeploymentRow);
+    deployments.set(row.applicationId, list);
+    row.sourceType = "drop";
+    row.dropBuildPath = "";
+    if (status !== "done") return;
+    const before = running.get(row.applicationId);
+    running.set(row.applicationId, {
+      serviceId: before?.serviceId ?? `svc-${row.applicationId}`,
+      forceUpdate: before === undefined ? 0 : before.forceUpdate + 1,
+      task: `task${++state.ids}`,
+      createdAt: at,
+      bundle,
+      image: `sha256:${bundle.split("").reverse().join("")}`,
+      restartCount: 0,
+    });
+  };
+
+  const reads: ServiceReads<RolloutUnverifiable> = {
+    rows: (applicationId) =>
+      Effect.sync(() => {
+        state.onRows?.();
+        return [...(deployments.get(applicationId) ?? [])];
+      }),
+    queue: () => Effect.succeed([]),
+    service: ({ applicationId }) =>
+      Effect.sync(() => {
+        const row = rows.get(applicationId);
+        const run = running.get(applicationId);
+        return row === undefined || run === undefined
+          ? ({ _tag: "Absent" } as const)
+          : ({ _tag: "Found", service: serviceOf(row, run) } as const);
+      }),
+    tasks: (appName) =>
+      Effect.sync(() => {
+        const row = appOf(appName);
+        const run = row === undefined ? undefined : running.get(row.applicationId);
+        return run === undefined
+          ? []
+          : [{ taskId: run.task, desired: "running", state: "running", hasError: false } as Task];
+      }),
+    taskSpec: (taskId) =>
+      Effect.sync(() => {
+        const run = [...running.values()].find((item) => item.task === taskId);
+        return run === undefined
+          ? undefined
+          : ({
+              taskId,
+              serviceId: run.serviceId,
+              createdAt: run.createdAt,
+              forceUpdate: run.forceUpdate,
+              image: `${[...rows.values()].find((row) => running.get(row.applicationId) === run)!.appName}:latest`,
+            } as TaskSpec);
+      }),
+    containers: (appName) =>
+      state.refuseContainers
+        ? Effect.fail(new RolloutUnverifiable({ operation: "docker.getContainersByAppLabel" }))
+        : Effect.sync(() => {
+            const row = appOf(appName);
+            const run = row === undefined ? undefined : running.get(row.applicationId);
+            return run === undefined ? [] : [run.task];
+          }),
+    inspect: (containerId) =>
+      Effect.sync(() => {
+        for (const row of rows.values()) {
+          const run = running.get(row.applicationId);
+          if (run?.task === containerId) return containerOf(row, run);
+        }
+        return undefined;
+      }),
+    upload: ({ applicationId, zip }) =>
+      Effect.gen(function* () {
+        const bundle = yield* bundleOf(zip).pipe(Effect.orDie);
+        const at = yield* Clock.currentTimeMillis;
+        uploads.push({ applicationId, bundle });
+        log.push("upload");
+        const outcome = state.next;
+        state.next = "sent";
+        const row = rows.get(applicationId)!;
+        deploy(row, bundle, at, outcome === "build-fails" ? "error" : "done");
+        return outcome === "unknown" ? ("unknown" as const) : ("sent" as const);
+      }),
+  };
+
+  /** Requests that changed something in Dokploy, uploads included, in order. */
+  const writes = () => [...log];
+
+  const reset = () => {
+    rows.clear();
+    domains.clear();
+    deployments.clear();
+    running.clear();
+    uploads.length = 0;
+    log.length = 0;
+    http.sent.length = 0;
+    for (const key of Object.keys(intercepts)) delete intercepts[key];
+    Object.assign(state, {
+      ids: 0,
+      suffix: "k2m9xq",
+      next: "sent",
+      refuseContainers: false,
+      onRows: undefined,
+    });
+  };
+
+  return {
+    ...http,
+    rows,
+    domains,
+    deployments,
+    running,
+    uploads,
+    intercepts,
+    state,
+    reads,
+    writes,
+    reset,
+    deploy,
+  };
+};
+
+export type FakeService = ReturnType<typeof fakeService>;

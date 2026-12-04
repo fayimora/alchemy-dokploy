@@ -42,6 +42,8 @@ import { ProjectTag, ProjectTagProvider } from "./ProjectTag.ts";
 import { Redis, RedisProvider } from "./Redis.ts";
 import { Registry, RegistryProvider } from "./Registry.ts";
 import { Schedule, ScheduleProvider } from "./Schedule.ts";
+import { ServiceResource } from "./Service.ts";
+import { ServiceProvider } from "./ServiceProvider.ts";
 import { SshKey, SshKeyProvider } from "./SshKey.ts";
 import { Tag, TagProvider } from "./Tag.ts";
 import { TelemetryProvider, TelemetryProviderProvider } from "./TelemetryProvider.ts";
@@ -82,6 +84,7 @@ export const providers = () =>
       ProjectTag,
       Environment,
       Application,
+      ServiceResource,
       Domain,
       Postgres,
       MySQL,
@@ -121,6 +124,7 @@ export const providers = () =>
         ProjectTagProvider(),
         EnvironmentProvider(),
         ApplicationProvider(),
+        ServiceProvider(),
         DomainProvider(),
         PostgresProvider(),
         MySQLProvider(),

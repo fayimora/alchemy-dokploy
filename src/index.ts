@@ -53,6 +53,15 @@ export {
   type RolloutFingerprint,
   type UndeclaredValue,
 } from "./Application.ts";
+export {
+  Service,
+  ServiceDeclarationUnsupported,
+  ServiceInvalidProps,
+  type ServiceAttributes,
+  type ServiceDeclaration,
+  type ServiceProps,
+  type ServiceShape,
+} from "./Service.ts";
 export type { EnvMap } from "./internal/Env.ts";
 export type { TargetStamp } from "./internal/Target.ts";
 
@@ -137,6 +146,32 @@ export {
   ApplicationUnsupported,
 } from "./Application.ts";
 export { ApplicationNotFound } from "./api/application.ts";
+export {
+  ServiceDrifted,
+  ServiceHasDomains,
+  ServicePlanStale,
+  ServiceRenameUnsupported,
+  ServiceReplacementRefused,
+  ServiceTypeChanged,
+} from "./ServiceProvider.ts";
+export {
+  ServiceConfigChanged,
+  ServiceCreateUnconfirmed,
+  ServiceDeleteUnconfirmed,
+  ServiceOwnedElsewhere,
+  ServiceOwnershipAmbiguous,
+  ServiceOwnershipChanged,
+  ServiceUnsupported,
+} from "./internal/ServiceApplication.ts";
+export {
+  ServiceBuildFailed,
+  ServiceRolloutFailed,
+  ServiceUploadRefused,
+  ServiceUploadUnconfirmed,
+  ServiceWriterConflict,
+} from "./internal/ServiceDeploy.ts";
+export { ServiceBundleError } from "./internal/ServiceBundle.ts";
+export { ServiceEnvRefused, ServiceProgramRefused } from "./internal/ServiceHost.ts";
 export { PortCreateFailed, PortNotFound } from "./api/port.ts";
 export { RolloutUnverifiable, ServiceOwnershipUnclear, ServiceUnverifiable } from "./api/docker.ts";
 export { PortConflict } from "./internal/Ports.ts";

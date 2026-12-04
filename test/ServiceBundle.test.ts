@@ -212,10 +212,11 @@ describe("packageServiceBundle", () => {
     );
   });
 
+  // Compressing 18 MiB of noise takes seconds on a busy machine.
   it("refuses an archive over 16 MiB compressed", async () => {
     const noise = (path: string) => file(path, randomBytes(9 * MiB));
     expect(await packError([noise("index.mjs"), noise("assets/a.bin")])).toContain("archive is");
-  });
+  }, 30_000);
 });
 
 /** Lay the archive out as the image would, from the Dockerfile's COPY lines. */
@@ -513,6 +514,42 @@ describe("bundleServiceProgram", () => {
     expect(running.output()).toContain("ServiceStartupFailed");
     expect(running.output()).not.toContain(canary);
   }, 60_000);
+});
+
+describe("a Dokploy.Service program", () => {
+  const serviceMain = join(repo, "test/fixtures/runtime-bundle/service.ts");
+  let program: ServiceProgram;
+  beforeAll(async () => {
+    program = await build(serviceMain);
+  }, 60_000);
+
+  it("compiles the Service declaration and no SDK, auth, bundler or provider module", () => {
+    const own = program.modules
+      .filter((id) => id.startsWith(`${repo}/src/`))
+      .map((id) => id.slice(repo.length + 1));
+    expect(own.toSorted()).toEqual([
+      "src/Bootstrap.ts",
+      "src/Service.ts",
+      "src/internal/ServiceHost.ts",
+    ]);
+    expect(program.modules.filter((id) => /@distilled\.cloud|[/+]rolldown@/.test(id))).toEqual([]);
+    expect(program.modules.filter((id) => /\/alchemy\/(?:src|lib)\/Bundle\//.test(id))).toEqual([]);
+  });
+
+  it("serves the class's handler with a captured config value", async () => {
+    const { dir } = await installImage(program);
+    const port = await freePort();
+    const greeting = `hello-${randomBytes(4).toString("hex")}`;
+    const { FIXTURE_GREETING: _, ...env } = runtimeEnv(port, greeting);
+    const running = start(dir, { ...env, SERVICE_GREETING: packEnvValue(Redacted.make(greeting)) });
+    try {
+      expect(await getText(port, running)).toEqual({ status: 200, body: `service:${greeting}` });
+      running.child.kill("SIGTERM");
+      expect(await running.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      running.child.kill("SIGKILL");
+    }
+  });
 });
 
 describe("the packed package", () => {

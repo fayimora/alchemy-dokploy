@@ -182,7 +182,7 @@ export const serviceReads: ServiceReads<DokployReadError, DokployOpContext> = {
  * one went away between the listing and its inspection: the whole set is
  * then read again, never one item dropped.
  */
-const runningContainers = <E, R>(reads: ServiceReads<E, R>, appName: string) =>
+export const runningContainers = <E, R>(reads: ServiceReads<E, R>, appName: string) =>
   Effect.gen(function* () {
     const ids = yield* reads.containers(appName);
     const inspected: Array<ServiceContainer> = [];

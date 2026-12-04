@@ -272,6 +272,20 @@ const telemetryProviderOutput: TelemetryProviderAttributes = {
   markerValue: "alchemy-test-marker",
 };
 
+const serviceOutput = {
+  applicationId: "a1",
+  appName: "api-x1y2z3",
+  environmentId: "e1",
+  port: 3000,
+  bundleHash: "b".repeat(64),
+  imageId: `sha256:${"c".repeat(64)}`,
+  serviceId: "s1",
+  observedDeploymentId: "d1",
+  target: stamp,
+};
+
+const serviceProps = { environmentId: "e1", main: "main.ts", env: {} };
+
 /**
  * The prefix of a resource type's own errors: the Git connections share
  * theirs, and an invitation's drop the organization.
@@ -824,6 +838,7 @@ describe("renamedFrom", () => {
       { projectId: "p1", tagId: "t1" },
     ],
     "Dokploy.Application": [applicationOutput, applicationProps],
+    "Dokploy.Service": [serviceOutput, serviceProps],
     "Dokploy.SshKey": [sshKeyOutput, { name: "deploy" }],
     "Dokploy.Certificate": [certificateOutput, {}],
     "Dokploy.Notification": [notificationOutput, {}],
@@ -899,6 +914,7 @@ describe("a state row of another resource type", () => {
       { projectId: "p1", tagId: "t1" },
     ],
     "Dokploy.Application": [applicationOutput, applicationProps],
+    "Dokploy.Service": [serviceOutput, serviceProps],
     "Dokploy.SshKey": [sshKeyOutput, { name: "deploy" }],
     "Dokploy.Certificate": [certificateOutput, {}],
     "Dokploy.Notification": [notificationOutput, {}],
