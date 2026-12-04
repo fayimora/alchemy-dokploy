@@ -51,7 +51,7 @@ fi
 # the install stops until someone reads the new one and updates this value.
 DOKPLOY_VERSION="v0.31.4"
 INSTALLER_URL="https://dokploy.com/install.sh"
-INSTALLER_SHA256="aca0137c3dfcab285dd624730e73f8de3ae020613a5cfac43b6f7f2ca0c7babe"
+INSTALLER_SHA256="9793e1c3b1d7586064e4e513a092f7c4a6362cf16a6e00503286704fd5672bf1"
 
 # ssh ignores the user's own config, agent and known hosts. It trusts only the
 # host key recorded when the server was created.
