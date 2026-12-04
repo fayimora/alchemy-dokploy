@@ -265,7 +265,8 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     };
     for (const task of existing?.tasks ?? []) task.state = "shutdown";
     const task = {
-      taskId: `task${++state.tasks}`,
+      // Unique across engines, for a test that runs several fakes at once.
+      taskId: `${ID_PREFIXES[engine]}task${++state.tasks}`,
       forceUpdate,
       image: row.dockerImage,
       state: "running" as TaskState,
