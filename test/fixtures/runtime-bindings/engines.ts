@@ -10,7 +10,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { MongoClient } from "mongodb";
-import * as mysql from "mysql2/promise";
+import * as mysql from "mysql2";
 
 type Login = (url: string, signal: AbortSignal) => Promise<boolean>;
 
@@ -26,12 +26,23 @@ const check = (connection: Dokploy.DatabaseConnection, login: Login) =>
     Effect.orElseSucceed(() => false),
   );
 
+/**
+ * The client exists before its handshake, so a cancellation during the
+ * handshake closes it too, and no query starts after one.
+ */
 const mysqlLogin: Login = async (url, signal) => {
-  const connection = await mysql.createConnection({ uri: url, connectTimeout: 3_000 });
+  signal.throwIfAborted();
+  const connection = mysql.createConnection({ uri: url, connectTimeout: 3_000 });
   const close = () => connection.destroy();
   signal.addEventListener("abort", close);
   try {
-    const [rows] = await connection.query({ sql: "SELECT 1 AS ok", timeout: 3_000 });
+    await new Promise<void>((resolve, reject) => {
+      connection.once("connect", () => resolve());
+      connection.once("error", reject);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    signal.throwIfAborted();
+    const [rows] = await connection.promise().query({ sql: "SELECT 1 AS ok", timeout: 3_000 });
     return (rows as Array<{ ok: number }>)[0]?.ok === 1;
   } finally {
     signal.removeEventListener("abort", close);
