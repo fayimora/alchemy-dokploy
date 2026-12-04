@@ -23,11 +23,16 @@ import {
   InstanceMaintenancePolicy,
   InstanceMaintenancePolicyProvider,
 } from "./InstanceMaintenancePolicy.ts";
+import { InstancePanelSettings, InstancePanelSettingsProvider } from "./InstancePanelSettings.ts";
 import { Target } from "./internal/Target.ts";
 import { transport } from "./internal/Transport.ts";
 import { MariaDB, MariaDBProvider } from "./MariaDB.ts";
 import { Member, MemberProvider } from "./Member.ts";
 import { Mongo, MongoProvider } from "./Mongo.ts";
+import {
+  MonitoringConfiguration,
+  MonitoringConfigurationProvider,
+} from "./MonitoringConfiguration.ts";
 import { MySQL, MySQLProvider } from "./MySQL.ts";
 import { Network, NetworkProvider } from "./Network.ts";
 import { Notification, NotificationProvider } from "./Notification.ts";
@@ -47,6 +52,7 @@ import { ServicePlanBuildLive, ServiceProvider } from "./ServiceProvider.ts";
 import { SshKey, SshKeyProvider } from "./SshKey.ts";
 import { Tag, TagProvider } from "./Tag.ts";
 import { TelemetryProvider, TelemetryProviderProvider } from "./TelemetryProvider.ts";
+import { TraefikConfiguration, TraefikConfigurationProvider } from "./TraefikConfiguration.ts";
 import { VaultProvider, VaultProviderProvider } from "./VaultProvider.ts";
 import { VolumeBackup, VolumeBackupProvider } from "./VolumeBackup.ts";
 
@@ -112,6 +118,9 @@ export const providers = () =>
       AiProvider,
       AiProviderAllowlist,
       InstanceMaintenancePolicy,
+      InstancePanelSettings,
+      TraefikConfiguration,
+      MonitoringConfiguration,
       DnsProvider,
       VaultProvider,
       TelemetryProvider,
@@ -152,6 +161,9 @@ export const providers = () =>
         AiProviderProvider(),
         AiProviderAllowlistProvider(),
         InstanceMaintenancePolicyProvider(),
+        InstancePanelSettingsProvider(),
+        TraefikConfigurationProvider(),
+        MonitoringConfigurationProvider(),
         DnsProviderProvider(),
         VaultProviderProvider(),
         TelemetryProviderProvider(),

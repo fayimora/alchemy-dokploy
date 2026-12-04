@@ -327,6 +327,9 @@ describe("providers()", () => {
           "Dokploy.VaultProvider",
           "Dokploy.TelemetryProvider",
           "Dokploy.InstanceMaintenancePolicy",
+          "Dokploy.InstancePanelSettings",
+          "Dokploy.TraefikConfiguration",
+          "Dokploy.MonitoringConfiguration",
         ]),
       );
       const collection = yield* Providers;

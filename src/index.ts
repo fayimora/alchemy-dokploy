@@ -657,6 +657,26 @@ export {
   type InstanceMaintenancePolicyProps,
 } from "./InstanceMaintenancePolicy.ts";
 export {
+  InstancePanelSettings,
+  type InstancePanelSettingsAttributes,
+  type InstancePanelSettingsLookup,
+} from "./InstancePanelSettings.ts";
+export {
+  TraefikConfiguration,
+  type TraefikConfigurationAttributes,
+  type TraefikConfigurationLookup,
+  type TraefikPort,
+} from "./TraefikConfiguration.ts";
+export {
+  MonitoringConfiguration,
+  type MonitoringConfigurationAttributes,
+  type MonitoringConfigurationLookup,
+} from "./MonitoringConfiguration.ts";
+export {
+  InstanceLookupUnsupported,
+  type InstanceLookupResource,
+} from "./internal/InstanceLookup.ts";
+export {
   DnsProvider,
   DnsProviderCreateUnconfirmed,
   DnsProviderDeleteUnconfirmed,
