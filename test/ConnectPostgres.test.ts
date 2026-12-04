@@ -370,6 +370,48 @@ describe("ConnectPostgres with the engine", () => {
     }),
   );
 
+  test.provider("binds the database declaration a supplier returns", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const out = yield* timed(
+        stack.deploy(
+          Effect.gen(function* () {
+            const db = yield* Postgres("Db", dbProps());
+            const api = yield* boundApi([["Orders", () => db]]);
+            return { db, api };
+          }),
+        ),
+      );
+      expect(rowEnv()).toContain(`${KEY}='${url(PASSWORD, out.db.appName)}'`);
+      expect(service.uploads.length).toBe(1);
+    }),
+  );
+
+  test.provider("refuses a database with no password revision, writing nothing", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf({}, [])));
+      const state = yield* yield* State.State;
+      const row = yield* recorded(stack, "Db");
+      yield* state.set({
+        stack: stack.name,
+        stage: stack.stage,
+        fqn: "Db",
+        value: { ...row, attr: { ...row.attr, passwordRevision: "" } },
+      });
+      const count = service.writes().length;
+      const writes = postgres.writes().length;
+      const error = yield* failureOf(timed(stack.deploy(stackOf())));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceBindingRefused",
+        key: KEY,
+        reason: "revision",
+      });
+      expect(writesSince(count)).toEqual([]);
+      expect(postgres.writes().length).toBe(writes);
+    }),
+  );
+
   test.provider("rebinds two aliases to two databases", (stack) =>
     Effect.gen(function* () {
       fresh();

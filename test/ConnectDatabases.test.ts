@@ -299,7 +299,9 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
         .sent()
         .slice(before)
         .map((call) => call.procedure);
+      expect(sent).toContain("application.delete");
       for (const engine of ["mysql", "mongo", "redis"]) {
+        expect(sent).toContain(`${engine}.remove`);
         expect(sent.indexOf("application.delete")).toBeLessThan(sent.indexOf(`${engine}.remove`));
       }
     }),
