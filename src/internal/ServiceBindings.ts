@@ -25,6 +25,7 @@ export type ServiceBindingRefusal =
   | "published"
   | "revision"
   | "placement"
+  | "moved"
   | "owner";
 
 /** A database binding the Service cannot use. Names the env key and a field, never a value. */
@@ -44,6 +45,8 @@ export class ServiceBindingRefused extends Data.TaggedError("Dokploy.ServiceBind
       placement:
         "names a database that does not run on the Dokploy server on its default network, or is gone",
       owner: "names a database whose ownership label is not the one this stack wrote",
+      moved:
+        "names a database that is no longer in the environment and organization it was created in. Move it back, or deploy the database first",
     }[this.reason];
     return `The Service binding ${this.key} ${why}. Nothing was written.`;
   }
@@ -148,8 +151,9 @@ export const bindingEnv = Effect.fn(function* (bindings: ReadonlyArray<ResourceB
 
 /**
  * Check each bound database against Dokploy now: on the Service's target,
- * on the Dokploy server and its default network, with no published port,
- * under the bound host name, and labelled as created by this stack.
+ * still in the environment and organization it was created in, on the
+ * Dokploy server and its default network, with no published port, under
+ * the bound host name, and labelled as created by this stack.
  */
 export const checkBoundDatabases = Effect.fn(function* (
   bindings: ReadonlyArray<ResourceBinding<unknown>>,
@@ -174,6 +178,12 @@ export const checkBoundDatabases = Effect.fn(function* (
       Effect.suspend(() => checkSupport(engine, live)),
       () => refuse("placement"),
     );
+    if (
+      live.environmentId !== binding.environmentId ||
+      live.environment.project.organizationId !== binding.target.organizationId
+    ) {
+      return yield* refuse("moved");
+    }
     if (live.externalPort !== null) return yield* refuse("published");
     if (live.appName !== binding.host) return yield* refuse("field", "host");
     const owner = { stack, stage, logicalId: binding.fqn };

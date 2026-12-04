@@ -564,6 +564,18 @@ describe("ConnectPostgres with the engine", () => {
     ["published a port", { externalPort: 15432 }, "published"],
     ["moved to another server", { serverId: "s1" }, "placement"],
     ["detached from the default network", { detachDokployNetwork: true }, "placement"],
+    ["moved to another environment", { environmentId: "e2" }, "moved"],
+    [
+      "moved to another organization",
+      {
+        environment: {
+          environmentId: "e1",
+          projectId: "p1",
+          project: { projectId: "p1", organizationId: "org-2" },
+        },
+      },
+      "moved",
+    ],
   ];
   for (const [since, change, reason] of changedSince) {
     test.provider(`refuses a database ${since} since, before any application write`, (stack) =>
