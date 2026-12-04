@@ -374,8 +374,10 @@ const volumeNames = Dokploy.dockerVolume.getDockerVolumes({}).pipe(
 
 /**
  * Remove a database the ledger at `path` lists, checked as
- * {@link stillTheFixturesDatabase} checks it, wait until its Swarm service
- * is gone, then remove its recorded data volume. Docker refuses that until
+ * {@link stillTheFixturesDatabase} checks it, read it again to confirm the
+ * row is gone, since Dokploy answers a remove whose steps failed as one that
+ * worked, wait until its Swarm service is gone, then remove its recorded
+ * data volume. Docker refuses that until
  * the service's last container is gone, so it is retried for a minute. A
  * volume list read again afterwards must not show it.
  */
@@ -386,6 +388,11 @@ const removeListedDatabase = (path: string, entry: LedgerDatabase) =>
         Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
       );
     }
+    const left = yield* DatabaseApi.one(entry.engine, entry.databaseId).pipe(
+      Effect.as(true),
+      Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.succeed(false)),
+    );
+    if (left) return yield* Effect.fail("DatabaseLeft" as const);
     yield* DockerApi.resolveService({
       applicationId: entry.databaseId,
       appName: entry.appName,

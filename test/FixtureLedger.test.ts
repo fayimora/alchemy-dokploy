@@ -99,6 +99,11 @@ const fakeInstance = () => {
       Name: string;
     }>,
     queue: (): Reply | Effect.Effect<Reply> => ok([]),
+    remove: (postgresId: string): Reply => {
+      const row = state.databases.get(postgresId)!;
+      state.databases.delete(postgresId);
+      return ok(row);
+    },
     services: new Map<string, Reply>(),
     images: [
       { Repository: APP_NAME, Tag: "latest", ID: "sha256:aaa", bundle: BUNDLE },
@@ -145,11 +150,7 @@ const fakeInstance = () => {
         ? refusal("postgres.one", 404, "Postgres not found")
         : ok(structuredClone(row));
     },
-    "postgres.remove": (body) => {
-      const row = state.databases.get(body.postgresId)!;
-      state.databases.delete(body.postgresId);
-      return ok(row);
-    },
+    "postgres.remove": (body) => state.remove(body.postgresId),
     "dockerVolume.getVolumes": () => ok(state.volumes),
     "dockerVolume.removeVolume": (body) => {
       state.volumes = state.volumes.filter((volume) => volume.Name !== body.volumeName);
@@ -279,6 +280,21 @@ describe("the cleanup of a fixture ledger", () => {
       expect(fake.state.volumes).toEqual([{ Name: "dokploy-postgres" }]);
       expect(fake.count("postgres.remove")).toBe(0);
       expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("keeps the volume and the ledger when a delete answered but left the row", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      // Dokploy answers the row after any step of its remove fails.
+      fake.state.remove = (postgresId) => ok(structuredClone(fake.state.databases.get(postgresId)));
+      const { path } = ledgerOf();
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", path, cause: "DatabaseLeft" });
+      expect(fake.count("postgres.remove")).toBe(1);
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+      expect(fake.state.volumes).toContainEqual({ Name: `${DB_NAME}-data` });
+      expect(readFileSync(path, "utf8")).toContain("pg1");
     }),
   );
 
