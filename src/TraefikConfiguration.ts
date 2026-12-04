@@ -3,7 +3,7 @@ import { Resource } from "alchemy/Resource";
 import { Effect } from "effect";
 import * as DockerApi from "./api/docker.ts";
 import * as SettingsApi from "./api/settings.ts";
-import { lookupOnly, runningFrom, selfHosted } from "./internal/InstanceLookup.ts";
+import { lookupOnly, runningFrom, sameRow, selfHosted } from "./internal/InstanceLookup.ts";
 import type { TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -148,9 +148,12 @@ const observe = Effect.fn(function* (named: DockerApi.NamedObject) {
 export const TraefikConfigurationProvider = () =>
   Provider.succeed(TraefikConfiguration, {
     lookup: Effect.fn(function* () {
-      const { stamp } = yield* selfHosted("TraefikConfiguration");
+      const { stamp, instanceId } = yield* selfHosted("TraefikConfiguration");
       const observed = yield* observe(yield* DockerApi.inspectNamed(TRAEFIK));
       const accessLogFileConfigured = yield* SettingsApi.accessLogFileConfigured();
+      // The target may have been resolved long before; Docker must have
+      // been read on the instance it names.
+      yield* sameRow((yield* SettingsApi.getWebServerSettings())?.id, instanceId);
       const { extraPorts } = observed;
       return {
         ...observed,

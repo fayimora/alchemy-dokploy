@@ -38,7 +38,7 @@ export const selfHosted = Effect.fn(function* (resource: InstanceLookupResource)
 });
 
 /** Fail unless a settings row read now is the one the target was resolved from. */
-export const sameRow = (id: string, instanceId: string) =>
+export const sameRow = (id: string | undefined, instanceId: string) =>
   id === instanceId ? Effect.void : Effect.fail(new TargetMismatch({ part: "instanceId" }));
 
 /**

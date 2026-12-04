@@ -422,6 +422,37 @@ describe("TraefikConfiguration", () => {
     }),
   );
 
+  it.effect("fails when the settings row is not the one the target was resolved from", () =>
+    Effect.gen(function* () {
+      reset({
+        "settings.getWebServerSettings": inTurn(ok(row()), ok(row({ id: "instance-2" }))),
+      });
+      const error = yield* Effect.flip(run("TraefikConfiguration"));
+      expect(error).toMatchObject({ _tag: "Dokploy.TargetMismatch", part: "instanceId" });
+      expectOnlyReads();
+    }),
+  );
+
+  it.effect("checks the settings row again once the target was resolved and kept", () =>
+    Effect.gen(function* () {
+      reset();
+      const { first, second } = yield* Effect.gen(function* () {
+        const traefik = (yield* Providers).get(
+          "Dokploy.TraefikConfiguration",
+        ) as ProviderService<any>;
+        const first = yield* traefik.lookup!({} as never);
+        // Another instance now answers at the same origin with the same key.
+        routes["settings.getWebServerSettings"] = ok(row({ id: "instance-2" }));
+        const second = yield* Effect.flip(traefik.lookup!({} as never));
+        return { first, second };
+      }).pipe(Effect.provide(lookups), Effect.provide(fake.layer));
+      expect(first).toEqual(TRAEFIK_FRESH);
+      // The target was resolved once and kept for the second lookup.
+      expect(fake.calls["user.get"]).toBe(1);
+      expect(second).toMatchObject({ _tag: "Dokploy.TargetMismatch", part: "instanceId" });
+    }),
+  );
+
   it.effect("reads a stopped container's state and image, and its ports as unknown", () =>
     Effect.gen(function* () {
       reset({
