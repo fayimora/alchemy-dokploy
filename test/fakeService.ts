@@ -76,6 +76,7 @@ export const blankRow = (change: Record<string, unknown>) => ({
   networkIds: [],
   mounts: [],
   ports: [],
+  customGitSSHKeyId: null,
   ...change,
 });
 
@@ -114,6 +115,8 @@ export const fakeService = () => {
   const rows = new Map<string, Row>();
   const domains = new Map<string, Domain>();
   const deployments = new Map<string, Array<DeploymentRow>>();
+  /** Whether each file patch of an application is enabled. */
+  const patches = new Map<string, Array<boolean>>();
   const running = new Map<string, Running>();
   /** The bundle hash of each upload, in order. */
   const uploads: Array<{ readonly applicationId: string; readonly bundle: string }> = [];
@@ -157,9 +160,19 @@ export const fakeService = () => {
     },
     "application.one": (_body, url) => {
       const row = rows.get(url.searchParams.get("applicationId") ?? "");
-      return row === undefined
-        ? missing("application.one", "Service not found")
-        : ok(structuredClone(row));
+      if (row === undefined) return missing("application.one", "Service not found");
+      const routes = [...domains.values()].filter(
+        (domain) => domain.applicationId === row.applicationId,
+      );
+      return ok({
+        ...structuredClone(row),
+        domains: routes.map(({ domainId, host, https, certificateType }) => ({
+          domainId,
+          host,
+          https,
+          certificateType,
+        })),
+      });
     },
     "application.update": (body) => {
       const { applicationId, ...fields } = body;
@@ -211,6 +224,13 @@ export const fakeService = () => {
           ],
         },
       ]),
+    "patch.byEntityId": (_body, url) =>
+      ok(
+        (patches.get(url.searchParams.get("id") ?? "") ?? []).map((enabled, index) => ({
+          patchId: `patch${index}`,
+          enabled,
+        })),
+      ),
     "deployment.all": () => ok([]),
     "deployment.queueList": () => ok([]),
     "docker.getConfig": () => ok({}),
@@ -420,6 +440,7 @@ export const fakeService = () => {
     rows.clear();
     domains.clear();
     deployments.clear();
+    patches.clear();
     running.clear();
     uploads.length = 0;
     log.length = 0;
@@ -439,6 +460,7 @@ export const fakeService = () => {
     rows,
     domains,
     deployments,
+    patches,
     running,
     uploads,
     intercepts,
