@@ -43,7 +43,7 @@ import { Redis, RedisProvider } from "./Redis.ts";
 import { Registry, RegistryProvider } from "./Registry.ts";
 import { Schedule, ScheduleProvider } from "./Schedule.ts";
 import { ServiceResource } from "./Service.ts";
-import { ServiceProvider } from "./ServiceProvider.ts";
+import { ServicePlanBuildLive, ServiceProvider } from "./ServiceProvider.ts";
 import { SshKey, SshKeyProvider } from "./SshKey.ts";
 import { Tag, TagProvider } from "./Tag.ts";
 import { TelemetryProvider, TelemetryProviderProvider } from "./TelemetryProvider.ts";
@@ -157,6 +157,8 @@ export const providers = () =>
         TelemetryProviderProvider(),
       ),
     ),
+    // A Service's plan builds its code while the stack's program declares it.
+    Layer.merge(ServicePlanBuildLive),
     Layer.provideMerge(apiClients()),
   );
 

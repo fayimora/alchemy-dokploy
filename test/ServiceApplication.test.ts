@@ -29,6 +29,7 @@ const APP_ID = "a1";
 const OWNER = { stack: "test-stack", stage: "test", logicalId: "Api" };
 const MARKER = serviceMarker(OWNER, APP_ID);
 const ENV = Redacted.make("PORT=3000\nTOKEN=secret-canary");
+const PARENT = { environmentId: "e1", organizationId: "org-1" };
 
 const ok = (body: unknown): Reply => ({ status: 200, body });
 
@@ -412,10 +413,10 @@ describe("Service create", () => {
 describe("Service ownership", () => {
   it.effect("owns only a row with its own Service marker", () =>
     Effect.gen(function* () {
-      yield* checkOwned(yield* decode(configured()), OWNER);
+      yield* checkOwned(yield* decode(configured()), OWNER, PARENT);
       const marked = (value: string) =>
         Effect.flatMap(decode(configured({ labelsSwarm: { [MARKER_LABEL]: value } })), (detail) =>
-          Effect.flip(checkOwned(detail, OWNER)),
+          Effect.flip(checkOwned(detail, OWNER, PARENT)),
         );
       expect(yield* marked(serviceMarker({ ...OWNER, stage: "prod" }, APP_ID))).toMatchObject({
         _tag: "Dokploy.ServiceOwnedElsewhere",
@@ -508,7 +509,7 @@ describe("Service build settings", () => {
         },
       ]);
       const after = yield* read;
-      yield* checkConfigured(after, ENV, OWNER, "send").pipe(provide(fake));
+      yield* checkConfigured(after, ENV, OWNER, PARENT, "send").pipe(provide(fake));
       expect(yield* configure(after, ENV).pipe(provide(fake))).toBe(false);
       expect(written(fake.calls)).toEqual({ "application.update": 1 });
     }),
@@ -544,10 +545,12 @@ describe("Service build settings", () => {
     (at) =>
       Effect.gen(function* () {
         const detail = yield* decode(configured());
-        yield* checkConfigured(detail, ENV, OWNER, at).pipe(provide(patchesOnly()));
+        yield* checkConfigured(detail, ENV, OWNER, PARENT, at).pipe(provide(patchesOnly()));
         expect(
           yield* Effect.flip(
-            checkConfigured(detail, ENV, OWNER, at).pipe(provide(patchesOnly(patches(true)))),
+            checkConfigured(detail, ENV, OWNER, PARENT, at).pipe(
+              provide(patchesOnly(patches(true))),
+            ),
           ),
         ).toMatchObject({ _tag: "Dokploy.ServiceConfigChanged", at });
       }),
@@ -566,7 +569,7 @@ describe("Service build settings", () => {
       const detail = yield* decode(configured(change));
       expect(
         yield* Effect.flip(
-          checkConfigured(detail, ENV, OWNER, "send").pipe(provide(patchesOnly())),
+          checkConfigured(detail, ENV, OWNER, PARENT, "send").pipe(provide(patchesOnly())),
         ),
       ).toMatchObject({ _tag: tag });
     }),
@@ -579,6 +582,7 @@ describe("Service delete", () => {
       applicationId: APP_ID,
       owner: OWNER,
       target: stamp,
+      environmentId: "e1",
       ...(intent === undefined ? {} : { intent }),
       session: noteTaker().session,
     }).pipe(provide(fake));

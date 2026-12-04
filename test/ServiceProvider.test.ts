@@ -5,16 +5,20 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import * as Drift from "alchemy/Drift";
 import * as Nuke from "alchemy/Nuke";
+import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import { ref } from "alchemy/Ref";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
 import { Cause, Clock, Config, ConfigProvider, Context, Effect, Fiber, Layer } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
 import { Domain, DomainProvider } from "../src/Domain.ts";
-import type { Environment } from "../src/Environment.ts";
+import { Environment, EnvironmentProvider } from "../src/Environment.ts";
 import { Target } from "../src/internal/Target.ts";
 import { MARKER_LABEL, serviceMarker, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
@@ -24,7 +28,11 @@ import {
   ServiceResource,
   type ServiceProps,
 } from "../src/Service.ts";
-import { ServiceProvider, ServiceRolloutReads } from "../src/ServiceProvider.ts";
+import {
+  ServicePlanBuildLive,
+  ServiceProvider,
+  ServiceRolloutReads,
+} from "../src/ServiceProvider.ts";
 import { lost, type Intercept } from "./fakeDatabase.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { blankRow, fakeService } from "./fakeService.ts";
@@ -40,12 +48,17 @@ vi.setConfig({ testTimeout: 60_000 });
 
 const fake = fakeService();
 
-const providers = Layer.effect(Providers, Provider.collection([ServiceResource, Domain])).pipe(
-  Layer.provide(Layer.mergeAll(ServiceProvider(), DomainProvider())),
-  Layer.provideMerge(Target.layer),
-  Layer.provideMerge(fake.layer),
-  Layer.provideMerge(Layer.succeed(ServiceRolloutReads, fake.reads)),
-  Layer.provide(NodeServices.layer),
+// Built afresh for each deploy, as each CLI run builds it: the target and
+// the version it reads are never kept from one deploy to the next.
+const providers = Layer.fresh(
+  Layer.effect(Providers, Provider.collection([ServiceResource, Domain, Environment])).pipe(
+    Layer.provide(Layer.mergeAll(ServiceProvider(), DomainProvider(), EnvironmentProvider())),
+    Layer.merge(ServicePlanBuildLive),
+    Layer.provideMerge(Target.layer),
+    Layer.provideMerge(fake.layer),
+    Layer.provideMerge(Layer.succeed(ServiceRolloutReads, fake.reads)),
+    Layer.provide(NodeServices.layer),
+  ),
 );
 
 const { test } = Test.make({ providers: providers as never });
@@ -162,6 +175,23 @@ const appliedThenLost: Intercept = (_body, _url, real) => {
 
 /** Writes and uploads since `count` of them. */
 const writesSince = (count: number) => fake.writes().slice(count);
+
+/** Drift detection or repair of `stack`, as `alchemy drift` runs it, with this file's providers. */
+const drift = (run: typeof Drift.detect, stack: ScratchStack) =>
+  timed(
+    run({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(providers),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+    ),
+  ) as Effect.Effect<Drift.DriftResult, any>;
+
+/** The row of `app1` with its env as the dashboard saves it, without a deploy. */
+const saveEnv = (change: (env: string) => string) => {
+  const row = fake.rows.get("app1")!;
+  row.env = change(row.env);
+};
 
 const fresh = () => {
   fake.reset();
@@ -690,6 +720,282 @@ describe("a Service with a Domain", () => {
       fake.domains.clear();
       yield* timed(stack.destroy());
       expect(fake.rows.size).toBe(0);
+    }),
+  );
+});
+
+describe("a Service's last proof", () => {
+  test.provider("rolls out a port the row holds already but the service does not run", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      // The dashboard saves the new port in the row, and deploys nothing.
+      saveEnv((env) => env.replace("PORT='3000'", "PORT='8080'"));
+      const before = fake.writes().length;
+      const api = yield* deploy(stack, declare({ port: 8080 }));
+      expect(writesSince(before)).toEqual(["upload"]);
+      expect(api.port).toBe(8080);
+      expect(fake.running.get("app1")!.env).toContain("PORT='8080'");
+    }),
+  );
+
+  test.provider("rolls out an env the row holds already but the service does not run", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare({ env: { GREETING: "a" } }));
+      saveEnv((env) => env.replace("GREETING='a'", "GREETING='b'"));
+      const before = fake.writes().length;
+      yield* deploy(stack, declare({ env: { GREETING: "b" } }));
+      expect(writesSince(before)).toEqual(["upload"]);
+      expect(fake.running.get("app1")!.env).toContain("GREETING='b'");
+    }),
+  );
+});
+
+describe("a Service planned before its code changed", () => {
+  test.provider("refuses code edited between the plan and the first create", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      // The first request of the deploy comes after the plan built the code.
+      once("user.get", (_body, _url, real) => {
+        setVersion("c");
+        return real();
+      });
+      const error = yield* Effect.flip(deploy(stack, declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServicePlanStale" });
+      expect(fake.writes()).toEqual([]);
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
+
+  test.provider("fails the plan of a main that does not build, before any request", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const error = yield* Effect.flip(
+        timed(stack.plan(declare({ main: join(fixtures, "missing.ts") }))),
+      );
+      expect(error).toMatchObject({ _tag: "ServiceBundleError" });
+      expect(fake.sent).toEqual([]);
+    }),
+  );
+});
+
+describe("a moved Service", () => {
+  test.provider(
+    "changes nothing in an application moved to another environment or organization",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* deploy(stack, declare({ env: { TOKEN: "a" } }));
+        const row = fake.rows.get("app1")!;
+        row.environmentId = "e2";
+        const before = fake.writes().length;
+        // A rotation, then a destroy.
+        const rotated = yield* Effect.flip(deploy(stack, declare({ env: { TOKEN: "b" } })));
+        expect(rotated).toMatchObject({
+          _tag: "Dokploy.ServiceMoved",
+          applicationId: "app1",
+          part: "environment",
+        });
+        const destroyed = yield* destroyFailure(stack);
+        expect(destroyed).toMatchObject({ _tag: "Dokploy.ServiceMoved", part: "environment" });
+        row.environmentId = "e1";
+        row.environment = { projectId: "p1", project: { organizationId: "org-2" } };
+        const moved = yield* Effect.flip(deploy(stack, declare({ env: { TOKEN: "b" } })));
+        expect(moved).toMatchObject({ _tag: "Dokploy.ServiceMoved", part: "organization" });
+        expect(yield* destroyFailure(stack)).toMatchObject({ _tag: "Dokploy.ServiceMoved" });
+        expect(writesSince(before)).toEqual([]);
+        expect(fake.rows.has("app1")).toBe(true);
+      }),
+  );
+});
+
+describe("a Service under drift detection and repair", () => {
+  test.provider("reports a dashboard upload of other code, keeping the proof it records", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const api = yield* deploy(stack, declare());
+      expect((yield* drift(Drift.detect, stack)).resources.Api).toMatchObject({
+        action: "unchanged",
+      });
+      fake.deploy(fake.rows.get("app1")!, "f".repeat(64), clockAt, "done");
+      const before = fake.writes().length;
+      const found: any = (yield* drift(Drift.detect, stack)).resources.Api;
+      expect(found.action).toBe("drifted");
+      expect(found.attr.drift).toEqual(expect.arrayContaining(["deployments", "bundle"]));
+      expect(found.attr.bundleHash).toBe(api.bundleHash);
+      expect(writesSince(before)).toEqual([]);
+    }),
+  );
+
+  test.provider("reports a missing application only once its environment lists none", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      fake.intercepts["application.one"] = () =>
+        refusal("application.one", 404, "Service not found");
+      const error = yield* Effect.flip(drift(Drift.detect, stack));
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.AbsenceNotConfirmed", id: "app1" });
+      delete fake.intercepts["application.one"];
+      fake.rows.delete("app1");
+      fake.running.delete("app1");
+      expect((yield* drift(Drift.detect, stack)).resources.Api).toMatchObject({
+        action: "missing",
+      });
+    }),
+  );
+
+  test.provider("makes nothing it cannot record first, so a deploy makes one row", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      fake.rows.delete("app1");
+      fake.running.delete("app1");
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(drift(Drift.repair, stack));
+      expect(error._tag).toBe("DriftResourceError");
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.ServiceRepairNeedsDeploy", fqn: "Api" });
+      expect(writesSince(before)).toEqual([]);
+      const api = yield* deploy(stack, declare());
+      expect([...fake.rows.keys()]).toEqual([api.applicationId]);
+    }),
+  );
+});
+
+describe("an interrupted Service replacement", () => {
+  it.live("is read only on the target of the generation it replaces", () =>
+    Effect.gen(function* () {
+      fresh();
+      // The new generation recorded nothing yet; only the old one has a target.
+      const previous = { target: { ...stamp, organizationId: "org-2" } };
+      const error = yield* Effect.flip(
+        hooks((provider) => provider.read({ id: "Api", fqn: "Api", output: undefined, previous })),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.TargetMismatch", part: "organizationId" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+});
+
+describe("Service preflight", () => {
+  test.provider("writes nothing to an untested release, and still plans a noop there", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      fake.state.version = "v0.99.0";
+      const before = fake.writes().length;
+      yield* deploy(stack, declare());
+      expect(writesSince(before)).toEqual([]);
+      setVersion("b");
+      const error = yield* Effect.flip(deploy(stack, declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.UntestedDokployVersion", version: "v0.99.0" });
+      expect(writesSince(before)).toEqual([]);
+    }),
+  );
+
+  test.provider("creates nothing on a Swarm without exactly one ready, active node", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      fake.state.nodes = [
+        { Status: "Ready", Availability: "Active" },
+        { Status: "Ready", Availability: "Active" },
+      ];
+      const error = yield* Effect.flip(deploy(stack, declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceSingleNodeRequired",
+        applicationId: undefined,
+        nodes: 2,
+        ready: 2,
+      });
+      expect(error.message).toContain("Swarm lists 2 nodes");
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("rolls out nothing once its one node is drained", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      fake.state.nodes = [{ Status: "Ready", Availability: "Drain" }];
+      setVersion("b");
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(deploy(stack, declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceSingleNodeRequired",
+        applicationId: "app1",
+        nodes: 1,
+        ready: 0,
+      });
+      expect(writesSince(before)).toEqual([]);
+    }),
+  );
+});
+
+describe("an unchanged Service", () => {
+  test.provider("refuses an enabled file patch, writing nothing", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      fake.patches.set("app1", [true]);
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(deploy(stack, declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceUnsupported", field: "patches" });
+      expect(writesSince(before)).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a removed marker, writing nothing", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      fake.rows.get("app1")!.labelsSwarm = null;
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(deploy(stack, declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceOwnershipChanged" });
+      expect(writesSince(before)).toEqual([]);
+    }),
+  );
+});
+
+describe("a Service in an Environment of its stack", () => {
+  /** \`Api\` in the Environment \`Env\`, which another resource's output places in its project. */
+  const inEnvironment = (pick: Effect.Effect<Environment>) =>
+    Effect.gen(function* () {
+      const first = yield* declare();
+      yield* Environment("Env", { projectId: first.appName, name: "staging" });
+      class Other extends Service<Other>()(
+        "Other",
+        { environmentId: yield* pick, main: MAIN },
+        Effect.succeed({ fetch: Effect.succeed(HttpServerResponse.text("ok")) }),
+      ) {}
+      return yield* Other;
+    });
+
+  test.provider("takes Environment.ref as the Environment's id", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const plan: any = yield* timed(stack.plan(inEnvironment(Environment.ref("Env"))));
+      const environmentId = plan.resources.Other.props.environmentId;
+      expect(Output.isRefExpr(environmentId)).toBe(false);
+      expect([environmentId.kind, environmentId.identifier]).toEqual(["PropExpr", "environmentId"]);
+    }),
+  );
+
+  test.provider("refuses Environment.ref of another stage or of no Environment", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const cases: ReadonlyArray<readonly [Effect.Effect<Environment>, string]> = [
+        [Environment.ref("Env", { stage: "other" }), "another stack or stage"],
+        [Environment.ref("Nowhere"), "not an Environment declared earlier"],
+      ];
+      for (const [pick, reason] of cases) {
+        const error = yield* Effect.flip(timed(stack.plan(inEnvironment(pick))));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceInvalidProps",
+          field: "environmentId",
+        });
+        expect(error.reason).toContain(reason);
+      }
     }),
   );
 });

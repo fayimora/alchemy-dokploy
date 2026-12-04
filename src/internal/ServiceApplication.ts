@@ -50,6 +50,27 @@ export class ServiceOwnedElsewhere extends Data.TaggedError("Dokploy.ServiceOwne
   }
 }
 
+/**
+ * Where a Service's application must stay: the environment the Service
+ * created it in, in the organization of the recorded target. Dokploy
+ * never moves an environment to another project, so the environment
+ * also fixes the project.
+ */
+export interface ServiceParent {
+  readonly environmentId: string;
+  readonly organizationId: string;
+}
+
+/** The application was moved out of the environment or organization the Service created it in. */
+export class ServiceMoved extends Data.TaggedError("Dokploy.ServiceMoved")<{
+  readonly applicationId: string;
+  readonly part: "environment" | "organization";
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} is now in another ${this.part} than the one this Service created it in, so nothing was changed. A Service never follows a moved application: move it back in the dashboard, then deploy or destroy again.`;
+  }
+}
+
 /** A setting of the application this Service neither writes nor runs with. */
 export type ServiceRefusedField =
   | "environmentId"
@@ -246,18 +267,32 @@ export const createApplication = Effect.fn(function* (intent: ServiceCreateInten
   );
 });
 
+/** Fail with {@link ServiceMoved} unless `detail` is still in `parent`. */
+const checkParent = (detail: ServiceDetail, parent: ServiceParent) => {
+  const { applicationId } = detail;
+  if (detail.environmentId !== parent.environmentId) {
+    return Effect.fail(new ServiceMoved({ applicationId, part: "environment" }));
+  }
+  if (detail.environment.project.organizationId !== parent.organizationId) {
+    return Effect.fail(new ServiceMoved({ applicationId, part: "organization" }));
+  }
+  return Effect.void;
+};
+
 /**
  * Fail unless the application carries exactly this Service's marker for
- * its id. Another Service's marker for the id fails with
- * {@link ServiceOwnedElsewhere}; anything else, an Application's marker
- * included, with {@link ServiceOwnershipChanged}.
+ * its id and is still in `parent`. Another Service's marker for the id
+ * fails with {@link ServiceOwnedElsewhere}; anything else, an
+ * Application's marker included, with {@link ServiceOwnershipChanged}; a
+ * move with {@link ServiceMoved}.
  */
 export const checkOwned = (
   detail: ServiceDetail,
   owner: Owner,
-): Effect.Effect<void, ServiceOwnedElsewhere | ServiceOwnershipChanged> => {
+  parent: ServiceParent,
+): Effect.Effect<void, ServiceOwnedElsewhere | ServiceOwnershipChanged | ServiceMoved> => {
   const value = markerLabel(detail.labelsSwarm);
-  if (value === serviceMarker(owner, detail.applicationId)) return Effect.void;
+  if (value === serviceMarker(owner, detail.applicationId)) return checkParent(detail, parent);
   const other = value === undefined ? undefined : decodeServiceMarker(value);
   return other !== undefined && other.projectId === detail.applicationId
     ? Effect.fail(
@@ -269,10 +304,13 @@ export const checkOwned = (
     : Effect.fail(new ServiceOwnershipChanged({ applicationId: detail.applicationId }));
 };
 
-/** Read the application and fail unless this Service owns it. A missing row fails with `ApplicationNotFound`. */
-export const readOwned = (applicationId: string, owner: Owner) =>
+/**
+ * Read the application and fail unless this Service owns it in `parent`.
+ * A missing row fails with `ApplicationNotFound`.
+ */
+export const readOwned = (applicationId: string, owner: Owner, parent: ServiceParent) =>
   ApplicationApi.serviceDetail(applicationId).pipe(
-    Effect.tap((detail) => checkOwned(detail, owner)),
+    Effect.tap((detail) => checkOwned(detail, owner, parent)),
   );
 
 /**
@@ -419,10 +457,11 @@ export const checkConfigured = (
   detail: ServiceDetail,
   env: Redacted.Redacted<string>,
   owner: Owner,
+  parent: ServiceParent,
   at: ServiceConfigChanged["at"],
 ) =>
   Effect.gen(function* () {
-    yield* checkOwned(detail, owner);
+    yield* checkOwned(detail, owner, parent);
     if (
       refusedField(detail) !== undefined ||
       Object.keys(settingsChange(detail, env)).length > 0 ||
@@ -466,13 +505,17 @@ export const markCreated = Effect.fn(function* (
     applicationId,
     labelsSwarm: withMarker(detail.labelsSwarm, expected),
   });
-  return yield* readOwned(applicationId, owner);
+  return yield* readOwned(applicationId, owner, {
+    environmentId: intent.environmentId,
+    organizationId: intent.target.organizationId,
+  });
 });
 
 /**
  * Delete the Service's application, under its deploy lock. It goes only
  * while it carries this Service's marker, or, for a create interrupted
- * before its marker, no label and the name of `intent`. A deploy still
+ * before its marker, no label and the name of `intent`, and while it is
+ * still in the environment and organization it was created in. A deploy still
  * queued or running finishes first, the marker is read again, no domain
  * may remain, since Dokploy deletes them with the application, and the
  * Swarm service must be the application's own or absent. The application
@@ -483,20 +526,26 @@ export const deleteApplication = Effect.fn(function* (input: {
   readonly applicationId: string;
   readonly owner: Owner;
   readonly target: TargetStamp;
+  /** The environment the application was created in. */
+  readonly environmentId: string;
   readonly intent?: ServiceCreateIntent;
   readonly serviceId?: string;
   readonly neverDeployed?: boolean;
   readonly session: { readonly note: (note: string) => Effect.Effect<void> };
 }) {
   const { applicationId, owner, intent } = input;
+  const parent = {
+    environmentId: input.environmentId,
+    organizationId: input.target.organizationId,
+  };
   const witnessed = (detail: ServiceDetail) => {
     const value = markerLabel(detail.labelsSwarm);
     if (value === undefined && intent !== undefined) {
       return detail.name === intentName(intent) && matchesBase(detail.appName, intent.base)
-        ? Effect.void
+        ? checkParent(detail, parent)
         : Effect.fail(new ServiceOwnershipChanged({ applicationId }));
     }
-    return checkOwned(detail, owner);
+    return checkOwned(detail, owner, parent);
   };
   yield* Effect.gen(function* () {
     const live = yield* findDetail(applicationId);

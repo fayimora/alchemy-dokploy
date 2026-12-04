@@ -5,7 +5,7 @@
  */
 import type { InputProps } from "alchemy/Input";
 import type { Named, Tag } from "alchemy/Named";
-import { isOutput } from "alchemy/Output";
+import { isOutput, isRefExpr } from "alchemy/Output";
 // Declares the global `__ALCHEMY_RUNTIME__`, which bundling folds to true.
 import type {} from "alchemy/Phase";
 import {
@@ -24,11 +24,14 @@ import type { HostRuntimeContext, ServerHost } from "alchemy/Runtime/Process";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import type * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import type { Environment } from "./Environment.ts";
 import type { EnvMap } from "./internal/Env.ts";
+import type { ServiceBundleError } from "./internal/ServiceBundle.ts";
 import { createServiceRuntimeContext, envKeyRefusal } from "./internal/ServiceHost.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -89,6 +92,8 @@ export interface ServiceInputs {
   /** What config reads in the implementation captured. */
   readonly env?: EnvMap;
   readonly reuploadRevision?: string;
+  /** The hash of the code the plan built, which the deploy must send. */
+  readonly bundleHash?: string;
 }
 
 const FIELDS = new Set(["environmentId", "main", "port", "env", "reuploadRevision"]);
@@ -112,6 +117,16 @@ export class ServiceDeclarationUnsupported extends Data.TaggedError(
   }
 }
 
+/**
+ * Builds a Service's code while the plan evaluates its declaration, so the
+ * plan records the bundle hash the deploy must send. `Dokploy.providers()`
+ * provides it; the deployed program never uses it.
+ */
+export class ServicePlanBuild extends Context.Service<
+  ServicePlanBuild,
+  { readonly bundleHash: (main: string) => Effect.Effect<string, ServiceBundleError> }
+>()("Dokploy/ServicePlanBuild") {}
+
 const invalid = (field: string, reason: string) =>
   Effect.fail(new ServiceInvalidProps({ field, reason }));
 
@@ -120,35 +135,52 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   value !== null &&
   [Object.prototype, null].includes(Object.getPrototypeOf(value));
 
+/** The id of the Environment `id` declared earlier in this stack and stage. */
+const declaredEnvironment = Effect.fn(function* (
+  refStack: string | undefined,
+  refStage: string | undefined,
+  id: string,
+) {
+  const stack = yield* Stack;
+  const stage = yield* Stage;
+  if (
+    (refStack !== undefined && refStack !== stack.name) ||
+    (refStage !== undefined && refStage !== stage)
+  ) {
+    return yield* invalid(
+      "environmentId",
+      "references an environment of another stack or stage; pass its id instead",
+    );
+  }
+  const declared = stack.resources[id];
+  if (declared === undefined || !isResourceOfType(declared, "Dokploy.Environment")) {
+    return yield* invalid(
+      "environmentId",
+      `references ${id}, which is not an Environment declared earlier in this stack`,
+    );
+  }
+  return (declared as unknown as Environment).environmentId;
+});
+
 /**
  * The environment id a declaration names: an Environment resource becomes
  * its `environmentId`, and so does a reference to one declared earlier in
  * this stack. Anything else is kept for the provider to check.
  */
 const environmentIdOf = Effect.fn(function* (value: unknown) {
+  // A whole Environment ref, as `Environment.ref(id)` gives it, is an
+  // output too, so it is told apart first.
+  if (isRefExpr(value) && value.stables?.Type !== undefined) {
+    if (value.stables.Type !== "Dokploy.Environment") {
+      return yield* invalid("environmentId", "is a resource that is not an Environment");
+    }
+    return yield* declaredEnvironment(value.stack, value.stage, value.resourceId);
+  }
   // An output of another resource answers to every key, a ref's included.
   if (isOutput(value)) return value;
   if (isRef(value)) {
     const ref = getRefMetadata(value);
-    const stack = yield* Stack;
-    const stage = yield* Stage;
-    if (
-      (ref.stack !== undefined && ref.stack !== stack.name) ||
-      (ref.stage !== undefined && ref.stage !== stage)
-    ) {
-      return yield* invalid(
-        "environmentId",
-        "references an environment of another stack or stage; pass its id instead",
-      );
-    }
-    const declared = stack.resources[ref.id];
-    if (declared === undefined || !isResourceOfType(declared, "Dokploy.Environment")) {
-      return yield* invalid(
-        "environmentId",
-        `references ${ref.id}, which is not an Environment declared earlier in this stack`,
-      );
-    }
-    return (declared as unknown as Environment).environmentId;
+    return yield* declaredEnvironment(ref.stack, ref.stage, ref.id);
   }
   if (isResourceOfType(value, "Dokploy.Environment")) {
     return (value as Environment).environmentId;
@@ -160,9 +192,10 @@ const environmentIdOf = Effect.fn(function* (value: unknown) {
 });
 
 /**
- * Check what is known of the props and keep the env prop apart from the
- * env config reads capture. Runs during the plan only: the deployed
- * process gets its env from Dokploy.
+ * Check what is known of the props, keep the env prop apart from the env
+ * config reads capture, and build the code, so the plan records its bundle
+ * hash whatever else is still unknown. Runs during the plan only: the
+ * deployed process gets its env from Dokploy.
  */
 const transformProps = (_id: string, props: Record<string, unknown>) =>
   Effect.gen(function* () {
@@ -185,11 +218,24 @@ const transformProps = (_id: string, props: Record<string, unknown>) =>
         );
       }
     }
+    const environmentId = yield* environmentIdOf(props.environmentId);
+    const { main } = props;
+    if (typeof main !== "string" || main === "") {
+      return yield* invalid("main", "must name a local module");
+    }
+    const planner = yield* Effect.serviceOption(ServicePlanBuild);
+    if (Option.isNone(planner)) {
+      return yield* invalid(
+        "main",
+        "cannot be built: the stack's providers do not include Dokploy.providers()",
+      );
+    }
     return {
       ...rest,
-      environmentId: yield* environmentIdOf(props.environmentId),
+      environmentId,
       ...(env === undefined ? {} : { userEnv: env }),
       env: {},
+      bundleHash: yield* planner.value.bundleHash(main),
     };
   });
 

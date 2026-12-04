@@ -1,16 +1,17 @@
 import type { DokployOpContext } from "@distilled.cloud/dokploy";
-import { Artifacts } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Clock, Context, Data, Duration, Effect, FileSystem, Path, Redacted } from "effect";
+import { Clock, Context, Data, Duration, Effect, FileSystem, Layer, Path, Redacted } from "effect";
 import * as ApplicationApi from "./api/application.ts";
+import type { Service as SwarmService } from "./api/docker.ts";
+import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import { environmentApplications } from "./Application.ts";
 import type { DokployReadError } from "./internal/Deploy.ts";
-import { serializeEnv, type EnvMap } from "./internal/Env.ts";
+import { serializeEnv, swarmEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import type { Owner } from "./internal/ProjectMarker.ts";
@@ -31,6 +32,7 @@ import {
   ServiceOwnershipChanged,
   SERVICE_TYPE,
   type ServiceCreateIntent,
+  type ServiceParent,
 } from "./internal/ServiceApplication.ts";
 import { bundleServiceProgram } from "./internal/ServiceBundle.ts";
 import {
@@ -56,6 +58,7 @@ import { Target, type TargetStamp } from "./internal/Target.ts";
 import { decodeServiceMarker, markerLabel } from "./internal/WorkloadMarker.ts";
 import {
   ServiceInvalidProps,
+  ServicePlanBuild,
   ServiceResource,
   type ServiceAttributes,
   type ServiceInputs,
@@ -98,11 +101,52 @@ export class ServiceReplacementRefused extends Data.TaggedError(
 
 /** The code built at apply is not the code the plan showed. Nothing was sent. */
 export class ServicePlanStale extends Data.TaggedError("Dokploy.ServicePlanStale")<{
-  readonly planned: string;
+  /** `undefined` when the props hold no planned bundle, as in state an older release wrote. */
+  readonly planned: string | undefined;
   readonly built: string;
 }> {
   override get message() {
-    return `The Service code changed between the plan and the deploy: the plan built bundle ${this.planned}, the deploy built ${this.built}. Nothing was sent. Plan and deploy again.`;
+    const planned =
+      this.planned === undefined
+        ? "the plan built no bundle"
+        : `the plan built bundle ${this.planned}`;
+    return `The Service code changed between the plan and the deploy: ${planned}, the deploy built ${this.built}. Nothing was sent. Plan and deploy again.`;
+  }
+}
+
+/**
+ * The Service would be changed where state cannot record the attempt
+ * first, as in drift repair. Nothing was written.
+ */
+export class ServiceRepairNeedsDeploy extends Data.TaggedError("Dokploy.ServiceRepairNeedsDeploy")<{
+  readonly fqn: string;
+}> {
+  override get message() {
+    return `The Service ${this.fqn} would be changed where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy instead: it records each step before it sends it.`;
+  }
+}
+
+/** Swarm does not have exactly one node, ready and active. Nothing was written. */
+export class ServiceSingleNodeRequired extends Data.TaggedError(
+  "Dokploy.ServiceSingleNodeRequired",
+)<{
+  /** `undefined` before the application is created. */
+  readonly applicationId: string | undefined;
+  /** How many nodes Swarm lists, or `undefined` when the list could not be read. */
+  readonly nodes: number | undefined;
+  /** How many of them are ready and active. */
+  readonly ready: number;
+}> {
+  override get message() {
+    const found =
+      this.nodes === undefined
+        ? "The Swarm node list could not be read"
+        : `Swarm lists ${this.nodes} ${this.nodes === 1 ? "node" : "nodes"}, ${this.ready} ready and active`;
+    const withheld =
+      this.applicationId === undefined
+        ? "no application was created"
+        : `nothing was written to Dokploy application ${this.applicationId}`;
+    return `A Service's rollout is proven by reading its containers on the Dokploy server's own node, so it deploys only to a Swarm of exactly one node, ready and active. ${found}, so ${withheld}.`;
   }
 }
 
@@ -161,6 +205,30 @@ interface ServiceRecord {
   readonly propsUnapplied?: boolean;
 }
 
+/** The parent a recorded Service's application must still be in. */
+const parentOf = (record: ServiceRecord): ServiceParent => ({
+  environmentId: record.environmentId,
+  organizationId: record.target.organizationId,
+});
+
+/** Fail unless Swarm lists exactly one node, ready and active, where the containers are read. */
+const checkSingleNode = Effect.fn(function* (applicationId: string | undefined) {
+  const nodes = yield* DockerApi.nodes();
+  const ready = (nodes ?? []).filter(
+    (node) => node.status === "Ready" && node.availability === "Active",
+  ).length;
+  if (nodes?.length !== 1 || ready !== 1) {
+    return yield* new ServiceSingleNodeRequired({ applicationId, nodes: nodes?.length, ready });
+  }
+});
+
+/** Whether the Swarm service runs exactly `env`, as Dokploy hands it to Swarm. */
+const runsEnv = (service: SwarmService | undefined, env: Redacted.Redacted<string>) => {
+  if (service === undefined) return false;
+  const [running, desired] = [Redacted.value(service.env), Redacted.value(swarmEnv(env))];
+  return running.length === desired.length && running.every((line, i) => line === desired[i]);
+};
+
 /** Whether the Service's application exists, an absence confirmed by its environment's list. */
 const serviceExists = (target: TargetStamp, applicationId: string, environmentId: string) =>
   confirmedExists(
@@ -179,7 +247,7 @@ const currentOwner = Effect.fn(function* (fqn: string) {
 
 /** The checked props that decide the application and its code. */
 const checkInputs = Effect.fn(function* (news: ServiceInputs) {
-  const { environmentId, main, reuploadRevision } = news;
+  const { environmentId, main, reuploadRevision, bundleHash } = news;
   const port = news.port ?? DEFAULT_PORT;
   if (typeof environmentId !== "string" || environmentId === "") {
     return yield* new ServiceInvalidProps({ field: "environmentId", reason: "must be an id" });
@@ -199,7 +267,7 @@ const checkInputs = Effect.fn(function* (news: ServiceInputs) {
       reason: "must be a string",
     });
   }
-  return { environmentId, main, port, reuploadRevision };
+  return { environmentId, main, port, reuploadRevision, bundleHash };
 });
 
 /**
@@ -239,15 +307,16 @@ const desiredEnv = Effect.fn(function* (news: ServiceInputs, port: number) {
 
 /** The props that decide a rollout, resolved: `undefined` while one is not known. */
 const knownInputs = (news: ServiceInputs) => {
-  const { environmentId, main, port, userEnv, env, reuploadRevision } = news;
-  const known = { environmentId, main, port, userEnv, env, reuploadRevision };
+  const { environmentId, main, port, userEnv, env, reuploadRevision, bundleHash } = news;
+  const known = { environmentId, main, port, userEnv, env, reuploadRevision, bundleHash };
   return isResolved(known) ? (known as ServiceInputs) : undefined;
 };
 
 /**
- * How what runs differs from the last proof. A reading with no running
- * container to compare is never taken as clean: it is read again for up to
- * the settle window, then fails with {@link ServiceDriftUnverified}.
+ * How what runs differs from the last proof, and the Swarm service read. A
+ * reading with no running container to compare is never taken as clean:
+ * it is read again for up to the settle window, then fails with
+ * {@link ServiceDriftUnverified}.
  */
 const observeDrift = Effect.fn(function* (
   record: ServiceRecord & { readonly proof: ServiceProof },
@@ -268,16 +337,12 @@ const observeDrift = Effect.fn(function* (
       }),
       runningContainers(reads, appName),
     ]);
+    const service = resolved._tag === "Found" ? resolved.service : undefined;
     const { drift, coverage } = driftOf(
       { ...record.proof, applicationId },
-      {
-        rows,
-        jobs,
-        service: resolved._tag === "Found" ? resolved.service : undefined,
-        containers,
-      },
+      { rows, jobs, service, containers },
     );
-    if (drift.length > 0 || coverage._tag === "Verified") return drift;
+    if (drift.length > 0 || coverage._tag === "Verified") return { drift, service };
     if ((yield* Clock.currentTimeMillis) >= deadline) {
       return yield* new ServiceDriftUnverified({ applicationId, reason: coverage.reason });
     }
@@ -302,6 +367,57 @@ const successAttributes = (
   proof,
   ...(inputs.reuploadRevision === undefined ? {} : { reuploadRevision: inputs.reuploadRevision }),
 });
+
+/** What `read` reports of how a Service moved on, in categories that hold no live value. */
+export type ServiceReadDrift = ServiceDrift | "ownership" | "moved" | "unverified";
+
+/**
+ * How the recorded Service's application moved on: no longer its own or
+ * moved out of its parent, or, for one that was proven, a rollout of
+ * another writer, or containers that could not be read. Writes nothing.
+ */
+const readDrift = Effect.fn(function* (
+  record: ServiceRecord & { readonly applicationId: string },
+  fqn: string,
+) {
+  const owner = yield* currentOwner(fqn);
+  const owned = yield* Effect.result(readOwned(record.applicationId, owner, parentOf(record)));
+  if (owned._tag === "Failure") {
+    const error = owned.failure;
+    if (error._tag === "Dokploy.ServiceMoved") return ["moved"] as Array<ServiceReadDrift>;
+    if (
+      error._tag === "Dokploy.ServiceOwnershipChanged" ||
+      error._tag === "Dokploy.ServiceOwnedElsewhere"
+    ) {
+      return ["ownership"] as Array<ServiceReadDrift>;
+    }
+    return yield* error;
+  }
+  const { proof } = record;
+  if (proof === undefined || record.pending !== undefined) return [] as Array<ServiceReadDrift>;
+  return yield* observeDrift({ ...record, proof }).pipe(
+    Effect.map(({ drift }): Array<ServiceReadDrift> => [...drift]),
+    Effect.catchTag("Dokploy.ServiceDriftUnverified", () =>
+      Effect.succeed<Array<ServiceReadDrift>>(["unverified"]),
+    ),
+  );
+});
+
+/**
+ * The plan-time build of a Service's code, which `Dokploy.providers()`
+ * provides to the stack's program: the plan records the bundle hash every
+ * deploy of the declaration must send.
+ */
+export const ServicePlanBuildLive = Layer.effect(
+  ServicePlanBuild,
+  Effect.map(Effect.context<FileSystem.FileSystem | Path.Path>(), (files) => ({
+    bundleHash: (main: string) =>
+      bundleServiceProgram(main).pipe(
+        Effect.map((program) => program.hash),
+        Effect.provide(files),
+      ),
+  })),
+);
 
 export const ServiceProvider = () =>
   Provider.effect(
@@ -337,13 +453,13 @@ export const ServiceProvider = () =>
           if (proof === undefined || record.pending !== undefined || record.propsUnapplied) {
             return { action: "update" as const };
           }
-          // The code is compared on every plan, whatever its path; the
-          // deploy then refuses to send other code than the plan built.
-          const program = yield* build(inputs.main);
-          yield* (yield* Artifacts).set("bundleHash", program.hash);
+          // A settled Service must still be its own, where it was made, and
+          // run with nothing it refuses, whatever else the plan finds.
+          const owner = yield* currentOwner(fqn);
+          yield* admit(yield* readOwned(record.applicationId, owner, parentOf(record)));
           // Another writer's rollout fails the plan until reuploadRevision changes.
           if (inputs.reuploadRevision === record.reuploadRevision) {
-            const drift = yield* observeDrift({ ...record, proof });
+            const { drift } = yield* observeDrift({ ...record, proof });
             if (drift.length > 0) {
               return yield* new ServiceDrifted({ applicationId: record.applicationId, drift });
             }
@@ -356,8 +472,9 @@ export const ServiceProvider = () =>
             previous === undefined ||
             Redacted.value(yield* desiredEnv(known, port)) !==
               Redacted.value(yield* desiredEnv(previous, previous.port ?? DEFAULT_PORT));
+          // The plan built the code when it evaluated the declaration.
           const changed =
-            program.hash !== proof.bundleHash ||
+            known.bundleHash !== proof.bundleHash ||
             port !== record.port ||
             known.reuploadRevision !== record.reuploadRevision ||
             known.main !== previous?.main ||
@@ -365,14 +482,28 @@ export const ServiceProvider = () =>
           return { action: changed ? ("update" as const) : ("noop" as const) };
         }),
 
-        // A Service never adopts: without state there is nothing to read.
-        read: Effect.fn(function* ({ fqn, output }) {
+        /**
+         * A Service never adopts: without state there is nothing to read.
+         * With state, as `alchemy drift` reads it, the recorded attributes
+         * come back as they are, with `drift` naming how the application
+         * moved on since: never a live value in their place.
+         */
+        read: Effect.fn(function* ({ fqn, output, previous }) {
           yield* refuseMoved(fqn);
+          const target = yield* Target;
+          // A replacement is admitted on the target of the generation it replaces.
+          if (previous !== undefined) {
+            yield* target.bind((previous as unknown as ServiceRecord).target);
+          }
           if (output === undefined) return undefined;
           const record = output as unknown as ServiceRecord;
-          yield* (yield* Target).bind(record.target);
+          yield* target.bind(record.target);
           if (record.applicationId === undefined) return output;
-          return (yield* findDetail(record.applicationId)) === undefined ? undefined : output;
+          if (!(yield* serviceExists(record.target, record.applicationId, record.environmentId))) {
+            return undefined;
+          }
+          const drift = yield* readDrift({ ...record, applicationId: record.applicationId }, fqn);
+          return drift.length === 0 ? output : { ...output, drift };
         }),
 
         /**
@@ -420,19 +551,28 @@ export const ServiceProvider = () =>
           const record = begun.output as unknown as ServiceRecord | undefined;
           const target = yield* Target;
           const stamp = yield* target.bind(record?.target);
-          const inputs = yield* checkInputs(news as unknown as ServiceInputs);
+          const declared = news as unknown as ServiceInputs;
+          const inputs = yield* checkInputs(declared);
           if (record !== undefined && inputs.environmentId !== record.environmentId) {
             return yield* new ServiceReplacementRefused({ applicationId: record.applicationId });
           }
-          const env = yield* desiredEnv(news as unknown as ServiceInputs, inputs.port);
+          const env = yield* desiredEnv(declared, inputs.port);
+          // Only the code the plan built is ever sent.
           const program = yield* build(inputs.main);
-          const planned = yield* (yield* Artifacts).get<string>("bundleHash");
-          if (planned !== undefined && planned !== program.hash) {
-            return yield* new ServicePlanStale({ planned, built: program.hash });
+          if (inputs.bundleHash !== program.hash) {
+            return yield* new ServicePlanStale({ planned: inputs.bundleHash, built: program.hash });
           }
           const owner = yield* currentOwner(fqn);
+          const parent: ServiceParent = {
+            environmentId: inputs.environmentId,
+            organizationId: stamp.organizationId,
+          };
+          // Every write is recorded in the row first. Where the row cannot
+          // record it, as in drift repair, nothing is written.
           const checkpoint = (attr: ServiceRecord) =>
-            checkpointAttempt(fqn, SERVICE_TYPE, instanceId, attr);
+            Effect.flatMap(checkpointAttempt(fqn, SERVICE_TYPE, instanceId, attr), (recorded) =>
+              recorded ? Effect.void : Effect.fail(new ServiceRepairNeedsDeploy({ fqn })),
+            );
           const base = { target: stamp, environmentId: inputs.environmentId };
 
           // The row: made now, found by the token of a create whose answer
@@ -461,11 +601,12 @@ export const ServiceProvider = () =>
                 target: stamp,
               });
               intent = fresh;
-              // The environment must exist, and the key must read
-              // containers, or no rollout could be proven.
+              // The environment must exist, the key must read containers,
+              // and Swarm must have one node, or no rollout could be proven.
               yield* EnvironmentApi.one(inputs.environmentId);
               yield* (yield* ServiceRolloutReads).containers(fresh.base);
               yield* target.assertWritable;
+              yield* checkSingleNode(undefined);
               yield* checkpoint({ ...base, intent: fresh });
               made = yield* createApplication(fresh).pipe(
                 // Dokploy refused the create, so no row exists to find later.
@@ -476,13 +617,14 @@ export const ServiceProvider = () =>
             }
             const row = made;
             yield* checkpoint({ ...base, intent, ...row, neverDeployed: true });
+            yield* target.assertWritable;
             yield* markCreated(row, intent!, owner);
             current = { ...base, ...row, neverDeployed: true };
             yield* checkpoint(current);
           }
           const { applicationId, appName } = current;
 
-          const detail = yield* readOwned(applicationId, owner).pipe(
+          const detail = yield* readOwned(applicationId, owner, parent).pipe(
             Effect.catchTag("Dokploy.ApplicationNotFound", () =>
               failGone(
                 fqn,
@@ -501,37 +643,47 @@ export const ServiceProvider = () =>
             proof !== undefined &&
             current.pending === undefined &&
             inputs.reuploadRevision === current.reuploadRevision;
+          let running: SwarmService | undefined;
           if (checked) {
-            const drift = yield* observeDrift({ ...current, proof });
-            if (drift.length > 0) return yield* new ServiceDrifted({ applicationId, drift });
+            const observed = yield* observeDrift({ ...current, proof });
+            if (observed.drift.length > 0) {
+              return yield* new ServiceDrifted({ applicationId, drift: observed.drift });
+            }
+            running = observed.service;
           }
-          const configured = yield* checkConfigured(detail, env, owner, "send").pipe(
+          const configured = yield* checkConfigured(detail, env, owner, parent, "send").pipe(
             Effect.as(true),
             Effect.catchTag("Dokploy.ServiceConfigChanged", () => Effect.succeed(false)),
           );
+          // The last proof stands only for its code, the port it verified
+          // and the env the service runs, not just the env the row holds.
           if (
             checked &&
             current.neverDeployed !== true &&
             configured &&
-            program.hash === proof.bundleHash
+            program.hash === proof.bundleHash &&
+            current.port === inputs.port &&
+            runsEnv(running, env)
           ) {
             return successAttributes(current, proof, inputs);
           }
 
+          yield* target.assertWritable;
+          yield* checkSingleNode(applicationId);
           const pending = { bundleHash: program.hash, sent: false };
           const prepare = Effect.gen(function* () {
-            const live = yield* readOwned(applicationId, owner);
+            const live = yield* readOwned(applicationId, owner, parent);
             yield* admit(live);
             yield* configure(live, env);
           });
           const beforeSend = Effect.gen(function* () {
-            const live = yield* readOwned(applicationId, owner);
-            yield* checkConfigured(live, env, owner, "send");
+            const live = yield* readOwned(applicationId, owner, parent);
+            yield* checkConfigured(live, env, owner, parent, "send");
             const { neverDeployed: _, ...sent } = current;
             yield* checkpoint({ ...sent, pending: { ...pending, sent: true } });
           });
-          const beforeSuccess = Effect.flatMap(readOwned(applicationId, owner), (live) =>
-            checkConfigured(live, env, owner, "success"),
+          const beforeSuccess = Effect.flatMap(readOwned(applicationId, owner, parent), (live) =>
+            checkConfigured(live, env, owner, parent, "success"),
           );
           type Steps = typeof prepare | typeof beforeSend | typeof beforeSuccess;
           yield* checkpoint({ ...current, pending });
@@ -585,6 +737,7 @@ export const ServiceProvider = () =>
             applicationId,
             owner,
             target: record.target,
+            environmentId: record.environmentId,
             ...(record.intent === undefined ? {} : { intent: record.intent }),
             ...(record.proof === undefined ? {} : { serviceId: record.proof.serviceId }),
             neverDeployed: record.neverDeployed === true,
