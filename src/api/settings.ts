@@ -96,42 +96,6 @@ export const readMonitoring = () =>
     .pipe(query("settings.getWebServerSettings", MonitoringSettings));
 
 /**
- * Traefik as Dokploy finds it on the Dokploy host: the container's or the
- * Swarm task's state, start time and image reference
- * (`settings-risky/reads/settings.getTraefikOverview.json`). Dokploy
- * checks that Docker answers first and fails otherwise, so all three
- * `null` means Docker answered and has no `dokploy-traefik`. The version
- * fields are not decoded.
- */
-export const TraefikOverview = Schema.Struct({
-  state: Schema.NullOr(Schema.String),
-  startedAt: Schema.NullOr(Schema.String),
-  image: Schema.NullOr(Schema.String),
-});
-export type TraefikOverview = typeof TraefikOverview.Type;
-
-export const traefikOverview = () =>
-  Dokploy.settings
-    .getSettingsTraefikOverview({})
-    .pipe(query("settings.getTraefikOverview", TraefikOverview));
-
-/**
- * Traefik's published ports other than 80 and 443
- * (`settings-risky/recreate/settings.getTraefikPorts.dashboard.json`).
- * Dokploy reads a container's from its live network settings, so a
- * stopped container answers `[]` whatever it publishes when it runs.
- */
-export const TraefikPorts = Schema.Array(
-  Schema.Struct({ publishedPort: Schema.Int, targetPort: Schema.Int, protocol: Schema.String }),
-);
-export type TraefikPorts = typeof TraefikPorts.Type;
-
-export const traefikPorts = () =>
-  Dokploy.settings
-    .getSettingsTraefikPorts({})
-    .pipe(query("settings.getTraefikPorts", TraefikPorts));
-
-/**
  * Whether `traefik.yml` turns the access log on
  * (`settings-risky/main/settings.haveActivateRequests.on.json`). Traefik
  * reads the file when it starts, and Dokploy answers `false` when the file

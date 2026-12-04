@@ -87,18 +87,6 @@ const row = (change: Record<string, unknown> = {}) => ({
   ...change,
 });
 
-const overview = (change: Record<string, unknown> = {}) => ({
-  state: "running",
-  startedAt: "2026-12-04T15:07:48.86676369Z",
-  image: "traefik:v3.8.0",
-  currentVersion: "3.8.0",
-  recommendedVersion: "3.7.19",
-  versionStatus: "newer",
-  isUpdating: false,
-  lastUpdateError: null,
-  ...change,
-});
-
 /** `docker inspect dokploy-traefik` of a standalone container, env included. */
 const traefikContainer = {
   Id: "a".repeat(64),
@@ -152,6 +140,25 @@ const swarmService = (
 /** `docker inspect dokploy-traefik` of a Swarm service, env included. */
 const traefikService = swarmService("dokploy-traefik", "traefik:v3.8.0@sha256:0", serviceEnv([]));
 
+/** Traefik's container, publishing `ports` besides the stock 80 and 443. */
+const traefikPublishing = (ports: Record<string, unknown>) => ({
+  ...traefikContainer,
+  NetworkSettings: { Ports: { ...traefikContainer.NetworkSettings.Ports, ...ports } },
+});
+
+/** Traefik's service, whose endpoint spec asks for `ports`. */
+const traefikServiceWith = (ports: ReadonlyArray<Record<string, unknown>>) => ({
+  ...traefikService,
+  Spec: { ...traefikService.Spec, EndpointSpec: { Ports: ports } },
+});
+
+/** Ports of Traefik's service: 80 and 443 for routes, and the dashboard's. */
+const TRAEFIK_PORTS = [
+  { Protocol: "tcp", TargetPort: 80, PublishedPort: 80, PublishMode: "host" },
+  { Protocol: "tcp", TargetPort: 443, PublishedPort: 443, PublishMode: "host" },
+  { Protocol: "tcp", TargetPort: 8080, PublishedPort: 8080, PublishMode: "host" },
+];
+
 /** `docker inspect dokploy-monitoring`: the service, its config with token and callback in the env. */
 const monitoringService = swarmService(
   "dokploy-monitoring",
@@ -177,6 +184,15 @@ const inspects =
   (url: URL): Reply =>
     ok(byName[url.searchParams.get("containerId") ?? ""] ?? {});
 
+/** Answer `docker.getConfig` for `dokploy-traefik` with each body in turn, then the last again. */
+const inspectsInTurn = (...bodies: ReadonlyArray<unknown>): Route => {
+  let next = 0;
+  return (url) =>
+    url.searchParams.get("containerId") === "dokploy-traefik"
+      ? ok(bodies[Math.min(next++, bodies.length - 1)])
+      : ok({});
+};
+
 /** A refusal whose message quotes every marker, as an error could. */
 const refusedWithMarkers = (procedure: string): Reply => ({
   status: 403,
@@ -193,8 +209,6 @@ const READS = new Set([
   "settings.isCloud",
   "settings.getDokployVersion",
   "settings.getWebServerSettings",
-  "settings.getTraefikOverview",
-  "settings.getTraefikPorts",
   "settings.haveActivateRequests",
   "docker.getConfig",
   "docker.getServiceContainersByAppName",
@@ -205,8 +219,6 @@ const BASE: Record<string, Route> = {
   "settings.isCloud": ok(false),
   "settings.getDokployVersion": ok("v0.31.4"),
   "settings.getWebServerSettings": ok(row()),
-  "settings.getTraefikOverview": ok(overview()),
-  "settings.getTraefikPorts": ok([]),
   "settings.haveActivateRequests": ok(false),
   "docker.getConfig": inspects({ "dokploy-traefik": traefikContainer }),
   "docker.getServiceContainersByAppName": ok([]),
@@ -317,10 +329,18 @@ const TRAEFIK_FRESH = {
   running: true,
   runsAs: "container",
   image: "traefik:v3.8.0",
-  dashboard: false,
+  dashboardPublished: false,
   accessLog: false,
   extraPorts: [],
   target: stamp,
+};
+
+const UNKNOWN_TRAEFIK = {
+  running: "unknown",
+  runsAs: "unknown",
+  image: "unknown",
+  dashboardPublished: "unknown",
+  extraPorts: "unknown",
 };
 
 const MONITORING_CONFIG = {
@@ -362,97 +382,167 @@ describe("InstancePanelSettings", () => {
 });
 
 describe("TraefikConfiguration", () => {
-  it.effect("reads a running container with its image, dashboard, access log and ports", () =>
+  it.effect("reads a running container with its image, access log and every extra binding", () =>
     Effect.gen(function* () {
       reset();
       expect(yield* run("TraefikConfiguration")).toEqual(TRAEFIK_FRESH);
+      expectOnlyReads();
       reset({
         "settings.haveActivateRequests": ok(true),
-        "settings.getTraefikPorts": ok([
-          { targetPort: 30081, publishedPort: 30081, protocol: "tcp" },
-          { targetPort: 8080, publishedPort: 8080, protocol: "tcp" },
-        ]),
-        "docker.getConfig": inspects({ "dokploy-traefik": traefikService }),
+        "docker.getConfig": inspects({
+          "dokploy-traefik": traefikPublishing({
+            // Two host ports to one target, each on IPv4 and IPv6.
+            "8080/tcp": [
+              { HostIp: "0.0.0.0", HostPort: "8080" },
+              { HostIp: "::", HostPort: "8080" },
+              { HostIp: "0.0.0.0", HostPort: "18080" },
+              { HostIp: "::", HostPort: "18080" },
+            ],
+            "30081/udp": [{ HostIp: "127.0.0.1", HostPort: "30081" }],
+            // Left out by its target, whatever host port publishes it.
+            "443/tcp": [{ HostIp: "0.0.0.0", HostPort: "8443" }],
+            "9000/tcp": null,
+          }),
+        }),
       });
       expect(yield* run("TraefikConfiguration")).toEqual({
         ...TRAEFIK_FRESH,
-        runsAs: "service",
-        dashboard: true,
+        dashboardPublished: true,
         accessLog: true,
         extraPorts: [
-          { published: 30081, target: 30081, protocol: "tcp" },
           { published: 8080, target: 8080, protocol: "tcp" },
+          { published: 18080, target: 8080, protocol: "tcp" },
+          { published: 30081, target: 30081, protocol: "udp", hostIp: "127.0.0.1" },
         ],
       });
+      // A container is read in one inspection: no task read, no second inspection.
+      expect(fake.calls["docker.getConfig"]).toBe(1);
+      expect(fake.calls["docker.getServiceContainersByAppName"]).toBeUndefined();
       expectOnlyReads();
     }),
   );
 
-  it.effect("reports the ports and dashboard of a Traefik that is not running as unknown", () =>
+  it.effect("reads a stopped container's state and image, and its ports as unknown", () =>
     Effect.gen(function* () {
-      reset({ "settings.getTraefikOverview": ok(overview({ state: "exited", startedAt: null })) });
+      reset({
+        "docker.getConfig": inspects({
+          "dokploy-traefik": {
+            ...traefikPublishing({}),
+            State: { Status: "exited", Running: false, StartedAt: "2026-12-04T15:07:48Z" },
+          },
+        }),
+      });
       expect(yield* run("TraefikConfiguration")).toEqual({
         ...TRAEFIK_FRESH,
         running: false,
-        dashboard: "unknown",
+        dashboardPublished: "unknown",
         extraPorts: "unknown",
       });
-      // A stopped container answers no ports, which must not read as none.
-      expect(fake.calls["settings.getTraefikPorts"]).toBeUndefined();
     }),
   );
 
-  it.effect("reports the ports as unknown when Traefik restarted while they were read", () =>
+  it.effect("reads a service's running task, image and the ports its spec asks for", () =>
     Effect.gen(function* () {
       reset({
-        "settings.getTraefikOverview": inTurn(
-          ok(overview()),
-          ok(overview({ startedAt: "2026-12-04T15:09:01.1Z" })),
-        ),
-        "settings.getTraefikPorts": ok([]),
+        "docker.getConfig": inspects({ "dokploy-traefik": traefikServiceWith(TRAEFIK_PORTS) }),
+        "docker.getServiceContainersByAppName": ok([
+          task("dokploy-traefik.1", "Running 5 minutes ago", "manager-2"),
+        ]),
       });
-      expect(yield* run("TraefikConfiguration")).toMatchObject({
-        running: true,
-        dashboard: "unknown",
-        extraPorts: "unknown",
-      });
-      reset({
-        "settings.getTraefikOverview": inTurn(
-          ok(overview()),
-          ok(overview({ state: "restarting", startedAt: null })),
-        ),
-      });
-      expect(yield* run("TraefikConfiguration")).toMatchObject({
-        running: false,
-        extraPorts: "unknown",
-      });
-    }),
-  );
-
-  it.effect("reports how Traefik runs as unknown when its name inspects as nothing", () =>
-    Effect.gen(function* () {
-      reset({ "docker.getConfig": inspects({}) });
-      expect(yield* run("TraefikConfiguration")).toEqual({ ...TRAEFIK_FRESH, runsAs: "unknown" });
-    }),
-  );
-
-  it.effect("reads no Traefik as not running only when nothing answers to its name", () =>
-    Effect.gen(function* () {
-      const missing = overview({ state: null, startedAt: null, image: null });
-      reset({ "settings.getTraefikOverview": ok(missing), "docker.getConfig": inspects({}) });
       expect(yield* run("TraefikConfiguration")).toEqual({
         ...TRAEFIK_FRESH,
-        running: false,
-        runsAs: "unknown",
-        image: null,
-        dashboard: "unknown",
-        extraPorts: "unknown",
+        runsAs: "service",
+        image: "traefik:v3.8.0@sha256:0",
+        dashboardPublished: true,
+        extraPorts: [{ published: 8080, target: 8080, protocol: "tcp" }],
       });
-      reset({ "settings.getTraefikOverview": ok(missing) });
+      expect(fake.calls["docker.getConfig"]).toBe(2);
+      expectOnlyReads();
+    }),
+  );
+
+  it.effect("reports a service whose task read failed as running unknown", () =>
+    Effect.gen(function* () {
+      // `docker service ps` failed, which Dokploy answers with no tasks.
+      reset({
+        "docker.getConfig": inspects({ "dokploy-traefik": traefikServiceWith(TRAEFIK_PORTS) }),
+        "docker.getServiceContainersByAppName": ok([]),
+      });
       expect(yield* run("TraefikConfiguration")).toMatchObject({
         running: "unknown",
-        runsAs: "container",
+        runsAs: "service",
+        image: "traefik:v3.8.0@sha256:0",
       });
+      reset({
+        "docker.getConfig": inspects({ "dokploy-traefik": traefikServiceWith(TRAEFIK_PORTS) }),
+        "docker.getServiceContainersByAppName": ok([
+          task("dokploy-traefik.1", "Shutdown 1 second ago"),
+        ]),
+      });
+      expect(yield* run("TraefikConfiguration")).toMatchObject({ running: false });
+    }),
+  );
+
+  it.effect("reports everything as unknown when Docker answers but the Swarm reads fail", () =>
+    Effect.gen(function* () {
+      // The local Docker answers, but the service's inspection and its task
+      // listing fail, which Dokploy answers like a missing name.
+      reset({ "docker.getConfig": inspects({}), "docker.getServiceContainersByAppName": ok([]) });
+      expect(yield* run("TraefikConfiguration")).toEqual({
+        ...TRAEFIK_FRESH,
+        running: "unknown",
+        runsAs: "unknown",
+        image: "unknown",
+        dashboardPublished: "unknown",
+        extraPorts: "unknown",
+      });
+      // The name inspects as something else, such as an image.
+      reset({
+        "docker.getConfig": inspects({ "dokploy-traefik": { Id: "sha256:0", RepoTags: [] } }),
+      });
+      expect(yield* run("TraefikConfiguration")).toMatchObject(UNKNOWN_TRAEFIK);
+    }),
+  );
+
+  it.effect("reports nothing it cannot tie to one object when Traefik changes between reads", () =>
+    Effect.gen(function* () {
+      // The service is replaced by a container after its tasks were read.
+      reset({
+        "docker.getConfig": inspectsInTurn(
+          traefikServiceWith(TRAEFIK_PORTS),
+          traefikPublishing({ "8080/tcp": [{ HostIp: "", HostPort: "8080" }] }),
+        ),
+        "docker.getServiceContainersByAppName": ok([
+          task("dokploy-traefik.1", "Running 5 minutes ago"),
+        ]),
+      });
+      expect(yield* run("TraefikConfiguration")).toMatchObject(UNKNOWN_TRAEFIK);
+      // The same service, now set to another image.
+      const service = traefikServiceWith(TRAEFIK_PORTS);
+      const updated = {
+        ...service,
+        Spec: {
+          ...service.Spec,
+          TaskTemplate: { ContainerSpec: { Image: "traefik:v3.7.19@sha256:1", Env: [] } },
+        },
+      };
+      reset({
+        "docker.getConfig": inspectsInTurn(service, updated),
+        "docker.getServiceContainersByAppName": ok([
+          task("dokploy-traefik.1", "Running 5 minutes ago"),
+        ]),
+      });
+      expect(yield* run("TraefikConfiguration")).toMatchObject(UNKNOWN_TRAEFIK);
+      // Another service by the same name, or the same one updated.
+      for (const change of [{ ID: "t".repeat(25) }, { Version: { Index: 43 } }]) {
+        reset({
+          "docker.getConfig": inspectsInTurn(service, { ...service, ...change }),
+          "docker.getServiceContainersByAppName": ok([
+            task("dokploy-traefik.1", "Running 5 minutes ago"),
+          ]),
+        });
+        expect(yield* run("TraefikConfiguration")).toMatchObject(UNKNOWN_TRAEFIK);
+      }
     }),
   );
 });
@@ -587,10 +677,8 @@ describe("instance lookups and secrets", () => {
     },
     {
       kind: "TraefikConfiguration",
-      malformed: {
-        "settings.getTraefikPorts": ok([{ targetPort: 1, publishedPort: ENV, protocol: "tcp" }]),
-      },
-      failed: { "settings.getTraefikOverview": refusedWithMarkers("settings.getTraefikOverview") },
+      malformed: { "settings.haveActivateRequests": ok(ENV) },
+      failed: { "docker.getConfig": refusedWithMarkers("docker.getConfig") },
     },
     {
       kind: "MonitoringConfiguration",

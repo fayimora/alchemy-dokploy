@@ -3,7 +3,7 @@ import { Resource } from "alchemy/Resource";
 import { Effect } from "effect";
 import * as DockerApi from "./api/docker.ts";
 import * as SettingsApi from "./api/settings.ts";
-import { lookupOnly, selfHosted } from "./internal/InstanceLookup.ts";
+import { lookupOnly, runningFrom, selfHosted } from "./internal/InstanceLookup.ts";
 import type { TargetStamp } from "./internal/Target.ts";
 import type { Providers } from "./Providers.ts";
 
@@ -13,14 +13,19 @@ const TRAEFIK = "dokploy-traefik";
 /** The port Traefik's dashboard listens on, which Dokploy publishes to turn the dashboard on. */
 const DASHBOARD_PORT = 8080;
 
-/** A port Traefik publishes besides 80 and 443. */
+/**
+ * A port Traefik publishes besides 80 and 443. For a container, a binding
+ * Docker published; for a Swarm service, a port its endpoint spec asks for.
+ */
 export interface TraefikPort {
   /** The port on the host. */
   readonly published: number;
   /** The port inside Traefik's container. */
   readonly target: number;
-  /** `tcp` or `udp`. */
+  /** `tcp`, `udp` or `sctp`. */
   readonly protocol: string;
+  /** The one host address the port is bound to; left out when it is bound to every address. */
+  readonly hostIp?: string;
 }
 
 /**
@@ -29,25 +34,26 @@ export interface TraefikPort {
  * Docker reads with nothing when Docker fails.
  */
 export interface TraefikConfigurationAttributes {
-  /**
-   * Whether Traefik runs. `false` also when Docker answered and has no
-   * Traefik.
-   */
+  /** Whether Traefik runs, from the container or the service's tasks that the inspection found. */
   running: boolean | "unknown";
   /** Whether Traefik is a standalone container or a Swarm service. */
   runsAs: "container" | "service" | "unknown";
-  /** The image reference Traefik runs, or `null` when Docker has no Traefik. */
-  image: string | null;
   /**
-   * Whether the dashboard's port 8080 is published. Known only while
-   * Traefik runs, since a stopped container publishes nothing.
+   * The image reference of the container, or the one the service's spec
+   * names, or `"unknown"`. No read proves that Traefik is absent.
    */
-  dashboard: boolean | "unknown";
+  image: string;
+  /**
+   * Whether port 8080, the dashboard's, is among `extraPorts`. It does not
+   * check that the dashboard answers.
+   */
+  dashboardPublished: boolean | "unknown";
   /** Whether `traefik.yml` turns the access log on; Traefik applies it when it starts. */
   accessLog: boolean;
   /**
-   * The ports Traefik publishes besides 80 and 443, the dashboard's
-   * included. Known only while Traefik runs.
+   * The ports Traefik publishes, without those whose target is 80 or 443.
+   * A container's are the bindings Docker published, known only while it
+   * runs; a service's are the ports its endpoint spec asks for.
    */
   extraPorts: ReadonlyArray<TraefikPort> | "unknown";
   /** The Dokploy instance. */
@@ -72,7 +78,8 @@ export type TraefikConfiguration = Resource<
  * Dokploy setter of Traefik's environment, ports or dashboard recreates
  * the container and stops every route on the instance for several
  * seconds, and the main file applies only on a restart. Change Traefik in
- * the dashboard. The environment and the files are never read.
+ * the dashboard. Traefik's environment and files never reach attributes,
+ * errors or logs.
  *
  * @example
  * ```typescript
@@ -83,53 +90,70 @@ export type TraefikConfiguration = Resource<
  */
 export const TraefikConfiguration = Resource<TraefikConfiguration>("Dokploy.TraefikConfiguration");
 
-/** Whether the overview shows Traefik running, given what its name inspects as. */
-const runningOf = (
-  overview: SettingsApi.TraefikOverview,
-  named: DockerApi.NamedObject["kind"],
-): boolean | "unknown" => {
-  if (overview.state !== null) return overview.state === "running";
-  // Docker answered and has no Traefik, unless the name inspects as something.
-  if (overview.image === null) return named === "nothing" ? false : "unknown";
-  return "unknown";
-};
+/** What the reads could not prove. */
+const UNKNOWN = {
+  running: "unknown",
+  runsAs: "unknown",
+  image: "unknown",
+  extraPorts: "unknown",
+} as const;
+
+/** The ports besides 80 and 443, by target port, whatever host port publishes them. */
+const extra = (ports: ReadonlyArray<DockerApi.PublishedBinding>): ReadonlyArray<TraefikPort> =>
+  ports.filter((port) => port.target !== 80 && port.target !== 443);
+
+/** Whether two inspections found the same service, unchanged. */
+const sameService = (
+  first: Extract<DockerApi.NamedObject, { kind: "service" }>,
+  second: DockerApi.NamedObject,
+) =>
+  second.kind === "service" &&
+  second.id === first.id &&
+  second.version === first.version &&
+  second.image === first.image;
+
+/**
+ * How Traefik runs, from one object its name inspects as. A container's
+ * state, image and ports come from that one inspection. A service's state
+ * comes from its tasks, so the service is inspected again after them: if
+ * it changed, or the name now finds something else, nothing is known.
+ */
+const observe = Effect.fn(function* (named: DockerApi.NamedObject) {
+  if (named.kind === "container") {
+    const running = named.status === "running";
+    return {
+      running,
+      runsAs: "container",
+      image: named.image,
+      // A container that is not running publishes nothing.
+      extraPorts: running ? extra(named.ports) : "unknown",
+    } as const;
+  }
+  if (named.kind !== "service") return UNKNOWN;
+  const tasks = yield* DockerApi.serviceTaskStates(TRAEFIK);
+  if (!sameService(named, yield* DockerApi.inspectNamed(TRAEFIK))) return UNKNOWN;
+  return {
+    running: runningFrom(TRAEFIK, tasks),
+    runsAs: "service",
+    image: named.image,
+    extraPorts: extra(named.ports),
+  } as const;
+});
 
 export const TraefikConfigurationProvider = () =>
   Provider.succeed(TraefikConfiguration, {
     lookup: Effect.fn(function* () {
       const { stamp } = yield* selfHosted("TraefikConfiguration");
-      const before = yield* SettingsApi.traefikOverview();
-      const { kind: named } = yield* DockerApi.inspectNamed(TRAEFIK);
+      const observed = yield* observe(yield* DockerApi.inspectNamed(TRAEFIK));
       const accessLog = yield* SettingsApi.accessLogEnabled();
-      let overview = before;
-      let extraPorts: ReadonlyArray<TraefikPort> | "unknown" = "unknown";
-      if (before.state === "running" && before.startedAt !== null) {
-        const ports = yield* SettingsApi.traefikPorts();
-        // The ports count only when Traefik ran, without a restart, from
-        // before the read until after it.
-        overview = yield* SettingsApi.traefikOverview();
-        if (
-          overview.state === "running" &&
-          overview.startedAt === before.startedAt &&
-          overview.image === before.image
-        ) {
-          extraPorts = ports.map((port) => ({
-            published: port.publishedPort,
-            target: port.targetPort,
-            protocol: port.protocol,
-          }));
-        }
-      }
+      const { extraPorts } = observed;
       return {
-        running: runningOf(overview, named),
-        runsAs: named === "container" || named === "service" ? named : "unknown",
-        image: overview.image,
-        dashboard:
+        ...observed,
+        dashboardPublished:
           extraPorts === "unknown"
             ? "unknown"
             : extraPorts.some((port) => port.target === DASHBOARD_PORT),
         accessLog,
-        extraPorts,
         target: stamp,
       } satisfies TraefikConfigurationAttributes;
     }),

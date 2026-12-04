@@ -423,8 +423,8 @@ export interface PublishedBinding {
 
 /**
  * What `docker inspect <name>` finds, reduced to what the instance lookups
- * read. A container named `name` keeps its state, start time, image
- * reference and the bindings Docker published for it. A Swarm service
+ * read. A container named `name` keeps its state, image reference and
+ * the bindings Docker published for it. A Swarm service
  * named `name` keeps its id, version, image reference and the ports its
  * endpoint spec asks for. Anything else is `other`.
  */
@@ -433,7 +433,6 @@ export type NamedObject =
       readonly kind: "container";
       /** `created`, `running`, `paused`, `restarting`, `removing`, `exited` or `dead`. */
       readonly status: string;
-      readonly startedAt: string;
       readonly image: string;
       readonly ports: ReadonlyArray<PublishedBinding>;
     }
@@ -450,7 +449,7 @@ export type NamedObject =
 
 const NamedContainer = Schema.Struct({
   Name: Schema.String,
-  State: Schema.Struct({ Status: Schema.String, StartedAt: Schema.String }),
+  State: Schema.Struct({ Status: Schema.String }),
   Config: Schema.Struct({ Image: Schema.String }),
   NetworkSettings: Schema.Struct({
     Ports: Schema.NullOr(
@@ -560,7 +559,6 @@ const projectNamed =
       return {
         kind: "container",
         status: body.State.Status,
-        startedAt: body.State.StartedAt,
         image: body.Config.Image,
         ports,
       };

@@ -455,8 +455,8 @@ settings.checkInfrastructureHealth	GET	checkSettingsInfrastructureHealth	interna
 settings.setupGPU	POST	setupSettingsGPU	action	yes	Install GPU support; no reverse lifecycle (`apps/dokploy/server/api/routers/settings.ts:1086`).	missing
 settings.checkGPUStatus	GET	checkSettingsGPUStatus	action	yes	Inspect GPU support before/after install (`apps/dokploy/server/api/routers/settings.ts:1111`).	missing
 settings.updateTraefikPorts	POST	updateSettingsTraefikPorts	resource-lifecycle	yes	Apply published proxy ports (`apps/dokploy/server/api/routers/settings.ts:1146`).	missing
-settings.getTraefikPorts	GET	getSettingsTraefikPorts	resource-lifecycle	yes	Read published proxy ports (`apps/dokploy/server/api/routers/settings.ts:1215`).	tested
-settings.getTraefikOverview	GET	getSettingsTraefikOverview	internal	yes	Proxy version, status and upgrade observation (`apps/dokploy/server/api/routers/settings.ts:1222`).	tested
+settings.getTraefikPorts	GET	getSettingsTraefikPorts	resource-lifecycle	yes	Read published proxy ports (`apps/dokploy/server/api/routers/settings.ts:1215`).	missing
+settings.getTraefikOverview	GET	getSettingsTraefikOverview	internal	yes	Proxy version, status and upgrade observation (`apps/dokploy/server/api/routers/settings.ts:1222`).	missing
 settings.updateTraefik	POST	updateSettingsTraefik	action	yes	Pull and asynchronously recreate proxy (`apps/dokploy/server/api/routers/settings.ts:1234`).	missing
 settings.updateLogCleanup	POST	updateSettingsLogCleanup	resource-lifecycle	yes	Apply cron or disable (`apps/dokploy/server/api/routers/settings.ts:1328`).	tested
 settings.getLogCleanupStatus	GET	getSettingsLogCleanupStatus	resource-lifecycle	yes	Read schedule status (`apps/dokploy/server/api/routers/settings.ts:1352`).	tested
