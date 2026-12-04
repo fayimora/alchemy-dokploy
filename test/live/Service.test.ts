@@ -2,10 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import { expect } from "@effect/vitest";
-import { unzipFiles } from "alchemy/Util/zip";
-import { Cause, Effect, Exit, Layer, Redacted } from "effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { Effect, Redacted } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
@@ -13,72 +12,17 @@ import * as DomainApi from "../../src/api/domain.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import { Domain } from "../../src/Domain.ts";
 import { Environment } from "../../src/Environment.ts";
-import { SERVICE_BUNDLE_LABEL } from "../../src/internal/ServiceBundle.ts";
-import { serviceReads } from "../../src/internal/ServiceDeploy.ts";
-import { markerLabel } from "../../src/internal/WorkloadMarker.ts";
 import { Postgres } from "../../src/Postgres.ts";
 import { Project } from "../../src/Project.ts";
-import { providers } from "../../src/Providers.ts";
-import { ServiceRolloutReads } from "../../src/ServiceProvider.ts";
-import {
-  cleanLedger,
-  failure,
-  type FixtureLedger,
-  guardResolvedCredentials,
-  liveTest,
-  openLedger,
-  removeBuiltImage,
-  removeDatabase,
-  TEST_PREFIX,
-} from "./helpers.ts";
+import { failure, guardResolvedCredentials, openLedger, TEST_PREFIX } from "./helpers.ts";
+import { cleanUp, recording, recordingLiveTest, tracked } from "./serviceFixtures.ts";
 import { gone, running, seconds, setVersion as writeVersion, waitFor } from "./serviceRoute.ts";
 
-/** The ledger of the running test, which learns each upload's application and bundle before it is sent. */
-let ledger: FixtureLedger | undefined;
+const { test } = recordingLiveTest();
 
-/** The bundle label the Dockerfile in an upload's archive sets. */
-const bundleOf = (zip: Uint8Array) =>
-  Effect.map(unzipFiles(zip), (files) => {
-    const dockerfile = new TextDecoder().decode(files.Dockerfile!);
-    return new RegExp(`${SERVICE_BUNDLE_LABEL}="([0-9a-f]{64})"`).exec(dockerfile)![1]!;
-  });
-
-/** Record the application an upload goes to, where it is and what it is marked with, and its bundle. */
-const recordUpload = (open: FixtureLedger, applicationId: string, zip: Uint8Array) =>
-  Effect.gen(function* () {
-    const live = yield* ApplicationApi.serviceDetail(applicationId);
-    open.add({
-      applications: [
-        {
-          applicationId,
-          appName: live.appName,
-          projectId: live.environment.projectId,
-          environmentId: live.environmentId,
-          marker: markerLabel(live.labelsSwarm) ?? "",
-        },
-      ],
-      bundles: [yield* bundleOf(zip)],
-    });
-  }).pipe(Effect.orDie);
-
-const { test } = liveTest({
-  providers: providers().pipe(
-    Layer.provideMerge(
-      Layer.succeed(ServiceRolloutReads, {
-        ...serviceReads,
-        upload: (input) =>
-          Effect.suspend(() =>
-            ledger === undefined
-              ? serviceReads.upload(input)
-              : Effect.andThen(
-                  recordUpload(ledger, input.applicationId, input.zip),
-                  serviceReads.upload(input),
-                ),
-          ),
-      }),
-    ),
-  ),
-});
+/** Destroy the stack on its own five minutes. */
+const destroyWithin = (stack: ScratchStack) =>
+  stack.destroy().pipe(Effect.timeout("5 minutes"), Effect.orDie);
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), "../fixtures/runtime-service-live");
 const bindingsFixture = join(
@@ -92,24 +36,6 @@ const password = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
-
-/** The requests `effect` sends that upload code or start a deploy. */
-const countingRollouts = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const sent = { uploads: 0, deploys: 0 };
-    const result = yield* effect.pipe(
-      Effect.provideService(FetchHttpClient.Fetch, (input, init) => {
-        const url = input instanceof Request ? input.url : String(input);
-        const procedure = new URL(url).pathname.split("/").at(-1);
-        if (procedure === "application.dropDeployment") sent.uploads += 1;
-        if (procedure === "application.deploy" || procedure === "application.redeploy") {
-          sent.deploys += 1;
-        }
-        return globalThis.fetch(input, init);
-      }),
-    );
-    return { result, sent };
-  });
 
 test.provider(
   "deploys a Service behind a Domain, sends nothing unchanged, uploads a new version once, and destroys it",
@@ -139,10 +65,10 @@ test.provider(
       });
       // Written before anything is built; each upload is listed in it first.
       const opened = yield* openLedger(`service-${suffix}`);
-      ledger = opened;
+      recording.ledger = opened;
       yield* Effect.gen(function* () {
         let started = Date.now();
-        const first = yield* countingRollouts(stack.deploy(declaration));
+        const first = yield* tracked(stack.deploy(declaration));
         yield* Effect.logInfo(`create and first rollout: ${seconds(started)} s`);
         expect(first.sent).toEqual({ uploads: 1, deploys: 0 });
         const { api } = first.result;
@@ -169,11 +95,11 @@ test.provider(
         expect(rows).toBe(1);
 
         // Unchanged: no upload, no deploy, no new container.
-        const plan = yield* countingRollouts(stack.plan(declaration));
+        const plan = yield* tracked(stack.plan(declaration));
         expect(plan.result.resources.Api?.action).toBe("noop");
         expect(plan.sent).toEqual({ uploads: 0, deploys: 0 });
         started = Date.now();
-        const again = yield* countingRollouts(stack.deploy(declaration));
+        const again = yield* tracked(stack.deploy(declaration));
         yield* Effect.logInfo(`unchanged deploy: ${seconds(started)} s`);
         expect(again.sent).toEqual({ uploads: 0, deploys: 0 });
         expect(again.result.api).toEqual(api);
@@ -184,7 +110,7 @@ test.provider(
         setVersion(`b-${suffix}`);
         expect((yield* stack.plan(declaration)).resources.Api?.action).toBe("update");
         started = Date.now();
-        const changed = yield* countingRollouts(stack.deploy(declaration));
+        const changed = yield* tracked(stack.deploy(declaration));
         yield* Effect.logInfo(`code change rollout: ${seconds(started)} s`);
         expect(changed.sent).toEqual({ uploads: 1, deploys: 0 });
         const next = changed.result.api;
@@ -216,32 +142,7 @@ test.provider(
             Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.succeed("gone")),
           ),
         ).toBe("gone");
-      }).pipe(
-        // The destroy gets its own five minutes, then the ledger's cleanup its
-        // own; a failure of either fails the test.
-        Effect.ensuring(
-          Effect.gen(function* () {
-            const destroyed = yield* Effect.exit(stack.destroy().pipe(Effect.timeout("5 minutes")));
-            const cleaned = yield* Effect.exit(cleanLedger(opened.path));
-            if (Exit.isSuccess(cleaned)) {
-              yield* Effect.logInfo(`removed ${cleaned.value} built images`);
-            }
-            const causes = [
-              ...(Exit.isFailure(destroyed) ? [destroyed.cause] : []),
-              ...(Exit.isFailure(cleaned) ? [cleaned.cause] : []),
-            ] as Array<Cause.Cause<unknown>>;
-            if (causes.length > 0) {
-              return yield* Effect.die(Cause.squash(causes.reduce((a, b) => Cause.combine(a, b))));
-            }
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                ledger = undefined;
-              }),
-            ),
-          ),
-        ),
-      );
+      }).pipe(Effect.ensuring(cleanUp(destroyWithin(stack), opened.path)));
     }),
   { timeout: 900_000 },
 );
@@ -283,15 +184,26 @@ test.provider(
         });
       const first = Redacted.make(password());
       const second = Redacted.make(password());
-      let appName: string | undefined;
-      let database: { readonly postgresId: string; readonly appName: string } | undefined;
+      // Written before anything is built; each database and upload is listed in it first.
+      const opened = yield* openLedger(`bound-${suffix}`);
+      recording.ledger = opened;
       yield* Effect.gen(function* () {
         let started = Date.now();
-        const created = yield* stack.deploy(declaration(first));
-        appName = created.api.appName;
-        database = created.db;
-        const applicationId = created.api.applicationId;
+        const deployed = yield* tracked(stack.deploy(declaration(first)));
         yield* Effect.logInfo(`database, Service and first rollout: ${seconds(started)} s`);
+        expect(deployed.sent).toEqual({ uploads: 1, deploys: 0 });
+        const created = deployed.result;
+        const appName = created.api.appName;
+        const applicationId = created.api.applicationId;
+        expect(JSON.parse(readFileSync(opened.path, "utf8")).databases).toEqual([
+          {
+            engine: "postgres",
+            databaseId: created.db.postgresId,
+            appName: created.db.appName,
+            environmentId: created.api.environmentId,
+            volume: `${created.db.appName}-data`,
+          },
+        ]);
         expect(created.db.externalPort).toBeNull();
         expect((yield* DatabaseApi.one("postgres", created.db.postgresId)).externalPort).toBeNull();
         started = Date.now();
@@ -304,16 +216,19 @@ test.provider(
 
         // Unchanged: nothing sent.
         expect((yield* stack.plan(declaration(first))).resources.Api?.action).toBe("noop");
-        const again = yield* stack.deploy(declaration(first));
-        expect(again.api).toEqual(created.api);
+        const again = yield* tracked(stack.deploy(declaration(first)));
+        expect(again.sent).toEqual({ uploads: 0, deploys: 0 });
+        expect(again.result.api).toEqual(created.api);
         expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows);
         expect(yield* running(appName)).toEqual(before);
 
         // Code B: one upload, a new bundle.
         writeVersion(bindingsFixture, `b-${suffix}`);
         started = Date.now();
-        const changed = yield* stack.deploy(declaration(first));
+        const coding = yield* tracked(stack.deploy(declaration(first)));
         yield* Effect.logInfo(`code change rollout: ${seconds(started)} s`);
+        expect(coding.sent).toEqual({ uploads: 1, deploys: 0 });
+        const changed = coding.result;
         expect(changed.api.applicationId).toBe(applicationId);
         expect(changed.api.bundleHash).not.toBe(created.api.bundleHash);
         expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows + 1);
@@ -325,8 +240,10 @@ test.provider(
         expect(plan.resources.Db?.action).toBe("update");
         expect(plan.resources.Api?.action).toBe("update");
         started = Date.now();
-        const rotated = yield* stack.deploy(declaration(second));
+        const rotating = yield* tracked(stack.deploy(declaration(second)));
         yield* Effect.logInfo(`password change and rollout: ${seconds(started)} s`);
+        expect(rotating.sent).toEqual({ uploads: 1, deploys: 0 });
+        const rotated = rotating.result;
         expect(rotated.db.passwordRevision).not.toBe(changed.db.passwordRevision);
         expect(rotated.api.bundleHash).toBe(changed.api.bundleHash);
         expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows + 2);
@@ -356,22 +273,7 @@ test.provider(
             Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.succeed("gone")),
           ),
         ).toBe("gone");
-      }).pipe(
-        Effect.ensuring(
-          Effect.gen(function* () {
-            yield* stack.destroy().pipe(Effect.ignore);
-            if (appName !== undefined) {
-              const removed = yield* removeBuiltImage(appName).pipe(Effect.orDie);
-              yield* Effect.logInfo(`removed ${removed} built image`);
-            }
-            if (database !== undefined) {
-              yield* removeDatabase("postgres", database.postgresId, database.appName).pipe(
-                Effect.orDie,
-              );
-            }
-          }),
-        ),
-      );
+      }).pipe(Effect.ensuring(cleanUp(destroyWithin(stack), opened.path)));
     }),
-  { timeout: 600_000 },
+  { timeout: 900_000 },
 );
