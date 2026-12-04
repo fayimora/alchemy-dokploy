@@ -109,6 +109,20 @@ export const onServer = (serverId: string, nodeId: string): Placement => {
 const at = (placement: Placement): { readonly serverId?: string } =>
   placement._tag === "Local" ? {} : { serverId: placement.serverId };
 
+/**
+ * Dokploy answered a read of a remote server with a listing that holds the
+ * Dokploy host's own Swarm service or task container, so it read another
+ * Docker than the server's. Nothing was concluded from the read.
+ */
+export class DockerReadMisplaced extends Data.TaggedError("Dokploy.DockerReadMisplaced")<{
+  readonly operation: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Dokploy answered ${this.operation} for server ${this.serverId} with a listing that holds the Dokploy panel's own service, so it did not read that server's Docker. Nothing was concluded from it. Check the server's address in Dokploy.`;
+  }
+}
+
 // `docker inspect` and `docker service ps` write to stderr when the name or
 // id is no Docker object, and Dokploy then answers 200 with an empty body,
 // which the SDK reads as `{}` (`deploy/docker.getConfig.service-missing.json`).
@@ -836,8 +850,10 @@ export const projectContainers = (appName: string, placement: Placement) =>
  * app type: Dokploy pipes the listing through `grep '^.*Name: <appName>'`,
  * a regular expression, and the app name `.` matches every line. Dokploy
  * answers `[]` when `grep` matches nothing and on any error, so only a
- * listing that holds {@link isDokployContainer} shows that Docker was read
+ * listing that {@link listingWitnessed} shows that Docker was read
  * (`compose/absence/docker.getContainersByAppNameMatch.all-absence-failed.json`).
+ * A remote server's listing that holds the panel's own task container came
+ * from the Dokploy host and fails with {@link DockerReadMisplaced}.
  */
 export const serverContainers = (placement: Placement) =>
   Dokploy.docker.getDockerContainersByAppNameMatch({ appName: ".", ...at(placement) }).pipe(
@@ -846,7 +862,17 @@ export const serverContainers = (placement: Placement) =>
       Schema.Union([Schema.Array(ContainerLine), NoObject]),
       refused,
     ),
-    Effect.map((lines): ReadonlyArray<ProjectContainer> => lines ?? []),
+    Effect.flatMap((lines) => {
+      const listed: ReadonlyArray<ProjectContainer> = lines ?? [];
+      return placement._tag === "Server" && listed.some(isDokployContainer)
+        ? Effect.fail(
+            new DockerReadMisplaced({
+              operation: "docker.getContainersByAppNameMatch",
+              serverId: placement.serverId,
+            }),
+          )
+        : Effect.succeed(listed);
+    }),
   );
 
 /**
@@ -855,6 +881,25 @@ export const serverContainers = (placement: Placement) =>
  */
 export const isDokployContainer = (container: ProjectContainer) =>
   /^dokploy\.\d+\.[a-z0-9]{25}$/.test(container.name);
+
+/**
+ * The container Dokploy's install starts Traefik in on a remote server
+ * (`createTraefikInstance` in `setup/server-setup.ts`, v0.31.4).
+ */
+export const TRAEFIK_CONTAINER = "dokploy-traefik";
+
+/**
+ * Whether a listing from {@link serverContainers} shows that Docker was
+ * read. On the Dokploy host it must hold the panel's own task container. A
+ * remote server runs no panel, so there it must hold {@link TRAEFIK_CONTAINER},
+ * which `docker ps -a` lists whether it runs or not.
+ */
+export const listingWitnessed = (placement: Placement, listing: ReadonlyArray<ProjectContainer>) =>
+  listing.some(
+    placement._tag === "Local"
+      ? isDokployContainer
+      : (container) => container.name === TRAEFIK_CONTAINER,
+  );
 
 /** A mount of a container. */
 export interface ContainerMount {
@@ -1104,12 +1149,24 @@ const ServiceLine = Schema.Struct({ ID: Schema.String, Name: Schema.String });
 /**
  * The Swarm services on the server, by short id and name. Dokploy leaves
  * out every name that starts `dokploy-`, and answers `[]` or nothing on
- * any error, so a name missing from the list proves nothing.
+ * any error, so a name missing from the list proves nothing. A remote
+ * server's listing that holds the panel's own service `dokploy` came from
+ * the Dokploy host and fails with {@link DockerReadMisplaced}.
  */
 export const listServices = (placement: Placement) =>
   Dokploy.swarm.getSwarmNodeApps({ ...at(placement) }).pipe(
     query("swarm.getNodeApps", Schema.Union([Schema.Array(ServiceLine), NoObject]), refused),
-    Effect.map((lines) => lines ?? []),
+    Effect.flatMap((lines) => {
+      const listed = lines ?? [];
+      return placement._tag === "Server" && listed.some((line) => line.Name === "dokploy")
+        ? Effect.fail(
+            new DockerReadMisplaced({
+              operation: "swarm.getNodeApps",
+              serverId: placement.serverId,
+            }),
+          )
+        : Effect.succeed(listed);
+    }),
   );
 
 /** A Swarm node, without its host name or address. */
@@ -1144,6 +1201,43 @@ export const nodes = (placement: Placement) =>
     ),
   );
 
+/** A Swarm node as Docker's API lists it, without its host name, address or labels. */
+export interface ClusterNode {
+  readonly id: string;
+  /** `manager` or `worker`. */
+  readonly role: string;
+  /** `active`, `pause` or `drain`. */
+  readonly availability: string;
+  /** `ready`, `down`, `disconnected` or `unknown`. */
+  readonly state: string;
+}
+
+const ClusterNodeLine = Schema.Struct({
+  ID: Schema.String,
+  Spec: Schema.Struct({ Role: Schema.String, Availability: Schema.String }),
+  Status: Schema.Struct({ State: Schema.String }),
+});
+
+/**
+ * The nodes of the Swarm, through Docker's API rather than the CLI. For a
+ * remote server Dokploy opens an SSH connection for it and catches no
+ * error, so this fails when the server cannot be reached instead of
+ * answering empty (`cluster.getNodes` in `routers/cluster.ts`, `DockerNode`
+ * in `services/cluster.ts`, v0.31.4). Not yet seen on a remote server.
+ */
+export const clusterNodes = (placement: Placement) =>
+  Dokploy.cluster.getClusterNodes({ ...at(placement) }).pipe(
+    query("cluster.getNodes", Schema.Array(ClusterNodeLine), refused),
+    Effect.map((lines) =>
+      lines.map((line): ClusterNode => ({
+        id: line.ID,
+        role: line.Spec.Role,
+        availability: line.Spec.Availability,
+        state: line.Status.State,
+      })),
+    ),
+  );
+
 /** What {@link resolveService} concluded. */
 export type ServiceResolution =
   | { readonly _tag: "Found"; readonly service: Service }
@@ -1166,6 +1260,68 @@ export interface ServiceQuery {
   readonly neverDeployed: boolean;
 }
 
+type ServerPlacement = Extract<Placement, { readonly _tag: "Server" }>;
+
+/**
+ * The bracketed proof that the service `appName` is gone from a remote
+ * server whose service listing came back empty, where no single answer
+ * can show that Docker was read. Dokploy reads `cluster.getNodes` through
+ * Docker's API over SSH and fails when the server cannot be reached, while
+ * the CLI reads answer empty (`routers/cluster.ts`, `services/docker.ts`,
+ * v0.31.4). So the server's recorded node must be listed before and after
+ * the reads are made again: the name inspects as nothing or as its image,
+ * no task is listed, the listing is still empty, and the full container
+ * listing, witnessed as {@link listingWitnessed} asks, holds no task
+ * container of the service. Not yet seen on a remote server.
+ */
+const loneServiceGone = (appName: string, placement: ServerPlacement) =>
+  Effect.gen(function* () {
+    // A retry could succeed after the moment the proof needs, so none is made.
+    const nodeListed = clusterNodes(placement).pipe(
+      Dokploy.Retry.none,
+      Effect.map((nodes) => nodes.some((node) => node.id === placement.nodeId)),
+      Effect.orElseSucceed(() => false),
+    );
+    if (!(yield* nodeListed)) return false;
+    const byName = yield* inspect(appName, placement);
+    const listed = yield* tasks(appName, placement);
+    const listing = yield* listServices(placement);
+    const containers = yield* serverContainers(placement);
+    const empty =
+      (byName.kind === "nothing" || byName.kind === "image") &&
+      listed.length === 0 &&
+      listing.length === 0 &&
+      listingWitnessed(placement, containers) &&
+      !containers.some((container) => container.name.startsWith(`${appName}.`));
+    return empty && (yield* nodeListed);
+  });
+
+/**
+ * Whether a service listing with no entry for `appName` came from a Docker
+ * that answered. On the Dokploy host the panel's own service `dokploy` is
+ * in every such listing. A remote server runs no panel, so there another
+ * service in the listing must inspect as itself, and an empty listing needs
+ * {@link loneServiceGone}.
+ */
+const listingWorked = (
+  listing: ReadonlyArray<typeof ServiceLine.Type>,
+  appName: string,
+  placement: Placement,
+) => {
+  if (placement._tag === "Local") {
+    return Effect.succeed(listing.some((line) => line.Name === "dokploy"));
+  }
+  const other = listing.find((line) => line.Name !== appName);
+  if (other === undefined) return loneServiceGone(appName, placement);
+  return Effect.map(
+    inspect(other.ID, placement),
+    (inspected) =>
+      inspected.kind === "service" &&
+      inspected.name === other.Name &&
+      inspected.service.id.startsWith(other.ID),
+  );
+};
+
 /**
  * Find the Swarm service of an application or a database by id, the
  * workload's id standing for the application's throughout, on the Docker
@@ -1186,10 +1342,9 @@ export interface ServiceQuery {
  * and never deployed it and the name inspects as nothing, or the listing
  * has no entry for the name, the name inspects as nothing or as the image
  * `<appName>:latest`, which a build tags before it pushes, and the listing
- * worked, which on the Dokploy host its entry for Dokploy's own service
- * `dokploy` shows. A remote server's listing shows nothing of the kind.
- * The listing drops every name that starts `dokploy-`, so such a name is
- * never absent. Every other miss is `Unverifiable`.
+ * worked, as {@link listingWorked} shows. The listing drops every name that
+ * starts `dokploy-`, so such a name is never absent. Every other miss is
+ * `Unverifiable`.
  */
 export const resolveService = (input: ServiceQuery, placement: Placement) =>
   Effect.gen(function* () {
@@ -1246,8 +1401,7 @@ export const resolveService = (input: ServiceQuery, placement: Placement) =>
       (byName.kind === "nothing" || byName.kind === "image") &&
       listed.length === 0 &&
       !appName.startsWith("dokploy-") &&
-      placement._tag === "Local" &&
-      listing.some((line) => line.Name === "dokploy")
+      (yield* listingWorked(listing, appName, placement))
     ) {
       return { _tag: "Absent" } satisfies ServiceResolution;
     }

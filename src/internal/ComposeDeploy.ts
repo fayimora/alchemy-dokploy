@@ -249,7 +249,11 @@ export interface ComposeReads<E = never, R = never> {
 }
 
 /** The errors {@link dokployComposeReads} fails with. */
-export type ComposeReadError = ApiError | ComposeNotFound | RolloutUnverifiable;
+export type ComposeReadError =
+  | ApiError
+  | ComposeNotFound
+  | DockerApi.DockerReadMisplaced
+  | RolloutUnverifiable;
 
 /** {@link ComposeReads} through the API layer. */
 export const dokployComposeReads: ComposeReads<ComposeReadError, DokployOpContext> = {

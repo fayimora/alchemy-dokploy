@@ -212,6 +212,7 @@ export interface DeployReads<E = never, R = never> {
 export type DokployReadError =
   | ApiError
   | ApplicationNotFound
+  | DockerApi.DockerReadMisplaced
   | RolloutUnverifiable
   | ServiceOwnershipUnclear;
 

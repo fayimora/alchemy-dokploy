@@ -156,7 +156,7 @@ export interface DatabaseReads<E = never, R = never> {
 
 /** {@link DatabaseReads} through the API layer. */
 export const databaseReads: DatabaseReads<
-  ApiError | RolloutUnverifiable | ServiceOwnershipUnclear,
+  ApiError | DockerApi.DockerReadMisplaced | RolloutUnverifiable | ServiceOwnershipUnclear,
   DokployOpContext
 > = {
   service: (query) => DockerApi.resolveService(query, DockerApi.LOCAL),
