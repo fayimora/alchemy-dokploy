@@ -321,9 +321,9 @@ network.inspect	GET	inspectNetwork	resource-lifecycle	yes	Read backing Docker ne
 network.recreate	POST	recreateNetwork	action	yes	Repair missing Docker network from stored config.	missing
 network.resync	POST	resyncNetwork	resource-lifecycle	yes	Adopt observed Docker config into row.	missing
 network.remove	POST	deleteNetwork	resource-lifecycle	yes	Remove Docker network then row.	tested
-dockerImage.getImages	GET	getDockerImages	internal	yes	Host cache inventory, no managed image resource.	missing
+dockerImage.getImages	GET	getDockerImages	internal	yes	Host cache inventory, no managed image resource. The live Service cleanup lists and removes the images its deploys built.	tested
 dockerImage.getImageConfig	GET	getDockerImageConfig	internal	yes	Inspect cached image metadata for diagnosis.	missing
-dockerImage.removeImage	POST	removeDockerImage	internal	yes	Host cache eviction, not service/image-ref deletion.	missing
+dockerImage.removeImage	POST	removeDockerImage	internal	yes	Host cache eviction, not service/image-ref deletion. The live Service cleanup lists and removes the images its deploys built.	tested
 dockerDiskUsage.getDiskUsage	GET	getDockerDiskUsage	internal	yes	Host disk-usage telemetry.	missing
 dockerDiskUsage.getBuildCache	GET	getDockerDiskUsageBuildCache	internal	yes	Host build cache inventory.	missing
 dockerDiskUsage.pruneBuildCache	POST	pruneDockerDiskUsageBuildCache	internal	yes	Host-wide admin cleanup, not resource convergence.	missing
