@@ -565,6 +565,7 @@ describe("ConnectPostgres with the engine", () => {
     ["moved to another server", { serverId: "s1" }, "placement"],
     ["detached from the default network", { detachDokployNetwork: true }, "placement"],
     ["moved to another environment", { environmentId: "e2" }, "moved"],
+    ["given another password", { databasePassword: "dashboardpassword0123" }, "password"],
     [
       "moved to another organization",
       {
@@ -587,6 +588,9 @@ describe("ConnectPostgres with the engine", () => {
         const error = yield* failureOf(timed(stack.deploy(stackOf())));
         expect(error).toMatchObject({ _tag: "Dokploy.ServiceBindingRefused", key: KEY, reason });
         expect(writesSince(count)).toEqual([]);
+        expect(JSON.stringify(error) + error.message).not.toMatch(
+          /dashboardpassword|canarypassword/,
+        );
       }),
     );
   }

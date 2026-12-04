@@ -8,7 +8,7 @@ import { MYSQL } from "../MySQL.ts";
 import { POSTGRES } from "../Postgres.ts";
 import { REDIS } from "../Redis.ts";
 import { connectionKey, type ConnectEngine, type DatabaseBinding } from "./Connect.ts";
-import { checkSupport, type AnyEngine } from "./DatabaseChecks.ts";
+import { checkSupport, sameSecret, type AnyEngine } from "./DatabaseChecks.ts";
 import type { EnvMap } from "./Env.ts";
 import { ServiceEnvRefused } from "./ServiceHost.ts";
 import { Target } from "./Target.ts";
@@ -26,6 +26,7 @@ export type ServiceBindingRefusal =
   | "revision"
   | "placement"
   | "moved"
+  | "password"
   | "owner";
 
 /** A database binding the Service cannot use. Names the env key and a field, never a value. */
@@ -47,6 +48,8 @@ export class ServiceBindingRefused extends Data.TaggedError("Dokploy.ServiceBind
       owner: "names a database whose ownership label is not the one this stack wrote",
       moved:
         "names a database that is no longer in the environment and organization it was created in. Move it back, or deploy the database first",
+      password:
+        "names a database whose password was changed outside this stack, so the declared one would not log in. Deploy the database first, then the Service",
     }[this.reason];
     return `The Service binding ${this.key} ${why}. Nothing was written.`;
   }
@@ -151,7 +154,8 @@ export const bindingEnv = Effect.fn(function* (bindings: ReadonlyArray<ResourceB
 
 /**
  * Check each bound database against Dokploy now: on the Service's target,
- * still in the environment and organization it was created in, on the
+ * still in the environment and organization it was created in, holding
+ * the declared password, on the
  * Dokploy server and its default network, with no published port, under
  * the bound host name, and labelled as created by this stack.
  */
@@ -184,6 +188,9 @@ export const checkBoundDatabases = Effect.fn(function* (
     ) {
       return yield* refuse("moved");
     }
+    // The declaration is the only source of the URL's password, so Dokploy
+    // must hold the same one. Compared in memory, never shown.
+    if (!sameSecret(live.databasePassword, binding.password)) return yield* refuse("password");
     if (live.externalPort !== null) return yield* refuse("published");
     if (live.appName !== binding.host) return yield* refuse("field", "host");
     const owner = { stack, stage, logicalId: binding.fqn };
