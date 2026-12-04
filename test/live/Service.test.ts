@@ -1,15 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@effect/vitest";
 import { unzipFiles } from "alchemy/Util/zip";
-import { Cause, Effect, Exit, Layer, Schedule } from "effect";
+import { Cause, Effect, Exit, Layer, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ApplicationApi from "../../src/api/application.ts";
+import * as DatabaseApi from "../../src/api/database.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
-import * as DockerApi from "../../src/api/docker.ts";
 import * as DomainApi from "../../src/api/domain.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import { Domain } from "../../src/Domain.ts";
@@ -17,17 +16,22 @@ import { Environment } from "../../src/Environment.ts";
 import { SERVICE_BUNDLE_LABEL } from "../../src/internal/ServiceBundle.ts";
 import { serviceReads } from "../../src/internal/ServiceDeploy.ts";
 import { markerLabel } from "../../src/internal/WorkloadMarker.ts";
+import { Postgres } from "../../src/Postgres.ts";
 import { Project } from "../../src/Project.ts";
 import { providers } from "../../src/Providers.ts";
 import { ServiceRolloutReads } from "../../src/ServiceProvider.ts";
 import {
   cleanLedger,
+  failure,
   type FixtureLedger,
   guardResolvedCredentials,
   liveTest,
   openLedger,
+  removeBuiltImage,
+  removeDatabase,
   TEST_PREFIX,
 } from "./helpers.ts";
+import { gone, running, seconds, setVersion as writeVersion, waitFor } from "./serviceRoute.ts";
 
 /** The ledger of the running test, which learns each upload's application and bundle before it is sent. */
 let ledger: FixtureLedger | undefined;
@@ -76,79 +80,18 @@ const { test } = liveTest({
   ),
 });
 
-/** Traefik on the test instance, through the tunnel. */
-const TRAEFIK = { host: "127.0.0.1", port: 13080 };
-
 const fixture = join(dirname(fileURLToPath(import.meta.url)), "../fixtures/runtime-service-live");
+const bindingsFixture = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "../fixtures/runtime-bindings",
+);
 
-/** Write the version the fixture serves, in its git-ignored sibling module. */
-const setVersion = (version: string) =>
-  writeFileSync(
-    join(fixture, "version.ts"),
-    `export const version = ${JSON.stringify(version)};\n`,
-  );
+const setVersion = (version: string) => writeVersion(fixture, version);
 
-/**
- * GET / through Traefik with `host` as the `Host` header, on a new connection.
- * The request is aborted when the effect is interrupted, so a timeout
- * around it bounds it whatever the server sends.
- */
-const traefikGet = (host: string) =>
-  Effect.promise(
-    (signal) =>
-      new Promise<{ readonly status: number; readonly body: string }>((resolve) => {
-        const failed = () => resolve({ status: -1, body: "" });
-        const sent = request(
-          { ...TRAEFIK, path: "/", headers: { host }, agent: false, timeout: 5_000, signal },
-          (response) => {
-            let body = "";
-            response.setEncoding("utf8");
-            response.on("data", (chunk: string) => {
-              body += chunk;
-            });
-            response.on("error", failed);
-            response.on("aborted", failed);
-            response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
-          },
-        );
-        sent.on("timeout", () => sent.destroy());
-        sent.on("error", failed);
-        sent.end();
-      }),
-  );
-
-/**
- * Poll Traefik until `host` answers `body`, or, with no body, until it no
- * longer routes; Traefik lags the container's health by several seconds.
- * Each request has ten seconds, and the wait three minutes, by the wall clock.
- */
-const waitFor = (host: string, body: string | undefined) =>
-  traefikGet(host).pipe(
-    Effect.timeoutOrElse({
-      duration: "10 seconds",
-      orElse: () => Effect.succeed({ status: -1, body: "" }),
-    }),
-    Effect.flatMap((answer) =>
-      (body === undefined ? answer.status === 404 : answer.status === 200 && answer.body === body)
-        ? Effect.succeed(answer)
-        : Effect.fail(answer),
-    ),
-    Effect.retry({ schedule: Schedule.spaced("1 second") }),
-    Effect.timeout("3 minutes"),
-    Effect.orDie,
-  );
-
-/** The bundle labels of the application's running Swarm containers, and their ids. */
-const running = (appName: string) =>
-  Effect.gen(function* () {
-    const listed = yield* DockerApi.listRunningSwarmContainers(appName);
-    const inspected = yield* Effect.forEach(listed, (item) =>
-      DockerApi.inspectServiceContainer(item.containerId),
-    );
-    return inspected.flatMap((container) =>
-      container === undefined ? [] : [{ id: container.id, bundle: container.bundle }],
-    );
-  });
+const password = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 
 /** The requests `effect` sends that upload code or start a deploy. */
 const countingRollouts = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -167,8 +110,6 @@ const countingRollouts = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     );
     return { result, sent };
   });
-
-const seconds = (since: number) => ((Date.now() - since) / 1000).toFixed(1);
 
 test.provider(
   "deploys a Service behind a Domain, sends nothing unchanged, uploads a new version once, and destroys it",
@@ -303,4 +244,134 @@ test.provider(
       );
     }),
   { timeout: 900_000 },
+);
+
+test.provider(
+  "binds a private Postgres, rolls out a code change and a password change with one upload each, and destroys both",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* guardResolvedCredentials;
+      const suffix = randomUUID().slice(0, 8);
+      const host = `${TEST_PREFIX}${suffix}.invalid`;
+      writeVersion(bindingsFixture, `a-${suffix}`);
+      const { default: Api } = yield* Effect.promise(
+        () => import("../fixtures/runtime-bindings/postgres.ts"),
+      );
+      const declaration = (secret: Redacted.Redacted<string>) =>
+        Effect.gen(function* () {
+          const project = yield* Project("Project", { name: `${TEST_PREFIX}bound-${suffix}` });
+          const environment = yield* Environment("Env", {
+            projectId: project.projectId,
+            name: `${TEST_PREFIX}bound-env`,
+          });
+          const db = yield* Postgres("Db", {
+            name: `${TEST_PREFIX}bound-db`,
+            environmentId: environment.environmentId,
+            image: "postgres:17.5-alpine",
+            databaseName: "alchemy_test",
+            databaseUser: "alchemy_test",
+            password: secret,
+            settle: "5 seconds",
+          });
+          const api = yield* Api;
+          const route = yield* Domain("Route", {
+            applicationId: api.applicationId,
+            host,
+            port: api.port,
+          });
+          return { project, db, api, route };
+        });
+      const first = Redacted.make(password());
+      const second = Redacted.make(password());
+      let appName: string | undefined;
+      let database: { readonly postgresId: string; readonly appName: string } | undefined;
+      yield* Effect.gen(function* () {
+        let started = Date.now();
+        const created = yield* stack.deploy(declaration(first));
+        appName = created.api.appName;
+        database = created.db;
+        const applicationId = created.api.applicationId;
+        yield* Effect.logInfo(`database, Service and first rollout: ${seconds(started)} s`);
+        expect(created.db.externalPort).toBeNull();
+        expect((yield* DatabaseApi.one("postgres", created.db.postgresId)).externalPort).toBeNull();
+        started = Date.now();
+        yield* waitFor(host, `postgres:true version:a-${suffix}`);
+        yield* Effect.logInfo(`first SELECT 1 through Traefik: ${seconds(started)} s`);
+        const rows = (yield* DeploymentApi.all(applicationId)).length;
+        expect(rows).toBe(1);
+        const before = yield* running(appName);
+        expect(before).toEqual([{ id: expect.any(String), bundle: created.api.bundleHash }]);
+
+        // Unchanged: nothing sent.
+        expect((yield* stack.plan(declaration(first))).resources.Api?.action).toBe("noop");
+        const again = yield* stack.deploy(declaration(first));
+        expect(again.api).toEqual(created.api);
+        expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows);
+        expect(yield* running(appName)).toEqual(before);
+
+        // Code B: one upload, a new bundle.
+        writeVersion(bindingsFixture, `b-${suffix}`);
+        started = Date.now();
+        const changed = yield* stack.deploy(declaration(first));
+        yield* Effect.logInfo(`code change rollout: ${seconds(started)} s`);
+        expect(changed.api.applicationId).toBe(applicationId);
+        expect(changed.api.bundleHash).not.toBe(created.api.bundleHash);
+        expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows + 1);
+        yield* waitFor(host, `postgres:true version:b-${suffix}`);
+        const coded = yield* running(appName);
+
+        // A password change: a new revision, then one upload of the same bundle.
+        const plan = yield* stack.plan(declaration(second));
+        expect(plan.resources.Db?.action).toBe("update");
+        expect(plan.resources.Api?.action).toBe("update");
+        started = Date.now();
+        const rotated = yield* stack.deploy(declaration(second));
+        yield* Effect.logInfo(`password change and rollout: ${seconds(started)} s`);
+        expect(rotated.db.passwordRevision).not.toBe(changed.db.passwordRevision);
+        expect(rotated.api.bundleHash).toBe(changed.api.bundleHash);
+        expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows + 2);
+        const after = yield* running(appName);
+        expect(after).toEqual([{ id: expect.any(String), bundle: changed.api.bundleHash }]);
+        expect(after[0]!.id).not.toBe(coded[0]!.id);
+        // Only the new container runs, so this is a new login with the new password.
+        started = Date.now();
+        yield* waitFor(host, `postgres:true version:b-${suffix}`);
+        yield* Effect.logInfo(`SELECT 1 after the password change: ${seconds(started)} s`);
+
+        started = Date.now();
+        yield* stack.destroy();
+        yield* Effect.logInfo(`destroy: ${seconds(started)} s`);
+        yield* waitFor(host, undefined);
+        expect(yield* gone(appName)).toEqual([]);
+        expect(
+          yield* ApplicationApi.serviceDetail(applicationId).pipe(
+            Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed("gone")),
+          ),
+        ).toBe("gone");
+        expect(yield* failure(DatabaseApi.one("postgres", created.db.postgresId))).toMatchObject({
+          _tag: "Dokploy.DatabaseNotFound",
+        });
+        expect(
+          yield* ProjectApi.one(created.project.projectId).pipe(
+            Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.succeed("gone")),
+          ),
+        ).toBe("gone");
+      }).pipe(
+        Effect.ensuring(
+          Effect.gen(function* () {
+            yield* stack.destroy().pipe(Effect.ignore);
+            if (appName !== undefined) {
+              const removed = yield* removeBuiltImage(appName).pipe(Effect.orDie);
+              yield* Effect.logInfo(`removed ${removed} built image`);
+            }
+            if (database !== undefined) {
+              yield* removeDatabase("postgres", database.postgresId, database.appName).pipe(
+                Effect.orDie,
+              );
+            }
+          }),
+        ),
+      );
+    }),
+  { timeout: 600_000 },
 );
