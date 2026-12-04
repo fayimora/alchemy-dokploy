@@ -1,0 +1,19 @@
+{
+  "operation": "settings.updateTraefikFile",
+  "variant": "broken",
+  "method": "POST",
+  "path": "/api/settings.updateTraefikFile",
+  "request": {
+    "path": "/etc/dokploy/traefik/dynamic/alchemy-test-risky-broken-6m8oty.yml",
+    "traefikConfig": "http:\n  routers:\n    broken: [unclosed\n"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

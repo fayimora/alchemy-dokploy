@@ -1,0 +1,19 @@
+{
+  "operation": "user.getMetricsToken",
+  "method": "GET",
+  "path": "/api/user.getMetricsToken",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 291,
+  "kept": ["$"],
+  "sample": {
+    "keys": ["serverIp", "enabledFeatures", "metricsConfig"]
+  },
+  "fields": {
+    "$": "object",
+    "$.keys": "array",
+    "$.keys[]": "string"
+  }
+}

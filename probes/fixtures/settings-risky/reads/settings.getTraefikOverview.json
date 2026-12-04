@@ -1,0 +1,40 @@
+{
+  "operation": "settings.getTraefikOverview",
+  "method": "GET",
+  "path": "/api/settings.getTraefikOverview",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 210,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.state",
+    "$.image",
+    "$.currentVersion",
+    "$.recommendedVersion",
+    "$.versionStatus"
+  ],
+  "sample": {
+    "state": "running",
+    "image": "traefik:v3.8.0",
+    "currentVersion": "3.8.0",
+    "recommendedVersion": "3.7.19",
+    "versionStatus": "newer"
+  },
+  "fields": {
+    "$": "object",
+    "$.state": "string",
+    "$.startedAt": "string",
+    "$.image": "string",
+    "$.currentVersion": "string",
+    "$.recommendedVersion": "string",
+    "$.versionStatus": "string",
+    "$.isUpdating": "boolean",
+    "$.lastUpdateError": "null"
+  }
+}

@@ -1,0 +1,72 @@
+{
+  "part": "reads",
+  "date": "2026-12-04",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "READ-1",
+      "claim": "The dedicated reads `readTraefikConfig`, `readWebServerTraefikConfig` and `readMiddlewareTraefikConfig` return the text of `traefik.yml`, `dynamic/dokploy.yml` and `dynamic/middlewares.yml`, byte for byte what `readTraefikFile` reads at those paths.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Each pair equal: main yes, dokploy yes, middlewares yes (`reads/settings.readTraefikConfig.json`, `reads/settings.readWebServerTraefikConfig.json`, `reads/settings.readMiddlewareTraefikConfig.json`; `reads/settings.readTraefikFile.main.json`, `reads/settings.readTraefikFile.dokploy.json`, `reads/settings.readTraefikFile.middlewares.json`). From source the dedicated reads call `readMainConfig` and `readConfig(name)`, which read `/etc/dokploy/traefik/traefik.yml` and `dynamic/<name>.yml` with `readFileSync` and answer `null` for a missing file (`packages/server/src/utils/traefik/web-server.ts`, `application.ts` `readConfig`)."
+    },
+    {
+      "id": "READ-2",
+      "claim": "Traefik runs as a standalone container (`restart: always`) with `traefik.yml` and the dynamic directory bind-mounted from the host; the environment and published ports are read from the container, without 80 and 443.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`docker.getConfig` on `dokploy-traefik`: image `traefik:v3.8.0`, restart policy `always`, binds `[\"/etc/dokploy/traefik/traefik.yml:/etc/traefik/traefik.yml\",\"/etc/dokploy/traefik/dynamic:/etc/dokploy/traefik/dynamic\",\"/var/run/docker.sock:/var/run/docker.sock:ro\"]` (`reads/docker.getConfig.traefik.json`). `readTraefikEnv` 200: names `PATH` (`reads/settings.readTraefikEnv.json`); `getTraefikPorts` `[]` (`reads/settings.getTraefikPorts.json`); `haveTraefikDashboardPortEnabled` `false` (`reads/settings.haveTraefikDashboardPortEnabled.json`); `haveActivateRequests` `false` (`reads/settings.haveActivateRequests.json`). From source `readPorts` drops ports 80 and 443 and `readEnvironmentVariables` joins `Config.Env` with newlines (`packages/server/src/services/settings.ts`)."
+    },
+    {
+      "id": "READ-3",
+      "claim": "The running Traefik is not the version Dokploy v0.31.4 pins: every setter that recreates the container (`writeTraefikEnv`, `updateTraefikPorts`, `toggleDashboard`) starts `traefik:v<TRAEFIK_VERSION>`, so on this instance it changes Traefik's version.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "`getTraefikOverview`: image `traefik:v3.8.0`, current `3.8.0`, pinned `3.7.19`, status `newer` (`reads/settings.getTraefikOverview.json`). From source `TRAEFIK_VERSION = process.env.TRAEFIK_VERSION || \"3.7.19\"` and `recreateStandaloneTraefik` creates `traefik:v${TRAEFIK_VERSION}` whatever image runs (`packages/server/src/setup/traefik-setup.ts` lines 28 and 68); the installer started a newer Traefik than the code pins."
+    },
+    {
+      "id": "READ-4",
+      "claim": "A fresh install has no panel host: `host` and `letsEncryptEmail` null, `https` false, `certificateType` `none`, port 3000 published, and `serverIp` set to the server's address at sign-up; `dynamic/dokploy.yml` routes only `dokploy.docker.localhost`.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Row: host `null`, https `false`, certificate `none`, email `null` (`reads/settings.getWebServerSettings.json`); `getPanelPortStatus` `true`, panel host `null` (`reads/settings.getPanelPortStatus.json`); `getIp` equals the row's `serverIp`: yes, value not recorded (`reads/settings.getIp.type.json`). Traefik answered 200 for `dokploy.docker.localhost`, the same route as the panel port's 200. From source `serverIp` is set from `getPublicIpWithFallback()` when the first user signs up (`packages/server/src/lib/auth.ts`), and `createDefaultServerTraefikConfig` writes `dokploy.yml` only when it is missing."
+    },
+    {
+      "id": "READ-5",
+      "claim": "Fresh monitoring is the column default: no token, no cron job, no callback, no `dokploy-monitoring` container; `getWebServerSettings` (owner or admin) and `user.getMetricsToken` (`monitoring.read`) both return `metricsConfig` with the token in it.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Row `metricsConfig.server`: port `4500`, refresh `60`, retention `2`, cron `\"\"`, callback `\"\"`, token empty: yes (`reads/settings.getWebServerSettings.json`). Monitoring containers: none. `user.getMetricsToken` 200 with an object with keys `serverIp`, `enabledFeatures`, `metricsConfig` (`reads/user.getMetricsToken.json`): it adds `serverIp`. From source a member who is not owner or admin gets the token blanked from `getWebServerSettings` but not from `getMetricsToken`, which needs only `monitoring.read` (`apps/dokploy/server/api/routers/user.ts`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Before any write",
+      "items": [
+        {
+          "topic": "The kept copy",
+          "evidence": "Kept in `/tmp/w9r-before/snapshot.json`, mode 600: the settings row (`updatedAt` aside, monitoring token as a hash), the three files (main 612 bytes, dokploy 313 bytes, middlewares 112 bytes), `acme.json` as `0 bytes, sha256 e3b0c44298fc1c14`, Traefik's environment (kept), ports `[]`, dashboard `false`, access log `false`, image `traefik:v3.8.0`, monitoring containers none."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "docker.getContainersByAppNameMatch",
+    "project.all",
+    "settings.getIp",
+    "settings.getPanelPortStatus",
+    "settings.getTraefikOverview",
+    "settings.getTraefikPorts",
+    "settings.getWebServerSettings",
+    "settings.haveActivateRequests",
+    "settings.haveTraefikDashboardPortEnabled",
+    "settings.readMiddlewareTraefikConfig",
+    "settings.readTraefikConfig",
+    "settings.readTraefikEnv",
+    "settings.readTraefikFile",
+    "settings.readWebServerTraefikConfig",
+    "tag.all",
+    "user.getMetricsToken"
+  ],
+  "cleanup": "The final sweep removed nothing; `project.all` then listed 0 and `tag.all` 0. What differs from the values kept before the first write: none. The panel port answered 200, `user.get` 200, Traefik 200 for `dokploy.docker.localhost`."
+}

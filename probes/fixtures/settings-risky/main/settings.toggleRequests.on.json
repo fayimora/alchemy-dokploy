@@ -1,0 +1,18 @@
+{
+  "operation": "settings.toggleRequests",
+  "variant": "on",
+  "method": "POST",
+  "path": "/api/settings.toggleRequests",
+  "request": {
+    "enable": true
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

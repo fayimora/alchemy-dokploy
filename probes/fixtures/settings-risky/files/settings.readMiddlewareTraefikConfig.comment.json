@@ -1,0 +1,16 @@
+{
+  "operation": "settings.readMiddlewareTraefikConfig",
+  "variant": "comment",
+  "method": "GET",
+  "path": "/api/settings.readMiddlewareTraefikConfig",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 150,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": "http:\n  middlewares:\n    redirect-to-https:\n      redirectScheme:\n        scheme: https\n        permanent: true\n# alchemy-test-risky-comment\n",
+  "fields": {
+    "$": "string"
+  }
+}

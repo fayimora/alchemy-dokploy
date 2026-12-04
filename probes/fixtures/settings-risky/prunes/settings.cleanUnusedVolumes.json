@@ -1,0 +1,15 @@
+{
+  "operation": "settings.cleanUnusedVolumes",
+  "method": "POST",
+  "path": "/api/settings.cleanUnusedVolumes",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

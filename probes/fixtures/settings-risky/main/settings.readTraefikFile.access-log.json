@@ -1,0 +1,18 @@
+{
+  "operation": "settings.readTraefikFile",
+  "variant": "access-log",
+  "method": "GET",
+  "path": "/api/settings.readTraefikFile",
+  "request": {
+    "path": "/etc/dokploy/traefik/dynamic/access.log"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 5581,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": "a string",
+  "fields": {
+    "$": "string"
+  }
+}

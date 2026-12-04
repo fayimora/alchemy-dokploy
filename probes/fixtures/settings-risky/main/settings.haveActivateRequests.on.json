@@ -1,0 +1,16 @@
+{
+  "operation": "settings.haveActivateRequests",
+  "variant": "on",
+  "method": "GET",
+  "path": "/api/settings.haveActivateRequests",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

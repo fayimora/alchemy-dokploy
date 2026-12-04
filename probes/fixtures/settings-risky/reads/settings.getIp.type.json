@@ -1,0 +1,16 @@
+{
+  "operation": "settings.getIp",
+  "variant": "type",
+  "method": "GET",
+  "path": "/api/settings.getIp",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 15,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": "string",
+  "fields": {
+    "$": "string"
+  }
+}

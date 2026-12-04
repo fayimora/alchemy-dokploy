@@ -1,0 +1,13 @@
+{
+  "operation": "settings.cleanDockerBuilder",
+  "method": "POST",
+  "path": "/api/settings.cleanDockerBuilder",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": null,
+  "fields": {}
+}

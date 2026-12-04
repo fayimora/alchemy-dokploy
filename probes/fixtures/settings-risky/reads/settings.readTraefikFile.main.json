@@ -1,0 +1,18 @@
+{
+  "operation": "settings.readTraefikFile",
+  "variant": "main",
+  "method": "GET",
+  "path": "/api/settings.readTraefikFile",
+  "request": {
+    "path": "/etc/dokploy/traefik/traefik.yml"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 646,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": "global:\n  sendAnonymousUsage: false\nproviders:\n  swarm:\n    exposedByDefault: false\n    watch: true\n  docker:\n    exposedByDefault: false\n    watch: true\n    network: dokploy-network\n  file:\n    directory: /etc/dokploy/traefik/dynamic\n    watch: true\nentryPoints:\n  web:\n    address: :80\n  websecure:\n    address: :443\n    http3:\n      advertisedPort: 443\n    http:\n      tls:\n        certResolver: letsencrypt\napi:\n  insecure: true\ncertificatesResolvers:\n  letsencrypt:\n    acme:\n      email: test@localhost.com\n      storage: /etc/dokploy/traefik/dynamic/acme.json\n      httpChallenge:\n        entryPoint: web\n",
+  "fields": {
+    "$": "string"
+  }
+}

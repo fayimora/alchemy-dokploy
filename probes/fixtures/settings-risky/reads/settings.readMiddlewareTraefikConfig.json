@@ -1,0 +1,15 @@
+{
+  "operation": "settings.readMiddlewareTraefikConfig",
+  "method": "GET",
+  "path": "/api/settings.readMiddlewareTraefikConfig",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 120,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": "http:\n  middlewares:\n    redirect-to-https:\n      redirectScheme:\n        scheme: https\n        permanent: true\n",
+  "fields": {
+    "$": "string"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "operation": "settings.getPanelPortStatus",
+  "method": "GET",
+  "path": "/api/settings.getPanelPortStatus",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 163,
+  "kept": [
+    "$.message",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.enabled",
+    "$.panelHost",
+    "$.accessedViaPanelHost"
+  ],
+  "sample": {
+    "enabled": true,
+    "panelHost": null,
+    "accessedViaPanelHost": false
+  },
+  "fields": {
+    "$": "object",
+    "$.enabled": "boolean",
+    "$.panelHost": "null",
+    "$.accessedViaPanelHost": "boolean",
+    "$.recoveryCommand": "string"
+  }
+}

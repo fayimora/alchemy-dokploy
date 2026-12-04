@@ -1,0 +1,18 @@
+{
+  "operation": "settings.updateMiddlewareTraefikConfig",
+  "variant": "restore",
+  "method": "POST",
+  "path": "/api/settings.updateMiddlewareTraefikConfig",
+  "request": {
+    "traefikConfig": "http:\n  middlewares:\n    redirect-to-https:\n      redirectScheme:\n        scheme: https\n        permanent: true\n"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": true,
+  "fields": {
+    "$": "boolean"
+  }
+}

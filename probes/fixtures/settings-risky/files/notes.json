@@ -1,0 +1,65 @@
+{
+  "part": "files",
+  "date": "2026-12-04",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "FILE-1",
+      "claim": "`updateWebServerTraefikConfig` writes `dynamic/dokploy.yml` whole, as sent, and answers `true`; Traefik applies it within seconds without a restart; `updateTraefikFile` on the same path writes the same file, so the last writer wins and each read shows the other's bytes.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Before the write Traefik answered 404 for `alchemy-test-risky-web.invalid`. The file with one more router for it, to the panel's service: 200 with `true` (`files/settings.updateWebServerTraefikConfig.extra-router.json`); `readWebServerTraefikConfig` returned the bytes sent: yes (`files/settings.readWebServerTraefikConfig.extra-router.json`), and so did `readTraefikFile`: yes; the host reached the panel after 0.1 s; `user.get` 200, the panel port 200, Traefik 200 for `dokploy.docker.localhost` and 404 for an unknown host; Traefik's container the same: yes, started at the same time: yes. `updateTraefikFile` with the kept bytes: 200 with `true` (`files/settings.updateTraefikFile.dokploy-back.json`); the dedicated read then returned them: yes (`files/settings.readWebServerTraefikConfig.after-raw-write.json`); the host answered 404 after 1.4 s; `user.get` 200, the panel port 200, Traefik 200 for `dokploy.docker.localhost` and 404 for an unknown host; Traefik's container the same: yes, started at the same time: yes. From source both setters end in `fs.writeFileSync` on `dynamic/dokploy.yml`, and Traefik's file provider watches the directory."
+    },
+    {
+      "id": "FILE-2",
+      "claim": "`updateMiddlewareTraefikConfig` writes `dynamic/middlewares.yml` the same way, comments and all; the dedicated setters refuse an empty text and have no other check, and no operation removes or resets either file.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "With a comment line appended: 200 with `true` (`files/settings.updateMiddlewareTraefikConfig.comment.json`); both reads returned the bytes sent: yes, yes (`files/settings.readMiddlewareTraefikConfig.comment.json`). The kept bytes written back: 200 with `true` (`files/settings.updateMiddlewareTraefikConfig.restore.json`), read back equal: yes. An empty `dokploy.yml`: 400 `Input validation failed`, failing `traefikConfig` (`files/settings.updateWebServerTraefikConfig.empty.json`); the file kept its bytes: yes. From source `apiTraefikConfig` is `{ traefikConfig: z.string().min(1) }`; `writeConfig` logs and swallows a failed write and the handler answers `true`."
+    },
+    {
+      "id": "FILE-3",
+      "claim": "A dynamic file Traefik cannot parse is accepted with `true` and freezes the whole file provider: routes already loaded keep working, but no change to any other dynamic file applies until the broken file is fixed.",
+      "verdict": "confirmed",
+      "basis": "live",
+      "evidence": "The probe's file for `alchemy-test-risky-good-a4senw-one.invalid` was served (502, a closed port) after 0.9 s. A second file of its own with YAML that does not parse: 200 with `true` (`files/settings.updateTraefikFile.broken.json`), read back as sent: yes. Five seconds later Traefik answered 200 for the panel's host and 502 for `alchemy-test-risky-good-a4senw-one.invalid`. The good file moved to `alchemy-test-risky-good-a4senw-two.invalid`: that host answered 502 not within 20.0 s, and the old host then answered 502. Once the broken file held a valid route (1.0 s before the last check), `alchemy-test-risky-good-a4senw-two.invalid` answered 502 after 0.3 s, the fixed file's host after 0.1 s, and `alchemy-test-risky-good-a4senw-one.invalid` 404 after 0.1 s; `user.get` 200, the panel port 200, Traefik 200 for `dokploy.docker.localhost` and 404 for an unknown host; Traefik's container the same: yes, started at the same time: yes."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Dynamic files",
+      "items": [
+        {
+          "topic": "The probe's files",
+          "evidence": "`application.delete` 200 with an object and 200 with an object; the two files then read `null` and `null`."
+        },
+        {
+          "topic": "After the part",
+          "evidence": "`user.get` 200, the panel port 200, Traefik 200 for `dokploy.docker.localhost` and 404 for an unknown host; Traefik's container the same: yes, started at the same time: yes."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "application.create",
+    "application.delete",
+    "docker.getContainersByAppNameMatch",
+    "project.all",
+    "project.create",
+    "project.one",
+    "project.remove",
+    "settings.getTraefikPorts",
+    "settings.getWebServerSettings",
+    "settings.haveActivateRequests",
+    "settings.haveTraefikDashboardPortEnabled",
+    "settings.readMiddlewareTraefikConfig",
+    "settings.readTraefikEnv",
+    "settings.readTraefikFile",
+    "settings.readWebServerTraefikConfig",
+    "settings.updateMiddlewareTraefikConfig",
+    "settings.updateTraefikFile",
+    "settings.updateWebServerTraefikConfig",
+    "tag.all"
+  ],
+  "cleanup": "The final sweep removed 1 project(s); `project.all` then listed 0 and `tag.all` 0. What differs from the values kept before the first write: none. The panel port answered 200, `user.get` 200, Traefik 200 for `dokploy.docker.localhost`."
+}

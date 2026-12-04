@@ -1,0 +1,114 @@
+{
+  "part": "prunes",
+  "date": "2026-12-04",
+  "version": "v0.31.4",
+  "rows": [
+    {
+      "id": "PRUNE-1",
+      "claim": "`settings.cleanStoppedContainers` beside a running database: what it removed, how long it took, and whether the running database, its volume and Traefik survive.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "200 with `true` after 0.1 s (`prunes/settings.cleanStoppedContainers.json`). Removed images: none; volumes: none; containers: `alchemy-test-risky-pg-stopped-xrd1fy.1.u68p82ee413s2kwi6xpco5917`, `alchemy-test-risky-pg-hj6xdo.1.58wa67x3y6cke3pjkshvm20v4`. Docker then: Images 6 (4.619GB), Containers 4 (527B), Local Volumes 4 (167MB), Build Cache 0 (0B). The running database's marker read back: yes; its volume is there: yes; the stopped database's image is there: yes, its volume: yes; Traefik answered 200, same container: yes."
+    },
+    {
+      "id": "PRUNE-2",
+      "claim": "`settings.cleanUnusedImages` beside a running database: what it removed, how long it took, and whether the running database, its volume and Traefik survive.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "200 with `true` after 0.2 s (`prunes/settings.cleanUnusedImages.json`). Removed images: `postgres:16-alpine`, `busybox:latest`; volumes: none; containers: none. Docker then: Images 4 (4.328GB), Containers 4 (527B), Local Volumes 4 (167MB), Build Cache 0 (0B). The running database's marker read back: yes; its volume is there: yes; the stopped database's image is there: no, its volume: yes; Traefik answered 200, same container: yes."
+    },
+    {
+      "id": "PRUNE-3",
+      "claim": "`settings.cleanDockerBuilder` beside a running database: what it removed, how long it took, and whether the running database, its volume and Traefik survive.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "200 with an empty body after 0.2 s (`prunes/settings.cleanDockerBuilder.json`). Removed images: none; volumes: none; containers: none. Docker then: Images 4 (4.328GB), Containers 4 (527B), Local Volumes 4 (167MB), Build Cache 0 (0B). The running database's marker read back: yes; its volume is there: yes; the stopped database's image is there: no, its volume: yes; Traefik answered 200, same container: yes."
+    },
+    {
+      "id": "PRUNE-4",
+      "claim": "`settings.cleanUnusedVolumes` beside a running database: what it removed, how long it took, and whether the running database, its volume and Traefik survive.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "200 with `true` after 0.1 s (`prunes/settings.cleanUnusedVolumes.json`). Removed images: none; volumes: `alchemy-test-risky-pg-stopped-xrd1fy-data`; containers: none. Docker then: Images 4 (4.328GB), Containers 4 (527B), Local Volumes 3 (118.9MB), Build Cache 0 (0B). The running database's marker read back: yes; its volume is there: yes; the stopped database's image is there: no, its volume: no; Traefik answered 200, same container: yes."
+    },
+    {
+      "id": "PRUNE-5",
+      "claim": "`settings.cleanDockerPrune` beside a running database: what it removed, how long it took, and whether the running database, its volume and Traefik survive.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "200 with `true` after 0.3 s (`prunes/settings.cleanDockerPrune.json`). Removed images: none; volumes: none; containers: none. Docker then: Images 4 (4.328GB), Containers 4 (527B), Local Volumes 3 (118.9MB), Build Cache 0 (0B). The running database's marker read back: yes; its volume is there: yes; the stopped database's image is there: no, its volume: no; Traefik answered 200, same container: yes."
+    },
+    {
+      "id": "PRUNE-6",
+      "claim": "`settings.cleanAll` beside a running database: what it removed, how long it took, and whether the running database, its volume and Traefik survive.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "200 with an object after 0.1 s (`prunes/settings.cleanAll.json`). Removed images: none; volumes: none; containers: none. Docker then: Images 4 (4.328GB), Containers 4 (527B), Local Volumes 3 (119.1MB), Build Cache 0 (0B). The running database's marker read back: yes; its volume is there: yes; the stopped database's image is there: no, its volume: no; Traefik answered 200, same container: yes."
+    },
+    {
+      "id": "PRUNE-7",
+      "claim": "`settings.cleanAllDeploymentQueue` beside a running database: what it removed, how long it took, and whether the running database, its volume and Traefik survive.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "200 with `true` after 0.0 s (`prunes/settings.cleanAllDeploymentQueue.json`). Removed images: none; volumes: none; containers: none. Docker then: Images 4 (4.328GB), Containers 4 (527B), Local Volumes 3 (119.1MB), Build Cache 0 (0B). The running database's marker read back: yes; its volume is there: yes; the stopped database's image is there: no, its volume: no; Traefik answered 200, same container: yes."
+    },
+    {
+      "id": "PRUNE-8",
+      "claim": "A stopped database loses its data to the prunes: `postgres.stop` leaves no running container (an exited task container goes with `cleanStoppedContainers`, or Swarm already removed it), so `cleanUnusedImages` removes its image and `cleanUnusedVolumes` (`docker volume prune --all`) its named volume; `postgres.start` pulls the image again and starts on a new, empty volume. `cleanAll` and the nightly cleanup leave volumes alone.",
+      "verdict": "confirmed",
+      "basis": "live and source",
+      "evidence": "Its image went with `settings.cleanUnusedImages`, its volume with `settings.cleanUnusedVolumes`. `postgres.start` 200 with an object after 10.6 s (`prunes/postgres.start.after-prune.json`); the image is back: yes, the volume: yes; the database answered after 0.2 s, and the marker read failed: `relation \"alchemy_test_marker\" does not exist`. From source `cleanupAll` and `cleanupAllBackground` skip `volumes` (`excludedCleanupAllCommands`), and the container and system prunes are skipped while `dokploy-traefik` is stopped (`packages/server/src/utils/docker/utils.ts`)."
+    }
+  ],
+  "sections": [
+    {
+      "name": "Prunes",
+      "items": [
+        {
+          "topic": "Before the prunes",
+          "evidence": "Two databases of the probe's own, each with a marker row and the volume `<appName>-data`: one running (`postgres:17.5-alpine`), one stopped with `postgres.stop` (`postgres:16-alpine`, no other user of that image): 200 with an object (`prunes/postgres.stop.stopped.json`), its containers then `alchemy-test-risky-pg-stopped-xrd1fy.1.u68p82ee413s2kwi6xpco5917 exited`. Docker: Images 6 (4.619GB), Containers 6 (527B), Local Volumes 4 (167MB), Build Cache 0 (0B); 6 images, 4 volumes, containers `alchemy-test-risky-pg-stopped-xrd1fy.1.u68p82ee413s2kwi6xpco5917 exited`, `alchemy-test-risky-pg-hj6xdo.1.one1803wkli9a9o6wgkeqt8ld running`, `alchemy-test-risky-pg-hj6xdo.1.58wa67x3y6cke3pjkshvm20v4 exited`, `dokploy-traefik running`, `dokploy.1.s6j5pr0yda9u1uvtyx0ijtdn1 running`, `dokploy-postgres.1.l02y7bx14th5272xj30mbt0gq running`."
+        },
+        {
+          "topic": "How the prunes run",
+          "evidence": "From source every prune but `cleanAll` awaits `execAsync(dockerSafeExec(command))`, which first waits up to five minutes for no `docker` process and no image pull on the host, then runs: containers `docker container prune --force`, images `docker image prune --all --force`, volumes `docker volume prune --all --force`, builder `docker builder prune --all --force`, `cleanDockerPrune` `docker system prune --all --force` then the builder prune. A failed command answers 500. `cleanAll` starts all but the volume prune without awaiting them and answers `{status: \"scheduled\"}`. `cleanAllDeploymentQueue` calls BullMQ `clearWaiting()`: queued deployments go, the running one stays. `cleanDockerBuilder` has no `return`, so it answers an empty result. All take an optional `serverId`."
+        },
+        {
+          "topic": "After the part",
+          "evidence": "`user.get` 200, the panel port 200, Traefik 200 for `dokploy.docker.localhost` and 404 for an unknown host; Traefik's container the same: yes, started at the same time: yes."
+        }
+      ]
+    }
+  ],
+  "operations": [
+    "docker.getContainersByAppNameMatch",
+    "dockerImage.getImages",
+    "dockerVolume.getVolumes",
+    "dockerVolume.removeVolume",
+    "postgres.create",
+    "postgres.deploy",
+    "postgres.remove",
+    "postgres.saveExternalPort",
+    "postgres.start",
+    "postgres.stop",
+    "project.all",
+    "project.create",
+    "project.one",
+    "project.remove",
+    "settings.cleanAll",
+    "settings.cleanAllDeploymentQueue",
+    "settings.cleanDockerBuilder",
+    "settings.cleanDockerPrune",
+    "settings.cleanStoppedContainers",
+    "settings.cleanUnusedImages",
+    "settings.cleanUnusedVolumes",
+    "settings.getDockerDiskUsage",
+    "settings.getTraefikPorts",
+    "settings.getWebServerSettings",
+    "settings.haveActivateRequests",
+    "settings.haveTraefikDashboardPortEnabled",
+    "settings.readTraefikEnv",
+    "settings.readTraefikFile",
+    "tag.all"
+  ],
+  "cleanup": "The final sweep removed 2 database(s), 1 project(s), 2 volume(s); `project.all` then listed 0 and `tag.all` 0. What differs from the values kept before the first write: `row.host`, `acme.json`. The panel port answered 200, `user.get` 200, Traefik 200 for `dokploy.docker.localhost`."
+}

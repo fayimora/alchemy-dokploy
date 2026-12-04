@@ -1,0 +1,15 @@
+{
+  "operation": "settings.haveTraefikDashboardPortEnabled",
+  "method": "GET",
+  "path": "/api/settings.haveTraefikDashboardPortEnabled",
+  "request": {},
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 5,
+  "kept": ["$.message", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$"],
+  "sample": false,
+  "fields": {
+    "$": "boolean"
+  }
+}
