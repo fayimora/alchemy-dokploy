@@ -24,6 +24,7 @@ import {
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixtureMain = join(repo, "test/fixtures/runtime-bundle/main.ts");
 const serviceFixture = join(repo, "test/fixtures/runtime-bundle/service.ts");
+const bindingsFixture = join(repo, "test/fixtures/runtime-bundle/bindings.ts");
 const MiB = 1024 * 1024;
 
 const encode = (text: string) => new TextEncoder().encode(text);
@@ -803,6 +804,7 @@ describe("the packed package", () => {
       );
       copyFileSync(fixtureMain, join(consumer, "main.ts"));
       copyFileSync(serviceFixture, join(consumer, "service.ts"));
+      copyFileSync(bindingsFixture, join(consumer, "bindings.ts"));
       run(
         ["install", "--prefer-offline", "--store-dir", store, "--package-import-method", "copy"],
         consumer,
@@ -845,7 +847,7 @@ describe("the packed package", () => {
           skipLibCheck: true,
           types: [],
         },
-        files: ["service.ts"],
+        files: ["service.ts", "bindings.ts"],
       }),
     );
     const checked = spawnSync(join(repo, "node_modules/.bin/tsc"), ["-p", consumer], {
@@ -879,6 +881,56 @@ describe("the packed package", () => {
       expect(await getText(port, running)).toEqual({ status: 200, body: `service:${greeting}` });
       running.child.kill("SIGTERM");
       expect(await running.exited).toEqual({ code: 0, signal: null });
+    } finally {
+      running.child.kill("SIGKILL");
+    }
+  }, 180_000);
+
+  it("bundles and serves a program with database bindings from the install", async () => {
+    const [consumer] = consumers as [string];
+    const built = await build(join(consumer, "bindings.ts"));
+    const outside = built.modules.filter(
+      (id) =>
+        !id.startsWith(`${consumer}/`) && !id.startsWith("\0") && id !== "rolldown/runtime.js",
+    );
+    expect(outside).toEqual([]);
+    const own = built.modules.filter((id) => id.includes("/node_modules/alchemy-dokploy/"));
+    expect(
+      own.map((id) => id.slice(id.indexOf("/node_modules/alchemy-dokploy/"))).toSorted(),
+    ).toEqual(
+      [
+        "Bootstrap",
+        "ConnectMongo",
+        "ConnectMySQL",
+        "ConnectPostgres",
+        "ConnectRedis",
+        "Service",
+        "internal/Connect",
+        "internal/ServiceHost",
+      ].map((name) => `/node_modules/alchemy-dokploy/lib/${name}.js`),
+    );
+
+    const { dir } = await installImage(built);
+    const port = await freePort();
+    const { FIXTURE_GREETING: _, ...env } = runtimeEnv(port, "unused");
+    const running = start(dir, {
+      ...env,
+      DOKPLOY_POSTGRES_ORDERS_URL: "fixture:postgresql://u:p@h:5432/d",
+      DOKPLOY_REDIS_CACHE_URL: "fixture:redis://default:p@h:6379",
+    });
+    try {
+      expect(await getText(port, running)).toEqual({
+        status: 200,
+        body: [
+          "DOKPLOY_POSTGRES_ORDERS_URL=true",
+          "DOKPLOY_MYSQL_ORDERS_URL=missing",
+          "DOKPLOY_MONGO_ORDERS_URL=missing",
+          "DOKPLOY_REDIS_CACHE_URL=true",
+        ].join(","),
+      });
+      running.child.kill("SIGTERM");
+      expect(await running.exited).toEqual({ code: 0, signal: null });
+      expect(running.output()).not.toContain("supplier");
     } finally {
       running.child.kill("SIGKILL");
     }

@@ -9,6 +9,7 @@ import * as Provider from "alchemy/Provider";
 import { ref } from "alchemy/Ref";
 import * as State from "alchemy/State";
 import { encodeState, reviveState } from "alchemy/State/StateEncoding";
+import { unzipFiles } from "alchemy/Util/zip";
 import { Cause, Clock, Config, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TestClock } from "effect/testing";
@@ -367,6 +368,18 @@ describe("ConnectPostgres with the engine", () => {
       expect(sent.indexOf("postgres.changePassword")).toBeLessThan(
         sent.indexOf("application.update"),
       );
+      // Neither password is in any file of either upload.
+      expect(service.uploads).toHaveLength(2);
+      for (const upload of service.uploads) {
+        const files = yield* unzipFiles(upload.archive);
+        expect(Object.keys(files)).toContain("Dockerfile");
+        for (const bytes of Object.values(files)) {
+          const text = Buffer.from(bytes).toString("latin1");
+          expect(text).not.toContain(PASSWORD);
+          expect(text).not.toContain(ROTATED);
+          expect(text).not.toContain(encodeURIComponent(ROTATED));
+        }
+      }
     }),
   );
 

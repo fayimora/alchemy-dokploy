@@ -131,8 +131,12 @@ export const fakeService = () => {
   const running = new Map<string, Running>();
   /** The bundle each application's stored code builds, which the next job builds. */
   const stored = new Map<string, string>();
-  /** The bundle hash of each upload, in order. */
-  const uploads: Array<{ readonly applicationId: string; readonly bundle: string }> = [];
+  /** The bundle hash and the archive of each upload, in order. */
+  const uploads: Array<{
+    readonly applicationId: string;
+    readonly bundle: string;
+    readonly archive: Uint8Array;
+  }> = [];
   const state = {
     ids: 0,
     suffix: "k2m9xq",
@@ -469,7 +473,7 @@ export const fakeService = () => {
       Effect.gen(function* () {
         const bundle = yield* bundleOf(zip).pipe(Effect.orDie);
         const at = yield* Clock.currentTimeMillis;
-        uploads.push({ applicationId, bundle });
+        uploads.push({ applicationId, bundle, archive: zip });
         log.push("upload");
         const outcome = state.next;
         state.next = "sent";
