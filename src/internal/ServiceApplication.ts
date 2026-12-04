@@ -226,7 +226,7 @@ export const findIntent = Effect.fn(function* (intent: ServiceCreateIntent) {
  * was committed included. A 2xx answer that does not decode, a 5xx or a
  * lost connection may come after it too.
  */
-const refusedBeforeInsert = (error: { readonly _tag: string }) => {
+export const refusedBeforeInsert = (error: { readonly _tag: string }) => {
   if (error._tag === "Dokploy.EnvironmentNotFound") return true;
   if (!(error instanceof RequestFailed)) return false;
   switch (error.reason) {

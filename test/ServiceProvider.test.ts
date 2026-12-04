@@ -644,11 +644,7 @@ describe("a Service with a Domain", () => {
         certificateType: "none",
       });
       const error = yield* destroyFailure(stack);
-      expect(error).toMatchObject({
-        _tag: "Dokploy.ServiceHasDomains",
-        domainIds: ["d9"],
-        nuke: false,
-      });
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceHasDomains", count: 1 });
       expect(fake.rows.has("app1")).toBe(true);
       fake.domains.clear();
       yield* timed(stack.destroy());
@@ -732,12 +728,7 @@ describe("Service nuke", () => {
           ),
         );
       const withDomain = yield* Effect.flip(destroy(listed));
-      expect(withDomain).toMatchObject({
-        _tag: "Dokploy.ServiceHasDomains",
-        domainIds: ["d1"],
-        nuke: true,
-      });
-      expect(withDomain.message).toContain("Destroy that stack with alchemy destroy");
+      expect(withDomain).toMatchObject({ _tag: "Dokploy.ServiceHasDomains", count: 1 });
       fake.domains.clear();
       const copied = yield* Effect.flip(
         destroy({ ...listed, markerValue: serviceMarker(owner, "a2") }),

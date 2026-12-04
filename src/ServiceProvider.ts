@@ -5,12 +5,10 @@ import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { Context, Data, Effect, FileSystem, Path, Redacted } from "effect";
-import * as DomainApi from "./api/domain.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import { environmentApplications } from "./Application.ts";
 import type { DokployReadError } from "./internal/Deploy.ts";
-import { outcomeUnknown } from "./internal/DeployQueue.ts";
 import { serializeEnv, type EnvMap } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
@@ -28,6 +26,7 @@ import {
   markCreated,
   newCreateIntent,
   readOwned,
+  refusedBeforeInsert,
   ServiceCreateUnconfirmed,
   ServiceOwnershipChanged,
   SERVICE_TYPE,
@@ -115,24 +114,6 @@ export class ServiceDrifted extends Data.TaggedError("Dokploy.ServiceDrifted")<{
   }
 }
 
-/**
- * Deleting the application would delete domains it holds that no resource
- * of this stack manages: Dokploy deletes them with it. Nothing was deleted.
- */
-export class ServiceHasDomains extends Data.TaggedError("Dokploy.ServiceHasDomains")<{
-  readonly applicationId: string;
-  readonly domainIds: ReadonlyArray<string>;
-  /** Whether nuke asked for the delete, with no state of the stack that made the Service. */
-  readonly nuke: boolean;
-}> {
-  override get message() {
-    const listed = this.domainIds.join(", ");
-    return this.nuke
-      ? `Dokploy application ${this.applicationId} has domains ${listed}, which nuke cannot show the stack that made it also made, so nothing was deleted. Destroy that stack with alchemy destroy, whose state records its domains, or delete or move them in the dashboard first.`
-      : `Dokploy application ${this.applicationId} has domains ${listed}, which no resource of this stack manages, so nothing was deleted. Delete or move them in the dashboard first.`;
-  }
-}
-
 const DEFAULT_PORT = 3000;
 
 /** The reads and the upload of a Service rollout: Dokploy's, unless a test replaces them. */
@@ -172,13 +153,6 @@ const serviceExists = (target: TargetStamp, applicationId: string, environmentId
       entries.some((entry) => entry.applicationId === applicationId),
     ),
   );
-
-/** Dokploy answered the create with a refusal, so it made no row. */
-const createRefused = (error: { readonly _tag: string }) =>
-  error._tag === "Dokploy.EnvironmentNotFound" ||
-  (error._tag === "Dokploy.RequestFailed" &&
-    (error as { readonly operation?: string }).operation === "application.create" &&
-    !outcomeUnknown(error));
 
 const currentOwner = Effect.fn(function* (fqn: string) {
   return { stack: (yield* Stack).name, stage: yield* Stage, logicalId: fqn } satisfies Owner;
@@ -462,7 +436,9 @@ export const ServiceProvider = () =>
               yield* checkpoint({ ...base, intent: fresh });
               made = yield* createApplication(fresh).pipe(
                 // Dokploy refused the create, so no row exists to find later.
-                Effect.tapError((error) => (createRefused(error) ? checkpoint(base) : Effect.void)),
+                Effect.tapError((error) =>
+                  refusedBeforeInsert(error) ? checkpoint(base) : Effect.void,
+                ),
               );
             }
             const row = made;
@@ -572,14 +548,6 @@ export const ServiceProvider = () =>
             if (record.intent === undefined) return;
             applicationId = (yield* findIntent(record.intent))?.applicationId;
             if (applicationId === undefined) return;
-          }
-          // The stack's own Domains are deleted before the Service, so any
-          // domain left would go with the application unasked.
-          const domainIds = (yield* DomainApi.byApplicationId(applicationId).pipe(
-            Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed([])),
-          )).map((route) => route.domainId);
-          if (domainIds.length > 0) {
-            return yield* new ServiceHasDomains({ applicationId, domainIds, nuke: force === true });
           }
           yield* deleteApplication({
             applicationId,
