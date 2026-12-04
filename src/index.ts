@@ -338,6 +338,7 @@ export {
   DatabaseRenameUnsupported,
   DatabaseReplacementRefused,
   DatabaseServiceLeft,
+  DatabaseServicesRemain,
   DatabaseSingleNodeRequired,
   DatabaseTypeChanged,
   DatabaseUnsupported,
