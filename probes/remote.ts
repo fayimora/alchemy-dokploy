@@ -80,10 +80,15 @@ import {
   writeSafe,
 } from "./lib.ts";
 import {
+  type CutWindow,
+  DisruptionQueue,
+  traefikControl,
+  withSshCut,
+} from "./remote-disruption.ts";
+import {
   type CutEvidence,
   type HostAnswer,
   type HostState,
-  MIN_CUT_SAMPLES,
   type NodeSample,
   type PgOutcome,
   type RebootCase,
@@ -92,7 +97,6 @@ import {
   absenceCheck,
   composeContainer,
   cutNotEstablished,
-  cutRefusal,
   emptyCheck,
   freshnessOf,
   nodeSamplesCheck,
@@ -442,8 +446,11 @@ const called = new Set<string>();
 let lastSent = "nothing yet";
 /** Set when SSH from the panel could not be put back: from then on nothing is written. */
 let sshLost = false;
-/** Set on SIGINT or SIGTERM: from then on only the recovery writes. */
-let stopping = false;
+/**
+ * The SSH cut and the Traefik stop, and what puts them back, one at a time.
+ * Shut down on SIGINT or SIGTERM: from then on only the recovery writes.
+ */
+const disruptions = new DisruptionQueue();
 const RECOVERY_WRITES = new Set(["docker.startContainer"]);
 
 const call = async (
@@ -453,7 +460,7 @@ const call = async (
   timeoutMs = 60_000,
 ): Promise<Exchange> => {
   if (method === "POST") {
-    if (stopping && !RECOVERY_WRITES.has(operation)) {
+    if (disruptions.shuttingDown && !RECOVERY_WRITES.has(operation)) {
       throw probeError(`refusing to send ${operation}: the run is stopping.`);
     }
     if (sshLost) {
@@ -678,6 +685,15 @@ const operator = async (
   }
 };
 
+/** Run a bash script on the remote that changes it: refused once the run is stopping. */
+const operatorWrite = async (
+  script: string,
+  timeoutMs?: number,
+): Promise<{ readonly ok: boolean; readonly stdout: string }> => {
+  disruptions.assertOpen("change the server over the operator's SSH");
+  return operator(script, timeoutMs);
+};
+
 /** Why the machine at the record's address is not the recorded one any more, or undefined. */
 const hostKeyRefusal = async (): Promise<string | undefined> => {
   const scanned = await scanHostKeys();
@@ -711,16 +727,8 @@ const assertServerRow = async (entry: RowEntry): Promise<void> => {
 // SIGTERM and at the start of the next run, and cleared from the journal
 // only once it is verified back.
 
-const RESTORE_SSH_HINT = "infra/remote-block.sh restore";
-const START_TRAEFIK_HINT = `${OPERATOR_SSH_TEXT} docker start dokploy-traefik`;
-
-/** Block and restore run one at a time, in the order asked. */
-let disruptionQueue: Promise<unknown> = Promise.resolve();
-const serialized = <T>(work: () => Promise<T>): Promise<T> => {
-  const next = disruptionQueue.then(work, work);
-  disruptionQueue = next.catch(() => undefined);
-  return next;
-};
+const RESTORE_SSH_HINT = "mise exec -- infra/remote-block.sh restore";
+const START_TRAEFIK_HINT = `mise exec -- ${OPERATOR_SSH_TEXT} docker start dokploy-traefik`;
 
 /** Run infra/remote-block.sh and read the firewall state it printed. Its output names both addresses, so nothing else of it is kept. */
 const runBlockScript = async (
@@ -759,7 +767,7 @@ const waitNodesUp = async (serverId: string, timeoutMs: number): Promise<number 
 };
 
 const blockSsh = (): Promise<"open" | "blocked" | "unknown"> =>
-  serialized(async () => {
+  disruptions.disrupt("cut the panel's SSH", async () => {
     save(withDisruption(journal, { sshBlock: { at: new Date().toISOString() } }));
     await runBlockScript("block");
     return runBlockScript("status");
@@ -772,7 +780,7 @@ const blockSsh = (): Promise<"open" | "blocked" | "unknown"> =>
  * SSH lost, after which nothing more is written.
  */
 const restoreSsh = (serverId: string | undefined): Promise<number | undefined> =>
-  serialized(async () => {
+  disruptions.recover(async () => {
     if (journal.disruptions.sshBlock === undefined) return undefined;
     for (let attempt = 1; ; attempt++) {
       try {
@@ -813,43 +821,48 @@ const traefikState = async (serverId: string): Promise<HostState> => {
   return workloadState(readOf(listing), (name) => name === "dokploy-traefik");
 };
 
-const stopTraefik = async (serverId: string): Promise<Timed> => {
-  save(withDisruption(journal, { traefikStop: { serverId, at: new Date().toISOString() } }));
-  return timed("POST", "docker.stopContainer", { containerId: "dokploy-traefik", serverId });
-};
-
 /**
- * Start the remote's Traefik and verify it runs; only then is the stop
- * cleared from the journal. Without the server row it was stopped through,
- * it is started over the operator's SSH.
+ * Stop and start the remote's Traefik through the same queue as the SSH cut.
+ * A start verifies Traefik runs again. Without the server row it was
+ * stopped through, it is started over the operator's SSH.
  */
-const startTraefik = async (): Promise<void> => {
-  const stop = journal.disruptions.traefikStop;
-  if (stop === undefined) return;
-  if (!liveIds(journal, "server").includes(stop.serverId)) {
-    const started = await operator(
-      `docker start dokploy-traefik >/dev/null && [ "$(docker inspect -f '{{.State.Running}}' dokploy-traefik)" = true ]`,
-    );
-    if (!started.ok) throw probeError("Traefik could not be started over the operator's SSH.");
-    save(withDisruption(journal, { traefikStop: undefined }));
-    return;
-  }
-  const started = await timed("POST", "docker.startContainer", {
-    containerId: "dokploy-traefik",
-    serverId: stop.serverId,
-  });
-  const running = await pollUntil({
-    read: () => traefikState(stop.serverId),
-    done: (state) => state === "running",
-    timeoutMs: 60_000,
-  });
-  if (running.at === undefined) {
-    throw probeError(
-      `docker.startContainer for Traefik ${timedText(started)}, and Traefik then read ${running.last}.`,
-    );
-  }
-  save(withDisruption(journal, { traefikStop: undefined }));
-};
+const traefik = traefikControl<Timed>(disruptions, {
+  state: traefikState,
+  intent: () => journal.disruptions.traefikStop?.serverId,
+  writeIntent: (serverId) =>
+    save(withDisruption(journal, { traefikStop: { serverId, at: new Date().toISOString() } })),
+  clearIntent: () => save(withDisruption(journal, { traefikStop: undefined })),
+  sendStop: async (serverId) => {
+    const result = await timed("POST", "docker.stopContainer", {
+      containerId: "dokploy-traefik",
+      serverId,
+    });
+    return { result, answered: result.exchange !== undefined };
+  },
+  start: async (serverId) => {
+    if (!liveIds(journal, "server").includes(serverId)) {
+      const started = await operator(
+        `docker start dokploy-traefik >/dev/null && [ "$(docker inspect -f '{{.State.Running}}' dokploy-traefik)" = true ]`,
+      );
+      if (!started.ok) throw probeError("Traefik could not be started over the operator's SSH.");
+      return;
+    }
+    const started = await timed("POST", "docker.startContainer", {
+      containerId: "dokploy-traefik",
+      serverId,
+    });
+    const running = await pollUntil({
+      read: () => traefikState(serverId),
+      done: (state) => state === "running",
+      timeoutMs: 60_000,
+    });
+    if (running.at === undefined) {
+      throw probeError(
+        `docker.startContainer for Traefik ${timedText(started)}, and Traefik then read ${running.last}.`,
+      );
+    }
+  },
+});
 
 /** The commands that put back what the journal still says is disrupted. */
 const recoveryHints = (): ReadonlyArray<string> => [
@@ -866,7 +879,7 @@ const recoverDisruptions = async (): Promise<boolean> => {
   }
   if (journal.disruptions.sshBlock === undefined) {
     try {
-      await startTraefik();
+      await traefik.start();
     } catch (error) {
       console.error(`remote probes: Traefik could not be started: ${printable(kept(error))}`);
     }
@@ -884,10 +897,13 @@ const printRecovery = (): void => {
   );
 };
 
-/** SIGINT and SIGTERM stop new writes, put back what is disrupted within a bound, and exit. */
+/**
+ * SIGINT and SIGTERM stop new writes and disruptions, wait for one in
+ * flight to settle, put back what is disrupted within a bound, and exit.
+ */
 const onSignal = (signal: "SIGINT" | "SIGTERM"): void => {
-  if (stopping) return;
-  stopping = true;
+  if (disruptions.shuttingDown) return;
+  disruptions.shutdown();
   console.error(`remote probes: ${signal}: putting back SSH and Traefik before exiting.`);
   const timer = setTimeout(() => {
     printRecovery();
@@ -902,79 +918,27 @@ const onSignal = (signal: "SIGINT" | "SIGTERM"): void => {
 process.on("SIGINT", () => onSignal("SIGINT"));
 process.on("SIGTERM", () => onSignal("SIGTERM"));
 
-/** What one cut established, and the samples of `cluster.getNodes` taken through it. */
-interface CutWindow<T> {
-  readonly result: T;
-  readonly evidence: CutEvidence;
-  /** Why the window does not count as SSH cut, or undefined when it does. */
-  readonly refusal: string | undefined;
-  readonly cutMs: number | undefined;
-  readonly restoredMs: number | undefined;
-}
-
 /** A panel read that needs no SSH. */
 const controlRead = async (): Promise<boolean> =>
   (await timed("GET", "server.all", {})).exchange?.status === 200;
 
 /**
- * Cut the panel's SSH, establish the cut independently of Dokploy's answers
- * (the firewall reads blocked, the operator's SSH still works, a panel read
- * that needs no SSH answers), run `work` while `cluster.getNodes` is sampled
- * every `SAMPLE_EVERY_MS`, and always put SSH back.
+ * Cut the panel's SSH for `work` and always put it back (see `withSshCut`
+ * in probes/remote-disruption.ts).
  */
-const withSshCut = async <T>(serverId: string, work: () => Promise<T>): Promise<CutWindow<T>> => {
-  const controlBefore = await controlRead();
-  const samples: Array<NodeSample> = [];
-  let result: T;
-  let evidence: CutEvidence;
-  let cutMs: number | undefined;
-  let restoredMs: number | undefined;
-  try {
-    const firewall = await blockSsh();
-    const witness = (await operator("true", 30_000)).ok;
-    const started = Date.now();
-    const first = await pollUntil({
-      read: () => nodeSample(serverId),
-      done: (sample) => sample !== "ok",
-      timeoutMs: 120_000,
-      intervalMs: 3_000,
-    });
-    if (first.at === undefined) {
-      throw probeError(
-        "cluster.getNodes still answered two minutes after the panel's SSH rule was removed.",
-      );
-    }
-    cutMs = first.at - started;
-    samples.push(first.last);
-    let sampling = true;
-    let wake: () => void = () => undefined;
-    const sampler = (async () => {
-      while (sampling) {
-        await new Promise<void>((done) => {
-          wake = done;
-          setTimeout(done, SAMPLE_EVERY_MS);
-        });
-        if (sampling) samples.push(await nodeSample(serverId));
-      }
-    })();
-    try {
-      result = await work();
-    } finally {
-      sampling = false;
-      wake();
-      await sampler;
-    }
-    while (samples.length < MIN_CUT_SAMPLES) {
-      await sleep(SAMPLE_EVERY_MS / 4);
-      samples.push(await nodeSample(serverId));
-    }
-    evidence = { firewall, witness, controlBefore, controlAfter: await controlRead(), samples };
-  } finally {
-    // A failure to restore replaces any error from `work`: it is the one that matters.
-    restoredMs = await restoreSsh(serverId);
-  }
-  return { result, evidence, refusal: cutRefusal(evidence), cutMs, restoredMs };
-};
+const sshCut = <T>(serverId: string, work: () => Promise<T>): Promise<CutWindow<T>> =>
+  withSshCut(
+    {
+      control: controlRead,
+      block: blockSsh,
+      restore: () => restoreSsh(serverId),
+      witness: async () => (await operator("true", 30_000)).ok,
+      sample: () => nodeSample(serverId),
+      sleep,
+    },
+    work,
+    { sampleEveryMs: SAMPLE_EVERY_MS, firstFailureMs: 120_000 },
+  );
 
 /** Every sample of `cluster.getNodes` taken through a cut, for the one finding about all of them. */
 const cutSamples: Array<{ readonly window: string; readonly evidence: CutEvidence }> = [];
@@ -1993,7 +1957,7 @@ const runMain = async (book: GateBook): Promise<void> => {
   let cutEmpty: CutWindow<ReadSet> | undefined;
   if (disruptive && upEmpty !== undefined) {
     cutEmpty = await book.step("G2", "reads on an empty Swarm with SSH cut", async () => {
-      const window = await withSshCut(serverId, () => readAll(serverId, "cut-empty", CUT_MS));
+      const window = await sshCut(serverId, () => readAll(serverId, "cut-empty", CUT_MS));
       cutSamples.push({ window: "empty Swarm", evidence: window.evidence });
       return window;
     });
@@ -2139,7 +2103,7 @@ const runMain = async (book: GateBook): Promise<void> => {
   const cutHost = `${markerFor("cut")}.invalid`;
   if (disruptive && upOne !== undefined && upEmpty !== undefined) {
     await book.step("G2", "reads with one service and SSH cut", async () => {
-      const window = await withSshCut(serverId, async () => {
+      const window = await sshCut(serverId, async () => {
         const reads = await readAll(serverId, "cut-one", CUT_MS, app);
         const domain = await timed(
           "POST",
@@ -2392,7 +2356,7 @@ const runMain = async (book: GateBook): Promise<void> => {
   });
   if (disruptive) {
     await book.step("G1", "validate with Traefik stopped", async () => {
-      const stopped = await stopTraefik(serverId);
+      const stopped = await traefik.stop(serverId);
       let stoppedState: HostState = "unknown";
       let check: Awaited<ReturnType<typeof validate>>;
       try {
@@ -2405,7 +2369,7 @@ const runMain = async (book: GateBook): Promise<void> => {
         ).last;
         check = await validate(serverId, "traefik-stopped");
       } finally {
-        await startTraefik();
+        await traefik.start();
       }
       const backState = await traefikState(serverId);
       book.find(
@@ -2677,9 +2641,9 @@ const deleteGate = async (
     postgres: await hostPresence(hostOf(pg)),
   };
   const spare = (await createServer(key, "root", "spare")).entry;
-  const window = await withSshCut(serverId, async () => {
-    const sent: Array<{ readonly label: string; readonly entry: RowEntry; readonly item: Timed }> =
-      [];
+  type Sent = { readonly label: string; readonly entry: RowEntry; readonly item: Timed };
+  const window = await sshCut(serverId, async () => {
+    const sent: Array<Sent> = [];
     sent.push({
       label: "application.delete",
       entry: app,
@@ -2774,7 +2738,7 @@ const failedSetupGate = async (book: GateBook, key: RowEntry): Promise<void> => 
     );
   }
   save(withHost(journal, [userEntry]));
-  const added = await operator(addUserScript(user, keyPair.publicLine));
+  const added = await operatorWrite(addUserScript(user, keyPair.publicLine));
   if (!added.ok) {
     if (added.stdout.trim() === "exists") {
       // It appeared after the check: not this run's, so it is never removed.
@@ -3104,19 +3068,20 @@ const cleanup = async (): Promise<CleanupResult> => {
   const pending = unresolved(journal).host.map(({ kind, name }) => ({ kind, name }));
   if (pending.length > 0) {
     const refused = await hostKeyRefusal();
-    let script: string | undefined;
+    let swept: boolean | undefined;
     try {
-      script = refused === undefined ? hostSweepScript(pending) : undefined;
+      if (refused === undefined) {
+        swept = (await operatorWrite(hostSweepScript(pending), LONG_MS)).ok;
+      }
     } catch (error) {
       failures.push(`the host sweep did not run: ${kept(error)}`);
     }
     if (refused !== undefined) failures.push(`the host sweep did not run: ${refused}`);
-    if (script !== undefined) {
-      if ((await operator(script, LONG_MS)).ok) save(hostRemoved(journal, pending));
-      else
-        failures.push(
-          "the host sweep left something on the server, could not read it, or could not run",
-        );
+    if (swept === true) save(hostRemoved(journal, pending));
+    if (swept === false) {
+      failures.push(
+        "the host sweep left something on the server, could not read it, or could not run",
+      );
     }
   }
 
