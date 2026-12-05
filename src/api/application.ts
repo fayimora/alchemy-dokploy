@@ -499,6 +499,9 @@ const NoFile = Schema.Record(Schema.String, Schema.Never).pipe(
   }),
 );
 
+/** The text of a Traefik file, or `null` for none. */
+export const TraefikText = Schema.Union([Schema.String, NoFile]);
+
 /**
  * The text of the application's route file in Traefik's dynamic
  * directory, or `null`. On a remote server Dokploy reads the file over
@@ -510,13 +513,7 @@ const NoFile = Schema.Record(Schema.String, Schema.Never).pipe(
 export const readTraefikConfig = (applicationId: string) =>
   Dokploy.application
     .readApplicationTraefikConfig({ applicationId })
-    .pipe(
-      query(
-        "application.readTraefikConfig",
-        Schema.Union([Schema.String, NoFile]),
-        missingApplication(applicationId),
-      ),
-    );
+    .pipe(query("application.readTraefikConfig", TraefikText, missingApplication(applicationId)));
 
 /** An application narrowed to what a generated Service checks; see {@link ServiceDetail}. */
 export const serviceDetail = (applicationId: string) =>

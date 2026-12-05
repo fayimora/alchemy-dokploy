@@ -436,7 +436,7 @@ settings.getDokployVersion	GET	getSettingsDokployVersion	internal	yes	Installed 
 settings.getReleaseTag	GET	getSettingsReleaseTag	internal	yes	Release metadata (`apps/dokploy/server/api/routers/settings.ts:665`).	missing
 settings.readDirectories	GET	readSettingsDirectories	internal	yes	Host file browser (`apps/dokploy/server/api/routers/settings.ts:668`).	missing
 settings.updateTraefikFile	POST	updateSettingsTraefikFile	resource-lifecycle	yes	Write named proxy file; overlap with dedicated setters (`apps/dokploy/server/api/routers/settings.ts:688`).	missing
-settings.readTraefikFile	GET	readSettingsTraefikFile	resource-lifecycle	yes	Read named proxy file (`apps/dokploy/server/api/routers/settings.ts:713`).	missing
+settings.readTraefikFile	GET	readSettingsTraefikFile	resource-lifecycle	yes	Read named proxy file (`apps/dokploy/server/api/routers/settings.ts:713`). Domain destroy reads a remote route file by server and path once its application is gone; not yet run on a remote server.	implemented
 settings.getIp	GET	getSettingsIp	resource-lifecycle	yes	Panel IP/readback (`apps/dokploy/server/api/routers/settings.ts:730`).	missing
 settings.updateServerIp	POST	updateSettingsServerIp	resource-lifecycle	yes	Set panel IP (`apps/dokploy/server/api/routers/settings.ts:737`).	missing
 settings.getOpenApiDocument	GET	getSettingsOpenApiDocument	internal	yes	API metadata (`apps/dokploy/server/api/routers/settings.ts:758`).	missing

@@ -1,7 +1,8 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Effect, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
+import { TraefikText } from "./application.ts";
 import { UnexpectedResponse } from "./errors.ts";
-import { mutation, query } from "./operation.ts";
+import { mutation, query, type ErrorRule } from "./operation.ts";
 
 /** The running Dokploy release, for example `v0.31.4` (`settings.getDokployVersion.json`). */
 export const getDokployVersion = () =>
@@ -94,6 +95,45 @@ export const readMonitoring = () =>
   Dokploy.settings
     .getWebServerSettings({})
     .pipe(query("settings.getWebServerSettings", MonitoringSettings));
+
+/**
+ * Dokploy ran `cat` on a Traefik file of a remote server and it exited 1:
+ * the file is missing, or cannot be read. `cat` exits 1 for both, and
+ * Dokploy answers with only the exit code
+ * (`execAsyncRemote` in `P/utils/process/execAsync.ts`).
+ */
+export class TraefikFileNotRead extends Data.TaggedError("Dokploy.TraefikFileNotRead")<{
+  readonly serverId: string;
+  readonly path: string;
+}> {
+  override get message() {
+    return `Dokploy could not read ${this.path} in the Traefik directory of server ${this.serverId}: the file is missing or cannot be read.`;
+  }
+}
+
+const catFailed =
+  (serverId: string, path: string): ErrorRule<TraefikFileNotRead> =>
+  (failure) =>
+    failure._tag === "InternalServerError" &&
+    /^Remote command failed with exit code 1$/.test(failure.message)
+      ? new TraefikFileNotRead({ serverId, path })
+      : undefined;
+
+/**
+ * The text of a file in the Traefik directory of the remote server
+ * `serverId`, by its path in that directory, such as
+ * `dynamic/<appName>.yml`, or `null` for an empty one. It needs no
+ * application: Dokploy reads it over SSH by server and path
+ * (`settings.readTraefikFile`, `readConfigInPath` in
+ * `P/utils/traefik/application.ts`). Unlike `application.readTraefikConfig`,
+ * it does not catch a failed read: `cat` exiting 1 is
+ * {@link TraefikFileNotRead}, and a failed SSH connection another error.
+ * Needs the Traefik files read permission and access to the server.
+ */
+export const readTraefikFile = (serverId: string, path: string) =>
+  Dokploy.settings
+    .readSettingsTraefikFile({ serverId, path })
+    .pipe(query("settings.readTraefikFile", TraefikText, catFailed(serverId, path)));
 
 /**
  * Whether `traefik.yml` sets `accessLog.filePath`, the file-backed access

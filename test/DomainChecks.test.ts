@@ -1441,6 +1441,65 @@ describe("Domain on a remote server", () => {
       }),
     );
 
+    /** {@link deletable} with `a1` gone, and the route file read by server and path answering `file`. */
+    const orphaned = (file: Reply, reachable?: Array<boolean>) => {
+      const asked: Array<string | null> = [];
+      const routes = {
+        "application.one": notFound("application.one", "Service not found"),
+        "settings.readTraefikFile": (_: unknown, url: URL) => {
+          asked.push(`${url.searchParams.get("serverId")}:${url.searchParams.get("path")}`);
+          return file;
+        },
+      };
+      return {
+        fake: remoteInstance([], { ...routes, "domain.delete": ok(row()) }, reachable),
+        asked,
+      };
+    };
+    const text = (file: string) => ({
+      ...ok(JSON.stringify(file)),
+      contentType: "application/json",
+    });
+    const catFailed = {
+      status: 500,
+      body: { message: "Remote command failed with exit code 1", code: "INTERNAL_SERVER_ERROR" },
+    };
+
+    it.effect.each([
+      ["holds no router of it", text(routeFile(sibling))],
+      ["is empty", ok(null)],
+      ["is missing or cannot be read", catFailed],
+    ] as const)(
+      "lets a domain go whose application is gone once its route file on the recorded server %s",
+      ([, file]) =>
+        Effect.gen(function* () {
+          const { fake, asked } = orphaned(file);
+          yield* destroy(remoteOutput).pipe(provide(fake));
+          expect(asked).toEqual([`${SERVER}:dynamic/${APP}.yml`]);
+          expect(fake.count("application.readTraefikConfig")).toBe(0);
+          expect(fake.count("cluster.getNodes")).toBe(2);
+        }),
+    );
+
+    it.effect.each([
+      ["still routes it", text(routeFile(own)), [true], "routed"],
+      ["cannot be reached over SSH", unreachable, [true], "unverified"],
+      ["is read while the node does not answer", text(routeFile(sibling)), [false], "unverified"],
+    ] as const)(
+      "keeps a domain whose application is gone while its route file %s",
+      ([, file, reachable, reason]) =>
+        Effect.gen(function* () {
+          const { fake } = orphaned(file, [...reachable]);
+          const error = yield* Effect.flip(destroy(remoteOutput).pipe(provide(fake)));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.DomainRouteRemovalUnconfirmed",
+            reason,
+            serverId: SERVER,
+            appName: APP,
+          });
+        }),
+    );
+
     it.effect("deletes nothing once the application runs on another server", () =>
       Effect.gen(function* () {
         const fake = remoteInstance([null], {

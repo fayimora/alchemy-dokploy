@@ -8,6 +8,7 @@ import * as ApplicationApi from "./api/application.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as DomainApi from "./api/domain.ts";
 import type { RequestFailed } from "./api/errors.ts";
+import * as SettingsApi from "./api/settings.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
@@ -415,7 +416,10 @@ export class DomainRepairNeedsDeploy extends Data.TaggedError("Dokploy.DomainRep
  */
 export class DomainReadRefused extends Data.TaggedError("Dokploy.DomainReadRefused")<{
   readonly applicationId: string;
-  readonly operation: "application.one" | "application.readTraefikConfig";
+  readonly operation:
+    | "application.one"
+    | "application.readTraefikConfig"
+    | "settings.readTraefikFile";
 }> {
   override get message() {
     const what =
@@ -1254,10 +1258,23 @@ export const DomainProvider = () =>
         Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
       );
       if (application === undefined) {
+        // Dokploy deleted the domain with its application, and removes the
+        // file over SSH without reporting a failure, so the file is read
+        // by server and path on the recorded node.
         yield* remove;
-        yield* session.note(
-          `Application ${output.applicationId} is gone, so Dokploy can no longer read its route file. Check that /etc/dokploy/traefik/dynamic/${route.appName}.yml on server ${route.serverId} no longer routes ${output.host}.`,
+        const placement = DockerApi.onServer(route.serverId, route.nodeId) as ServerPlacement;
+        const after = yield* DockerApi.bracketed(
+          placement,
+          SettingsApi.readTraefikFile(route.serverId, `dynamic/${route.appName}.yml`).pipe(
+            Effect.catchTag("Dokploy.TraefikFileNotRead", () => Effect.succeed(null)),
+            permitted(output.applicationId, "settings.readTraefikFile"),
+            // A read that failed otherwise proves nothing either way.
+            Effect.catchTag("Dokploy.RequestFailed", () => Effect.undefined),
+          ),
         );
+        if (!withdrawn(after, route.appName, route.uniqueConfigKey)) {
+          return yield* unconfirmed(after === undefined ? "unverified" : "routed");
+        }
         return;
       }
       const moved = () => unconfirmed("moved");
