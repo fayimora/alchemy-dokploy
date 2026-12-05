@@ -77,13 +77,18 @@ export type ComposeDomainRow = typeof ComposeDomainRow.Type;
 
 /**
  * A route as `domain.byApplicationId` lists it, narrowed to what a
- * conflict check reads, and the key of its Traefik routers.
+ * conflict check reads, and what names its Traefik routers: the key, and
+ * whether it is enabled and serves HTTPS on the default entrypoints
+ * (`remote/main/domain.byApplicationId.after-cut.json`).
  */
 export const DomainRoute = Schema.Struct({
   domainId: Schema.String,
   host: Schema.String,
   path: Schema.NullOr(Schema.String),
   uniqueConfigKey: Schema.optional(Schema.Number),
+  enabled: Schema.optional(Schema.Boolean),
+  https: Schema.optional(Schema.Boolean),
+  customEntrypoint: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type DomainRoute = typeof DomainRoute.Type;
 

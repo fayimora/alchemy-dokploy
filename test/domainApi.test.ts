@@ -89,7 +89,13 @@ describe("domain API", () => {
       ).toMatchObject({ domainId: "2QFgdoYwVPMNHLfETtzQG", ...tuple, enabled: true });
       expect(yield* run(DomainApi.remove("d1"))).toMatchObject({ domainId: "d1" });
       expect(yield* run(DomainApi.byApplicationId("a1"))).toEqual([
-        { domainId: "d1", host: "alchemy-test-e3dc751a.invalid", path: "/" },
+        {
+          domainId: "d1",
+          host: "alchemy-test-e3dc751a.invalid",
+          path: "/",
+          enabled: true,
+          https: false,
+        },
       ]);
       expect(fake.bodies("domain.update")).toEqual([
         { domainId: "2QFgdoYwVPMNHLfETtzQG", ...tuple },

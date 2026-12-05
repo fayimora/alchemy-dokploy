@@ -1022,6 +1022,8 @@ describe("Domain on a remote server", () => {
     readonly key: number;
     readonly host: string;
     readonly port?: number;
+    /** With its secure router, as for HTTPS on the default entrypoints. */
+    readonly secure?: boolean;
   }
 
   /** The application's route file on the server, routing each of `domains` as Dokploy writes it. */
@@ -1029,14 +1031,30 @@ describe("Domain on a remote server", () => {
     stringify({
       http: {
         routers: Object.fromEntries(
-          domains.map(({ key, host }) => [
-            `${APP}-router-${key}`,
-            {
-              rule: `Host(\`${host}\`)`,
-              service: `${APP}-service-${key}`,
-              middlewares: [],
-              entryPoints: ["web"],
-            },
+          domains.flatMap(({ key, host, secure }) => [
+            [
+              `${APP}-router-${key}`,
+              {
+                rule: `Host(\`${host}\`)`,
+                service: `${APP}-service-${key}`,
+                middlewares: [],
+                entryPoints: ["web"],
+              },
+            ],
+            ...(secure === true
+              ? [
+                  [
+                    `${APP}-router-websecure-${key}`,
+                    {
+                      rule: `Host(\`${host}\`)`,
+                      service: `${APP}-service-${key}`,
+                      middlewares: [],
+                      entryPoints: ["websecure"],
+                      tls: { certResolver: "letsencrypt" },
+                    },
+                  ],
+                ]
+              : []),
           ]),
         ),
         services: Object.fromEntries(
@@ -1176,9 +1194,13 @@ describe("Domain on a remote server", () => {
     }),
   );
 
-  it.effect("keeps a pending route and its route file through a read", () =>
+  it.effect("keeps a pending route, its route file and the routes to keep through a read", () =>
     Effect.gen(function* () {
-      const pending = { ...remoteOutput, routePending: true as const };
+      const pending = {
+        ...remoteOutput,
+        routePending: true as const,
+        siblingRoutes: [{ domainId: "d2", host: OTHER, routers: [`${APP}-router-32`] }],
+      };
       const fake = remoteInstance([null], { "domain.one": ok(row()) });
       expect(yield* read(props, pending).pipe(provide(fake))).toEqual(pending);
     }),
@@ -1261,6 +1283,108 @@ describe("Domain on a remote server", () => {
       expect(yield* reconcile(props).pipe(provide(kept, creating))).toEqual(remoteOutput);
     }),
   );
+
+  describe("other domains of the application", () => {
+    const listed = (change: Record<string, unknown> = {}) =>
+      ok([
+        { domainId: "d1", host: props.host, path: "/", uniqueConfigKey: 31, enabled: true },
+        {
+          domainId: "d2",
+          host: OTHER,
+          path: "/",
+          uniqueConfigKey: 32,
+          enabled: true,
+          https: false,
+          ...change,
+        },
+      ]);
+    const lostOther = { _tag: "Dokploy.DomainRoutesLost", serverId: SERVER, hosts: [OTHER] };
+    const keeps = [{ domainId: "d2", host: OTHER, routers: [`${APP}-router-32`] }];
+
+    it.effect("fails a delete that drops another domain's route, and every retry after it", () =>
+      Effect.gen(function* () {
+        let deleted = false;
+        const rows: Rows = updating(remoteOutput);
+        const answer = (files: Array<string | null>) =>
+          remoteInstance(files, {
+            "domain.byApplicationId": listed(),
+            "domain.delete": () => {
+              if (deleted) return notFound("domain.delete", "Domain not found");
+              deleted = true;
+              return ok(row());
+            },
+          });
+        // Dokploy read the file as empty and removed it whole.
+        const first = answer([routeFile(own, sibling), null]);
+        const { error, attr } = yield* Effect.gen(function* () {
+          const error = yield* Effect.flip(destroy(remoteOutput));
+          return { error, attr: yield* recordedAttr };
+        }).pipe(provide(first, rows));
+        expect(error).toMatchObject(lostOther);
+        expect(first.count("domain.delete")).toBe(1);
+        expect(attr).toMatchObject({ siblingRoutes: keeps });
+        // The retry starts from the damaged file and still names it.
+        const recorded = attr as DomainAttributes;
+        const again = answer([null, null]);
+        expect(yield* Effect.flip(destroy(recorded).pipe(provide(again, rows)))).toMatchObject(
+          lostOther,
+        );
+        // Its route is back.
+        const restored = answer([routeFile(sibling), routeFile(sibling)]);
+        yield* destroy(recorded).pipe(provide(restored, rows));
+      }),
+    );
+
+    it.effect("names a lost route on every retry of an update until it is disabled", () =>
+      Effect.gen(function* () {
+        const rows: Rows = updating(remoteOutput);
+        const answer = (files: Array<string | null>, change?: Record<string, unknown>) =>
+          remoteInstance(files, {
+            "domain.byApplicationId": listed(change),
+            "domain.one": ok(row()),
+            "domain.update": (body) => ok(row(body)),
+          });
+        const port = { ...props, port: 8080 };
+        const moved = { ...own, port: 8080 };
+        const first = answer([routeFile(own, sibling), routeFile(moved)]);
+        const { error, attr } = yield* Effect.gen(function* () {
+          const error = yield* Effect.flip(reconcile(port, remoteOutput));
+          return { error, attr: yield* recordedAttr };
+        }).pipe(provide(first, rows));
+        expect(error).toMatchObject(lostOther);
+        expect(attr).toMatchObject({ routePending: true, siblingRoutes: keeps });
+        const pending = attr as DomainAttributes;
+        // The file the retry starts from no longer holds the lost route.
+        const again = answer([routeFile(moved), routeFile(moved)]);
+        expect(
+          yield* Effect.flip(reconcile(port, pending).pipe(provide(again, rows))),
+        ).toMatchObject(lostOther);
+        // Disabled in the dashboard, it has no route to keep.
+        const disabled = answer([routeFile(moved), routeFile(moved)], { enabled: false });
+        const done = yield* reconcile(port, pending).pipe(provide(disabled, rows));
+        expect(done).toMatchObject({ port: 8080 });
+        expect(done.siblingRoutes).toBeUndefined();
+        expect(done.routePending).toBeUndefined();
+      }),
+    );
+
+    it.effect("requires both routers of an HTTPS domain the file held", () =>
+      Effect.gen(function* () {
+        const secure = { ...sibling, secure: true };
+        const fake = remoteInstance([routeFile(own, secure), routeFile(own, sibling)], {
+          "domain.byApplicationId": listed({ https: true }),
+          "domain.one": ok(row()),
+          "domain.update": (body) => ok(row(body)),
+        });
+        const error = yield* Effect.flip(
+          reconcile(props, { ...remoteOutput, routePending: true }).pipe(
+            provide(fake, updating(remoteOutput)),
+          ),
+        );
+        expect(error).toMatchObject(lostOther);
+      }),
+    );
+  });
 
   it.effect.each([
     ["the Dokploy host", null],

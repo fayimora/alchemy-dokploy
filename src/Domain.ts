@@ -100,6 +100,21 @@ export interface DomainAttributes {
    * write, so destroy checks the same file on the same machine.
    */
   routeFile?: DomainRouteFile;
+  /**
+   * On a remote server, while a write is not confirmed: the other enabled
+   * domains of the application whose routers the route file must keep.
+   * Recorded before each write or delete, so a retry still requires one
+   * an earlier attempt lost until its route is back, or it is removed or
+   * disabled.
+   */
+  siblingRoutes?: ReadonlyArray<DomainSiblingRoute>;
+}
+
+/** Another domain of the same application, and the routers it has in the route file. */
+export interface DomainSiblingRoute {
+  readonly domainId: string;
+  readonly host: string;
+  readonly routers: ReadonlyArray<string>;
 }
 
 /** The route file of a domain on a remote server. */
@@ -380,10 +395,11 @@ export class DomainRouteRemovalUnconfirmed extends Data.TaggedError(
 }
 
 /**
- * A write of a domain on a remote server left the route file without the
- * routers of other domains of the same application that it held before.
- * Dokploy reads the file over SSH, takes a failed read for an empty file,
- * and writes the result back.
+ * A write or delete of a domain on a remote server left the route file
+ * without the routers of other enabled domains of the same application
+ * that it held before, or that an earlier attempt recorded. Dokploy reads
+ * the file over SSH, takes a failed read for an empty file, and writes the
+ * result back.
  */
 export class DomainRoutesLost extends Data.TaggedError("Dokploy.DomainRoutesLost")<{
   readonly applicationId: string;
@@ -392,7 +408,7 @@ export class DomainRoutesLost extends Data.TaggedError("Dokploy.DomainRoutesLost
   readonly hosts: ReadonlyArray<string>;
 }> {
   override get message() {
-    return `A domain write of application ${this.applicationId} left the route file on server ${this.serverId} without the routes of ${this.hosts.join(", ")}. Dokploy reads that file over SSH and writes it back empty after a failed read. Save each of those domains again in the dashboard, or change it and deploy, to write its route back.`;
+    return `A domain write or delete of application ${this.applicationId} left the route file on server ${this.serverId} without the routes of ${this.hosts.join(", ")}. Dokploy reads that file over SSH and writes it back empty after a failed read. Save each of those domains again in the dashboard, or change it and deploy, to write its route back. Until then, or until it is removed or disabled, every retry of this domain fails naming it again.`;
   }
 }
 
@@ -713,22 +729,78 @@ const routeFileOf = (
 const keptRouteFile = (output: DomainAttributes): { routeFile?: DomainRouteFile } =>
   output.routeFile === undefined ? {} : { routeFile: output.routeFile };
 
+/** The sibling routes state records while a write is not confirmed, kept by a read. */
+const keptSiblings = (
+  output: DomainAttributes,
+): { siblingRoutes?: ReadonlyArray<DomainSiblingRoute> } =>
+  output.siblingRoutes === undefined ? {} : { siblingRoutes: output.siblingRoutes };
+
+/**
+ * The other domains of the application whose routers the route file must
+ * still hold after a write or delete: each enabled one whose routers
+ * `before` holds, with those routers, and each one an earlier attempt
+ * recorded that is still there and enabled, with every router Dokploy
+ * writes for it. A disabled domain has no routers, and one Dokploy never
+ * wrote is not this write's to keep.
+ */
+const expectedSiblings = (
+  appName: string,
+  ownId: string | undefined,
+  others: ReadonlyArray<DomainApi.DomainRoute>,
+  before: string | null,
+  recorded: ReadonlyArray<DomainSiblingRoute> = [],
+): ReadonlyArray<DomainSiblingRoute> => {
+  const had = routersIn(before) ?? new Set<string>();
+  return others.flatMap((other) => {
+    if (other.domainId === ownId || other.enabled === false) return [];
+    if (other.uniqueConfigKey === undefined) return [];
+    const [web, websecure] = routerNames(appName, other.uniqueConfigKey);
+    const all = other.https === true && !other.customEntrypoint ? [web, websecure] : [web];
+    const kept = recorded.some((sibling) => sibling.domainId === other.domainId);
+    const routers = kept ? all : all.filter((name) => had.has(name));
+    return routers.length === 0 ? [] : [{ domainId: other.domainId, host: other.host, routers }];
+  });
+};
+
+/**
+ * Fail with {@link DomainRoutesLost} unless the route file `after` a write
+ * or delete, read inside the bracket, holds every router of `expected`.
+ * Dokploy writes the file back without the other routes after a failed
+ * read of it (`loadOrCreateConfigRemote` in
+ * `P/utils/traefik/application.ts`), and removes it whole when its
+ * own delete then leaves no router (`deleteDomain` in
+ * `P/utils/traefik/domain.ts`).
+ */
+const requireSiblings = (
+  applicationId: string,
+  serverId: string,
+  after: string | null,
+  expected: ReadonlyArray<DomainSiblingRoute>,
+) => {
+  const has = routersIn(after);
+  const lost = expected.filter(
+    (sibling) => has === undefined || !sibling.routers.every((name) => has.has(name)),
+  );
+  return lost.length === 0
+    ? Effect.void
+    : Effect.fail(
+        new DomainRoutesLost({ applicationId, serverId, hosts: lost.map((one) => one.host) }),
+      );
+};
+
 /**
  * After a write of a domain on a remote server, fail unless the route
  * file, read inside the bracket, routes `written` exactly as Dokploy
  * writes it, or holds neither of its routers when it is disabled, and
- * still holds the routers of each other domain of the application that
- * it held `before`. Dokploy catches a failed write of the file over SSH
- * and answers the request anyway (`remote/main/domain.create.ssh-cut.json`),
- * and writes the file back without the other routes after a failed read
- * of it (`loadOrCreateConfigRemote` in `P/utils/traefik/application.ts`).
+ * still holds the routers of each domain `expected` names. Dokploy
+ * catches a failed write of the file over SSH and answers the request
+ * anyway (`remote/main/domain.create.ssh-cut.json`).
  */
 const confirmRoute = Effect.fn(function* (
   application: ApplicationApi.ApplicationServer,
   placement: ServerPlacement,
   written: DomainApi.DomainRow,
-  before: string | null,
-  others: ReadonlyArray<DomainApi.DomainRoute>,
+  expected: ReadonlyArray<DomainSiblingRoute>,
 ) {
   const { appName } = application;
   const { serverId } = placement;
@@ -765,20 +837,7 @@ const confirmRoute = Effect.fn(function* (
       reason: after === undefined ? "unverified" : "routed",
     });
   }
-  const had = routersIn(before) ?? new Set<string>();
-  const has = after === undefined ? undefined : routersIn(after);
-  const lost = others.flatMap((other) => {
-    if (other.domainId === written.domainId || other.uniqueConfigKey === undefined) return [];
-    const [web] = routerNames(appName, other.uniqueConfigKey);
-    return had.has(web) && has?.has(web) !== true ? [other.host] : [];
-  });
-  if (lost.length > 0) {
-    return yield* new DomainRoutesLost({
-      applicationId: application.applicationId,
-      serverId,
-      hosts: lost,
-    });
-  }
+  yield* requireSiblings(application.applicationId, serverId, after ?? null, expected);
 });
 
 const findDomain = (domainId: string) =>
@@ -971,6 +1030,7 @@ export const DomainProvider = () =>
             : { certificateRevision: output.certificateRevision }),
           ...(output.routePending === true ? { routePending: true as const } : {}),
           ...keptRouteFile(output),
+          ...keptSiblings(output),
         };
       }
       // A domain has no marker, so nothing proves who made a domain the
@@ -1108,10 +1168,15 @@ export const DomainProvider = () =>
             if (placement !== undefined && !(yield* inFlight(fqn, "Dokploy.Domain", instanceId))) {
               return yield* new DomainRepairNeedsDeploy({ host: desired.host });
             }
-            const before =
+            const expected =
               placement === undefined
-                ? null
-                : yield* routeFileBefore(application, placement, desired.host);
+                ? []
+                : expectedSiblings(
+                    application.appName,
+                    undefined,
+                    others,
+                    yield* routeFileBefore(application, placement, desired.host),
+                  );
             yield* target.assertWritable;
             const created = yield* DomainApi.create({ applicationId, ...desired });
             const attributes = {
@@ -1124,8 +1189,9 @@ export const DomainProvider = () =>
               yield* checkpointAttributes(fqn, "Dokploy.Domain", instanceId, {
                 ...attributes,
                 routePending: true,
+                ...(expected.length === 0 ? {} : { siblingRoutes: expected }),
               });
-              yield* confirmRoute(application, placement, created, before, others);
+              yield* confirmRoute(application, placement, created, expected);
             }
             return attributes;
           }
@@ -1188,25 +1254,34 @@ export const DomainProvider = () =>
             output.routeFile,
             desired.host,
           );
-          let before: string | null = null;
+          let expected: ReadonlyArray<DomainSiblingRoute> = [];
           if (placement !== undefined) {
-            // State says the route is pending before the write, so a write
-            // whose route is not confirmed is sent again on the next deploy.
-            // Drift repair cannot record that, so it writes nothing.
-            const pending = {
+            // Drift repair cannot record a write whose route is not
+            // confirmed, so it writes nothing.
+            if (!(yield* inFlight(fqn, "Dokploy.Domain", instanceId))) {
+              return yield* new DomainRepairNeedsDeploy({ host: desired.host });
+            }
+            expected = expectedSiblings(
+              application.appName,
+              live.domainId,
+              others,
+              yield* routeFileBefore(application, placement, desired.host),
+              output.siblingRoutes,
+            );
+            // State says the route is pending before the write, with the
+            // routes it must keep, so a write whose route is not confirmed
+            // is sent again, and checked again, on the next deploy.
+            yield* checkpointAttributes(fqn, "Dokploy.Domain", instanceId, {
               ...output,
               routePending: true,
               ...routeFileOf(application, placement, live),
-            };
-            if (!(yield* checkpointAttributes(fqn, "Dokploy.Domain", instanceId, pending))) {
-              return yield* new DomainRepairNeedsDeploy({ host: desired.host });
-            }
-            before = yield* routeFileBefore(application, placement, desired.host);
+              ...(expected.length === 0 ? {} : { siblingRoutes: expected }),
+            });
           }
           yield* target.assertWritable;
           const updated = yield* DomainApi.update({ domainId: live.domainId, ...desired });
           if (placement !== undefined) {
-            yield* confirmRoute(application, placement, updated, before, others);
+            yield* confirmRoute(application, placement, updated, expected);
           }
           return {
             ...toAttributes(updated, { ...observed, adopted: output.adopted }),
@@ -1217,7 +1292,7 @@ export const DomainProvider = () =>
       );
     }),
 
-    delete: Effect.fn(function* ({ fqn, output, session }) {
+    delete: Effect.fn(function* ({ fqn, instanceId, output, session }) {
       yield* refuseTypeChange(fqn, "Dokploy.Domain", DomainTypeChanged);
       const target = yield* Target;
       yield* target.bind(output.target);
@@ -1282,15 +1357,30 @@ export const DomainProvider = () =>
         return yield* moved();
       }
       const placement = DockerApi.onServer(route.serverId, route.nodeId) as ServerPlacement;
-      yield* routeFileBefore(application, placement, output.host).pipe(
+      const others = yield* DomainApi.byApplicationId(output.applicationId);
+      const before = yield* routeFileBefore(application, placement, output.host).pipe(
         Effect.catchTag("Dokploy.DomainApplicationMoved", moved),
       );
+      // A delete that leaves the file without another domain's routers
+      // fails, and every retry checks for them again.
+      const expected = expectedSiblings(
+        route.appName,
+        output.domainId,
+        others,
+        before,
+        output.siblingRoutes,
+      );
+      yield* checkpointAttributes(fqn, "Dokploy.Domain", instanceId, {
+        ...output,
+        ...(expected.length === 0 ? {} : { siblingRoutes: expected }),
+      });
       yield* remove;
       const after = yield* readRouteFile(application, placement, output.host, true).pipe(
         Effect.catchTag("Dokploy.DomainApplicationMoved", moved),
       );
-      if (!withdrawn(after, route.appName, route.uniqueConfigKey)) {
+      if (after === undefined || !withdrawn(after, route.appName, route.uniqueConfigKey)) {
         return yield* unconfirmed(after === undefined ? "unverified" : "routed");
       }
+      yield* requireSiblings(output.applicationId, route.serverId, after, expected);
     }),
   });
