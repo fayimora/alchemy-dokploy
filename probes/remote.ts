@@ -2948,7 +2948,7 @@ const destinationChildren = async (
  */
 const serverChildren = async (serverId: string): Promise<ReadonlyArray<Child> | undefined> => {
   const all = await call("GET", "server.all");
-  const certificates = await call("GET", "certificate.all");
+  const certificates = await call("GET", "certificates.all");
   const networks = await call("GET", "network.all", { serverId });
   const sandboxes = await call("GET", "sandbox.list", { serverId });
   const schedules = await call("GET", "schedule.list", { id: serverId, scheduleType: "server" });
