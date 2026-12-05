@@ -1234,6 +1234,39 @@ describe("Compose on a remote server", () => {
       }),
   );
 
+  it.effect("deletes nothing on a server whose project name lacks Dokploy's suffix", () =>
+    Effect.gen(function* () {
+      for (const appName of ["..", "web"]) {
+        fake.reset();
+        fake.addServer(SERVER);
+        const output = attributes({ appName, serverId: SERVER, nodeId: NODE });
+        fake.rows.set(
+          "cmp1",
+          composeRow({
+            composeId: "cmp1",
+            appName,
+            description: output.markerValue!,
+            serverId: SERVER,
+          }),
+        );
+        const error = yield* Effect.flip(
+          Effect.flatMap(hooks, (provider) =>
+            provider.delete({
+              id: "Res",
+              fqn: "Res",
+              instanceId: "instance",
+              output,
+              session: noteTaker().session,
+              bindings: [],
+            } as never),
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.ComposeOwnershipChanged", reason: "appName" });
+        expect(fake.writes()).toEqual([]);
+      }
+    }),
+  );
+
   test.provider("deletes nothing once the row names another project than its create got", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -1244,6 +1277,7 @@ describe("Compose on a remote server", () => {
       row.appName = "someone-elses-compose";
       const error = yield* destroyFailure(stack);
       expect(error).toMatchObject({ _tag: "Dokploy.ComposeOwnershipChanged", reason: "appName" });
+      expect(error.message).toContain("Nothing was changed.");
       expect(fake.writes()).not.toContain("compose.delete");
       row.appName = appName;
       yield* stack.destroy();

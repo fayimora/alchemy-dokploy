@@ -404,8 +404,9 @@ export class ComposeOwnershipAmbiguous extends Data.TaggedError(
 
 /**
  * The row no longer has the description, environment or organization
- * state recorded, or, on a remote server, the project name, so it is not
- * shown to be this resource's. Nothing was changed.
+ * state recorded, or, on a remote server, the project name with the
+ * suffix Dokploy generates, so it is not shown to be this resource's.
+ * Nothing was changed.
  */
 export class ComposeOwnershipChanged extends Data.TaggedError("Dokploy.ComposeOwnershipChanged")<{
   readonly composeId: string;
@@ -417,7 +418,7 @@ export class ComposeOwnershipChanged extends Data.TaggedError("Dokploy.ComposeOw
       environment: "it is in another environment",
       organization: "it is in another organization",
       appName:
-        "its project name is not the one its create was given, and Dokploy's delete of a Compose on a server also removes the directory of that name on the Dokploy server",
+        "its project name is not the one state recorded, or lacks the six characters Dokploy appends to a new one, and Dokploy's delete of a Compose on a server also removes the directory of that name on the Dokploy server",
     }[this.reason];
     return `Dokploy Compose ${this.composeId} is not shown to be this resource's: ${what}. Nothing was changed. Check it in the dashboard.`;
   }
@@ -1011,11 +1012,18 @@ const appNameBase = Effect.fn(function* (id: string, instanceId: string) {
   return name.replaceAll(/[^a-z0-9-]/g, "-");
 });
 
+/**
+ * The `-` and six characters Dokploy appends to the `appName` of a new
+ * Compose (`buildAppName`, `P/db/schema/utils.ts:86-91`, with
+ * `generatePassword`, `P/templates/index.ts:59-69`, Dokploy v0.31.4).
+ */
+const GENERATED_SUFFIX = /-[a-z0-9]{6}$/;
+
 /** Whether `appName` is `base` with the six characters Dokploy appends. */
 const matchesBase = (appName: string, base: string) =>
   appName.length === base.length + 7 &&
   appName.startsWith(`${base}-`) &&
-  /^[a-z0-9]{6}$/.test(appName.slice(base.length + 1));
+  GENERATED_SUFFIX.test(appName);
 
 const findCompose = (composeId: string) =>
   ComposeApi.one(composeId).pipe(
@@ -2052,10 +2060,15 @@ export const ComposeProvider = () =>
         // itself: `R/compose.ts:272` calls `removeComposeDirectory`
         // (`P/utils/filesystem/directory.ts:66-80`) without the server's id,
         // Dokploy v0.31.4. The provider relies on neither that removal nor
-        // the one on the server (`P/services/compose.ts:442-470`), but it
-        // sends the delete only while the row holds the project name its
-        // create was given, so that removal hits no other Compose's files.
-        if (serverId !== null && fresher.appName !== output.appName) {
+        // the one on the server (`P/services/compose.ts:442-470`). An
+        // `appName` is not unique and may be `..` (`P/db/schema/compose.ts:51-53`,
+        // `APP_NAME_REGEX` in `P/db/schema/utils.ts:39`), so the delete goes
+        // out only while the row holds the project name state recorded, with
+        // the suffix Dokploy generates, which a rename in the dashboard drops.
+        if (
+          serverId !== null &&
+          (fresher.appName !== output.appName || !GENERATED_SUFFIX.test(fresher.appName))
+        ) {
           return yield* new ComposeOwnershipChanged({ composeId, reason: "appName" });
         }
         yield* checkDependents(fresher, output.domains, force === true);
