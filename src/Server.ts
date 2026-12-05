@@ -54,7 +54,8 @@ export interface ServerProps {
    * that Dokploy's check passes, that the host runs one Swarm node and that
    * Traefik's container runs. `install` also runs Dokploy's install script,
    * as root or through passwordless sudo, once, when Dokploy's check of a
-   * registration that never passed finds something missing.
+   * registration that never passed finds something missing and no setup
+   * of the server is listed.
    */
   setup?: "verify" | "install";
 }
@@ -115,7 +116,11 @@ interface ServerAttempt extends Fixed {
   readonly nodeId?: undefined;
   readonly markerValue?: undefined;
   readonly refused?: true;
-  /** Dokploy's setup may have been sent for the row: it is never sent again. */
+  /**
+   * A setup may have run on the host for this create token: the provider
+   * sent one, or saw a setup row of the server. None is sent again, to a
+   * row registered again under the token too.
+   */
   readonly setupSent?: true;
 }
 
@@ -253,6 +258,19 @@ const REQUIREMENT_NAMES: Record<ServerRequirement, string> = {
   node: "exactly one Swarm node, a ready and active manager",
 };
 
+/** Why a host failed verification, for an error message. */
+const failureText = (
+  reason: ServerNotVerified["reason"],
+  missing: ReadonlyArray<ServerRequirement>,
+) =>
+  ({
+    connection:
+      "Dokploy could not connect to it over SSH. Check the address, the port and the firewall between the Dokploy host and the server",
+    authentication:
+      "it refused Dokploy's SSH key. Authorize the key's public half for the server's user",
+    requirements: `it lacks ${missing.map((item) => REQUIREMENT_NAMES[item]).join(", ")}`,
+  })[reason];
+
 /**
  * The host did not pass verification: Dokploy could not reach it over
  * SSH, the host refused the key, or it lacks what a deploy server needs.
@@ -263,28 +281,68 @@ export class ServerNotVerified extends Data.TaggedError("Dokploy.ServerNotVerifi
   readonly reason: "connection" | "authentication" | "requirements";
   /** What the host lacks, for `requirements`. */
   readonly missing: ReadonlyArray<ServerRequirement>;
-  /**
-   * For `setup: "install"`: `sent` once Dokploy's setup was sent for this
-   * registration, which is never done again, `running` while a setup was
-   * still running when the provider stopped waiting.
-   */
-  readonly setup?: "sent" | "running";
+}> {
+  override get message() {
+    return `Dokploy server ${this.serverId} did not pass verification: ${failureText(this.reason, this.missing)}${this.reason === "requirements" ? ". Set the host up for Dokploy" : ""}. The registration was kept, and the next deploy checks it again.`;
+  }
+}
+
+/**
+ * A setup of the server ran, sent by this resource or by another writer,
+ * and the host still fails verification. Dokploy's setup is never sent
+ * again for this registration, or for one made again under the same
+ * create token. The registration is kept.
+ */
+export class ServerSetupFailed extends Data.TaggedError("Dokploy.ServerSetupFailed")<{
+  readonly serverId: string;
+  readonly reason: ServerNotVerified["reason"];
+  readonly missing: ReadonlyArray<ServerRequirement>;
+  /** The status of the server's newest setup row, when one is listed. */
+  readonly setupStatus?: string;
+}> {
+  override get message() {
+    const row =
+      this.setupStatus === undefined
+        ? "no setup row of it is listed"
+        : `its newest setup row reads ${this.setupStatus}`;
+    return `Dokploy server ${this.serverId} did not pass verification after a setup (${row}): ${failureText(this.reason, this.missing)}. Dokploy's setup is not sent again for this registration. Read the setup log on the server's page in the dashboard, fix the host, then run Setup Server there or set the host up yourself, and deploy again.`;
+  }
+}
+
+/**
+ * A setup of the server still reads `running` after the provider waited
+ * for it, whatever the host's check says. Nothing more was sent.
+ */
+export class ServerSetupRunning extends Data.TaggedError("Dokploy.ServerSetupRunning")<{
+  readonly serverId: string;
+  readonly deploymentId: string;
+}> {
+  override get message() {
+    return `Dokploy's setup of server ${this.serverId} (deployment ${this.deploymentId}) still reads running after the provider waited for it, so the host was not checked and nothing more was sent. Follow its log on the server's page in the dashboard, and deploy again once it has ended.`;
+  }
+}
+
+/**
+ * The provider did not send Dokploy's setup: the host already runs a
+ * Swarm that is not one ready, active manager, another registration of
+ * the organization names the same address, or the row holds a custom
+ * setup command. Nothing was sent.
+ */
+export class ServerSetupRefused extends Data.TaggedError("Dokploy.ServerSetupRefused")<{
+  readonly serverId: string;
+  readonly reason: "swarm" | "shared" | "command";
+  /** For `shared`: the other servers registered at the address. */
+  readonly serverIds?: ReadonlyArray<string>;
 }> {
   override get message() {
     const why = {
-      connection:
-        "Dokploy could not connect to it over SSH. Check the address, the port and the firewall between the Dokploy host and the server",
-      authentication:
-        "it refused Dokploy's SSH key. Authorize the key's public half for the server's user",
-      requirements: `it lacks ${this.missing.map((item) => REQUIREMENT_NAMES[item]).join(", ")}. Set the host up for Dokploy`,
+      swarm:
+        "the host already runs a Docker Swarm that is not shown to be one node, a ready and active manager, and Dokploy's script would replace the Swarm's Traefik service with a container on this machine",
+      shared: `Dokploy servers ${(this.serverIds ?? []).join(", ")} are registered at the same address, and a setup sent for one cannot see a setup run for another`,
+      command:
+        "the server holds a custom setup command, which Dokploy runs instead of its own script. Clear it on the server's page in the dashboard",
     }[this.reason];
-    const setup =
-      this.setup === "sent"
-        ? " Dokploy's setup was sent for this registration once and is not sent again: read the setup log on the server's page in the dashboard, fix the host, then run Setup Server there or set the host up yourself."
-        : this.setup === "running"
-          ? " Dokploy's setup on it was still running when the provider stopped waiting for it."
-          : "";
-    return `Dokploy server ${this.serverId} did not pass verification: ${why}.${setup} The registration was kept, and the next deploy checks it again.`;
+    return `Dokploy's setup was not sent for server ${this.serverId}: ${why}. Nothing was sent. Set the host up yourself, or fix this, and deploy again.`;
   }
 }
 
@@ -693,7 +751,7 @@ const singleNode = Effect.fn(function* (serverId: string) {
  * What a verification found: the host's node id, or why it failed.
  * `installable`: Dokploy's own check found something missing, which its
  * install script sets up. The script neither starts a stopped Traefik nor
- * changes a Swarm that exists.
+ * changes a Swarm that exists. `swarm`: the check found a Swarm active.
  */
 type Verification =
   | { readonly _tag: "Verified"; readonly nodeId: string }
@@ -702,6 +760,7 @@ type Verification =
       readonly reason: ServerNotVerified["reason"];
       readonly missing: ReadonlyArray<ServerRequirement>;
       readonly installable?: true;
+      readonly swarm?: boolean;
     };
 
 /**
@@ -723,6 +782,7 @@ const verifyHost = Effect.fn(function* (serverId: string) {
       reason: "requirements",
       missing,
       installable: true,
+      swarm: report.isSwarmInstalled,
     } satisfies Verification;
   }
   const nodeId = yield* singleNode(serverId);
@@ -772,68 +832,132 @@ const pollUntil = <A, E, R>(
     }
   });
 
-/** Whether a setup row of the server reads `running`. */
-const setupRunning = (serverId: string) =>
-  Effect.map(ServerApi.setupRows(serverId), (rows) => rows.some((row) => row.status === "running"));
-
-/** Wait until no setup row of the server reads `running`. Answers whether one still does. */
-const waitForSetup = (serverId: string) =>
-  pollUntil(setupRunning(serverId), (running) => !running, "setup");
+/**
+ * The server's setup rows once none reads `running`, waiting while one
+ * does. Fails with {@link ServerSetupRunning} when one still does at the
+ * deadline.
+ */
+const endedSetups = Effect.fn(function* (serverId: string) {
+  const running = (rows: ReadonlyArray<{ readonly status: string }>) =>
+    rows.some((row) => row.status === "running");
+  const rows = yield* pollUntil(ServerApi.setupRows(serverId), (found) => !running(found), "setup");
+  const still = rows.find((row) => row.status === "running");
+  if (still !== undefined) {
+    return yield* new ServerSetupRunning({ serverId, deploymentId: still.deploymentId });
+  }
+  return rows;
+});
 
 /**
- * Whether Dokploy refused the setup before the script ran: the router
- * finds the row and checks its organization first. Any other failure, a
- * lost answer included, may come while the script runs.
+ * Fail unless Dokploy's setup may be sent for the registration now. The
+ * host's Swarm, if the check found one, must be one ready, active manager:
+ * the script would replace a Swarm's Traefik service with a container on
+ * this machine (`P/setup/server-setup.ts:771-792`). No other server of the
+ * organization may name the address. The row, read last, must still hold
+ * this resource's witness and the registration recorded, be active, and
+ * hold no custom setup command, which Dokploy runs instead of its script
+ * (`P/setup/server-setup.ts:318`). An edit after that read is not seen.
  */
-const refusedBeforeSetup = (error: { readonly _tag: string; readonly reason?: string }) =>
-  error._tag === "Dokploy.ServerNotFound" ||
-  (error._tag === "Dokploy.RequestFailed" &&
-    ["BadRequest", "Unauthorized", "Forbidden"].includes(error.reason ?? ""));
+const refuseSetup = Effect.fn(function* (
+  current: Registered,
+  verification: Verification,
+  expected: string,
+) {
+  const { serverId } = current;
+  if (verification._tag === "Failed" && verification.swarm === true) {
+    if ((yield* singleNode(serverId)) === undefined) {
+      return yield* new ServerSetupRefused({ serverId, reason: "swarm" });
+    }
+  }
+  const rows = yield* ServerApi.rows();
+  const address = current.ipAddress.toLowerCase();
+  const shared = rows
+    .filter((row) => row.serverId !== serverId && row.ipAddress.toLowerCase() === address)
+    .map((row) => row.serverId);
+  if (shared.length > 0) {
+    return yield* new ServerSetupRefused({ serverId, reason: "shared", serverIds: shared });
+  }
+  const live = yield* readServer(serverId, rows);
+  if (live === undefined) {
+    return yield* new ObjectGone({ object: "server", id: serverId, replaceable: true });
+  }
+  yield* checkRow(live, current, expected);
+  if (live.hasCustomCommand) {
+    return yield* new ServerSetupRefused({ serverId, reason: "command" });
+  }
+});
 
 /**
  * Verify the host of a registration that never passed verification, and
  * set it up with Dokploy's install script when Dokploy's check finds
- * something missing. Waits first for the host to answer SSH. A setup row
- * that reads `running` is waited on, never doubled. The script is sent at
- * most once per registration, recorded in state before it is sent, since
- * Dokploy reports the same whether or not it finished: the setup row reads
- * `done` after a script that stopped halfway
- * (`remote/main/deployment.allByServer.nosudo.json`). Only Dokploy's check
- * and the host's reads say whether it worked.
+ * something missing. Waits first for the host to answer SSH, then for
+ * every setup row of the server to end, and checks the host only after.
+ * Answers a verification that passed, or one that failed with nothing the
+ * script sets up.
+ *
+ * The script is sent at most once per create token, recorded in state
+ * before it is sent, and never when a setup row of the server is listed,
+ * from any writer: Dokploy reports the same whether or not the script
+ * finished, so the setup row reads `done` after a script that stopped
+ * halfway (`remote/main/deployment.allByServer.nosudo.json`). Only
+ * Dokploy's check and the host's reads say whether it worked, and the
+ * setup's answer is not read.
  */
 const installHost = Effect.fn(function* (
   current: ServerAttempt & { readonly serverId: string },
   record: (attr: Recorded) => ReturnType<typeof checkpointAttributes>,
   fqn: string,
+  expected: string,
 ) {
   const { serverId } = current;
   const reachable = (found: Verification) =>
     !(found._tag === "Failed" && found.reason === "connection");
   let verification = yield* pollUntil(verifyHost(serverId), reachable, "ssh");
-  const settled = (found: Verification) => found._tag === "Verified" || found.installable !== true;
-  if (settled(verification)) return { verification, setup: undefined };
-  if (yield* setupRunning(serverId)) {
-    const stillRunning = yield* waitForSetup(serverId);
-    verification = yield* verifyHost(serverId);
-    if (stillRunning) return { verification, setup: "running" as const };
-    if (settled(verification)) return { verification, setup: undefined };
+  const listed = yield* ServerApi.setupRows(serverId);
+  let sent = current.setupSent === true;
+  // Recorded before any wait: a setup has run on the host, and none is sent
+  // for this create token again, even once the row is made again.
+  if (listed.length > 0 && !sent) {
+    yield* record({ ...current, setupSent: true });
+    sent = true;
   }
-  if (current.setupSent === true) return { verification, setup: "sent" as const };
+  if (listed.length > 0) {
+    const ended = yield* endedSetups(serverId);
+    verification = yield* verifyHost(serverId);
+    if (verification._tag === "Verified") return verification;
+    return yield* new ServerSetupFailed({
+      serverId,
+      reason: verification.reason,
+      missing: verification.missing,
+      ...(ended[0] === undefined ? {} : { setupStatus: ended[0].status }),
+    });
+  }
+  if (verification._tag === "Verified") return verification;
+  if (sent) {
+    return yield* new ServerSetupFailed({
+      serverId,
+      reason: verification.reason,
+      missing: verification.missing,
+    });
+  }
+  if (verification.installable !== true) return verification;
+  yield* refuseSetup(current, verification, expected);
   if (!(yield* record({ ...current, setupSent: true }))) {
     return yield* new ServerRepairNeedsDeploy({ fqn, step: "setup" });
   }
+  // Whatever it answers, a refusal or a lost answer included, it is not
+  // sent again: the rows and the host's check say what happened.
   const { setup } = yield* ServerInstallWaits;
-  const sent = yield* Effect.result(ServerApi.setup(serverId).pipe(Effect.timeout(setup)));
-  if (Result.isFailure(sent) && refusedBeforeSetup(sent.failure)) {
-    yield* record(current);
-    return yield* sent.failure;
-  }
-  // The answer says nothing of the script: the row says when it ended.
-  const stillRunning = yield* waitForSetup(serverId);
-  return {
-    verification: yield* verifyHost(serverId),
-    setup: stillRunning ? ("running" as const) : ("sent" as const),
-  };
+  yield* Effect.ignore(ServerApi.setup(serverId).pipe(Effect.timeout(setup)));
+  const ended = yield* endedSetups(serverId);
+  const after = yield* verifyHost(serverId);
+  if (after._tag === "Verified") return after;
+  return yield* new ServerSetupFailed({
+    serverId,
+    reason: after.reason,
+    missing: after.missing,
+    ...(ended[0] === undefined ? {} : { setupStatus: ended[0].status }),
+  });
 });
 
 /**
@@ -1085,6 +1209,9 @@ export const ServerProvider = () =>
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name or address.
         const token = recorded?.attempt ?? randomUUID();
+        // A setup that may have run under this token is never sent again,
+        // to the row made again as well.
+        const setupSent = (recorded as ServerAttempt | undefined)?.setupSent === true;
         const attempt: ServerAttempt = {
           attempt: token,
           target: stamp,
@@ -1092,6 +1219,7 @@ export const ServerProvider = () =>
           port: desired.port,
           username: desired.username,
           sshKeyId: desired.sshKeyId,
+          ...(setupSent ? { setupSent } : {}),
         };
         if (!(yield* checkpoint(attempt))) return yield* new ServerRepairNeedsDeploy({ fqn });
         const sent = yield* Effect.result(
@@ -1133,10 +1261,10 @@ export const ServerProvider = () =>
       const expected = workloadMarker(owner, "created", serverId);
       yield* checkRow(live, current, expected);
 
-      const { verification, setup } =
+      const verification =
         desired.setup === "install" && current.nodeId === undefined
-          ? yield* installHost(current as ServerAttempt & Registered, checkpoint, fqn)
-          : { verification: yield* verifyHost(serverId), setup: undefined };
+          ? yield* installHost(current as ServerAttempt & Registered, checkpoint, fqn, expected)
+          : yield* verifyHost(serverId);
       if (verification._tag === "Failed") {
         // Kept, whatever failed: Dokploy's removal also removes its Vector
         // and cAdvisor services from the host, which another registration
@@ -1145,7 +1273,6 @@ export const ServerProvider = () =>
           serverId,
           reason: verification.reason,
           missing: verification.missing,
-          ...(setup === undefined ? {} : { setup }),
         });
       }
       if (current.nodeId !== undefined && verification.nodeId !== current.nodeId) {

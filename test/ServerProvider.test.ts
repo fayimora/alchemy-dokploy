@@ -1003,10 +1003,11 @@ describe("Server install", () => {
       for (let run = 0; run < 2; run++) {
         const error = yield* Effect.flip(stack.deploy(install()));
         expect(error).toMatchObject({
-          _tag: "Dokploy.ServerNotVerified",
+          _tag: "Dokploy.ServerSetupFailed",
           reason: "requirements",
-          setup: "sent",
+          setupStatus: "done",
         });
+        expect(error.message).toContain("run Setup Server there");
       }
       expect(setups()).toBe(1);
       expect(fake.setupRows.get("server1")?.map((row) => row.status)).toEqual(["done"]);
@@ -1040,17 +1041,192 @@ describe("Server install", () => {
     }),
   );
 
-  test.provider("sends the script again only after Dokploy refused it before it ran", (stack) =>
+  test.provider("never sends the script again after a refusal Dokploy answered", (stack) =>
     Effect.gen(function* () {
       reset();
       fake.hosts.set(ADDRESS, bareHost());
       once("server.setup", () => refusal("server.setup", 400, "Server not ready"));
-      const error = yield* Effect.flip(stack.deploy(install()));
-      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
-      expect((yield* recorded(stack))!.attr.setupSent).toBeUndefined();
-      yield* stack.deploy(install());
-      expect(setups()).toBe(2);
+      for (let run = 0; run < 2; run++) {
+        const error = yield* Effect.flip(stack.deploy(install()));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupFailed", reason: "requirements" });
+        expect(error).not.toHaveProperty("setupStatus");
+      }
+      expect(setups()).toBe(1);
+      expect((yield* recorded(stack))!.attr.setupSent).toBe(true);
+    }),
+  );
+
+  test.provider("never sends the script again after a denial that came after it ran", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, { ...bareHost(), install: "stops" });
+      // Something between the provider and Dokploy answers a denial of its
+      // own once Dokploy ran the script.
+      once("server.setup", (_body, _url, real) => {
+        real();
+        return { status: 403, body: { message: "access denied" } };
+      });
+      for (let run = 0; run < 2; run++) {
+        const error = yield* Effect.flip(stack.deploy(install()));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupFailed", setupStatus: "done" });
+      }
+      expect(setups()).toBe(1);
       expect(fake.setupRows.get("server1")).toHaveLength(1);
+    }),
+  );
+
+  test.provider("fails while its own setup still runs, though the host's check passes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      // The script set the host up, its answer was lost, and its row still
+      // reads running past the wait.
+      once("server.setup", (_body, _url, real) => {
+        real();
+        fake.setupRows.set("server1", [{ deploymentId: "ours", status: "running" }]);
+        return lost;
+      });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRunning", deploymentId: "ours" });
+      expect((yield* recorded(stack))!.attr).toMatchObject({ setupSent: true });
+      expect((yield* recorded(stack))!.attr.nodeId).toBeUndefined();
+      // Once it ends, the next deploy checks the host and sends nothing.
+      fake.setupRows.set("server1", [{ deploymentId: "ours", status: "done" }]);
+      yield* stack.deploy(install());
+      expect(setups()).toBe(1);
+    }),
+  );
+
+  test.provider("waits on a running setup row even when the host's check passes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("server.create", (_body, _url, real) => {
+        const reply = real();
+        fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "running" }]);
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRunning", deploymentId: "theirs" });
+      expect(setups()).toBe(0);
+      expect((yield* recorded(stack))!.attr.nodeId).toBeUndefined();
+    }),
+  );
+
+  test.provider("checks the host again once a setup it waited on has ended", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      // The first check passes while the setup runs; the setup then breaks
+      // the host.
+      once("server.create", (_body, _url, real) => {
+        const reply = real();
+        fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "running" }]);
+        return reply;
+      });
+      let reads = 0;
+      fake.serverIntercepts["deployment.allByServer"] = (_body, _url, real) => {
+        if (++reads === 2) {
+          fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "done" }]);
+          fake.hosts.set(ADDRESS, { ...readyHost(), traefik: false, containers: [] });
+        }
+        return real();
+      };
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerSetupFailed",
+        missing: ["traefik"],
+        setupStatus: "done",
+      });
+      expect(setups()).toBe(0);
+    }),
+  );
+
+  test.provider("sends none after another writer's setup ended and left the host unset", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, { ...bareHost(), install: "stops" });
+      once("deployment.allByServer", (_body, _url, real) => {
+        fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "running" }]);
+        const reply = real();
+        fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "done" }]);
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupFailed", setupStatus: "done" });
+      expect(setups()).toBe(0);
+    }),
+  );
+
+  for (const status of ["done", "error"] as const) {
+    test.provider(`sends none when a setup row that reads ${status} is already listed`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.hosts.set(ADDRESS, bareHost());
+        once("server.create", (_body, _url, real) => {
+          const reply = real();
+          fake.setupRows.set("server1", [{ deploymentId: "theirs", status }]);
+          return reply;
+        });
+        const error = yield* Effect.flip(stack.deploy(install()));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupFailed", setupStatus: status });
+        expect(setups()).toBe(0);
+        expect((yield* recorded(stack))!.attr.setupSent).toBe(true);
+      }),
+    );
+  }
+
+  test.provider("sends none to the row made again under the same create token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, { ...bareHost(), install: "stops" });
+      yield* Effect.flip(stack.deploy(install()));
+      expect(setups()).toBe(1);
+      // Deleted in the dashboard before it ever passed verification.
+      fake.servers.delete("server1");
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupFailed", serverId: "server2" });
+      expect(error).not.toHaveProperty("setupStatus");
+      expect(setups()).toBe(1);
+      expect(fake.serverWrites()).toEqual(["server.create", "server.setup", "server.create"]);
+    }),
+  );
+
+  test.provider("sends none to an address another server is registered at", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      fake.addServer("other", { ipAddress: ADDRESS.toUpperCase(), port: 2222 });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerSetupRefused",
+        reason: "shared",
+        serverIds: ["other"],
+      });
+      expect(setups()).toBe(0);
+      expect((yield* recorded(stack))!.attr.setupSent).toBeUndefined();
+    }),
+  );
+
+  test.provider("sends none to a Swarm that is not one ready, active manager", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const nodes = [
+        [node("node-1"), node("node-2")],
+        [node("node-1", { Spec: { Role: "worker", Availability: "active" } })],
+        [node("node-1", { Status: { State: "down" } })],
+      ];
+      for (const swarm of nodes) {
+        fake.hosts.set(ADDRESS, { ...readyHost(), network: false, nodes: swarm });
+        const error = yield* Effect.flip(stack.deploy(install()));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRefused", reason: "swarm" });
+      }
+      // Nor while its nodes cannot be read.
+      fake.hosts.set(ADDRESS, { ...readyHost(), network: false });
+      once("cluster.getNodes", () => refusal("cluster.getNodes", 400, "connect failed"));
+      yield* Effect.flip(stack.deploy(install()));
+      expect(setups()).toBe(0);
+      // One ready, active manager missing only the network is set up.
+      yield* stack.deploy(install());
+      expect(setups()).toBe(1);
     }),
   );
 
@@ -1087,10 +1263,79 @@ describe("Server install", () => {
         return reply;
       });
       const error = yield* Effect.flip(stack.deploy(install()));
-      expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", setup: "running" });
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRunning", deploymentId: "theirs" });
       expect(setups()).toBe(0);
+      expect((yield* recorded(stack))!.attr.setupSent).toBe(true);
     }),
   );
+
+  // Each edit lands after the host's check and before the setup would be sent.
+  const edits: ReadonlyArray<readonly [string, Record<string, unknown>, Record<string, unknown>]> =
+    [
+      [
+        "a new address",
+        { ipAddress: "192.0.2.20" },
+        { _tag: "Dokploy.ServerRegistrationChanged", fields: ["ipAddress"] },
+      ],
+      [
+        "a new port",
+        { port: 2222 },
+        { _tag: "Dokploy.ServerRegistrationChanged", fields: ["port"] },
+      ],
+      [
+        "a new user",
+        { username: "admin" },
+        { _tag: "Dokploy.ServerRegistrationChanged", fields: ["username"] },
+      ],
+      [
+        "another key",
+        { sshKeyId: "key2" },
+        { _tag: "Dokploy.ServerRegistrationChanged", fields: ["sshKeyId"] },
+      ],
+      [
+        "the build type",
+        { serverType: "build" },
+        { _tag: "Dokploy.ServerRegistrationChanged", fields: ["serverType"] },
+      ],
+      [
+        "another description",
+        { description: "theirs" },
+        { _tag: "Dokploy.ServerOwnershipChanged" },
+      ],
+      [
+        "an inactive status",
+        { serverStatus: "inactive" },
+        { _tag: "Dokploy.ServerUnusable", reason: "inactive" },
+      ],
+      [
+        "a custom setup command",
+        { command: SERVER_CANARY },
+        { _tag: "Dokploy.ServerSetupRefused", reason: "command" },
+      ],
+    ];
+  for (const [what, edit, expected] of edits) {
+    test.provider(`reads the row again and sends no setup to one with ${what}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addKey("key2");
+        fake.hosts.set(ADDRESS, bareHost());
+        fake.hosts.set("192.0.2.20", bareHost());
+        once("deployment.allByServer", (_body, _url, real) => {
+          Object.assign(fake.servers.get("server1")!, edit);
+          return real();
+        });
+        const error = yield* Effect.flip(stack.deploy(install()));
+        expect(error).toMatchObject(expected);
+        expect(setups()).toBe(0);
+        expect((yield* recorded(stack))!.attr.setupSent).toBeUndefined();
+        expect(fake.hosts.get("192.0.2.20")).toEqual(bareHost());
+        // The command's text is kept nowhere.
+        for (const text of [error.message, JSON.stringify(error), yield* stateText(stack)]) {
+          expect(text).not.toContain(SERVER_CANARY);
+        }
+      }),
+    );
+  }
 
   test.provider("waits for the host to answer SSH before it checks it", (stack) =>
     Effect.gen(function* () {
