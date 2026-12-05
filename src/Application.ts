@@ -2098,18 +2098,24 @@ interface Converge {
 /**
  * Read the application again and fail, before anything more is sent,
  * unless its label is exactly `witness`, or still absent when that is
- * `undefined`, and it still runs where `serverId` says.
+ * `undefined`, and it still runs where `serverId` says. Before a claim,
+ * a write or a deploy (`source` given), a row on a server must also still
+ * hold a source deployed there, checked as {@link checkLiveServerSource}
+ * does: the dashboard can change it between two reads.
  */
 const guardWitness = Effect.fn(function* (
   applicationId: string,
   witness: string | undefined,
   serverId: string | null,
+  source?: { readonly unconfigured: boolean },
 ) {
   const live = yield* ApplicationApi.one(applicationId);
   if (markerLabel(live.labelsSwarm) !== witness) {
     return yield* new ApplicationOwnershipChanged({ applicationId });
   }
-  return yield* onServer(live, serverId);
+  yield* onServer(live, serverId);
+  if (source !== undefined) yield* checkLiveServerSource(live, source.unconfigured);
+  return live;
 });
 
 const readLive = (current: ApplicationAttributes, news: ApplicationProps) =>
@@ -2212,7 +2218,9 @@ const claim = Effect.fn(function* (input: Converge) {
     yield* (yield* Target).assertWritable;
     // Dokploy replaces the whole map, so it is built from the latest read,
     // which must not hold a listed key either.
-    const fresh = yield* guardWitness(live.applicationId, marker, news.serverId ?? null);
+    const fresh = yield* guardWitness(live.applicationId, marker, news.serverId ?? null, {
+      unconfigured: false,
+    });
     yield* refuseServiceAttempt(fresh);
     yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], fresh.labelsSwarm);
     yield* ApplicationApi.update({
@@ -2288,6 +2296,8 @@ const converge = Effect.fn(function* (input: Converge) {
   const drained = yield* drain(dokployReads, { applicationId, queueTimeout: desired.queueTimeout });
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
+  // Only an application this resource created and has not deployed yet
+  // may still hold the source Dokploy gives a new one.
   const unconfigured = !current.adopted && current.rollout === undefined;
   yield* checkLiveServerSource(live, unconfigured);
   yield* checkServerSource(applicationId, live.serverId, desired.git?.repo.type);
@@ -2450,7 +2460,9 @@ const converge = Effect.fn(function* (input: Converge) {
   };
   // Every write and deploy goes out only while the row still carries it.
   let witness = liveMarker;
-  const guard = Effect.suspend(() => guardWitness(applicationId, witness, news.serverId ?? null));
+  const guard = Effect.suspend(() =>
+    guardWitness(applicationId, witness, news.serverId ?? null, { unconfigured }),
+  );
   if (writes || deploying > 0) {
     yield* target.assertWritable;
     // Until this reconcile returns, the state row records the marker, and

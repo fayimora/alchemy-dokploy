@@ -4236,6 +4236,20 @@ describe("Application on a remote server", () => {
     });
   };
 
+  it.effect("records nothing when the app moves to another server after its config write", () =>
+    Effect.gen(function* () {
+      const fake = movedAfter(3);
+      const result = yield* Effect.result(
+        reconcile(remoteOutput, { ...remoteProps, description: "new" }).pipe(provide(fake)),
+      );
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "Dokploy.ApplicationNotOnServer", live: "srv-2" },
+      });
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+    }),
+  );
+
   it.effect("writes nothing when the app moves between two reads with its label unchanged", () =>
     Effect.gen(function* () {
       const fake = movedAfter(2);
@@ -4530,6 +4544,47 @@ describe("Application on a remote server", () => {
           sourceType: "git",
         });
         expect(fake.asked).toEqual([]);
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  /**
+   * {@link remoteDokploy} whose `application.one` answers `first` reads with
+   * a Docker row, then the same row with a Git source, its label and server
+   * unchanged.
+   */
+  const toGitAfter = (first: number, labelsSwarm: Record<string, string> | null) => {
+    let reads = 0;
+    const row = { serverId: SERVER, labelsSwarm };
+    return remoteDokploy(detail(row), remoteDaemon(), {
+      "application.one": () => ok(detail(reads++ < first ? row : { ...row, ...gitColumns })),
+    });
+  };
+
+  it.effect.each([
+    [
+      "an adoption's label write",
+      () => toGitAfter(1, null),
+      { ...candidate, serverId: SERVER },
+      { ...remoteProps, applicationId: "a1", ports: undefined },
+    ],
+    [
+      "a config write",
+      () => toGitAfter(2, { [MARKER_LABEL]: created }),
+      remoteOutput,
+      { ...remoteProps, description: "new" },
+    ],
+  ] as const)(
+    "refuses %s once the next read shows a Git source with label and server unchanged",
+    ([, fakeOf, current, news]) =>
+      Effect.gen(function* () {
+        const fake = fakeOf();
+        const error = yield* Effect.flip(reconcile(current, news).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationServerSourceUnsupported",
+          serverId: SERVER,
+          sourceType: "git",
+        });
         expect(written(fake.calls)).toEqual({});
       }),
   );
