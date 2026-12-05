@@ -1708,7 +1708,7 @@ const runSetup = async (server: RowEntry, variant: string): Promise<SetupRun> =>
     }),
   );
   const samples: Array<SetupSample> = [];
-  const state: { settledAt: number | undefined } = { settledAt: undefined };
+  const state: { endedAt: number | undefined } = { endedAt: undefined };
   const sample = async () => {
     const startedAt = Date.now();
     const rows = await timed("GET", "deployment.allByServer", { serverId });
@@ -1719,15 +1719,17 @@ const runSetup = async (server: RowEntry, variant: string): Promise<SetupRun> =>
     });
   };
   const pending = timed("POST", "server.setup", { serverId }, SETUP_MS).finally(() => {
-    state.settledAt = Date.now();
+    state.endedAt = Date.now();
   });
-  while (state.settledAt === undefined) {
+  while (state.endedAt === undefined) {
     await Promise.race([sleep(5_000), pending]);
     await sample();
   }
   const setup = await pending;
   await sample();
-  const correlation = setupCorrelation({ knownIds, samples, settledAt: state.settledAt });
+  // A request that timed out got no answer, so it marks no point in the install.
+  const settledAt = setup.exchange === undefined ? undefined : state.endedAt;
+  const correlation = setupCorrelation({ knownIds, samples, settledAt });
   const log = await call("GET", "server.setupLog", { serverId });
   const text = field(log.body, "log");
   const logText = typeof text === "string" ? text : "";

@@ -81,6 +81,39 @@ describe("G1: freshness and the setup request", () => {
     expect(verdictOf(setupHeldOpen(correlation))).toBe("inconclusive");
   });
 
+  it("refutes a request answered after its row was seen running and then final", () => {
+    const correlation = setupCorrelation({
+      knownIds: new Set(),
+      samples: [
+        { startedAt: 0, endedAt: 1, rows: [row("new", "running")] },
+        { startedAt: 50, endedAt: 51, rows: [row("new", "done")] },
+        { startedAt: 101, endedAt: 102, rows: [row("new", "done")] },
+      ],
+      settledAt: 100,
+    });
+    expect(correlation.whileOpen).toEqual(["running", "done"]);
+    expect(setupHeldOpen(correlation)).toEqual([true, false, true]);
+    expect(verdictOf(setupHeldOpen(correlation))).not.toBe("confirmed");
+  });
+
+  it("knows nothing before or after the answer when the request timed out", () => {
+    const correlation = setupCorrelation({
+      knownIds: new Set(),
+      samples: [
+        { startedAt: 0, endedAt: 1, rows: [row("new", "running")] },
+        { startedAt: 101, endedAt: 102, rows: [row("new", "done")] },
+      ],
+      settledAt: undefined,
+    });
+    expect(correlation).toEqual({
+      deploymentId: "new",
+      newRows: 1,
+      whileOpen: [],
+      afterAnswer: undefined,
+    });
+    expect(verdictOf(setupHeldOpen(correlation))).toBe("inconclusive");
+  });
+
   it("refutes a request answered while its row was already final, and refuses to pick between new rows", () => {
     const early = setupCorrelation({
       knownIds: new Set(),

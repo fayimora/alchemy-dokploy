@@ -63,11 +63,14 @@ export interface SetupCorrelation {
 /**
  * Tie the setup request to the one deployment row it created, and to what
  * that row read while the request was open and right after it answered.
+ * `settledAt` is when the HTTP answer came, undefined when none came (a
+ * transport timeout is not an answer): then nothing is known of the row
+ * before or after it.
  */
 export const setupCorrelation = (input: {
   readonly knownIds: ReadonlySet<string>;
   readonly samples: ReadonlyArray<SetupSample>;
-  readonly settledAt: number;
+  readonly settledAt: number | undefined;
 }): SetupCorrelation => {
   const setupRows = (rows: unknown) =>
     list(rows).filter((row) => fieldOf(row, "title") === "Setup Server");
@@ -86,13 +89,17 @@ export const setupCorrelation = (input: {
     const status = fieldOf(row, "status");
     return typeof status === "string" ? status : undefined;
   };
+  const settledAt = input.settledAt;
+  if (settledAt === undefined) {
+    return { deploymentId, newRows: fresh.size, whileOpen: [], afterAnswer: undefined };
+  }
   const whileOpen: Array<string> = [];
-  for (const sample of input.samples.filter((item) => item.endedAt <= input.settledAt)) {
+  for (const sample of input.samples.filter((item) => item.endedAt <= settledAt)) {
     const status = statusIn(sample);
     if (status !== undefined && whileOpen.at(-1) !== status) whileOpen.push(status);
   }
   const after = input.samples.find(
-    (item) => item.startedAt >= input.settledAt && item.rows !== undefined,
+    (item) => item.startedAt >= settledAt && item.rows !== undefined,
   );
   return {
     deploymentId,
@@ -104,12 +111,13 @@ export const setupCorrelation = (input: {
 
 /**
  * Checks for "the request stays open for the whole install": one new row,
- * seen `running` while the request was open, and final right after it
- * answered. Without a read on either side, that check cannot be told.
+ * still `running` in the last read before the request answered, and final
+ * right after it answered. A row already final before the answer refutes
+ * it. Without a read on either side, that check cannot be told.
  */
 export const setupHeldOpen = (correlation: SetupCorrelation): ReadonlyArray<Check> => [
   correlation.newRows === 1 ? true : correlation.newRows === 0 ? undefined : false,
-  correlation.whileOpen.length === 0 ? undefined : correlation.whileOpen.includes("running"),
+  correlation.whileOpen.length === 0 ? undefined : correlation.whileOpen.at(-1) === "running",
   correlation.afterAnswer === undefined
     ? undefined
     : ["done", "error", "cancelled"].includes(correlation.afterAnswer),
