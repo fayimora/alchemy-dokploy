@@ -212,6 +212,7 @@ export {
   DomainNotInApplication,
   DomainRenameUnsupported,
   DomainReplacementRefused,
+  DomainRouteNotWritten,
   DomainTypeChanged,
   InvalidDomainProps,
   type DomainAttributes,

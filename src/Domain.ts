@@ -4,12 +4,15 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Data, Effect, Semaphore } from "effect";
+import * as ApplicationApi from "./api/application.ts";
 import * as DomainApi from "./api/domain.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { routes } from "./internal/RouteFile.ts";
 import {
+  checkpointAttributes,
   duringReplacement,
   failGone,
   refuseTypeChange,
@@ -82,6 +85,11 @@ export interface DomainAttributes {
    * candidate.
    */
   claimed: boolean;
+  /**
+   * Set while the route of a domain created on a remote server is not
+   * confirmed: the next deploy writes the domain again.
+   */
+  routePending?: true;
 }
 
 /** Find a domain this stack does not manage, by id. */
@@ -267,6 +275,22 @@ export class DomainTypeChanged extends Data.TaggedError("Dokploy.DomainTypeChang
  * Dokploy domain cannot move to another logical id. Refused before the
  * engine moves any state, so nothing was changed.
  */
+/**
+ * Dokploy saved the domain, but the route file on the application's remote
+ * server does not route it. Dokploy writes that file over SSH, logs a
+ * failed write and still answers the request, and reads a file it cannot
+ * reach as missing. The next deploy writes the domain again.
+ */
+export class DomainRouteNotWritten extends Data.TaggedError("Dokploy.DomainRouteNotWritten")<{
+  readonly domainId: string;
+  readonly host: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Dokploy saved domain ${this.domainId}, but the route file on server ${this.serverId} does not route ${this.host}. Dokploy writes it over SSH and does not report a failed write. Check that Dokploy can reach the server, then deploy again: the next deploy writes the domain again.`;
+  }
+}
+
 export class DomainRenameUnsupported extends Data.TaggedError("Dokploy.DomainRenameUnsupported")<{
   readonly fqn: string;
   /** The former fqns `renamedFrom` claims. */
@@ -404,6 +428,43 @@ const withRouteLock =
       }
       return lock.withPermits(1)(self);
     });
+
+/**
+ * Fail unless the route file of an application on a remote server routes
+ * the domain just written. Dokploy catches a failed write of that file
+ * over SSH and answers the request anyway, and reads a file it cannot
+ * reach as missing (`remote/main/domain.create.ssh-cut.json`,
+ * `remote/main/application.readTraefikConfig.cut-one.json`), so only a
+ * file that names the route counts. A disabled domain has no route. On
+ * the Dokploy host nothing is read.
+ */
+const confirmRoute = Effect.fn(function* (
+  application: ApplicationApi.ApplicationServer,
+  written: DomainApi.DomainRow,
+) {
+  const { serverId } = application;
+  if (serverId === null || !written.enabled) return;
+  const text = yield* ApplicationApi.readTraefikConfig(application.applicationId);
+  const routed =
+    text !== null &&
+    written.uniqueConfigKey !== undefined &&
+    routes(text, {
+      appName: application.appName,
+      uniqueConfigKey: written.uniqueConfigKey,
+      host: written.host,
+      path: written.path,
+      port: written.port,
+      https: written.https,
+      customEntrypoint: written.customEntrypoint ?? null,
+    });
+  if (!routed) {
+    return yield* new DomainRouteNotWritten({
+      domainId: written.domainId,
+      host: written.host,
+      serverId,
+    });
+  }
+});
 
 const findDomain = (domainId: string) =>
   DomainApi.one(domainId).pipe(Effect.catchTag("Dokploy.DomainNotFound", () => Effect.undefined));
@@ -564,7 +625,8 @@ export const DomainProvider = () =>
         desired.port !== output.port ||
         desired.https !== output.https ||
         desired.certificateType !== output.certificateType ||
-        news.certificateRevision !== output.certificateRevision;
+        news.certificateRevision !== output.certificateRevision ||
+        output.routePending === true;
       return changed ? { action: "update" as const } : undefined;
     }),
 
@@ -578,10 +640,15 @@ export const DomainProvider = () =>
       if (output !== undefined) {
         const live = yield* findDomain(output.domainId);
         if (live === undefined) return undefined;
-        // The revision the last write was for is only in state.
-        return output.certificateRevision === undefined
-          ? toAttributes(live, output)
-          : { ...toAttributes(live, output), certificateRevision: output.certificateRevision };
+        // The revision the last write was for, and a route still to
+        // confirm, are only in state.
+        return {
+          ...toAttributes(live, output),
+          ...(output.certificateRevision === undefined
+            ? {}
+            : { certificateRevision: output.certificateRevision }),
+          ...(output.routePending === true ? { routePending: true as const } : {}),
+        };
       }
       // A domain has no marker, so nothing proves who made a domain the
       // state does not record, even one with these exact props: an
@@ -707,9 +774,22 @@ export const DomainProvider = () =>
             if (conflict !== undefined) {
               return yield* conflictWith(applicationId, desired, conflict);
             }
+            const application = yield* ApplicationApi.serverOf(applicationId);
             yield* target.assertWritable;
             const created = yield* DomainApi.create({ applicationId, ...desired });
-            return { ...toAttributes(created, { ...observed, adopted: false }), ...revision };
+            const attributes = {
+              ...toAttributes(created, { ...observed, adopted: false }),
+              ...revision,
+            };
+            // A route not confirmed yet is written again on the next deploy.
+            if (application.serverId !== null) {
+              yield* checkpointAttributes(fqn, "Dokploy.Domain", instanceId, {
+                ...attributes,
+                routePending: true,
+              });
+            }
+            yield* confirmRoute(application, created);
+            return attributes;
           }
 
           const live = yield* findDomain(output.domainId);
@@ -751,7 +831,8 @@ export const DomainProvider = () =>
           if (
             sameTuple(live, desired) &&
             acknowledged(output, desired) &&
-            output.certificateRevision === news.certificateRevision
+            output.certificateRevision === news.certificateRevision &&
+            output.routePending !== true
           ) {
             return { ...toAttributes(live, { ...observed, adopted: output.adopted }), ...revision };
           }
@@ -763,8 +844,10 @@ export const DomainProvider = () =>
           if (conflict !== undefined) {
             return yield* conflictWith(applicationId, desired, conflict);
           }
+          const application = yield* ApplicationApi.serverOf(applicationId);
           yield* target.assertWritable;
           const updated = yield* DomainApi.update({ domainId: live.domainId, ...desired });
+          yield* confirmRoute(application, updated);
           return {
             ...toAttributes(updated, { ...observed, adopted: output.adopted }),
             ...revision,

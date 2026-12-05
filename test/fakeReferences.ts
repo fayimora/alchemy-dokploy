@@ -116,6 +116,7 @@ export const fakeServices = () => {
       return row === undefined
         ? refusal(procedure, 404, "Service not found")
         : ok({
+            appName: `${id}-x1y2z3`,
             ...structuredClone(row),
             [key]: id,
             env: `TOKEN=${SERVICE_CANARY}`,

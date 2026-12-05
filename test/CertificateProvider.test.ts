@@ -814,6 +814,7 @@ describe("Certificate and the domains it serves", () => {
   test.provider("rewrites the domain after the certificate in the same deploy", (stack) =>
     Effect.gen(function* () {
       reset();
+      fake.addApplication("a1");
       const before = yield* stack.deploy(served(pairOf(first)));
       expect(before.domain).toMatchObject({
         https: true,
@@ -843,6 +844,7 @@ describe("Certificate and the domains it serves", () => {
   test.provider("detects a chain changed in the dashboard, and no drift on the domain", (stack) =>
     Effect.gen(function* () {
       reset();
+      fake.addApplication("a1");
       yield* stack.deploy(served(pairOf(first)));
       const actions = (result: Drift.DriftResult) =>
         Object.fromEntries(Object.values(result.resources).map((row) => [row.fqn, row.action]));
