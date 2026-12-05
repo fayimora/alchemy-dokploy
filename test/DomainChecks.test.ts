@@ -1132,6 +1132,54 @@ describe("Domain on a remote server", () => {
     Res: attemptRow("Dokploy.Domain", { status: "updating", attr }),
   });
 
+  it.effect("fails a removal that leaves another domain of the application without its route", () =>
+    Effect.gen(function* () {
+      const fake = remoteInstance([routeFile(own, sibling), null], {
+        "domain.byApplicationId": ok([
+          row(),
+          row({ domainId: "other", host: OTHER, uniqueConfigKey: 32 }),
+        ]),
+        "domain.delete": ok(row()),
+      });
+      const error = yield* Effect.flip(destroy(remoteOutput).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainRoutesLost",
+        serverId: SERVER,
+        hosts: [OTHER],
+      });
+      expect(fake.count("domain.delete")).toBe(1);
+    }),
+  );
+
+  it.effect("writes nothing once the application moved to the Dokploy host", () =>
+    Effect.gen(function* () {
+      const fake = remoteInstance([null], {
+        "application.one": ok({ ...remote, serverId: null }),
+        "domain.one": ok(row()),
+        "domain.update": (body) => ok(row(body)),
+      });
+      const error = yield* Effect.flip(
+        reconcile({ ...props, host: OTHER }, remoteOutput).pipe(
+          provide(fake, updating(remoteOutput)),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DomainApplicationMoved", written: false });
+      expect(fake.count("domain.update")).toBe(0);
+      expect(fake.count("application.readTraefikConfig")).toBe(0);
+    }),
+  );
+
+  it.effect("plans the write a dashboard edit of a claimed adopted domain needs", () =>
+    Effect.gen(function* () {
+      const adopted = { ...remoteOutput, adopted: true, claimed: true };
+      const fake = remoteInstance([], { "domain.one": ok(row({ port: 8080 })) });
+      const next = yield* diff({ ...props, domainId: adopted.domainId }, adopted).pipe(
+        provide(fake),
+      );
+      expect(next).toEqual({ action: "update" });
+    }),
+  );
+
   it.effect("creates a domain once its route file on the server routes the host", () =>
     Effect.gen(function* () {
       const fake = remoteInstance([null, routeFile(own)], { "domain.create": ok(row()) });
