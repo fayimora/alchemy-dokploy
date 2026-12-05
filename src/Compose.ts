@@ -2060,11 +2060,13 @@ export const ComposeProvider = () =>
         // itself: `R/compose.ts:272` calls `removeComposeDirectory`
         // (`P/utils/filesystem/directory.ts:66-80`) without the server's id,
         // Dokploy v0.31.4. The provider relies on neither that removal nor
-        // the one on the server (`P/services/compose.ts:442-470`). An
-        // `appName` is not unique and may be `..` (`P/db/schema/compose.ts:51-53`,
-        // `APP_NAME_REGEX` in `P/db/schema/utils.ts:39`), so the delete goes
+        // the one on the server (`P/services/compose.ts:442-470`). Dokploy's
+        // create paths give every name a random suffix and `updateCompose`
+        // never writes it (`P/services/compose.ts:216`), but the table keeps
+        // it neither unique nor clear of `..` (`P/db/schema/compose.ts:51-53`,
+        // `APP_NAME_REGEX` in `P/db/schema/utils.ts:39`). So the delete goes
         // out only while the row holds the project name state recorded, with
-        // the suffix Dokploy generates, which a rename in the dashboard drops.
+        // that suffix, and a row made any other way is never sent.
         if (
           serverId !== null &&
           (fresher.appName !== output.appName || !GENERATED_SUFFIX.test(fresher.appName))
