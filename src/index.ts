@@ -359,6 +359,7 @@ export {
   DatabasePortUnpublished,
   DatabaseRenameUnsupported,
   DatabaseReplacementRefused,
+  DatabaseServerUnsupported,
   DatabaseServiceLeft,
   DatabaseServicesRemain,
   DatabaseSingleNodeRequired,

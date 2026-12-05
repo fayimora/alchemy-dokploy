@@ -3,7 +3,7 @@ import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
 import {
-  checkSecrets,
+  checkDeclared,
   type DatabaseEngine,
   type DatabaseProps,
 } from "./internal/DatabaseChecks.ts";
@@ -77,7 +77,7 @@ export type MariaDB = Resource<
  */
 export const MariaDB = guardDeclaration(
   Resource<MariaDB>("Dokploy.MariaDB"),
-  (props) => checkSecrets(MARIADB, props),
+  (props) => checkDeclared(MARIADB, props),
   { resolved: true, secrets: ["password", "rootPassword"] },
 );
 

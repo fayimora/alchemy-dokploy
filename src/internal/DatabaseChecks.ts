@@ -16,6 +16,12 @@ import { DOCKER_STOP_GRACE, SWARM } from "./Swarm.ts";
 export interface DatabaseProps {
   /** The environment the database belongs to. It cannot change. */
   environmentId: string;
+  /**
+   * The remote server of `Dokploy.Server` the database runs on, such as
+   * `server.serverId`; left out, it runs on the Dokploy server. It cannot
+   * change. Only an engine whose resource says so runs on a server.
+   */
+  serverId?: string;
   /** Display name. Defaults to the generated `appName` base. */
   name?: string;
   /** Left as it is in Dokploy when omitted. */
@@ -145,6 +151,8 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   readonly minStopGrace?: number;
   /** A live column of the engine this provider does not support, or `undefined`. */
   readonly unsupported?: (row: DatabaseDetail) => string | undefined;
+  /** Whether this provider runs the engine on a remote server. */
+  readonly remote?: boolean;
 }
 
 export type AnyEngine = DatabaseEngine<Engine, string, DatabaseProps>;
@@ -212,6 +220,20 @@ export class DatabaseReplacementRefused extends Data.TaggedError(
       return `The ${this.engine} database ${this.databaseId} would move to another environment, and a database never moves, so nothing was changed. Set environmentId back, or declare a new database under another logical id.`;
     }
     return `The ${this.reason} of ${this.engine} database ${this.databaseId} would change, but the database reads it only when it first starts on an empty volume, so nothing was changed. Set it back, or declare a new database under another logical id and move the data by hand.`;
+  }
+}
+
+/**
+ * The declaration gives a `serverId` for an engine this provider does not
+ * run on a remote server yet. Nothing was sent.
+ */
+export class DatabaseServerUnsupported extends Data.TaggedError(
+  "Dokploy.DatabaseServerUnsupported",
+)<{
+  readonly engine: Engine;
+}> {
+  override get message() {
+    return `This provider does not run ${this.engine} databases on a remote server yet, so nothing was sent to Dokploy. Leave serverId out to run the database on the Dokploy server.`;
   }
 }
 
@@ -648,6 +670,29 @@ export const checkSecrets = <E extends Engine, Id extends string, P extends Data
       );
 };
 
+/**
+ * Fails with {@link DatabaseServerUnsupported} when `props` give a
+ * `serverId`, known or still waiting on another resource, for an engine
+ * this provider does not run on a remote server.
+ */
+const checkServer = (engine: AnyEngine, props: unknown) =>
+  engine.remote !== true &&
+  typeof props === "object" &&
+  props !== null &&
+  (props as { readonly serverId?: unknown }).serverId !== undefined
+    ? Effect.fail(new DatabaseServerUnsupported({ engine: engine.engine }))
+    : Effect.void;
+
+/**
+ * The checks a declaration gets while some of its props wait on another
+ * resource, and the plan before it checks the rest: {@link checkSecrets},
+ * then a `serverId` the engine does not run on.
+ */
+export const checkDeclared = <E extends Engine, Id extends string, P extends DatabaseProps>(
+  engine: DatabaseEngine<E, Id, P>,
+  props: unknown,
+) => Effect.andThen(checkSecrets(engine, props), checkServer(engine as AnyEngine, props));
+
 /** Check the props without any request. Fails with {@link DatabaseInvalidProps} naming the field. */
 export const checkProps = Effect.fn(function* <
   E extends Engine,
@@ -680,7 +725,11 @@ export const checkProps = Effect.fn(function* <
   if (props.name !== undefined && (typeof props.name !== "string" || props.name.trim() === "")) {
     return yield* invalid("name", "must not be empty");
   }
-  yield* checkSecrets(engine, props);
+  yield* checkDeclared(engine, props);
+  const serverId = props.serverId as unknown;
+  if (serverId !== undefined && (typeof serverId !== "string" || serverId.trim() === "")) {
+    return yield* invalid("serverId", "must be a server id: a string that is not empty");
+  }
   const password = props.password as unknown;
   if (!Redacted.isRedacted(password) || !PASSWORD.test(String(Redacted.value(password)))) {
     return yield* invalid(

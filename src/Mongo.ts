@@ -3,7 +3,7 @@ import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
 import {
-  checkSecrets,
+  checkDeclared,
   type DatabaseEngine,
   type DatabaseProps,
 } from "./internal/DatabaseChecks.ts";
@@ -66,7 +66,7 @@ export type Mongo = Resource<
  */
 export const Mongo = guardDeclaration(
   Resource<Mongo>("Dokploy.Mongo"),
-  (props) => checkSecrets(MONGO, props),
+  (props) => checkDeclared(MONGO, props),
   { resolved: true, secrets: ["password"] },
 );
 

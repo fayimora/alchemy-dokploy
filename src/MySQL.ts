@@ -3,7 +3,7 @@ import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
 import {
-  checkSecrets,
+  checkDeclared,
   type DatabaseEngine,
   type DatabaseProps,
 } from "./internal/DatabaseChecks.ts";
@@ -77,7 +77,7 @@ export type MySQL = Resource<
  */
 export const MySQL = guardDeclaration(
   Resource<MySQL>("Dokploy.MySQL"),
-  (props) => checkSecrets(MYSQL, props),
+  (props) => checkDeclared(MYSQL, props),
   { resolved: true, secrets: ["password", "rootPassword"] },
 );
 

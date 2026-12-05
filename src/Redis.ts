@@ -3,7 +3,7 @@ import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
 import {
-  checkSecrets,
+  checkDeclared,
   type DatabaseEngine,
   type DatabaseProps,
 } from "./internal/DatabaseChecks.ts";
@@ -60,7 +60,7 @@ export type Redis = Resource<
  */
 export const Redis = guardDeclaration(
   Resource<Redis>("Dokploy.Redis"),
-  (props) => checkSecrets(REDIS, props),
+  (props) => checkDeclared(REDIS, props),
   { resolved: true, secrets: ["password"] },
 );
 

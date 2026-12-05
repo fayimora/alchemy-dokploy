@@ -3,7 +3,7 @@ import { Resource } from "alchemy/Resource";
 import { Redacted } from "effect";
 import { databaseProvider, type AttributesOf } from "./internal/Database.ts";
 import {
-  checkSecrets,
+  checkDeclared,
   type DatabaseEngine,
   type DatabaseProps,
 } from "./internal/DatabaseChecks.ts";
@@ -72,7 +72,7 @@ export type Postgres = Resource<
  */
 export const Postgres = guardDeclaration(
   Resource<Postgres>("Dokploy.Postgres"),
-  (props) => checkSecrets(POSTGRES, props),
+  (props) => checkDeclared(POSTGRES, props),
   { resolved: true, secrets: ["password"] },
 );
 
