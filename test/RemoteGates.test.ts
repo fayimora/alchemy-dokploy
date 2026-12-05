@@ -8,7 +8,7 @@ import {
   cutRefusal,
   emptyCheck,
   freshnessOf,
-  nodeSampleChecks,
+  nodeSamplesCheck,
   pgCheck,
   pgOutcomeOf,
   queueCheck,
@@ -140,31 +140,62 @@ describe("G2: absence", () => {
     expect(shapeOf({ status: 200, body: [] })).toBe("200 array of 0");
     expect(shapeOf({ status: 200, body: [{}] })).toBe("200 array");
     expect(shapeOf({ status: 200, body: undefined, emptyBody: true })).toBe("200 empty");
+    expect(shapeOf({ status: 200, body: undefined, emptyBody: false })).toBe("200 unparsed");
+    expect(shapeOf({ status: 200, body: undefined })).toBe("200 unparsed");
     expect(shapeOf({ status: 500, body: { data: { code: "INTERNAL_SERVER_ERROR" } } }, "ssh")).toBe(
       "500 INTERNAL_SERVER_ERROR ssh",
     );
   });
 
-  it("holds only when the cut read matches a missing baseline that differs from a present one", () => {
+  it("holds when the cut read matches a validated missing baseline, and fails when it matches the present one", () => {
+    const baselines = { missing: "200 array of 0", present: "200 array" };
+    expect(absenceCheck({ cut: "200 array of 0", ...baselines })).toBe(true);
+    expect(absenceCheck({ cut: "200 array", ...baselines })).toBe(false);
     expect(
-      absenceCheck({ cut: "200 array of 0", missing: "200 array of 0", present: "200 array" }),
+      absenceCheck({
+        cut: "404 NOT_FOUND not found",
+        missing: "404 NOT_FOUND not found",
+        present: "200 object",
+      }),
     ).toBe(true);
-    expect(absenceCheck({ cut: "500 ssh", missing: "200 array of 0", present: "200 array" })).toBe(
-      false,
+    expect(absenceCheck({ cut: "200 null", missing: "200 null", present: "200 string" })).toBe(
+      true,
     );
-    expect(
-      absenceCheck({ cut: "no answer", missing: "200 array of 0", present: "200 array" }),
-    ).toBeUndefined();
+  });
+
+  it("cannot tell without both validated baselines, from a generic error baseline, or from an unmatched shape", () => {
+    const baselines = { missing: "200 array of 0", present: "200 array" };
+    expect(absenceCheck({ cut: "500 INTERNAL_SERVER_ERROR ssh", ...baselines })).toBeUndefined();
+    expect(absenceCheck({ cut: "no answer", ...baselines })).toBeUndefined();
     expect(
       absenceCheck({ cut: "200 array of 0", missing: undefined, present: "200 array" }),
     ).toBeUndefined();
-    expect(absenceCheck({ cut: "500 x", missing: "500 x", present: "500 x" })).toBeUndefined();
+    expect(
+      absenceCheck({ cut: "200 array of 0", missing: "200 array of 0", present: undefined }),
+    ).toBeUndefined();
+    expect(
+      absenceCheck({
+        cut: "500 INTERNAL_SERVER_ERROR server error",
+        missing: "500 INTERNAL_SERVER_ERROR server error",
+        present: "200 array",
+      }),
+    ).toBeUndefined();
+    expect(
+      absenceCheck({ cut: "200 array of 0", missing: "200 array of 0", present: "500 x" }),
+    ).toBeUndefined();
+    expect(
+      absenceCheck({ cut: "200 unparsed", missing: "200 unparsed", present: "200 array" }),
+    ).toBeUndefined();
+    expect(
+      absenceCheck({ cut: "200 array of 0", missing: "200 array of 0", present: "200 unparsed" }),
+    ).toBeUndefined();
   });
 
   it("calls a read empty only when it answered 200 with nothing", () => {
     expect(emptyCheck("200 empty")).toBe(true);
     expect(emptyCheck("200 null")).toBe(true);
     expect(emptyCheck("200 array")).toBe(false);
+    expect(emptyCheck(shapeOf({ status: 200, body: undefined, emptyBody: false }))).toBe(false);
     expect(emptyCheck("500 ssh")).toBe(false);
     expect(emptyCheck("no answer")).toBeUndefined();
   });
@@ -189,11 +220,14 @@ describe("G2: absence", () => {
     expect(cutNotEstablished({ ...evidence, samples: [] })).toBeUndefined();
   });
 
-  it("refutes the node read only with an answer, and cannot tell from unattributed failures", () => {
-    expect(verdictOf(nodeSampleChecks(["ssh", "ssh"]))).toBe("confirmed");
-    expect(verdictOf(nodeSampleChecks(["ssh", "ok"]))).toBe("partly");
-    expect(verdictOf(nodeSampleChecks(["ssh", "server error"]))).toBe("inconclusive");
-    expect(verdictOf(nodeSampleChecks(["no answer"]))).toBe("inconclusive");
+  it("holds the node read only when every sample failed with SSH, and cannot tell from a mix", () => {
+    expect(nodeSamplesCheck(["ssh", "ssh"])).toBe(true);
+    expect(nodeSamplesCheck(["ok", "ok"])).toBe(false);
+    expect(nodeSamplesCheck(["ssh", "ok"])).toBeUndefined();
+    expect(verdictOf([nodeSamplesCheck(["ssh", "ok", "ssh"])])).toBe("inconclusive");
+    expect(nodeSamplesCheck(["ssh", "server error"])).toBeUndefined();
+    expect(nodeSamplesCheck(["no answer"])).toBeUndefined();
+    expect(nodeSamplesCheck([])).toBeUndefined();
   });
 });
 

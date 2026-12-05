@@ -93,7 +93,7 @@ import {
   cutRefusal,
   emptyCheck,
   freshnessOf,
-  nodeSampleChecks,
+  nodeSamplesCheck,
   pgCheck,
   pgOutcomeOf,
   queueCheck,
@@ -1644,6 +1644,9 @@ const runningCheck = (state: HostState): Check =>
   state === "unknown" ? undefined : state === "running";
 const answered = (item: Timed, status = 200): Check =>
   item.exchange === undefined ? undefined : item.exchange.status === status;
+/** A read's shape as the present baseline of an absence check, only when what it holds was verified. */
+const presentShape = (item: Timed | undefined, verified: boolean): string | undefined =>
+  item !== undefined && verified ? shape(item) : undefined;
 
 /** The hosts in the route file of an app name, read over the operator's SSH; undefined when unread. */
 const operatorRoute = async (
@@ -1979,36 +1982,13 @@ const runMain = async (book: GateBook): Promise<void> => {
     );
     return reads;
   });
+  // Its finding waits for the reads with one service, the present baseline of the service listing.
+  let cutEmpty: CutWindow<ReadSet> | undefined;
   if (disruptive && upEmpty !== undefined) {
-    await book.step("G2", "reads on an empty Swarm with SSH cut", async () => {
+    cutEmpty = await book.step("G2", "reads on an empty Swarm with SSH cut", async () => {
       const window = await withSshCut(serverId, () => readAll(serverId, "cut-empty", CUT_MS));
       cutSamples.push({ window: "empty Swarm", evidence: window.evidence });
-      const reads = window.result;
-      book.find(
-        "G2",
-        "cut-empty",
-        "With SSH cut on an empty Swarm, the service listing, the full container listing and `docker.getConfig` of Traefik each answer exactly as the same read answers for something missing with SSH up, and `swarm.getNodes` answers 200 with nothing (it catches the error: `getSwarmNodes` in packages/server/src/services/docker.ts:584-612)",
-        [
-          absenceCheck({
-            cut: shape(reads.services),
-            missing: shape(upEmpty.services),
-            present: undefined,
-          }),
-          absenceCheck({
-            cut: shape(reads.all),
-            missing: shape(upEmpty.missingMatch),
-            present: shape(upEmpty.all),
-          }),
-          absenceCheck({
-            cut: shape(reads.traefikInspect),
-            missing: shape(upEmpty.missingInspect),
-            present: shape(upEmpty.traefikInspect),
-          }),
-          emptyCheck(shape(reads.swarmNodes)),
-        ],
-        `${cutText(window)}. ${readsText(reads, "cut-empty")}`,
-        window.refusal,
-      );
+      return window;
     });
   } else if (!disruptive) {
     book.skipDisruptive("G2", "reads on an empty Swarm with SSH cut");
@@ -2018,6 +1998,9 @@ const runMain = async (book: GateBook): Promise<void> => {
   const project = await createProject();
   const app = await createApp(project, server);
   const applicationId = idOf(app);
+  // Before any domain the route file does not exist: the missing baseline of the route read.
+  const routeBefore = await timed("GET", "application.readTraefikConfig", { applicationId });
+  routeFixture(routeBefore, "before-domain");
   const upHost = `${markerFor("up")}.invalid`;
   const upDomain = await call("POST", "domain.create", domainInput(upHost, applicationId));
   const upDomainFixture = fx(upDomain, ["$.host", "$.https", "$.port", ...ERROR_PATHS], "ssh-up");
@@ -2115,6 +2098,39 @@ const runMain = async (book: GateBook): Promise<void> => {
     );
     return reads;
   });
+  /** The service listing with one service, as the present baseline once it names the application. */
+  const servicesPresent = presentShape(
+    upOne?.services,
+    upOne !== undefined && names(upOne.services, "Name").includes(app.appName ?? ""),
+  );
+  if (cutEmpty !== undefined && upEmpty !== undefined) {
+    const reads = cutEmpty.result;
+    book.find(
+      "G2",
+      "cut-empty",
+      "With SSH cut on an empty Swarm, the service listing, the full container listing and `docker.getConfig` of Traefik each answer exactly as the same read answers for something missing with SSH up, and `swarm.getNodes` answers 200 with nothing (it catches the error: `getSwarmNodes` in packages/server/src/services/docker.ts:584-612)",
+      [
+        absenceCheck({
+          cut: shape(reads.services),
+          missing: shape(upEmpty.services),
+          present: servicesPresent,
+        }),
+        absenceCheck({
+          cut: shape(reads.all),
+          missing: shape(upEmpty.missingMatch),
+          present: presentShape(upEmpty.all, names(upEmpty.all).includes("dokploy-traefik")),
+        }),
+        absenceCheck({
+          cut: shape(reads.traefikInspect),
+          missing: shape(upEmpty.missingInspect),
+          present: shape(upEmpty.traefikInspect),
+        }),
+        emptyCheck(shape(reads.swarmNodes)),
+      ],
+      `${cutText(cutEmpty)}. ${readsText(reads, "cut-empty")}`,
+      cutEmpty.refusal,
+    );
+  }
   const cutHost = `${markerFor("cut")}.invalid`;
   if (disruptive && upOne !== undefined && upEmpty !== undefined) {
     await book.step("G2", "reads with one service and SSH cut", async () => {
@@ -2139,19 +2155,22 @@ const runMain = async (book: GateBook): Promise<void> => {
       book.find(
         "G2",
         "cut-one",
-        "With SSH cut and one service, the service listing, the listing for its name and the inspect of it each answer exactly as the same read answers for something missing with SSH up, and `swarm.getNodes` answers 200 with nothing",
+        "With SSH cut and one service, the service listing, the listing for its name, the inspect of it and its route file through `application.readTraefikConfig` each answer exactly as the same read answers for something missing with SSH up, and `swarm.getNodes` answers 200 with nothing",
         [
           absenceCheck({
             cut: shape(reads.services),
             missing: shape(upEmpty.services),
-            present: shape(upOne.services),
+            present: servicesPresent,
           }),
           reads.app === undefined || upOne.app === undefined
             ? undefined
             : absenceCheck({
                 cut: shape(reads.app.match),
                 missing: shape(upOne.missingMatch),
-                present: shape(upOne.app.match),
+                present: presentShape(
+                  upOne.app.match,
+                  names(upOne.app.match).some(serviceContainer(app.appName ?? "")),
+                ),
               }),
           reads.app === undefined || upOne.app === undefined
             ? undefined
@@ -2160,9 +2179,18 @@ const runMain = async (book: GateBook): Promise<void> => {
                 missing: shape(upOne.missingInspect),
                 present: shape(upOne.app.inspect),
               }),
+          absenceCheck({
+            cut: shape(routeCut),
+            missing: shape(routeBefore),
+            present: presentShape(
+              upOne.app?.route,
+              upOne.app?.route.exchange?.status === 200 &&
+                (routedHosts(upOne.app.route.exchange.body) ?? []).includes(upHost),
+            ),
+          }),
           emptyCheck(shape(reads.swarmNodes)),
         ],
-        `${cutText(window)}. ${readsText(reads, "cut-one")}`,
+        `${cutText(window)}. ${readsText(reads, "cut-one")}; the route file before any domain ${timedText(routeBefore)}, with SSH cut ${timedText(routeCut)}`,
         window.refusal,
       );
       const rows = await call("GET", "domain.byApplicationId", { applicationId });
@@ -2383,7 +2411,16 @@ const runMain = async (book: GateBook): Promise<void> => {
     book.skipDisruptive("G1", "validate with Traefik stopped");
   }
 
-  // G2 across every cut: whether the node read failed with an SSH error every time.
+  // G4: deletes with SSH cut. They come last: they may leave things on the host.
+  if (disruptive) {
+    await book.step("G4", "deletes with SSH cut", async () => {
+      await deleteGate(book, key, server, { project, app, compose, pg: pg.entry });
+    });
+  } else {
+    book.skipDisruptive("G4", "deletes with SSH cut");
+  }
+
+  // G2 across every cut, G4's included: whether the node read failed with an SSH error every time.
   if (cutSamples.length > 0) {
     const samples = cutSamples.flatMap((item) => item.evidence.samples);
     const unestablished = cutSamples.flatMap((item) => {
@@ -2394,19 +2431,10 @@ const runMain = async (book: GateBook): Promise<void> => {
       "G2",
       "cluster-always-fails",
       "`cluster.getNodes` fails with an SSH error every time it is read with SSH cut (it lists nodes through Docker over SSH and does not catch: apps/dokploy/server/api/routers/cluster.ts:17-38)",
-      nodeSampleChecks(samples),
+      [nodeSamplesCheck(samples)],
       `${samples.length} samples across ${cutSamples.length} cut(s): ${cutSamples.map((item) => `${item.window}: ${item.evidence.samples.join(", ")}`).join("; ")}`,
       unestablished.length === 0 ? undefined : unestablished.join("; "),
     );
-  }
-
-  // G4: deletes with SSH cut. They come last: they may leave things on the host.
-  if (disruptive) {
-    await book.step("G4", "deletes with SSH cut", async () => {
-      await deleteGate(book, key, server, { project, app, compose, pg: pg.entry });
-    });
-  } else {
-    book.skipDisruptive("G4", "deletes with SSH cut");
   }
 
   // G1: an install bound to fail, as a user without sudo.

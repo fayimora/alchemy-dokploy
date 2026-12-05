@@ -139,7 +139,9 @@ export const shapeOf = (
       .join(" ");
   }
   const body = read.body;
-  if (read.emptyBody === true || body === undefined) return "200 empty";
+  if (read.emptyBody === true) return "200 empty";
+  // A body that is there but could not be parsed is not an empty one.
+  if (body === undefined) return "200 unparsed";
   if (body === null) return "200 null";
   if (Array.isArray(body)) return body.length === 0 ? "200 array of 0" : "200 array";
   if (typeof body === "object")
@@ -148,32 +150,46 @@ export const shapeOf = (
   return `200 ${typeof body}`;
 };
 
+const EMPTY_SHAPES: ReadonlyArray<string> = [
+  "200 empty",
+  "200 null",
+  "200 array of 0",
+  "200 empty object",
+  "200 empty string",
+];
+
+/** A missing baseline counts when it answered 200 with nothing, or the specific not-found error. */
+const isMissingBaseline = (shape: string): boolean =>
+  EMPTY_SHAPES.includes(shape) || shape.endsWith(" not found");
+
+/** A present baseline counts when it answered 200 with something that was parsed. */
+const isPresentBaseline = (shape: string): boolean =>
+  shape.startsWith("200 ") && !EMPTY_SHAPES.includes(shape) && shape !== "200 unparsed";
+
 /**
  * Whether a read with SSH cut answered exactly as the same read answers for
- * a missing object with SSH up. Undefined when the cut read got no answer,
- * when there is no missing baseline, or when the missing and present
- * baselines look the same, so nothing could tell them apart.
+ * a missing object with SSH up: true when it matches the missing baseline,
+ * false when it matches the present one. Undefined when the cut read got no
+ * answer, when either baseline is absent or not of its expected form (a
+ * generic error proves nothing missing), or when the cut read matches
+ * neither.
  */
 export const absenceCheck = (input: {
   readonly cut: string;
   readonly missing: string | undefined;
   readonly present: string | undefined;
 }): Check => {
-  if (input.cut === "no answer" || input.missing === undefined) return undefined;
-  if (input.present !== undefined && input.present === input.missing) return undefined;
-  return input.cut === input.missing;
+  const { cut, missing, present } = input;
+  if (cut === "no answer" || missing === undefined || present === undefined) return undefined;
+  if (!isMissingBaseline(missing) || !isPresentBaseline(present)) return undefined;
+  if (cut === missing) return true;
+  return cut === present ? false : undefined;
 };
 
 /** Whether a read answered 200 with nothing in it. Undefined without an answer. */
 export const emptyCheck = (shape: string): Check => {
   if (shape === "no answer") return undefined;
-  return [
-    "200 empty",
-    "200 null",
-    "200 array of 0",
-    "200 empty object",
-    "200 empty string",
-  ].includes(shape);
+  return EMPTY_SHAPES.includes(shape);
 };
 
 /** One sample of `cluster.getNodes`: `ok` when it answered 200, otherwise its error category. */
@@ -228,15 +244,16 @@ export const cutRefusal = (evidence: CutEvidence): string | undefined => {
 };
 
 /**
- * Each node sample as a check of "fails with an SSH error every time": an
- * answer is a refutation, an SSH error holds, and a failure that names no
- * SSH error, or no answer, cannot be told.
+ * Every node sample taken through every cut as one check of "fails with an
+ * SSH error every time": it holds when each sample failed with an SSH
+ * error, and is refuted when each answered. Any mix, a failure that names
+ * no SSH error, or no sample at all cannot be told.
  */
-export const nodeSampleChecks = (samples: ReadonlyArray<NodeSample>): ReadonlyArray<Check> =>
-  samples.map((sample) => {
-    if (sample === "ok") return false;
-    return sample === "ssh" ? true : undefined;
-  });
+export const nodeSamplesCheck = (samples: ReadonlyArray<NodeSample>): Check => {
+  if (samples.length === 0) return undefined;
+  if (samples.every((sample) => sample === "ssh")) return true;
+  return samples.every((sample) => sample === "ok") ? false : undefined;
+};
 
 // ---------------------------------------------------------------------------
 // G3, routing.
