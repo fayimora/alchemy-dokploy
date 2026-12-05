@@ -1,6 +1,6 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
-import { Data, Effect, Redacted, Schema } from "effect";
+import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import { DeploymentRow } from "./deployment.ts";
 import { IdsOf, mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
@@ -10,8 +10,8 @@ import { IdsOf, mutation, query, whenBadRequest, whenNotFound } from "./operatio
 // `server.update` and `server.remove` answer the row with it
 // (`server.create.json`), and `server.one` answers the row with its SSH
 // key and deployments (`server.one.json`). Every schema here lists only the
-// columns the provider reads, so the token, the setup `command` and the
-// nested SSH key are dropped.
+// columns the provider reads, so the token and the nested SSH key are
+// dropped, and the setup `command` is kept only as whether it is set.
 
 /** No server with this id exists in the caller's organization. */
 export class ServerNotFound extends Data.TaggedError("Dokploy.ServerNotFound")<{
@@ -95,6 +95,20 @@ export class ServerUnreachable extends Data.TaggedError("Dokploy.ServerUnreachab
   }
 }
 
+/**
+ * Whether a custom setup command is saved. Dokploy's setup runs it instead
+ * of its own script when it is not empty (`P/setup/server-setup.ts:318`).
+ * Its text is not kept.
+ */
+const CommandSet = Schema.NullOr(Schema.Unknown).pipe(
+  Schema.decodeTo(Schema.Boolean, {
+    decode: SchemaGetter.transform(
+      (value) => value !== null && value !== undefined && value !== "",
+    ),
+    encode: SchemaGetter.transform((set) => (set ? "set" : "")),
+  }),
+);
+
 /** A server row with the columns the provider reads, from `server.all`, `server.create` or `server.update`. */
 export const ServerRow = Schema.Struct({
   serverId: Schema.String,
@@ -107,7 +121,9 @@ export const ServerRow = Schema.Struct({
   serverType: Schema.String,
   serverStatus: Schema.String,
   enableDockerCleanup: Schema.Boolean,
-});
+  /** Whether a custom setup command is saved. */
+  hasCustomCommand: CommandSet,
+}).pipe(Schema.encodeKeys({ hasCustomCommand: "command" }));
 export type ServerRow = typeof ServerRow.Type;
 
 /** A server as `server.all` lists it: its id and the SSH key it connects with. */

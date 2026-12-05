@@ -14,8 +14,9 @@ export { lost, type Intercept };
 // `server.setup` answer comes from the host at the row's address, which a
 // test sets up. A test can hide a row from the API key, as
 // Dokploy hides a server a member was not given. Every answer that holds a
-// server row carries {@link SERVER_CANARY} as its metrics token and setup
-// command. Every request is recorded.
+// server row carries {@link SERVER_CANARY} as its metrics token, and the
+// setup command the row holds, empty unless a test saves one. Every request
+// is recorded.
 
 export const SERVER_CANARY = "alchemy-test-server-canary-5e21";
 
@@ -177,7 +178,7 @@ export const fakeServer = () => {
   /** The row as an answer holds it, with the secrets Dokploy sends. */
   const answer = (row: ServerRecord) => ({
     ...row,
-    command: SERVER_CANARY,
+    command: row.command ?? "",
     metricsConfig: { ...METRICS, server: { ...METRICS.server, token: SERVER_CANARY } },
   });
 
