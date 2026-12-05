@@ -4076,25 +4076,30 @@ describe("Application on a remote server", () => {
    * {@link remoteDokploy} where `application.delete` removes the row and,
    * unless `leave` is set, the service and its task from the server.
    */
-  const deletable = (leave = false) => {
+  /** Empty the server's Docker but for its Traefik, as once the service is removed there. */
+  const clear = (server: Daemon) => {
+    for (const key of Object.keys(server.objects)) delete server.objects[key];
+    server.services.length = 0;
+    server.containers.splice(0, server.containers.length, TRAEFIK);
+  };
+
+  /**
+   * {@link remoteDokploy} serving `live` until `application.delete`,
+   * which removes the service from the server unless told to `leave` it.
+   */
+  const deletable = (leave = false, live = detail({ serverId: SERVER }), extra = {}) => {
     let deleted = false;
     const server = remoteDaemon();
-    const fake = remoteDokploy(detail({ serverId: SERVER }), server, {
+    return remoteDokploy(live, server, {
+      ...extra,
       "application.one": () =>
-        deleted
-          ? notFound("application.one", "Service not found")
-          : ok(detail({ serverId: SERVER })),
+        deleted ? notFound("application.one", "Service not found") : ok(live),
       "application.delete": () => {
         deleted = true;
-        if (!leave) {
-          for (const key of Object.keys(server.objects)) delete server.objects[key];
-          server.services.length = 0;
-          server.containers.splice(0, server.containers.length, TRAEFIK);
-        }
+        if (!leave) clear(server);
         return ok({ applicationId: "a1", name: "web" });
       },
     });
-    return fake;
   };
 
   it.effect("deletes the app and proves its only service gone from the server", () =>
@@ -4107,18 +4112,301 @@ describe("Application on a remote server", () => {
     }),
   );
 
-  it.effect("notes a service the server still runs after Dokploy deleted the row", () =>
+  /** Destroy `current` while the clock runs past the 30 seconds the absence proof may take. */
+  const destroyTimed = (current: ApplicationAttributes, fake: ReturnType<typeof remoteDokploy>) =>
     Effect.gen(function* () {
-      // Dokploy answers the delete even when it could not reach the server.
-      const fake = deletable(true);
-      const run = yield* Effect.forkChild(destroyNoting(remoteOutput).pipe(provide(fake)));
+      const run = yield* Effect.forkChild(
+        Effect.result(destroyNoting(current).pipe(provide(fake))),
+      );
       yield* TestClock.adjust("1 minute");
-      const notes = yield* Fiber.join(run);
+      return yield* Fiber.join(run);
+    });
+
+  it.effect(
+    "fails the destroy while the server still runs the service after Dokploy deleted the row",
+    () =>
+      Effect.gen(function* () {
+        // Dokploy answers the delete even when it could not reach the server.
+        const fake = deletable(true);
+        const result = yield* destroyTimed(remoteOutput, fake);
+        expect(result).toMatchObject({
+          _tag: "Failure",
+          failure: {
+            _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed",
+            applicationId: "a1",
+            appName: output.appName,
+            serverId: SERVER,
+          },
+        });
+        expect(written(fake.calls)).toEqual({ "application.delete": 1 });
+      }),
+  );
+
+  it.effect("proves the service gone on the next destroy after a lost delete answer", () =>
+    Effect.gen(function* () {
+      let deleted = false;
+      const server = remoteDaemon();
+      const fake = remoteDokploy(detail({ serverId: SERVER }), server, {
+        "application.one": () =>
+          deleted
+            ? notFound("application.one", "Service not found")
+            : ok(detail({ serverId: SERVER })),
+        // Dokploy deleted the row and left the service, and the answer was lost.
+        "application.delete": () => {
+          deleted = true;
+          return {
+            status: 500,
+            body: { message: "Internal error", code: "INTERNAL_SERVER_ERROR" },
+          };
+        },
+      });
+      expect(yield* destroyTimed(remoteOutput, fake)).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "Dokploy.RequestFailed" },
+      });
+      // The row is gone and the service is not.
+      expect(yield* destroyTimed(remoteOutput, fake)).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed" },
+      });
+      clear(server);
+      expect(yield* destroyTimed(remoteOutput, fake)).toMatchObject({ _tag: "Success" });
       expect(written(fake.calls)).toEqual({ "application.delete": 1 });
-      expect(notes).toEqual([
-        `Swarm service ${output.appName} may still be on server ${SERVER}: it could not be shown gone.`,
-      ]);
+      expect(elsewhere(fake.asked)).toEqual([]);
     }),
+  );
+
+  it.effect("proves the service gone when the row vanishes during the drain", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const fake = remoteDokploy(detail({ serverId: SERVER }), remoteDaemon(), {
+        "application.one": () =>
+          reads++ === 0
+            ? ok(detail({ serverId: SERVER }))
+            : notFound("application.one", "Service not found"),
+      });
+      expect(yield* destroyTimed(remoteOutput, fake)).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed" },
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each([
+    ["from its server to another", remoteOutput, remoteProps, "srv-2", SERVER],
+    ["from the Dokploy host to a server", output, props, SERVER, null],
+  ] as const)(
+    "fails the plan, so no domain is written, for an app moved %s in the dashboard",
+    ([, current, news, live, recorded]) =>
+      Effect.gen(function* () {
+        const fake = remoteDokploy(detail({ serverId: live }));
+        const error = yield* Effect.flip(diff(current, news, news).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationNotOnServer",
+          serverId: recorded,
+          live,
+        });
+      }),
+  );
+
+  it.effect("refuses a read that finds the app on another server than state records", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ serverId: "srv-2" }));
+      const error = yield* Effect.flip(
+        Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+          provider.read!({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: remoteProps,
+            output: remoteOutput,
+          }),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationNotOnServer", live: "srv-2" });
+    }),
+  );
+
+  /** {@link remoteDokploy} whose `application.one` answers `first` reads on {@link SERVER}, then on `srv-2`. */
+  const movedAfter = (first: number) => {
+    let reads = 0;
+    return remoteDokploy(detail({ serverId: SERVER }), remoteDaemon(), {
+      "application.one": () => ok(detail({ serverId: reads++ < first ? SERVER : "srv-2" })),
+    });
+  };
+
+  it.effect("writes nothing when the app moves between two reads with its label unchanged", () =>
+    Effect.gen(function* () {
+      const fake = movedAfter(2);
+      const error = yield* Effect.flip(
+        reconcile(remoteOutput, { ...remoteProps, description: "new" }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationNotOnServer", live: "srv-2" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("deletes nothing when the app moves during the drain with its label unchanged", () =>
+    Effect.gen(function* () {
+      const fake = movedAfter(1);
+      const error = yield* Effect.flip(destroyNoting(remoteOutput).pipe(provide(fake)));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationNotOnServer", live: "srv-2" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("keeps the label of an adopted app that moved to another server", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(
+        detail({ serverId: "srv-2", labelsSwarm: { team: "web", [MARKER_LABEL]: adopted } }),
+      );
+      const error = yield* Effect.flip(
+        destroyNoting({ ...remoteOutput, adopted: true, markerValue: adopted }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationNotOnServer", live: "srv-2" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  /**
+   * {@link remoteDokploy} where the environment lists `a1` as an interrupted
+   * create of this resource on `live`, unlabelled, once `listed()` says so.
+   */
+  const interrupted = (live: string, listed: () => boolean = () => true, extra = {}) =>
+    Effect.gen(function* () {
+      const base = yield* appNameBase("Res", "instance").pipe(
+        Effect.provideService(ResourceContext, {
+          logicalId: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          type: "Dokploy.Application",
+        }),
+        provide(instance({})),
+      );
+      const appName = `${base}-abc123`;
+      const row = detail({ appName, labelsSwarm: null, serverId: live, ports: [] });
+      return deletable(false, row, {
+        "environment.one": ok({
+          environmentId: "e1",
+          name: "production",
+          description: null,
+          projectId: "p1",
+          isDefault: true,
+          env: "",
+        }),
+        "project.one": () =>
+          ok({
+            environments: [
+              {
+                environmentId: "e1",
+                applications: listed() ? [{ applicationId: "a1", appName, name: "web" }] : [],
+              },
+            ],
+          }),
+        ...extra,
+      });
+    });
+
+  it.effect(
+    "refuses an interrupted create found on another server, in a destroy and a deploy",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* interrupted("srv-2");
+        // A destroy recovers the attempt through read, with the props it was sent with.
+        const error = yield* Effect.flip(read(remoteProps, {}, fake));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationNotOnServer",
+          serverId: SERVER,
+          live: "srv-2",
+        });
+        const refused = yield* Effect.flip(reconcile(undefined, remoteProps).pipe(provide(fake)));
+        expect(refused).toMatchObject({ _tag: "Dokploy.ApplicationNotOnServer", live: "srv-2" });
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  it.effect("destroys an interrupted create recovered on its own server", () =>
+    Effect.gen(function* () {
+      const fake = yield* interrupted(SERVER);
+      const recovered = yield* read(remoteProps, {}, fake);
+      expect(recovered).toMatchObject({ serverId: SERVER, claimed: true });
+      yield* destroyNoting(recovered as ApplicationAttributes).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.delete": 1 });
+    }),
+  );
+
+  it.effect("keeps the node it checked before a create whose answer was lost", () =>
+    Effect.gen(function* () {
+      let created = false;
+      const server = remoteDaemon();
+      // The node the create was checked against, then another machine.
+      Object.assign(server, { cluster: [[NODE], ["node-other"]] });
+      server.nodes.splice(0, server.nodes.length, "node-other");
+      const fake = yield* interrupted(SERVER, () => created, {
+        ...dockerRoutes({ [HOST]: hostDaemon(), [SERVER]: server }, []),
+        "application.create": () => {
+          created = true;
+          return {
+            status: 500,
+            body: { message: "Internal error", code: "INTERNAL_SERVER_ERROR" },
+          };
+        },
+      });
+      const error = yield* Effect.flip(reconcile(undefined, remoteProps).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(written(fake.calls)).toEqual({ "application.create": 1 });
+    }),
+  );
+
+  it.effect("records no app whose create answered with a row on another server", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ serverId: "srv-2", ports: [] }), remoteDaemon(), {
+        ...emptyEnvironment,
+        "application.create": ok(detail({ serverId: "srv-2", ports: [] })),
+      });
+      const rows = { Res: { ...engineRow(output), status: "creating", attr: undefined } };
+      const { result, attr } = yield* Effect.gen(function* () {
+        const result = yield* Effect.result(reconcile(undefined, remoteProps));
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+        return { result, attr: (row as { attr?: unknown } | undefined)?.attr };
+      }).pipe(provide(fake, rows));
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "Dokploy.ApplicationNotOnServer", live: "srv-2" },
+      });
+      expect(attr).toBeUndefined();
+    }),
+  );
+
+  it.effect.each([
+    ["adopting", { ...candidate, serverId: SERVER }, { applicationId: "a1", ports: undefined }],
+    ["deploying", remoteOutput, {}],
+  ] as const)(
+    "refuses %s a Git row on a server under Docker props, reading no Docker",
+    ([, current, change]) =>
+      Effect.gen(function* () {
+        const live = detail({
+          ...gitColumns,
+          serverId: SERVER,
+          labelsSwarm: current.claimed === true ? { [MARKER_LABEL]: created } : null,
+        });
+        const fake = remoteDokploy(live);
+        const error = yield* Effect.flip(
+          reconcile(current, { ...remoteProps, ...change }).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationServerSourceUnsupported",
+          serverId: SERVER,
+          sourceType: "git",
+        });
+        expect(fake.asked).toEqual([]);
+        expect(written(fake.calls)).toEqual({});
+      }),
   );
 
   it.effect("deletes nothing when the server's Swarm node is not the one recorded", () =>

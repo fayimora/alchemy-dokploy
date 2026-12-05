@@ -146,6 +146,7 @@ export {
   ApplicationRenameUnsupported,
   ApplicationReplacementRefused,
   ApplicationServerSourceUnsupported,
+  ApplicationServiceRemovalUnconfirmed,
   ApplicationSingleNodeRequired,
   ApplicationSourceChanged,
   ApplicationSshBuildsConcurrency,

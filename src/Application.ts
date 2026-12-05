@@ -33,6 +33,7 @@ import {
   withApplicationLock,
   type RolloutSucceeded,
 } from "./internal/Deploy.ts";
+import { outcomeUnknown } from "./internal/DeployQueue.ts";
 import {
   droppedEnvKeys,
   envChange,
@@ -54,7 +55,7 @@ import {
 } from "./internal/Ports.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { serverPlacement } from "./internal/ServerPlacement.ts";
+import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import {
   ApplicationInvalidProps,
   checkCredentials,
@@ -996,6 +997,25 @@ export class ApplicationDeleteUnconfirmed extends Data.TaggedError(
   }
 }
 
+/**
+ * The application's row is gone, but the Docker of its remote server was
+ * not shown, within 30 seconds, to no longer run its Swarm service.
+ * Dokploy deletes the row first and answers the delete even when it could
+ * not remove the service over SSH. State keeps the application, and the
+ * next destroy checks again.
+ */
+export class ApplicationServiceRemovalUnconfirmed extends Data.TaggedError(
+  "Dokploy.ApplicationServiceRemovalUnconfirmed",
+)<{
+  readonly applicationId: string;
+  readonly appName: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} is deleted, but server ${this.serverId} could not be shown to no longer run its Swarm service ${this.appName}. Dokploy removes the service over SSH and answers the delete even when that failed. Check that Dokploy can reach the server. If \`docker service ls --filter name=${this.appName}\` on the server still lists the service, remove it there. Then run the destroy again: it checks again and sends nothing more.`;
+  }
+}
+
 /** The state at this logical id records another resource type. Nothing was changed. */
 export class ApplicationTypeChanged extends Data.TaggedError("Dokploy.ApplicationTypeChanged")<{
   readonly fqn: string;
@@ -1552,13 +1572,24 @@ export const environmentApplications = (environmentId: string) =>
     Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
   );
 
-/** Whether the application exists, with a reported absence confirmed by its environment's list. */
-const applicationExists = (target: TargetStamp, applicationId: string, environmentId: string) =>
+/**
+ * Whether the application exists, with a reported absence confirmed by its
+ * environment's list. One that exists must run where `serverId` says, the
+ * Dokploy host for `null`: a move in the dashboard keeps its id.
+ */
+const applicationExists = (
+  target: TargetStamp,
+  applicationId: string,
+  environmentId: string,
+  serverId: string | null,
+) =>
   confirmedExists(
     "application",
     target,
     applicationId,
-    Effect.map(findApplication(applicationId), (live) => live !== undefined),
+    Effect.flatMap(findApplication(applicationId), (live) =>
+      live === undefined ? Effect.succeed(false) : Effect.as(onServer(live, serverId), true),
+    ),
     Effect.map(environmentApplications(environmentId), (entries) =>
       entries.some((entry) => entry.applicationId === applicationId),
     ),
@@ -1752,6 +1783,26 @@ const checkPlacement = (
 };
 
 /**
+ * `live`, or {@link ApplicationNotOnServer} unless it runs where
+ * `serverId` says, the Dokploy host for `null`. Dokploy's transfer keeps
+ * the application id and changes the server, so every read that a write,
+ * a deploy, a delete or state follows is checked.
+ */
+const onServer = <L extends Pick<ApplicationApi.ApplicationDetail, "applicationId" | "serverId">>(
+  live: L,
+  serverId: string | null,
+): Effect.Effect<L, ApplicationNotOnServer> =>
+  live.serverId === serverId
+    ? Effect.succeed(live)
+    : Effect.fail(
+        new ApplicationNotOnServer({
+          applicationId: live.applicationId,
+          serverId,
+          live: live.serverId,
+        }),
+      );
+
+/**
  * Fail unless the live application runs where `serverId` says, the
  * Dokploy host for `null`, and return the placement its Docker reads go
  * to. On a server, the server must take workloads and run one Swarm node:
@@ -1762,13 +1813,7 @@ const placementOf = Effect.fn(function* (
   serverId: string | null,
   nodeId: string | undefined,
 ) {
-  if (live.serverId !== serverId) {
-    return yield* new ApplicationNotOnServer({
-      applicationId: live.applicationId,
-      serverId,
-      live: live.serverId,
-    });
-  }
+  yield* onServer(live, serverId);
   return serverId === null ? DockerApi.LOCAL : yield* serverPlacement(serverId, nodeId);
 });
 
@@ -1776,7 +1821,33 @@ const placementOf = Effect.fn(function* (
 const nodeOf = (placement: DockerApi.Placement): Pick<Bookkeeping, "nodeId"> =>
   placement._tag === "Server" ? { nodeId: placement.nodeId } : {};
 
-/** Fail unless a source on a remote server is a Docker image, the only one deployed there yet. */
+/**
+ * Fail unless the source the live application holds on a remote server is
+ * a Docker image, the only one deployed there yet, or, when
+ * `unconfigured`, the default Dokploy gives an application this resource
+ * created and has not yet set a source for. Checked before anything else
+ * is read of the server or the Dokploy host's Docker, and before any write.
+ */
+const checkLiveServerSource = (
+  live: Pick<
+    ApplicationApi.ApplicationDetail,
+    "applicationId" | "serverId" | "sourceType" | "dockerImage"
+  >,
+  unconfigured: boolean,
+) =>
+  live.serverId === null ||
+  live.sourceType === "docker" ||
+  (unconfigured && live.sourceType === "github" && live.dockerImage === null)
+    ? Effect.void
+    : Effect.fail(
+        new ApplicationServerSourceUnsupported({
+          applicationId: live.applicationId,
+          serverId: live.serverId,
+          sourceType: live.sourceType,
+        }),
+      );
+
+/** Fail unless a declared source on a remote server is a Docker image, the only one deployed there yet. */
 const checkServerSource = (
   applicationId: string | undefined,
   serverId: string | null | undefined,
@@ -1888,17 +1959,22 @@ export const checkSupported = (
  * The application an interrupted create of this resource made: in the
  * environment, with the intended name, an `appName` that is this
  * resource's base plus Dokploy's six characters, and no label but this
- * resource's own `created` marker.
+ * resource's own `created` marker. It must run on the server the create
+ * was sent for, the Dokploy host when `serverId` is left out: one found
+ * elsewhere fails with {@link ApplicationNotOnServer}, so it is neither
+ * managed nor taken as a reason to create another.
  */
 const findInterrupted = Effect.fn(function* (input: {
   readonly id: string;
   readonly instanceId: string;
   readonly environmentId: unknown;
+  readonly serverId: unknown;
   readonly name: string | undefined;
   readonly owner: Owner;
   readonly stamp: TargetStamp;
 }) {
   if (typeof input.environmentId !== "string") return undefined;
+  if (input.serverId !== undefined && typeof input.serverId !== "string") return undefined;
   const base = yield* appNameBase(input.id, input.instanceId);
   const name = input.name ?? base;
   const entries = (yield* environmentApplications(input.environmentId)).filter(
@@ -1919,6 +1995,7 @@ const findInterrupted = Effect.fn(function* (input: {
   }
   const [live] = owned;
   if (live === undefined) return undefined;
+  yield* onServer(live, input.serverId ?? null);
   return toAttributes(live, {
     ports: [],
     markerValue: markerLabel(live.labelsSwarm),
@@ -1970,14 +2047,18 @@ interface Converge {
 /**
  * Read the application again and fail, before anything more is sent,
  * unless its label is exactly `witness`, or still absent when that is
- * `undefined`.
+ * `undefined`, and it still runs where `serverId` says.
  */
-const guardWitness = Effect.fn(function* (applicationId: string, witness: string | undefined) {
+const guardWitness = Effect.fn(function* (
+  applicationId: string,
+  witness: string | undefined,
+  serverId: string | null,
+) {
   const live = yield* ApplicationApi.one(applicationId);
   if (markerLabel(live.labelsSwarm) !== witness) {
     return yield* new ApplicationOwnershipChanged({ applicationId });
   }
-  return live;
+  return yield* onServer(live, serverId);
 });
 
 const readLive = (current: ApplicationAttributes, news: ApplicationProps) =>
@@ -2013,6 +2094,7 @@ const claim = Effect.fn(function* (input: Converge) {
   const { current, news, owner, stamp } = input;
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
+  yield* checkLiveServerSource(live, false);
   yield* checkSupported(live, false, [refsOf(input.desired)]);
   const placement = yield* placementOf(live, news.serverId ?? null, undefined);
   yield* checkServerSource(live.applicationId, live.serverId, input.desired.git?.repo.type);
@@ -2079,7 +2161,7 @@ const claim = Effect.fn(function* (input: Converge) {
     yield* (yield* Target).assertWritable;
     // Dokploy replaces the whole map, so it is built from the latest read,
     // which must not hold a listed key either.
-    const fresh = yield* guardWitness(live.applicationId, marker);
+    const fresh = yield* guardWitness(live.applicationId, marker, news.serverId ?? null);
     yield* refuseServiceAttempt(fresh);
     yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], fresh.labelsSwarm);
     yield* ApplicationApi.update({
@@ -2155,15 +2237,14 @@ const converge = Effect.fn(function* (input: Converge) {
   const drained = yield* drain(dokployReads, { applicationId, queueTimeout: desired.queueTimeout });
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
+  const unconfigured = !current.adopted && current.rollout === undefined;
+  yield* checkLiveServerSource(live, unconfigured);
   yield* checkServerSource(applicationId, live.serverId, desired.git?.repo.type);
   const placement = yield* placementOf(live, news.serverId ?? null, current.nodeId);
   // The row may still hold the refs this resource wrote last, which the
   // source write below clears when the props no longer set them.
   const ownRefs = refsOf(desired);
-  yield* checkSupported(live, !current.adopted && current.rollout === undefined, [
-    ownRefs,
-    ...(current.sourceRefs ?? []),
-  ]);
+  yield* checkSupported(live, unconfigured, [ownRefs, ...(current.sourceRefs ?? [])]);
   const envFile = desired.envFile ?? (current.adopted ? live.createEnvFile : false);
   if (desired.git !== undefined) yield* checkGitTarget(applicationId, desired.git, envFile);
 
@@ -2318,7 +2399,7 @@ const converge = Effect.fn(function* (input: Converge) {
   };
   // Every write and deploy goes out only while the row still carries it.
   let witness = liveMarker;
-  const guard = Effect.suspend(() => guardWitness(applicationId, witness));
+  const guard = Effect.suspend(() => guardWitness(applicationId, witness, news.serverId ?? null));
   if (writes || deploying > 0) {
     yield* target.assertWritable;
     // Until this reconcile returns, the state row records the marker, and
@@ -2466,7 +2547,11 @@ const converge = Effect.fn(function* (input: Converge) {
     }
   }
 
-  const after = writes ? yield* ApplicationApi.one(applicationId) : live;
+  const after = writes
+    ? yield* Effect.flatMap(ApplicationApi.one(applicationId), (row) =>
+        onServer(row, news.serverId ?? null),
+      )
+    : live;
   return attributes(after, {
     ...book,
     envRevision,
@@ -2726,15 +2811,16 @@ export const awaitTasksGone = Effect.fn(function* (
 
 /**
  * Wait until the deleted application's service is shown gone from its
- * server, or note that it may be left there. Dokploy removes it over SSH
- * and answers the delete even when that failed
- * (`remote/main/application.delete.ssh-cut.json`), and an empty task list
- * from a server proves nothing, so only the absence proof counts.
+ * server, or fail with {@link ApplicationServiceRemovalUnconfirmed}.
+ * Dokploy removes it over SSH and answers the delete even when that
+ * failed (`remote/main/application.delete.ssh-cut.json`), and an empty
+ * task list from a server proves nothing, so only the absence proof
+ * counts: a service found, or one neither found nor shown absent, keeps
+ * the wait going.
  */
 const awaitServiceGone = Effect.fn(function* (
   query: Pick<DockerApi.ServiceQuery, "applicationId" | "appName">,
-  placement: Extract<DockerApi.Placement, { readonly _tag: "Server" }>,
-  session: { readonly note: (note: string) => Effect.Effect<void> },
+  placement: ServerPlacement,
 ) {
   const shown = DockerApi.resolveService({ ...query, neverDeployed: false }, placement).pipe(
     Effect.map((resolved) => resolved._tag === "Absent"),
@@ -2745,9 +2831,28 @@ const awaitServiceGone = Effect.fn(function* (
     Effect.timeoutOption(Duration.seconds(TASKS_GONE_WITHIN)),
   );
   if (Option.isSome(gone)) return;
-  yield* session.note(
-    `Swarm service ${query.appName} may still be on server ${placement.serverId}: it could not be shown gone.`,
-  );
+  return yield* new ApplicationServiceRemovalUnconfirmed({
+    applicationId: query.applicationId,
+    appName: query.appName,
+    serverId: placement.serverId,
+  });
+});
+
+/**
+ * {@link awaitServiceGone} for an application on a server whose row is
+ * already gone, as after a destroy whose delete answered but whose proof
+ * failed, on the server and node state recorded. Nothing is deleted by
+ * name.
+ */
+const recordedServiceGone = Effect.fn(function* (
+  output: Pick<ApplicationAttributes, "applicationId" | "appName" | "serverId" | "nodeId">,
+) {
+  if (output.serverId === undefined) return;
+  const placement =
+    output.nodeId === undefined
+      ? yield* serverPlacement(output.serverId, undefined)
+      : (DockerApi.onServer(output.serverId, output.nodeId) as ServerPlacement);
+  yield* awaitServiceGone(output, placement);
 });
 
 export const ApplicationProvider = () =>
@@ -2802,7 +2907,13 @@ export const ApplicationProvider = () =>
       // made again by an update; there is nothing left to delete first.
       // Every diff in this deploy plan gets the same answer. An application
       // adopted or named by id is not this stack's to replace.
-      if (!(yield* applicationExists(output.target, output.applicationId, output.environmentId))) {
+      const exists = yield* applicationExists(
+        output.target,
+        output.applicationId,
+        output.environmentId,
+        output.serverId ?? null,
+      );
+      if (!exists) {
         if (output.adopted || applicationId !== undefined) return yield* refuse("gone");
         return { action: "replace" as const };
       }
@@ -2878,15 +2989,16 @@ export const ApplicationProvider = () =>
       const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
         const live = yield* findApplication(output.applicationId);
+        if (live === undefined) return undefined;
+        // An application moved in the dashboard is not recorded on its new server.
+        yield* onServer(live, output.serverId ?? null);
         // State records a raw value only when it was the declared one.
-        return live === undefined
-          ? undefined
-          : toAttributes(live, bookkeeping(output), {
-              command: output.command,
-              args: output.args,
-              swarm: output.swarm ?? {},
-              labels: output.labels,
-            });
+        return toAttributes(live, bookkeeping(output), {
+          command: output.command,
+          args: output.args,
+          swarm: output.swarm ?? {},
+          labels: output.labels,
+        });
       }
       if (olds === undefined) return undefined;
       yield* checkSecrets(olds);
@@ -2943,6 +3055,7 @@ export const ApplicationProvider = () =>
         id,
         instanceId,
         environmentId: olds.environmentId,
+        serverId: olds.serverId,
         name: olds.name,
         owner,
         stamp,
@@ -3065,6 +3178,7 @@ export const ApplicationProvider = () =>
           id,
           instanceId,
           environmentId: news.environmentId,
+          serverId: news.serverId,
           name: news.name,
           owner,
           stamp,
@@ -3084,14 +3198,39 @@ export const ApplicationProvider = () =>
         yield* admitSource(undefined, desired, stamp);
         const base = yield* appNameBase(id, instanceId);
         yield* target.assertWritable;
-        const created = yield* ApplicationApi.create({
+        // A create whose answer is lost may still have made the
+        // application. Found as an interrupted create is, on the server
+        // checked above, it keeps that server's node.
+        const createdId = yield* ApplicationApi.create({
           name: news.name ?? base,
           appName: base,
           environmentId: news.environmentId,
           description: news.description,
           ...(news.serverId === undefined ? {} : { serverId: news.serverId }),
-        });
-        const live = yield* ApplicationApi.one(created.applicationId);
+        }).pipe(
+          Effect.map((row) => row.applicationId),
+          Effect.catchIf(
+            (error) => news.serverId !== undefined && outcomeUnknown(error),
+            (lost) =>
+              Effect.flatMap(
+                findInterrupted({
+                  id,
+                  instanceId,
+                  environmentId: news.environmentId,
+                  serverId: news.serverId,
+                  name: news.name,
+                  owner,
+                  stamp,
+                }),
+                (found) =>
+                  found === undefined ? Effect.fail(lost) : Effect.succeed(found.applicationId),
+              ),
+          ),
+        );
+        // State records the row only once it is where the create was sent.
+        const live = yield* ApplicationApi.one(createdId);
+        yield* checkPlacement(live, news.environmentId, stamp);
+        yield* onServer(live, news.serverId ?? null);
         current = toAttributes(live, {
           ...nodeOf(placement),
           ports: [],
@@ -3130,7 +3269,13 @@ export const ApplicationProvider = () =>
       const kept = keptOnDestroy(output);
       yield* Effect.gen(function* () {
         const live = yield* findApplication(output.applicationId);
-        if (live === undefined) return;
+        if (live === undefined) {
+          // Dokploy deletes the row before the service, so on a server an
+          // application this stack created is shown gone from there before
+          // state lets it go, even when an earlier destroy deleted the row.
+          if (kept === undefined) yield* recordedServiceGone(output);
+          return;
+        }
         if (kept === "unclaimed") {
           // An adoption interrupted after its label write leaves the label
           // with no state to prove it. Only that exact label goes, and the
@@ -3138,6 +3283,7 @@ export const ApplicationProvider = () =>
           const owner = yield* currentOwner(fqn);
           const left = workloadMarker(owner, "adopted", live.applicationId);
           if (markerLabel(live.labelsSwarm) === left) {
+            yield* onServer(live, output.serverId ?? null);
             yield* target.assertDeletable;
             yield* ApplicationApi.update({
               applicationId: live.applicationId,
@@ -3154,6 +3300,7 @@ export const ApplicationProvider = () =>
           // resource wrote.
           if (markerLabel(live.labelsSwarm) === undefined) return;
           yield* checkWitness(live, output.markerValue);
+          yield* onServer(live, output.serverId ?? null);
           yield* target.assertDeletable;
           yield* ApplicationApi.update({
             applicationId: live.applicationId,
@@ -3200,11 +3347,14 @@ export const ApplicationProvider = () =>
         const present = yield* drain(placedReads(placement), {
           applicationId: live.applicationId,
         }).pipe(
-          Effect.andThen(guardWitness(live.applicationId, witness)),
+          Effect.andThen(guardWitness(live.applicationId, witness, output.serverId ?? null)),
           Effect.as(true),
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
         );
-        if (!present) return;
+        if (!present) {
+          if (placement._tag === "Server") yield* awaitServiceGone(live, placement);
+          return;
+        }
         // Dokploy removes the service by name, so the delete goes ahead only
         // when a service of that name is the application's own, or none is.
         yield* findService(
@@ -3224,7 +3374,7 @@ export const ApplicationProvider = () =>
           return yield* new ApplicationDeleteUnconfirmed({ applicationId: live.applicationId });
         }
         if (placement._tag === "Server") {
-          yield* awaitServiceGone(live, placement, session);
+          yield* awaitServiceGone(live, placement);
         } else {
           yield* awaitTasksGone(live.appName, session);
         }
