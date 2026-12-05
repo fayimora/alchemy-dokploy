@@ -14,6 +14,7 @@ const domain: RoutedDomain = {
   https: false,
   certificateType: "none",
   customEntrypoint: null,
+  middlewares: [],
 };
 
 const secure: RoutedDomain = { ...domain, https: true, certificateType: "letsencrypt" };
@@ -21,12 +22,14 @@ const secure: RoutedDomain = { ...domain, https: true, certificateType: "letsenc
 /**
  * The routers of `written` as `createRouterConfig` in Dokploy v0.31.4
  * builds them: with HTTPS on the default entrypoints the `web` router
- * only redirects, and a router that serves HTTPS names the certificate
- * resolver unless the type is `none`.
+ * only redirects, a router that serves HTTPS names the certificate
+ * resolver unless the type is `none`, and a serving router puts the
+ * domain's own middlewares after `generated`, Dokploy's for the path,
+ * redirects, security and forward auth. The host goes through `new URL`.
  */
-const routersOf = (written: RoutedDomain) => {
+const routersOf = (written: RoutedDomain, generated: ReadonlyArray<string> = []) => {
   const { appName, uniqueConfigKey: key, customEntrypoint } = written;
-  const rule = `Host(\`${written.host}\`)${
+  const rule = `Host(\`${new URL(`http://${written.host}`).hostname}\`)${
     written.path !== null && written.path !== "/" ? ` && PathPrefix(\`${written.path}\`)` : ""
   }`;
   const router = (entryPoint: string) => {
@@ -37,7 +40,7 @@ const routersOf = (written: RoutedDomain) => {
     return {
       rule,
       service: `${appName}-service-${key}`,
-      middlewares: redirect ? ["redirect-to-https"] : [],
+      middlewares: redirect ? ["redirect-to-https"] : [...generated, ...written.middlewares],
       entryPoints: [entryPoint],
       ...(encrypted ? { tls: { certResolver: "letsencrypt" } } : {}),
     };
@@ -80,8 +83,42 @@ describe("route file", () => {
     ["HTTPS on a custom entrypoint", { ...secure, customEntrypoint: "internal" }],
     ["HTTP on a custom entrypoint", { ...domain, customEntrypoint: "internal" }],
     ["no port, which Dokploy sends to 80", { ...domain, port: null }],
+    ["a host Dokploy normalizes, 127.1 for 127.0.0.1", { ...domain, host: "127.1" }],
+    [
+      "a redirect-to-https middleware set on the domain",
+      { ...domain, middlewares: ["redirect-to-https"] },
+    ],
+    [
+      "HTTPS with middlewares set on the domain",
+      { ...secure, middlewares: ["redirect-to-https", "headers@file"] },
+    ],
   ] as const)("finds the route of %s", (_, written) => {
     expect(routes(file(written), written)).toBe(true);
+  });
+
+  it("finds the route of a domain with Dokploy's own middlewares before the domain's", () => {
+    const written = { ...domain, path: "/api", middlewares: ["headers@file"] };
+    const generated = [`stripprefix-${domain.appName}-31`, `auth-${domain.appName}`];
+    const text = file(written, { [web]: routersOf(written, generated)[web] });
+    expect(routes(text, written)).toBe(true);
+  });
+
+  it.each([
+    ["is missing", { ...domain, middlewares: ["headers@file"] }, file(domain)],
+    [
+      "comes before Dokploy's own",
+      { ...domain, middlewares: ["headers@file"] },
+      file(domain, {
+        [web]: { ...routersOf(domain)[web], middlewares: ["headers@file", "auth-web-abc123"] },
+      }),
+    ],
+    [
+      "is the redirect, which the domain does not set",
+      domain,
+      file(domain, { [web]: routersOf({ ...domain, middlewares: ["redirect-to-https"] })[web] }),
+    ],
+  ] as const)("finds no route whose own middleware %s", (_, written, text) => {
+    expect(routes(text, written)).toBe(false);
   });
 
   it.each([

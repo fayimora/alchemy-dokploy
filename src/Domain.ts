@@ -670,6 +670,7 @@ const confirmRoute = Effect.fn(function* (
         https: written.https,
         certificateType: written.certificateType,
         customEntrypoint: written.customEntrypoint || null,
+        middlewares: written.middlewares ?? [],
       });
     if (!routed) return yield* notWritten;
   } else if (!withdrawn(after, appName, key)) {

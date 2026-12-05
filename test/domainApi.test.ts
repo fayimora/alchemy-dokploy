@@ -43,6 +43,7 @@ describe("domain API", () => {
         enabled: true,
         uniqueConfigKey: 31,
         customEntrypoint: null,
+        middlewares: [],
       });
       expect(fake.bodies("domain.create")).toEqual([
         {

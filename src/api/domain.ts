@@ -50,6 +50,8 @@ export const DomainRow = Schema.Struct({
   uniqueConfigKey: Schema.optional(Schema.Number),
   /** An entrypoint set in the dashboard, which takes the place of `web` and `websecure`. */
   customEntrypoint: Schema.optional(Schema.NullOr(Schema.String)),
+  /** Middlewares set in the dashboard, which Dokploy appends to the router that serves the domain. */
+  middlewares: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
 });
 export type DomainRow = typeof DomainRow.Type;
 

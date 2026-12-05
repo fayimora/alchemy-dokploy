@@ -21,6 +21,8 @@ export interface RoutedDomain {
   readonly certificateType: "none" | "letsencrypt" | "custom";
   /** An entrypoint set in the dashboard, or `null` for `web` and `websecure`. */
   readonly customEntrypoint: string | null;
+  /** The middlewares set on the domain in the dashboard, which Dokploy appends to a serving router. */
+  readonly middlewares: ReadonlyArray<string>;
 }
 
 const REDIRECT = "redirect-to-https";
@@ -49,6 +51,19 @@ const sections = (text: string) => {
   return { routers: record(http?.routers) ?? {}, services: record(http?.services) ?? {} };
 };
 
+/**
+ * The host as Dokploy writes it into a router's rule: the hostname
+ * `new URL` gives, so `127.1` becomes `127.0.0.1` and a name is lowercase
+ * and in punycode (`toPunycode` in `P/utils/traefik/domain.ts`).
+ */
+export const ruleHost = (host: string): string => {
+  try {
+    return new URL(`http://${host}`).hostname;
+  } catch {
+    return host;
+  }
+};
+
 /** The names of a domain's two routers: `web` and `websecure`. */
 export const routerNames = (appName: string, uniqueConfigKey: number) =>
   [
@@ -64,6 +79,9 @@ export const routerNames = (appName: string, uniqueConfigKey: number) =>
  * the secure router is there on `websecure` with the domain's
  * certificate resolver; without, there is no secure router and no
  * redirect; and the service forwards to the application's port alone.
+ * A serving router ends with the domain's own middlewares, after the ones
+ * Dokploy makes for the path, redirects, security and forward auth; only
+ * there may `redirect-to-https` appear, and only when the domain sets it.
  * Text that is not a YAML mapping routes nothing.
  */
 export const routes = (text: string, domain: RoutedDomain): boolean => {
@@ -71,7 +89,7 @@ export const routes = (text: string, domain: RoutedDomain): boolean => {
   if (file === undefined) return false;
   const { appName, uniqueConfigKey: key, customEntrypoint } = domain;
   const service = `${appName}-service-${key}`;
-  const rule = `Host(\`${domain.host}\`)${
+  const rule = `Host(\`${ruleHost(domain.host)}\`)${
     domain.path !== null && domain.path !== "/" ? ` && PathPrefix(\`${domain.path}\`)` : ""
   }`;
   const secure = domain.https && customEntrypoint === null;
@@ -83,15 +101,23 @@ export const routes = (text: string, domain: RoutedDomain): boolean => {
     if (domain.certificateType === "none") return router.tls === undefined;
     return typeof resolver === "string";
   };
+  // Dokploy's own middlewares come first and never include the redirect;
+  // the domain's own come last.
+  const own = domain.middlewares;
+  const serving = (value: unknown) => {
+    const list: ReadonlyArray<unknown> = Array.isArray(value) ? value : [];
+    if (list.length < own.length) return false;
+    const generated = list.slice(0, list.length - own.length);
+    return sameList(list.slice(generated.length), own) && !generated.includes(REDIRECT);
+  };
   const routed = (name: string, entryPoint: string, tls: boolean, redirect: boolean) => {
     const router = record(file.routers[name]);
     if (router === undefined) return false;
-    const middlewares = Array.isArray(router.middlewares) ? router.middlewares : [];
     return (
       router.rule === rule &&
       router.service === service &&
       sameList(router.entryPoints, [entryPoint]) &&
-      (redirect ? sameList(router.middlewares, [REDIRECT]) : !middlewares.includes(REDIRECT)) &&
+      (redirect ? sameList(router.middlewares, [REDIRECT]) : serving(router.middlewares)) &&
       (tls ? encrypted(router) : router.tls === undefined)
     );
   };
