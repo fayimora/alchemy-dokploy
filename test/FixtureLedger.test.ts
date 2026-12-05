@@ -1384,14 +1384,21 @@ describe("the writes of the sweep and the ledger cleanup", () => {
       );
       expect(error).toBe(refused);
       expect(fake.count("network.remove")).toBe(0);
-      // Only a missing record leaves the sweep to the Dokploy host.
+      // Only a missing record, or one whose server is not registered yet,
+      // leaves the sweep to the Dokploy host.
       const dir = sweepDir();
       const check = Effect.fail(refused);
       expect(yield* Effect.flip(remoteFor(join(dir, "none.json"), check))).toMatchObject({
         _tag: "NoRemoteServer",
       });
-      writeFileSync(join(dir, "remote.json"), "{}");
+      writeFileSync(join(dir, "bare.json"), JSON.stringify({ address: "192.0.2.1" }));
+      expect(yield* Effect.flip(remoteFor(join(dir, "bare.json"), check))).toMatchObject({
+        _tag: "NoRemoteServer",
+      });
+      writeFileSync(join(dir, "remote.json"), JSON.stringify({ serverId: "s1" }));
       expect(yield* Effect.flip(remoteFor(join(dir, "remote.json"), check))).toBe(refused);
+      writeFileSync(join(dir, "broken.json"), "not json");
+      expect(yield* Effect.flip(remoteFor(join(dir, "broken.json"), check))).toBe(refused);
     }),
   );
 

@@ -123,14 +123,34 @@ export type RemoteLookup = Effect.Effect<RemoteServer, TestTargetRefused | NoRem
 export const NO_REMOTE: RemoteLookup = Effect.fail(new NoRemoteServer());
 
 /**
- * The remote test server a cleanup uses: `check` while a remote record
- * exists at `recordPath`, so a server that fails its guard fails whatever
- * needs it, and {@link NO_REMOTE} only when no record exists.
+ * Whether the remote record at `recordPath` names a registered server. A
+ * record that cannot be read or parsed counts as registered, so its guard
+ * decides.
+ */
+const recordsRegisteredServer = (recordPath: string): boolean => {
+  if (!existsSync(recordPath)) return false;
+  try {
+    const record: unknown = JSON.parse(readFileSync(recordPath, "utf8"));
+    return (
+      typeof record !== "object" ||
+      record === null ||
+      (record as Record<string, unknown>)["serverId"] !== undefined
+    );
+  } catch {
+    return true;
+  }
+};
+
+/**
+ * The remote test server a cleanup uses: `check` while the remote record
+ * names a registered server, so a server that fails its guard fails
+ * whatever needs it, and {@link NO_REMOTE} when there is no record or the
+ * record's server is not registered yet, since no test row can be on it.
  */
 export const remoteFor = (
   recordPath: string,
   check: Effect.Effect<RemoteServer, TestTargetRefused>,
-): RemoteLookup => (existsSync(recordPath) ? check : NO_REMOTE);
+): RemoteLookup => (recordsRegisteredServer(recordPath) ? check : NO_REMOTE);
 
 /** A test row on a server the cleanup may not read or remove. Nothing of it was changed. */
 export class RowOnOtherServer extends Data.TaggedError("RowOnOtherServer")<{
