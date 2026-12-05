@@ -89,13 +89,6 @@ const appliedThenLost: Intercept = (_body, _url, real) => {
   return lost;
 };
 
-/** The error the delete of `Edge` failed with, out of the engine's `DestroyError`. */
-const destroyFailure = (stack: ScratchStack) =>
-  Effect.map(
-    Effect.flip(stack.destroy()),
-    (error: any) => Cause.squash(error.failures[0].cause) as any,
-  );
-
 /** The state row of `Edge`. */
 const recorded = (stack: ScratchStack) =>
   Effect.gen(function* () {
@@ -177,7 +170,7 @@ describe("Server create, update and destroy", () => {
     }),
   );
 
-  test.provider("sends nothing on a second deploy, and destroy removes the empty row", (stack) =>
+  test.provider("sends nothing on a second deploy, and destroy forgets the row", (stack) =>
     Effect.gen(function* () {
       reset();
       yield* stack.deploy(declare());
@@ -189,20 +182,8 @@ describe("Server create, update and destroy", () => {
         new Set(["server.all"]),
       );
       yield* stack.destroy();
-      expect(fake.serverWrites()).toEqual(["server.create", "server.update", "server.remove"]);
-      expect([...fake.servers.keys()]).toEqual([]);
-      // Every row Dokploy's removal refuses or deletes with it was read first.
-      const before = fake.sent.map((call) => call.procedure);
-      const removal = before.indexOf("server.remove");
-      for (const read of [
-        "server.getServices",
-        "certificates.all",
-        "network.all",
-        "sandbox.list",
-        "schedule.list",
-      ]) {
-        expect(before.slice(sent, removal)).toContain(read);
-      }
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+      expect([...fake.servers.keys()]).toEqual(["server1"]);
     }),
   );
 
@@ -757,16 +738,12 @@ describe("Server verification", () => {
       fake.hosts.set(ADDRESS, bareHost());
       yield* Effect.flip(stack.deploy(declare()));
       // Dokploy deletes a server's certificates and schedules with it.
-      fake.hold("server1", "certificate");
-      fake.hold("server1", "schedule");
+      fake.dependents.set("server1", ["certificate", "schedule"]);
       fake.hosts.set(ADDRESS, { ...readyHost(), ssh: "connection" });
       const error = yield* Effect.flip(stack.deploy(declare()));
       expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "connection" });
       expect(fake.count("server.remove")).toBe(0);
-      expect(fake.holdings.get("server1")?.map((row) => row.kind)).toEqual([
-        "certificate",
-        "schedule",
-      ]);
+      expect(fake.dependents.get("server1")).toEqual(["certificate", "schedule"]);
     }),
   );
 
@@ -1382,123 +1359,45 @@ describe("Server install", () => {
   );
 });
 
-describe("Server unregister", () => {
-  test.provider("removes a registration that never verified", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      fake.hosts.set(ADDRESS, bareHost());
-      yield* Effect.flip(stack.deploy(declare()));
-      yield* stack.destroy();
-      expect(fake.serverWrites()).toEqual(["server.create", "server.remove"]);
-      expect([...fake.servers.keys()]).toEqual([]);
-    }),
-  );
+describe("Server destroy", () => {
+  const registrations = [
+    ["a verified", (stack: ScratchStack) => stack.deploy(declare())],
+    [
+      "an unverified",
+      (stack: ScratchStack) => {
+        fake.hosts.set(ADDRESS, bareHost());
+        return Effect.flip(stack.deploy(declare()));
+      },
+    ],
+    [
+      "an installed",
+      (stack: ScratchStack) => {
+        fake.hosts.set(ADDRESS, bareHost());
+        return stack.deploy(declare({ setup: "install" }));
+      },
+    ],
+  ] as const;
 
-  for (const kind of [
-    "application",
-    "compose",
-    "postgres",
-    "certificate",
-    "network",
-    "sandbox",
-    "schedule",
-  ]) {
+  for (const [title, register] of registrations) {
     test.provider(
-      `keeps the server while a ${kind} is on it, and removes it once none is`,
+      `sends no write for ${title} registration, keeps it and names it in a log`,
       (stack) =>
         Effect.gen(function* () {
           reset();
-          yield* stack.deploy(declare());
-          if (kind === "application") fake.addApplication("app1", { serverId: "server1" });
-          else fake.hold("server1", kind);
-          const error = yield* destroyFailure(stack);
-          expect(error).toMatchObject({
-            _tag: "Dokploy.ServerNotEmpty",
-            serverId: "server1",
-            held: [
-              expect.objectContaining({ kind, id: kind === "application" ? "app1" : `${kind}1` }),
-            ],
-            dockerCleanup: false,
-          });
-          expect(fake.count("server.remove")).toBe(0);
-          fake.applications.clear();
-          fake.holdings.clear();
-          yield* stack.destroy();
-          expect([...fake.servers.keys()]).toEqual([]);
+          yield* register(stack);
+          const sent = fake.sent.length;
+          const { logger, logged } = recordingLogger();
+          yield* stack.destroy().pipe(Effect.provide(Logger.layer([logger])));
+          // A request with a JSON body is a write; a read has none.
+          expect(fake.sent.slice(sent).filter((call) => call.body !== undefined)).toEqual([]);
+          expect([...fake.servers.keys()]).toEqual(["server1"]);
+          expect(yield* recorded(stack)).toBeUndefined();
+          expect(
+            logged.filter((line) => line.includes("server1") && line.includes("dashboard")),
+          ).not.toEqual([]);
         }),
     );
   }
-
-  test.provider("keeps the server while its Docker cleanup is on", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      fake.switchCleanup("server1", true);
-      const error = yield* destroyFailure(stack);
-      expect(error).toMatchObject({
-        _tag: "Dokploy.ServerNotEmpty",
-        held: [],
-        dockerCleanup: true,
-      });
-      expect(fake.count("server.remove")).toBe(0);
-      expect(String(error.message)).toContain("Docker cleanup");
-    }),
-  );
-
-  test.provider("removes nothing with an API key that cannot list every server", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      fake.serviceState.role = "member";
-      const error = yield* destroyFailure(stack);
-      expect(error).toMatchObject({ _tag: "Dokploy.ReferenceInventoryIncomplete" });
-      expect(fake.count("server.remove")).toBe(0);
-    }),
-  );
-
-  test.provider("removes nothing once another writer took the row", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      fake.servers.get("server1")!.description = "theirs";
-      const error = yield* destroyFailure(stack);
-      expect(error).toMatchObject({ _tag: "Dokploy.ServerOwnershipChanged", serverId: "server1" });
-      expect(fake.count("server.remove")).toBe(0);
-    }),
-  );
-
-  test.provider("forgets a row already gone", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      fake.servers.delete("server1");
-      yield* stack.destroy();
-      expect(fake.count("server.remove")).toBe(0);
-    }),
-  );
-
-  test.provider("confirms a removal whose answer was lost", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      once("server.remove", appliedThenLost);
-      yield* stack.destroy();
-      expect(fake.count("server.remove")).toBe(1);
-      expect([...fake.servers.keys()]).toEqual([]);
-    }),
-  );
-
-  test.provider("fails when the row is still listed after its removal", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      once("server.remove", () => ok(true));
-      const error = yield* destroyFailure(stack);
-      expect(error).toMatchObject({ _tag: "Dokploy.ServerRemoveUnconfirmed", serverId: "server1" });
-      yield* stack.destroy();
-      expect(fake.count("server.remove")).toBe(2);
-    }),
-  );
 });
 
 describe("Server drift repair", () => {

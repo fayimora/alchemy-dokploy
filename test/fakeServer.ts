@@ -76,21 +76,11 @@ export interface HostRecord {
   install?: "works" | "stops";
 }
 
-/** A row on a server that its removal refuses or deletes with it. */
-export interface HoldingRecord {
-  /** A workload type as `server.getServices` names it, or `certificate`, `network`, `sandbox`, `schedule`. */
-  kind: string;
-  id: string;
-  name: string;
-}
-
 /** A server's setup row, as `deployment.allByServer` lists it. */
 export interface SetupRow {
   deploymentId: string;
   status: "running" | "done" | "error";
 }
-
-const ROW_KINDS = new Set(["certificate", "network", "sandbox", "schedule"]);
 
 /** Traefik's container, as Dokploy's setup starts it. */
 export const traefik = (state = "running"): ContainerRecord => ({ name: "dokploy-traefik", state });
@@ -168,8 +158,8 @@ export const fakeServer = () => {
   const hosts = new Map<string, HostRecord>();
   /** The servers `server.all` leaves out and `server.one` refuses, as for a member not given them. */
   const hidden = new Set<string>();
-  /** The rows on each server, by its id, besides the applications of the references fake. */
-  const holdings = new Map<string, Array<HoldingRecord>>();
+  /** What Dokploy deletes with a server, by its id: certificates and schedules. */
+  const dependents = new Map<string, Array<string>>();
   /** The setup rows of each server, by its id, newest first. */
   const setupRows = new Map<string, Array<SetupRow>>();
   const intercepts: Record<string, Intercept> = {};
@@ -188,30 +178,6 @@ export const fakeServer = () => {
     row.organizationId === "org-1" && !hidden.has(row.serverId);
 
   const hostOf = (row: ServerRecord) => hosts.get(row.ipAddress) ?? bareHost();
-
-  const held = (serverId: string, kind: (kind: string) => boolean) =>
-    (holdings.get(serverId) ?? []).filter((row) => kind(row.kind));
-
-  /** The workload rows on the server, as `server.getServices` lists them. */
-  const workloads = (serverId: string) => [
-    ...[...fake.applications.entries()]
-      .filter(([, app]) => app.serverId === serverId)
-      .map(([id]) => ({ id, type: "application", name: id })),
-    ...held(serverId, (kind) => !ROW_KINDS.has(kind)).map(({ kind, id, name }) => ({
-      id,
-      type: kind,
-      name,
-    })),
-  ];
-
-  const unauthorized = (procedure: string): Reply => ({
-    status: 401,
-    body: {
-      message: "You are not authorized to access this server",
-      code: "UNAUTHORIZED",
-      data: { code: "UNAUTHORIZED", httpStatus: 401, path: procedure },
-    },
-  });
 
   const setupRow = (row: SetupRow) => ({
     deploymentId: row.deploymentId,
@@ -288,7 +254,7 @@ export const fakeServer = () => {
     "server.remove": (body) => {
       const row = one(body?.serverId ?? null);
       if (row === undefined) return refusal("server.remove", 404, "Server not found");
-      if (workloads(row.serverId).length > 0) {
+      if ([...fake.applications.values()].some((app) => app.serverId === row.serverId)) {
         return refusal(
           "server.remove",
           400,
@@ -296,7 +262,7 @@ export const fakeServer = () => {
         );
       }
       servers.delete(row.serverId);
-      holdings.delete(row.serverId);
+      dependents.delete(row.serverId);
       setupRows.delete(row.serverId);
       return ok({ ...answer(row), deployments: [], vectorAgentRemovalWarning: undefined });
     },
@@ -369,68 +335,6 @@ export const fakeServer = () => {
       if (row === undefined) return refusal("deployment.allByServer", 404, "Server not found");
       return ok((setupRows.get(row.serverId) ?? []).map(setupRow));
     },
-    "server.getServices": (_body, url) => {
-      const row = one(url.searchParams.get("serverId"));
-      if (row === undefined) return refusal("server.getServices", 404, "Server not found");
-      return ok(
-        workloads(row.serverId).map((item) => ({
-          ...item,
-          projectId: "p1",
-          environmentId: "e1",
-          url: "/dashboard",
-        })),
-      );
-    },
-    "certificates.all": () =>
-      ok(
-        [...holdings.entries()].flatMap(([serverId, rows]) =>
-          rows
-            .filter((item) => item.kind === "certificate")
-            .map((item) => ({
-              certificateId: item.id,
-              name: item.name,
-              certificateData: "-----BEGIN CERTIFICATE-----",
-              certificatePath: item.id,
-              autoRenew: false,
-              serverId,
-            })),
-        ),
-      ),
-    // Without a server id, the rows on the Dokploy host, as `R/network.ts` `all`.
-    "network.all": (_body, url) => {
-      const serverId = url.searchParams.get("serverId");
-      return ok(
-        serverId === null
-          ? []
-          : held(serverId, (kind) => kind === "network").map(({ id, name }) => ({
-              networkId: id,
-              name,
-              dockerId: null,
-              serverId,
-            })),
-      );
-    },
-    "sandbox.list": (_body, url) => {
-      const serverId = url.searchParams.get("serverId") ?? "";
-      if (!servers.has(serverId)) return unauthorized("sandbox.list");
-      return ok(
-        held(serverId, (kind) => kind === "sandbox").map(({ id, name }) => ({
-          sandboxId: id,
-          name,
-          serverId,
-        })),
-      );
-    },
-    "schedule.list": (_body, url) => {
-      const row = one(url.searchParams.get("id"));
-      if (row === undefined) return refusal("schedule.list", 404, "Server not found");
-      return ok(
-        held(row.serverId, (kind) => kind === "schedule").map(({ id, name }) => ({
-          scheduleId: id,
-          name,
-        })),
-      );
-    },
     "cluster.getNodes": (_body, url) => {
       const row = one(url.searchParams.get("serverId"));
       if (row === undefined) return refusal("cluster.getNodes", 404, "Server not found");
@@ -492,14 +396,6 @@ export const fakeServer = () => {
   const cleanupJobs = (serverId: string) =>
     jobs.filter((job) => job.serverId === serverId && job.active).length;
 
-  /** Put a row on the server that its removal refuses or deletes with it. */
-  const hold = (serverId: string, kind: string, id = `${kind}1`) => {
-    holdings.set(serverId, [
-      ...(holdings.get(serverId) ?? []),
-      { kind, id, name: `alchemy-test-${id}` },
-    ]);
-  };
-
   /** Every request that changes a server, by procedure. */
   const serverWrites = () =>
     fake.sent
@@ -511,7 +407,7 @@ export const fakeServer = () => {
     servers.clear();
     hosts.clear();
     hidden.clear();
-    holdings.clear();
+    dependents.clear();
     setupRows.clear();
     jobs.length = 0;
     named.clear();
@@ -525,9 +421,8 @@ export const fakeServer = () => {
     servers,
     hosts,
     hidden,
-    holdings,
+    dependents,
     setupRows,
-    hold,
     serverIntercepts: intercepts,
     addServer,
     serverWrites,

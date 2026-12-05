@@ -1,9 +1,7 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Credentials } from "@distilled.cloud/dokploy/Credentials";
-import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
-import * as HttpClient from "effect/http/HttpClient";
+import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { DeploymentRow } from "./deployment.ts";
-import { IdsOf, mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
+import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 
 // `server.all` nests each server's metrics configuration, whose token is a
 // secret (`deps-a/server/server.all.json`), `server.create`,
@@ -226,7 +224,8 @@ export const update = (input: Registration & { readonly serverId: string }) =>
  * server's certificate, network, sandbox and schedule rows with it
  * (`R/server.ts` `remove`, `P/setup/vector-setup.ts`, `server.remove.json`).
  * With SSH cut it answers once its SSH attempts time out, and the row is
- * gone (`remote/main/server.remove.ssh-cut.json`). Sent once.
+ * gone (`remote/main/server.remove.ssh-cut.json`). The provider never
+ * sends it.
  */
 export const remove = (serverId: string) =>
   Dokploy.server.deleteServer({ serverId }).pipe(
@@ -242,73 +241,10 @@ export const remove = (serverId: string) =>
     Effect.asVoid,
   );
 
-/** A workload row on a server, as `server.getServices` lists it. */
-export const ServerService = Schema.Struct({
-  id: Schema.String,
-  type: Schema.String,
-  name: Schema.String,
-});
-export type ServerService = typeof ServerService.Type;
-
 // Every read of a server by id looks it up first and answers a missing one
 // with a 404 "Server not found" (`P/services/server.ts` `findServerById`).
 const serverMissing = (serverId: string) =>
   whenNotFound(/^Server not found$/, () => new ServerNotFound({ serverId }));
-
-/**
- * The application, Compose and database rows on the server, of every
- * engine (`R/server.ts` `getServices`, `P/services/server.ts`
- * `getServicesByServerId`, `deps-a/server/server.getServices.json`).
- * Dokploy lists a member only the services it was given, so only an
- * owner's or an admin's list is complete.
- */
-export const services = (serverId: string) =>
-  Dokploy.server
-    .getServerServices({ serverId })
-    .pipe(query("server.getServices", Schema.Array(ServerService), serverMissing(serverId)));
-
-const NetworkName = Schema.Struct({ networkId: Schema.String, name: Schema.String });
-
-/** The ids and names of the network rows on the server (`R/network.ts` `all`). */
-export const networks = (serverId: string) =>
-  Dokploy.network.listNetworks({ serverId }).pipe(query("network.all", Schema.Array(NetworkName)));
-
-/**
- * The ids of the server's own schedules, the scripts that run on the host.
- * Only an owner or an admin may list them (`R/schedule.ts` `list`).
- */
-export const schedules = (serverId: string) =>
-  Dokploy.schedule
-    .listSchedules({ id: serverId, scheduleType: "server" })
-    .pipe(query("schedule.list", IdsOf("scheduleId"), serverMissing(serverId)));
-
-const STATUS_TAGS: Partial<Record<number, string>> = {
-  400: "BadRequest",
-  401: "Unauthorized",
-  403: "Forbidden",
-  404: "NotFound",
-};
-
-/**
- * The ids of the sandboxes on the server (`R/sandbox.ts` `list`). The SDK
- * has no sandbox operation, so the request is made here, as the SDK makes
- * its reads: a GET with the input as query parameters and the API key in
- * `x-api-key`. An answer other than 200 fails with its status's tag.
- */
-export const sandboxes = (serverId: string) =>
-  Effect.gen(function* () {
-    const { apiKey, url } = yield* yield* Credentials;
-    const response = yield* HttpClient.get(`${url}/api/sandbox.list`, {
-      urlParams: { serverId },
-      headers: { "x-api-key": Redacted.value(apiKey) },
-      acceptJson: true,
-    });
-    if (response.status === 200) return yield* response.json;
-    return yield* Effect.fail({
-      _tag: STATUS_TAGS[response.status] ?? `Status${response.status}`,
-      message: "",
-    });
-  }).pipe(query("sandbox.list", IdsOf("sandboxId")));
 
 /** Dokploy's title for the deployment row of a setup (`P/setup/server-setup.ts`). */
 export const SETUP_TITLE = "Setup Server";

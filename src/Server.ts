@@ -7,7 +7,6 @@ import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { Clock, Context, Data, Duration, Effect, Result } from "effect";
-import * as CertificateApi from "./api/certificate.ts";
 import * as ServerApi from "./api/server.ts";
 import * as SshKeyApi from "./api/sshKey.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
@@ -149,8 +148,8 @@ export type Server = Resource<
  * on the next deploy.
  *
  * Ownership is the row's `description`, which holds the marker. Destroy
- * removes the registration once nothing is left on it and leaves the host
- * as it is. Not yet tested against a remote server.
+ * forgets the registration: the row stays in Dokploy, and nothing on the
+ * host changes. Remove it in the dashboard.
  *
  * @example
  * ```typescript
@@ -457,53 +456,6 @@ export class ServerRepairNeedsDeploy extends Data.TaggedError("Dokploy.ServerRep
         ? "would be set up with Dokploy's install script where state cannot record that first"
         : "would be registered again where state cannot record the create first";
     return `The Dokploy server of ${this.fqn} ${what}, as in drift repair, so nothing was sent. Run a deploy, which does it.`;
-  }
-}
-
-/** A row on a server that Dokploy's removal of the server would delete with it, or refuses to. */
-export interface ServerHolding {
-  /** `application`, `compose`, a database engine, `certificate`, `network`, `sandbox` or `schedule`. */
-  readonly kind: string;
-  readonly id: string;
-  readonly name?: string;
-}
-
-/**
- * Destroy kept the registration: rows are still on the server, or Docker
- * cleanup is on. Dokploy refuses to remove a server with an application,
- * Compose or database row, deletes its certificate, network, sandbox and
- * schedule rows with it, and leaves its cleanup job running.
- */
-export class ServerNotEmpty extends Data.TaggedError("Dokploy.ServerNotEmpty")<{
-  readonly serverId: string;
-  readonly held: ReadonlyArray<ServerHolding>;
-  readonly dockerCleanup: boolean;
-}> {
-  override get message() {
-    const reasons = [
-      ...(this.held.length === 0
-        ? []
-        : [
-            `it still holds ${this.held
-              .map(({ kind, id, name }) => `${kind} ${name === undefined ? id : `${name} (${id})`}`)
-              .join(", ")}`,
-          ]),
-      ...(this.dockerCleanup
-        ? [
-            "its Docker cleanup is on, and Dokploy keeps running the cleanup job of a server it removed",
-          ]
-        : []),
-    ];
-    return `Dokploy server ${this.serverId} was not removed: ${reasons.join(", and ")}. Nothing was changed. Remove them, and turn Docker cleanup off in the dashboard, then destroy again.`;
-  }
-}
-
-/** Dokploy answered the removal, and the server is still listed. */
-export class ServerRemoveUnconfirmed extends Data.TaggedError("Dokploy.ServerRemoveUnconfirmed")<{
-  readonly serverId: string;
-}> {
-  override get message() {
-    return `Dokploy answered the removal of server ${this.serverId}, and it is still listed. Destroy again.`;
   }
 }
 
@@ -960,32 +912,6 @@ const installHost = Effect.fn(function* (
   });
 });
 
-/**
- * The rows on the server that Dokploy's removal of it refuses or deletes
- * with it, or `undefined` once the server is gone. Dokploy refuses while an
- * application, Compose or database row is on it, and its database deletes
- * the server's certificate, network, sandbox and schedule rows with it
- * (`P/db/schema/certificate.ts:26`, `network.ts:43`, `sandbox.ts:62`,
- * `schedule.ts:46`).
- */
-const holdings = (serverId: string) =>
-  Effect.gen(function* () {
-    const services = yield* ServerApi.services(serverId);
-    const certificates = yield* CertificateApi.all();
-    const networks = yield* ServerApi.networks(serverId);
-    const sandboxes = yield* ServerApi.sandboxes(serverId);
-    const schedules = yield* ServerApi.schedules(serverId);
-    return [
-      ...services.map((row) => ({ kind: row.type, id: row.id, name: row.name })),
-      ...certificates
-        .filter((row) => row.serverId === serverId)
-        .map((row) => ({ kind: "certificate", id: row.certificateId, name: row.name })),
-      ...networks.map((row) => ({ kind: "network", id: row.networkId, name: row.name })),
-      ...sandboxes.map((id) => ({ kind: "sandbox", id })),
-      ...schedules.map((id) => ({ kind: "schedule", id })),
-    ] satisfies Array<ServerHolding>;
-  }).pipe(Effect.catchTag("Dokploy.ServerNotFound", () => Effect.succeed(undefined)));
-
 /** The attributes of a verified server. */
 const toAttributes = (
   live: ServerApi.ServerRow,
@@ -1341,48 +1267,19 @@ export const ServerProvider = () =>
     }),
 
     /**
-     * Removes the registration this resource created, once no row Dokploy's
-     * removal would refuse or delete with it is on the server and its Docker
-     * cleanup is off. Never uninstalls anything from the host.
+     * Forgets the registration: the row stays in Dokploy, and nothing on the
+     * host changes. Nothing is sent: Dokploy's removal of a server also
+     * removes the host's monitoring services, which another registration of
+     * the host may run, and deletes what links to the server.
      */
     delete: Effect.fn(function* ({ fqn, output }) {
       yield* refuseTypeChange(fqn, TYPE, ServerTypeChanged);
       const recorded = output as Recorded;
-      const target = yield* Target;
-      yield* target.bind(recorded.target);
-      // Only a registration whose create token state holds is this resource's.
-      if (recorded.attempt === undefined) return;
-      // The search for the token and the holdings need every row listed.
-      yield* requireFullView();
-      const rows = yield* ServerApi.rows();
-      const live =
-        recorded.serverId === undefined
-          ? yield* findAttempt(rows, recorded.attempt)
-          : yield* readServer(recorded.serverId, rows);
-      if (live === undefined) return;
-      const { serverId } = live;
-      const expected = workloadMarker(yield* currentOwner(fqn), "created", serverId);
-      if (!witnessed(live.description, recorded, expected)) {
-        return yield* new ServerOwnershipChanged({ serverId });
+      yield* (yield* Target).bind(recorded.target);
+      if (recorded.serverId !== undefined) {
+        yield* Effect.logInfo(
+          `Dokploy server ${recorded.serverId} was kept in Dokploy. Remove it in the dashboard if it is no longer needed.`,
+        );
       }
-      yield* target.assertWritable;
-      const held = yield* holdings(serverId);
-      if (held === undefined) return;
-      if (held.length > 0 || live.enableDockerCleanup) {
-        return yield* new ServerNotEmpty({
-          serverId,
-          held,
-          dockerCleanup: live.enableDockerCleanup,
-        });
-      }
-      // Sent once. Its answer may be lost after the row is gone, or come
-      // late, after its SSH attempts on a host that does not answer time
-      // out (`remote/main/server.remove.ssh-cut.json`): the list says.
-      const removed = yield* Effect.result(ServerApi.remove(serverId));
-      if ((yield* readServer(serverId)) === undefined) return;
-      if (Result.isFailure(removed) && removed.failure._tag !== "Dokploy.ServerNotFound") {
-        return yield* removed.failure;
-      }
-      return yield* new ServerRemoveUnconfirmed({ serverId });
     }),
   });
