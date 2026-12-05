@@ -3,6 +3,7 @@ import { describe, expect, it } from "@effect/vitest";
 import type { Exchange } from "../probes/lib.ts";
 import {
   DISRUPT_FLAG,
+  ERROR_PATHS,
   FINGERPRINT,
   GateBook,
   type Notes,
@@ -13,7 +14,6 @@ import {
   PUBLIC_KEY,
   REMOTE_ADDRESS,
   REMOTE_PREFIX,
-  TOKEN,
   blockStateOf,
   composeDeleteRefusal,
   disruptAllowed,
@@ -342,23 +342,20 @@ describe("makeRedactor", () => {
 });
 
 describe("error summaries", () => {
-  it("keeps a short, redacted, scrubbed prefix of a known message only", () => {
-    const prefix = knownPrefix(COMMAND_ERROR, redact);
-    expect(prefix).toMatch(/^SSH connection error: <remote-address>:22/);
-    expect((prefix ?? "").length).toBeLessThanOrEqual(80);
-    expectClean(prefix ?? "");
-    expect(knownPrefix("Authentication failed for root with key AAAAC3Nz...", redact)).toBe(
+  it("keeps only the known prefix a message starts with, never the text after it", () => {
+    expect(knownPrefix(COMMAND_ERROR)).toBe("SSH connection error");
+    expect(knownPrefix("Remote command failed with exit code 1: tok_Q7x")).toBe(
+      "Remote command failed with exit code",
+    );
+    expect(knownPrefix("Authentication failed for root with key AAAAC3Nz...")).toBe(
       "Authentication failed",
     );
-    expect(knownPrefix(`parse error near ${REMOTE}`, redact)).toBeUndefined();
+    expect(knownPrefix(`parse error near ${REMOTE}`)).toBeUndefined();
   });
 
   it("categorises a failure by status, code and message, and keeps no message", () => {
     expect(
-      safeError(
-        { status: 500, body: { message: COMMAND_ERROR, code: "INTERNAL_SERVER_ERROR" } },
-        redact,
-      ),
+      safeError({ status: 500, body: { message: COMMAND_ERROR, code: "INTERNAL_SERVER_ERROR" } }),
     ).toMatchObject({
       category: "ssh",
       status: 500,
@@ -366,28 +363,24 @@ describe("error summaries", () => {
       length: COMMAND_ERROR.length,
     });
     expect(
-      safeError(
-        { status: 404, body: { data: { code: "NOT_FOUND" }, message: "Application not found" } },
-        redact,
-      ),
+      safeError({
+        status: 404,
+        body: { data: { code: "NOT_FOUND" }, message: "Application not found" },
+      }),
     ).toMatchObject({
       category: "not found",
       prefix: "Application not found",
     });
-    expect(safeError({ status: undefined, message: "This operation was aborted" }, redact)).toEqual(
-      {
-        category: "no answer",
-        length: 26,
-      },
-    );
-    expect(safeError({ status: 400, body: { code: "lower case code" } }, redact)).toEqual({
+    expect(safeError({ status: undefined, message: "This operation was aborted" })).toEqual({
+      category: "no answer",
+      length: 26,
+    });
+    expect(safeError({ status: 400, body: { code: "lower case code" } })).toEqual({
       category: "bad request",
       status: 400,
     });
-    const text = safeErrorText(
-      safeError({ status: 500, body: { message: COMMAND_ERROR } }, redact),
-    );
-    expect(text).toMatch(/^500, ssh, "SSH connection error/);
+    const text = safeErrorText(safeError({ status: 500, body: { message: COMMAND_ERROR } }));
+    expect(text).toBe('500, ssh, "SSH connection error"');
     expectClean(text);
   });
 
@@ -396,7 +389,7 @@ describe("error summaries", () => {
       `server.setup at ${REMOTE_ADDRESS} answered 500.`,
     );
     const other = keptErrorText(new Error(COMMAND_ERROR), redact);
-    expect(other).toMatch(/^no answer, ssh, "SSH connection error/);
+    expect(other).toBe('no answer, ssh, "SSH connection error"');
     expectClean(other);
     expect(keptErrorText("thrown text", redact)).toBe("no answer, no answer");
   });
@@ -652,7 +645,7 @@ describe("gate bookkeeping", () => {
       evidence: "evidence. Inconclusive: the cut was not established",
     });
     expect(report[1]?.skips[0]?.reason).toContain(`${DISRUPT_FLAG}=1`);
-    expect(report[3]?.failures[0]?.error).toMatch(/^no answer, ssh, "SSH connection error/);
+    expect(report[3]?.failures[0]?.error).toBe('no answer, ssh, "SSH connection error"');
   });
 });
 
@@ -684,7 +677,65 @@ describe("output sinks", () => {
     expect(notes.failure).not.toContain(TOKEN_TEXT);
     expect(notes.gates[0]?.failures[0]?.error).not.toContain(TOKEN_TEXT);
     expect(results).toContain("inconclusive");
-    expect(TOKEN).toBe("<token>");
+  });
+
+  it("keep no short unregistered token from the text after a known prefix", () => {
+    const short = "tok_Q7x";
+    const messages = [
+      `SSH connection error: ${short}`,
+      `Remote command failed with exit code 1: ${short}`,
+      `You need to use a server ${short}`,
+      `Server has active services: ${short}`,
+    ];
+    const failed: Exchange = {
+      operation: "server.remove",
+      method: "POST",
+      path: "/api/server.remove",
+      request: { serverId: "srv-1" },
+      status: 500,
+      contentType: "application/json",
+      bodyBytes: 80,
+      emptyBody: false,
+      body: { message: "", code: "INTERNAL_SERVER_ERROR" },
+    };
+    const book = new GateBook(redact);
+    const fixtures = messages.map((message) =>
+      remoteFixtureText(
+        { ...failed, body: { code: "INTERNAL_SERVER_ERROR", message } },
+        ERROR_PATHS,
+        redact,
+      ),
+    );
+    for (const message of messages) {
+      book.fail("G4", "deletes", new Error(message));
+      book.find(
+        "G4",
+        "server-remove",
+        "claim",
+        [true],
+        `server.remove answered ${safeErrorText(safeError({ status: 500, body: { message } }))}`,
+      );
+    }
+    const notes: Notes = {
+      part: "main",
+      date: "2026-12-05",
+      version: "v0.31.4",
+      disruptive: true,
+      gates: book.report(),
+      operations: ["server.remove"],
+      cleanup: `Removed 0 row(s); failures: ${messages.map((message) => keptErrorText(new Error(message), redact)).join("; ")}.`,
+      failure: keptErrorText(new Error(messages[0]), redact),
+    };
+    const results = remoteResultsText({
+      heading: "## Remote server probes",
+      notes: [notes],
+      version: "v0.31.4",
+      redact,
+    });
+    for (const text of [...fixtures, JSON.stringify(notes), results]) {
+      expect(text).not.toContain(short);
+    }
+    expect(results).toContain('"Remote command failed with exit code"');
   });
 });
 

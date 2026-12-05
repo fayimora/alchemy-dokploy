@@ -514,14 +514,11 @@ const readOf = (item: Timed): Read & { readonly emptyBody?: boolean } => ({
 const exchangeRead = (exchange: Exchange): Timed => ({ exchange, ms: 0, error: undefined });
 const errorOf = (item: Timed): SafeError =>
   item.exchange === undefined
-    ? safeError(
-        {
-          status: undefined,
-          message: item.error instanceof Error ? item.error.message : undefined,
-        },
-        redact,
-      )
-    : safeError({ status: item.exchange.status, body: item.exchange.body }, redact);
+    ? safeError({
+        status: undefined,
+        message: item.error instanceof Error ? item.error.message : undefined,
+      })
+    : safeError({ status: item.exchange.status, body: item.exchange.body });
 /** What a read answered by status and form, for comparing reads. */
 const shape = (item: Timed): string =>
   shapeOf(readOf(item), item.exchange?.status === 200 ? undefined : errorOf(item).category);

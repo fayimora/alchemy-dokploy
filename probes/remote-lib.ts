@@ -239,7 +239,6 @@ export const OTHER_IPV6 = "<ipv6>";
 export const PUBLIC_KEY = "<ssh-public-key>";
 export const PRIVATE_KEY = "<ssh-private-key>";
 export const FINGERPRINT = "<ssh-fingerprint>";
-export const TOKEN = "<token>";
 
 const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
 // A run of hex digits and colons that does not start inside a word.
@@ -285,47 +284,38 @@ export const makeRedactor =
           : match,
       );
 
-// A run that could be a token, a password or encoded key material.
-const TOKEN_LIKE = /[A-Za-z0-9+/_=.~-]{20,}/g;
-
-/** Replace every run of twenty or more token characters. */
-export const scrubTokens = (text: string): string => text.replace(TOKEN_LIKE, TOKEN);
-
 // ---------------------------------------------------------------------------
 // Errors. A message from Dokploy or a library can quote command output, so
-// none is kept whole: only a status, a category, a code of the expected form,
-// the message's length and, for a message that starts with a known prefix, a
-// short scrubbed prefix.
+// none is kept: only a status, a category, a code of the expected form, the
+// message's length and, for a message that starts with a known prefix, that
+// prefix and nothing after it.
 
-/** Message prefixes whose start may be kept; `tail: false` keeps only the prefix itself. */
-export const KNOWN_ERROR_PREFIXES: ReadonlyArray<{
-  readonly text: string;
-  readonly tail: boolean;
-}> = [
-  { text: "SSH connection error", tail: true },
-  { text: "Authentication failed", tail: false },
-  { text: "You need to use a server", tail: true },
-  { text: "Timed out while waiting for handshake", tail: false },
-  { text: "connect ETIMEDOUT", tail: false },
-  { text: "connect ECONNREFUSED", tail: false },
-  { text: "connect EHOSTUNREACH", tail: false },
-  { text: "connect ENETUNREACH", tail: false },
-  { text: "read ECONNRESET", tail: false },
-  { text: "All configured authentication methods failed", tail: false },
-  { text: "Remote command failed with exit code", tail: true },
-  { text: "Remote command execution failed", tail: false },
-  { text: "Failed to parse output", tail: false },
-  { text: "Server has active services", tail: true },
-  { text: "No SSH key available for this server", tail: false },
-  { text: "Application not found", tail: false },
-  { text: "Compose not found", tail: false },
-  { text: "Postgres not found", tail: false },
-  { text: "Server not found", tail: false },
-  { text: "Project not found", tail: false },
-  { text: "Destination not found", tail: false },
-  { text: "SSH Key not found", tail: false },
-  { text: "Backup not found", tail: false },
-  { text: "Schedule not found", tail: false },
+/** Message prefixes that may be kept. Only the prefix itself is kept, never the text after it. */
+export const KNOWN_ERROR_PREFIXES: ReadonlyArray<string> = [
+  "SSH connection error",
+  "Authentication failed",
+  "You need to use a server",
+  "Timed out while waiting for handshake",
+  "connect ETIMEDOUT",
+  "connect ECONNREFUSED",
+  "connect EHOSTUNREACH",
+  "connect ENETUNREACH",
+  "read ECONNRESET",
+  "All configured authentication methods failed",
+  "Remote command failed with exit code",
+  "Remote command execution failed",
+  "Failed to parse output",
+  "Server has active services",
+  "No SSH key available for this server",
+  "Application not found",
+  "Compose not found",
+  "Postgres not found",
+  "Server not found",
+  "Project not found",
+  "Destination not found",
+  "SSH Key not found",
+  "Backup not found",
+  "Schedule not found",
 ];
 
 /** Messages that name a failed SSH connection, as ssh2 and Dokploy word them. */
@@ -346,24 +336,14 @@ export interface SafeError {
   readonly category: ErrorCategory;
   readonly status?: number;
   readonly code?: string;
-  /** The redacted, scrubbed start of a message with a known prefix, at most 80 characters. */
+  /** The known prefix a message starts with, without the text after it. */
   readonly prefix?: string;
   readonly length?: number;
 }
 
-const MAX_PREFIX = 80;
-
-/** The start of a message that may be kept, or undefined. It is redacted before it is cut. */
-export const knownPrefix = (
-  message: string,
-  redact: (text: string) => string,
-): string | undefined => {
-  const known = KNOWN_ERROR_PREFIXES.find((item) => message.startsWith(item.text));
-  if (known === undefined) return undefined;
-  if (!known.tail) return known.text;
-  const line = redact(message).split("\n")[0] ?? "";
-  return scrubTokens(line).slice(0, MAX_PREFIX);
-};
+/** The known prefix a message starts with, or undefined. Nothing after the prefix is kept. */
+export const knownPrefix = (message: string): string | undefined =>
+  KNOWN_ERROR_PREFIXES.find((prefix) => message.startsWith(prefix));
 
 const CODE = /^[A-Z_]{1,40}$/;
 
@@ -388,19 +368,16 @@ const categoryOf = (
  * category, a tRPC code of the expected form, the message's length and, when
  * the message starts with a known prefix, a short scrubbed prefix.
  */
-export const safeError = (
-  input: {
-    readonly status: number | undefined;
-    readonly body?: unknown;
-    readonly message?: unknown;
-  },
-  redact: (text: string) => string,
-): SafeError => {
+export const safeError = (input: {
+  readonly status: number | undefined;
+  readonly body?: unknown;
+  readonly message?: unknown;
+}): SafeError => {
   const message = input.message ?? fieldOf(input.body, "message");
   const text = typeof message === "string" ? message : undefined;
   const rawCode = fieldOf(input.body, "data", "code") ?? fieldOf(input.body, "code");
   const code = typeof rawCode === "string" && CODE.test(rawCode) ? rawCode : undefined;
-  const prefix = text === undefined ? undefined : knownPrefix(text, redact);
+  const prefix = text === undefined ? undefined : knownPrefix(text);
   return {
     category: categoryOf(input.status, code, text),
     ...(input.status === undefined ? {} : { status: input.status }),
@@ -435,7 +412,7 @@ export const probeError = (message: string): Error => {
 export const keptErrorText = (error: unknown, redact: (text: string) => string): string => {
   if (error instanceof Error && probeErrors.has(error)) return redact(error.message);
   const message = error instanceof Error ? error.message : undefined;
-  return safeErrorText(safeError({ status: undefined, message }, redact));
+  return safeErrorText(safeError({ status: undefined, message }));
 };
 
 // ---------------------------------------------------------------------------
@@ -469,7 +446,7 @@ export const remoteFixtureText = (
     sample: exchange.body === undefined ? null : (pick(exchange.body, kept) ?? null),
     ...(exchange.status === 200
       ? {}
-      : { error: safeError({ status: exchange.status, body: exchange.body }, redact) }),
+      : { error: safeError({ status: exchange.status, body: exchange.body }) }),
     fields: fieldTypes(exchange.body),
   };
   return redact(`${JSON.stringify(fixture, null, 2)}\n`);
