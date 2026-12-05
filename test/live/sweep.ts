@@ -11,6 +11,7 @@ import { served } from "../../src/internal/CertificateChain.ts";
 import { servedHosts } from "../../src/internal/CertificateCoverage.ts";
 import {
   createLedger,
+  LedgerCleanupFailed,
   type LedgerTarget,
   placementOf,
   recordedPlacements,
@@ -330,6 +331,10 @@ export const sweepWorkloads = (
       });
       yield* Effect.forEach(databases, ({ entry, placement }) =>
         removeSweptDatabase(entry, placement),
+      ).pipe(
+        Effect.catchTag("RemoteVolumeListEmpty", (error) =>
+          Effect.fail(new LedgerCleanupFailed({ path: ledger.path, cause: error.message })),
+        ),
       );
       yield* Effect.forEach(composes, ({ entry, placement }) =>
         removeSweptCompose(entry, placement),

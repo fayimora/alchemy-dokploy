@@ -1394,4 +1394,21 @@ describe("the writes of the sweep and the ledger cleanup", () => {
       expect(yield* Effect.flip(remoteFor(join(dir, "remote.json"), check))).toBe(refused);
     }),
   );
+
+  it.live("names the sweep's record when the server lists no volume", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      fake.state.databases.get("pg1")!.serverId = SERVER;
+      fake.state.serverServices.set(SERVER, [{ ID: "mdkuso4hooxv", Name: "alchemy-test-other" }]);
+      fake.state.services.set("mdkuso4hooxv", foreignService("alchemy-test-other"));
+      const dir = sweepDir();
+      const plan = yield* run(fake, planSweep(projects, remote, { dir, target }));
+      const error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
+      const [record] = readdirSync(dir);
+      expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", path: join(dir, record!) });
+      expect(String(error)).toContain(join(dir, record!));
+      expect(String(error)).toContain("may have no volume left");
+    }),
+  );
 });
