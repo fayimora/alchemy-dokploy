@@ -190,48 +190,62 @@ export const readRemoteRecord = (path: string = REMOTE_RECORD_PATH): RemoteRecor
   return record as RemoteRecord;
 };
 
-/**
- * Check that the remote test server is the one recorded, before any remote
- * test or sweep writes. It reads the remote record before any request, then
- * checks the panel with {@link assertTestTarget}, and only ever reads.
- *
- * The record must belong to that panel and organization and name a
- * registered server. Dokploy must report the server in the recorded
- * organization at the recorded address, which must not be the panel's own,
- * and the server's Swarm must list the recorded node.
- */
-export const assertRemoteTarget = async (input: {
+interface RemoteCheckInput {
   readonly url: string | undefined;
   readonly apiKey: string | undefined;
   readonly recordPath?: string;
   readonly remoteRecordPath?: string;
-}): Promise<RegisteredRemote> => {
+}
+
+/**
+ * Check that the remote record may be registered with the panel, before
+ * anything registers it. It reads the remote record before any request,
+ * then checks the panel with {@link assertTestTarget}, and only ever reads.
+ *
+ * The record must belong to that panel and organization, and its address
+ * must not be the panel's own. Server and node ids are not checked.
+ */
+export const assertRemoteRecord = async (input: RemoteCheckInput): Promise<RemoteRecord> => {
   const remote = readRemoteRecord(input.remoteRecordPath);
   const target = await assertTestTarget(input);
-  const apiKey = input.apiKey ?? "";
   if (remote.origin !== target.origin) {
     return refuseRemote(`the remote record belongs to the panel at ${remote.origin}.`);
   }
   if (remote.organizationId !== target.organizationId) {
     return refuseRemote("the remote record belongs to another organization.");
   }
-  const { serverId, nodeId } = remote;
-  if (serverId === undefined || nodeId === undefined) {
-    return refuseRemote(
-      "the remote record has no Dokploy server id or Swarm node id, which are written when the server is registered and set up.",
-    );
-  }
-
-  const panelAddress = await getJson(`${target.origin}/api/settings.getIp`, apiKey);
+  const panelAddress = await getJson(`${target.origin}/api/settings.getIp`, input.apiKey ?? "");
   if (!isText(panelAddress)) {
     return refuseRemote("the panel does not report its own address, so it cannot be told apart.");
   }
   if (panelAddress === remote.address) {
     return refuseRemote(`the recorded address ${remote.address} is the panel's own.`);
   }
+  return remote;
+};
+
+/**
+ * Check that the remote test server is the one recorded, before any remote
+ * test or sweep writes. It runs {@link assertRemoteRecord} first, and only
+ * ever reads.
+ *
+ * The record must also name a registered server. Dokploy must report the
+ * server in the recorded organization at the recorded address, and the
+ * server's Swarm must list the recorded node.
+ */
+export const assertRemoteTarget = async (input: RemoteCheckInput): Promise<RegisteredRemote> => {
+  const remote = await assertRemoteRecord(input);
+  const { origin } = remote;
+  const apiKey = input.apiKey ?? "";
+  const { serverId, nodeId } = remote;
+  if (serverId === undefined || nodeId === undefined) {
+    return refuseRemote(
+      "the remote record has no Dokploy server id or Swarm node id, which pnpm bootstrap:remote writes when it registers the server.",
+    );
+  }
 
   const query = `serverId=${encodeURIComponent(serverId)}`;
-  const server = await getJson(`${target.origin}/api/server.one?${query}`, apiKey);
+  const server = await getJson(`${origin}/api/server.one?${query}`, apiKey);
   if (field(server, "organizationId") !== remote.organizationId) {
     return refuseRemote("Dokploy reports the server in another organization.");
   }
@@ -239,7 +253,7 @@ export const assertRemoteTarget = async (input: {
     return refuseRemote(`Dokploy reports the server at another address than ${remote.address}.`);
   }
 
-  const nodes = await getJson(`${target.origin}/api/cluster.getNodes?${query}`, apiKey);
+  const nodes = await getJson(`${origin}/api/cluster.getNodes?${query}`, apiKey);
   if (!Array.isArray(nodes) || !nodes.some((node) => field(node, "ID") === nodeId)) {
     return refuseRemote("the server's Swarm does not list the recorded node.");
   }
