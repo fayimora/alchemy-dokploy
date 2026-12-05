@@ -64,7 +64,6 @@ test.provider("keeps a registration whose host cannot be reached, and checks it 
             name: `${TEST_PREFIX}server`,
             ipAddress: HOST,
             sshKeyId: key.sshKeyId,
-            dockerCleanup: true,
           }),
         ]);
       const error = yield* failure(stack.deploy(declare()));
@@ -78,7 +77,7 @@ test.provider("keeps a registration whose host cannot be reached, and checks it 
       const holding = Effect.map(ServerApi.rows(), (rows) =>
         rows.filter((row) => row.description === own.description),
       );
-      // Kept with cleanup off, since the host never passed.
+      // Kept, with cleanup off as every create sends it.
       expect(yield* holding).toEqual([
         expect.objectContaining({
           serverId: own.serverId,

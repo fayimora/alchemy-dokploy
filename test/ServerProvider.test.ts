@@ -1,6 +1,6 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
-import { describe, expect, it } from "@effect/vitest";
+import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
@@ -93,6 +93,13 @@ const stateText = (stack: ScratchStack) =>
 
 const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
 
+// The provider never turns nightly cleanup on: every create and update any
+// test makes sends it off.
+afterEach(() => {
+  const sent = [...fake.bodies("server.create"), ...fake.bodies("server.update")];
+  expect(sent.filter((body) => body.enableDockerCleanup !== false)).toEqual([]);
+});
+
 describe("Server create, update and destroy", () => {
   test.provider("registers with a token, verifies the host, then writes the marker", (stack) =>
     Effect.gen(function* () {
@@ -155,26 +162,7 @@ describe("Server create, update and destroy", () => {
     }),
   );
 
-  test.provider("turns declared nightly cleanup on only once the host passes", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      fake.hosts.set(ADDRESS, bareHost());
-      const error = yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
-      expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified" });
-      expect(fake.bodies("server.create")[0]).toMatchObject({ enableDockerCleanup: false });
-      expect(fake.serverWrites()).toEqual(["server.create"]);
-      expect(fake.servers.get("server1")).toMatchObject({ enableDockerCleanup: false });
-      fake.hosts.set(ADDRESS, readyHost());
-      const server = yield* stack.deploy(declare({ dockerCleanup: true }));
-      expect(server.dockerCleanup).toBe(true);
-      expect(fake.bodies("server.update")).toEqual([
-        expect.objectContaining({ description: markerOf(stack), enableDockerCleanup: true }),
-      ]);
-      expect(fake.servers.get("server1")).toMatchObject({ enableDockerCleanup: true });
-    }),
-  );
-
-  test.provider("renames in place, sending the cleanup flag back as registered", (stack) =>
+  test.provider("renames in place, sending the cleanup flag back as Dokploy holds it", (stack) =>
     Effect.gen(function* () {
       reset();
       yield* stack.deploy(declare());
@@ -205,76 +193,67 @@ describe("Server create, update and destroy", () => {
     expect(fake.cleanupJobs("s1")).toBe(1);
   });
 
-  test.provider(
-    "schedules one cleanup job, and renames with cleanup on only in the dashboard",
-    (stack) =>
-      Effect.gen(function* () {
-        reset();
-        yield* stack.deploy(declare({ dockerCleanup: true }));
-        expect(fake.cleanupJobs("server1")).toBe(1);
-        const error = yield* Effect.flip(
-          stack.deploy(declare({ dockerCleanup: true, name: "alchemy-test-renamed" })),
-        );
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ServerRenameBlocked",
-          serverId: "server1",
-          declaredName: "alchemy-test-renamed",
-        });
-        expect(fake.count("server.update")).toBe(1);
-        expect(fake.cleanupJobs("server1")).toBe(1);
-        // What the error asks: renamed with cleanup off, then on again.
-        fake.switchCleanup("server1", false);
-        fake.servers.get("server1")!.name = "alchemy-test-renamed";
-        fake.switchCleanup("server1", true);
-        const renamed = yield* stack.deploy(
-          declare({ dockerCleanup: true, name: "alchemy-test-renamed" }),
-        );
-        expect(renamed.name).toBe("alchemy-test-renamed");
-        expect(fake.count("server.update")).toBe(1);
-        expect(fake.cleanupJobs("server1")).toBe(1);
-      }),
+  test.provider("leaves cleanup switched on in the dashboard alone, and sends nothing", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.switchCleanup("server1", true);
+      yield* stack.deploy(declare());
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+      expect(fake.servers.get("server1")).toMatchObject({ enableDockerCleanup: true });
+      expect(fake.cleanupJobs("server1")).toBe(1);
+    }),
+  );
+
+  test.provider("renames with cleanup on only in the dashboard, sending nothing", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.switchCleanup("server1", true);
+      const error = yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-renamed" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerRenameBlocked",
+        serverId: "server1",
+        declaredName: "alchemy-test-renamed",
+      });
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+      expect(fake.cleanupJobs("server1")).toBe(1);
+      // What the error asks: renamed with cleanup off, then on again.
+      fake.switchCleanup("server1", false);
+      fake.servers.get("server1")!.name = "alchemy-test-renamed";
+      fake.switchCleanup("server1", true);
+      const renamed = yield* stack.deploy(declare({ name: "alchemy-test-renamed" }));
+      expect(renamed).toMatchObject({ name: "alchemy-test-renamed", dockerCleanup: true });
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+      expect(fake.cleanupJobs("server1")).toBe(1);
+    }),
   );
 
   test.provider(
-    "refuses nightly cleanup switched on in the dashboard, and writes nothing",
+    "writes no marker while cleanup switched on before it is on, and sends it off after",
     (stack) =>
       Effect.gen(function* () {
         reset();
-        yield* stack.deploy(declare());
+        fake.hosts.set(ADDRESS, bareHost());
+        yield* Effect.flip(stack.deploy(declare()));
         fake.switchCleanup("server1", true);
-        for (const props of [{}, { name: "alchemy-test-renamed" }]) {
-          const error = yield* Effect.flip(stack.deploy(declare(props)));
-          expect(error).toMatchObject({
-            _tag: "Dokploy.ServerRegistrationChanged",
-            serverId: "server1",
-            fields: ["dockerCleanup"],
-          });
-        }
+        fake.hosts.set(ADDRESS, readyHost());
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerMarkerBlocked", serverId: "server1" });
+        expect(fake.serverWrites()).toEqual(["server.create"]);
+        expect(fake.servers.get("server1")!.description).toMatch(TOKEN);
+        expect(fake.cleanupJobs("server1")).toBe(1);
+        // What the error asks: off, deploy, then on again.
+        fake.switchCleanup("server1", false);
+        const server = yield* stack.deploy(declare());
+        expect(server).toMatchObject({ markerValue: markerOf(stack), dockerCleanup: false });
+        expect(fake.bodies("server.update")).toEqual([
+          expect.objectContaining({ description: markerOf(stack), enableDockerCleanup: false }),
+        ]);
+        fake.switchCleanup("server1", true);
+        yield* stack.deploy(declare());
         expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
         expect(fake.cleanupJobs("server1")).toBe(1);
-      }),
-  );
-
-  test.provider(
-    "does not turn cleanup on again once the dashboard turned it off after a lost commit",
-    (stack) =>
-      Effect.gen(function* () {
-        reset();
-        once("server.update", appliedThenLost);
-        yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
-        expect(fake.servers.get("server1")).toMatchObject({
-          description: markerOf(stack),
-          enableDockerCleanup: true,
-        });
-        fake.switchCleanup("server1", false);
-        const error = yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ServerRegistrationChanged",
-          fields: ["dockerCleanup"],
-        });
-        expect(fake.count("server.update")).toBe(1);
-        expect(fake.servers.get("server1")).toMatchObject({ enableDockerCleanup: false });
-        expect(fake.cleanupJobs("server1")).toBe(0);
       }),
   );
 
@@ -283,7 +262,6 @@ describe("Server create, update and destroy", () => {
     ["port", 2222],
     ["username", "deploy"],
     ["sshKeyId", "key2"],
-    ["dockerCleanup", true],
   ] as const) {
     test.provider(`refuses a changed ${field} and writes nothing`, (stack) =>
       Effect.gen(function* () {
@@ -330,11 +308,7 @@ describe("Server create, update and destroy", () => {
   }
 
   for (const [title, change, expected] of [
-    [
-      "the cleanup flag",
-      { enableDockerCleanup: true },
-      { _tag: "Dokploy.ServerRegistrationChanged", fields: ["dockerCleanup"] },
-    ],
+    ["the cleanup flag", { enableDockerCleanup: true }, { _tag: "Dokploy.ServerRenameBlocked" }],
     [
       "the address",
       { ipAddress: "198.51.100.7" },
@@ -357,55 +331,6 @@ describe("Server create, update and destroy", () => {
         expect(error).toMatchObject(expected);
         expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
       }),
-    );
-  }
-
-  for (const [title, failing] of [
-    [
-      "Dokploy's scheduler fails after the row is written",
-      (): Intercept => (_body, _url, real) => {
-        fake.scheduler.down = true;
-        const reply = real();
-        fake.scheduler.down = false;
-        return reply;
-      },
-    ],
-    ["the answer of the write is lost", () => appliedThenLost],
-  ] as const) {
-    test.provider(
-      `waits for a cleanup round trip in the dashboard when ${title} turning cleanup on`,
-      (stack) =>
-        Effect.gen(function* () {
-          reset();
-          once("server.update", failing());
-          yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
-          expect(fake.servers.get("server1")).toMatchObject({
-            description: markerOf(stack),
-            enableDockerCleanup: true,
-          });
-          expect((yield* recorded(stack))!.attr).toMatchObject({ cleanupUnconfirmed: true });
-          // The row says on, which does not show the job: no deploy goes on.
-          for (let deploy = 0; deploy < 2; deploy++) {
-            const error = yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
-            expect(error).toMatchObject({ _tag: "Dokploy.ServerCleanupUnconfirmed" });
-          }
-          expect(fake.count("server.update")).toBe(1);
-          // Off in the dashboard, which cancels a job if there is one.
-          fake.switchCleanup("server1", false);
-          const off = yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
-          expect(off).toMatchObject({
-            _tag: "Dokploy.ServerRegistrationChanged",
-            fields: ["dockerCleanup"],
-          });
-          expect(fake.cleanupJobs("server1")).toBe(0);
-          // On again in the dashboard, which schedules one.
-          fake.switchCleanup("server1", true);
-          const server = yield* stack.deploy(declare({ dockerCleanup: true }));
-          expect(server).toMatchObject({ dockerCleanup: true, markerValue: markerOf(stack) });
-          expect((yield* recorded(stack))!.attr.cleanupUnconfirmed).toBeUndefined();
-          expect(fake.count("server.update")).toBe(1);
-          expect(fake.cleanupJobs("server1")).toBe(1);
-        }),
     );
   }
 
@@ -876,7 +801,6 @@ describe("Server props", () => {
     ["ipAddress", "203.0.113.1 "],
     ["port", 0],
     ["username", ""],
-    ["dockerCleanup", "yes"],
     ["sshKeyId", "key 1"],
     ["sshKeyId", "k".repeat(65)],
   ] as const) {
@@ -968,6 +892,16 @@ describe("Server drift detection", () => {
       }),
     );
   }
+
+  test.provider("sees no drift in cleanup switched in the dashboard", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.switchCleanup("server1", true);
+      expect((yield* detect(stack)).resources.Edge?.action).toBe("unchanged");
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+    }),
+  );
 });
 
 describe("Server drift repair", () => {
