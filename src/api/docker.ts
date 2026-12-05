@@ -1273,15 +1273,26 @@ export interface ServiceQuery {
 type ServerPlacement = Extract<Placement, { readonly _tag: "Server" }>;
 
 /**
- * Whether `cluster.getNodes` on the server lists the node recorded for it,
- * read once with no retry. Another machine at the server's address has
- * another node id, so this tells the recorded server from one that took
- * its place. Any failure reads as `false`.
+ * Whether `cluster.getNodes` on the server lists exactly one node, the one
+ * recorded for it, as a ready and active manager, read once with no retry.
+ * Another machine at the server's address has another node id, so this
+ * tells the recorded server from one that took its place. Dokploy answers
+ * with the whole Swarm the server's Docker sees, not the node that
+ * answered (`R/cluster.ts:17-36`, Dokploy v0.31.4), so a Swarm another
+ * manager joined lists the recorded node from either machine and proves
+ * nothing. Any failure reads as `false`.
  */
 const nodeListed = (placement: ServerPlacement) =>
   clusterNodes(placement).pipe(
     Dokploy.Retry.none,
-    Effect.map((nodes) => nodes.some((node) => node.id === placement.nodeId)),
+    Effect.map(
+      ([node, ...others]) =>
+        others.length === 0 &&
+        node?.id === placement.nodeId &&
+        node.role === "manager" &&
+        node.availability === "active" &&
+        node.state === "ready",
+    ),
     Effect.orElseSucceed(() => false),
   );
 
@@ -1299,9 +1310,10 @@ export const BRACKET_BUDGET = "10 seconds";
  * within {@link BRACKET_BUDGET}. Dokploy reads `cluster.getNodes` through
  * Docker's API over SSH and fails when the server cannot be reached, while
  * its CLI reads answer empty (`routers/cluster.ts`, `services/docker.ts`,
- * v0.31.4). So the recorded node listed before and after shows that the
- * empty answers in between came from the server's Docker. `undefined`
- * unless the node is listed both times and everything ends in time. Not
+ * v0.31.4). So the recorded node listed before and after, alone, shows
+ * that the empty answers in between came from the server's Docker.
+ * `undefined` unless the node is listed so both times and everything ends
+ * in time. Not
  * yet seen on a remote server.
  */
 export const bracketed = <A, E, R>(placement: ServerPlacement, reads: Effect.Effect<A, E, R>) =>

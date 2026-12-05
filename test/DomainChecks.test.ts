@@ -1687,7 +1687,11 @@ describe("Domain on a remote server", () => {
     );
 
     /** {@link deletable} with `a1` gone, and the route file read by server and path answering `file`. */
-    const orphaned = (file: Reply, reachable?: Array<boolean>) => {
+    const orphaned = (
+      file: Reply,
+      reachable?: Array<boolean>,
+      extra: Record<string, Route> = {},
+    ) => {
       const asked: Array<string | null> = [];
       const routes = {
         "application.one": notFound("application.one", "Service not found"),
@@ -1695,6 +1699,7 @@ describe("Domain on a remote server", () => {
           asked.push(`${url.searchParams.get("serverId")}:${url.searchParams.get("path")}`);
           return file;
         },
+        ...extra,
       };
       return {
         fake: remoteInstance([], { ...routes, "domain.delete": ok(row()) }, reachable),
@@ -1741,6 +1746,33 @@ describe("Domain on a remote server", () => {
             reason,
             serverId: SERVER,
             appName: APP,
+          });
+        }),
+    );
+
+    it.effect.each([
+      ["both node reads", [2, 2]],
+      ["the node read after the file", [1, 2]],
+    ] as const)(
+      "keeps a domain whose application is gone while its Swarm lists another manager on %s",
+      ([, managers]) =>
+        Effect.gen(function* () {
+          // A manager joined the recorded node's Swarm, and the server's
+          // address may reach it: both machines list the recorded node.
+          const manager = (ID: string) => ({
+            ID,
+            Spec: { Role: "manager", Availability: "active" },
+            Status: { State: "ready" },
+          });
+          const swarm = (count: number) =>
+            ok([manager(NODE), manager("node-second")].slice(0, count));
+          const { fake } = orphaned(text(routeFile(sibling)), undefined, {
+            "cluster.getNodes": inTurn([...managers], swarm),
+          });
+          const error = yield* Effect.flip(destroy(remoteOutput).pipe(provide(fake)));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.DomainRouteRemovalUnconfirmed",
+            reason: "unverified",
           });
         }),
     );

@@ -4249,6 +4249,25 @@ describe("Application on a remote server", () => {
       }),
   );
 
+  it.effect(
+    "takes no proof while the server's Swarm lists another manager on both node reads",
+    () =>
+      Effect.gen(function* () {
+        // The row and the service are gone, and a manager joined the Swarm.
+        const server = remoteDaemon();
+        clear(server);
+        server.nodes.push("node-second");
+        const fake = remoteDokploy(detail({ serverId: SERVER }), server, {
+          "application.one": notFound("application.one", "Service not found"),
+        });
+        expect(yield* destroyTimed(remoteOutput, fake)).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed", nodeId: NODE },
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
   it.effect("proves the service gone when the row vanishes during the drain", () =>
     Effect.gen(function* () {
       let reads = 0;
