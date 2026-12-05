@@ -1555,6 +1555,26 @@ describe("Server destroy", () => {
         }),
     );
   }
+
+  test.provider("names the create token of a registration whose id it never learned", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      once("server.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const { attempt } = (yield* recorded(stack))!.attr;
+      // The lost create's row appears after the search for it.
+      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      const { logger, logged } = recordingLogger();
+      yield* stack.destroy().pipe(Effect.provide(Logger.layer([logger])));
+      expect(fake.servers.has("late")).toBe(true);
+      expect(yield* recorded(stack)).toBeUndefined();
+      expect(
+        logged.filter(
+          (line) => line.includes("Edge") && line.includes(`alchemy-create-attempt/v1/${attempt}`),
+        ),
+      ).not.toEqual([]);
+    }),
+  );
 });
 
 describe("Server drift repair", () => {

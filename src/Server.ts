@@ -1355,6 +1355,11 @@ export const ServerProvider = () =>
         yield* Effect.logInfo(
           `Dokploy server ${recorded.serverId} was kept in Dokploy. Remove it in the dashboard if it is no longer needed.`,
         );
+      } else if (recorded.attempt !== undefined) {
+        // Its create's answer was lost, and the row may have appeared since.
+        yield* Effect.logInfo(
+          `The Dokploy server of ${fqn} was forgotten before its id was known. A server whose description is ${attemptDescription(recorded.attempt)} is that registration, kept in Dokploy: remove it in the dashboard if it is no longer needed.`,
+        );
       }
     }),
   });
