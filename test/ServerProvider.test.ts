@@ -1,6 +1,7 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
+import * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
@@ -286,6 +287,24 @@ describe("Server create, update and destroy", () => {
       }),
     );
   }
+
+  test.provider("fails when the row read back after the write is inactive", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("server.update", (_body, _url, real) => {
+        const reply = real();
+        fake.servers.get("server1")!.serverStatus = "inactive";
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-renamed" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerUnusable",
+        serverId: "server1",
+        reason: "inactive",
+      });
+    }),
+  );
 
   test.provider("fails when the write does not hold a field it sent back", (stack) =>
     Effect.gen(function* () {
@@ -685,6 +704,41 @@ describe("Server props", () => {
         expect(fake.sent.filter((call) => /^(server|cluster)\./.test(call.procedure))).toEqual([]);
       }),
   );
+});
+
+describe("Server drift detection", () => {
+  const detect = (stack: ScratchStack) =>
+    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  for (const [title, change, expected] of [
+    [
+      "an address",
+      { ipAddress: "198.51.100.7" },
+      { _tag: "Dokploy.ServerRegistrationChanged", fields: ["ipAddress"] },
+    ],
+    ["a port", { port: 2222 }, { _tag: "Dokploy.ServerRegistrationChanged", fields: ["port"] }],
+    ["an inactive status", { serverStatus: "inactive" }, { _tag: "Dokploy.ServerUnusable" }],
+    ["a description", { description: "theirs" }, { _tag: "Dokploy.ServerOwnershipChanged" }],
+  ] as const) {
+    test.provider(`fails drift detection on ${title} changed in the dashboard`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        expect((yield* detect(stack)).resources.Edge?.action).toBe("unchanged");
+        Object.assign(fake.servers.get("server1")!, change);
+        const error: any = yield* Effect.flip(detect(stack));
+        expect(error._tag).toBe("DriftResourceError");
+        expect(error.cause).toMatchObject({ ...expected, serverId: "server1" });
+        expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+      }),
+    );
+  }
 });
 
 describe("Server declaration", () => {

@@ -734,9 +734,8 @@ export const ServerProvider = () =>
       const live = yield* readServer(recorded.serverId);
       if (live === undefined) return undefined;
       const expected = workloadMarker(yield* currentOwner(fqn), "created", live.serverId);
-      if (!witnessed(live.description, recorded, expected)) {
-        return yield* new ServerOwnershipChanged({ serverId: live.serverId });
-      }
+      // So drift sees an address, a key or a status changed in the dashboard.
+      yield* checkRow(live, recorded as Registered, expected);
       // The live name, so drift sees a name changed in the dashboard.
       return recorded.nodeId === undefined ? output : { ...recorded, name: live.name };
     }),
@@ -958,6 +957,7 @@ export const ServerProvider = () =>
         }
         const fields = unapplied(after, registration);
         if (fields.length > 0) return yield* new ServerWriteNotApplied({ serverId, fields });
+        yield* checkRow(after, current, expected);
         live = after;
       }
       return toAttributes(live, current, {
