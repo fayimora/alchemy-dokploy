@@ -50,54 +50,60 @@ const removeOwn = (stack: StackName) =>
 // Dokploy does not contact the host when it registers a server, so a
 // registration at an address that cannot resolve is safe on the test
 // instance. Its check then fails over SSH, and the provider keeps the row.
-test.provider("keeps a registration whose host cannot be reached, and checks it again", (stack) =>
-  Effect.gen(function* () {
-    yield* guardResolvedCredentials;
-    // Cleanup starts only once the guard passed, and only for this run's row.
-    yield* Effect.gen(function* () {
-      const keyOf = SshKey("ServerKey", { name: `${TEST_PREFIX}server-key` });
-      const key = yield* stack.deploy(keyOf);
-      const declare = () =>
-        Effect.all([
-          keyOf,
-          Server("Edge", {
-            name: `${TEST_PREFIX}server`,
+test.provider(
+  "keeps a registration whose host cannot be reached, checks it again, and removes it on destroy",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* guardResolvedCredentials;
+      // Cleanup starts only once the guard passed, and only for this run's row.
+      yield* Effect.gen(function* () {
+        const keyOf = SshKey("ServerKey", { name: `${TEST_PREFIX}server-key` });
+        const key = yield* stack.deploy(keyOf);
+        const declare = () =>
+          Effect.all([
+            keyOf,
+            Server("Edge", {
+              name: `${TEST_PREFIX}server`,
+              ipAddress: HOST,
+              sshKeyId: key.sshKeyId,
+            }),
+          ]);
+        const error = yield* failure(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServerNotVerified",
+          reason: "connection",
+          missing: [],
+        });
+        const own = (yield* recordedRegistration(stack))!;
+        expect(own).toBeDefined();
+        const holding = Effect.map(ServerApi.rows(), (rows) =>
+          rows.filter((row) => row.description === own.description),
+        );
+        // Kept, with cleanup off as every create sends it.
+        expect(yield* holding).toEqual([
+          expect.objectContaining({
+            serverId: own.serverId,
             ipAddress: HOST,
-            sshKeyId: key.sshKeyId,
+            serverType: "deploy",
+            enableDockerCleanup: false,
           }),
         ]);
-      const error = yield* failure(stack.deploy(declare()));
-      expect(error).toMatchObject({
-        _tag: "Dokploy.ServerNotVerified",
-        reason: "connection",
-        missing: [],
-      });
-      const own = (yield* recordedRegistration(stack))!;
-      expect(own).toBeDefined();
-      const holding = Effect.map(ServerApi.rows(), (rows) =>
-        rows.filter((row) => row.description === own.description),
-      );
-      // Kept, with cleanup off as every create sends it.
-      expect(yield* holding).toEqual([
-        expect.objectContaining({
+
+        // The next deploy checks the same registration and makes no other.
+        const again = yield* failure(stack.deploy(declare()));
+        expect(again).toMatchObject({
+          _tag: "Dokploy.ServerNotVerified",
           serverId: own.serverId,
-          ipAddress: HOST,
-          serverType: "deploy",
-          enableDockerCleanup: false,
-        }),
-      ]);
+          reason: "connection",
+        });
+        expect((yield* holding).map((row) => row.serverId)).toEqual([own.serverId]);
 
-      // The next deploy checks the same registration and makes no other.
-      const again = yield* failure(stack.deploy(declare()));
-      expect(again).toMatchObject({
-        _tag: "Dokploy.ServerNotVerified",
-        serverId: own.serverId,
-        reason: "connection",
-      });
-      expect((yield* holding).map((row) => row.serverId)).toEqual([own.serverId]);
-
-      yield* removeOwn(stack);
-      expect(yield* holding).toEqual([]);
-    }).pipe(Effect.ensuring(removeOwn(stack).pipe(Effect.ignore)));
-  }),
+        // Nothing is on it and its cleanup is off, so its destroy removes
+        // it. Dokploy's attempt to remove its monitoring from the host fails
+        // at the unresolvable address, and the removal goes on. The key goes
+        // after, since the server names it by a plain id.
+        yield* stack.deploy(keyOf);
+        expect(yield* holding).toEqual([]);
+      }).pipe(Effect.ensuring(removeOwn(stack).pipe(Effect.ignore)));
+    }),
 );

@@ -6,11 +6,21 @@ import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, Config, ConfigProvider, Effect, Exit, Layer, Logger, References } from "effect";
+import {
+  Cause,
+  Config,
+  ConfigProvider,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  References,
+} from "effect";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
-import { Server, ServerProvider, type ServerProps } from "../src/Server.ts";
+import { Server, ServerInstallWaits, ServerProvider, type ServerProps } from "../src/Server.ts";
 import { SshKey, SshKeyProvider } from "../src/SshKey.ts";
 import { refusal } from "./fakeDokploy.ts";
 import {
@@ -23,7 +33,7 @@ import {
   traefik,
   type Intercept,
 } from "./fakeServer.ts";
-import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { diffArgs, inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
@@ -38,6 +48,14 @@ const layer = () =>
     Layer.provide(Layer.mergeAll(SshKeyProvider(), ServerProvider())),
     Layer.provideMerge(Target.layer),
     Layer.provideMerge(fake.layer),
+    // The install's waits, in milliseconds.
+    Layer.provideMerge(
+      Layer.succeed(ServerInstallWaits, {
+        ssh: Duration.millis(30),
+        setup: Duration.millis(200),
+        interval: Duration.millis(5),
+      }),
+    ),
   );
 
 const { test } = Test.make({ providers: layer() as never });
@@ -70,6 +88,13 @@ const appliedThenLost: Intercept = (_body, _url, real) => {
   real();
   return lost;
 };
+
+/** The error the delete of `Edge` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
 
 /** The state row of `Edge`. */
 const recorded = (stack: ScratchStack) =>
@@ -152,7 +177,7 @@ describe("Server create, update and destroy", () => {
     }),
   );
 
-  test.provider("sends nothing on a second deploy, and destroy forgets the row", (stack) =>
+  test.provider("sends nothing on a second deploy, and destroy removes the empty row", (stack) =>
     Effect.gen(function* () {
       reset();
       yield* stack.deploy(declare());
@@ -164,8 +189,20 @@ describe("Server create, update and destroy", () => {
         new Set(["server.all"]),
       );
       yield* stack.destroy();
-      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
-      expect([...fake.servers.keys()]).toEqual(["server1"]);
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update", "server.remove"]);
+      expect([...fake.servers.keys()]).toEqual([]);
+      // Every row Dokploy's removal refuses or deletes with it was read first.
+      const before = fake.sent.map((call) => call.procedure);
+      const removal = before.indexOf("server.remove");
+      for (const read of [
+        "server.getServices",
+        "certificates.all",
+        "network.all",
+        "sandbox.list",
+        "schedule.list",
+      ]) {
+        expect(before.slice(sent, removal)).toContain(read);
+      }
     }),
   );
 
@@ -720,12 +757,16 @@ describe("Server verification", () => {
       fake.hosts.set(ADDRESS, bareHost());
       yield* Effect.flip(stack.deploy(declare()));
       // Dokploy deletes a server's certificates and schedules with it.
-      fake.dependents.set("server1", ["certificate", "schedule"]);
+      fake.hold("server1", "certificate");
+      fake.hold("server1", "schedule");
       fake.hosts.set(ADDRESS, { ...readyHost(), ssh: "connection" });
       const error = yield* Effect.flip(stack.deploy(declare()));
       expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "connection" });
       expect(fake.count("server.remove")).toBe(0);
-      expect(fake.dependents.get("server1")).toEqual(["certificate", "schedule"]);
+      expect(fake.holdings.get("server1")?.map((row) => row.kind)).toEqual([
+        "certificate",
+        "schedule",
+      ]);
     }),
   );
 
@@ -803,7 +844,7 @@ describe("Server verification", () => {
 
 describe("Server props", () => {
   for (const [field, value] of [
-    ["setup", "install"],
+    ["setup", "bootstrap"],
     ["serverId", "s1"],
     ["ipAddress", "203.0.113.1 "],
     ["port", 0],
@@ -908,6 +949,309 @@ describe("Server drift detection", () => {
       fake.switchCleanup("server1", true);
       expect((yield* detect(stack)).resources.Edge?.action).toBe("unchanged");
       expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+    }),
+  );
+});
+
+describe("Server install", () => {
+  const install = (props: Partial<ServerProps> = {}) => declare({ setup: "install", ...props });
+
+  /** Requests to the install script, in order. */
+  const setups = () => fake.count("server.setup");
+
+  test.provider("sets up a bare host once, then verifies it and writes the marker", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      const server = yield* stack.deploy(install());
+      expect(fake.serverWrites()).toEqual(["server.create", "server.setup", "server.update"]);
+      expect(server).toMatchObject({ serverId: "server1", nodeId: "node-1" });
+      // A verified registration is never set up again.
+      fake.hosts.set(ADDRESS, bareHost());
+      yield* Effect.flip(stack.deploy(install({ name: "alchemy-test-renamed" })));
+      expect(setups()).toBe(1);
+    }),
+  );
+
+  test.provider("sends no setup to a host that is already set up", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(install());
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+      expect((yield* recorded(stack))!.attr.setupSent).toBeUndefined();
+    }),
+  );
+
+  test.provider("sends no setup when setup is verify, the default", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      for (const props of [{}, { setup: "verify" as const }]) {
+        const error = yield* Effect.flip(stack.deploy(declare(props)));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "requirements" });
+        expect(error).not.toHaveProperty("setup");
+      }
+      expect(setups()).toBe(0);
+    }),
+  );
+
+  test.provider("never sends the script again after a run that left the host unset", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      // As for a user without passwordless sudo: the row still ends `done`.
+      fake.hosts.set(ADDRESS, { ...bareHost(), install: "stops" });
+      for (let run = 0; run < 2; run++) {
+        const error = yield* Effect.flip(stack.deploy(install()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServerNotVerified",
+          reason: "requirements",
+          setup: "sent",
+        });
+      }
+      expect(setups()).toBe(1);
+      expect(fake.setupRows.get("server1")?.map((row) => row.status)).toEqual(["done"]);
+      // Set up by hand, the host verifies with no second run.
+      fake.hosts.set(ADDRESS, readyHost());
+      yield* stack.deploy(install());
+      expect(setups()).toBe(1);
+    }),
+  );
+
+  test.provider("waits for the setup row to end when the answer to the setup is lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      // The answer is lost while the script still runs; it ends two reads later.
+      once("server.setup", () => {
+        fake.setupRows.set("server1", [{ deploymentId: "ours", status: "running" }]);
+        let reads = 0;
+        fake.serverIntercepts["deployment.allByServer"] = (_body, _url, real) => {
+          if (++reads === 2) {
+            fake.setupRows.set("server1", [{ deploymentId: "ours", status: "done" }]);
+            fake.hosts.set(ADDRESS, readyHost());
+          }
+          return real();
+        };
+        return lost;
+      });
+      yield* stack.deploy(install());
+      expect(setups()).toBe(1);
+      expect((yield* recorded(stack))!.attr).toMatchObject({ nodeId: "node-1" });
+    }),
+  );
+
+  test.provider("sends the script again only after Dokploy refused it before it ran", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      once("server.setup", () => refusal("server.setup", 400, "Server not ready"));
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect((yield* recorded(stack))!.attr.setupSent).toBeUndefined();
+      yield* stack.deploy(install());
+      expect(setups()).toBe(2);
+      expect(fake.setupRows.get("server1")).toHaveLength(1);
+    }),
+  );
+
+  test.provider("waits on a setup another writer started, and starts none", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      once("server.create", (_body, _url, real) => {
+        const reply = real();
+        fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "running" }]);
+        return reply;
+      });
+      let reads = 0;
+      fake.serverIntercepts["deployment.allByServer"] = (_body, _url, real) => {
+        if (++reads === 3) {
+          fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "done" }]);
+          fake.hosts.set(ADDRESS, readyHost());
+        }
+        return real();
+      };
+      yield* stack.deploy(install());
+      expect(setups()).toBe(0);
+      expect((yield* recorded(stack))!.attr.setupSent).toBeUndefined();
+    }),
+  );
+
+  test.provider("fails without a second setup while one stays running", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      once("server.create", (_body, _url, real) => {
+        const reply = real();
+        fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "running" }]);
+        return reply;
+      });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", setup: "running" });
+      expect(setups()).toBe(0);
+    }),
+  );
+
+  test.provider("waits for the host to answer SSH before it checks it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      once("server.validate", () =>
+        refusal("server.validate", 400, "SSH connection error: connect ECONNREFUSED"),
+      );
+      yield* stack.deploy(install());
+      expect(setups()).toBe(1);
+      expect(fake.count("server.validate")).toBe(3);
+    }),
+  );
+
+  test.provider("sends no setup to a host that never answers SSH", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, { ...bareHost(), ssh: "connection" });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "connection" });
+      expect(setups()).toBe(0);
+    }),
+  );
+
+  test.provider("sends no setup to a host Dokploy's check passes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      // Set up, and in a Swarm of two: the script cannot change that.
+      fake.hosts.set(ADDRESS, { ...readyHost(), nodes: [node("node-1"), node("node-2")] });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified" });
+      expect(setups()).toBe(0);
+    }),
+  );
+
+  test.provider("sends no setup to a server that once verified", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(install());
+      fake.hosts.set(ADDRESS, bareHost());
+      yield* Effect.flip(stack.deploy(install({ name: "alchemy-test-renamed" })));
+      expect(setups()).toBe(0);
+    }),
+  );
+});
+
+describe("Server unregister", () => {
+  test.provider("removes a registration that never verified", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      yield* Effect.flip(stack.deploy(declare()));
+      yield* stack.destroy();
+      expect(fake.serverWrites()).toEqual(["server.create", "server.remove"]);
+      expect([...fake.servers.keys()]).toEqual([]);
+    }),
+  );
+
+  for (const kind of [
+    "application",
+    "compose",
+    "postgres",
+    "certificate",
+    "network",
+    "sandbox",
+    "schedule",
+  ]) {
+    test.provider(
+      `keeps the server while a ${kind} is on it, and removes it once none is`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          yield* stack.deploy(declare());
+          if (kind === "application") fake.addApplication("app1", { serverId: "server1" });
+          else fake.hold("server1", kind);
+          const error = yield* destroyFailure(stack);
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ServerNotEmpty",
+            serverId: "server1",
+            held: [
+              expect.objectContaining({ kind, id: kind === "application" ? "app1" : `${kind}1` }),
+            ],
+            dockerCleanup: false,
+          });
+          expect(fake.count("server.remove")).toBe(0);
+          fake.applications.clear();
+          fake.holdings.clear();
+          yield* stack.destroy();
+          expect([...fake.servers.keys()]).toEqual([]);
+        }),
+    );
+  }
+
+  test.provider("keeps the server while its Docker cleanup is on", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.switchCleanup("server1", true);
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerNotEmpty",
+        held: [],
+        dockerCleanup: true,
+      });
+      expect(fake.count("server.remove")).toBe(0);
+      expect(String(error.message)).toContain("Docker cleanup");
+    }),
+  );
+
+  test.provider("removes nothing with an API key that cannot list every server", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.serviceState.role = "member";
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.ReferenceInventoryIncomplete" });
+      expect(fake.count("server.remove")).toBe(0);
+    }),
+  );
+
+  test.provider("removes nothing once another writer took the row", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.servers.get("server1")!.description = "theirs";
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerOwnershipChanged", serverId: "server1" });
+      expect(fake.count("server.remove")).toBe(0);
+    }),
+  );
+
+  test.provider("forgets a row already gone", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.servers.delete("server1");
+      yield* stack.destroy();
+      expect(fake.count("server.remove")).toBe(0);
+    }),
+  );
+
+  test.provider("confirms a removal whose answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("server.remove", appliedThenLost);
+      yield* stack.destroy();
+      expect(fake.count("server.remove")).toBe(1);
+      expect([...fake.servers.keys()]).toEqual([]);
+    }),
+  );
+
+  test.provider("fails when the row is still listed after its removal", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      once("server.remove", () => ok(true));
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerRemoveUnconfirmed", serverId: "server1" });
+      yield* stack.destroy();
+      expect(fake.count("server.remove")).toBe(2);
     }),
   );
 });
@@ -1117,6 +1461,38 @@ describe("Server lookup", () => {
       fake.hosts.set(ADDRESS, { ...readyHost(), nodes: [] });
       const error = yield* Effect.flip(lookup("s1"));
       expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", missing: ["node"] });
+    }),
+  );
+});
+
+describe("Server install where state cannot record it", () => {
+  it.effect("sends no setup, and fails asking for a deploy", () =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      const attempt = "00000000-0000-4000-8000-000000000001";
+      fake.addServer("s1", { description: `alchemy-create-attempt/v1/${attempt}` });
+      const props = { name: "alchemy-test-s1", ipAddress: ADDRESS, sshKeyId: "key1" };
+      const output = {
+        ...props,
+        attempt,
+        serverId: "s1",
+        port: 22,
+        username: "root",
+        target: stamp,
+      };
+      // No state row: nothing can record the setup before it is sent.
+      const error = yield* run(
+        Effect.flatMap(hooks, (provider) =>
+          provider.reconcile({
+            ...diffArgs(output, { ...props, setup: "install" }),
+            bindings: [],
+            session: undefined as never,
+          }),
+        ),
+      ).pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerRepairNeedsDeploy", step: "setup" });
+      expect(fake.count("server.setup")).toBe(0);
     }),
   );
 });
