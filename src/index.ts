@@ -82,7 +82,7 @@ export {
   type ApiError,
 } from "./api/errors.ts";
 export { TagAlreadyAssigned, TagNameTaken, TagNotFound } from "./api/tag.ts";
-export { ProjectNotFound } from "./api/project.ts";
+export { ProjectNotFound, ProjectOfAnotherOrganization } from "./api/project.ts";
 export {
   DefaultEnvironmentProtected,
   EnvironmentNameReserved,
@@ -131,6 +131,7 @@ export {
   ApplicationAdoptionWithdrawn,
   ApplicationAdoptionWouldDropEnvKeys,
   ApplicationConnectionNotConfigured,
+  ApplicationCreateUnrecorded,
   ApplicationDeleteUnconfirmed,
   ApplicationIdChanged,
   ApplicationInvalidProps,
@@ -148,6 +149,7 @@ export {
   ApplicationRepairNeedsDeploy,
   ApplicationReplacementRefused,
   ApplicationServerSourceUnsupported,
+  ApplicationServiceNotOwned,
   ApplicationServiceRemovalUnconfirmed,
   ApplicationSingleNodeRequired,
   ApplicationSourceChanged,
@@ -194,7 +196,12 @@ export {
 } from "./internal/Connect.ts";
 export { ServiceBindingRefused } from "./internal/ServiceBindings.ts";
 export { PortCreateFailed, PortNotFound } from "./api/port.ts";
-export { RolloutUnverifiable, ServiceOwnershipUnclear, ServiceUnverifiable } from "./api/docker.ts";
+export {
+  DockerReadMisplaced,
+  RolloutUnverifiable,
+  ServiceOwnershipUnclear,
+  ServiceUnverifiable,
+} from "./api/docker.ts";
 export { PortConflict } from "./internal/Ports.ts";
 export {
   DeploymentAmbiguous,
@@ -212,6 +219,7 @@ export { TargetMismatch, UntestedDokployVersion } from "./internal/Target.ts";
 export {
   Domain,
   DomainAdoptionWithdrawn,
+  DomainApplicationMoved,
   DomainConflict,
   DomainIdChanged,
   DomainManagedElsewhere,
@@ -232,6 +240,7 @@ export {
   type DomainProps,
 } from "./Domain.ts";
 export { DomainNotFound, DomainNotPermitted } from "./api/domain.ts";
+export { TraefikFileNotRead } from "./api/settings.ts";
 export {
   Postgres,
   type PostgresAttributes,
@@ -269,7 +278,7 @@ export {
   type DestinationAttributes,
   type DestinationLookup,
 } from "./Destination.ts";
-export { DestinationNotFound } from "./api/destination.ts";
+export { DestinationInputRefused, DestinationNotFound } from "./api/destination.ts";
 export {
   Backup,
   BackupCreateUnconfirmed,
@@ -422,7 +431,12 @@ export {
   type NetworkAttributes,
   type NetworkProps,
 } from "./Network.ts";
-export { NetworkInUse, NetworkNameTaken, NetworkNotFound } from "./api/network.ts";
+export {
+  DockerNetworkMissing,
+  NetworkInUse,
+  NetworkNameTaken,
+  NetworkNotFound,
+} from "./api/network.ts";
 export {
   SshKey,
   SshKeyCreateUnconfirmed,
@@ -447,11 +461,13 @@ export {
   ServerChangeRefused,
   ServerCreateUnconfirmed,
   ServerInvalidProps,
+  ServerMarkerBlocked,
   ServerNodeChanged,
   ServerNotVerified,
   ServerOwnershipAmbiguous,
   ServerOwnershipChanged,
   ServerRegistrationChanged,
+  ServerRenameBlocked,
   ServerRenameUnsupported,
   ServerRepairNeedsDeploy,
   ServerSetupFailed,
@@ -468,6 +484,7 @@ export {
 } from "./Server.ts";
 export {
   ServerAccessDenied,
+  ServerCreateRefused,
   ServerHasServices,
   ServerInputRefused,
   ServerNotFound,
@@ -497,6 +514,7 @@ export {
   type CertificateProps,
 } from "./Certificate.ts";
 export { CertificateInputRefused, CertificateNotFound } from "./api/certificate.ts";
+export { PreviewDomainUnlinked } from "./internal/CertificateCoverage.ts";
 export {
   Notification,
   NotificationCreateUnconfirmed,
@@ -588,6 +606,7 @@ export {
   type OrganizationProps,
 } from "./Organization.ts";
 export {
+  InvitationNotFound,
   OrganizationIsCredentialScope,
   OrganizationNotFound,
   OrganizationNotJoined,
@@ -611,7 +630,7 @@ export {
   type ApiKeyProps,
   type ApiKeyRateLimit,
 } from "./ApiKey.ts";
-export { ApiKeyOfAnotherUser, NotAMember } from "./api/user.ts";
+export { AccountExists, ApiKeyNotFound, ApiKeyOfAnotherUser, NotAMember } from "./api/user.ts";
 export {
   Member,
   MemberAccountExists,
@@ -676,7 +695,7 @@ export {
   type AiProviderAttributes,
   type AiProviderProps,
 } from "./AiProvider.ts";
-export { AiProviderUrlNotAllowed } from "./api/ai.ts";
+export { AiProviderNotFound, AiProviderUrlNotAllowed } from "./api/ai.ts";
 export {
   AiProviderAllowlist,
   AiProviderAllowlistUnsupported,
@@ -737,7 +756,7 @@ export {
   type DnsProviderType,
   type OvhEndpoint,
 } from "./DnsProvider.ts";
-export { DnsProviderOfAnotherOrganization } from "./api/dnsProvider.ts";
+export { DnsProviderNotFound, DnsProviderOfAnotherOrganization } from "./api/dnsProvider.ts";
 export {
   VaultInventoryIncomplete,
   VaultProvider,
@@ -761,7 +780,11 @@ export {
   type VaultProviderProps,
   type VaultUser,
 } from "./VaultProvider.ts";
-export { VaultAssignmentRefused, VaultProviderOfAnotherOrganization } from "./api/vaultProvider.ts";
+export {
+  VaultAssignmentRefused,
+  VaultProviderNotFound,
+  VaultProviderOfAnotherOrganization,
+} from "./api/vaultProvider.ts";
 export {
   TelemetryAgentsNotReapplied,
   TelemetryFieldsMissing,
@@ -784,4 +807,7 @@ export {
   type TelemetrySignal,
   type TelemetryType,
 } from "./TelemetryProvider.ts";
-export { TelemetryProviderOfAnotherOrganization } from "./api/telemetryProvider.ts";
+export {
+  TelemetryProviderNotFound,
+  TelemetryProviderOfAnotherOrganization,
+} from "./api/telemetryProvider.ts";
