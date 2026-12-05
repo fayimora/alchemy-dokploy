@@ -113,7 +113,7 @@ security.delete	POST	deleteSecurity	resource-lifecycle	yes	Delete entry/middlewa
 security.update	POST	updateSecurity	resource-lifecycle	yes	Replace credentials/middleware. `apps/dokploy/server/api/routers/security.ts:59`	missing
 deployment.all	GET	listDeployments	action	yes	Observe application rollout history. `apps/dokploy/server/api/routers/deployment.ts:46`	tested
 deployment.allByCompose	GET	listDeploymentsByCompose	action	yes	Observe Compose rollout history. `apps/dokploy/server/api/routers/deployment.ts:55`	tested
-deployment.allByServer	GET	listDeploymentsByServer	internal	yes	Server maintenance history, not service deploy waiter. `apps/dokploy/server/api/routers/deployment.ts:63`	missing
+deployment.allByServer	GET	listDeploymentsByServer	internal	yes	Server maintenance history, not service deploy waiter. `apps/dokploy/server/api/routers/deployment.ts:63`	implemented
 deployment.allCentralized	GET	listDeploymentsCentralized	internal	yes	Dashboard cross-service aggregate, no stable per-resource selector. `apps/dokploy/server/api/routers/deployment.ts:75`	missing
 deployment.queueList	GET	getDeploymentQueueList	action	yes	Inspect transient deployment work. `apps/dokploy/server/api/routers/deployment.ts:89`	tested
 deployment.allByType	GET	listDeploymentsByType	action	yes	Observe selected service/job history. `apps/dokploy/server/api/routers/deployment.ts:148`	tested
@@ -158,7 +158,7 @@ projectExportImport.import	POST	importProjectExportImport	action	no	Create proje
 sandbox.templates	GET	getSandboxTemplates	internal	no	Static image preset discovery, not mutable inventory. `apps/dokploy/server/api/routers/sandbox.ts:33`	missing
 sandbox.create	POST	createSandbox	resource-lifecycle	no	Start sandbox and save row. `apps/dokploy/server/api/routers/sandbox.ts:40`	missing
 sandbox.one	GET	getSandbox	resource-lifecycle	no	Get sanitized sandbox. `apps/dokploy/server/api/routers/sandbox.ts:77`	missing
-sandbox.list	GET	listSandboxes	resource-lifecycle	no	List org sandboxes, optional server selector. `apps/dokploy/server/api/routers/sandbox.ts:84`	missing
+sandbox.list	GET	listSandboxes	resource-lifecycle	no	List org sandboxes, optional server selector. `apps/dokploy/server/api/routers/sandbox.ts:84`	implemented
 sandbox.exec	POST	execSandbox	binding	no	Run code inside sandbox. `apps/dokploy/server/api/routers/sandbox.ts:105`	missing
 sandbox.writeFile	POST	writeSandboxFile	binding	no	Write sandbox file. `apps/dokploy/server/api/routers/sandbox.ts:124`	missing
 sandbox.readFile	GET	readSandboxFile	binding	no	Read sandbox file. `apps/dokploy/server/api/routers/sandbox.ts:135`	missing
@@ -334,13 +334,13 @@ server.connectFailure	GET	getServerConnectFailure	internal	no	Onboarding error f
 server.setupLog	GET	setupServerLog	action	no	Read setup status and log (`apps/dokploy/server/api/routers/server.ts:202`).	missing
 server.one	GET	getServer	resource-lifecycle	yes	Read redacted host (`apps/dokploy/server/api/routers/server.ts:222`).	implemented
 server.getDefaultCommand	GET	getServerDefaultCommand	internal	yes	Setup script preview (`apps/dokploy/server/api/routers/server.ts:243`).	missing
-server.getServices	GET	getServerServices	internal	yes	Inventory services; deletion preflight (`apps/dokploy/server/api/routers/server.ts:250`).	missing
+server.getServices	GET	getServerServices	internal	yes	Inventory services; deletion preflight (`apps/dokploy/server/api/routers/server.ts:250`).	implemented
 server.all	GET	listServers	resource-lifecycle	yes	List visible hosts (`apps/dokploy/server/api/routers/server.ts:285`).	tested
 server.allForPermissions	GET	listServersForPermissions	internal	yes	Licensed permission picker (`apps/dokploy/server/api/routers/server.ts:307`).	missing
 server.count	GET	countServers	internal	yes	Host count for UI (`apps/dokploy/server/api/routers/server.ts:330`).	missing
 server.withSSHKey	GET	getServerWithSSHKey	internal	yes	Connection-target selector (`apps/dokploy/server/api/routers/server.ts:342`).	missing
 server.buildServers	GET	buildServers	internal	yes	Build host selector (`apps/dokploy/server/api/routers/server.ts:365`).	missing
-server.setup	POST	setupServer	action	yes	Install host requirements; verify setup log (`apps/dokploy/server/api/routers/server.ts:388`).	missing
+server.setup	POST	setupServer	action	yes	Install host requirements; verify setup log (`apps/dokploy/server/api/routers/server.ts:388`).	implemented
 server.validate	GET	validateServer	action	yes	Probe installed requirements (`apps/dokploy/server/api/routers/server.ts:444`).	tested
 server.security	GET	getServerSecurity	internal	yes	Inspect host hardening (`apps/dokploy/server/api/routers/server.ts:496`).	missing
 server.setupMonitoring	POST	setupServerMonitoring	binding	yes	Write collector config and install (`apps/dokploy/server/api/routers/server.ts:546`).	missing
