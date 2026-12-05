@@ -827,6 +827,31 @@ describe("the drain of an application", () => {
     }),
   );
 
+  it.live("deletes only the service the recorded service id names", () =>
+    Effect.gen(function* () {
+      const owned = ownedService(APP_NAME, "app1");
+      const actual = (owned.body as { ID: string }).ID;
+      const placement = { _tag: "Server", serverId: SERVER, nodeId: "node-1" } as const;
+      for (const [serviceId, deletes] of [
+        ["prior-service", 0],
+        [actual, 1],
+      ] as const) {
+        const fake = fakeInstance();
+        fake.state.rows.get("app1")!.serverId = SERVER;
+        fake.state.services.set(APP_NAME, owned);
+        const result = yield* Effect.result(
+          run(fake, removeApplication({ ...listed, serverId: SERVER, serviceId }, placement)).pipe(
+            Effect.timeout("200 millis"),
+          ),
+        );
+        if (deletes === 0) {
+          expect(result).toMatchObject({ failure: { _tag: "ServiceUnverified" } });
+        }
+        expect(fake.count("application.delete")).toBe(deletes);
+      }
+    }),
+  );
+
   it.live("fails at once on a Swarm service another workload owns", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();

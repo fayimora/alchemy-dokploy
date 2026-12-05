@@ -416,6 +416,7 @@ test.provider(
               appName: web.appName,
               environmentId: web.environmentId,
               serverId: remote.serverId,
+              ...(web.serviceId === undefined ? {} : { serviceId: web.serviceId }),
             },
             placement,
           );

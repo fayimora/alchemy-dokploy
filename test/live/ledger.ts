@@ -644,9 +644,11 @@ const applicationNow = (applicationId: string) =>
 /**
  * Fail unless the application's Swarm service, resolved where `placement`
  * says it runs, is absent or its own: named for it and labelled with its
- * id, also when found by a recorded `serviceId`. One another workload
- * owns fails with `ServiceOwnershipUnclear`, and one that could not be
- * checked with {@link ServiceUnverified}.
+ * id, and, when a `serviceId` was recorded, that exact service. One
+ * another workload owns fails with `ServiceOwnershipUnclear`, and one
+ * that could not be checked, or found under another id than the recorded
+ * one, as a service made again from the same row is, with
+ * {@link ServiceUnverified}.
  */
 const serviceAbsentOrOwned = (
   application: {
@@ -670,7 +672,16 @@ const serviceAbsentOrOwned = (
         ? Effect.fail(
             new ServiceUnverified({ row: application.applicationId, reason: resolved.reason }),
           )
-        : Effect.void,
+        : resolved._tag === "Found" &&
+            application.serviceId !== undefined &&
+            resolved.service.id !== application.serviceId
+          ? Effect.fail(
+              new ServiceUnverified({
+                row: application.applicationId,
+                reason: `the service of its name is ${resolved.service.id}, not the recorded ${application.serviceId}`,
+              }),
+            )
+          : Effect.void,
     ),
   );
 
@@ -683,7 +694,8 @@ const serviceAbsentOrOwned = (
  * then runs anywhere else, or is in another environment or under another
  * app name than `application` names, as a change during the drain leaves
  * it, fails as {@link stillPlanned} decides, before the delete. So does a
- * service of its name that is not shown absent or its own there
+ * service of its name that is not shown absent or its own there, or that
+ * is not the service `serviceId` records when one is given
  * ({@link serviceAbsentOrOwned}), since Dokploy's delete removes the
  * service of that name whoever owns it
  * (`apps/dokploy/server/api/routers/application.ts:397`).
