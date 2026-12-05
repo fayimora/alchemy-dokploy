@@ -823,6 +823,42 @@ export class ApplicationCreateUnrecorded extends Data.TaggedError(
 }
 
 /**
+ * A create on a remote server where state cannot record the server and
+ * the Swarm node checked for it before it is sent, as in drift repair,
+ * whose row is not in flight: a create whose answer is lost could not be
+ * recovered on that machine alone. Nothing was created.
+ */
+export class ApplicationRepairNeedsDeploy extends Data.TaggedError(
+  "Dokploy.ApplicationRepairNeedsDeploy",
+)<{
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Drift repair does not create a Dokploy application on server ${this.serverId}: state cannot record the server and its Swarm node before the create is sent. Nothing was created. Run a deploy, which records them first.`;
+  }
+}
+
+/**
+ * State records the application on a remote server with one Swarm node,
+ * and the server now reports another, so its address may reach another
+ * machine while the application still runs on the old one. It is not
+ * created again there. Nothing was created.
+ */
+export class ApplicationNodeChanged extends Data.TaggedError("Dokploy.ApplicationNodeChanged")<{
+  /** The application state records. */
+  readonly applicationId: string;
+  readonly serverId: string;
+  /** The node state records for the application. */
+  readonly recordedNodeId: string;
+  /** The node the server reports now. */
+  readonly nodeId: string;
+}> {
+  override get message() {
+    return `State records Dokploy application ${this.applicationId} on server ${this.serverId} with Swarm node ${this.recordedNodeId}, but the server now reports node ${this.nodeId}, so the application was not created again: the server's address may now reach another machine, and the old one may still run it. Nothing was created. Check the machine that ran node ${this.recordedNodeId} and remove the application there if it still runs, then run an ordinary deploy, not a drift repair.`;
+  }
+}
+
+/**
  * A Git source on a remote server, which this provider does not deploy
  * yet: it deploys only Docker images to a server. Nothing was written.
  */
@@ -3325,7 +3361,30 @@ export const ApplicationProvider = () =>
           placement._tag === "Server"
             ? { serverId: placement.serverId, nodeId: placement.nodeId }
             : undefined;
-        if (intent !== undefined) yield* recordCreateIntent(fqn, TYPE, instanceId, intent);
+        if (intent !== undefined) {
+          // Drift repair hands reconcile no output, but its row still
+          // records the node the application ran on, which a create on
+          // another machine would replace.
+          const recorded = (yield* stateRow(fqn, TYPE))?.attr as
+            | Partial<ApplicationAttributes>
+            | undefined;
+          if (
+            recorded?.serverId === intent.serverId &&
+            typeof recorded.applicationId === "string" &&
+            typeof recorded.nodeId === "string" &&
+            recorded.nodeId !== intent.nodeId
+          ) {
+            return yield* new ApplicationNodeChanged({
+              applicationId: recorded.applicationId,
+              serverId: intent.serverId,
+              recordedNodeId: recorded.nodeId,
+              nodeId: intent.nodeId,
+            });
+          }
+          if (!(yield* recordCreateIntent(fqn, TYPE, instanceId, intent))) {
+            return yield* new ApplicationRepairNeedsDeploy({ serverId: intent.serverId });
+          }
+        }
         yield* target.assertWritable;
         const createdId = yield* ApplicationApi.create({
           name: news.name ?? base,

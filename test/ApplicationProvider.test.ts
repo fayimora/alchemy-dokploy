@@ -3802,6 +3802,11 @@ const emptyEnvironment = {
 };
 
 describe("Application on a remote server", () => {
+  /** The engine's row while a create of {@link remoteProps} runs, before its answer. */
+  const creatingRow = {
+    Res: { ...engineRow(output), status: "creating", props: remoteProps, attr: undefined },
+  };
+
   it.effect("writes nothing for an unchanged app, and records the server's node", () =>
     Effect.gen(function* () {
       const fake = remoteDokploy();
@@ -3844,7 +3849,7 @@ describe("Application on a remote server", () => {
         reconcile(undefined, {
           ...remoteProps,
           rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
-        }).pipe(provide(fake)),
+        }).pipe(provide(fake, creatingRow)),
       );
       expect(error._tag).toMatch(/^Dokploy\.Deployment/);
       expect(fake.bodies["application.create"]).toEqual([
@@ -4560,7 +4565,9 @@ describe("Application on a remote server", () => {
           };
         },
       });
-      const error = yield* Effect.flip(reconcile(undefined, remoteProps).pipe(provide(fake)));
+      const error = yield* Effect.flip(
+        reconcile(undefined, remoteProps).pipe(provide(fake, creatingRow)),
+      );
       expect(error).toMatchObject({
         _tag: "Dokploy.WorkloadServerUnusable",
         reason: "node-changed",
@@ -4568,6 +4575,55 @@ describe("Application on a remote server", () => {
       expect(written(fake.calls)).toEqual({ "application.create": 1 });
     }),
   );
+
+  describe("drift repair of an app gone from its server", () => {
+    /** The engine's terminal row for {@link remoteOutput}, which drift repair leaves as it is. */
+    const settled = { Res: { ...engineRow(remoteOutput), status: "created", props: remoteProps } };
+    /** {@link remoteDokploy} with the app gone and the server reporting `node`. */
+    const gone = (node: string) => {
+      const server = remoteDaemon();
+      server.nodes.splice(0, server.nodes.length, node);
+      return remoteDokploy(detail({ serverId: SERVER }), server, {
+        ...emptyEnvironment,
+        "application.one": notFound("application.one", "Service not found"),
+        "application.create": ok(detail({ serverId: SERVER, ports: [] })),
+      });
+    };
+
+    it.effect("creates nothing once the server reports another node than state records", () =>
+      Effect.gen(function* () {
+        const fake = gone("node-other");
+        const error = yield* Effect.flip(
+          reconcile(undefined, remoteProps).pipe(provide(fake, settled)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationNodeChanged",
+          applicationId: "a1",
+          serverId: SERVER,
+          recordedNodeId: NODE,
+          nodeId: "node-other",
+        });
+        expect(error.message).toContain("ordinary deploy");
+        expect(written(fake.calls)).toEqual({});
+      }),
+    );
+
+    it.effect("creates nothing on the same node, where state cannot record the create first", () =>
+      Effect.gen(function* () {
+        for (const rows of [settled, {}]) {
+          const fake = gone(NODE);
+          const error = yield* Effect.flip(
+            reconcile(undefined, remoteProps).pipe(provide(fake, rows)),
+          );
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ApplicationRepairNeedsDeploy",
+            serverId: SERVER,
+          });
+          expect(written(fake.calls)).toEqual({});
+        }
+      }),
+    );
+  });
 
   it.effect("records no app whose create answered with a row on another server", () =>
     Effect.gen(function* () {
