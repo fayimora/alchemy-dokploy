@@ -73,11 +73,15 @@ export const ComposeDomainRow = Schema.Struct({
 });
 export type ComposeDomainRow = typeof ComposeDomainRow.Type;
 
-/** A route as `domain.byApplicationId` lists it, narrowed to what a conflict check reads. */
+/**
+ * A route as `domain.byApplicationId` lists it, narrowed to what a
+ * conflict check reads, and the key of its Traefik routers.
+ */
 export const DomainRoute = Schema.Struct({
   domainId: Schema.String,
   host: Schema.String,
   path: Schema.NullOr(Schema.String),
+  uniqueConfigKey: Schema.optional(Schema.Number),
 });
 export type DomainRoute = typeof DomainRoute.Type;
 

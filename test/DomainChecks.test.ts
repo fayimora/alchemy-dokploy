@@ -13,6 +13,7 @@ import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
 import { ConfigProvider, Effect, Layer } from "effect";
+import { stringify } from "yaml";
 import {
   canonicalHost,
   canonicalPath,
@@ -25,7 +26,7 @@ import {
 } from "../src/Domain.ts";
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
-import { fixtureReply, refusal } from "./fakeDokploy.ts";
+import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { ok, recordingDokploy, stamp, type Route } from "./recordingDokploy.ts";
 
 /** The application `a1` on the Dokploy host, as a domain write reads it. */
@@ -1007,127 +1008,195 @@ describe("Domain certificate revision", () => {
 
 describe("Domain on a remote server", () => {
   const SERVER = "srv-1";
+  const NODE = "node-remote";
   const APP = "web-abc123";
+  const OTHER = "alchemy-test-b.invalid";
   const remote = { applicationId: "a1", appName: APP, serverId: SERVER };
+  const remoteOutput: DomainAttributes = {
+    ...output,
+    routeFile: { serverId: SERVER, nodeId: NODE, appName: APP, uniqueConfigKey: 31 },
+  };
 
-  /** The application's route file on the server, routing `host` as domain key 31 does. */
-  const routeFile = (host = props.host, port = 80) =>
-    [
-      "http:",
-      "  routers:",
-      `    ${APP}-router-31:`,
-      `      rule: Host(\`${host}\`)`,
-      `      service: ${APP}-service-31`,
-      "      middlewares: []",
-      "      entryPoints:",
-      "        - web",
-      "  services:",
-      `    ${APP}-service-31:`,
-      "      loadBalancer:",
-      "        servers:",
-      `          - url: http://${APP}:${port}`,
-      "        passHostHeader: true",
-      "",
-    ].join("\n");
+  /** A domain in a route file: its key, host and port. */
+  interface Routed {
+    readonly key: number;
+    readonly host: string;
+    readonly port?: number;
+  }
 
-  /** A fake Dokploy where `a1` runs on the server and its route file reads `file`. */
-  const remoteInstance = (file: string | null, routes: Record<string, Route> = {}) =>
+  /** The application's route file on the server, routing each of `domains` as Dokploy writes it. */
+  const routeFile = (...domains: ReadonlyArray<Routed>) =>
+    stringify({
+      http: {
+        routers: Object.fromEntries(
+          domains.map(({ key, host }) => [
+            `${APP}-router-${key}`,
+            {
+              rule: `Host(\`${host}\`)`,
+              service: `${APP}-service-${key}`,
+              middlewares: [],
+              entryPoints: ["web"],
+            },
+          ]),
+        ),
+        services: Object.fromEntries(
+          domains.map(({ key, port = 80 }) => [
+            `${APP}-service-${key}`,
+            { loadBalancer: { servers: [{ url: `http://${APP}:${port}` }], passHostHeader: true } },
+          ]),
+        ),
+      },
+    });
+  const own: Routed = { key: 31, host: props.host };
+  const sibling: Routed = { key: 32, host: OTHER };
+
+  /** The server's one Swarm node as `cluster.getNodes` lists it. */
+  const listed = ok([
+    { ID: NODE, Spec: { Role: "manager", Availability: "active" }, Status: { State: "ready" } },
+  ]);
+  const unreachable = {
+    status: 500,
+    body: { message: "connect ECONNREFUSED", code: "INTERNAL_SERVER_ERROR" },
+  };
+
+  /** Answer each request from `answers` in turn, the last one from then on. */
+  const inTurn =
+    <A>(answers: ReadonlyArray<A>, reply: (answer: A) => Reply) =>
+    () => {
+      const queue = answers as Array<A>;
+      return reply(queue.length > 1 ? queue.shift()! : queue[0]!);
+    };
+
+  /**
+   * A fake Dokploy where `a1` runs on the server, whose route file reads
+   * each of `files` in turn and whose Swarm node answers as `reachable`
+   * says in turn.
+   */
+  const remoteInstance = (
+    files: Array<string | null>,
+    routes: Record<string, Route> = {},
+    reachable: Array<boolean> = [true],
+  ) =>
     instance({
       "application.one": ok(remote),
+      "server.one": ok({
+        serverId: SERVER,
+        name: "alchemy-test-server",
+        description: null,
+        ipAddress: "192.0.2.10",
+        port: 22,
+        username: "root",
+        sshKeyId: "k1",
+        serverType: "deploy",
+        serverStatus: "active",
+        enableDockerCleanup: false,
+        command: "",
+      }),
+      "cluster.getNodes": inTurn(reachable, (up) => (up ? listed : unreachable)),
       // Dokploy sends the file as a JSON string, or `null`.
-      "application.readTraefikConfig":
+      "application.readTraefikConfig": inTurn(files, (file) =>
         file === null ? ok(null) : { ...ok(JSON.stringify(file)), contentType: "application/json" },
+      ),
       "domain.byApplicationId": ok([]),
       ...routes,
     });
 
-  const recordedAttr = (fake: Fake) =>
-    Effect.gen(function* () {
-      const state = yield* yield* State.State;
-      const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
-      void fake;
-      return (row as { attr?: unknown } | undefined)?.attr;
-    });
+  const recordedAttr = Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+    return (row as { attr?: unknown } | undefined)?.attr;
+  });
+
+  /** The engine's row while a create runs. */
+  const creating = { Res: attemptRow("Dokploy.Domain") };
+  /** The engine's row while an update of `attr` runs. */
+  const updating = (attr: DomainAttributes) => ({
+    Res: attemptRow("Dokploy.Domain", { status: "updating", attr }),
+  });
 
   it.effect("creates a domain once its route file on the server routes the host", () =>
     Effect.gen(function* () {
-      const fake = remoteInstance(routeFile(), { "domain.create": ok(row()) });
-      const created = yield* reconcile(props).pipe(provide(fake));
-      expect(created).toEqual(output);
-      expect(fake.count("application.readTraefikConfig")).toBe(1);
+      const fake = remoteInstance([null, routeFile(own)], { "domain.create": ok(row()) });
+      const created = yield* reconcile(props).pipe(provide(fake, creating));
+      expect(created).toEqual(remoteOutput);
+      expect(fake.count("application.readTraefikConfig")).toBe(2);
     }),
   );
 
   it.effect.each([
     ["is missing or cannot be read", null],
-    ["routes another host", "other"],
-    ["forwards to another port", "port"],
-  ] as const)("fails a create whose route file %s, and records the domain", ([, kind]) =>
+    ["routes another host", routeFile({ ...own, host: OTHER })],
+    ["forwards to another port", routeFile({ ...own, port: 8080 })],
+  ] as const)("fails a create whose route file %s, and records the domain", ([, file]) =>
     Effect.gen(function* () {
-      const file =
-        kind === null
-          ? null
-          : kind === "other"
-            ? routeFile("alchemy-test-b.invalid")
-            : routeFile(props.host, 8080);
-      const fake = remoteInstance(file, { "domain.create": ok(row()) });
-      const rows = { Res: attemptRow("Dokploy.Domain") };
+      const fake = remoteInstance([null, file], { "domain.create": ok(row()) });
       const { error, attr } = yield* Effect.gen(function* () {
         const error = yield* Effect.flip(reconcile(props));
-        return { error, attr: yield* recordedAttr(fake) };
-      }).pipe(provide(fake, rows));
+        return { error, attr: yield* recordedAttr };
+      }).pipe(provide(fake, creating));
       expect(error).toMatchObject({
         _tag: "Dokploy.DomainRouteNotWritten",
         domainId: "d1",
         host: props.host,
         serverId: SERVER,
       });
-      expect(attr).toEqual({ ...output, routePending: true });
+      expect(attr).toEqual({ ...remoteOutput, routePending: true });
+    }),
+  );
+
+  it.effect("writes nothing while the server's Swarm node does not answer", () =>
+    Effect.gen(function* () {
+      // The server is checked, then cut before its route file is read.
+      const fake = remoteInstance([null], { "domain.create": ok(row()) }, [true, false]);
+      const error = yield* Effect.flip(reconcile(props).pipe(provide(fake, creating)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainServerUnreachable",
+        serverId: SERVER,
+        host: props.host,
+      });
+      expect(fake.count("domain.create")).toBe(0);
     }),
   );
 
   it.effect("writes the domain again on the next deploy until its route is confirmed", () =>
     Effect.gen(function* () {
-      const pending = { ...output, routePending: true as const };
+      const pending = { ...remoteOutput, routePending: true as const };
       expect(
         yield* diff(props, pending).pipe(
-          provide(remoteInstance(null, { "domain.one": ok(row()) })),
+          provide(remoteInstance([null], { "domain.one": ok(row()) })),
         ),
-      ).toEqual({
-        action: "update",
-      });
-      const fake = remoteInstance(routeFile(), {
+      ).toEqual({ action: "update" });
+      const fake = remoteInstance([routeFile(own)], {
         "domain.one": ok(row()),
         "domain.update": (body) => ok(row(body)),
       });
-      const updated = yield* reconcile(props, pending).pipe(provide(fake));
-      expect(updated).toEqual(output);
+      const updated = yield* reconcile(props, pending).pipe(provide(fake, updating(pending)));
+      expect(updated).toEqual(remoteOutput);
       expect(fake.count("domain.update")).toBe(1);
     }),
   );
 
-  it.effect("keeps a pending route through a read", () =>
+  it.effect("keeps a pending route and its route file through a read", () =>
     Effect.gen(function* () {
-      const pending = { ...output, routePending: true as const };
-      const fake = remoteInstance(null, { "domain.one": ok(row()) });
+      const pending = { ...remoteOutput, routePending: true as const };
+      const fake = remoteInstance([null], { "domain.one": ok(row()) });
       expect(yield* read(props, pending).pipe(provide(fake))).toEqual(pending);
     }),
   );
 
-  it.effect("fails an update whose route file does not route the new host", () =>
+  it.effect("records the route as pending before an update, and fails one not routed", () =>
     Effect.gen(function* () {
-      const fake = remoteInstance(routeFile(), {
+      const fake = remoteInstance([routeFile(own)], {
         "domain.one": ok(row()),
         "domain.update": (body) => ok(row(body)),
       });
-      const error = yield* Effect.flip(
-        reconcile({ ...props, host: "alchemy-test-b.invalid" }, output).pipe(provide(fake)),
-      );
-      expect(error).toMatchObject({
-        _tag: "Dokploy.DomainRouteNotWritten",
-        host: "alchemy-test-b.invalid",
-      });
+      const { error, attr } = yield* Effect.gen(function* () {
+        const error = yield* Effect.flip(reconcile({ ...props, host: OTHER }, remoteOutput));
+        return { error, attr: yield* recordedAttr };
+      }).pipe(provide(fake, updating(remoteOutput)));
+      expect(error).toMatchObject({ _tag: "Dokploy.DomainRouteNotWritten", host: OTHER });
       expect(fake.count("domain.update")).toBe(1);
+      expect(attr).toEqual({ ...remoteOutput, routePending: true });
     }),
   );
 
@@ -1140,17 +1209,197 @@ describe("Domain on a remote server", () => {
       });
       expect(yield* reconcile(props).pipe(provide(fake))).toEqual(output);
       expect(fake.count("application.readTraefikConfig")).toBe(0);
+      expect(fake.count("cluster.getNodes")).toBe(0);
     }),
   );
 
-  it.effect("reads no route file for a disabled domain, which has no route", () =>
+  it.effect("fails an update of a disabled domain whose routers are still in the file", () =>
     Effect.gen(function* () {
-      const fake = remoteInstance(null, {
+      const disabled = {
         "domain.one": ok(row({ enabled: false })),
-        "domain.update": (body) => ok(row({ ...body, enabled: false })),
+        "domain.update": (body: object) => ok(row({ ...body, enabled: false })),
+      };
+      const stale = remoteInstance([routeFile(own)], disabled);
+      const error = yield* Effect.flip(
+        reconcile({ ...props, port: 8080 }, remoteOutput).pipe(
+          provide(stale, updating(remoteOutput)),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainRouteRemovalUnconfirmed",
+        reason: "routed",
+        appName: APP,
+        uniqueConfigKey: 31,
       });
-      yield* reconcile({ ...props, port: 8080 }, output).pipe(provide(fake));
-      expect(fake.count("application.readTraefikConfig")).toBe(0);
+      const gone = remoteInstance([routeFile(own), null], disabled);
+      const updated = yield* reconcile({ ...props, port: 8080 }, remoteOutput).pipe(
+        provide(gone, updating(remoteOutput)),
+      );
+      expect(updated).toMatchObject({ port: 8080 });
     }),
   );
+
+  it.effect("fails a write that drops the route of another domain of the application", () =>
+    Effect.gen(function* () {
+      const others = ok([{ domainId: "d2", host: OTHER, path: "/", uniqueConfigKey: 32 }]);
+      const lost = remoteInstance([routeFile(sibling), routeFile(own)], {
+        "domain.byApplicationId": others,
+        "domain.create": ok(row()),
+      });
+      const error = yield* Effect.flip(reconcile(props).pipe(provide(lost, creating)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainRoutesLost",
+        applicationId: "a1",
+        serverId: SERVER,
+        hosts: [OTHER],
+      });
+      expect(error.message).not.toContain("http");
+      const kept = remoteInstance([routeFile(sibling), routeFile(sibling, own)], {
+        "domain.byApplicationId": others,
+        "domain.create": ok(row()),
+      });
+      expect(yield* reconcile(props).pipe(provide(kept, creating))).toEqual(remoteOutput);
+    }),
+  );
+
+  it.effect("refuses drift repair, and the next deploy plans the write", () =>
+    Effect.gen(function* () {
+      // The dashboard moved the domain to port 8080; drift repair hands
+      // reconcile what it observed, while the engine's row stays created.
+      const drifted = row({ port: 8080 });
+      const observed = { ...remoteOutput, port: 8080 };
+      const repair = remoteInstance([routeFile(own)], {
+        "domain.one": ok(drifted),
+        "domain.update": (body) => ok(row(body)),
+      });
+      const rows = { Res: attemptRow("Dokploy.Domain", { status: "created", attr: remoteOutput }) };
+      const error = yield* Effect.flip(reconcile(props, observed).pipe(provide(repair, rows)));
+      expect(error).toMatchObject({ _tag: "Dokploy.DomainRepairNeedsDeploy", host: props.host });
+      expect(repair.count("domain.update")).toBe(0);
+      // State still records port 80, as the props do.
+      const plan = remoteInstance([null], { "domain.one": ok(drifted) });
+      expect(yield* diff(props, remoteOutput).pipe(provide(plan, rows))).toEqual({
+        action: "update",
+      });
+      const settled = remoteInstance([null], { "domain.one": ok(row()) });
+      expect(yield* diff(props, remoteOutput).pipe(provide(settled, rows))).toBeUndefined();
+    }),
+  );
+
+  it.effect("refuses to create a domain again in drift repair", () =>
+    Effect.gen(function* () {
+      // The domain was deleted in the dashboard; the engine's row stays created.
+      const fake = remoteInstance([null], { "domain.create": ok(row()) });
+      const rows = { Res: attemptRow("Dokploy.Domain", { status: "created", attr: remoteOutput }) };
+      const error = yield* Effect.flip(reconcile(props).pipe(provide(fake, rows)));
+      expect(error).toMatchObject({ _tag: "Dokploy.DomainRepairNeedsDeploy", host: props.host });
+      expect(fake.count("domain.create")).toBe(0);
+    }),
+  );
+
+  it.effect("fails with the permission a domain now needs when the key may not read the app", () =>
+    Effect.gen(function* () {
+      const fake = instance({
+        "application.one": {
+          status: 401,
+          body: {
+            message: "Permission denied",
+            code: "UNAUTHORIZED",
+            data: { code: "UNAUTHORIZED", httpStatus: 401, path: "application.one" },
+          },
+        },
+        "domain.byApplicationId": ok([]),
+        "domain.create": ok(row()),
+      });
+      const error = yield* Effect.flip(reconcile(props).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainReadRefused",
+        applicationId: "a1",
+        operation: "application.one",
+      });
+      expect(error.message).toContain("service read permission");
+      expect(fake.count("domain.create")).toBe(0);
+    }),
+  );
+
+  describe("destroy", () => {
+    const deletable = (files: Array<string | null>, reachable?: Array<boolean>) => {
+      let deleted = false;
+      return remoteInstance(
+        files,
+        {
+          "domain.delete": () => {
+            if (deleted) return notFound("domain.delete", "Domain not found");
+            deleted = true;
+            return ok(row());
+          },
+        },
+        reachable,
+      );
+    };
+
+    it.effect("removes a domain alone and shows its routers gone from the server", () =>
+      Effect.gen(function* () {
+        const fake = deletable([routeFile(own), null]);
+        yield* destroy(remoteOutput).pipe(provide(fake));
+        expect(fake.count("domain.delete")).toBe(1);
+        expect(fake.count("application.readTraefikConfig")).toBe(2);
+      }),
+    );
+
+    it.effect("fails while its routers stay, and checks again once the row is gone", () =>
+      Effect.gen(function* () {
+        // Dokploy deleted the row, then could not write the file.
+        const fake = deletable([routeFile(own), routeFile(own), routeFile(own), routeFile(own)]);
+        const first = yield* Effect.flip(destroy(remoteOutput).pipe(provide(fake)));
+        expect(first).toMatchObject({
+          _tag: "Dokploy.DomainRouteRemovalUnconfirmed",
+          reason: "routed",
+          serverId: SERVER,
+        });
+        expect(first.message).toContain(`/etc/dokploy/traefik/dynamic/${APP}.yml`);
+        const again = yield* Effect.flip(destroy(remoteOutput).pipe(provide(fake)));
+        expect(again).toMatchObject({ _tag: "Dokploy.DomainRouteRemovalUnconfirmed" });
+        // Someone removed the routers by hand.
+        const cleared = deletable([routeFile(sibling)]);
+        yield* destroy(remoteOutput).pipe(provide(cleared));
+      }),
+    );
+
+    it.effect("deletes nothing while the server's Swarm node does not answer", () =>
+      Effect.gen(function* () {
+        const fake = deletable([routeFile(own)], [false]);
+        const error = yield* Effect.flip(destroy(remoteOutput).pipe(provide(fake)));
+        expect(error).toMatchObject({ _tag: "Dokploy.DomainServerUnreachable" });
+        expect(fake.count("domain.delete")).toBe(0);
+      }),
+    );
+
+    it.effect("takes no file for no routers unless the node answers around the read", () =>
+      Effect.gen(function* () {
+        // The bracket before the delete holds; the one after does not.
+        const fake = deletable([routeFile(own), null], [true, true, false]);
+        const error = yield* Effect.flip(destroy(remoteOutput).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DomainRouteRemovalUnconfirmed",
+          reason: "unverified",
+        });
+      }),
+    );
+
+    it.effect("deletes nothing once the application runs on another server", () =>
+      Effect.gen(function* () {
+        const fake = remoteInstance([null], {
+          "application.one": ok({ ...remote, serverId: "srv-2" }),
+          "domain.delete": ok(row()),
+        });
+        const error = yield* Effect.flip(destroy(remoteOutput).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DomainRouteRemovalUnconfirmed",
+          reason: "moved",
+        });
+        expect(fake.count("domain.delete")).toBe(0);
+      }),
+    );
+  });
 });

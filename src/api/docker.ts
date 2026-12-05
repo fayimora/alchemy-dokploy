@@ -1304,7 +1304,7 @@ export const BRACKET_BUDGET = "10 seconds";
  * unless the node is listed both times and everything ends in time. Not
  * yet seen on a remote server.
  */
-const bracketed = <A, E, R>(placement: ServerPlacement, reads: Effect.Effect<A, E, R>) =>
+export const bracketed = <A, E, R>(placement: ServerPlacement, reads: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     if (!(yield* nodeListed(placement))) return undefined;
     const result = yield* reads;

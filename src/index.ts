@@ -215,11 +215,17 @@ export {
   DomainNotInApplication,
   DomainRenameUnsupported,
   DomainReplacementRefused,
+  DomainReadRefused,
+  DomainRepairNeedsDeploy,
   DomainRouteNotWritten,
+  DomainRouteRemovalUnconfirmed,
+  DomainRoutesLost,
+  DomainServerUnreachable,
   DomainTypeChanged,
   InvalidDomainProps,
   type DomainAttributes,
   type DomainLookup,
+  type DomainRouteFile,
   type DomainProps,
 } from "./Domain.ts";
 export { DomainNotFound, DomainNotPermitted } from "./api/domain.ts";

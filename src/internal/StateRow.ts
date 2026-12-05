@@ -65,6 +65,26 @@ export const checkpointAttributes = Effect.fn(function* (
 });
 
 /**
+ * Whether {@link checkpointAttributes} would record attributes for the
+ * generation `instanceId` of the resource at `fqn` now. Not in drift
+ * repair, whose rows stay `created` or `updated`, nor in a test that
+ * calls a hook without the engine.
+ */
+export const inFlight = Effect.fn(function* (
+  fqn: string,
+  resourceType: string,
+  instanceId: string,
+) {
+  const row = yield* resourceRow(fqn);
+  return (
+    row !== undefined &&
+    row.resourceType === resourceType &&
+    row.instanceId === instanceId &&
+    IN_FLIGHT.has(row.status)
+  );
+});
+
+/**
  * The state row of the generation `instanceId` of the resource at `fqn`
  * when its destroy did not finish, or `undefined`. A deploy that declares
  * the resource again resumes that generation as a create, with the
