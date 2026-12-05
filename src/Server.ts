@@ -201,14 +201,16 @@ export class ServerChangeRefused extends Data.TaggedError("Dokploy.ServerChangeR
 
 /**
  * The row no longer holds what this resource registered: someone changed
- * its address, port, user, key or type outside the stack. Nothing was
- * changed.
+ * its address, port, user, key, type or nightly cleanup outside the stack.
+ * Nothing was changed.
  */
 export class ServerRegistrationChanged extends Data.TaggedError(
   "Dokploy.ServerRegistrationChanged",
 )<{
   readonly serverId: string;
-  readonly fields: ReadonlyArray<"ipAddress" | "port" | "username" | "sshKeyId" | "serverType">;
+  readonly fields: ReadonlyArray<
+    "ipAddress" | "port" | "username" | "sshKeyId" | "serverType" | "dockerCleanup"
+  >;
 }> {
   override get message() {
     return `Dokploy server ${this.serverId} no longer holds the ${this.fields.join(", ")} it was registered with, so nothing was changed. Set them back in the dashboard.`;
@@ -522,14 +524,25 @@ const witnessed = (description: string | null, recorded: Recorded, expected: str
     : description === expected ||
       (recorded.attempt !== undefined && description === attemptDescription(recorded.attempt));
 
-/** The registration fields the live row no longer holds as recorded. */
-const registrationChanges = (live: ServerApi.ServerRow, recorded: Registered) => {
+/**
+ * The registration fields the live row no longer holds as recorded. The
+ * create sends cleanup off, and only the write that commits the marker
+ * sends the declared value, so a row that holds the marker holds that.
+ */
+const registrationChanges = (
+  live: ServerApi.ServerRow,
+  recorded: Registered,
+  committed: boolean,
+) => {
   const fields: Array<ServerRegistrationChanged["fields"][number]> = [];
   if (live.ipAddress !== recorded.ipAddress) fields.push("ipAddress");
   if (live.port !== recorded.port) fields.push("port");
   if (live.username !== recorded.username) fields.push("username");
   if (live.sshKeyId !== recorded.sshKeyId) fields.push("sshKeyId");
   if (live.serverType !== "deploy") fields.push("serverType");
+  if (live.enableDockerCleanup !== (committed && recorded.dockerCleanup)) {
+    fields.push("dockerCleanup");
+  }
   return fields;
 };
 
@@ -552,7 +565,7 @@ const checkRow = (live: ServerApi.ServerRow, recorded: Registered, expected: str
   if (!witnessed(live.description, recorded, expected)) {
     return Effect.fail(new ServerOwnershipChanged({ serverId }));
   }
-  const fields = registrationChanges(live, recorded);
+  const fields = registrationChanges(live, recorded, live.description === expected);
   if (fields.length > 0) return Effect.fail(new ServerRegistrationChanged({ serverId, fields }));
   const reason = unusable(live);
   return reason === undefined ? Effect.void : Effect.fail(new ServerUnusable({ serverId, reason }));
@@ -931,16 +944,13 @@ export const ServerProvider = () =>
         return yield* new ObjectGone({ object: "server", id: serverId, replaceable: true });
       }
       yield* checkRow(fresh, current, expected);
-      // The declared cleanup is turned on by the write that commits the
-      // verified registration; after it, the flag goes back as Dokploy holds it.
-      const commit = current.markerValue === undefined;
-      const cleanup = (commit && desired.dockerCleanup) || fresh.enableDockerCleanup;
+      // Only the write that commits the verified registration, to a row
+      // that still holds the create token, sends the declared cleanup. A
+      // later write sends back the flag the row holds, which is the declared one.
+      const commit = fresh.description !== expected;
+      const cleanup = commit ? desired.dockerCleanup : fresh.enableDockerCleanup;
       live = fresh;
-      if (
-        fresh.name !== name ||
-        fresh.description !== expected ||
-        fresh.enableDockerCleanup !== cleanup
-      ) {
+      if (commit || fresh.name !== name) {
         yield* target.assertWritable;
         const registration = {
           name,

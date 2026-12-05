@@ -115,8 +115,32 @@ const invalidRegistration = (body: any) =>
   !["deploy", "build"].includes(body.serverType) ||
   !["boolean", "undefined"].includes(typeof body.enableDockerCleanup);
 
+/** A nightly cleanup job, as the scheduler holds it apart from the row's flag. */
+export interface CleanupJob {
+  readonly serverId: string;
+  active: boolean;
+}
+
 export const fakeServer = () => {
   const servers = new Map<string, ServerRecord>();
+  // Self-hosted Dokploy schedules the cleanup with `node-schedule` under the
+  // server's id, and cancels the job that name holds
+  // (`utils/docker-cleanup.ts`). Scheduling again under a name that holds a
+  // job replaces the name's job without cancelling it, so the first job
+  // keeps running and no cancel reaches it.
+  const jobs: Array<CleanupJob> = [];
+  const named = new Map<string, CleanupJob>();
+  const scheduler = { down: false };
+  const scheduleCleanup = (serverId: string) => {
+    const job: CleanupJob = { serverId, active: true };
+    jobs.push(job);
+    named.set(serverId, job);
+  };
+  const cancelCleanup = (serverId: string) => {
+    const job = named.get(serverId);
+    if (job !== undefined) job.active = false;
+    named.delete(serverId);
+  };
   const hosts = new Map<string, HostRecord>();
   /** The servers `server.all` leaves out and `server.one` refuses, as for a member not given them. */
   const hidden = new Set<string>();
@@ -162,6 +186,7 @@ export const fakeServer = () => {
         organizationId: "org-1",
       };
       servers.set(serverId, row);
+      if (row.enableDockerCleanup) scheduleCleanup(serverId);
       return ok(answer(row));
     },
     "server.all": () =>
@@ -190,6 +215,12 @@ export const fakeServer = () => {
         return refusal("server.update", 400, "Input validation failed");
       const { serverId: _, command: __, ...fields } = body;
       Object.assign(row, fields, { enableDockerCleanup: body.enableDockerCleanup ?? true });
+      // The row is written first; a scheduler that fails then fails the request.
+      if (scheduler.down) {
+        return { status: 500, body: { message: "scheduler down", code: "INTERNAL_SERVER_ERROR" } };
+      }
+      if (row.enableDockerCleanup) scheduleCleanup(row.serverId);
+      else cancelCleanup(row.serverId);
       return ok(answer(row));
     },
     "server.remove": (body) => {
@@ -291,6 +322,17 @@ export const fakeServer = () => {
     });
   };
 
+  /** The dashboard's Docker cleanup switch (`settings.updateDockerCleanup`). */
+  const switchCleanup = (serverId: string, on: boolean) => {
+    servers.get(serverId)!.enableDockerCleanup = on;
+    if (on) scheduleCleanup(serverId);
+    else cancelCleanup(serverId);
+  };
+
+  /** How many cleanup jobs run for the server. */
+  const cleanupJobs = (serverId: string) =>
+    jobs.filter((job) => job.serverId === serverId && job.active).length;
+
   /** Every request that changes a server, by procedure. */
   const serverWrites = () =>
     fake.sent
@@ -303,6 +345,9 @@ export const fakeServer = () => {
     hosts.clear();
     hidden.clear();
     dependents.clear();
+    jobs.length = 0;
+    named.clear();
+    scheduler.down = false;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     state.ids = 0;
   };
@@ -316,6 +361,9 @@ export const fakeServer = () => {
     serverIntercepts: intercepts,
     addServer,
     serverWrites,
+    scheduler,
+    switchCleanup,
+    cleanupJobs,
     reset,
   };
 };

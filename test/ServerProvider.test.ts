@@ -174,31 +174,69 @@ describe("Server create, update and destroy", () => {
     }),
   );
 
-  for (const live of [false, true]) {
-    test.provider(
-      `renames in place and keeps the cleanup flag ${live ? "on" : "off"} as Dokploy holds it`,
-      (stack) =>
-        Effect.gen(function* () {
-          reset();
-          yield* stack.deploy(declare());
-          fake.servers.get("server1")!.enableDockerCleanup = live;
-          const renamed = yield* stack.deploy(declare({ name: "alchemy-test-renamed" }));
-          expect(renamed).toMatchObject({
+  test.provider("renames in place, sending the cleanup flag back as registered", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const renamed = yield* stack.deploy(declare({ name: "alchemy-test-renamed" }));
+      expect(renamed).toMatchObject({
+        serverId: "server1",
+        name: "alchemy-test-renamed",
+        dockerCleanup: false,
+      });
+      expect(fake.bodies("server.update").at(-1)).toMatchObject({
+        name: "alchemy-test-renamed",
+        enableDockerCleanup: false,
+      });
+      expect(fake.servers.get("server1")).toMatchObject({
+        name: "alchemy-test-renamed",
+        enableDockerCleanup: false,
+      });
+    }),
+  );
+
+  test.provider(
+    "refuses nightly cleanup switched on in the dashboard, and writes nothing",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        fake.switchCleanup("server1", true);
+        for (const props of [{}, { name: "alchemy-test-renamed" }]) {
+          const error = yield* Effect.flip(stack.deploy(declare(props)));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ServerRegistrationChanged",
             serverId: "server1",
-            name: "alchemy-test-renamed",
-            dockerCleanup: false,
+            fields: ["dockerCleanup"],
           });
-          expect(fake.bodies("server.update").at(-1)).toMatchObject({
-            name: "alchemy-test-renamed",
-            enableDockerCleanup: live,
-          });
-          expect(fake.servers.get("server1")).toMatchObject({
-            name: "alchemy-test-renamed",
-            enableDockerCleanup: live,
-          });
-        }),
-    );
-  }
+        }
+        expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+        expect(fake.cleanupJobs("server1")).toBe(1);
+      }),
+  );
+
+  test.provider(
+    "does not turn cleanup on again once the dashboard turned it off after a lost commit",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        once("server.update", appliedThenLost);
+        yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
+        expect(fake.servers.get("server1")).toMatchObject({
+          description: markerOf(stack),
+          enableDockerCleanup: true,
+        });
+        fake.switchCleanup("server1", false);
+        const error = yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServerRegistrationChanged",
+          fields: ["dockerCleanup"],
+        });
+        expect(fake.count("server.update")).toBe(1);
+        expect(fake.servers.get("server1")).toMatchObject({ enableDockerCleanup: false });
+        expect(fake.cleanupJobs("server1")).toBe(0);
+      }),
+  );
 
   for (const [field, value] of [
     ["ipAddress", "192.0.2.11"],
@@ -252,7 +290,11 @@ describe("Server create, update and destroy", () => {
   }
 
   for (const [title, change, expected] of [
-    ["the cleanup flag", { enableDockerCleanup: true }, undefined],
+    [
+      "the cleanup flag",
+      { enableDockerCleanup: true },
+      { _tag: "Dokploy.ServerRegistrationChanged", fields: ["dockerCleanup"] },
+    ],
     [
       "the address",
       { ipAddress: "198.51.100.7" },
@@ -271,20 +313,9 @@ describe("Server create, update and destroy", () => {
           Object.assign(fake.servers.get("server1")!, change);
           return reply;
         });
-        const deployed = yield* Effect.exit(
-          stack.deploy(declare({ name: "alchemy-test-renamed" })),
-        );
-        if (expected === undefined) {
-          expect(deployed._tag).toBe("Success");
-          expect(fake.bodies("server.update").at(-1)).toMatchObject({
-            name: "alchemy-test-renamed",
-            enableDockerCleanup: true,
-          });
-          expect(fake.servers.get("server1")).toMatchObject({ enableDockerCleanup: true });
-        } else {
-          expect(yield* Effect.flip(deployed)).toMatchObject(expected);
-          expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
-        }
+        const error = yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-renamed" })));
+        expect(error).toMatchObject(expected);
+        expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
       }),
     );
   }
