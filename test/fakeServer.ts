@@ -80,6 +80,8 @@ export interface HostRecord {
 export interface SetupRow {
   deploymentId: string;
   status: "running" | "done" | "error" | "cancelled";
+  /** When Dokploy made it. A row a test adds without one is stamped when first listed. */
+  createdAt?: number;
 }
 
 /** Traefik's container, as Dokploy's setup starts it. */
@@ -163,7 +165,7 @@ export const fakeServer = () => {
   /** The setup rows of each server, by its id, newest first. */
   const setupRows = new Map<string, Array<SetupRow>>();
   const intercepts: Record<string, Intercept> = {};
-  const state = { ids: 0 };
+  const state = { ids: 0, clock: Date.parse("2026-12-05T10:00:00.000Z") };
 
   /** The row as an answer holds it, with the secrets Dokploy sends. */
   const answer = (row: ServerRecord) => ({
@@ -185,7 +187,7 @@ export const fakeServer = () => {
     description: "Setup Server",
     status: row.status,
     logPath: "/etc/dokploy/logs/server/setup.log",
-    createdAt: "2026-12-05T10:00:00.000Z",
+    createdAt: new Date(row.createdAt ?? state.clock).toISOString(),
     startedAt: null,
     finishedAt: null,
     errorMessage: null,
@@ -333,7 +335,15 @@ export const fakeServer = () => {
     "deployment.allByServer": (_body, url) => {
       const row = one(url.searchParams.get("serverId"));
       if (row === undefined) return refusal("deployment.allByServer", 404, "Server not found");
-      return ok((setupRows.get(row.serverId) ?? []).map(setupRow));
+      const rows = setupRows.get(row.serverId) ?? [];
+      // Oldest first, so each row stamped now is newer than the one before.
+      for (const item of [...rows].reverse()) {
+        if (item.createdAt === undefined) {
+          state.clock += 1000;
+          item.createdAt = state.clock;
+        }
+      }
+      return ok(rows.map(setupRow));
     },
     "cluster.getNodes": (_body, url) => {
       const row = one(url.searchParams.get("serverId"));

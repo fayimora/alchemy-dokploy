@@ -1344,8 +1344,12 @@ describe("Server install", () => {
             setupStatus: status,
           });
           expect(error).not.toHaveProperty("reason");
-          expect(error.message).toContain("deployment ours");
-          expect((yield* recorded(stack))!.attr).toMatchObject({ setupSent: true });
+          expect(error).toMatchObject({ own: true });
+          expect(error.message).toContain("deployment ours, the setup this resource sent,");
+          expect((yield* recorded(stack))!.attr).toMatchObject({
+            setupSent: true,
+            setupRow: { deploymentId: "ours", status },
+          });
         }
         expect(setups()).toBe(1);
         expect(fake.count("server.setupLog")).toBe(0);
@@ -1356,6 +1360,110 @@ describe("Server install", () => {
       }),
     );
   }
+
+  test.provider("keeps failing after its own failed setup row is deleted", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      // The install set the host up, then a later step failed.
+      once("server.setup", (_body, _url, real) => {
+        const reply = real();
+        fake.setupRows.set("server1", [{ deploymentId: "ours", status: "error" }]);
+        return reply;
+      });
+      const expected = {
+        _tag: "Dokploy.ServerSetupFailed",
+        deploymentId: "ours",
+        setupStatus: "error",
+        own: true,
+      };
+      expect(yield* Effect.flip(stack.deploy(install()))).toMatchObject(expected);
+      // Deleted between deploys, with nothing on the host repaired.
+      fake.setupRows.set("server1", []);
+      for (const props of [{ setup: "install" as const }, {}]) {
+        const error = yield* Effect.flip(stack.deploy(declare(props)));
+        expect(error).toMatchObject(expected);
+        expect(error).not.toHaveProperty("reason");
+      }
+      expect((yield* recorded(stack))!.attr.nodeId).toBeUndefined();
+      // A later setup that ends done, and a host that passes, end it.
+      fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "done" }]);
+      expect(yield* stack.deploy(install())).toMatchObject({ nodeId: "node-1" });
+      expect(setups()).toBe(1);
+    }),
+  );
+
+  test.provider("counts no setup row made before its own failed one as a repair", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      const made = Date.parse("2026-12-05T12:00:00.000Z");
+      once("server.setup", (_body, _url, real) => {
+        const reply = real();
+        fake.setupRows.set("server1", [{ deploymentId: "ours", status: "error", createdAt: made }]);
+        return reply;
+      });
+      yield* Effect.flip(stack.deploy(install()));
+      // Its row deleted, an older one that ended done is the newest listed.
+      fake.setupRows.set("server1", [
+        { deploymentId: "older", status: "done", createdAt: made - 5000 },
+      ]);
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerSetupFailed",
+        deploymentId: "ours",
+        setupStatus: "error",
+        own: true,
+      });
+      expect(setups()).toBe(1);
+    }),
+  );
+
+  test.provider("checks the host after a later setup ends done, past its own failed one", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, { ...bareHost(), install: "stops" });
+      once("server.setup", (_body, _url, real) => {
+        const reply = real();
+        fake.setupRows.set("server1", [{ deploymentId: "ours", status: "error" }]);
+        return reply;
+      });
+      yield* Effect.flip(stack.deploy(install()));
+      fake.setupRows.get("server1")!.unshift({ deploymentId: "theirs", status: "done" });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerSetupFailed",
+        reason: "requirements",
+        deploymentId: "theirs",
+        setupStatus: "done",
+      });
+      expect(setups()).toBe(1);
+    }),
+  );
+
+  test.provider("names a later failed setup without saying this resource sent it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      // Its own setup ends done and leaves the host unset; a later one in
+      // the dashboard ends error.
+      fake.hosts.set(ADDRESS, { ...bareHost(), install: "stops" });
+      const first = yield* Effect.flip(stack.deploy(install()));
+      expect(first).toMatchObject({ _tag: "Dokploy.ServerSetupFailed", setupStatus: "done" });
+      fake.setupRows.get("server1")!.unshift({ deploymentId: "manual", status: "error" });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerSetupFailed",
+        deploymentId: "manual",
+        setupStatus: "error",
+      });
+      expect(error).not.toHaveProperty("own");
+      expect(error.message).toContain(
+        "A setup of Dokploy server server1 failed: deployment manual ended error",
+      );
+      expect(error.message).not.toContain("this resource sent");
+      expect(setups()).toBe(1);
+    }),
+  );
 
   test.provider("lists the setup rows again before the send, after the host's reads", (stack) =>
     Effect.gen(function* () {

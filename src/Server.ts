@@ -126,6 +126,17 @@ interface ServerAttempt extends Fixed {
    * row: the server's newest setup row is that setup's, or a later one's.
    */
   readonly setupRequested?: true;
+  /**
+   * The row of the setup the provider sent, as first listed once every
+   * setup row had ended: the oldest row then, since none was listed right
+   * before the send. When it ended `error` or `cancelled`, the host is
+   * not checked until a setup row created after it ends `done`.
+   */
+  readonly setupRow?: {
+    readonly deploymentId: string;
+    readonly status: string;
+    readonly createdAt: number;
+  };
 }
 
 type Recorded = ServerAttributes | ServerAttempt;
@@ -293,24 +304,31 @@ export class ServerNotVerified extends Data.TaggedError("Dokploy.ServerNotVerifi
 
 /**
  * A setup of the server ran, sent by this resource or by another writer,
- * and the host still fails verification, or the setup this resource sent
- * ended `error` or `cancelled`, and the host was not checked. Dokploy's
- * setup is never sent again for this registration, or for one made again
- * under the same create token. The registration is kept.
+ * and the host still fails verification, or, after this resource sent
+ * one, a setup ended `error` or `cancelled`, and the host was not
+ * checked. Dokploy's setup is never sent again for this registration, or
+ * for one made again under the same create token. The registration is
+ * kept.
  */
 export class ServerSetupFailed extends Data.TaggedError("Dokploy.ServerSetupFailed")<{
   readonly serverId: string;
   /** Why the host failed verification. Absent when the host was not checked. */
   readonly reason?: ServerNotVerified["reason"];
   readonly missing?: ReadonlyArray<ServerRequirement>;
-  /** The server's newest setup row, when one is listed. */
+  /**
+   * The server's newest setup row, when one is listed, or the failed row of
+   * the setup this resource sent, as state recorded it.
+   */
   readonly deploymentId?: string;
   readonly setupStatus?: string;
+  /** The failed setup row is the one of the setup this resource sent. */
+  readonly own?: true;
 }> {
   override get message() {
     const row = `deployment ${this.deploymentId}`;
     if (this.reason === undefined) {
-      return `Dokploy's setup of server ${this.serverId}, sent by this resource, ended ${this.setupStatus} (${row}), so the host was not checked. Dokploy's setup is not sent again for this registration. Read the setup log on the server's page in the dashboard, fix the host, then run Setup Server there, and deploy again once it reads done.`;
+      const sender = this.own === true ? ", the setup this resource sent," : "";
+      return `A setup of Dokploy server ${this.serverId} failed: ${row}${sender} ended ${this.setupStatus}, so the host was not checked. Dokploy's setup is not sent again for this registration. Read the setup log on the server's page in the dashboard, fix the host, then run Setup Server there, and deploy again once that setup reads done.`;
     }
     const newest =
       this.deploymentId === undefined
@@ -865,26 +883,41 @@ const observeSetups = Effect.fn(function* (current: Unverified, record: Checkpoi
   return seen;
 });
 
+const failed = (status: string) => status === "error" || status === "cancelled";
+
 /**
  * Once a setup may have run: wait for every setup row of the server to
  * end, then check the host, and fail with {@link ServerSetupFailed} unless
- * it passes. When this resource sent the setup and the newest row ended
- * `error` or `cancelled`, the host is not checked: that setup failed, and
- * only a later setup that ends `done`, run in the dashboard, lets the
- * host be checked again. A row that reads `done` proves nothing alone: a
- * script that stopped halfway also ends `done`
+ * it passes. When this resource sent the setup, its row is recorded in
+ * state the first time it is listed ended. When that row ended `error` or
+ * `cancelled`, the host is not checked until a setup row created after it
+ * ends `done`, such as one run in the dashboard: a row deleted since
+ * repairs nothing, and the recorded row stands in for it. After this
+ * resource sent a setup, a newest row that ended `error` or `cancelled`
+ * fails the same way, whoever started it. A row that reads `done` proves
+ * nothing alone: a script that stopped halfway also ends `done`
  * (`remote/main/deployment.allByServer.nosudo.json`).
  */
-const afterSetup = Effect.fn(function* (current: Unverified, install: boolean) {
-  const { serverId } = current;
-  const [newest] = yield* endedSetups(serverId);
+const afterSetup = Effect.fn(function* (first: Unverified, install: boolean, record: Checkpoint) {
+  const { serverId } = first;
+  const rows = yield* endedSetups(serverId);
+  let current = first;
+  const oldest = rows.at(-1);
+  if (current.setupRequested === true && current.setupRow === undefined && oldest !== undefined) {
+    const { deploymentId, status, createdAt } = oldest;
+    current = { ...current, setupRow: { deploymentId, status, createdAt } };
+    yield* record(current);
+  }
+  const own = current.setupRow;
+  const newest =
+    own !== undefined && failed(own.status)
+      ? (rows.find((row) => row.createdAt > own.createdAt) ?? own)
+      : rows[0];
   const row =
     newest === undefined ? {} : { deploymentId: newest.deploymentId, setupStatus: newest.status };
-  if (
-    current.setupRequested === true &&
-    (newest?.status === "error" || newest?.status === "cancelled")
-  ) {
-    return yield* new ServerSetupFailed({ serverId, ...row });
+  if (current.setupRequested === true && newest !== undefined && failed(newest.status)) {
+    const mine = newest.deploymentId === own?.deploymentId ? { own: true as const } : {};
+    return yield* new ServerSetupFailed({ serverId, ...row, ...mine });
   }
   const verification = yield* checkHost(serverId, yield* reachHost(serverId, install));
   if (verification._tag === "Verified") return verification;
@@ -978,7 +1011,7 @@ const verifyFirst = Effect.fn(function* (
 ) {
   const { serverId } = first;
   let current = yield* observeSetups(first, record);
-  if (current.setupSent === true) return yield* afterSetup(current, install);
+  if (current.setupSent === true) return yield* afterSetup(current, install, record);
   const verification = yield* checkHost(serverId, yield* reachHost(serverId, install));
   if (!install || verification._tag === "Verified" || verification.installable !== true) {
     return verification;
@@ -986,7 +1019,7 @@ const verifyFirst = Effect.fn(function* (
   yield* refuseSetup(current, verification, expected);
   // Listed again last: a setup another writer ran while the host was read.
   current = yield* observeSetups(current, record);
-  if (current.setupSent === true) return yield* afterSetup(current, install);
+  if (current.setupSent === true) return yield* afterSetup(current, install, record);
   current = { ...current, setupSent: true, setupRequested: true };
   if (!(yield* record(current))) {
     return yield* new ServerRepairNeedsDeploy({ fqn, step: "setup" });
@@ -995,7 +1028,7 @@ const verifyFirst = Effect.fn(function* (
   // sent again: the rows and the host's check say what happened.
   const { setup } = yield* ServerInstallWaits;
   yield* Effect.ignore(ServerApi.setup(serverId).pipe(Effect.timeout(setup)));
-  return yield* afterSetup(current, install);
+  return yield* afterSetup(current, install, record);
 });
 
 /** The attributes of a verified server. */
