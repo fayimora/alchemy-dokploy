@@ -1153,6 +1153,10 @@ describe("Domain on a remote server", () => {
   const updating = (attr: DomainAttributes) => ({
     Res: attemptRow("Dokploy.Domain", { status: "updating", attr }),
   });
+  /** The engine's row while a delete of `attr` runs. */
+  const deleting = (attr: DomainAttributes) => ({
+    Res: attemptRow("Dokploy.Domain", { status: "deleting", attr }),
+  });
 
   it.effect("fails a removal that leaves another domain of the application without its route", () =>
     Effect.gen(function* () {
@@ -1566,10 +1570,7 @@ describe("Domain on a remote server", () => {
         ...routes,
       });
 
-    it.effect.each([
-      ["recorded there", output],
-      ["from state that predates the record", unplaced],
-    ] as const)(
+    it.effect.each([["recorded there", output]] as const)(
       "deletes nothing once its application moved to a remote server, %s",
       ([, recorded]) =>
         Effect.gen(function* () {
@@ -1608,6 +1609,20 @@ describe("Domain on a remote server", () => {
       }),
     );
 
+    it.effect("deletes state that records no placement on the Dokploy host, and records it", () =>
+      Effect.gen(function* () {
+        const fake = instance({ "domain.delete": ok(row()) });
+        const attr = yield* Effect.gen(function* () {
+          yield* destroy(unplaced);
+          return yield* recordedAttr;
+        }).pipe(provide(fake, deleting(unplaced)));
+        expect(fake.count("domain.delete")).toBe(1);
+        expect(fake.count("application.one")).toBe(1);
+        expect(fake.count("cluster.getNodes")).toBe(0);
+        expect(attr).toEqual(output);
+      }),
+    );
+
     it.effect("records the Dokploy host for state that predates the record, on a write", () =>
       Effect.gen(function* () {
         const fake = instance({
@@ -1621,6 +1636,62 @@ describe("Domain on a remote server", () => {
         yield* destroy(unplaced).pipe(provide(fake));
         expect(fake.count("domain.delete")).toBe(1);
         expect(fake.count("application.one")).toBe(2);
+      }),
+    );
+  });
+
+  describe("state that records no placement, of an application on the server", () => {
+    const rows = [
+      { domainId: "d1", host: props.host, path: "/", uniqueConfigKey: 31, enabled: true },
+      { domainId: "d2", host: OTHER, path: "/", uniqueConfigKey: 32, enabled: true },
+    ];
+
+    it.effect("deletes the domain with the route checks of the server, and records its route", () =>
+      Effect.gen(function* () {
+        const fake = remoteInstance([routeFile(own, sibling), routeFile(sibling)], {
+          "domain.byApplicationId": ok(rows),
+          "domain.delete": ok(row()),
+        });
+        const attr = yield* Effect.gen(function* () {
+          yield* destroy(unplaced);
+          return yield* recordedAttr;
+        }).pipe(provide(fake, deleting(unplaced)));
+        expect(fake.count("domain.delete")).toBe(1);
+        expect(fake.count("cluster.getNodes")).toBeGreaterThanOrEqual(4);
+        expect(fake.count("application.readTraefikConfig")).toBe(2);
+        expect(attr).toMatchObject({ routeFile: remoteOutput.routeFile });
+      }),
+    );
+
+    it.effect("deletes nothing while the file lacks another enabled domain's route", () =>
+      Effect.gen(function* () {
+        const fake = remoteInstance([routeFile(own)], {
+          "domain.byApplicationId": ok(rows),
+          "domain.delete": ok(row()),
+        });
+        const error = yield* Effect.flip(destroy(unplaced).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DomainRoutesLost",
+          hosts: [OTHER],
+          written: false,
+        });
+        expect(fake.count("domain.delete")).toBe(0);
+      }),
+    );
+
+    it.effect("writes an update with the route checks of the server, and records its route", () =>
+      Effect.gen(function* () {
+        const moved = { ...own, port: 8080 };
+        const fake = remoteInstance([routeFile(own), routeFile(moved)], {
+          "domain.one": ok(row()),
+          "domain.update": (body) => ok(row(body)),
+        });
+        const updated = yield* reconcile({ ...props, port: 8080 }, unplaced).pipe(
+          provide(fake, updating(unplaced)),
+        );
+        expect(updated).toEqual({ ...remoteOutput, port: 8080 });
+        expect(fake.count("domain.update")).toBe(1);
+        expect(fake.count("application.readTraefikConfig")).toBe(2);
       }),
     );
   });
