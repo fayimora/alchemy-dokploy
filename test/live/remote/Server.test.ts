@@ -12,14 +12,13 @@ import { scratchTest } from "../scratch.ts";
 // Dokploy.Server against the remote test server, a host that is already set
 // up for Dokploy and registered under the id in the remote record. Each
 // test checks the record against the panel and the host before any write.
-// No hook sweeps leftovers: a test removes only what it recorded, and only
-// once the remote check passed, so a refused remote deletes nothing.
+// No hook sweeps leftovers, so a refused remote deletes nothing.
 //
-// Destroy keeps every registration. A test removes its own second
-// registration of the VM only while Dokploy cannot reach the VM through it:
-// Dokploy's removal also removes the services `dokploy-vector` and
+// Destroy keeps every registration, and no test removes a registration of
+// the VM: Dokploy's removal also removes the services `dokploy-vector` and
 // `dokploy-cadvisor` from the host over SSH, whichever registration of it
-// runs them. A registration that reached the VM is left for
+// runs them, and a test cannot prove that Dokploy would fail to reach the
+// VM through its own. Every registration a test makes is left for
 // `infra/remote-down.sh`, which removes every server row at the VM's
 // address.
 
@@ -58,28 +57,6 @@ const recordedRegistration = (stack: StackName) =>
           description: `alchemy-create-attempt/v1/${attr.attempt}`,
         } satisfies Registration)
       : undefined;
-  });
-
-/**
- * Remove the registration this run made, the one `made` holds or else the
- * one state records, only while the row still holds this run's create
- * token and `unreachable` holds for it: an SSH port or a key the host
- * refuses. Dokploy's removal then cannot reach the host, so the host's
- * monitoring services stay.
- */
-const removeOwnUnreachable = (
-  stack: StackName,
-  made: { own?: Registration },
-  unreachable: (row: ServerApi.ServerRow) => boolean,
-) =>
-  Effect.gen(function* () {
-    const own = made.own ?? (yield* recordedRegistration(stack));
-    if (own === undefined) return;
-    const row = (yield* ServerApi.rows()).find((item) => item.serverId === own.serverId);
-    if (row === undefined || row.description !== own.description || !unreachable(row)) return;
-    yield* ServerApi.remove(own.serverId).pipe(
-      Effect.catchTag("Dokploy.ServerNotFound", () => Effect.void),
-    );
   });
 
 /** The rows holding `own`'s create token. */
@@ -157,72 +134,54 @@ test.provider(
 test.provider("keeps a registration on a port where nothing answers SSH", (stack) =>
   Effect.gen(function* () {
     const remote = yield* guardRemote;
-    const made: { own?: Registration } = {};
-    yield* Effect.gen(function* () {
-      const recorded = yield* stack.deploy(
-        Effect.sync(() => Server.lookup({ serverId: remote.serverId })),
-      );
-      const error = yield* failure(
-        stack.deploy(
-          Server("Edge", {
-            name: NAME,
-            ipAddress: remote.address,
-            port: 1,
-            sshKeyId: recorded.sshKeyId,
-          }),
-        ),
-      );
-      expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "connection" });
-      const own = (yield* recordedRegistration(stack))!;
-      made.own = own;
-      expect(yield* holding(own)).toEqual([
-        expect.objectContaining({ serverId: own.serverId, port: 1 }),
-      ]);
-      // Destroy sends nothing: the row stays.
-      yield* stack.destroy();
-      expect((yield* holding(own)).map((row) => row.serverId)).toEqual([own.serverId]);
-    }).pipe(
-      Effect.ensuring(
-        removeOwnUnreachable(stack, made, (row) => row.port === 1).pipe(Effect.ignore),
+    const recorded = yield* stack.deploy(
+      Effect.sync(() => Server.lookup({ serverId: remote.serverId })),
+    );
+    const error = yield* failure(
+      stack.deploy(
+        Server("Edge", {
+          name: NAME,
+          ipAddress: remote.address,
+          port: 1,
+          sshKeyId: recorded.sshKeyId,
+        }),
       ),
     );
+    expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "connection" });
+    const own = (yield* recordedRegistration(stack))!;
+    expect(yield* holding(own)).toEqual([
+      expect.objectContaining({ serverId: own.serverId, port: 1 }),
+    ]);
+    // Destroy sends nothing: the row stays.
+    yield* stack.destroy();
+    expect((yield* holding(own)).map((row) => row.serverId)).toEqual([own.serverId]);
   }),
 );
 
 test.provider("keeps a registration whose key the host does not authorize", (stack) =>
   Effect.gen(function* () {
     const remote = yield* guardRemote;
-    const made: { own?: Registration; stranger?: string } = {};
-    yield* Effect.gen(function* () {
-      const keyOf = SshKey("StrangerKey", { name: `${TEST_PREFIX}remote-stranger-key` });
-      const key = yield* stack.deploy(keyOf);
-      made.stranger = key.sshKeyId;
-      const error = yield* failure(
-        stack.deploy(
-          Effect.all([
-            keyOf,
-            Server("Edge", { name: NAME, ipAddress: remote.address, sshKeyId: key.sshKeyId }),
-          ]),
-        ),
-      );
-      expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "authentication" });
-      const own = (yield* recordedRegistration(stack))!;
-      made.own = own;
-      expect(yield* holding(own)).toEqual([
-        expect.objectContaining({ serverId: own.serverId, sshKeyId: key.sshKeyId }),
-      ]);
-      // Destroying the server sends nothing: the row stays. The key stays
-      // declared, since the kept row still names it.
-      yield* stack.deploy(keyOf);
-      expect((yield* holding(own)).map((row) => row.serverId)).toEqual([own.serverId]);
-    }).pipe(
-      Effect.ensuring(
-        removeOwnUnreachable(
-          stack,
-          made,
-          (row) => made.stranger !== undefined && row.sshKeyId === made.stranger,
-        ).pipe(Effect.ignore),
+    const keyOf = SshKey("StrangerKey", { name: `${TEST_PREFIX}remote-stranger-key` });
+    const key = yield* stack.deploy(keyOf);
+    const error = yield* failure(
+      stack.deploy(
+        Effect.all([
+          keyOf,
+          Server("Edge", { name: NAME, ipAddress: remote.address, sshKeyId: key.sshKeyId }),
+        ]),
       ),
     );
+    expect(error).toMatchObject({ _tag: "Dokploy.ServerNotVerified", reason: "authentication" });
+    const own = (yield* recordedRegistration(stack))!;
+    expect(yield* holding(own)).toEqual([
+      expect.objectContaining({ serverId: own.serverId, sshKeyId: key.sshKeyId }),
+    ]);
+    // Destroying the server sends nothing: the row stays.
+    yield* stack.deploy(keyOf);
+    expect((yield* holding(own)).map((row) => row.serverId)).toEqual([own.serverId]);
+    // The kept row names the key, so it stays too: the live sweep removes it
+    // once `infra/remote-down.sh` has removed the row.
+    const state = yield* yield* State.State;
+    yield* state.delete(stateKey(stack, "StrangerKey"));
   }),
 );
