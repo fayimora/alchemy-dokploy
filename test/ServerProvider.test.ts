@@ -320,6 +320,55 @@ describe("Server create, update and destroy", () => {
     );
   }
 
+  for (const [title, failing] of [
+    [
+      "Dokploy's scheduler fails after the row is written",
+      (): Intercept => (_body, _url, real) => {
+        fake.scheduler.down = true;
+        const reply = real();
+        fake.scheduler.down = false;
+        return reply;
+      },
+    ],
+    ["the answer of the write is lost", () => appliedThenLost],
+  ] as const) {
+    test.provider(
+      `waits for a cleanup round trip in the dashboard when ${title} turning cleanup on`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          once("server.update", failing());
+          yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
+          expect(fake.servers.get("server1")).toMatchObject({
+            description: markerOf(stack),
+            enableDockerCleanup: true,
+          });
+          expect((yield* recorded(stack))!.attr).toMatchObject({ cleanupUnconfirmed: true });
+          // The row says on, which does not show the job: no deploy goes on.
+          for (let deploy = 0; deploy < 2; deploy++) {
+            const error = yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
+            expect(error).toMatchObject({ _tag: "Dokploy.ServerCleanupUnconfirmed" });
+          }
+          expect(fake.count("server.update")).toBe(1);
+          // Off in the dashboard, which cancels a job if there is one.
+          fake.switchCleanup("server1", false);
+          const off = yield* Effect.flip(stack.deploy(declare({ dockerCleanup: true })));
+          expect(off).toMatchObject({
+            _tag: "Dokploy.ServerRegistrationChanged",
+            fields: ["dockerCleanup"],
+          });
+          expect(fake.cleanupJobs("server1")).toBe(0);
+          // On again in the dashboard, which schedules one.
+          fake.switchCleanup("server1", true);
+          const server = yield* stack.deploy(declare({ dockerCleanup: true }));
+          expect(server).toMatchObject({ dockerCleanup: true, markerValue: markerOf(stack) });
+          expect((yield* recorded(stack))!.attr.cleanupUnconfirmed).toBeUndefined();
+          expect(fake.count("server.update")).toBe(1);
+          expect(fake.cleanupJobs("server1")).toBe(1);
+        }),
+    );
+  }
+
   test.provider("fails when the row read back after the write is inactive", (stack) =>
     Effect.gen(function* () {
       reset();

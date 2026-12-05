@@ -116,7 +116,13 @@ interface ServerAttempt extends Fixed {
   readonly refused?: true;
 }
 
-type Recorded = ServerAttributes | ServerAttempt;
+/**
+ * `cleanupUnconfirmed` is set right before the write that turns nightly
+ * cleanup on and cleared once Dokploy answers it. Dokploy writes the row
+ * before it schedules the job, so while it is set, the row may say on
+ * with no job behind it.
+ */
+type Recorded = (ServerAttributes | ServerAttempt) & { readonly cleanupUnconfirmed?: true };
 
 /** A registration whose row is known, verified or not. */
 type Registered = Recorded & { readonly serverId: string };
@@ -323,6 +329,19 @@ export class ServerCreateUnconfirmed extends Data.TaggedError("Dokploy.ServerCre
 }
 
 /**
+ * The write that turned nightly cleanup on failed or its answer was lost,
+ * and the row says on: Dokploy writes the row before it schedules the job,
+ * so the job may not exist, and no read shows it. Nothing was changed.
+ */
+export class ServerCleanupUnconfirmed extends Data.TaggedError("Dokploy.ServerCleanupUnconfirmed")<{
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Dokploy may not have scheduled the nightly cleanup of server ${this.serverId}: the write that turned it on failed or its answer was lost. Nothing was changed. Turn cleanup off with the server's Docker cleanup switch in the dashboard and deploy once, then turn it on again there and deploy.`;
+  }
+}
+
+/**
  * Dokploy accepted the write, but a read right after it does not hold
  * every declared field. The next deploy writes it again.
  */
@@ -336,15 +355,15 @@ export class ServerWriteNotApplied extends Data.TaggedError("Dokploy.ServerWrite
 }
 
 /**
- * The server would be registered where state cannot record its create
- * token first, as in drift repair, so a create whose answer is lost could
- * not be found again. Nothing was written.
+ * The server would be registered, or have nightly cleanup turned on, where
+ * state cannot record that first, as in drift repair, so a write whose
+ * answer is lost could not be told apart. Nothing was written.
  */
 export class ServerRepairNeedsDeploy extends Data.TaggedError("Dokploy.ServerRepairNeedsDeploy")<{
   readonly fqn: string;
 }> {
   override get message() {
-    return `The Dokploy server of ${this.fqn} would be registered again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which registers it again.`;
+    return `The Dokploy server of ${this.fqn} would be registered again, or have nightly cleanup turned on, where state cannot record the write first, as in drift repair, so nothing was written. Run a deploy, which does it.`;
   }
 }
 
@@ -540,7 +559,10 @@ const registrationChanges = (
   if (live.username !== recorded.username) fields.push("username");
   if (live.sshKeyId !== recorded.sshKeyId) fields.push("sshKeyId");
   if (live.serverType !== "deploy") fields.push("serverType");
-  if (live.enableDockerCleanup !== (committed && recorded.dockerCleanup)) {
+  if (
+    recorded.cleanupUnconfirmed !== true &&
+    live.enableDockerCleanup !== (committed && recorded.dockerCleanup)
+  ) {
     fields.push("dockerCleanup");
   }
   return fields;
@@ -564,6 +586,9 @@ const checkRow = (live: ServerApi.ServerRow, recorded: Registered, expected: str
   const { serverId } = live;
   if (!witnessed(live.description, recorded, expected)) {
     return Effect.fail(new ServerOwnershipChanged({ serverId }));
+  }
+  if (recorded.cleanupUnconfirmed === true && live.enableDockerCleanup) {
+    return Effect.fail(new ServerCleanupUnconfirmed({ serverId }));
   }
   const fields = registrationChanges(live, recorded, live.description === expected);
   if (fields.length > 0) return Effect.fail(new ServerRegistrationChanged({ serverId, fields }));
@@ -943,6 +968,13 @@ export const ServerProvider = () =>
       if (fresh === undefined) {
         return yield* new ObjectGone({ object: "server", id: serverId, replaceable: true });
       }
+      // Cleanup off after a write that turned it on went unconfirmed: no
+      // job remains, and turning it on again in the dashboard schedules one.
+      if (current.cleanupUnconfirmed === true && !fresh.enableDockerCleanup) {
+        const { cleanupUnconfirmed: _, ...settled } = current;
+        current = settled;
+        yield* checkpoint(current);
+      }
       yield* checkRow(fresh, current, expected);
       // Only the write that commits the verified registration, to a row
       // that still holds the create token, sends the declared cleanup. A
@@ -962,7 +994,17 @@ export const ServerProvider = () =>
           serverType: "deploy",
           enableDockerCleanup: cleanup,
         } satisfies ServerApi.Registration;
+        const turnsOn = commit && cleanup;
+        if (turnsOn) {
+          current = { ...current, cleanupUnconfirmed: true };
+          if (!(yield* checkpoint(current))) return yield* new ServerRepairNeedsDeploy({ fqn });
+        }
         yield* ServerApi.update({ serverId, ...registration });
+        if (turnsOn) {
+          const { cleanupUnconfirmed: _, ...answered } = current;
+          current = answered;
+          yield* checkpoint(current);
+        }
         const after = yield* readServer(serverId);
         if (after === undefined) {
           return yield* new ObjectGone({ object: "server", id: serverId, replaceable: true });
