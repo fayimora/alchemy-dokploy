@@ -195,6 +195,46 @@ describe("Server create, update and destroy", () => {
     }),
   );
 
+  it("keeps a cleanup job running that a second schedule replaced, as Dokploy's scheduler does", () => {
+    reset();
+    fake.addServer("s1");
+    fake.switchCleanup("s1", true);
+    fake.switchCleanup("s1", true);
+    fake.switchCleanup("s1", false);
+    expect(fake.servers.get("s1")!.enableDockerCleanup).toBe(false);
+    expect(fake.cleanupJobs("s1")).toBe(1);
+  });
+
+  test.provider(
+    "schedules one cleanup job, and renames with cleanup on only in the dashboard",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare({ dockerCleanup: true }));
+        expect(fake.cleanupJobs("server1")).toBe(1);
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ dockerCleanup: true, name: "alchemy-test-renamed" })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServerRenameBlocked",
+          serverId: "server1",
+          declaredName: "alchemy-test-renamed",
+        });
+        expect(fake.count("server.update")).toBe(1);
+        expect(fake.cleanupJobs("server1")).toBe(1);
+        // What the error asks: renamed with cleanup off, then on again.
+        fake.switchCleanup("server1", false);
+        fake.servers.get("server1")!.name = "alchemy-test-renamed";
+        fake.switchCleanup("server1", true);
+        const renamed = yield* stack.deploy(
+          declare({ dockerCleanup: true, name: "alchemy-test-renamed" }),
+        );
+        expect(renamed.name).toBe("alchemy-test-renamed");
+        expect(fake.count("server.update")).toBe(1);
+        expect(fake.cleanupJobs("server1")).toBe(1);
+      }),
+  );
+
   test.provider(
     "refuses nightly cleanup switched on in the dashboard, and writes nothing",
     (stack) =>

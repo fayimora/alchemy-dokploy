@@ -342,6 +342,21 @@ export class ServerCleanupUnconfirmed extends Data.TaggedError("Dokploy.ServerCl
 }
 
 /**
+ * The declared name differs while nightly cleanup is on. Dokploy schedules
+ * another cleanup job on every server update that sends cleanup on,
+ * without cancelling the one before, and turning cleanup off cancels only
+ * the last, so the first would keep pruning the host. Nothing was changed.
+ */
+export class ServerRenameBlocked extends Data.TaggedError("Dokploy.ServerRenameBlocked")<{
+  readonly serverId: string;
+  readonly declaredName: string;
+}> {
+  override get message() {
+    return `Dokploy server ${this.serverId} has nightly cleanup on, and Dokploy schedules another cleanup job on each update of the server while it is on, without cancelling the one before, so it was not renamed to "${this.declaredName}". Nothing was changed. In the dashboard, rename the server with its Docker cleanup turned off, then turn cleanup on again and deploy.`;
+  }
+}
+
+/**
  * Dokploy accepted the write, but a read right after it does not hold
  * every declared field. The next deploy writes it again.
  */
@@ -983,6 +998,10 @@ export const ServerProvider = () =>
       const cleanup = commit ? desired.dockerCleanup : fresh.enableDockerCleanup;
       live = fresh;
       if (commit || fresh.name !== name) {
+        // Every full write with cleanup on schedules another job.
+        if (!commit && fresh.enableDockerCleanup) {
+          return yield* new ServerRenameBlocked({ serverId, declaredName: name });
+        }
         yield* target.assertWritable;
         const registration = {
           name,
