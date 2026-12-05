@@ -4326,15 +4326,140 @@ describe("Application on a remote server", () => {
       }),
   );
 
-  it.effect("destroys an interrupted create recovered on its own server", () =>
+  /** The `creating` row of a create sent to {@link SERVER} with `nodeId` checked, before its answer. */
+  const intentRow = (nodeId = NODE) => ({
+    Res: {
+      ...engineRow(output),
+      status: "creating",
+      props: remoteProps,
+      attr: undefined,
+      createIntent: { serverId: SERVER, nodeId },
+    },
+  });
+
+  it.effect("destroys an interrupted create recovered on the server and node state records", () =>
     Effect.gen(function* () {
       const fake = yield* interrupted(SERVER);
-      const recovered = yield* read(remoteProps, {}, fake);
-      expect(recovered).toMatchObject({ serverId: SERVER, claimed: true });
-      yield* destroyNoting(recovered as ApplicationAttributes).pipe(provide(fake));
+      const recovered = yield* read(remoteProps, intentRow(), fake);
+      expect(recovered).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+      yield* destroyNoting(recovered as ApplicationAttributes).pipe(provide(fake, intentRow()));
       expect(written(fake.calls)).toEqual({ "application.delete": 1 });
     }),
   );
+
+  it.effect("refuses an interrupted create on a server for which state records no create", () =>
+    Effect.gen(function* () {
+      const fake = yield* interrupted(SERVER);
+      const creating = { Res: { ...intentRow().Res, createIntent: undefined } };
+      for (const rows of [{}, creating]) {
+        const error = yield* Effect.flip(read(remoteProps, rows, fake));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationCreateUnrecorded",
+          applicationId: "a1",
+          serverId: SERVER,
+        });
+        const refused = yield* Effect.flip(
+          reconcile(undefined, remoteProps).pipe(provide(fake, rows)),
+        );
+        expect(refused).toMatchObject({ _tag: "Dokploy.ApplicationCreateUnrecorded" });
+      }
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses a create recovered on another server than state records it was sent to", () =>
+    Effect.gen(function* () {
+      const fake = yield* interrupted(SERVER);
+      const rows = {
+        Res: { ...intentRow().Res, createIntent: { serverId: "srv-2", nodeId: NODE } },
+      };
+      const error = yield* Effect.flip(read(remoteProps, rows, fake));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationNotOnServer",
+        serverId: "srv-2",
+        live: SERVER,
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  describe("a create whose answer is lost, recovered by a later process", () => {
+    /**
+     * Run a first process whose create on {@link SERVER} makes the app but
+     * loses the answer before the environment lists it, then move the
+     * server's address to another machine. Returns the fake and the state
+     * row the first process left.
+     */
+    const lostCreate = Effect.gen(function* () {
+      let created = false;
+      let listed = false;
+      const server = remoteDaemon();
+      const fake = yield* interrupted(SERVER, () => listed, {
+        ...dockerRoutes({ [HOST]: hostDaemon(), [SERVER]: server }, []),
+        "application.create": () => {
+          created = true;
+          return {
+            status: 500,
+            body: { message: "Internal error", code: "INTERNAL_SERVER_ERROR" },
+          };
+        },
+      });
+      const first = { Res: { ...intentRow().Res, createIntent: undefined } };
+      const { error, row } = yield* Effect.gen(function* () {
+        const error = yield* Effect.flip(reconcile(undefined, remoteProps));
+        const state = yield* yield* State.State;
+        const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+        return { error, row };
+      }).pipe(provide(fake, first));
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+      expect(row).toMatchObject({
+        status: "creating",
+        createIntent: { serverId: SERVER, nodeId: NODE },
+      });
+      expect(written(fake.calls)).toEqual({ "application.create": 1 });
+      // Dokploy lists it now, and the server's address reaches another machine.
+      listed = true;
+      server.nodes.splice(0, server.nodes.length, "node-other");
+      expect(created).toBe(true);
+      return { fake, rows: { Res: row } };
+    });
+
+    it.effect("deletes nothing in a destroy once the server's node changed", () =>
+      Effect.gen(function* () {
+        const { fake, rows } = yield* lostCreate;
+        // The engine recovers the attempt through read, then deletes it.
+        const recovered = yield* read(remoteProps, rows, fake);
+        expect(recovered).toMatchObject({ serverId: SERVER, nodeId: NODE });
+        const error = yield* Effect.flip(
+          destroyNoting(recovered as ApplicationAttributes).pipe(provide(fake, rows)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          serverId: SERVER,
+          reason: "node-changed",
+        });
+        expect(written(fake.calls)).toEqual({ "application.create": 1 });
+      }),
+    );
+
+    it.effect("writes nothing in a deploy once the server's node changed", () =>
+      Effect.gen(function* () {
+        const { fake, rows } = yield* lostCreate;
+        const recovered = yield* read(remoteProps, rows, fake);
+        // Recovered by the plan's read, or by reconcile when props were unresolved then.
+        for (const current of [recovered as ApplicationAttributes, undefined]) {
+          const error = yield* Effect.flip(
+            reconcile(current, remoteProps).pipe(provide(fake, rows)),
+          );
+          expect(error).toMatchObject({
+            _tag: "Dokploy.WorkloadServerUnusable",
+            reason: "node-changed",
+          });
+        }
+        expect(written(fake.calls)).toEqual({ "application.create": 1 });
+      }),
+    );
+  });
 
   it.effect("keeps the node it checked before a create whose answer was lost", () =>
     Effect.gen(function* () {

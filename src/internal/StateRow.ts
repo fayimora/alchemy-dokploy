@@ -84,6 +84,56 @@ export const inFlight = Effect.fn(function* (
   );
 });
 
+// The field of a `creating` row that records a create's intent.
+const INTENT = "createIntent";
+
+/**
+ * Record `intent` in the state row of the generation `instanceId` of the
+ * resource at `fqn`, beside its attributes, while its create runs: what a
+ * later process must know about a create whose answer is lost to recover
+ * it, before there are attributes to record. The engine hands attributes a
+ * `creating` row records to dependents as the resource's output before its
+ * reconcile returns, so a partial record cannot go there. The engine asks
+ * `read` to recover a `creating` row without attributes, in a deploy and
+ * in a destroy, and {@link createIntent} gives `read` the intent back. The
+ * engine writes the row anew when the create returns, which drops it.
+ * Written only when {@link inFlight} holds. Returns whether it wrote.
+ */
+export const recordCreateIntent = Effect.fn(function* (
+  fqn: string,
+  resourceType: string,
+  instanceId: string,
+  intent: object,
+) {
+  if (!(yield* inFlight(fqn, resourceType, instanceId))) return false;
+  const state = yield* yield* State;
+  const stack = yield* Stack;
+  const stage = yield* Stage;
+  const row = yield* resourceRow(fqn);
+  yield* state.set({
+    stack: stack.name,
+    stage,
+    fqn,
+    value: { ...row, [INTENT]: intent } as unknown as ResourceState,
+  });
+  return true;
+});
+
+/**
+ * The intent {@link recordCreateIntent} recorded for the generation
+ * `instanceId` of the resource at `fqn`, while its row is still `creating`,
+ * or `undefined`.
+ */
+export const createIntent = Effect.fn(function* (
+  fqn: string,
+  resourceType: string,
+  instanceId: string,
+) {
+  const row = yield* stateRow(fqn, resourceType);
+  if (row?.status !== "creating" || row.instanceId !== instanceId) return undefined;
+  return (row as unknown as Record<string, unknown>)[INTENT] as object | undefined;
+});
+
 /**
  * The state row of the generation `instanceId` of the resource at `fqn`
  * when its destroy did not finish, or `undefined`. A deploy that declares

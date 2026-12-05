@@ -83,7 +83,9 @@ export { ApplicationInvalidProps };
 import {
   beginReconcile,
   checkpointAttempt,
+  createIntent,
   duringReplacement,
+  recordCreateIntent,
   failGone,
   refuseTypeChange,
   stateRow,
@@ -799,6 +801,24 @@ export class ApplicationNotOnServer extends Data.TaggedError("Dokploy.Applicatio
     const place = (serverId: string | null) =>
       serverId === null ? "the Dokploy host" : `server ${serverId}`;
     return `Dokploy application ${this.applicationId} runs on ${place(this.live)}, not on ${place(this.serverId)}, so nothing was changed.`;
+  }
+}
+
+/**
+ * An application on a remote server has the name of an interrupted create
+ * of this resource, but state records no create sent to that server with
+ * the Swarm node checked for it, so this provider cannot tell the machine
+ * it runs on from another that took the server's address. Nothing was
+ * changed.
+ */
+export class ApplicationCreateUnrecorded extends Data.TaggedError(
+  "Dokploy.ApplicationCreateUnrecorded",
+)<{
+  readonly applicationId: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} on server ${this.serverId} has the name of an interrupted create of this resource, but state records no create sent to that server with the Swarm node checked for it. Nothing was changed. Check the application in Dokploy, delete it there if it is this resource's, then run the deploy or destroy again.`;
   }
 }
 
@@ -1956,6 +1976,24 @@ export const checkSupported = (
 };
 
 /**
+ * What state records before a create is sent to a remote server: the
+ * server and the Swarm node checked for it. A create whose answer is lost
+ * is recovered only there, and only while that node runs the server.
+ */
+interface CreateIntent {
+  readonly serverId: string;
+  readonly nodeId: string;
+}
+
+/** The {@link CreateIntent} state records for the generation `instanceId` at `fqn`, or `undefined`. */
+const recordedIntent = Effect.fn(function* (fqn: string, instanceId: string) {
+  const intent = (yield* createIntent(fqn, TYPE, instanceId)) as Partial<CreateIntent> | undefined;
+  return typeof intent?.serverId === "string" && typeof intent.nodeId === "string"
+    ? { serverId: intent.serverId, nodeId: intent.nodeId }
+    : undefined;
+});
+
+/**
  * The application an interrupted create of this resource made: in the
  * environment, with the intended name, an `appName` that is this
  * resource's base plus Dokploy's six characters, and no label but this
@@ -1972,6 +2010,8 @@ const findInterrupted = Effect.fn(function* (input: {
   readonly name: string | undefined;
   readonly owner: Owner;
   readonly stamp: TargetStamp;
+  /** The server and node the create was sent for, as state records them before it. */
+  readonly intent: CreateIntent | undefined;
 }) {
   if (typeof input.environmentId !== "string") return undefined;
   if (input.serverId !== undefined && typeof input.serverId !== "string") return undefined;
@@ -1995,8 +2035,19 @@ const findInterrupted = Effect.fn(function* (input: {
   }
   const [live] = owned;
   if (live === undefined) return undefined;
+  // On a server, only where state says the create was sent, and with the
+  // node checked for it, which every later Docker read and write requires.
+  const { intent } = input;
+  if (intent !== undefined) yield* onServer(live, intent.serverId);
   yield* onServer(live, input.serverId ?? null);
+  if (live.serverId !== null && intent === undefined) {
+    return yield* new ApplicationCreateUnrecorded({
+      applicationId: live.applicationId,
+      serverId: live.serverId,
+    });
+  }
   return toAttributes(live, {
+    ...(intent === undefined ? {} : { nodeId: intent.nodeId }),
     ports: [],
     markerValue: markerLabel(live.labelsSwarm),
     target: input.stamp,
@@ -3059,6 +3110,7 @@ export const ApplicationProvider = () =>
         name: olds.name,
         owner,
         stamp,
+        intent: yield* recordedIntent(fqn, instanceId),
       });
     }),
 
@@ -3182,6 +3234,7 @@ export const ApplicationProvider = () =>
           name: news.name,
           owner,
           stamp,
+          intent: yield* recordedIntent(fqn, instanceId),
         });
       }
       if (current === undefined) {
@@ -3197,10 +3250,16 @@ export const ApplicationProvider = () =>
         if (desired.git !== undefined) yield* checkSingleNode(undefined, DockerApi.LOCAL);
         yield* admitSource(undefined, desired, stamp);
         const base = yield* appNameBase(id, instanceId);
-        yield* target.assertWritable;
         // A create whose answer is lost may still have made the
-        // application. Found as an interrupted create is, on the server
-        // checked above, it keeps that server's node.
+        // application. State records the server and node checked above
+        // before the create is sent, and a later process recovers it only
+        // there; this one, still running, recovers it with the same node.
+        const intent =
+          placement._tag === "Server"
+            ? { serverId: placement.serverId, nodeId: placement.nodeId }
+            : undefined;
+        if (intent !== undefined) yield* recordCreateIntent(fqn, TYPE, instanceId, intent);
+        yield* target.assertWritable;
         const createdId = yield* ApplicationApi.create({
           name: news.name ?? base,
           appName: base,
@@ -3221,6 +3280,7 @@ export const ApplicationProvider = () =>
                   name: news.name,
                   owner,
                   stamp,
+                  intent,
                 }),
                 (found) =>
                   found === undefined ? Effect.fail(lost) : Effect.succeed(found.applicationId),
