@@ -14,8 +14,10 @@ import { whileSshBlocked } from "./sshBlock.ts";
 // second time and checks that no setup is sent to a host Dokploy's check
 // passes. A wrong setup would run Dokploy's install script again on the
 // host the other remote tests use, so every test here runs only with
-// DOKPLOY_TEST_REMOTE_DISRUPTIVE=1. Destroy removes each registration; see
-// Server.test.ts for what that does to the host.
+// DOKPLOY_TEST_REMOTE_DISRUPTIVE=1. Destroy keeps each registration, and
+// none is removed here: each reached the VM, and Dokploy's removal would
+// also remove the VM's monitoring services. `infra/remote-down.sh` removes
+// them with every server row at the VM's address.
 
 const { test } = scratchTest();
 
@@ -35,12 +37,12 @@ const guardRemote = Effect.gen(function* () {
   });
 });
 
-/** The rows of `serverId`, to see it gone. */
+/** The rows of `serverId`, to see it kept. */
 const rowsOf = (serverId: string) =>
   Effect.map(ServerApi.rows(), (rows) => rows.filter((row) => row.serverId === serverId));
 
 test.provider.skipIf(!DISRUPTIVE)(
-  "verifies a set-up host without sending setup, and removes the registration on destroy",
+  "verifies a set-up host without sending setup, and keeps the registration on destroy",
   (stack) =>
     Effect.gen(function* () {
       const remote = yield* guardRemote;
@@ -58,7 +60,9 @@ test.provider.skipIf(!DISRUPTIVE)(
       expect(server.nodeId).toBe(remote.nodeId);
       expect(yield* ServerApi.setupRows(server.serverId)).toEqual([]);
       yield* stack.destroy();
-      expect(yield* rowsOf(server.serverId)).toEqual([]);
+      expect((yield* rowsOf(server.serverId)).map((row) => row.serverId)).toEqual([
+        server.serverId,
+      ]);
     }),
   { timeout: 600_000 },
 );
@@ -94,7 +98,9 @@ test.provider.skipIf(!DISRUPTIVE)(
       expect(server.nodeId).toBe(remote.nodeId);
       expect(yield* ServerApi.setupRows(server.serverId)).toEqual([]);
       yield* stack.destroy();
-      expect(yield* rowsOf(server.serverId)).toEqual([]);
+      expect((yield* rowsOf(server.serverId)).map((row) => row.serverId)).toEqual([
+        server.serverId,
+      ]);
     }),
   { timeout: 900_000 },
 );

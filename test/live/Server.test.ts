@@ -32,13 +32,16 @@ const recordedRegistration = (stack: StackName) =>
   });
 
 /**
- * Remove the server this run registered: the id its state records, while
- * the row still holds this run's create token and the unroutable address,
- * so Dokploy's removal reaches no host.
+ * Remove the server this run registered: the one `made` holds, or else
+ * the id its state records, while the row still holds this run's create
+ * token and the unroutable address, so Dokploy's removal reaches no host.
  */
-const removeOwn = (stack: StackName) =>
+const removeOwn = (
+  stack: StackName,
+  made: { own?: { readonly serverId: string; readonly description: string } },
+) =>
   Effect.gen(function* () {
-    const own = yield* recordedRegistration(stack);
+    const own = made.own ?? (yield* recordedRegistration(stack));
     if (own === undefined) return;
     const row = (yield* ServerApi.rows()).find((item) => item.serverId === own.serverId);
     if (row?.description !== own.description || row.ipAddress !== HOST) return;
@@ -51,11 +54,12 @@ const removeOwn = (stack: StackName) =>
 // registration at an address that cannot resolve is safe on the test
 // instance. Its check then fails over SSH, and the provider keeps the row.
 test.provider(
-  "keeps a registration whose host cannot be reached, checks it again, and removes it on destroy",
+  "keeps a registration whose host cannot be reached, checks it again, and keeps it on destroy",
   (stack) =>
     Effect.gen(function* () {
       yield* guardResolvedCredentials;
       // Cleanup starts only once the guard passed, and only for this run's row.
+      const made: { own?: { readonly serverId: string; readonly description: string } } = {};
       yield* Effect.gen(function* () {
         const keyOf = SshKey("ServerKey", { name: `${TEST_PREFIX}server-key` });
         const key = yield* stack.deploy(keyOf);
@@ -76,6 +80,7 @@ test.provider(
         });
         const own = (yield* recordedRegistration(stack))!;
         expect(own).toBeDefined();
+        made.own = own;
         const holding = Effect.map(ServerApi.rows(), (rows) =>
           rows.filter((row) => row.description === own.description),
         );
@@ -98,12 +103,15 @@ test.provider(
         });
         expect((yield* holding).map((row) => row.serverId)).toEqual([own.serverId]);
 
-        // Nothing is on it and its cleanup is off, so its destroy removes
-        // it. Dokploy's attempt to remove its monitoring from the host fails
-        // at the unresolvable address, and the removal goes on. The key goes
-        // after, since the server names it by a plain id.
+        // Destroy forgets the registration and sends nothing: the row stays.
         yield* stack.deploy(keyOf);
+        expect((yield* holding).map((row) => row.serverId)).toEqual([own.serverId]);
+
+        // The test removes it; Dokploy's attempt to remove the host's
+        // monitoring fails at the unresolvable address, and the removal goes
+        // on. The key goes after, since the server names it by a plain id.
+        yield* removeOwn(stack, made);
         expect(yield* holding).toEqual([]);
-      }).pipe(Effect.ensuring(removeOwn(stack).pipe(Effect.ignore)));
+      }).pipe(Effect.ensuring(removeOwn(stack, made).pipe(Effect.ignore)));
     }),
 );
