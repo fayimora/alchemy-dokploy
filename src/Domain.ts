@@ -13,7 +13,7 @@ import { keptOnDestroy } from "./internal/Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { routerNames, routersIn, routes, ruleHost } from "./internal/RouteFile.ts";
+import { keyedRouters, routerNames, routersIn, routes, ruleHost } from "./internal/RouteFile.ts";
 import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
@@ -112,10 +112,11 @@ export interface DomainAttributes {
   panelRoute?: true;
   /**
    * On a remote server, while a write is not confirmed: the other enabled
-   * domains of the application, as its domain rows list them, whose
-   * routers the route file must keep. Recorded before each write or
-   * delete; every retry takes them from the rows again, so it requires one
-   * an earlier attempt lost until its route is back, or it is removed or
+   * domains of the application, as its domain rows list them, and any
+   * other domain whose routers the route file held before the write, whose
+   * routers the file must keep. Recorded before each write or delete;
+   * every retry takes them from the rows again, so it requires one an
+   * earlier attempt lost until its route is back, or it is removed or
    * disabled.
    */
   siblingRoutes?: ReadonlyArray<DomainSiblingRoute>;
@@ -123,7 +124,8 @@ export interface DomainAttributes {
 
 /** Another domain of the same application, and the routers it has in the route file. */
 export interface DomainSiblingRoute {
-  readonly domainId: string;
+  /** Its id, or none for one seen only by its routers in the route file before a write. */
+  readonly domainId?: string;
   readonly host: string;
   readonly routers: ReadonlyArray<string>;
 }
@@ -818,35 +820,55 @@ const requiredSiblings = (
   });
 
 /**
+ * The other domains whose routers the route file `text`, read before a
+ * write or delete, holds and `listed` does not name: one committed after
+ * the rows were listed, or whose row is gone while its routers stay. Each
+ * is taken by its key, other than the domain's own (`ownKey`), with every
+ * router of that key in the file and the host of its rule.
+ */
+const siblingsInFile = (
+  text: string | null,
+  appName: string,
+  ownKey: number | undefined,
+  listed: ReadonlyArray<DomainSiblingRoute>,
+): ReadonlyArray<DomainSiblingRoute> => {
+  const named = new Set(listed.flatMap((sibling) => sibling.routers));
+  return [...keyedRouters(text, appName)].flatMap(([key, { routers, host }]) =>
+    key === ownKey || routerNames(appName, key).some((name) => named.has(name))
+      ? []
+      : [{ host: host ?? routers[0]!, routers }],
+  );
+};
+
+/**
  * Fail with {@link DomainRoutesLost} unless the route file `text`, read
  * inside the bracket before a write or delete or after one (`written`),
  * holds every router of `expected`. Dokploy writes the file back without
  * the other routes after a failed read of it (`loadOrCreateConfigRemote`
  * in `P/utils/traefik/application.ts`), and removes it whole when its own
  * delete then leaves no router (`deleteDomain` in
- * `P/utils/traefik/domain.ts`). After a write, a domain listed missing is
- * kept only while a fresh listing still has it enabled: one deleted or
- * disabled meanwhile, by another deploy or in the dashboard, has no
- * routers to keep.
+ * `P/utils/traefik/domain.ts`). After a write, a domain missing is kept
+ * only while a fresh listing still has an enabled domain, other than
+ * `ownId`, with one of its routers: one deleted or disabled meanwhile, by
+ * another deploy or in the dashboard, has no routers to keep.
  */
 const requireSiblings = Effect.fn(function* (
-  applicationId: string,
+  application: ApplicationApi.ApplicationServer,
   serverId: string,
+  ownId: string | undefined,
   text: string | null,
   expected: ReadonlyArray<DomainSiblingRoute>,
   written: boolean,
 ) {
+  const { applicationId, appName } = application;
   const has = routersIn(text);
   let lost = expected.filter(
     (sibling) => has === undefined || !sibling.routers.every((name) => has.has(name)),
   );
   if (lost.length > 0 && written) {
-    const enabled = new Set(
-      (yield* DomainApi.byApplicationId(applicationId))
-        .filter((row) => row.enabled !== false)
-        .map((row) => row.domainId),
-    );
-    lost = lost.filter((sibling) => enabled.has(sibling.domainId));
+    const fresh = requiredSiblings(appName, ownId, yield* DomainApi.byApplicationId(applicationId));
+    const enabled = new Set(fresh.flatMap((sibling) => sibling.routers));
+    lost = lost.filter((sibling) => sibling.routers.some((name) => enabled.has(name)));
   }
   if (lost.length === 0) return;
   return yield* new DomainRoutesLost({
@@ -858,20 +880,25 @@ const requireSiblings = Effect.fn(function* (
 });
 
 /**
- * The route file before a write or delete on a remote server, failing with
- * {@link DomainServerUnreachable} when it could not be read, and with
- * {@link DomainRoutesLost}, before anything is sent, when it lacks a
- * router of `expected`.
+ * The other domains whose routers the route file must keep through a
+ * write or delete of the domain `own` on a remote server: the enabled
+ * ones `others` lists, and those the file read before it holds
+ * ({@link siblingsInFile}). Fails with {@link DomainServerUnreachable} when
+ * the file could not be read, and with {@link DomainRoutesLost}, before
+ * anything is sent, when it lacks a router of a listed one.
  */
 const routeFileKeeping = Effect.fn(function* (
   application: ApplicationApi.ApplicationServer,
   placement: ServerPlacement,
   host: string,
-  expected: ReadonlyArray<DomainSiblingRoute>,
+  own: { readonly domainId?: string; readonly uniqueConfigKey?: number },
+  others: ReadonlyArray<DomainApi.DomainRoute>,
 ) {
+  const { appName } = application;
+  const listed = requiredSiblings(appName, own.domainId, others);
   const before = yield* routeFileBefore(application, placement, host);
-  yield* requireSiblings(application.applicationId, placement.serverId, before, expected, false);
-  return before;
+  yield* requireSiblings(application, placement.serverId, own.domainId, before, listed, false);
+  return [...listed, ...siblingsInFile(before, appName, own.uniqueConfigKey, listed)];
 });
 
 /**
@@ -923,7 +950,7 @@ const confirmRoute = Effect.fn(function* (
       reason: after === undefined ? "unverified" : "routed",
     });
   }
-  yield* requireSiblings(application.applicationId, serverId, after ?? null, expected, true);
+  yield* requireSiblings(application, serverId, written.domainId, after ?? null, expected, true);
 });
 
 const findDomain = (domainId: string) =>
@@ -1256,8 +1283,7 @@ export const DomainProvider = () =>
             }
             let expected: ReadonlyArray<DomainSiblingRoute> = [];
             if (placement !== undefined) {
-              expected = requiredSiblings(application.appName, undefined, others);
-              yield* routeFileKeeping(application, placement, desired.host, expected);
+              expected = yield* routeFileKeeping(application, placement, desired.host, {}, others);
               // A create whose answer is lost leaves no domain id to record
               // attributes for, so the routes it must keep are recorded with
               // the attempt before it is sent.
@@ -1360,8 +1386,7 @@ export const DomainProvider = () =>
             if (!(yield* inFlight(fqn, "Dokploy.Domain", instanceId))) {
               return yield* new DomainRepairNeedsDeploy({ host: desired.host });
             }
-            expected = requiredSiblings(application.appName, live.domainId, others);
-            yield* routeFileKeeping(application, placement, desired.host, expected);
+            expected = yield* routeFileKeeping(application, placement, desired.host, live, others);
             // State says the route is pending before the write, with the
             // routes it must keep, so a write whose route is not confirmed
             // is sent again, and checked again, on the next deploy.
@@ -1532,8 +1557,13 @@ const deleteOnServer = Effect.fn(function* (
 ) {
   // A delete that would start from, or leave, a file without another
   // enabled domain's routers fails, and every retry checks again.
-  const expected = requiredSiblings(route.appName, output.domainId, others);
-  yield* routeFileKeeping(application, placement, output.host, expected);
+  const expected = yield* routeFileKeeping(
+    application,
+    placement,
+    output.host,
+    { domainId: output.domainId, uniqueConfigKey: route.uniqueConfigKey },
+    others,
+  );
   yield* checkpointAttributes(fqn, "Dokploy.Domain", instanceId, {
     ...output,
     routeFile: route,
@@ -1550,5 +1580,5 @@ const deleteOnServer = Effect.fn(function* (
   if (after === undefined || !withdrawn(after, route.appName, route.uniqueConfigKey)) {
     return yield* unconfirmedRemoval(output, route, after === undefined ? "unverified" : "routed");
   }
-  yield* requireSiblings(output.applicationId, route.serverId, after, expected, true);
+  yield* requireSiblings(application, route.serverId, output.domainId, after, expected, true);
 });

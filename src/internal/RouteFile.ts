@@ -134,6 +134,41 @@ export const routes = (text: string, domain: RoutedDomain): boolean => {
   );
 };
 
+/** The routers a route file holds for one domain key, and the host the first one's rule names. */
+export interface KeyedRouters {
+  readonly routers: ReadonlyArray<string>;
+  readonly host: string | undefined;
+}
+
+/**
+ * The routers in the route file `text` named for a domain of `appName`
+ * (`<appName>-router-<key>` or `<appName>-router-websecure-<key>`), by
+ * the domain's key. Empty for no file, `null`, and for text that is not
+ * a YAML mapping.
+ */
+export const keyedRouters = (
+  text: string | null,
+  appName: string,
+): ReadonlyMap<number, KeyedRouters> => {
+  const found = new Map<number, { routers: Array<string>; host: string | undefined }>();
+  const file = text === null ? undefined : sections(text);
+  if (file === undefined) return found;
+  const prefix = `${appName}-router-`;
+  for (const [name, value] of Object.entries(file.routers)) {
+    if (!name.startsWith(prefix)) continue;
+    const rest = name.slice(prefix.length).replace(/^websecure-/, "");
+    if (!/^\d+$/.test(rest)) continue;
+    const key = Number(rest);
+    const rule = record(value)?.rule;
+    const host = typeof rule === "string" ? /Host\(`([^`]*)`\)/.exec(rule)?.[1] : undefined;
+    const entry = found.get(key) ?? { routers: [], host: undefined };
+    entry.routers.push(name);
+    entry.host ??= host;
+    found.set(key, entry);
+  }
+  return found;
+};
+
 /**
  * The names of the routers in the route file `text`, or `undefined` for
  * text that is not a YAML mapping. No file, `null`, has none: the caller

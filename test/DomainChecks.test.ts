@@ -1395,6 +1395,38 @@ describe("Domain on a remote server", () => {
         }),
     );
 
+    it.effect.each([
+      ["fails while a fresh listing has it enabled", true],
+      ["lets it go once a fresh listing has no row of it", false],
+    ] as const)(
+      "requires the route of a domain the file held before a create but the rows did not list: %s",
+      ([, enabled]) =>
+        Effect.gen(function* () {
+          let reads = 0;
+          // Committed after the row listing, its router is in the file
+          // read before the create, and Dokploy's rewrite drops it.
+          const fake = remoteInstance([routeFile(sibling), routeFile(own)], {
+            "domain.byApplicationId": () =>
+              ++reads === 1 || !enabled
+                ? ok([])
+                : ok([
+                    { domainId: "d2", host: OTHER, path: "/", uniqueConfigKey: 32, enabled: true },
+                  ]),
+            "domain.create": ok(row()),
+          });
+          const made = yield* Effect.result(reconcile(props).pipe(provide(fake, creating)));
+          expect(fake.count("domain.create")).toBe(1);
+          expect(reads).toBe(2);
+          if (enabled) {
+            expect(made).toMatchObject({
+              failure: { ...lostOther, written: true },
+            });
+          } else {
+            expect(made).toMatchObject({ success: remoteOutput });
+          }
+        }),
+    );
+
     it.effect("keeps the routes to keep with the attempt when a create's answer is lost", () =>
       Effect.gen(function* () {
         const siblingOnly = ok([
