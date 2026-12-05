@@ -1,26 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
-import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
-import { Effect, Exit, Redacted } from "effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import { Effect } from "effect";
 import * as ApplicationApi from "../../../src/api/application.ts";
 import * as DeploymentApi from "../../../src/api/deployment.ts";
 import * as DockerApi from "../../../src/api/docker.ts";
 import * as DomainApi from "../../../src/api/domain.ts";
 import * as ProjectApi from "../../../src/api/project.ts";
 import { Application, Domain, Project, type ApplicationProps } from "../../../src/index.ts";
-import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
-import { cleanLedger, failure, failureTag, liveTest, openLedger, TEST_PREFIX } from "../helpers.ts";
-import {
-  noteProjectCreate,
-  recordApplicationCreate,
-  removeApplication,
-  type RemoteServer,
-} from "../ledger.ts";
+import { failure, failureTag, liveTest, TEST_PREFIX } from "../helpers.ts";
+import { removeApplication } from "../ledger.ts";
 import { removeSweptProjects } from "../sweep.ts";
+import { guardRemote, withLedger } from "./fixtures.ts";
 import { whileSshBlocked } from "./sshBlock.ts";
 
 // Dokploy.Application with a Docker image on the remote test server, and a
@@ -44,58 +37,6 @@ const REMOTE_TRAEFIK = 33080;
 const REMOTE_PORT = 33081;
 /** The panel's Traefik, through the panel's tunnel. */
 const PANEL_TRAEFIK = 13080;
-
-/** The remote test server, checked against the panel and its Swarm, as a placement. */
-const guardRemote = Effect.gen(function* () {
-  const config = yield* yield* Credentials;
-  const remote = yield* Effect.tryPromise({
-    try: () => assertRemoteTarget({ url: config.url, apiKey: Redacted.value(config.apiKey) }),
-    catch: (cause) =>
-      cause instanceof TestTargetRefused
-        ? cause
-        : new TestTargetRefused({ message: "The remote target check could not run." }),
-  });
-  return { remote, placement: DockerApi.onServer(remote.serverId, remote.nodeId) };
-});
-
-/**
- * Run `body` with each application it creates recorded in a fixture ledger
- * as its create answers, before its first deploy: id, app name, project,
- * server and that server's node. Then destroy the stack, whatever `body`
- * did, and clean up the ledger, which reads each application where it was
- * recorded, on that node, and goes only once each is shown gone there. A
- * ledger that is not cleaned up stays for the next sweep.
- */
-const withLedger = <A, E, R, R2>(
-  name: string,
-  remote: RemoteServer,
-  destroy: Effect.Effect<unknown, unknown, R2>,
-  body: Effect.Effect<A, E, R>,
-) =>
-  Effect.gen(function* () {
-    const open = yield* openLedger(`${name}-${randomUUID().slice(0, 8)}`);
-    const projects = new Map<string, string>();
-    const nodes = new Map([[remote.serverId, remote.nodeId]]);
-    const recording = <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) =>
-      effect.pipe(
-        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
-          const url = input instanceof Request ? input.url : String(input);
-          const procedure = new URL(url).pathname.split("/").at(-1) ?? "";
-          const response = await globalThis.fetch(input, init);
-          if (procedure === "project.create") await noteProjectCreate(projects, response);
-          if (procedure === "application.create") {
-            await recordApplicationCreate(open, projects, nodes, response);
-          }
-          return response;
-        }),
-      );
-    const ran = yield* Effect.exit(recording(body));
-    const destroyed = yield* Effect.exit(recording(destroy));
-    yield* cleanLedger(open.path);
-    if (Exit.isFailure(ran)) return yield* ran;
-    if (Exit.isFailure(destroyed)) return yield* destroyed;
-    return ran.value;
-  });
 
 /** A made-up host that resolves nowhere, inside the test prefix. */
 const testHost = () => `${TEST_PREFIX}${randomUUID().slice(0, 8)}.invalid`;
