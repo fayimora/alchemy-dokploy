@@ -6,13 +6,16 @@ import * as ServerApi from "../../../src/api/server.ts";
 import { Server } from "../../../src/Server.ts";
 import { SshKey } from "../../../src/SshKey.ts";
 import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
-import { failure, liveTest, stateKey, TEST_PREFIX, type StackName } from "../helpers.ts";
+import { failure, stateKey, TEST_PREFIX, type StackName } from "../helpers.ts";
+import { scratchTest } from "../scratch.ts";
 
 // Dokploy.Server against the remote test server, a host that is already set
 // up for Dokploy and registered under the id in the remote record. Each
 // test checks the record against the panel and the host before any write.
+// No hook sweeps leftovers: a test removes only what it recorded, and only
+// once the remote check passed, so a refused remote deletes nothing.
 
-const { test } = liveTest();
+const { test } = scratchTest();
 
 const NAME = `${TEST_PREFIX}remote-server`;
 

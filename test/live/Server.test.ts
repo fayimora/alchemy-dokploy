@@ -7,13 +7,14 @@ import { SshKey } from "../../src/SshKey.ts";
 import {
   failure,
   guardResolvedCredentials,
-  liveTest,
   stateKey,
   TEST_PREFIX,
   type StackName,
 } from "./helpers.ts";
+import { scratchTest } from "./scratch.ts";
 
-const { test } = liveTest();
+// No sweep: cleanup removes only the server and key this run recorded.
+const { test } = scratchTest();
 
 const HOST = "alchemy-test-server.invalid";
 
