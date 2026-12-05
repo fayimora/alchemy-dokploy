@@ -53,6 +53,13 @@ export interface LedgerApplication {
   readonly serverId?: string | null;
   /** The server it builds on when that is set apart (`buildServerId`); `null` or left out for none. */
   readonly buildServerId?: string | null;
+  /** The Swarm node of its server when it was recorded; read and removed only while that node runs it. */
+  readonly nodeId?: string;
+  /**
+   * Recorded as its create answered, before any label: the row may carry no
+   * marker or a `created` marker naming its own id, and `marker` is empty.
+   */
+  readonly markedOnDeploy?: boolean;
 }
 
 /** A database a fixture created, recorded as its create answered, before its deploy. */
@@ -174,6 +181,7 @@ export const placementOf = (
   row: string,
   serverId: string | null | undefined,
   remote: RemoteLookup,
+  nodeId?: string,
 ): Effect.Effect<DockerApi.Placement, RowOnOtherServer> =>
   serverId === null || serverId === undefined
     ? Effect.succeed(DockerApi.LOCAL)
@@ -187,15 +195,23 @@ export const placementOf = (
             }),
         ),
         Effect.flatMap((server) =>
-          server.serverId === serverId
-            ? Effect.succeed(DockerApi.onServer(server.serverId, server.nodeId))
-            : Effect.fail(
+          server.serverId !== serverId
+            ? Effect.fail(
                 new RowOnOtherServer({
                   row,
                   serverId,
                   reason: "is not the recorded remote test server",
                 }),
-              ),
+              )
+            : nodeId !== undefined && server.nodeId !== nodeId
+              ? Effect.fail(
+                  new RowOnOtherServer({
+                    row,
+                    serverId,
+                    reason: `now runs the Swarm node ${server.nodeId}, not the node ${nodeId} the row was recorded on`,
+                  }),
+                )
+              : Effect.succeed(DockerApi.onServer(server.serverId, server.nodeId)),
         ),
       );
 
@@ -361,6 +377,8 @@ const LedgerFile = Schema.Struct({
       marker: Schema.String,
       serverId: Schema.optional(Schema.NullOr(Schema.String)),
       buildServerId: Schema.optional(Schema.NullOr(Schema.String)),
+      nodeId: Schema.optional(Schema.String),
+      markedOnDeploy: Schema.optional(Schema.Boolean),
     }),
   ),
   // A ledger written before databases were recorded lists none.
@@ -440,17 +458,26 @@ const ledgerPaths = (dir: string) =>
  */
 export const recordedPlacements = (dir: string, target: LedgerTarget) =>
   Effect.gen(function* () {
-    const recorded = new Map<string, { readonly path: string; readonly serverId: string | null }>();
+    const recorded = new Map<
+      string,
+      { readonly path: string; readonly serverId: string | null; readonly nodeId?: string }
+    >();
     for (const path of ledgerPaths(dir)) {
       const ledger = yield* Effect.option(readLedger(path));
       if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
       const { applications, databases, composes } = ledger.value;
-      for (const [id, serverId] of [
-        ...applications.map((entry) => [entry.applicationId, entry.serverId] as const),
-        ...databases.map((entry) => [entry.databaseId, entry.serverId] as const),
-        ...composes.map((entry) => [entry.composeId, entry.serverId] as const),
+      for (const [id, serverId, nodeId] of [
+        ...applications.map(
+          (entry) => [entry.applicationId, entry.serverId, entry.nodeId] as const,
+        ),
+        ...databases.map((entry) => [entry.databaseId, entry.serverId, undefined] as const),
+        ...composes.map((entry) => [entry.composeId, entry.serverId, undefined] as const),
       ]) {
-        recorded.set(id, { path, serverId: serverId ?? null });
+        recorded.set(id, {
+          path,
+          serverId: serverId ?? null,
+          ...(nodeId === undefined ? {} : { nodeId }),
+        });
       }
     }
     return recorded;
@@ -635,7 +662,9 @@ export const removeApplication = (
  * Whether the application the ledger at `path` lists still exists, failing
  * with {@link LedgerCleanupRefused} unless it is still in the environment
  * and the test project it was recorded in, on the server it was recorded
- * on, carries the marker recorded and has no Swarm service of its name that
+ * on, carries the marker recorded (or, for one recorded as its create
+ * answered, no marker or the created marker of its own id) and has no
+ * Swarm service of its name that
  * another workload owns where `placement` says it runs.
  */
 const stillTheFixtures = (path: string, entry: LedgerApplication, placement: DockerApi.Placement) =>
@@ -660,7 +689,16 @@ const stillTheFixtures = (path: string, entry: LedgerApplication, placement: Doc
       if (project === undefined || !isTestName(project.name)) {
         return yield* refuse("is no longer in a test project");
       }
-      if (markerLabel(live.labelsSwarm) !== entry.marker) {
+      const label = markerLabel(live.labelsSwarm);
+      if (entry.markedOnDeploy === true) {
+        const marker = label === undefined ? undefined : decodeMarker(label);
+        if (
+          label !== undefined &&
+          (marker?.origin !== "created" || marker.projectId !== entry.applicationId)
+        ) {
+          return yield* refuse("carries a marker other than the created marker of its own id");
+        }
+      } else if (label !== entry.marker) {
         return yield* refuse("no longer carries the fixture's Service marker");
       }
     }
@@ -1275,11 +1313,13 @@ export const cleanLedgerFor = (
         ),
       );
     const results = [
-      ...(yield* placed(
-        ledger.applications,
-        (entry) => entry.applicationId,
-        (entry) => entry.serverId,
-        (entry, placement) => removeListed(path, entry, placement),
+      ...(yield* Effect.forEach(ledger.applications, (entry) =>
+        Effect.result(
+          Effect.flatMap(
+            placementOf(entry.applicationId, entry.serverId, remote, entry.nodeId),
+            (placement) => removeListed(path, entry, placement),
+          ),
+        ),
       )),
       ...(yield* placed(
         ledger.databases,
@@ -1419,6 +1459,63 @@ export const recordCreate = async (
         environmentId: String(environmentId),
         volume: `${appName}-data`,
         serverId: liveServer(databaseId, row.serverId),
+      },
+    ],
+  });
+};
+/**
+ * Note in `projects` the default environment of each project a
+ * `project.create` answer made, by environment id, so an application
+ * created in it can be recorded with its project.
+ */
+export const noteProjectCreate = async (projects: Map<string, string>, response: Response) => {
+  if (!response.ok) return;
+  const body = (await response.clone().json()) as {
+    readonly project?: { readonly projectId?: unknown };
+    readonly environment?: { readonly environmentId?: unknown };
+  };
+  const projectId = body.project?.projectId;
+  const environmentId = body.environment?.environmentId;
+  if (typeof projectId === "string" && typeof environmentId === "string") {
+    projects.set(environmentId, projectId);
+  }
+};
+
+/**
+ * Record in `open` the application an `application.create` answer made,
+ * before the answer reaches the provider and so before its first deploy:
+ * its id, app name, environment and project, from `projects`, the server
+ * it runs on and that server's node from `nodes`. It carries no marker
+ * yet. It is recorded whatever is unknown, since the row exists: with no
+ * project when `projects` does not know its environment, which the
+ * cleanup refuses while the row is there, and with no node when `nodes`
+ * does not know its server, which is then not the remote test server and
+ * which the cleanup refuses too.
+ */
+export const recordApplicationCreate = async (
+  open: FixtureLedger,
+  projects: ReadonlyMap<string, string>,
+  nodes: ReadonlyMap<string, string>,
+  response: Response,
+) => {
+  if (!response.ok) return;
+  const row = (await response.clone().json()) as Record<string, unknown>;
+  const { applicationId, appName, environmentId } = row;
+  if (typeof applicationId !== "string" || typeof appName !== "string") return;
+  const projectId = typeof environmentId === "string" ? projects.get(environmentId) : undefined;
+  const serverId = liveServer(applicationId, row.serverId ?? null);
+  const nodeId = serverId === null ? undefined : nodes.get(serverId);
+  open.add({
+    applications: [
+      {
+        applicationId,
+        appName,
+        projectId: projectId ?? "",
+        environmentId: String(environmentId),
+        marker: "",
+        markedOnDeploy: true,
+        serverId,
+        ...(nodeId === undefined ? {} : { nodeId }),
       },
     ],
   });

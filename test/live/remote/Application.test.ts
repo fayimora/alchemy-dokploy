@@ -4,7 +4,8 @@ import { request } from "node:http";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { expect } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
-import { Effect, Redacted } from "effect";
+import { Effect, Exit, Redacted } from "effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ApplicationApi from "../../../src/api/application.ts";
 import * as DeploymentApi from "../../../src/api/deployment.ts";
 import * as DockerApi from "../../../src/api/docker.ts";
@@ -12,7 +13,14 @@ import * as DomainApi from "../../../src/api/domain.ts";
 import * as ProjectApi from "../../../src/api/project.ts";
 import { Application, Domain, Project, type ApplicationProps } from "../../../src/index.ts";
 import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
-import { failure, failureTag, liveTest, TEST_PREFIX } from "../helpers.ts";
+import { cleanLedger, failure, failureTag, liveTest, openLedger, TEST_PREFIX } from "../helpers.ts";
+import {
+  noteProjectCreate,
+  recordApplicationCreate,
+  removeApplication,
+  type RemoteServer,
+} from "../ledger.ts";
+import { removeSweptProjects } from "../sweep.ts";
 import { whileSshBlocked } from "./sshBlock.ts";
 
 // Dokploy.Application with a Docker image on the remote test server, and a
@@ -49,6 +57,45 @@ const guardRemote = Effect.gen(function* () {
   });
   return { remote, placement: DockerApi.onServer(remote.serverId, remote.nodeId) };
 });
+
+/**
+ * Run `body` with each application it creates recorded in a fixture ledger
+ * as its create answers, before its first deploy: id, app name, project,
+ * server and that server's node. Then destroy the stack, whatever `body`
+ * did, and clean up the ledger, which reads each application where it was
+ * recorded, on that node, and goes only once each is shown gone there. A
+ * ledger that is not cleaned up stays for the next sweep.
+ */
+const withLedger = <A, E, R, R2>(
+  name: string,
+  remote: RemoteServer,
+  destroy: Effect.Effect<unknown, unknown, R2>,
+  body: Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const open = yield* openLedger(`${name}-${randomUUID().slice(0, 8)}`);
+    const projects = new Map<string, string>();
+    const nodes = new Map([[remote.serverId, remote.nodeId]]);
+    const recording = <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) =>
+      effect.pipe(
+        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
+          const url = input instanceof Request ? input.url : String(input);
+          const procedure = new URL(url).pathname.split("/").at(-1) ?? "";
+          const response = await globalThis.fetch(input, init);
+          if (procedure === "project.create") await noteProjectCreate(projects, response);
+          if (procedure === "application.create") {
+            await recordApplicationCreate(open, projects, nodes, response);
+          }
+          return response;
+        }),
+      );
+    const ran = yield* Effect.exit(recording(body));
+    const destroyed = yield* Effect.exit(recording(destroy));
+    yield* cleanLedger(open.path);
+    if (Exit.isFailure(ran)) return yield* ran;
+    if (Exit.isFailure(destroyed)) return yield* destroyed;
+    return ran.value;
+  });
 
 /** A made-up host that resolves nowhere, inside the test prefix. */
 const testHost = () => `${TEST_PREFIX}${randomUUID().slice(0, 8)}.invalid`;
@@ -155,40 +202,49 @@ test.provider(
   (stack) =>
     Effect.gen(function* () {
       const { remote, placement } = yield* guardRemote;
-      const host = testHost();
-      const { web, domain } = yield* stack.deploy(site(remote.serverId, host));
-      expect(web).toMatchObject({ serverId: remote.serverId, nodeId: remote.nodeId });
-      expect(domain).toMatchObject({ host, port: 80 });
-      expect(domain).not.toHaveProperty("routePending");
+      yield* withLedger(
+        "remote-app-serve",
+        remote,
+        stack.destroy(),
+        Effect.gen(function* () {
+          const host = testHost();
+          const { web, domain } = yield* stack.deploy(site(remote.serverId, host));
+          expect(web).toMatchObject({ serverId: remote.serverId, nodeId: remote.nodeId });
+          expect(domain).toMatchObject({ host, port: 80 });
+          expect(domain).not.toHaveProperty("routePending");
 
-      // The server's Traefik routes the host, and the panel's does not.
-      yield* waitFor(REMOTE_TRAEFIK, host, serves);
-      expect(yield* get(PANEL_TRAEFIK, host)).toMatchObject({ status: 404 });
-      // The published port is the server's.
-      yield* waitFor(REMOTE_PORT, "localhost", serves);
-      // The service runs on the server's Swarm, not the panel's.
-      expect(yield* resolved(placement, web)).toBe("Found");
-      expect(yield* resolved(DockerApi.LOCAL, web)).toBe("Absent");
+          // The server's Traefik routes the host, and the panel's does not.
+          yield* waitFor(REMOTE_TRAEFIK, host, serves);
+          expect(yield* get(PANEL_TRAEFIK, host)).toMatchObject({ status: 404 });
+          // The published port is the server's.
+          yield* waitFor(REMOTE_PORT, "localhost", serves);
+          // The service runs on the server's Swarm, not the panel's.
+          expect(yield* resolved(placement, web)).toBe("Found");
+          expect(yield* resolved(DockerApi.LOCAL, web)).toBe("Absent");
 
-      // A second deploy sends nothing.
-      const deployments = yield* deploymentCount(web.applicationId);
-      const plan = yield* stack.plan(site(remote.serverId, host));
-      expect(plan.resources.Web?.action).toBe("noop");
-      expect(plan.resources.Route?.action).toBe("noop");
-      yield* stack.deploy(site(remote.serverId, host));
-      expect(yield* deploymentCount(web.applicationId)).toBe(deployments);
+          // A second deploy sends nothing.
+          const deployments = yield* deploymentCount(web.applicationId);
+          const plan = yield* stack.plan(site(remote.serverId, host));
+          expect(plan.resources.Web?.action).toBe("noop");
+          expect(plan.resources.Route?.action).toBe("noop");
+          yield* stack.deploy(site(remote.serverId, host));
+          expect(yield* deploymentCount(web.applicationId)).toBe(deployments);
 
-      // A changed serverId fails the plan.
-      expect(yield* failure(stack.plan(site("alchemy-test-other-server", host)))).toMatchObject({
-        _tag: "Dokploy.ApplicationReplacementRefused",
-        reason: "server",
-      });
+          // A changed serverId fails the plan.
+          expect(yield* failure(stack.plan(site("alchemy-test-other-server", host)))).toMatchObject(
+            {
+              _tag: "Dokploy.ApplicationReplacementRefused",
+              reason: "server",
+            },
+          );
 
-      // Destroy proves the service gone from the server.
-      yield* stack.destroy();
-      expect(yield* findApplication(web.applicationId)).toBe(undefined);
-      expect(yield* resolved(placement, web)).toBe("Absent");
-      yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
+          // Destroy proves the service gone from the server.
+          yield* stack.destroy();
+          expect(yield* findApplication(web.applicationId)).toBe(undefined);
+          expect(yield* resolved(placement, web)).toBe("Absent");
+          yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
+        }),
+      );
     }),
   LIVE_TIMEOUT,
 );
@@ -198,21 +254,28 @@ test.provider(
   (stack) =>
     Effect.gen(function* () {
       const { remote } = yield* guardRemote;
-      const host = testHost();
-      const { web, domain } = yield* stack.deploy(site(remote.serverId, host));
-      expect(domain?.routeFile).toMatchObject({
-        serverId: remote.serverId,
-        nodeId: remote.nodeId,
-        appName: web.appName,
-      });
-      yield* waitFor(REMOTE_TRAEFIK, host, serves);
-      // The destroy of the domain shows both its routers gone from the
-      // route file on the server.
-      yield* stack.deploy(site(remote.serverId, undefined));
-      expect(yield* domainRows(web.applicationId, host)).toEqual([]);
-      yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
-      yield* waitFor(REMOTE_PORT, "localhost", serves);
-      yield* stack.destroy();
+      yield* withLedger(
+        "remote-app-domain",
+        remote,
+        stack.destroy(),
+        Effect.gen(function* () {
+          const host = testHost();
+          const { web, domain } = yield* stack.deploy(site(remote.serverId, host));
+          expect(domain?.routeFile).toMatchObject({
+            serverId: remote.serverId,
+            nodeId: remote.nodeId,
+            appName: web.appName,
+          });
+          yield* waitFor(REMOTE_TRAEFIK, host, serves);
+          // The destroy of the domain shows both its routers gone from the
+          // route file on the server.
+          yield* stack.deploy(site(remote.serverId, undefined));
+          expect(yield* domainRows(web.applicationId, host)).toEqual([]);
+          yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
+          yield* waitFor(REMOTE_PORT, "localhost", serves);
+          yield* stack.destroy();
+        }),
+      );
     }),
   LIVE_TIMEOUT,
 );
@@ -222,25 +285,36 @@ test.provider(
   (stack) =>
     Effect.gen(function* () {
       const { remote } = yield* guardRemote;
-      const broken = site(remote.serverId, undefined, {
-        source: { type: "docker", image: "traefik/whoami:no-such-tag" },
-        ports: undefined,
-      });
-      expect(yield* failureTag(stack.deploy(broken))).toBe("Dokploy.DeploymentFailed");
-      yield* stack.destroy();
+      yield* withLedger(
+        "remote-app-bad-image",
+        remote,
+        stack.destroy(),
+        Effect.gen(function* () {
+          const broken = site(remote.serverId, undefined, {
+            source: { type: "docker", image: "traefik/whoami:no-such-tag" },
+            ports: undefined,
+          });
+          expect(yield* failureTag(stack.deploy(broken))).toBe("Dokploy.DeploymentFailed");
+          yield* stack.destroy();
+        }),
+      );
     }),
   LIVE_TIMEOUT,
 );
 
 /**
- * Make an application outside the stack, on `serverId` or the Dokploy
- * host, run `body` on it, and delete it and its project whatever happens.
+ * Make an application outside the stack, on `placement`, run `body` on
+ * it, and remove it and its project whatever happens: the application only
+ * while it is still where it was made, then shown gone there (see
+ * `removeApplication`), and the project only once it is read empty right
+ * before its delete (see `removeSweptProjects`).
  */
 const withScratchApplication = <A, E, R>(
-  serverId: string | undefined,
+  placement: DockerApi.Placement,
   body: (application: ApplicationApi.ApplicationRow) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* () {
+    const serverId = placement._tag === "Server" ? placement.serverId : undefined;
     const { project, environment } = yield* ProjectApi.create({
       name: `${TEST_PREFIX}remote-adopt`,
     });
@@ -262,11 +336,17 @@ const withScratchApplication = <A, E, R>(
       Effect.ensuring(
         Effect.gen(function* () {
           if (made !== undefined) {
-            yield* ApplicationApi.remove(made.applicationId).pipe(
-              Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
+            yield* removeApplication(
+              {
+                applicationId: made.applicationId,
+                appName: made.appName,
+                environmentId: environment.environmentId,
+                serverId: serverId ?? null,
+              },
+              placement,
             );
           }
-          yield* ProjectApi.remove(project.projectId);
+          yield* removeSweptProjects([project]);
         }).pipe(Effect.orDie),
       ),
     );
@@ -276,42 +356,52 @@ test.provider(
   "refuses to adopt an application that runs somewhere else than declared",
   (stack) =>
     Effect.gen(function* () {
-      const { remote } = yield* guardRemote;
-      const declared = (application: ApplicationApi.ApplicationRow, serverId: string | undefined) =>
+      const { remote, placement } = yield* guardRemote;
+      yield* withLedger(
+        "remote-app-adopt",
+        remote,
+        stack.destroy(),
         Effect.gen(function* () {
-          return yield* Application("Taken", {
-            applicationId: application.applicationId,
-            environmentId: application.environmentId,
-            ...(serverId === undefined ? {} : { serverId }),
-            source: { type: "docker", image: WHOAMI },
-          }).pipe(adopt(true));
-        });
-      // On the Dokploy host, declared for the server.
-      yield* withScratchApplication(undefined, (application) =>
-        Effect.gen(function* () {
-          expect(
-            yield* failure(stack.deploy(declared(application, remote.serverId))),
-          ).toMatchObject({
-            _tag: "Dokploy.ApplicationNotOnServer",
-            serverId: remote.serverId,
-            live: null,
-          });
-          expect((yield* findApplication(application.applicationId))?.labelsSwarm ?? null).toBe(
-            null,
+          const declared = (
+            application: ApplicationApi.ApplicationRow,
+            serverId: string | undefined,
+          ) =>
+            Effect.gen(function* () {
+              return yield* Application("Taken", {
+                applicationId: application.applicationId,
+                environmentId: application.environmentId,
+                ...(serverId === undefined ? {} : { serverId }),
+                source: { type: "docker", image: WHOAMI },
+              }).pipe(adopt(true));
+            });
+          // On the Dokploy host, declared for the server.
+          yield* withScratchApplication(DockerApi.LOCAL, (application) =>
+            Effect.gen(function* () {
+              expect(
+                yield* failure(stack.deploy(declared(application, remote.serverId))),
+              ).toMatchObject({
+                _tag: "Dokploy.ApplicationNotOnServer",
+                serverId: remote.serverId,
+                live: null,
+              });
+              expect((yield* findApplication(application.applicationId))?.labelsSwarm ?? null).toBe(
+                null,
+              );
+            }),
           );
+          // On the server, declared for the Dokploy host.
+          yield* withScratchApplication(placement, (application) =>
+            Effect.gen(function* () {
+              expect(yield* failure(stack.deploy(declared(application, undefined)))).toMatchObject({
+                _tag: "Dokploy.ApplicationNotOnServer",
+                serverId: null,
+                live: remote.serverId,
+              });
+            }),
+          );
+          yield* stack.destroy();
         }),
       );
-      // On the server, declared for the Dokploy host.
-      yield* withScratchApplication(remote.serverId, (application) =>
-        Effect.gen(function* () {
-          expect(yield* failure(stack.deploy(declared(application, undefined)))).toMatchObject({
-            _tag: "Dokploy.ApplicationNotOnServer",
-            serverId: null,
-            live: remote.serverId,
-          });
-        }),
-      );
-      yield* stack.destroy();
     }),
   LIVE_TIMEOUT,
 );
@@ -321,35 +411,42 @@ test.provider.skipIf(!DISRUPTIVE)(
   (stack) =>
     Effect.gen(function* () {
       const { remote } = yield* guardRemote;
-      const host = testHost();
-      const { web } = yield* stack.deploy(site(remote.serverId, undefined));
-      const blockScript = new URL("../../../infra/remote-block.sh", import.meta.url).pathname;
-      // The route file is read inside a check of the server's Swarm node
-      // before the write, so a cut found there writes nothing. A cut that
-      // starts after that check leaves the domain saved and its route file
-      // unwritten.
-      const cut = yield* whileSshBlocked(
-        (action) => execFileSync(blockScript, [action], { stdio: "inherit" }),
-        failureTag(stack.deploy(site(remote.serverId, host))),
+      yield* withLedger(
+        "remote-app-cut",
+        remote,
+        stack.destroy(),
+        Effect.gen(function* () {
+          const host = testHost();
+          const { web } = yield* stack.deploy(site(remote.serverId, undefined));
+          const blockScript = new URL("../../../infra/remote-block.sh", import.meta.url).pathname;
+          // The route file is read inside a check of the server's Swarm node
+          // before the write, so a cut found there writes nothing. A cut that
+          // starts after that check leaves the domain saved and its route file
+          // unwritten.
+          const cut = yield* whileSshBlocked(
+            (action) => execFileSync(blockScript, [action], { stdio: "inherit" }),
+            failureTag(stack.deploy(site(remote.serverId, host))),
+          );
+          expect([
+            "Dokploy.RequestFailed",
+            "Dokploy.DomainServerUnreachable",
+            "Dokploy.DomainRouteNotWritten",
+          ]).toContain(cut);
+          const saved = (yield* domainRows(web.applicationId, host)).length;
+          expect(saved).toBeLessThanOrEqual(1);
+          expect(yield* get(REMOTE_TRAEFIK, host)).toMatchObject({ status: 404 });
+          // The engine plans a failed create as a create again. With SSH back,
+          // it writes the domain, reusing a row the cut deploy saved.
+          expect((yield* stack.plan(site(remote.serverId, host))).resources.Route?.action).toBe(
+            "create",
+          );
+          const { domain } = yield* stack.deploy(site(remote.serverId, host));
+          expect(domain).not.toHaveProperty("routePending");
+          expect(yield* domainRows(web.applicationId, host)).toHaveLength(1);
+          yield* waitFor(REMOTE_TRAEFIK, host, serves);
+          yield* stack.destroy();
+        }),
       );
-      expect([
-        "Dokploy.RequestFailed",
-        "Dokploy.DomainServerUnreachable",
-        "Dokploy.DomainRouteNotWritten",
-      ]).toContain(cut);
-      const saved = (yield* domainRows(web.applicationId, host)).length;
-      expect(saved).toBeLessThanOrEqual(1);
-      expect(yield* get(REMOTE_TRAEFIK, host)).toMatchObject({ status: 404 });
-      // The engine plans a failed create as a create again. With SSH back,
-      // it writes the domain, reusing a row the cut deploy saved.
-      expect((yield* stack.plan(site(remote.serverId, host))).resources.Route?.action).toBe(
-        "create",
-      );
-      const { domain } = yield* stack.deploy(site(remote.serverId, host));
-      expect(domain).not.toHaveProperty("routePending");
-      expect(yield* domainRows(web.applicationId, host)).toHaveLength(1);
-      yield* waitFor(REMOTE_TRAEFIK, host, serves);
-      yield* stack.destroy();
     }),
   { timeout: 900_000 },
 );

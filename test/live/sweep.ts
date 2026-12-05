@@ -20,6 +20,7 @@ import {
   removeSweptDatabase,
   type RemoteLookup,
   RowMoved,
+  RowOnOtherServer,
 } from "./ledger.ts";
 import { isTestCertificate, isTestName } from "./testRows.ts";
 
@@ -246,10 +247,12 @@ export const planSweep = (
       (row) => row.composeId,
     );
     const recorded = yield* recordedPlacements(ledgers.dir, ledgers.target);
-    for (const [id, serverId] of [
-      ...applications.map(({ row }) => [row.applicationId, row.serverId] as const),
-      ...databases.map(({ row }) => [row.databaseId, row.serverId] as const),
-      ...composes.map(({ row }) => [row.composeId, row.serverId] as const),
+    for (const [id, serverId, placement] of [
+      ...applications.map(
+        ({ row, placement }) => [row.applicationId, row.serverId, placement] as const,
+      ),
+      ...databases.map(({ row, placement }) => [row.databaseId, row.serverId, placement] as const),
+      ...composes.map(({ row, placement }) => [row.composeId, row.serverId, placement] as const),
     ]) {
       const entry = recorded.get(id);
       if (entry !== undefined && entry.serverId !== serverId) {
@@ -258,6 +261,19 @@ export const planSweep = (
           recorded: entry.serverId,
           live: serverId,
           path: entry.path,
+        });
+      }
+      // A row a ledger recorded with its server's node is read and removed
+      // only while that node runs the server.
+      if (
+        entry?.nodeId !== undefined &&
+        placement._tag === "Server" &&
+        placement.nodeId !== entry.nodeId
+      ) {
+        return yield* new RowOnOtherServer({
+          row: id,
+          serverId: placement.serverId,
+          reason: `now runs the Swarm node ${placement.nodeId}, not the node ${entry.nodeId} the fixture ledger ${entry.path} recorded`,
         });
       }
     }

@@ -1,6 +1,6 @@
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { zipFiles } from "alchemy/Util/zip";
 import { Effect, Exit, Fiber } from "effect";
@@ -21,6 +21,7 @@ import {
   type LedgerCompose,
   type LedgerDatabase,
   NO_REMOTE,
+  recordApplicationCreate,
   recordCreate,
   recordUpload,
   remoteFor,
@@ -695,6 +696,104 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
         expect(fake.count("postgres.remove")).toBe(0);
         expect(readFileSync(path, "utf8")).toContain("app1");
       }
+    }),
+  );
+
+  /** A ledger in a fresh folder holding `app1` on {@link SERVER} as its create answered. */
+  const recordedAtCreate = (nodeId: string) =>
+    Effect.promise(async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "remote-app-1", target);
+      await recordApplicationCreate(
+        ledger,
+        new Map([["e1", "p1"]]),
+        new Map([[SERVER, nodeId]]),
+        Response.json({
+          applicationId: "app1",
+          appName: APP_NAME,
+          environmentId: "e1",
+          serverId: SERVER,
+        }),
+      );
+      return { dir, ...ledger };
+    });
+
+  it.live("records an application as its create answers, with its server's node", () =>
+    Effect.gen(function* () {
+      const { path } = yield* recordedAtCreate("node-1");
+      expect(JSON.parse(readFileSync(path, "utf8")).applications).toEqual([
+        {
+          applicationId: "app1",
+          appName: APP_NAME,
+          projectId: "p1",
+          environmentId: "e1",
+          marker: "",
+          markedOnDeploy: true,
+          serverId: SERVER,
+          nodeId: "node-1",
+        },
+      ]);
+      // An environment or server the recorder does not know is still recorded.
+      const open = createLedger(mkdtempSync(join(tmpdir(), "ledger-")), "unknown", target);
+      const answer = {
+        applicationId: "app2",
+        appName: APP_NAME,
+        environmentId: "e9",
+        serverId: null,
+      };
+      yield* Effect.promise(() =>
+        recordApplicationCreate(open, new Map(), new Map(), Response.json(answer)),
+      );
+      expect(JSON.parse(readFileSync(open.path, "utf8")).applications).toMatchObject([
+        { applicationId: "app2", projectId: "", serverId: null },
+      ]);
+    }),
+  );
+
+  it.live("reads and removes a row recorded with a node only while that node runs the server", () =>
+    Effect.gen(function* () {
+      for (const [label, removed] of [
+        [undefined, true],
+        [workloadMarker(owner, "created", "app1"), true],
+        [workloadMarker(owner, "adopted", "app1"), false],
+        [workloadMarker(owner, "created", "app9"), false],
+      ] as const) {
+        const fake = fakeInstance();
+        onServer(fake);
+        fake.state.rows.get("app1")!.labelsSwarm =
+          label === undefined ? null : { [MARKER_LABEL]: label };
+        const { path } = yield* recordedAtCreate("node-1");
+        const result = yield* Effect.result(run(fake, cleanLedgerFor(path, target, remote)));
+        if (removed) {
+          expect(result._tag).toBe("Success");
+          expect(fake.state.rows.size).toBe(0);
+        } else {
+          expect(result).toMatchObject({
+            _tag: "Failure",
+            failure: { _tag: "LedgerCleanupRefused" },
+          });
+          expect(String(result._tag === "Failure" && result.failure.message)).toContain(
+            "carries a marker other than the created marker of its own id",
+          );
+          expect(fake.count("application.delete")).toBe(0);
+          expect(readFileSync(path, "utf8")).toContain("app1");
+        }
+      }
+      // The server's address now reaches another machine.
+      const fake = fakeInstance();
+      onServer(fake);
+      const { path } = yield* recordedAtCreate("node-old");
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(error.message).toContain("now runs the Swarm node node-1, not the node node-old");
+      expect(fake.state.readServers).toEqual([]);
+      expect(fake.count("application.delete")).toBe(0);
+      expect(readFileSync(path, "utf8")).toContain("app1");
+      // The sweep reads and removes nothing of it either.
+      const sweep = yield* Effect.flip(
+        run(fake, planSweep([{ projectId: "p1" }], remote, { dir: dirname(path), target })),
+      );
+      expect(sweep).toMatchObject({ _tag: "RowOnOtherServer", row: "app1", serverId: SERVER });
+      expect(fake.count("application.delete")).toBe(0);
     }),
   );
 
