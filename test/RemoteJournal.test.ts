@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "@effect/vitest";
@@ -8,6 +9,7 @@ import {
   cascadeRefusal,
   emptyJournal,
   foreignRegistrationRefusal,
+  HOST_READ_FAILED,
   hostEntriesFor,
   hostEntryRefusal,
   hostPresenceScript,
@@ -294,11 +296,10 @@ describe("host entries", () => {
       { kind: "user" as const, name: "alchemy-test-nosudo-abc123" },
     ];
     const script = hostSweepScript(entries);
-    expect(script).not.toMatch(/\*|grep/);
     expect(script).toContain(`rm -rf -- '/etc/dokploy/compose/${appName}'`);
     expect(script).toContain(`label=com.docker.compose.project=${appName}`);
     expect(script).toContain("userdel --remove 'alchemy-test-nosudo-abc123'");
-    expect(script).toContain(`[ -e '/etc/dokploy/logs/${appName}' ] && left=1`);
+    expect(script).toContain(`[ -e '/etc/dokploy/logs/${appName}' ]`);
     expect(script.trim().endsWith('exit "$left"')).toBe(true);
     expect(() => hostSweepScript([{ kind: "service", name: "prod-api" }])).toThrow(
       /refusing to sweep/,
@@ -315,6 +316,74 @@ describe("host entries", () => {
     expect(() => hostPresenceScript([{ kind: "path", name: "/etc/passwd" }])).toThrow(
       /refusing to read/,
     );
+  });
+});
+
+describe("host scripts with a Docker or a path that cannot be read", () => {
+  const appName = `${marker("app")}-aB3dE9`;
+  const dirs: Array<string> = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Run a script with fake commands first on PATH. Only read-only entries are swept here. */
+  const run = (script: string, fakes: Readonly<Record<string, string>>) => {
+    const dir = mkdtempSync(join(tmpdir(), "alchemy-test-host-"));
+    dirs.push(dir);
+    for (const [name, body] of Object.entries(fakes)) {
+      writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(join(dir, name), 0o755);
+    }
+    const result = spawnSync("bash", ["-c", script], {
+      encoding: "utf8",
+      env: { PATH: `${dir}:/usr/bin:/bin` },
+    });
+    return { status: result.status, stdout: result.stdout };
+  };
+  const dockerEntries = [
+    { kind: "service", name: appName },
+    { kind: "volume", name: `${appName}-data` },
+    { kind: "composeProject", name: appName },
+  ] as const;
+  // The fake lists the service in `docker service ls` and answers nothing else.
+  const listsService = `[ "$1 $2" = "service ls" ] && echo '${appName}'; [ "$2" = inspect ] && exit 1; exit 0`;
+
+  it("fail the sweep and the presence read when Docker does not answer", () => {
+    const failing = { docker: "exit 1" };
+    for (const entry of dockerEntries) {
+      expect(run(hostSweepScript([entry]), failing).status, entry.kind).toBe(HOST_READ_FAILED);
+      expect(run(hostPresenceScript([entry]), failing).status, entry.kind).toBe(HOST_READ_FAILED);
+    }
+  });
+
+  it("pass the sweep only when Docker answers that nothing is left, and find a service left", () => {
+    expect(run(hostSweepScript(dockerEntries), { docker: "exit 0" }).status).toBe(0);
+    expect(run(hostSweepScript(dockerEntries), { docker: listsService }).status).toBe(1);
+    const read = run(hostPresenceScript(dockerEntries), { docker: listsService });
+    expect(read.status).toBe(0);
+    expect(parsePresence(read.stdout, dockerEntries.length)).toEqual([true, false, false]);
+  });
+
+  it("read a missing path as absent, and a path that cannot be looked at as a failure", () => {
+    const path = [{ kind: "path", name: `/etc/dokploy/logs/${appName}` }] as const;
+    const absent = run(hostPresenceScript(path), {});
+    expect(absent.status).toBe(0);
+    expect(parsePresence(absent.stdout, 1)).toEqual([false]);
+    const denied = run(hostPresenceScript(path), {
+      ls: "echo \"ls: cannot access '$3': Permission denied\" >&2; exit 2",
+    });
+    expect(denied.status).toBe(HOST_READ_FAILED);
+  });
+
+  it("read a user only from an answer of the user database", () => {
+    const user = [{ kind: "user", name: "alchemy-test-nosudo-abc123" }] as const;
+    expect(parsePresence(run(hostPresenceScript(user), { getent: "exit 2" }).stdout, 1)).toEqual([
+      false,
+    ]);
+    expect(parsePresence(run(hostPresenceScript(user), { getent: "exit 0" }).stdout, 1)).toEqual([
+      true,
+    ]);
+    expect(run(hostPresenceScript(user), { getent: "exit 1" }).status).toBe(HOST_READ_FAILED);
   });
 });
 

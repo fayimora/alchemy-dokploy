@@ -3104,7 +3104,10 @@ const cleanup = async (): Promise<CleanupResult> => {
     if (refused !== undefined) failures.push(`the host sweep did not run: ${refused}`);
     if (script !== undefined) {
       if ((await operator(script, LONG_MS)).ok) save(hostRemoved(journal, pending));
-      else failures.push("the host sweep left something on the server, or could not run");
+      else
+        failures.push(
+          "the host sweep left something on the server, could not read it, or could not run",
+        );
     }
   }
 

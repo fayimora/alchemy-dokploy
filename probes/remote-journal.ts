@@ -396,11 +396,47 @@ export const hostEntryRefusal = (entry: Omit<HostEntry, "state">): string | unde
   }
 };
 
+/** The exit status of the host scripts when a read failed: nothing is known of what is there. */
+export const HOST_READ_FAILED = 3;
+
+/** Set `found` when `name` is a whole line of the listing; a failed listing exits. */
+const inListing = (listing: string, name: string): string =>
+  `out=$(${listing}) || exit ${HOST_READ_FAILED}; for n in $out; do [ "$n" = '${name}' ] && found=1; done`;
+
+/**
+ * Bash that sets `found` to 1 when the entry exists on the host and to 0
+ * when a read proved it absent, and exits {@link HOST_READ_FAILED} when a
+ * read failed: a Docker that does not answer, or a path that cannot be
+ * looked at, is not an absent one. A dangling symlink is present.
+ */
+const presenceRead = (entry: Omit<HostEntry, "state">): string => {
+  const { name } = entry;
+  switch (entry.kind) {
+    case "service":
+      return `found=0; ${inListing("docker service ls --format '{{.Name}}'", name)}`;
+    case "volume":
+      return `found=0; ${inListing("docker volume ls -q", name)}`;
+    case "composeProject":
+      return [
+        "found=0",
+        ...["ps -aq", "volume ls -q", "network ls -q"].map(
+          (type) =>
+            `out=$(docker ${type} --filter 'label=com.docker.compose.project=${name}') || exit ${HOST_READ_FAILED}; [ -n "$out" ] && found=1`,
+        ),
+      ].join("; ");
+    case "path":
+      return `found=0; if [ -e '${name}' ] || [ -L '${name}' ]; then found=1; else case "$(LC_ALL=C ls -d -- '${name}' 2>&1 >/dev/null)" in *'No such file or directory'*) ;; *) exit ${HOST_READ_FAILED} ;; esac; fi`;
+    case "user":
+      return `found=0; getent passwd '${name}' >/dev/null; s=$?; if [ "$s" -eq 0 ]; then found=1; elif [ "$s" -ne 2 ]; then exit ${HOST_READ_FAILED}; fi`;
+  }
+};
+
 /**
  * A bash script that removes exactly these host entries, then checks that
- * each is gone and exits 1 when any is left. Services go first, then their
- * task containers are waited for, so their volumes can be removed. Throws
- * when an entry is not of the expected form.
+ * each is gone: it exits 1 when any is left, and {@link HOST_READ_FAILED}
+ * when a check could not read. Services go first, then their task
+ * containers are waited for, so their volumes can be removed. Throws when
+ * an entry is not of the expected form.
  */
 export const hostSweepScript = (entries: ReadonlyArray<Omit<HostEntry, "state">>): string => {
   for (const entry of entries) {
@@ -435,41 +471,23 @@ export const hostSweepScript = (entries: ReadonlyArray<Omit<HostEntry, "state">>
       `if id -u '${name}' >/dev/null 2>&1; then userdel --remove '${name}' >/dev/null 2>&1; fi`,
     );
   }
-  for (const name of names("service")) {
-    lines.push(`docker service inspect '${name}' >/dev/null 2>&1 && left=1`);
-  }
-  for (const name of names("composeProject")) {
-    for (const type of ["ps -aq", "volume ls -q", "network ls -q"]) {
-      lines.push(`[ -n "$(docker ${type} --filter '${label(name)}')" ] && left=1`);
-    }
-  }
-  for (const name of names("volume")) {
-    lines.push(`docker volume inspect '${name}' >/dev/null 2>&1 && left=1`);
-  }
-  for (const name of names("path")) lines.push(`[ -e '${name}' ] && left=1`);
-  for (const name of names("user")) lines.push(`id -u '${name}' >/dev/null 2>&1 && left=1`);
+  for (const entry of entries) lines.push(`${presenceRead(entry)}; [ "$found" = 1 ] && left=1`);
   lines.push('exit "$left"');
   return lines.join("\n");
 };
 
 /**
  * A bash script that prints, one line per entry and in order, `1` when the
- * entry exists on the host and `0` when it does not. Throws when an entry
- * is not of the expected form.
+ * entry exists on the host and `0` when a read proved it absent, and exits
+ * {@link HOST_READ_FAILED} when a read failed. Throws when an entry is not
+ * of the expected form.
  */
 export const hostPresenceScript = (entries: ReadonlyArray<Omit<HostEntry, "state">>): string =>
   entries
     .map((entry) => {
       const refused = hostEntryRefusal(entry);
       if (refused !== undefined) throw probeError(`refusing to read ${entry.kind}: ${refused}.`);
-      const test = {
-        service: `docker service inspect '${entry.name}' >/dev/null 2>&1`,
-        composeProject: `[ -n "$(docker ps -aq --filter 'label=com.docker.compose.project=${entry.name}')" ]`,
-        volume: `docker volume inspect '${entry.name}' >/dev/null 2>&1`,
-        path: `[ -e '${entry.name}' ]`,
-        user: `id -u '${entry.name}' >/dev/null 2>&1`,
-      }[entry.kind];
-      return `if ${test}; then echo 1; else echo 0; fi`;
+      return `${presenceRead(entry)}; echo "$found"`;
     })
     .join("\n");
 
