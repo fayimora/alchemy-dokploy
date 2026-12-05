@@ -3,46 +3,60 @@
  * the Docker reads, domains, deletes, one workload of each kind and a backup
  * do on the remote test server, with SSH up and with SSH cut. Writes
  * fixtures under `probes/fixtures/remote/<part>/` and the part of
- * `probes/RESULTS.md` from "Remote server probes".
+ * `probes/RESULTS.md` from "Remote server probes". Not yet run against a
+ * remote server.
  *
  * Run with `mise exec -- pnpm probes:remote [part]`, holding the shared live
- * lock, with the remote tunnel open (`infra/remote-tunnel.sh start`). Before
- * any request it reads the remote record that infra/remote-up.sh writes;
- * then it refuses to run unless test/guard.ts accepts DOKPLOY_URL and
- * DOKPLOY_API_KEY, the record belongs to that panel and organization, and the
- * record's address is not the panel's own.
+ * lock, with the remote tunnel open (`infra/remote-tunnel.sh start`), on a
+ * remote used by nothing else. Before any write it checks that
+ * test/guard.ts accepts DOKPLOY_URL and DOKPLOY_API_KEY, that the remote
+ * record belongs to that panel and organization, that the record's address
+ * is a public IPv4 address that is neither the panel's stored address nor
+ * the panel host's recorded one, that the machine there offers the pinned
+ * host key, and, when the record names a Dokploy server and Swarm node, that
+ * Dokploy still reports both. Before the first setup it refuses a remote
+ * that any Dokploy row it did not create points at.
  *
  * It registers the server itself with raw calls, under an SSH key row made
- * from the key at `.alchemy/test-server/remote/dokploy_ed25519`, and
- * removes in `finally` what it created: the workloads and their leftovers on
- * the host, then the server rows, then the key row. Docker, Swarm and
+ * from the key at `.alchemy/test-server/remote/dokploy_ed25519`. Every create
+ * is written to a journal under `.alchemy/test-server/remote/` before it is
+ * sent and again with its id, with a marker unique to the attempt in the
+ * row's name; so is every change to the firewall or to Traefik before it is
+ * made. Cleanup removes only what the journal names: workloads, then their
+ * Docker objects and files on the host, then projects, destinations, server
+ * rows and the key row, each only once what depends on it is proved gone.
+ * A run that finds an earlier run's journal puts back SSH and Traefik first,
+ * cleans up, and refuses to start while anything is left. Docker, Swarm and
  * Traefik, once installed, stay on the server.
  *
  * The answers are grouped by gate, G1 to G8. The parts:
  *
  * - `main` (the default): G1 to G7, and the shape of the node listing for G8.
  * - `identity`: G8 again, to run after the server was rebooted. It compares
- *   the Swarm node id with the one the last run kept in
+ *   the boot id and the Swarm node id with the ones the main part kept in
  *   `.alchemy/test-server/remote/probe-identity.json`.
  *
- * Steps that cut the panel's SSH with `infra/remote-block.sh`, or that run an
- * install bound to fail, run only with ALCHEMY_PROBE_ALLOW_REMOTE_DISRUPT=1.
- * Without it they are recorded as skipped. SSH is always restored in
- * `finally`, and on Ctrl-C.
+ * Steps that cut the panel's SSH with `infra/remote-block.sh`, stop Traefik,
+ * or run an install bound to fail run only with
+ * ALCHEMY_PROBE_ALLOW_REMOTE_DISRUPT=1. Without it they are recorded as
+ * skipped. SSH and Traefik are put back in `finally`, and on SIGINT and
+ * SIGTERM, before the process exits.
  *
  * No fixture or note holds the remote's or the panel's address, a key, a
- * token or command output: addresses become placeholders, and logs are
- * recorded as sizes and the known lines they contain.
+ * token or command output: addresses become placeholders, error messages
+ * become a status and a category, and logs are recorded as sizes and the
+ * known lines they contain. A claim the reads cannot settle is recorded as
+ * inconclusive.
  */
-import { execFile, spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import postgresClient from "postgres";
-import { assertTestTarget, readRemoteRecord } from "../test/guard.ts";
+import { REMOTE_RECORD_PATH, assertTestTarget, readRemoteRecord } from "../test/guard.ts";
 import { testInstance } from "../test/instance.ts";
 import {
   type Exchange,
@@ -64,26 +78,101 @@ import {
   writeSafe,
 } from "./lib.ts";
 import {
+  type CutEvidence,
+  type HostAnswer,
+  type HostState,
+  MIN_CUT_SAMPLES,
+  type NodeSample,
+  type PgOutcome,
+  type RebootCase,
+  type RowAbsence,
+  type SetupSample,
+  absenceCheck,
+  composeContainer,
+  cutNotEstablished,
+  cutRefusal,
+  emptyCheck,
+  freshnessOf,
+  nodeSampleChecks,
+  pgCheck,
+  pgOutcomeOf,
+  queueCheck,
+  rebootCase,
+  routeChecks,
+  routedHosts,
+  rowAbsence,
+  serviceContainer,
+  setupCorrelation,
+  setupHeldOpen,
+  shapeOf,
+  warningCategory,
+  workloadState,
+} from "./remote-gates.ts";
+import {
+  type Child,
+  type HostEntry,
+  type Journal,
+  type JournalScope,
+  type Listed,
+  type RowEntry,
+  type RowKind,
+  cascadeRefusal,
+  foreignRegistrationRefusal,
+  hostEntriesFor,
+  hostEntryRefusal,
+  hostPresenceScript,
+  hostRemoved,
+  hostSweepScript,
+  isResolved,
+  journalFileName,
+  liveIds,
+  loadJournal,
+  parsePresence,
+  placementRefusal,
+  recoverIntent,
+  saveJournal,
+  unresolved,
+  updateRow,
+  withDisruption,
+  withHost,
+  withRow,
+} from "./remote-journal.ts";
+import {
+  type Check,
   CLUSTER_NODE_KEEP,
+  type KeptIdentity,
   DISRUPT_FLAG,
   ERROR_PATHS,
-  GATES,
   GateBook,
-  type GateId,
-  type GateReport,
   INSPECT_KEEP,
-  type Owned,
-  PANEL_ADDRESS,
-  REMOTE_ADDRESS,
+  type Notes,
+  type OwnedKey,
   REMOTE_PREFIX as PREFIX,
+  type Read,
   SERVER_KEEP,
   SWARM_NODE_KEEP,
+  type SafeError,
+  blockStateOf,
+  composeDeleteRefusal,
   disruptAllowed,
   emptyOwned,
-  gateStatus,
+  identityFileText,
+  isBootId,
+  keptErrorText,
+  keyscanFingerprints,
   makeRedactor,
+  parseIdentity,
+  probeError,
+  projectValidation,
+  registrationRefusal,
   remoteFixtureText,
+  remoteResultsText,
   remoteTargetRefusal,
+  rowIdentityRefusal,
+  safeError,
+  safeErrorText,
+  safeName,
+  setupNameRefusal,
   writeRefusal,
 } from "./remote-lib.ts";
 
@@ -93,10 +182,39 @@ type Part = (typeof PARTS)[number];
 const ROOT = resolve(PROBES_DIR, "..");
 const DIR = join(FIXTURES_DIR, "remote");
 const INSTANCE = testInstance();
-const REMOTE_DIR = join(ROOT, INSTANCE.serverDir, "remote");
+const SERVER_DIR = join(ROOT, INSTANCE.serverDir);
+const REMOTE_DIR = join(SERVER_DIR, "remote");
 const KEY_PATH = join(REMOTE_DIR, "dokploy_ed25519");
+const OPERATOR_KEY = join(REMOTE_DIR, "id_ed25519");
+const KNOWN_HOSTS = join(REMOTE_DIR, "known_hosts");
+/** The panel host's address, as infra/up.sh records it (HOST_FILE in infra/lib.sh). */
+const PANEL_HOST_PATH = join(SERVER_DIR, "host");
 const IDENTITY_PATH = join(REMOTE_DIR, "probe-identity.json");
 const BLOCK_SCRIPT = join(ROOT, "infra", "remote-block.sh");
+const rel = (path: string): string => relative(ROOT, path);
+/** ssh as infra/lib.sh runs it: no user config or agent, and only the pinned host key. */
+const OPERATOR_SSH = [
+  "-F",
+  "/dev/null",
+  "-o",
+  "IdentitiesOnly=yes",
+  "-o",
+  "IdentityAgent=none",
+  "-o",
+  "GlobalKnownHostsFile=/dev/null",
+  "-o",
+  "StrictHostKeyChecking=yes",
+  "-o",
+  "BatchMode=yes",
+  "-o",
+  "ConnectTimeout=10",
+  "-i",
+  OPERATOR_KEY,
+  "-o",
+  `UserKnownHostsFile=${KNOWN_HOSTS}`,
+];
+/** The operator's ssh to the remote as a command to print; the address is read from the record. */
+const OPERATOR_SSH_TEXT = `ssh -i ${rel(OPERATOR_KEY)} -o UserKnownHostsFile=${rel(KNOWN_HOSTS)} root@"$(jq -r .address ${REMOTE_RECORD_PATH})"`;
 const LOCAL = "127.0.0.1";
 /** The remote tunnel's ports (REMOTE_TRAEFIK_PORT and REMOTE_TEST_PORTS in infra/lib.sh). */
 const REMOTE_TRAEFIK_PORT = 33080;
@@ -109,8 +227,6 @@ const MINIO_IMAGE =
 const DB_NAME = "alchemy_test";
 const DB_USER = "alchemy_test";
 const REGION = "us-east-1";
-/** A user the install script refuses: no root, no passwordless sudo. */
-const NOSUDO_USER = "alchemy-test-nosudo";
 /** A cron expression for rows that never run on their own: they stay disabled too. */
 const NEVER = "0 0 1 1 *";
 const FINAL = new Set(["done", "error", "cancelled"]);
@@ -119,6 +235,10 @@ const SETUP_MS = 1_800_000;
 const LONG_MS = 900_000;
 /** A read or delete with SSH cut waits for Dokploy's SSH timeouts. */
 const CUT_MS = 600_000;
+/** How often `cluster.getNodes` is sampled while SSH is cut. */
+const SAMPLE_EVERY_MS = 20_000;
+/** How long the recovery on SIGINT or SIGTERM may take before the process gives up. */
+const RECOVERY_MS = 900_000;
 /** Lines of the setup log whose presence is recorded; nothing else of the log is kept. */
 const SETUP_MARKERS = [
   "Running as root",
@@ -134,6 +254,7 @@ const SETUP_MARKERS = [
   "Setup Server: ✅",
   "❌",
 ] as const;
+const NOSUDO_MARKER = "Non-root user requires passwordless sudo access";
 
 const fail = (message: string): never => {
   console.error(`remote probes: ${message}`);
@@ -141,7 +262,8 @@ const fail = (message: string): never => {
 };
 
 // ---------------------------------------------------------------------------
-// The guard: the record first, then the panel, then the record against the panel.
+// The guard: the record first, then the panel, then the record against the
+// panel, the panel host and the machine at the record's address.
 
 const asked = process.argv.slice(2);
 const unknownParts = asked.filter((name) => !(PARTS as ReadonlyArray<string>).includes(name));
@@ -162,14 +284,67 @@ try {
   throw error;
 }
 const client = makeClient(target.origin, process.env.DOKPLOY_API_KEY ?? "");
+const execFileAsync = promisify(execFile);
+
+/** SHA-256 fingerprints of the ed25519 host keys the remote's address offers now. */
+const scanHostKeys = async (): Promise<ReadonlyArray<string>> => {
+  try {
+    const { stdout } = await execFileAsync(
+      "ssh-keyscan",
+      ["-T", "10", "-t", "ed25519", remote.address],
+      {
+        timeout: 60_000,
+      },
+    );
+    return keyscanFingerprints(stdout);
+  } catch {
+    return [];
+  }
+};
+
+const readPanelHost = (): string | undefined => {
+  try {
+    const text = readFileSync(PANEL_HOST_PATH, "utf8").trim();
+    return text === "" ? undefined : text;
+  } catch {
+    return undefined;
+  }
+};
+
 const panelIp = await client.call("GET", "settings.getIp");
 const panelAddress = panelIp.status === 200 ? panelIp.body : undefined;
-const refused = remoteTargetRefusal({ remote, target, panelAddress });
+const panelHost = readPanelHost();
+const refused = remoteTargetRefusal({
+  remote,
+  target,
+  panelAddress,
+  panelHost,
+  scannedFingerprints: await scanHostKeys(),
+});
 if (refused !== undefined) fail(`Refusing to run against the remote test server: ${refused}`);
-const redact = makeRedactor({ remote: remote.address, panel: String(panelAddress) });
-// The redaction removes both addresses; these stop any write that still holds one.
+const panelAddresses = [...new Set([String(panelAddress), panelHost ?? ""])].filter(
+  (address) => address !== "",
+);
+const redact = makeRedactor({ remote: remote.address, panel: panelAddresses });
+// The redaction removes the addresses and the fingerprint; these stop any write that still holds one.
 registerSecret(remote.address);
-registerSecret(String(panelAddress));
+for (const address of panelAddresses) registerSecret(address);
+registerSecret(remote.sshHostKeyFingerprint);
+
+if (remote.serverId !== undefined || remote.nodeId !== undefined) {
+  const read = async (operation: string) =>
+    remote.serverId === undefined
+      ? undefined
+      : await client.call("GET", operation, { serverId: remote.serverId });
+  const registration = registrationRefusal({
+    remote,
+    server: await read("server.one"),
+    nodes: await read("cluster.getNodes"),
+  });
+  if (registration !== undefined) {
+    fail(`Refusing to run against the remote test server: ${registration}`);
+  }
+}
 
 /** The key Dokploy connects with. Its private half is never written anywhere. */
 const readKeyPair = (): { readonly privateKey: string; readonly publicLine: string } => {
@@ -194,15 +369,75 @@ const keyPair = readKeyPair();
 const disruptive = disruptAllowed(process.env);
 
 // ---------------------------------------------------------------------------
-// The guarded client.
+// The journal, and the ids the write guard accepts.
+
+const scope: JournalScope = {
+  origin: target.origin,
+  organizationId: target.organizationId,
+  address: remote.address,
+};
+const JOURNAL_PATH = join(REMOTE_DIR, journalFileName(scope));
+let journal: Journal;
+try {
+  journal = loadJournal(JOURNAL_PATH, scope);
+} catch (error) {
+  fail(keptErrorText(error, redact));
+  throw error;
+}
+const save = (next: Journal): void => {
+  journal = next;
+  saveJournal(JOURNAL_PATH, next);
+};
+
+/** Unique to this run; every name it creates carries it. */
+const runId = randomBytes(3).toString("hex");
+const markerFor = (role: string): string => `${PREFIX}${runId}-${role}`;
+/** whoami answers `Name: <this>`, so an answer is this run's application and no other. */
+const WHOAMI_NAME = markerFor("whoami");
 
 const owned = emptyOwned(remote.address);
+const OWNED_KEY: Readonly<Record<RowKind, OwnedKey>> = {
+  sshKey: "sshKeyId",
+  server: "serverId",
+  project: "projectId",
+  application: "applicationId",
+  compose: "composeId",
+  postgres: "postgresId",
+  destination: "destinationId",
+  backup: "backupId",
+};
+const own = (entry: RowEntry): void => {
+  if (entry.id !== undefined) owned.ids[OWNED_KEY[entry.kind]].add(entry.id);
+  if (entry.kind === "project" && entry.environmentId !== undefined) {
+    owned.ids.environmentId.add(entry.environmentId);
+  }
+};
+for (const row of journal.rows) if (row.state === "created") own(row);
+
+const entryOf = (marker: string): RowEntry => {
+  const entry = journal.rows.find((row) => row.marker === marker);
+  if (entry === undefined) throw probeError(`the marker ${marker} is not in the journal.`);
+  return entry;
+};
+const idOf = (entry: RowEntry): string => {
+  if (entry.id === undefined) throw probeError(`the ${entry.kind} ${entry.marker} has no id yet.`);
+  return entry.id;
+};
+const markRemoved = (entry: RowEntry): void => {
+  save(updateRow(journal, entry.marker, { state: "removed" }));
+  if (entry.id !== undefined) owned.ids[OWNED_KEY[entry.kind]].delete(entry.id);
+};
+
+// ---------------------------------------------------------------------------
+// The guarded client.
+
 const called = new Set<string>();
 let lastSent = "nothing yet";
-/** Set while the panel's SSH rule is out of the remote's firewall. */
-let blocked = false;
-/** Set when SSH could not be put back: from then on nothing is written. */
+/** Set when SSH from the panel could not be put back: from then on nothing is written. */
 let sshLost = false;
+/** Set on SIGINT or SIGTERM: from then on only the recovery writes. */
+let stopping = false;
+const RECOVERY_WRITES = new Set(["docker.startContainer"]);
 
 const call = async (
   method: Method,
@@ -211,32 +446,25 @@ const call = async (
   timeoutMs = 60_000,
 ): Promise<Exchange> => {
   if (method === "POST") {
+    if (stopping && !RECOVERY_WRITES.has(operation)) {
+      throw probeError(`refusing to send ${operation}: the run is stopping.`);
+    }
     if (sshLost) {
-      throw new Error(`refusing to send ${operation}: SSH from the panel could not be restored.`);
+      throw probeError(`refusing to send ${operation}: SSH from the panel could not be restored.`);
     }
     const reason = writeRefusal(operation, input, owned);
-    if (reason !== undefined) throw new Error(`refusing to send ${operation}: ${reason}.`);
+    if (reason !== undefined) throw probeError(`refusing to send ${operation}: ${reason}.`);
   }
   called.add(operation);
   lastSent = `${method} ${operation} at ${new Date().toISOString()}`;
   return client.call(method, operation, input, { timeoutMs });
 };
 
-const ok = (exchange: Exchange): Exchange => {
-  if (exchange.status !== 200) {
-    const message = field(exchange.body, "message");
-    throw new Error(
-      `${exchange.operation} answered ${exchange.status}${typeof message === "string" ? `: ${firstLine(message)}` : ""}.`,
-    );
-  }
-  return exchange;
-};
-
 /** One call and how long it took; a call that throws (a timeout) answers no exchange. */
 interface Timed {
   readonly exchange: Exchange | undefined;
   readonly ms: number;
-  readonly error: string | undefined;
+  readonly error: unknown;
 }
 
 const timed = async (
@@ -250,7 +478,7 @@ const timed = async (
     const exchange = await call(method, operation, input, timeoutMs);
     return { exchange, ms: Date.now() - started, error: undefined };
   } catch (error) {
-    return { exchange: undefined, ms: Date.now() - started, error: errorText(error) };
+    return { exchange: undefined, ms: Date.now() - started, error };
   }
 };
 
@@ -258,13 +486,6 @@ const timed = async (
 // Text, fixtures and small waits.
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
-const suffix = (): string => randomBytes(3).toString("hex");
-const errorText = (error: unknown): string =>
-  error instanceof Error ? error.message : JSON.stringify(error);
-const firstLine = (text: string): string => {
-  const line = text.split("\n")[0] ?? "";
-  return line.length > 160 ? `${line.slice(0, 160)}…` : line;
-};
 const seconds = (ms: number | undefined): string =>
   ms === undefined ? "never" : `${(ms / 1000).toFixed(1)} s`;
 const code = (value: unknown): string => {
@@ -273,6 +494,7 @@ const code = (value: unknown): string => {
   return text.includes("`") ? `\`\` ${text} \`\`` : `\`${text}\``;
 };
 const yesNo = (value: boolean): string => (value ? "yes" : "no");
+const checkText = (value: Check): string => (value === undefined ? "unknown" : yesNo(value));
 const list = (items: ReadonlyArray<string>): string =>
   items.length === 0 ? "none" : items.join(", ");
 const printable = (text: string): string => {
@@ -282,42 +504,51 @@ const printable = (text: string): string => {
     return "(withheld: the text holds a secret)";
   }
 };
+const kept = (error: unknown): string => keptErrorText(error, redact);
 
-/** What a call answered, in a few words. */
+const readOf = (item: Timed): Read & { readonly emptyBody?: boolean } => ({
+  status: item.exchange?.status,
+  body: item.exchange?.body,
+  ...(item.exchange === undefined ? {} : { emptyBody: item.exchange.emptyBody }),
+});
+const exchangeRead = (exchange: Exchange): Timed => ({ exchange, ms: 0, error: undefined });
+const errorOf = (item: Timed): SafeError =>
+  item.exchange === undefined
+    ? safeError(
+        {
+          status: undefined,
+          message: item.error instanceof Error ? item.error.message : undefined,
+        },
+        redact,
+      )
+    : safeError({ status: item.exchange.status, body: item.exchange.body }, redact);
+/** What a read answered by status and form, for comparing reads. */
+const shape = (item: Timed): string =>
+  shapeOf(readOf(item), item.exchange?.status === 200 ? undefined : errorOf(item).category);
+
+/** What a call answered, in a few words. A failure is its {@link SafeError}, never its message. */
 const answer = (exchange: Exchange): string => {
-  const message = field(exchange.body, "message");
-  if (exchange.status !== 200 && typeof message === "string") {
-    return `${exchange.status} ${code(firstLine(message))}`;
-  }
-  if (exchange.emptyBody) return `${exchange.status} with an empty body`;
-  if (exchange.body === null) return `${exchange.status} with null`;
-  if (Array.isArray(exchange.body)) {
-    return `${exchange.status} with an array of ${exchange.body.length}`;
-  }
+  if (exchange.status !== 200) return safeErrorText(errorOf(exchangeRead(exchange)));
+  if (exchange.emptyBody) return "200 with an empty body";
+  if (exchange.body === null) return "200 with null";
+  if (Array.isArray(exchange.body)) return `200 with an array of ${exchange.body.length}`;
   if (typeof exchange.body === "object") {
     const keys = Object.keys(exchange.body as object).length;
-    return `${exchange.status} with ${keys === 0 ? "an empty object" : "an object"}`;
+    return `200 with ${keys === 0 ? "an empty object" : "an object"}`;
   }
-  return `${exchange.status} with a ${typeof exchange.body}`;
+  return `200 with a ${typeof exchange.body}`;
 };
 const timedText = (item: Timed): string =>
   item.exchange === undefined
-    ? `no answer after ${seconds(item.ms)} (${firstLine(item.error ?? "")})`
+    ? `no answer after ${seconds(item.ms)} (${kept(item.error)})`
     : `${answer(item.exchange)} after ${seconds(item.ms)}`;
 
-/** Whether a read answered 200 with nothing in it: no body, null, [] or {}. */
-const emptyAnswer = (item: Timed): boolean => {
-  const exchange = item.exchange;
-  if (exchange === undefined || exchange.status !== 200) return false;
-  const body = exchange.body;
-  if (exchange.emptyBody || body === null || body === undefined) return true;
-  if (Array.isArray(body)) return body.length === 0;
-  return typeof body === "object" && Object.keys(body).length === 0;
+const ok = (exchange: Exchange): Exchange => {
+  if (exchange.status !== 200) {
+    throw probeError(`${exchange.operation} answered ${answer(exchange)}.`);
+  }
+  return exchange;
 };
-const failedAnswer = (item: Timed): boolean =>
-  item.exchange === undefined || item.exchange.status !== 200;
-const listedNames = (item: Timed, key: string): ReadonlyArray<string> =>
-  asArray(item.exchange?.body).map((entry) => String(field(entry, key)));
 
 let currentPart: Part = "main";
 /** Write a redacted fixture under the current part and name it for the evidence text. */
@@ -328,24 +559,40 @@ const fx = (exchange: Exchange, keep: ReadonlyArray<string>, variant?: string): 
 };
 const fxTimed = (item: Timed, keep: ReadonlyArray<string>, variant: string): string =>
   item.exchange === undefined ? "no fixture: no answer" : fx(item.exchange, keep, variant);
+/** The same exchange with another body: a summary built from known fields only. */
 const withBody = (exchange: Exchange, body: unknown): Exchange => ({ ...exchange, body });
 const withRequest = (exchange: Exchange, request: Record<string, unknown>): Exchange => ({
   ...exchange,
   request,
 });
-const ALL_KEEP = ["$", ...ERROR_PATHS] as const;
+/** A fixture of a summary, or of the error when the call failed. */
+const fxSummary = (
+  item: Timed,
+  summary: (body: unknown) => Record<string, unknown>,
+  variant: string,
+): string => {
+  const exchange = item.exchange;
+  if (exchange === undefined) return "no fixture: no answer";
+  if (exchange.status !== 200) return fx(exchange, ERROR_PATHS, variant);
+  const body = summary(exchange.body);
+  return fx(
+    withBody(exchange, body),
+    Object.keys(body).map((key) => `$.${key}`),
+    variant,
+  );
+};
 
 const pollUntil = async <T>(input: {
   readonly read: () => Promise<T>;
   readonly done: (value: T) => boolean;
   readonly timeoutMs: number;
   readonly intervalMs?: number;
-}): Promise<{ ms: number | undefined; last: T }> => {
+}): Promise<{ readonly at: number | undefined; readonly last: T }> => {
   const started = Date.now();
   for (;;) {
     const value = await input.read();
-    if (input.done(value)) return { ms: Date.now() - started, last: value };
-    if (Date.now() - started > input.timeoutMs) return { ms: undefined, last: value };
+    if (input.done(value)) return { at: Date.now(), last: value };
+    if (Date.now() - started > input.timeoutMs) return { at: undefined, last: value };
     await sleep(input.intervalMs ?? 2_000);
   }
 };
@@ -365,8 +612,12 @@ const portOpen = (port: number): Promise<boolean> =>
     socket.once("error", () => done(false));
   });
 
-/** GET / on a local port with a `Host` header; `fetch` cannot set one. Only the status and whoami's `Name:` line are kept. */
-const hostGet = (port: number, host: string): Promise<{ status: number; name?: string }> =>
+/**
+ * GET / on a local port with a `Host` header; `fetch` cannot set one. Only
+ * the status, whoami's `Name:` line and whether the body is Traefik's own
+ * 404 are kept.
+ */
+const hostGet = (port: number, host: string): Promise<HostAnswer> =>
   new Promise((done) => {
     const req = request(
       { host: LOCAL, port, path: "/", headers: { host }, agent: false, timeout: 5_000 },
@@ -379,7 +630,11 @@ const hostGet = (port: number, host: string): Promise<{ status: number; name?: s
         response.on("end", () => {
           const line = body.split("\n").find((item) => item.startsWith("Name: "));
           const name = line?.slice("Name: ".length).trim();
-          done({ status: response.statusCode ?? 0, ...(name === undefined ? {} : { name }) });
+          done({
+            status: response.statusCode ?? 0,
+            traefikNotFound: body.trim() === "404 page not found",
+            ...(name === undefined ? {} : { name }),
+          });
         });
       },
     );
@@ -387,282 +642,635 @@ const hostGet = (port: number, host: string): Promise<{ status: number; name?: s
     req.on("error", () => done({ status: -1 }));
     req.end();
   });
-const routeText = (answerSeen: { status: number; name?: string }): string =>
-  answerSeen.status === -1 ? "no answer" : String(answerSeen.status);
+const hostText = (seen: HostAnswer): string => {
+  if (seen.status === -1) return "no answer";
+  if (seen.name !== undefined) {
+    return `${seen.status} from whoami, ${seen.name === WHOAMI_NAME ? "this run's" : "another"} name`;
+  }
+  return seen.traefikNotFound === true ? `${seen.status}, Traefik's own 404` : String(seen.status);
+};
 
 // ---------------------------------------------------------------------------
-// SSH: cut and restore through infra/remote-block.sh.
+// The operator's own SSH to the remote, as infra/lib.sh runs it. It checks the
+// pinned host key, and it stays open while the panel's SSH is cut. Its output
+// is parsed for the one value asked for and never kept.
 
-const execFileAsync = promisify(execFile);
-
-/** Run infra/remote-block.sh. Its output names both addresses, so none of it is kept. */
-const runBlockScript = async (action: "block" | "restore"): Promise<void> => {
+/** Run a bash script on the remote as root; the script travels base64-encoded, so nothing needs quoting. */
+const operator = async (
+  script: string,
+  timeoutMs = 120_000,
+): Promise<{ readonly ok: boolean; readonly stdout: string }> => {
+  const encoded = Buffer.from(script, "utf8").toString("base64");
   try {
-    await execFileAsync(BLOCK_SCRIPT, [action], {
+    const { stdout } = await execFileAsync(
+      "ssh",
+      [...OPERATOR_SSH, `root@${remote.address}`, `echo ${encoded} | base64 -d | bash`],
+      { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
+    );
+    return { ok: true, stdout };
+  } catch (error) {
+    const stdout = field(error, "stdout");
+    return { ok: false, stdout: typeof stdout === "string" ? stdout : "" };
+  }
+};
+
+/** Why the machine at the record's address is not the recorded one any more, or undefined. */
+const hostKeyRefusal = async (): Promise<string | undefined> => {
+  const scanned = await scanHostKeys();
+  if (scanned.length === 0) return "the remote's host key could not be read";
+  return scanned.includes(remote.sshHostKeyFingerprint)
+    ? undefined
+    : "the remote offers another host key than the one recorded";
+};
+
+/** Throw unless this run's server row and the machine behind it are still the recorded ones. */
+const assertServerRow = async (entry: RowEntry): Promise<void> => {
+  const row = await call("GET", "server.one", { serverId: idOf(entry) });
+  const refused = rowIdentityRefusal({
+    row: { status: row.status, body: row.body },
+    expected: {
+      organizationId: target.organizationId,
+      address: remote.address,
+      username: entry.username ?? "",
+      sshKeyId: entry.sshKeyId ?? "",
+      fingerprint: remote.sshHostKeyFingerprint,
+    },
+    scannedFingerprints: await scanHostKeys(),
+  });
+  if (refused !== undefined)
+    throw probeError(`refusing to use the server row ${entry.marker}: ${refused}`);
+};
+
+// ---------------------------------------------------------------------------
+// Disruptions: the panel's SSH rule and the remote's Traefik. Each is written
+// to the journal before it is made, put back in `finally`, on SIGINT and
+// SIGTERM and at the start of the next run, and cleared from the journal
+// only once it is verified back.
+
+const RESTORE_SSH_HINT = "infra/remote-block.sh restore";
+const START_TRAEFIK_HINT = `${OPERATOR_SSH_TEXT} docker start dokploy-traefik`;
+
+/** Block and restore run one at a time, in the order asked. */
+let disruptionQueue: Promise<unknown> = Promise.resolve();
+const serialized = <T>(work: () => Promise<T>): Promise<T> => {
+  const next = disruptionQueue.then(work, work);
+  disruptionQueue = next.catch(() => undefined);
+  return next;
+};
+
+/** Run infra/remote-block.sh and read the firewall state it printed. Its output names both addresses, so nothing else of it is kept. */
+const runBlockScript = async (
+  action: "block" | "restore" | "status",
+): Promise<"open" | "blocked" | "unknown"> => {
+  try {
+    const { stdout } = await execFileAsync(BLOCK_SCRIPT, [action], {
       cwd: ROOT,
       timeout: 900_000,
       maxBuffer: 16 * 1024 * 1024,
     });
+    return blockStateOf(stdout);
   } catch (error) {
-    const exit = field(error, "code");
-    throw new Error(
-      `infra/remote-block.sh ${action} failed (exit ${String(exit)}); run it by hand to see why.`,
+    throw probeError(
+      `infra/remote-block.sh ${action} failed (exit ${String(field(error, "code"))}); run it by hand to see why.`,
     );
   }
 };
 
-/** Poll `cluster.getNodes` until it answers a node (`up`) or fails; how long that took. */
-const waitSsh = async (serverId: string, up: boolean, timeoutMs: number) => {
-  const started = Date.now();
-  for (;;) {
-    const read = await timed("GET", "cluster.getNodes", { serverId }, 60_000);
-    const reachable = read.exchange?.status === 200 && asArray(read.exchange.body).length > 0;
-    if (reachable === up) return Date.now() - started;
-    if (Date.now() - started > timeoutMs) return undefined;
-    await sleep(3_000);
-  }
+/** One sample of `cluster.getNodes`: `ok` for a 200 answer, otherwise the error's category. */
+const nodeSample = async (serverId: string): Promise<NodeSample> => {
+  const read = await timed("GET", "cluster.getNodes", { serverId }, CUT_MS);
+  return read.exchange?.status === 200 ? "ok" : errorOf(read).category;
 };
 
-/** Put the panel's SSH rule back, three tries, then wait until Dokploy reaches the server. */
-const restoreSsh = async (serverId: string | undefined): Promise<number | undefined> => {
-  if (!blocked) return undefined;
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await runBlockScript("restore");
-      break;
-    } catch (error) {
-      if (attempt === 3) {
-        sshLost = true;
-        throw error;
+/** Poll `cluster.getNodes` until it answers a node; how long that took, or undefined. */
+const waitNodesUp = async (serverId: string, timeoutMs: number): Promise<number | undefined> => {
+  const started = Date.now();
+  const waited = await pollUntil({
+    read: () => timed("GET", "cluster.getNodes", { serverId }, 60_000),
+    done: (read) => read.exchange?.status === 200 && asArray(read.exchange.body).length > 0,
+    timeoutMs,
+    intervalMs: 3_000,
+  });
+  return waited.at === undefined ? undefined : waited.at - started;
+};
+
+const blockSsh = (): Promise<"open" | "blocked" | "unknown"> =>
+  serialized(async () => {
+    save(withDisruption(journal, { sshBlock: { at: new Date().toISOString() } }));
+    await runBlockScript("block");
+    return runBlockScript("status");
+  });
+
+/**
+ * Put the panel's SSH rule back, three tries, and verify it: the firewall
+ * reads open and, when a server row of this run exists, Dokploy reaches the
+ * server again. Answers how long Dokploy took to reach it. A failure marks
+ * SSH lost, after which nothing more is written.
+ */
+const restoreSsh = (serverId: string | undefined): Promise<number | undefined> =>
+  serialized(async () => {
+    if (journal.disruptions.sshBlock === undefined) return undefined;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await runBlockScript("restore");
+        break;
+      } catch (error) {
+        if (attempt === 3) {
+          sshLost = true;
+          throw error;
+        }
+        await sleep(10_000);
       }
-      await sleep(10_000);
+    }
+    if ((await runBlockScript("status")) !== "open") {
+      sshLost = true;
+      throw probeError("infra/remote-block.sh status does not read open after the restore.");
+    }
+    let back: number | undefined;
+    if (serverId !== undefined) {
+      back = await waitNodesUp(serverId, 180_000);
+      if (back === undefined) {
+        sshLost = true;
+        throw probeError(
+          "the panel's SSH rule is back, but Dokploy still cannot reach the server.",
+        );
+      }
+    }
+    save(withDisruption(journal, { sshBlock: undefined }));
+    return back;
+  });
+
+/** Traefik's state on the remote from Dokploy's full container listing. */
+const traefikState = async (serverId: string): Promise<HostState> => {
+  const listing = await timed("GET", "docker.getContainersByAppNameMatch", {
+    serverId,
+    appName: ".",
+  });
+  return workloadState(readOf(listing), (name) => name === "dokploy-traefik");
+};
+
+const stopTraefik = async (serverId: string): Promise<Timed> => {
+  save(withDisruption(journal, { traefikStop: { serverId, at: new Date().toISOString() } }));
+  return timed("POST", "docker.stopContainer", { containerId: "dokploy-traefik", serverId });
+};
+
+/**
+ * Start the remote's Traefik and verify it runs; only then is the stop
+ * cleared from the journal. Without the server row it was stopped through,
+ * it is started over the operator's SSH.
+ */
+const startTraefik = async (): Promise<void> => {
+  const stop = journal.disruptions.traefikStop;
+  if (stop === undefined) return;
+  if (!liveIds(journal, "server").includes(stop.serverId)) {
+    const started = await operator(
+      `docker start dokploy-traefik >/dev/null && [ "$(docker inspect -f '{{.State.Running}}' dokploy-traefik)" = true ]`,
+    );
+    if (!started.ok) throw probeError("Traefik could not be started over the operator's SSH.");
+    save(withDisruption(journal, { traefikStop: undefined }));
+    return;
+  }
+  const started = await timed("POST", "docker.startContainer", {
+    containerId: "dokploy-traefik",
+    serverId: stop.serverId,
+  });
+  const running = await pollUntil({
+    read: () => traefikState(stop.serverId),
+    done: (state) => state === "running",
+    timeoutMs: 60_000,
+  });
+  if (running.at === undefined) {
+    throw probeError(
+      `docker.startContainer for Traefik ${timedText(started)}, and Traefik then read ${running.last}.`,
+    );
+  }
+  save(withDisruption(journal, { traefikStop: undefined }));
+};
+
+/** The commands that put back what the journal still says is disrupted. */
+const recoveryHints = (): ReadonlyArray<string> => [
+  ...(journal.disruptions.sshBlock === undefined ? [] : [RESTORE_SSH_HINT]),
+  ...(journal.disruptions.traefikStop === undefined ? [] : [START_TRAEFIK_HINT]),
+];
+
+/** Put back SSH, then Traefik. Answers whether nothing is left disrupted. */
+const recoverDisruptions = async (): Promise<boolean> => {
+  try {
+    await restoreSsh(liveIds(journal, "server")[0]);
+  } catch (error) {
+    console.error(`remote probes: SSH could not be restored: ${printable(kept(error))}`);
+  }
+  if (journal.disruptions.sshBlock === undefined) {
+    try {
+      await startTraefik();
+    } catch (error) {
+      console.error(`remote probes: Traefik could not be started: ${printable(kept(error))}`);
     }
   }
-  if (serverId === undefined) {
-    blocked = false;
-    return undefined;
-  }
-  const back = await waitSsh(serverId, true, 180_000);
-  if (back === undefined) {
-    sshLost = true;
-    throw new Error("the panel's SSH rule is back, but Dokploy still cannot reach the server.");
-  }
-  blocked = false;
-  return back;
+  return (
+    journal.disruptions.sshBlock === undefined && journal.disruptions.traefikStop === undefined
+  );
 };
 
-/** Cut the panel's SSH, wait until Dokploy sees it, run `work`, and always put SSH back. */
-const withSshCut = async <T>(
-  serverId: string,
-  work: (cutMs: number) => Promise<T>,
-): Promise<{ readonly result: T; readonly restoredMs: number | undefined }> => {
-  blocked = true;
+const printRecovery = (): void => {
+  const hints = recoveryHints();
+  if (hints.length === 0) return;
+  console.error(
+    `remote probes: still disrupted, recorded in ${rel(JOURNAL_PATH)}. Run: ${hints.join("; then ")}. The next run checks again before anything else.`,
+  );
+};
+
+/** SIGINT and SIGTERM stop new writes, put back what is disrupted within a bound, and exit. */
+const onSignal = (signal: "SIGINT" | "SIGTERM"): void => {
+  if (stopping) return;
+  stopping = true;
+  console.error(`remote probes: ${signal}: putting back SSH and Traefik before exiting.`);
+  const timer = setTimeout(() => {
+    printRecovery();
+    process.exit(1);
+  }, RECOVERY_MS);
+  void recoverDisruptions().then((recovered) => {
+    clearTimeout(timer);
+    if (!recovered) printRecovery();
+    process.exit(recovered ? (signal === "SIGINT" ? 130 : 143) : 1);
+  });
+};
+process.on("SIGINT", () => onSignal("SIGINT"));
+process.on("SIGTERM", () => onSignal("SIGTERM"));
+
+/** What one cut established, and the samples of `cluster.getNodes` taken through it. */
+interface CutWindow<T> {
+  readonly result: T;
+  readonly evidence: CutEvidence;
+  /** Why the window does not count as SSH cut, or undefined when it does. */
+  readonly refusal: string | undefined;
+  readonly cutMs: number | undefined;
+  readonly restoredMs: number | undefined;
+}
+
+/** A panel read that needs no SSH. */
+const controlRead = async (): Promise<boolean> =>
+  (await timed("GET", "server.all", {})).exchange?.status === 200;
+
+/**
+ * Cut the panel's SSH, establish the cut independently of Dokploy's answers
+ * (the firewall reads blocked, the operator's SSH still works, a panel read
+ * that needs no SSH answers), run `work` while `cluster.getNodes` is sampled
+ * every `SAMPLE_EVERY_MS`, and always put SSH back.
+ */
+const withSshCut = async <T>(serverId: string, work: () => Promise<T>): Promise<CutWindow<T>> => {
+  const controlBefore = await controlRead();
+  const samples: Array<NodeSample> = [];
   let result: T;
+  let evidence: CutEvidence;
+  let cutMs: number | undefined;
   let restoredMs: number | undefined;
   try {
-    await runBlockScript("block");
-    const cut = await waitSsh(serverId, false, 120_000);
-    if (cut === undefined) {
-      throw new Error(
+    const firewall = await blockSsh();
+    const witness = (await operator("true", 30_000)).ok;
+    const started = Date.now();
+    const first = await pollUntil({
+      read: () => nodeSample(serverId),
+      done: (sample) => sample !== "ok",
+      timeoutMs: 120_000,
+      intervalMs: 3_000,
+    });
+    if (first.at === undefined) {
+      throw probeError(
         "cluster.getNodes still answered two minutes after the panel's SSH rule was removed.",
       );
     }
-    result = await work(cut);
+    cutMs = first.at - started;
+    samples.push(first.last);
+    let sampling = true;
+    let wake: () => void = () => undefined;
+    const sampler = (async () => {
+      while (sampling) {
+        await new Promise<void>((done) => {
+          wake = done;
+          setTimeout(done, SAMPLE_EVERY_MS);
+        });
+        if (sampling) samples.push(await nodeSample(serverId));
+      }
+    })();
+    try {
+      result = await work();
+    } finally {
+      sampling = false;
+      wake();
+      await sampler;
+    }
+    while (samples.length < MIN_CUT_SAMPLES) {
+      await sleep(SAMPLE_EVERY_MS / 4);
+      samples.push(await nodeSample(serverId));
+    }
+    evidence = { firewall, witness, controlBefore, controlAfter: await controlRead(), samples };
   } finally {
     // A failure to restore replaces any error from `work`: it is the one that matters.
     restoredMs = await restoreSsh(serverId);
   }
-  return { result, restoredMs };
+  return { result, evidence, refusal: cutRefusal(evidence), cutMs, restoredMs };
 };
 
-process.once("SIGINT", () => {
-  if (blocked) spawnSync(BLOCK_SCRIPT, ["restore"], { cwd: ROOT, stdio: "ignore" });
-  process.exit(130);
-});
+/** Every sample of `cluster.getNodes` taken through a cut, for the one finding about all of them. */
+const cutSamples: Array<{ readonly window: string; readonly evidence: CutEvidence }> = [];
+
+const cutText = (window: CutWindow<unknown>): string => {
+  const { evidence } = window;
+  const counts = new Map<string, number>();
+  for (const sample of evidence.samples) counts.set(sample, (counts.get(sample) ?? 0) + 1);
+  const sampled = [...counts].map(([sample, count]) => `${count} ${sample}`).join(", ");
+  return `The firewall read ${evidence.firewall}, the operator's SSH worked: ${yesNo(evidence.witness)}, a panel read without SSH answered before: ${yesNo(evidence.controlBefore)} and after: ${yesNo(evidence.controlAfter)}. Dokploy first failed to reach the server ${seconds(window.cutMs)} after the block; ${evidence.samples.length} samples of \`cluster.getNodes\` through the cut: ${sampled}. Dokploy reached the server again ${seconds(window.restoredMs)} after the restore`;
+};
 
 // ---------------------------------------------------------------------------
-// Rows this script creates.
+// Rows this script creates. Each create is journaled with its marker before
+// it is sent and with its id once known.
 
-interface Server {
-  readonly serverId: string;
-  readonly name: string;
-  readonly username: string;
-}
-interface App {
-  readonly applicationId: string;
-  readonly appName: string;
-}
-interface Compose {
-  readonly composeId: string;
-  readonly appName: string;
-}
-interface Pg {
-  readonly postgresId: string;
-  readonly appName: string;
-  readonly password: string;
-}
+/** The rows of one kind that carry a marker, as a listing for recovery; undefined when the read failed. */
+type Lister = () => Promise<ReadonlyArray<Listed> | undefined>;
 
-const servers: Array<Server> = [];
-let mainServer: Server | undefined;
+const listing = (
+  exchange: Exchange,
+  rows: (body: unknown) => ReadonlyArray<unknown>,
+  idKey: string,
+  nameKey = "name",
+): ReadonlyArray<Listed> | undefined =>
+  exchange.status !== 200
+    ? undefined
+    : rows(exchange.body).flatMap((row) => {
+        const id = field(row, idKey);
+        const name = field(row, nameKey);
+        return typeof id === "string" && typeof name === "string" ? [{ id, name }] : [];
+      });
 
-const createKeyRow = async (): Promise<string> => {
-  const name = `${PREFIX}key-${suffix()}`;
-  const created = await call("POST", "sshKey.create", {
-    name,
-    description: "remote probes",
-    privateKey: keyPair.privateKey,
-    publicKey: keyPair.publicLine,
-    organizationId: target.organizationId,
-  });
-  // The request holds the private key; the fixture records what was sent instead.
-  fx(withRequest(created, { name, privateKey: "<the remote's Dokploy key>" }), ERROR_PATHS);
-  ok(created);
-  const row = asArray(ok(await call("GET", "sshKey.all")).body).find(
-    (item) => field(item, "name") === name,
-  );
-  const sshKeyId = field(row, "sshKeyId");
-  if (typeof sshKeyId !== "string") throw new Error("the new SSH key row is not listed.");
-  owned.ids.sshKeyId.add(sshKeyId);
-  return sshKeyId;
+const listKeys: Lister = async () => listing(await call("GET", "sshKey.all"), asArray, "sshKeyId");
+const listServers: Lister = async () =>
+  listing(await call("GET", "server.all"), asArray, "serverId");
+const listProjects: Lister = async () =>
+  listing(await call("GET", "project.all"), asArray, "projectId");
+const listDestinations: Lister = async () =>
+  listing(await call("GET", "destination.all"), asArray, "destinationId");
+
+/** Services of one kind in one environment, from `project.all`. */
+const listServices =
+  (
+    relation: "applications" | "compose" | "postgres",
+    idKey: string,
+    environmentId: string,
+  ): Lister =>
+  async () =>
+    listing(
+      await call("GET", "project.all"),
+      (body) =>
+        asArray(body)
+          .flatMap((project) => asArray(field(project, "environments")))
+          .filter((environment) => field(environment, "environmentId") === environmentId)
+          .flatMap((environment) => asArray(field(environment, relation))),
+      idKey,
+    );
+
+/** A database's backups, named by their prefix. */
+const listBackups =
+  (postgresId: string): Lister =>
+  async () =>
+    listing(
+      await call("GET", "postgres.one", { postgresId }),
+      (body) => asArray(field(body, "backups")),
+      "backupId",
+      "prefix",
+    );
+
+const listerFor = (entry: RowEntry): Lister | undefined => {
+  switch (entry.kind) {
+    case "sshKey":
+      return listKeys;
+    case "server":
+      return listServers;
+    case "project":
+      return listProjects;
+    case "destination":
+      return listDestinations;
+    case "application":
+      return entry.environmentId === undefined
+        ? undefined
+        : listServices("applications", "applicationId", entry.environmentId);
+    case "compose":
+      return entry.environmentId === undefined
+        ? undefined
+        : listServices("compose", "composeId", entry.environmentId);
+    case "postgres":
+      return entry.environmentId === undefined
+        ? undefined
+        : listServices("postgres", "postgresId", entry.environmentId);
+    case "backup":
+      return entry.postgresId === undefined ? undefined : listBackups(entry.postgresId);
+  }
 };
 
-/** Register the remote under a name of its own: two names that slug alike share a setup log directory. */
+/** Read what the journal needs to know of a row the run created or took over: its app name and a project's environment. */
+const completeEntry = async (entry: RowEntry): Promise<void> => {
+  const id = idOf(entry);
+  const read = async (operation: string, input: Record<string, unknown>) => {
+    const exchange = await call("GET", operation, input);
+    return exchange.status === 200 ? exchange.body : undefined;
+  };
+  let patch: Partial<RowEntry> = {};
+  switch (entry.kind) {
+    case "project": {
+      const body = await read("project.one", { projectId: id });
+      const environment = asArray(field(body, "environments")).find(
+        (item) => field(item, "isDefault") === true,
+      );
+      const environmentId = field(
+        environment ?? asArray(field(body, "environments"))[0],
+        "environmentId",
+      );
+      if (typeof environmentId === "string") patch = { environmentId };
+      break;
+    }
+    case "application":
+    case "compose":
+    case "postgres": {
+      const key = OWNED_KEY[entry.kind];
+      const body = await read(`${entry.kind}.one`, { [key]: id });
+      const appName = field(body, "appName");
+      if (typeof appName === "string") patch = { appName };
+      break;
+    }
+    case "backup": {
+      const backups = asArray(
+        field(await read("postgres.one", { postgresId: entry.postgresId ?? "" }), "backups"),
+      );
+      const appName = field(
+        backups.find((item) => field(item, "backupId") === id),
+        "appName",
+      );
+      if (typeof appName === "string") patch = { appName };
+      break;
+    }
+    default:
+      return;
+  }
+  if (Object.keys(patch).length === 0) return;
+  save(updateRow(journal, entry.marker, patch));
+  const updated = entryOf(entry.marker);
+  own(updated);
+  if (updated.appName !== undefined && updated.kind !== "server" && updated.kind !== "sshKey") {
+    const kind = updated.kind;
+    if (kind === "application" || kind === "compose" || kind === "postgres" || kind === "backup") {
+      save(withHost(journal, hostEntriesFor(kind, updated.appName)));
+    }
+  }
+};
+
+/**
+ * Create one row: journal its intent with a marker unique to the attempt,
+ * send the create with the marker in the row's name (a backup's prefix), and
+ * journal the id it answered. When the answer holds no id, the one row that
+ * carries the marker is taken; with none or several the create fails and the
+ * intent stays for the next cleanup.
+ */
+const createRow = async (input: {
+  readonly kind: RowKind;
+  readonly role: string;
+  readonly operation: string;
+  readonly body: (marker: string) => Record<string, unknown>;
+  readonly placement?: Omit<Partial<RowEntry>, "kind" | "marker" | "state" | "id">;
+  readonly idOf?: (body: unknown) => unknown;
+  readonly timeoutMs?: number;
+}): Promise<{ readonly entry: RowEntry; readonly exchange: Exchange }> => {
+  const marker = markerFor(input.role);
+  save(withRow(journal, { kind: input.kind, marker, state: "intent", ...input.placement }));
+  const exchange = await call("POST", input.operation, input.body(marker), input.timeoutMs);
+  if (exchange.status !== 200) {
+    throw probeError(`${input.operation} answered ${answer(exchange)}.`);
+  }
+  let id = input.idOf?.(exchange.body);
+  if (typeof id !== "string") {
+    const lister = listerFor(entryOf(marker));
+    const listed = lister === undefined ? undefined : await lister();
+    const found = listed === undefined ? undefined : recoverIntent(entryOf(marker), listed);
+    if (found?.action !== "adopt") {
+      throw probeError(`${input.operation} answered no id, and no single row carries its marker.`);
+    }
+    id = found.id;
+  }
+  save(updateRow(journal, marker, { state: "created", id: String(id) }));
+  own(entryOf(marker));
+  await completeEntry(entryOf(marker));
+  return { entry: entryOf(marker), exchange };
+};
+
+/** Take over each journaled row whose create answer was lost: one row with its marker, or none. */
+const recoverIntents = async (): Promise<ReadonlyArray<string>> => {
+  const problems: Array<string> = [];
+  for (const entry of journal.rows.filter((row) => row.state === "intent")) {
+    const lister = listerFor(entry);
+    const listed = lister === undefined ? undefined : await lister();
+    if (listed === undefined) {
+      problems.push(`the ${entry.kind} ${entry.marker} could not be looked up`);
+      continue;
+    }
+    const recovery = recoverIntent(entry, listed);
+    if (recovery.action === "adopt") {
+      save(updateRow(journal, entry.marker, { state: "created", id: recovery.id }));
+      own(entryOf(entry.marker));
+      await completeEntry(entryOf(entry.marker));
+    } else if (recovery.action === "absent") {
+      save(updateRow(journal, entry.marker, { state: "removed" }));
+    } else {
+      problems.push(recovery.reason);
+    }
+  }
+  return problems;
+};
+
+const createKeyRow = async (): Promise<RowEntry> => {
+  const { entry, exchange } = await createRow({
+    kind: "sshKey",
+    role: "key",
+    operation: "sshKey.create",
+    body: (marker) => ({
+      name: marker,
+      description: "remote probes",
+      privateKey: keyPair.privateKey,
+      publicKey: keyPair.publicLine,
+      organizationId: target.organizationId,
+    }),
+  });
+  // The request holds the private key; the fixture records what was sent instead.
+  fx(
+    withRequest(exchange, { name: entry.marker, privateKey: "<the remote's Dokploy key>" }),
+    ERROR_PATHS,
+  );
+  return entry;
+};
+
+/**
+ * Register the remote under a name unique to the run. Setup clears and
+ * writes the panel's log directory `server-<name>` slugged with everything
+ * but letters, digits and spaces removed (`slugify` and `serverSetup` in
+ * packages/server/src/setup/server-setup.ts:34-58), so the run's id in the
+ * name keeps that directory its own.
+ */
 const createServer = async (
-  sshKeyId: string,
+  key: RowEntry,
   username: string,
   role: string,
-): Promise<{ server: Server; exchange: Exchange }> => {
-  const name = `${PREFIX}${role}-${suffix()}`;
-  const exchange = ok(
-    await call("POST", "server.create", {
-      name,
+): Promise<{ readonly entry: RowEntry; readonly exchange: Exchange }> =>
+  createRow({
+    kind: "server",
+    role,
+    operation: "server.create",
+    placement: { username, sshKeyId: idOf(key) },
+    body: (marker) => ({
+      name: marker,
       description: "remote probes",
       ipAddress: remote.address,
       port: 22,
       username,
-      sshKeyId,
+      sshKeyId: idOf(key),
       serverType: "deploy",
       enableDockerCleanup: false,
     }),
-  );
-  const serverId = field(exchange.body, "serverId");
-  if (typeof serverId !== "string") throw new Error("server.create answered no serverId.");
-  owned.ids.serverId.add(serverId);
-  const server = { serverId, name, username };
-  servers.push(server);
-  return { server, exchange };
+    idOf: (body) => field(body, "serverId"),
+  });
+
+/** Before the first setup: no registration at the remote's address but this run's, and no setup log directory shared with another server. */
+const assertRemoteFree = async (server: RowEntry): Promise<void> => {
+  const servers = await call("GET", "server.all");
+  if (servers.status !== 200) throw probeError(`server.all answered ${answer(servers)}.`);
+  const refused =
+    foreignRegistrationRefusal(asArray(servers.body), remote.address, journal) ??
+    setupNameRefusal(
+      server.marker,
+      asArray(servers.body)
+        .filter((row) => field(row, "serverId") !== server.id)
+        .map((row) => field(row, "name")),
+    );
+  if (refused !== undefined) throw probeError(`refusing to set up the remote: ${refused}.`);
 };
 
-const removeServer = async (server: Server, timeoutMs = 120_000): Promise<Timed> => {
-  const removed = await timed("POST", "server.remove", { serverId: server.serverId }, timeoutMs);
-  if (removed.exchange?.status === 200) {
-    owned.ids.serverId.delete(server.serverId);
-    servers.splice(servers.indexOf(server), 1);
-  }
-  return removed;
+const createProject = async (): Promise<RowEntry> => {
+  const { entry } = await createRow({
+    kind: "project",
+    role: "project",
+    operation: "project.create",
+    body: (marker) => ({ name: marker, description: "remote probes" }),
+    idOf: (body) => field(body, "project", "projectId"),
+  });
+  const environmentId = entry.environmentId;
+  if (environmentId === undefined) throw probeError("the new project has no environment.");
+  return entry;
 };
 
-/**
- * Run a script on the server, as the server row's SSH user, through a
- * disabled server schedule, then delete the schedule; answers the run's
- * final status. Dokploy runs a server schedule's script over SSH and keeps
- * its output in the schedule's log on the server
- * (packages/server/src/utils/schedules/utils.ts); none of it is read here.
- */
-const runOnServer = async (serverId: string, label: string, script: string): Promise<string> => {
-  const created = ok(
-    await call("POST", "schedule.create", {
-      name: `${PREFIX}${label}`,
-      description: "remote probes",
-      cronExpression: NEVER,
-      scheduleType: "server",
-      serverId,
-      command: "",
-      script,
-      shellType: "bash",
-      enabled: false,
-    }),
-  );
-  const scheduleId = field(created.body, "scheduleId");
-  if (typeof scheduleId !== "string") throw new Error("schedule.create answered no scheduleId.");
-  owned.ids.scheduleId.add(scheduleId);
-  try {
-    const ran = await call("POST", "schedule.runManually", { scheduleId }, LONG_MS);
-    if (ran.status !== 200) return `not run: ${answer(ran)}`;
-    const runs = await pollUntil({
-      read: async () =>
-        asArray(
-          (await call("GET", "deployment.allByType", { id: scheduleId, type: "schedule" })).body,
-        ),
-      done: (rows) => rows.some((row) => FINAL.has(String(field(row, "status")))),
-      timeoutMs: LONG_MS,
-    });
-    const status = field(runs.last[0], "status");
-    return typeof status === "string" ? status : "no row";
-  } finally {
-    const deleted = await timed("POST", "schedule.delete", { scheduleId });
-    if (deleted.exchange?.status === 200) owned.ids.scheduleId.delete(scheduleId);
-  }
-};
-
-/**
- * Remove from the server every service, container, volume, network,
- * directory and route file whose name starts with this script's prefix, and
- * the user without sudo. Leftovers of a delete with SSH cut, and of a
- * crashed run, go this way.
- */
-const HOST_SWEEP = [
-  "set -u",
-  `p='${PREFIX}'`,
-  'docker service ls --format "{{.Name}}" | grep "^$p" | xargs -r docker service rm >/dev/null 2>&1',
-  "sleep 10",
-  'docker ps -a --format "{{.Names}}" | grep "^$p" | xargs -r docker rm -f >/dev/null 2>&1',
-  'docker volume ls --format "{{.Name}}" | grep "^$p" | xargs -r docker volume rm >/dev/null 2>&1',
-  'docker network ls --format "{{.Name}}" | grep "^$p" | xargs -r docker network rm >/dev/null 2>&1',
-  'rm -rf /etc/dokploy/applications/"$p"* /etc/dokploy/compose/"$p"* /etc/dokploy/logs/"$p"* /etc/dokploy/traefik/dynamic/"$p"*.yml',
-  `if id -u ${NOSUDO_USER} >/dev/null 2>&1; then userdel --remove ${NOSUDO_USER} >/dev/null 2>&1; fi`,
-  "true",
-].join("\n");
-
-/** Add a user that can log in with the Dokploy key and has no sudo. */
-const nosudoScript = (): string =>
-  [
-    "set -eu",
-    `u=${NOSUDO_USER}`,
-    'id -u "$u" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$u"',
-    'install -d -m 700 -o "$u" -g "$u" "/home/$u/.ssh"',
-    `printf '%s\\n' '${keyPair.publicLine}' > "/home/$u/.ssh/authorized_keys"`,
-    'chown "$u:$u" "/home/$u/.ssh/authorized_keys"',
-    'chmod 600 "/home/$u/.ssh/authorized_keys"',
-  ].join("\n");
-
-const createProject = async (): Promise<string> => {
-  const created = ok(
-    await call("POST", "project.create", {
-      name: `${PREFIX}${currentPart}`,
-      description: "remote probes",
-    }),
-  );
-  const projectId = field(created.body, "project", "projectId");
-  const environmentId = field(created.body, "environment", "environmentId");
-  if (typeof projectId !== "string" || typeof environmentId !== "string") {
-    throw new Error("project.create answered no project or environment id.");
-  }
-  owned.ids.projectId.add(projectId);
-  owned.ids.environmentId.add(environmentId);
-  return environmentId;
-};
-
-const apps: Array<App> = [];
-const composes: Array<Compose> = [];
-const pgs: Array<Pg> = [];
-
-/** Wait for a deployment row the caller did not know before to be final. */
+/** Wait for a deployment row the caller did not know before to be final; `at` is when it was first read final. */
 const waitNewRow = async (
   rows: () => Promise<ReadonlyArray<unknown>>,
   known: ReadonlySet<unknown>,
   timeoutMs = LONG_MS,
-): Promise<{ row: unknown; ms: number | undefined }> => {
+): Promise<{ readonly row: unknown; readonly at: number | undefined }> => {
   const waited = await pollUntil({
     read: rows,
     done: (listed) =>
@@ -671,16 +1279,12 @@ const waitNewRow = async (
       ),
     timeoutMs,
   });
-  return {
-    row: waited.last.find((row) => !known.has(field(row, "deploymentId"))),
-    ms: waited.ms,
-  };
+  return { row: waited.last.find((row) => !known.has(field(row, "deploymentId"))), at: waited.at };
 };
 const appRows = async (applicationId: string) =>
   asArray((await call("GET", "deployment.all", { applicationId })).body);
 const composeRows = async (composeId: string) =>
   asArray((await call("GET", "deployment.allByCompose", { composeId })).body);
-/** Application and Compose deployment rows hold no server id (createDeployment and createDeploymentCompose in packages/server/src/services/deployment.ts); setup rows do. */
 const DEPLOYMENT_KEEP = [
   ...ERROR_PATHS,
   "$[].title",
@@ -688,19 +1292,27 @@ const DEPLOYMENT_KEEP = [
   "$[].createdAt",
   "$[].startedAt",
   "$[].finishedAt",
-  "$[].serverId",
 ] as const;
 
-/** A deployment's log as its size and whether it is empty; the text itself is never kept. */
+/** A deployment's log as its size; the text itself is never kept. */
 const readLog = async (deploymentId: unknown): Promise<{ exchange: Exchange; lines: number }> => {
   const exchange = await call("GET", "deployment.readLogs", { deploymentId, tail: 10_000 });
   const text = typeof exchange.body === "string" ? exchange.body : "";
   const lines = text.split("\n").filter((line) => line.trim() !== "").length;
   return { exchange: withBody(exchange, { lines, bytes: text.length }), lines };
 };
+const LOG_KEEP = [...ERROR_PATHS, "$.lines", "$.bytes"] as const;
 
 const whoamiCompose = (): string =>
-  ["services:", "  whoami:", `    image: ${WHOAMI}`, "    restart: unless-stopped", ""].join("\n");
+  [
+    "services:",
+    "  whoami:",
+    `    image: ${WHOAMI}`,
+    "    restart: unless-stopped",
+    "    environment:",
+    `      WHOAMI_NAME: ${WHOAMI_NAME}`,
+    "",
+  ].join("\n");
 
 const minioCompose = (minio: { access: string; secret: string; alias: string }): string =>
   [
@@ -727,67 +1339,137 @@ const minioCompose = (minio: { access: string; secret: string; alias: string }):
     "",
   ].join("\n");
 
+const createApp = async (project: RowEntry, server: RowEntry): Promise<RowEntry> => {
+  const { entry } = await createRow({
+    kind: "application",
+    role: "app",
+    operation: "application.create",
+    placement: {
+      projectId: idOf(project),
+      environmentId: project.environmentId,
+      serverId: idOf(server),
+    },
+    body: (marker) => ({
+      environmentId: project.environmentId,
+      serverId: idOf(server),
+      name: marker,
+      appName: marker,
+      description: "remote probes",
+    }),
+    idOf: (body) => field(body, "applicationId"),
+  });
+  const applicationId = idOf(entry);
+  ok(
+    await call("POST", "application.saveDockerProvider", {
+      applicationId,
+      dockerImage: WHOAMI,
+      username: "",
+      password: "",
+      registryUrl: "",
+    }),
+  );
+  // whoami answers `Name: <WHOAMI_NAME>`, as in test/live/Domain.test.ts.
+  ok(
+    await call("POST", "application.saveEnvironment", {
+      applicationId,
+      env: `WHOAMI_NAME=${WHOAMI_NAME}`,
+      buildArgs: "",
+      buildSecrets: "",
+      createEnvFile: false,
+    }),
+  );
+  return entry;
+};
+
 const createCompose = async (
-  environmentId: string,
-  serverId: string,
+  project: RowEntry,
+  server: RowEntry,
   role: string,
   composeFile: string,
-): Promise<Compose> => {
-  const created = ok(
-    await call("POST", "compose.create", {
-      environmentId,
-      serverId,
-      name: `${PREFIX}${role}`,
-      appName: `${PREFIX}${role}`,
-      composeType: "docker-compose",
-      sourceType: "raw",
-      composeFile,
+): Promise<RowEntry> =>
+  (
+    await createRow({
+      kind: "compose",
+      role,
+      operation: "compose.create",
+      placement: {
+        projectId: idOf(project),
+        environmentId: project.environmentId,
+        serverId: idOf(server),
+      },
+      body: (marker) => ({
+        environmentId: project.environmentId,
+        serverId: idOf(server),
+        name: marker,
+        appName: marker,
+        composeType: "docker-compose",
+        sourceType: "raw",
+        composeFile,
+      }),
+      idOf: (body) => field(body, "composeId"),
+    })
+  ).entry;
+
+const createPg = async (
+  project: RowEntry,
+  server: RowEntry,
+): Promise<{ readonly entry: RowEntry; readonly password: string }> => {
+  const password = makeCanary();
+  const { entry } = await createRow({
+    kind: "postgres",
+    role: "pg",
+    operation: "postgres.create",
+    placement: {
+      projectId: idOf(project),
+      environmentId: project.environmentId,
+      serverId: idOf(server),
+    },
+    body: (marker) => ({
+      environmentId: project.environmentId,
+      serverId: idOf(server),
+      name: marker,
+      appName: marker,
+      databaseName: DB_NAME,
+      databaseUser: DB_USER,
+      databasePassword: password,
+      dockerImage: PG_IMAGE,
     }),
-  );
-  const composeId = field(created.body, "composeId");
-  const appName = field(created.body, "appName");
-  if (typeof composeId !== "string" || typeof appName !== "string") {
-    throw new Error("compose.create answered no id or app name.");
-  }
-  owned.ids.composeId.add(composeId);
-  const compose = { composeId, appName };
-  composes.push(compose);
-  return compose;
+    idOf: (body) => field(body, "postgresId"),
+  });
+  return { entry, password };
 };
 
-const deployCompose = async (compose: Compose) => {
-  const known = new Set(
-    (await composeRows(compose.composeId)).map((row) => field(row, "deploymentId")),
-  );
+const deployCompose = async (compose: RowEntry) => {
+  const composeId = idOf(compose);
+  const known = new Set((await composeRows(composeId)).map((row) => field(row, "deploymentId")));
   const started = Date.now();
-  ok(
-    await call("POST", "compose.deploy", {
-      composeId: compose.composeId,
-      title: `${PREFIX}deploy`,
-    }),
-  );
-  const waited = await waitNewRow(() => composeRows(compose.composeId), known);
-  return { ...waited, ms: waited.ms === undefined ? undefined : Date.now() - started };
+  ok(await call("POST", "compose.deploy", { composeId, title: `${PREFIX}deploy` }));
+  const waited = await waitNewRow(() => composeRows(composeId), known);
+  return { ...waited, ms: waited.at === undefined ? undefined : waited.at - started };
 };
 
-/** Delete a Compose project and its volumes with SSH up. */
-const deleteCompose = async (compose: Compose): Promise<Timed> => {
-  const deleted = await timed(
+/**
+ * Delete a Compose project and its volumes. Dokploy's delete also runs
+ * `rm -rf` on the panel's Compose directory of its app name, without the
+ * server id (apps/dokploy/server/api/routers/compose.ts:269-271,
+ * packages/server/src/utils/filesystem/directory.ts:66-82), so the app name
+ * must be the one Dokploy generated for this run's request.
+ */
+const deleteCompose = async (compose: RowEntry, timeoutMs = LONG_MS): Promise<Timed> => {
+  const refused = composeDeleteRefusal(compose.marker, compose.appName);
+  if (refused !== undefined)
+    throw probeError(`refusing to delete the Compose project: ${refused}.`);
+  return timed(
     "POST",
     "compose.delete",
-    { composeId: compose.composeId, deleteVolumes: true },
-    LONG_MS,
+    { composeId: idOf(compose), deleteVolumes: true },
+    timeoutMs,
   );
-  if (deleted.exchange?.status === 200) {
-    owned.ids.composeId.delete(compose.composeId);
-    composes.splice(composes.indexOf(compose), 1);
-  }
-  return deleted;
 };
 
 // S3 for the one request that creates the MinIO bucket, as in probes/backups.ts.
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
-const hmac = (key: string | Buffer, text: string): Buffer =>
+const hmac = (key: string | Uint8Array, text: string): Uint8Array =>
   createHmac("sha256", key).update(text).digest();
 const createBucket = async (access: string, secret: string, bucket: string): Promise<number> => {
   const host = `${LOCAL}:${MINIO_PORT}`;
@@ -809,8 +1491,8 @@ const createBucket = async (access: string, secret: string, bucket: string): Pro
     signedHeaders,
     payload,
   ].join("\n");
-  const scope = `${day}/${REGION}/s3/aws4_request`;
-  const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonical)].join("\n");
+  const credentialScope = `${day}/${REGION}/s3/aws4_request`;
+  const toSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, sha256(canonical)].join("\n");
   const key = hmac(hmac(hmac(hmac(`AWS4${secret}`, day), REGION), "s3"), "aws4_request");
   const signature = createHmac("sha256", key).update(toSign).digest("hex");
   const response = await fetch(`http://${host}/${bucket}`, {
@@ -818,7 +1500,7 @@ const createBucket = async (access: string, secret: string, bucket: string): Pro
     headers: {
       "x-amz-content-sha256": payload,
       "x-amz-date": amzDate,
-      authorization: `AWS4-HMAC-SHA256 Credential=${access}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+      authorization: `AWS4-HMAC-SHA256 Credential=${access}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
     },
     body: "",
     redirect: "error",
@@ -827,8 +1509,8 @@ const createBucket = async (access: string, secret: string, bucket: string): Pro
   return response.status;
 };
 
-/** Whether the Postgres on the remote answers a query through the tunnel with this password. */
-const pgQuery = async (password: string): Promise<boolean> => {
+/** Log in to the Postgres on the remote through the tunnel: `ok`, the server refusing the credential, or another failure. */
+const pgLogin = async (password: string): Promise<PgOutcome> => {
   const sql = postgresClient({
     host: LOCAL,
     port: PG_PORT,
@@ -842,9 +1524,9 @@ const pgQuery = async (password: string): Promise<boolean> => {
   });
   try {
     const rows = await sql`select 1 as one`;
-    return rows.length === 1;
-  } catch {
-    return false;
+    return rows.length === 1 ? "ok" : "other failure";
+  } catch (error) {
+    return pgOutcomeOf(error);
   } finally {
     await sql.end({ timeout: 1 }).catch(() => undefined);
   }
@@ -858,107 +1540,85 @@ interface ReadSet {
   readonly swarmNodes: Timed;
   readonly services: Timed;
   /** The full container listing: `getContainersByAppNameMatch` with `.`. */
-  readonly allContainers: Timed;
-  /** `docker.getContainers`, which leaves out names holding `dokploy`. */
-  readonly listed: Timed;
-  readonly traefik: Timed;
-  readonly missing: Timed;
+  readonly all: Timed;
+  /** The same listing for a name nothing has: the known-missing baseline. */
+  readonly missingMatch: Timed;
+  readonly traefikInspect: Timed;
+  readonly missingInspect: Timed;
   readonly app?: {
     readonly inspect: Timed;
-    readonly tasks: Timed;
-    readonly labelled: Timed;
+    readonly match: Timed;
     readonly route: Timed;
   };
 }
 
-/** Hosts in a Traefik file's router rules; the file itself is not kept. */
-const routedHosts = (body: unknown): ReadonlyArray<string> =>
-  typeof body === "string"
-    ? [...body.matchAll(/Host\(\x60([^\x60]+)\x60\)/g)].map((m) => m[1] ?? "")
-    : [];
+const MISSING = markerFor("missing");
 
-const names = (item: Timed, key = "name"): ReadonlyArray<string> => listedNames(item, key);
+const names = (item: Timed, key = "name"): ReadonlyArray<string> =>
+  item.exchange?.status === 200
+    ? asArray(item.exchange.body).map((row) => safeName(field(row, key)))
+    : [];
 const namesFixture = (item: Timed, key: string, variant: string): string =>
-  item.exchange === undefined
-    ? "no fixture: no answer"
-    : fx(
-        withBody(
-          item.exchange,
-          item.exchange.body === undefined
-            ? undefined
-            : {
-                count: asArray(item.exchange.body).length,
-                names: names(item, key),
-              },
-        ),
-        ["$", ...ERROR_PATHS],
-        variant,
-      );
+  fxSummary(item, (body) => ({ count: asArray(body).length, names: names(item, key) }), variant);
+const routeFixture = (item: Timed, variant: string): string =>
+  fxSummary(
+    item,
+    (body) => ({
+      present: typeof body === "string" && body !== "",
+      hosts: routedHosts(body) ?? [],
+    }),
+    variant,
+  );
 
 /** Every read in question, sent to the server in turn; `variant` names the fixtures. */
 const readAll = async (
   serverId: string,
   variant: string,
   timeoutMs: number,
-  app?: App,
+  app?: RowEntry,
 ): Promise<ReadSet> => {
   const read = (operation: string, input: Record<string, unknown>) =>
     timed("GET", operation, { ...input, serverId }, timeoutMs);
   const cluster = await read("cluster.getNodes", {});
   const swarmNodes = await read("swarm.getNodes", {});
   const services = await read("swarm.getNodeApps", {});
-  const allContainers = await read("docker.getContainersByAppNameMatch", { appName: "." });
-  const listed = await read("docker.getContainers", {});
-  const traefik = await read("docker.getConfig", { containerId: "dokploy-traefik" });
-  const missing = await read("docker.getConfig", { containerId: `${PREFIX}missing` });
+  const all = await read("docker.getContainersByAppNameMatch", { appName: "." });
+  const missingMatch = await read("docker.getContainersByAppNameMatch", { appName: MISSING });
+  const traefikInspect = await read("docker.getConfig", { containerId: "dokploy-traefik" });
+  const missingInspect = await read("docker.getConfig", { containerId: MISSING });
   const appReads =
-    app === undefined
+    app?.appName === undefined
       ? undefined
       : {
           inspect: await read("docker.getConfig", { containerId: app.appName }),
-          tasks: await read("docker.getServiceContainersByAppName", { appName: app.appName }),
-          labelled: await read("docker.getContainersByAppLabel", {
-            appName: app.appName,
-            type: "swarm",
-          }),
+          match: await read("docker.getContainersByAppNameMatch", { appName: app.appName }),
           route: await timed(
             "GET",
             "application.readTraefikConfig",
-            { applicationId: app.applicationId },
+            { applicationId: idOf(app) },
             timeoutMs,
           ),
         };
   fxTimed(cluster, CLUSTER_NODE_KEEP, variant);
   fxTimed(swarmNodes, SWARM_NODE_KEEP, variant);
   namesFixture(services, "Name", variant);
-  namesFixture(allContainers, "name", `${variant}-all`);
-  namesFixture(listed, "name", variant);
-  fxTimed(traefik, INSPECT_KEEP, `${variant}-traefik`);
-  fxTimed(missing, INSPECT_KEEP, `${variant}-missing`);
+  namesFixture(all, "name", `${variant}-all`);
+  namesFixture(missingMatch, "name", `${variant}-missing`);
+  fxTimed(traefikInspect, INSPECT_KEEP, `${variant}-traefik`);
+  fxTimed(missingInspect, INSPECT_KEEP, `${variant}-missing`);
   if (appReads !== undefined) {
     fxTimed(appReads.inspect, INSPECT_KEEP, `${variant}-app`);
-    namesFixture(appReads.tasks, "name", variant);
-    namesFixture(appReads.labelled, "name", variant);
-    if (appReads.route.exchange !== undefined) {
-      const body = appReads.route.exchange.body;
-      fx(
-        withBody(appReads.route.exchange, {
-          present: typeof body === "string" && body !== "",
-          hosts: routedHosts(body),
-        }),
-        ["$", ...ERROR_PATHS],
-        variant,
-      );
-    }
+    namesFixture(appReads.match, "name", `${variant}-app`);
+    routeFixture(appReads.route, variant);
   }
   return {
     cluster,
     swarmNodes,
     services,
-    allContainers,
-    listed,
-    traefik,
-    missing,
+    all,
+    missingMatch,
+    traefikInspect,
+    missingInspect,
     ...(appReads === undefined ? {} : { app: appReads }),
   };
 };
@@ -968,119 +1628,138 @@ const readsText = (reads: ReadSet, variant: string): string => {
     `\`cluster.getNodes\` ${timedText(reads.cluster)}`,
     `\`swarm.getNodes\` ${timedText(reads.swarmNodes)}`,
     `\`swarm.getNodeApps\` ${timedText(reads.services)}, names ${list(names(reads.services, "Name").map(code))}`,
-    `the full container listing ${timedText(reads.allContainers)}, \`dokploy-traefik\` in it: ${yesNo(names(reads.allContainers).includes("dokploy-traefik"))}`,
-    `\`docker.getContainers\` ${timedText(reads.listed)}, \`dokploy-traefik\` in it: ${yesNo(names(reads.listed).includes("dokploy-traefik"))}`,
-    `\`docker.getConfig\` of \`dokploy-traefik\` ${timedText(reads.traefik)}, of a name nothing has ${timedText(reads.missing)}`,
+    `the full container listing ${timedText(reads.all)}, \`dokploy-traefik\` in it: ${yesNo(names(reads.all).includes("dokploy-traefik"))}`,
+    `the listing for a name nothing has ${timedText(reads.missingMatch)}`,
+    `\`docker.getConfig\` of \`dokploy-traefik\` ${timedText(reads.traefikInspect)}, of a name nothing has ${timedText(reads.missingInspect)}`,
   ];
   if (reads.app !== undefined) {
     parts.push(
       `\`docker.getConfig\` of the app name ${timedText(reads.app.inspect)}`,
-      `\`docker.getServiceContainersByAppName\` ${timedText(reads.app.tasks)}`,
-      `\`docker.getContainersByAppLabel\` ${timedText(reads.app.labelled)}`,
+      `the listing for the app name ${timedText(reads.app.match)}`,
       `\`application.readTraefikConfig\` ${timedText(reads.app.route)}`,
     );
   }
   return `${parts.join("; ")} (fixtures \`${currentPart}/*.${variant}*.json\`)`;
 };
 
-/** Every `cluster.getNodes` sent while SSH was cut, for the one finding about all of them. */
-const clusterWhileCut: Array<Timed> = [];
+/** A workload's state as a check of "it runs": unknown cannot be told. */
+const runningCheck = (state: HostState): Check =>
+  state === "unknown" ? undefined : state === "running";
+const answered = (item: Timed, status = 200): Check =>
+  item.exchange === undefined ? undefined : item.exchange.status === status;
+
+/** The hosts in the route file of an app name, read over the operator's SSH; undefined when unread. */
+const operatorRoute = async (
+  appName: string | undefined,
+): Promise<ReadonlyArray<string> | undefined> => {
+  if (appName === undefined || safeName(appName) !== appName) return undefined;
+  const read = await operator(`cat '/etc/dokploy/traefik/dynamic/${appName}.yml'`);
+  return read.ok ? routedHosts(read.stdout) : undefined;
+};
+
+/** Which of these host entries exist, read over the operator's SSH; undefined when unread. */
+const hostPresence = async (
+  entries: ReadonlyArray<Omit<HostEntry, "state">>,
+): Promise<ReadonlyArray<boolean> | undefined> => {
+  if (entries.length === 0) return [];
+  const read = await operator(hostPresenceScript(entries));
+  return read.ok ? parsePresence(read.stdout, entries.length) : undefined;
+};
+const presenceText = (present: ReadonlyArray<boolean> | undefined): string =>
+  present === undefined
+    ? "unread"
+    : `${present.filter(Boolean).length} of ${present.length} present`;
 
 // ---------------------------------------------------------------------------
 // Setup and validation.
 
-interface Validation {
-  readonly read: Timed;
-  /** Docker, Swarm, the network, the main directory and Traefik are all there. */
-  readonly ready: boolean;
-  readonly text: string;
-  readonly fixture: string;
-}
-
-const validate = async (server: Server, variant: string): Promise<Validation> => {
-  const read = await timed("GET", "server.validate", { serverId: server.serverId }, 120_000);
-  const fixture = fxTimed(read, ALL_KEEP, variant);
-  const body = read.exchange?.status === 200 ? read.exchange.body : undefined;
-  const flag = (...path: ReadonlyArray<string>) => field(body, ...path) === true;
-  const ready =
-    flag("docker", "enabled") &&
-    flag("isSwarmInstalled") &&
-    flag("isDokployNetworkInstalled") &&
-    flag("isMainDirectoryInstalled") &&
-    flag("traefik", "enabled");
+const validate = async (serverId: string, variant: string) => {
+  const read = await timed("GET", "server.validate", { serverId }, 120_000);
+  const fixture = fxSummary(read, projectValidation, variant);
+  const body = read.exchange?.status === 200 ? projectValidation(read.exchange.body) : undefined;
   const text =
     body === undefined
       ? timedText(read)
-      : `Docker ${code(field(body, "docker"))}, Traefik ${code(field(body, "traefik"))}, rclone ${code(field(body, "rclone", "enabled"))}, Swarm ${code(field(body, "isSwarmInstalled"))}, \`dokploy-network\` ${code(field(body, "isDokployNetworkInstalled"))}, \`/etc/dokploy\` ${code(field(body, "isMainDirectoryInstalled"))}, privilege ${code(field(body, "privilegeMode"))}, Docker group ${code(field(body, "dockerGroupMember"))} after ${seconds(read.ms)}`;
-  return { read, ready, text, fixture };
+      : `Docker ${code(body.docker)}, Traefik ${code(body.traefik)}, rclone ${code(body.rclone.enabled)}, Swarm ${code(body.isSwarmInstalled)}, \`dokploy-network\` ${code(body.isDokployNetworkInstalled)}, \`/etc/dokploy\` ${code(body.isMainDirectoryInstalled)}, privilege ${code(body.privilegeMode)}, Docker group ${code(body.dockerGroupMember)} after ${seconds(read.ms)}`;
+  return { read, body, freshness: freshnessOf(readOf(read)), text, fixture };
 };
-
-/** The newest `Setup Server` row of a server. */
-const setupRow = (rows: unknown): unknown =>
-  asArray(rows)
-    .filter((row) => field(row, "title") === "Setup Server")
-    .toSorted((left, right) =>
-      String(field(right, "createdAt")).localeCompare(String(field(left, "createdAt"))),
-    )[0];
 
 interface SetupRun {
   readonly setup: Timed;
-  readonly setupFixture: string;
-  /** Each status the setup row went through while the call was open. */
-  readonly seen: ReadonlyArray<string>;
-  readonly rowStatus: unknown;
-  readonly rowsFixture: string;
+  readonly correlation: ReturnType<typeof setupCorrelation>;
   readonly markers: ReadonlyArray<string>;
-  readonly logStatus: unknown;
-  readonly logFixture: string;
+  /** Whether `server.setupLog` answered, so absent markers mean something. */
+  readonly logRead: boolean;
+  readonly text: string;
 }
 
-/** Send `server.setup` and read the setup rows every 5 s while it stays open. */
-const runSetup = async (server: Server, variant: string): Promise<SetupRun> => {
-  const seen: Array<string> = [];
-  let settled = false;
-  const pending = timed("POST", "server.setup", { serverId: server.serverId }, SETUP_MS).finally(
-    () => {
-      settled = true;
-    },
+/**
+ * Send `server.setup` and read the server's deployment rows every 5 s while
+ * it stays open, and once after it answers, to tie the request to the one
+ * new `Setup Server` row. The setup log is kept as its size and the known
+ * lines it holds.
+ */
+const runSetup = async (server: RowEntry, variant: string): Promise<SetupRun> => {
+  await assertServerRow(server);
+  const serverId = idOf(server);
+  const before = await call("GET", "deployment.allByServer", { serverId });
+  if (before.status !== 200) throw probeError(`deployment.allByServer answered ${answer(before)}.`);
+  const knownIds = new Set(
+    asArray(before.body).flatMap((row) => {
+      const id = field(row, "deploymentId");
+      return typeof id === "string" ? [id] : [];
+    }),
   );
-  while (!settled) {
+  const samples: Array<SetupSample> = [];
+  const state: { settledAt: number | undefined } = { settledAt: undefined };
+  const sample = async () => {
+    const startedAt = Date.now();
+    const rows = await timed("GET", "deployment.allByServer", { serverId });
+    samples.push({
+      startedAt,
+      endedAt: Date.now(),
+      rows: rows.exchange?.status === 200 ? rows.exchange.body : undefined,
+    });
+  };
+  const pending = timed("POST", "server.setup", { serverId }, SETUP_MS).finally(() => {
+    state.settledAt = Date.now();
+  });
+  while (state.settledAt === undefined) {
     await Promise.race([sleep(5_000), pending]);
-    const rows = await timed("GET", "deployment.allByServer", { serverId: server.serverId });
-    const read = field(setupRow(rows.exchange?.body), "status");
-    const status = typeof read === "string" ? read : "no row";
-    if (seen.at(-1) !== status) seen.push(status);
+    await sample();
   }
   const setup = await pending;
-  const rows = await call("GET", "deployment.allByServer", { serverId: server.serverId });
-  const log = await call("GET", "server.setupLog", { serverId: server.serverId });
+  await sample();
+  const correlation = setupCorrelation({ knownIds, samples, settledAt: state.settledAt });
+  const log = await call("GET", "server.setupLog", { serverId });
   const text = field(log.body, "log");
   const logText = typeof text === "string" ? text : "";
   const markers = SETUP_MARKERS.filter((marker) => logText.includes(marker));
+  const setupFixture = fxTimed(setup, ERROR_PATHS, variant);
+  const rowsFixture = fx(
+    withBody(before, { known: knownIds.size, newRows: correlation.newRows }),
+    [...ERROR_PATHS, "$.known", "$.newRows"],
+    variant,
+  );
+  const logFixture = fx(
+    withBody(log, { status: field(log.body, "status"), bytes: logText.length, markers }),
+    [...ERROR_PATHS, "$.status", "$.bytes", "$.markers"],
+    variant,
+  );
   return {
     setup,
-    setupFixture: fxTimed(setup, ALL_KEEP, variant),
-    seen,
-    rowStatus: field(setupRow(rows.body), "status"),
-    rowsFixture: fx(rows, DEPLOYMENT_KEEP, variant),
+    correlation,
     markers,
-    logStatus: field(log.body, "status"),
-    logFixture: fx(
-      withBody(log, { status: field(log.body, "status"), bytes: logText.length, markers }),
-      ["$", ...ERROR_PATHS],
-      variant,
-    ),
+    logRead: log.status === 200,
+    text: `\`server.setup\` ${timedText(setup)} (${setupFixture}). ${correlation.newRows} new \`Setup Server\` row(s) appeared (of ${samples.length} reads, ${rowsFixture}); while the request was open the row read ${list(correlation.whileOpen.map(code))}, and in the first read after it answered ${code(correlation.afterAnswer)}. \`server.setupLog\` answered ${answer(log)} and holds ${list(markers.map(code))} (${logFixture})`,
   };
 };
 
-const setupText = (run: SetupRun): string =>
-  `\`server.setup\` ${timedText(run.setup)} (${run.setupFixture}); while it was open the \`Setup Server\` row read ${list(run.seen.map(code))}, and afterwards ${code(run.rowStatus)} (${run.rowsFixture}). \`server.setupLog\` read status ${code(run.logStatus)} and holds ${list(run.markers.map(code))} (${run.logFixture})`;
-
-/** The node from `cluster.getNodes`, with what identifies it and when Traefik last started. */
+/** The node from `cluster.getNodes`, and when Traefik last started. */
 const identity = async (serverId: string, variant: string) => {
   const nodes = await timed("GET", "cluster.getNodes", { serverId });
   const nodesFixture = fxTimed(nodes, CLUSTER_NODE_KEEP, variant);
-  const listedNodes = asArray(nodes.exchange?.body);
+  const listedNodes = nodes.exchange?.status === 200 ? asArray(nodes.exchange.body) : [];
   const node = listedNodes[0];
   const traefik = await timed("GET", "docker.getConfig", {
     serverId,
@@ -1095,42 +1774,19 @@ const identity = async (serverId: string, variant: string) => {
     role: field(node, "Spec", "Role"),
     state: field(node, "Status", "State"),
     leader: field(node, "ManagerStatus", "Leader"),
-    traefikStartedAt: field(traefik.exchange?.body, "State", "StartedAt"),
+    traefikStartedAt:
+      traefik.exchange?.status === 200
+        ? field(traefik.exchange.body, "State", "StartedAt")
+        : undefined,
     traefikFixture,
   };
 };
 
-interface KeptIdentity {
-  readonly hetznerServerId: number;
-  readonly nodeId: string;
-  readonly traefikStartedAt: string;
-  readonly readAt: string;
-}
-
-const readKeptIdentity = (): KeptIdentity | undefined => {
-  if (!existsSync(IDENTITY_PATH)) return undefined;
-  try {
-    const kept = JSON.parse(readFileSync(IDENTITY_PATH, "utf8")) as Partial<KeptIdentity>;
-    return typeof kept.nodeId === "string" &&
-      typeof kept.traefikStartedAt === "string" &&
-      kept.hetznerServerId === remote.hetznerServerId
-      ? (kept as KeptIdentity)
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-const keepIdentity = (nodeId: unknown, traefikStartedAt: unknown): void => {
-  if (typeof nodeId !== "string" || typeof traefikStartedAt !== "string") return;
-  mkdirSync(REMOTE_DIR, { recursive: true, mode: 0o700 });
-  const kept: KeptIdentity = {
-    hetznerServerId: remote.hetznerServerId,
-    nodeId,
-    traefikStartedAt,
-    readAt: new Date().toISOString(),
-  };
-  writeFileSync(IDENTITY_PATH, `${JSON.stringify(kept, null, 2)}\n`, { mode: 0o600 });
+/** The remote's boot id, read over the operator's SSH. */
+const readBootId = async (): Promise<string | undefined> => {
+  const read = await operator("cat /proc/sys/kernel/random/boot_id");
+  const bootId = read.stdout.trim();
+  return read.ok && isBootId(bootId) ? bootId : undefined;
 };
 
 // ---------------------------------------------------------------------------
@@ -1152,82 +1808,142 @@ const mib = (bytes: unknown): string =>
   typeof bytes === "number" ? `${Math.round(bytes / 1_048_576)} MiB` : code(bytes);
 
 /**
- * Memory and disk from `docker.getServerHealth`, which runs `free -b` and
- * `df -B1 /` on the server (`buildHealthScript` in
+ * A snapshot of memory and disk from `docker.getServerHealth`, which runs
+ * `free -b` and `df -B1 /` on the server once (`buildHealthScript` in
  * packages/server/src/services/server-health.ts:107-118). A failed SSH call
- * answers zeros there, so zero totals count as no reading.
+ * answers zeros there, so zero totals count as no reading. It is a point in
+ * time, not a peak.
  */
-const health = async (serverId: string, variant: string) => {
+const health = async (serverId: string, variant: string): Promise<string> => {
   const read = await timed("GET", "docker.getServerHealth", { serverId, sinceHours: 1 }, 120_000);
   const body = read.exchange?.status === 200 ? read.exchange.body : undefined;
   const memTotal = field(body, "resources", "memTotalBytes");
   const diskTotal = field(body, "disk", "totalBytes");
-  const readable =
-    typeof memTotal === "number" && memTotal > 0 && typeof diskTotal === "number" && diskTotal > 0;
-  const text = readable
-    ? `memory ${mib(field(body, "resources", "memUsedBytes"))} of ${mib(memTotal)}, disk ${mib(field(body, "disk", "usedBytes"))} of ${mib(diskTotal)}, ${code(field(body, "containers", "containerCount"))} containers and ${code(field(body, "containers", "serviceCount"))} services (${fxTimed(read, HEALTH_KEEP, variant)})`
-    : `no reading: ${timedText(read)} (${fxTimed(read, HEALTH_KEEP, variant)})`;
-  return { readable, text };
+  const fixture = fxTimed(read, HEALTH_KEEP, variant);
+  return typeof memTotal === "number" &&
+    memTotal > 0 &&
+    typeof diskTotal === "number" &&
+    diskTotal > 0
+    ? `memory ${mib(field(body, "resources", "memUsedBytes"))} of ${mib(memTotal)}, disk ${mib(field(body, "disk", "usedBytes"))} of ${mib(diskTotal)}, ${code(field(body, "containers", "containerCount"))} containers and ${code(field(body, "containers", "serviceCount"))} services (${fixture})`
+    : `no reading: ${timedText(read)} (${fixture})`;
 };
 
 // ---------------------------------------------------------------------------
 // The main part.
 
+const domainInput = (host: string, applicationId: string) => ({
+  host,
+  applicationId,
+  port: 80,
+  path: "/",
+  https: false,
+  certificateType: "none",
+  domainType: "application",
+});
+
+/** The full container listing, and each fixture's state in it. */
+const workloadStates = async (serverId: string, app: RowEntry, compose: RowEntry, pg: RowEntry) => {
+  const listing = await timed("GET", "docker.getContainersByAppNameMatch", {
+    serverId,
+    appName: ".",
+  });
+  const state = (owns: (name: string) => boolean) => workloadState(readOf(listing), owns);
+  return {
+    listing,
+    app: state(serviceContainer(app.appName ?? "")),
+    compose: state(composeContainer(compose.appName ?? "")),
+    pg: state(serviceContainer(pg.appName ?? "")),
+  };
+};
+
 const runMain = async (book: GateBook): Promise<void> => {
-  const sshKeyId = await createKeyRow();
-  const created = await createServer(sshKeyId, "root", "main");
-  const server = created.server;
-  mainServer = server;
-  const serverId = server.serverId;
+  const key = await createKeyRow();
+  const created = await createServer(key, "root", "main");
+  const server = created.entry;
+  const serverId = idOf(server);
   const createdFixture = fx(created.exchange, SERVER_KEEP);
+  await assertRemoteFree(server);
 
   // G1: validation before setup, then setup itself.
-  const before = await validate(server, "before-setup");
+  const before = await validate(serverId, "before-setup");
+  const fresh = before.freshness === "fresh";
   book.find(
     "G1",
     "validate-before",
-    "Before setup, `server.validate` reaches the server over SSH and reports Docker, Swarm, `dokploy-network`, `/etc/dokploy` and Traefik missing on a freshly built server",
-    [before.read.exchange?.status === 200, !before.ready],
+    "Before setup, `server.validate` reaches the server over SSH and reports Docker, Swarm, `dokploy-network`, `/etc/dokploy` and Traefik each missing on a freshly built server",
+    [answered(before.read), fresh],
     `\`server.create\` answered ${answer(created.exchange)} (${createdFixture}). \`server.validate\`: ${before.text} (${before.fixture})`,
+    before.freshness === "fresh"
+      ? undefined
+      : before.freshness === "unknown"
+        ? "the validation gave no readable answer"
+        : `the server is an existing installation (its components read ${before.freshness}), so it says nothing about a fresh one`,
   );
   const first = await runSetup(server, "first");
   book.find(
     "G1",
     "setup",
-    "`server.setup` holds the request open for the whole install, answers 200 with no body, and leaves the `Setup Server` row `done` with `Setup Server: ✅` in the log",
+    "`server.setup` holds the request open for the whole install and answers 200 with no body: the one new `Setup Server` row reads `running` while the request is open and is final right after it answers, `done` with `Setup Server: ✅` in the log",
     [
-      first.setup.exchange?.status === 200,
-      first.setup.exchange?.emptyBody === true || first.setup.exchange?.body === null,
-      first.rowStatus === "done",
-      first.markers.includes("Setup Server: ✅"),
+      answered(first.setup),
+      first.setup.exchange === undefined
+        ? undefined
+        : first.setup.exchange.emptyBody || first.setup.exchange.body === null,
+      ...setupHeldOpen(first.correlation),
+      first.correlation.afterAnswer === undefined
+        ? undefined
+        : first.correlation.afterAnswer === "done",
+      first.logRead ? first.markers.includes("Setup Server: ✅") : undefined,
     ],
-    setupText(first),
+    `On ${fresh ? "a fresh server" : "a server with an existing installation"}: ${first.text}`,
   );
-  const after = await validate(server, "after-setup");
+  const after = await validate(serverId, "after-setup");
   book.find(
     "G1",
     "validate-after",
     "After setup, `server.validate` reports Docker, Swarm, `dokploy-network`, `/etc/dokploy` and Traefik present",
-    [after.ready],
+    [after.freshness === "unknown" ? undefined : after.freshness === "existing"],
     `${after.text} (${after.fixture})`,
   );
-  if (!after.ready) {
-    throw new Error("setup did not leave the server ready, and every later step needs it.");
+  if (after.freshness !== "existing") {
+    throw probeError("setup did not leave the server ready, and every later step needs it.");
   }
 
-  // G7: size after setup, and the setup time.
-  const sizeSetup = await health(serverId, "after-setup");
+  // G7: snapshots, as observations.
   book.find(
     "G7",
     "after-setup",
-    "After setup the server has memory and disk to spare, read through `docker.getServerHealth`",
-    [sizeSetup.readable],
-    `The first setup took ${seconds(first.setup.ms)}. After it: ${sizeSetup.text}`,
+    "Memory and disk after setup, one snapshot",
+    [],
+    `The first setup took ${seconds(first.setup.ms)}. After it: ${await health(serverId, "after-setup")}`,
+  );
+  book.skip(
+    "G7",
+    "build capacity",
+    "no source build ran and no peak was measured, so whether the server has room to build stays unanswered",
   );
 
-  // G8: the node as Dokploy lists it.
+  // G8: the node as Dokploy lists it, and the identity kept for the identity part.
   const node = await identity(serverId, "after-setup");
-  keepIdentity(node.nodeId, node.traefikStartedAt);
+  const bootId = await readBootId();
+  let keptText = "nothing was kept: the boot id or node id could not be read";
+  if (bootId !== undefined && typeof node.nodeId === "string") {
+    try {
+      const text = identityFileText({
+        hetznerServerId: remote.hetznerServerId,
+        hostKeyFingerprint: remote.sshHostKeyFingerprint,
+        bootId,
+        nodeId: node.nodeId,
+        readAt: new Date().toISOString(),
+      });
+      mkdirSync(REMOTE_DIR, { recursive: true, mode: 0o700 });
+      writeFileSync(IDENTITY_PATH, text, { mode: 0o600 });
+      keptText =
+        "the node id, the boot id and the host key are kept outside the repository for the `identity` part";
+    } catch (error) {
+      keptText = `nothing was kept: ${kept(error)}`;
+    }
+  }
   book.find(
     "G8",
     "shape",
@@ -1239,205 +1955,236 @@ const runMain = async (book: GateBook): Promise<void> => {
       node.state === "ready",
       node.leader === true,
     ],
-    `${timedText(node.nodes)}: role ${code(node.role)}, state ${code(node.state)}, leader ${code(node.leader)}; the node id${remote.nodeId === undefined ? "" : ` is the one in the remote record: ${yesNo(remote.nodeId === node.nodeId)};`} is kept outside the repository for the \`identity\` part (${node.nodesFixture})`,
+    `${timedText(node.nodes)}: role ${code(node.role)}, state ${code(node.state)}, leader ${code(node.leader)}${remote.nodeId === undefined ? "" : `; the node id is the one in the remote record: ${yesNo(remote.nodeId === node.nodeId)}`}; ${keptText} (${node.nodesFixture})`,
   );
 
   // G2 on an empty Swarm.
-  await book.step("G2", "reads on an empty Swarm", async () => {
+  const upEmpty = await book.step("G2", "reads on an empty Swarm", async () => {
     const reads = await readAll(serverId, "up-empty", 120_000);
-    const traefikListed = names(reads.allContainers).includes("dokploy-traefik");
     book.find(
       "G2",
       "up-empty",
-      "With SSH up on an empty Swarm, the service listing is empty, both node listings list the node, and `dokploy-traefik` is in the full container listing but not in `docker.getContainers`",
+      "With SSH up on an empty Swarm, the service listing is empty, both node listings list the node, `dokploy-traefik` is in the full container listing, and `docker.getConfig` answers Traefik otherwise than a name nothing has",
       [
-        emptyAnswer(reads.services),
-        asArray(reads.cluster.exchange?.body).length === 1,
-        asArray(reads.swarmNodes.exchange?.body).length === 1,
-        traefikListed,
-        !names(reads.listed).includes("dokploy-traefik"),
+        emptyCheck(shape(reads.services)),
+        reads.cluster.exchange === undefined
+          ? undefined
+          : asArray(reads.cluster.exchange.body).length === 1,
+        reads.swarmNodes.exchange === undefined
+          ? undefined
+          : asArray(reads.swarmNodes.exchange.body).length === 1,
+        reads.all.exchange === undefined ? undefined : names(reads.all).includes("dokploy-traefik"),
+        shape(reads.traefikInspect) !== shape(reads.missingInspect),
       ],
       readsText(reads, "up-empty"),
     );
+    return reads;
   });
-  if (disruptive) {
+  if (disruptive && upEmpty !== undefined) {
     await book.step("G2", "reads on an empty Swarm with SSH cut", async () => {
-      const cut = await withSshCut(serverId, async (cutMs) => ({
-        cutMs,
-        reads: await readAll(serverId, "cut-empty", CUT_MS),
-      }));
-      const { reads, cutMs } = cut.result;
-      clusterWhileCut.push(reads.cluster);
+      const window = await withSshCut(serverId, () => readAll(serverId, "cut-empty", CUT_MS));
+      cutSamples.push({ window: "empty Swarm", evidence: window.evidence });
+      const reads = window.result;
       book.find(
         "G2",
         "cut-empty",
-        "With SSH cut on an empty Swarm, the listings answer empty, `docker.getConfig` answers the same for Traefik as for a missing name, and `cluster.getNodes` fails",
+        "With SSH cut on an empty Swarm, the service listing, the full container listing and `docker.getConfig` of Traefik each answer exactly as the same read answers for something missing with SSH up, and `swarm.getNodes` answers 200 with nothing (it catches the error: `getSwarmNodes` in packages/server/src/services/docker.ts:584-612)",
         [
-          emptyAnswer(reads.services),
-          emptyAnswer(reads.allContainers),
-          failedAnswer(reads.cluster),
-          reads.traefik.exchange?.status === reads.missing.exchange?.status &&
-            emptyAnswer(reads.traefik) === emptyAnswer(reads.missing),
+          absenceCheck({
+            cut: shape(reads.services),
+            missing: shape(upEmpty.services),
+            present: undefined,
+          }),
+          absenceCheck({
+            cut: shape(reads.all),
+            missing: shape(upEmpty.missingMatch),
+            present: shape(upEmpty.all),
+          }),
+          absenceCheck({
+            cut: shape(reads.traefikInspect),
+            missing: shape(upEmpty.missingInspect),
+            present: shape(upEmpty.traefikInspect),
+          }),
+          emptyCheck(shape(reads.swarmNodes)),
         ],
-        `Dokploy stopped reaching the server ${seconds(cutMs)} after the panel's SSH rule was removed. ${readsText(reads, "cut-empty")}. It reached the server again ${seconds(cut.restoredMs)} after the rule was back`,
+        `${cutText(window)}. ${readsText(reads, "cut-empty")}`,
+        window.refusal,
       );
     });
-  } else {
+  } else if (!disruptive) {
     book.skipDisruptive("G2", "reads on an empty Swarm with SSH cut");
   }
 
   // G5 and G3: one application with a domain, deployed to the server.
-  const environmentId = await createProject();
-  const app = await createApp(environmentId, serverId);
-  const upHost = `${PREFIX}up-${suffix()}.invalid`;
-  const upDomain = await call("POST", "domain.create", {
-    host: upHost,
-    applicationId: app.applicationId,
-    port: 80,
-    path: "/",
-    https: false,
-    certificateType: "none",
-    domainType: "application",
-  });
+  const project = await createProject();
+  const app = await createApp(project, server);
+  const applicationId = idOf(app);
+  const upHost = `${markerFor("up")}.invalid`;
+  const upDomain = await call("POST", "domain.create", domainInput(upHost, applicationId));
   const upDomainFixture = fx(upDomain, ["$.host", "$.https", "$.port", ...ERROR_PATHS], "ssh-up");
   ok(upDomain);
+  const verified = { app: false, compose: false, pg: false };
   await book.step("G5", "application deploy", async () => {
-    const known = new Set(
-      (await appRows(app.applicationId)).map((row) => field(row, "deploymentId")),
-    );
+    const known = new Set((await appRows(applicationId)).map((row) => field(row, "deploymentId")));
+    const title = `${PREFIX}deploy`;
     const started = Date.now();
-    ok(
-      await call("POST", "application.deploy", {
-        applicationId: app.applicationId,
-        title: `${PREFIX}deploy`,
-        description: "",
-      }),
-    );
-    const queue = await call("GET", "deployment.queueList");
-    const ours = asArray(queue.body).filter(
-      (job) => field(job, "data", "applicationId") === app.applicationId,
-    );
-    const queueFixture = fx(
-      withBody(
-        queue,
-        ours.map((job) => ({
-          state: field(job, "state"),
-          server: field(job, "data", "server"),
-          serverIdIsTheServer: field(job, "data", "serverId") === serverId,
-        })),
-      ),
-      ["$", ...ERROR_PATHS],
+    ok(await call("POST", "application.deploy", { applicationId, title, description: "" }));
+    const queue = await timed("GET", "deployment.queueList", {});
+    const queued = queueCheck(queue.exchange?.status === 200 ? queue.exchange.body : undefined, {
+      applicationId,
+      title,
+      serverId,
+    });
+    const waited = await waitNewRow(() => appRows(applicationId), known);
+    const rowsFixture = fx(
+      await call("GET", "deployment.all", { applicationId }),
+      DEPLOYMENT_KEEP,
       "application",
     );
-    const waited = await waitNewRow(() => appRows(app.applicationId), known);
-    const rows = await call("GET", "deployment.all", { applicationId: app.applicationId });
-    const rowsFixture = fx(rows, DEPLOYMENT_KEEP, "application");
     const log = await readLog(field(waited.row, "deploymentId"));
-    const logFixture = fx(log.exchange, ["$", ...ERROR_PATHS], "application");
+    const running = await pollUntil({
+      read: async () =>
+        workloadState(
+          readOf(
+            await timed("GET", "docker.getContainersByAppNameMatch", { serverId, appName: "." }),
+          ),
+          serviceContainer(app.appName ?? ""),
+        ),
+      done: (state) => state === "running",
+      timeoutMs: 120_000,
+    });
+    verified.app = running.last === "running";
     book.find(
       "G5",
       "application",
-      "An application deploys on the server: its queued job carries the server's id, its row ends `done`, and `deployment.readLogs` answers the log, which it reads from the server over SSH",
+      "An application deploys on the server: its queued job carries `server: true` and the server's id, its row ends `done`, `deployment.readLogs` answers the log, which it reads from the server over SSH, and its task runs there",
       [
-        ours.some((job) => field(job, "data", "serverId") === serverId),
-        field(waited.row, "status") === "done",
-        log.exchange.status === 200 && log.lines > 0,
+        queued,
+        field(waited.row, "status") === undefined
+          ? undefined
+          : field(waited.row, "status") === "done",
+        log.exchange.status === 200 ? log.lines > 0 : undefined,
+        runningCheck(running.last),
       ],
-      `Right after \`application.deploy\`, \`deployment.queueList\` held ${ours.length} job(s) for it, states ${list(ours.map((job) => code(field(job, "state"))))} (${queueFixture}). The row read ${code(field(waited.row, "status"))} ${seconds(waited.ms === undefined ? undefined : Date.now() - started)} after the request (${rowsFixture}). \`deployment.readLogs\` answered ${answer(log.exchange)} with ${log.lines} non-empty line(s) (${logFixture})`,
+      `\`deployment.queueList\` right after the request: ${queued === undefined ? "the job was not seen (Dokploy removes finished jobs, apps/dokploy/server/api/routers/application.ts:854-879)" : `the job carried both placement fields: ${yesNo(queued)}`}. The row read ${code(field(waited.row, "status"))} ${seconds(waited.at === undefined ? undefined : waited.at - started)} after the request (${rowsFixture}). \`deployment.readLogs\` answered ${answer(log.exchange)} with ${log.lines} non-empty line(s) (${fx(log.exchange, LOG_KEEP, "application")}). The task read ${running.last}`,
     );
   });
   await book.step("G3", "routing with SSH up", async () => {
+    const routeStarted = Date.now();
     const routed = await pollUntil({
       read: () => hostGet(REMOTE_TRAEFIK_PORT, upHost),
-      done: (seen) => seen.status === 200,
+      done: (seen) => seen.status === 200 && seen.name === WHOAMI_NAME,
       timeoutMs: 90_000,
     });
-    const route = await timed("GET", "application.readTraefikConfig", {
-      applicationId: app.applicationId,
-    });
+    const route = await timed("GET", "application.readTraefikConfig", { applicationId });
+    const panelHosts =
+      route.exchange?.status === 200 ? routedHosts(route.exchange.body) : undefined;
+    const operatorHosts = await operatorRoute(app.appName);
     book.find(
       "G3",
       "ssh-up",
-      "A domain created with SSH up is written to the server: `application.readTraefikConfig` holds its host, and a request through the tunnel with that Host header reaches the application",
+      "A domain created with SSH up is written to the server: the route file names its host, read through `application.readTraefikConfig` and over the operator's SSH, and a request through the tunnel with that Host header reaches this run's application",
       [
-        routedHosts(route.exchange?.body).includes(upHost),
-        routed.last.status === 200,
-        routed.last.name !== undefined,
+        panelHosts === undefined ? undefined : panelHosts.includes(upHost),
+        operatorHosts === undefined ? undefined : operatorHosts.includes(upHost),
+        routed.last.status === -1
+          ? undefined
+          : routed.last.status === 200 && routed.last.name === WHOAMI_NAME,
       ],
-      `\`domain.create\` answered ${answer(upDomain)} (${upDomainFixture}). \`application.readTraefikConfig\` ${timedText(route)} naming hosts ${list(routedHosts(route.exchange?.body).map(code))}. Through the tunnel the host answered ${routeText(routed.last)} after ${seconds(routed.ms)}${routed.last.name === undefined ? "" : ", from a whoami task"}`,
+      `\`domain.create\` answered ${answer(upDomain)} (${upDomainFixture}). \`application.readTraefikConfig\` ${timedText(route)} naming hosts ${list((panelHosts ?? []).map(code))} (${routeFixture(route, "ssh-up")}); over the operator's SSH the file names ${operatorHosts === undefined ? "(unread)" : list(operatorHosts.map(code))}. Through the tunnel the host answered ${hostText(routed.last)} after ${seconds(routed.at === undefined ? undefined : routed.at - routeStarted)}`,
     );
   });
 
   // G2 with one service, and G3 with SSH cut.
-  await book.step("G2", "reads with one service", async () => {
+  const upOne = await book.step("G2", "reads with one service", async () => {
     const reads = await readAll(serverId, "up-one", 120_000, app);
     book.find(
       "G2",
       "up-one",
       "With SSH up and the application as the only service, the service listing names it, `docker.getConfig` inspects it, and its task container is listed",
       [
-        names(reads.services, "Name").includes(app.appName),
-        reads.app?.inspect.exchange?.status === 200 && !emptyAnswer(reads.app.inspect),
-        names(reads.allContainers).some((name) => name.startsWith(`${app.appName}.`)),
-        names(reads.allContainers).includes("dokploy-traefik"),
+        reads.services.exchange === undefined
+          ? undefined
+          : names(reads.services, "Name").includes(app.appName ?? ""),
+        reads.app === undefined ? undefined : shape(reads.app.inspect) === "200 object",
+        reads.app === undefined || reads.app.match.exchange === undefined
+          ? undefined
+          : names(reads.app.match).some(serviceContainer(app.appName ?? "")),
+        reads.all.exchange === undefined ? undefined : names(reads.all).includes("dokploy-traefik"),
       ],
       readsText(reads, "up-one"),
     );
+    return reads;
   });
-  const cutHost = `${PREFIX}cut-${suffix()}.invalid`;
-  if (disruptive) {
+  const cutHost = `${markerFor("cut")}.invalid`;
+  if (disruptive && upOne !== undefined && upEmpty !== undefined) {
     await book.step("G2", "reads with one service and SSH cut", async () => {
-      const cut = await withSshCut(serverId, async (cutMs) => {
+      const window = await withSshCut(serverId, async () => {
         const reads = await readAll(serverId, "cut-one", CUT_MS, app);
         const domain = await timed(
           "POST",
           "domain.create",
-          {
-            host: cutHost,
-            applicationId: app.applicationId,
-            port: 80,
-            path: "/",
-            https: false,
-            certificateType: "none",
-            domainType: "application",
-          },
+          domainInput(cutHost, applicationId),
           CUT_MS,
         );
         const routeCut = await timed(
           "GET",
           "application.readTraefikConfig",
-          { applicationId: app.applicationId },
+          { applicationId },
           CUT_MS,
         );
-        return { cutMs, reads, domain, routeCut };
+        return { reads, domain, routeCut };
       });
-      const { reads, cutMs, domain, routeCut } = cut.result;
-      clusterWhileCut.push(reads.cluster);
+      cutSamples.push({ window: "one service", evidence: window.evidence });
+      const { reads, domain, routeCut } = window.result;
       book.find(
         "G2",
         "cut-one",
-        "With SSH cut and one service, the service listing, the container listing and the inspect of that service answer as if it did not exist, and `cluster.getNodes` fails",
+        "With SSH cut and one service, the service listing, the listing for its name and the inspect of it each answer exactly as the same read answers for something missing with SSH up, and `swarm.getNodes` answers 200 with nothing",
         [
-          emptyAnswer(reads.services),
-          emptyAnswer(reads.allContainers),
-          reads.app !== undefined && emptyAnswer(reads.app.inspect) === emptyAnswer(reads.missing),
-          failedAnswer(reads.cluster),
+          absenceCheck({
+            cut: shape(reads.services),
+            missing: shape(upEmpty.services),
+            present: shape(upOne.services),
+          }),
+          reads.app === undefined || upOne.app === undefined
+            ? undefined
+            : absenceCheck({
+                cut: shape(reads.app.match),
+                missing: shape(upOne.missingMatch),
+                present: shape(upOne.app.match),
+              }),
+          reads.app === undefined || upOne.app === undefined
+            ? undefined
+            : absenceCheck({
+                cut: shape(reads.app.inspect),
+                missing: shape(upOne.missingInspect),
+                present: shape(upOne.app.inspect),
+              }),
+          emptyCheck(shape(reads.swarmNodes)),
         ],
-        `Dokploy stopped reaching the server ${seconds(cutMs)} after the rule was removed. ${readsText(reads, "cut-one")}`,
+        `${cutText(window)}. ${readsText(reads, "cut-one")}`,
+        window.refusal,
       );
-      const rows = await call("GET", "domain.byApplicationId", {
-        applicationId: app.applicationId,
-      });
+      const rows = await call("GET", "domain.byApplicationId", { applicationId });
       const rowsFixture = fx(rows, ["$[].host", "$[].https", ...ERROR_PATHS], "after-cut");
-      const routeAfter = await timed("GET", "application.readTraefikConfig", {
-        applicationId: app.applicationId,
-      });
-      const routed = await pollUntil({
-        read: () => hostGet(REMOTE_TRAEFIK_PORT, cutHost),
-        done: (seen) => seen.status === 200,
+      const routeAfter = await timed("GET", "application.readTraefikConfig", { applicationId });
+      const operatorHosts = await operatorRoute(app.appName);
+      const original = await pollUntil({
+        read: () => hostGet(REMOTE_TRAEFIK_PORT, upHost),
+        done: (seen) => seen.status === 200 && seen.name === WHOAMI_NAME,
         timeoutMs: 60_000,
       });
-      const rowKept = asArray(rows.body).some((row) => field(row, "host") === cutHost);
+      const fresh = await hostGet(REMOTE_TRAEFIK_PORT, cutHost);
+      const checks = routeChecks({
+        panelRead: readOf(routeAfter),
+        operatorHosts,
+        originalHost: upHost,
+        newHost: cutHost,
+        marker: WHOAMI_NAME,
+        original: original.last,
+        fresh,
+      });
       book.find(
         "G3",
         "ssh-cut",
@@ -1445,61 +2192,75 @@ const runMain = async (book: GateBook): Promise<void> => {
         // (loadOrCreateConfigRemote and writeTraefikConfigRemote in
         // packages/server/src/utils/traefik/application.ts:124-146,314-327),
         // so the transaction in createDomain (services/domain.ts:21-48) commits.
-        "A domain created with SSH cut answers 200 and keeps its row, yet the server's route file never gets the host, and `application.readTraefikConfig` answers null while SSH is cut",
+        "A domain created with SSH cut answers 200 and keeps its row, yet with SSH back the route file, read through Dokploy and over the operator's SSH, still names the original host and not the new one, the original host serves this run's application, and the new host gets Traefik's own 404",
         [
-          domain.exchange?.status === 200,
-          rowKept,
-          !routedHosts(routeAfter.exchange?.body).includes(cutHost),
-          routed.last.status !== 200,
-          routeCut.exchange?.status === 200 &&
-            (routeCut.exchange.body === null || routeCut.exchange.emptyBody),
+          answered(domain),
+          rows.status === 200
+            ? asArray(rows.body).some((row) => field(row, "host") === cutHost)
+            : undefined,
+          checks.panelFileAbsent,
+          checks.operatorFileAbsent,
+          checks.originalServes,
+          checks.freshUnrouted,
         ],
-        `With SSH cut \`domain.create\` ${timedText(domain)} (${fxTimed(domain, ["$.host", "$.https", ...ERROR_PATHS], "ssh-cut")}) and \`application.readTraefikConfig\` ${timedText(routeCut)}. With SSH back (after ${seconds(cut.restoredMs)}), \`domain.byApplicationId\` lists the host: ${yesNo(rowKept)} (${rowsFixture}); the route file names ${list(routedHosts(routeAfter.exchange?.body).map(code))}; through the tunnel the host answered ${routeText(routed.last)}`,
+        `With SSH cut \`domain.create\` ${timedText(domain)} (${fxTimed(domain, ["$.host", "$.https", ...ERROR_PATHS], "ssh-cut")}) and \`application.readTraefikConfig\` ${timedText(routeCut)}. With SSH back: \`domain.byApplicationId\` ${answer(rows)} (${rowsFixture}); the route file through Dokploy (${routeFixture(routeAfter, "after-cut")}) names the original host but not the new one: ${checkText(checks.panelFileAbsent)}, over the operator's SSH: ${checkText(checks.operatorFileAbsent)}; the original host answered ${hostText(original.last)}, the new host ${hostText(fresh)}`,
+        window.refusal,
       );
     });
-  } else {
+  } else if (!disruptive) {
     book.skipDisruptive("G2", "reads with one service and SSH cut");
     book.skipDisruptive("G3", "a domain created with SSH cut");
   }
 
   // G5: a Compose project and a Postgres database.
+  const compose = await createCompose(project, server, "compose", whoamiCompose());
   await book.step("G5", "Compose deploy", async () => {
-    const compose = await createCompose(environmentId, serverId, "compose", whoamiCompose());
     const deployed = await deployCompose(compose);
-    const rows = await call("GET", "deployment.allByCompose", { composeId: compose.composeId });
-    const rowsFixture = fx(rows, DEPLOYMENT_KEEP, "compose");
+    const rowsFixture = fx(
+      await call("GET", "deployment.allByCompose", { composeId: idOf(compose) }),
+      DEPLOYMENT_KEEP,
+      "compose",
+    );
     const log = await readLog(field(deployed.row, "deploymentId"));
-    const logFixture = fx(log.exchange, ["$", ...ERROR_PATHS], "compose");
-    const containers = await timed("GET", "docker.getContainersByAppNameMatch", {
-      serverId,
-      appName: compose.appName,
-      appType: "docker-compose",
+    const running = await pollUntil({
+      read: async () =>
+        workloadState(
+          readOf(
+            await timed("GET", "docker.getContainersByAppNameMatch", { serverId, appName: "." }),
+          ),
+          composeContainer(compose.appName ?? ""),
+        ),
+      done: (state) => state === "running",
+      timeoutMs: 120_000,
     });
+    verified.compose = running.last === "running";
     book.find(
       "G5",
       "compose",
-      "A Compose project deploys on the server: its row ends `done`, `deployment.readLogs` answers the log, and its container is listed on the server",
+      "A Compose project deploys on the server: its row ends `done`, `deployment.readLogs` answers the log, and its container runs there",
       [
-        field(deployed.row, "status") === "done",
-        log.exchange.status === 200 && log.lines > 0,
-        asArray(containers.exchange?.body).length > 0,
+        field(deployed.row, "status") === undefined
+          ? undefined
+          : field(deployed.row, "status") === "done",
+        log.exchange.status === 200 ? log.lines > 0 : undefined,
+        runningCheck(running.last),
       ],
-      `The row read ${code(field(deployed.row, "status"))} ${seconds(deployed.ms)} after the request (${rowsFixture}). \`deployment.readLogs\` answered ${answer(log.exchange)} with ${log.lines} non-empty line(s) (${logFixture}). The project's containers: ${timedText(containers)} (${namesFixture(containers, "name", "compose")})`,
+      `The row read ${code(field(deployed.row, "status"))} ${seconds(deployed.ms)} after the request (${rowsFixture}). \`deployment.readLogs\` answered ${answer(log.exchange)} with ${log.lines} non-empty line(s) (${fx(log.exchange, LOG_KEEP, "compose")}). Its container read ${running.last}`,
     );
   });
+  const pg = await createPg(project, server);
   await book.step("G5", "Postgres deploy, port and password", async () => {
-    const pg = await createPg(environmentId, serverId);
-    const deployed = await timed("POST", "postgres.deploy", { postgresId: pg.postgresId }, LONG_MS);
-    const deployFixture = fxTimed(deployed, ["$.applicationStatus", ...ERROR_PATHS], "postgres");
+    const postgresId = idOf(pg.entry);
+    const deployed = await timed("POST", "postgres.deploy", { postgresId }, LONG_MS);
     const opened = await timed(
       "POST",
       "postgres.saveExternalPort",
-      { postgresId: pg.postgresId, externalPort: PG_PORT },
+      { postgresId, externalPort: PG_PORT },
       LONG_MS,
     );
     const first = await pollUntil({
-      read: () => pgQuery(pg.password),
-      done: Boolean,
+      read: () => pgLogin(pg.password),
+      done: (outcome) => outcome === "ok",
       timeoutMs: 180_000,
       intervalMs: 3_000,
     });
@@ -1507,39 +2268,46 @@ const runMain = async (book: GateBook): Promise<void> => {
     const changed = await timed(
       "POST",
       "postgres.changePassword",
-      { postgresId: pg.postgresId, password: rotated },
+      { postgresId, password: rotated },
       120_000,
     );
-    const newWorks = await pgQuery(rotated);
-    const oldWorks = await pgQuery(pg.password);
-    const one = await call("GET", "postgres.one", { postgresId: pg.postgresId });
+    const withNew = await pgLogin(rotated);
+    const withOld = await pgLogin(pg.password);
+    const again = await pgLogin(rotated);
+    const state = await workloadStates(serverId, app, compose, pg.entry);
+    verified.pg = state.pg === "running";
     book.find(
       "G5",
       "postgres",
-      "A Postgres database deploys on the server, publishes its external port there, and `postgres.changePassword` changes the password inside the running database",
+      "A Postgres database deploys on the server, publishes its external port there, and `postgres.changePassword` changes the password inside the running database: the new password logs in, the server rejects the old one, and the new one still logs in after that",
       [
-        deployed.exchange?.status === 200,
-        opened.exchange?.status === 200,
-        first.last,
-        changed.exchange?.status === 200,
-        newWorks,
-        !oldWorks,
+        answered(deployed),
+        answered(opened),
+        first.at === undefined ? pgCheck(first.last, "ok") : true,
+        answered(changed),
+        pgCheck(withNew, "ok"),
+        pgCheck(withOld, "auth rejected"),
+        pgCheck(again, "ok"),
+        runningCheck(state.pg),
       ],
-      `\`postgres.deploy\` ${timedText(deployed)} (${deployFixture}), \`applicationStatus\` now ${code(field(one.body, "applicationStatus"))}. \`postgres.saveExternalPort\` with ${PG_PORT} ${timedText(opened)}; a query through the tunnel first succeeded ${seconds(first.ms)} later. \`postgres.changePassword\` ${timedText(changed)} (${fxTimed(changed, ERROR_PATHS, "postgres")}); then the new password worked: ${yesNo(newWorks)}, the old one: ${yesNo(oldWorks)}`,
+      `\`postgres.deploy\` ${timedText(deployed)} (${fxTimed(deployed, ERROR_PATHS, "postgres")}). \`postgres.saveExternalPort\` with ${PG_PORT} ${timedText(opened)}; a login through the tunnel first read ${first.last}. \`postgres.changePassword\` ${timedText(changed)} (${fxTimed(changed, ERROR_PATHS, "postgres")}); then the new password: ${withNew}, the old one: ${withOld}, the new one again: ${again}. Its task read ${state.pg}`,
     );
   });
-  const sizeWork = await health(serverId, "after-workloads");
-  book.find(
-    "G7",
-    "after-workloads",
-    "With one application, one Compose project and one Postgres running, the server still has memory and disk to spare",
-    [sizeWork.readable],
-    sizeWork.text,
-  );
+  if (verified.app && verified.compose && verified.pg) {
+    book.find(
+      "G7",
+      "after-workloads",
+      "Memory and disk with one application, one Compose project and one Postgres verified running, one snapshot",
+      [],
+      await health(serverId, "after-workloads"),
+    );
+  } else {
+    book.skip("G7", "snapshot with the workloads", "not every workload was verified running");
+  }
 
   // G6: a backup of the remote's Postgres to a MinIO on the same server.
   await book.step("G6", "Postgres backup to MinIO", async () => {
-    await backupGate(book, environmentId, serverId);
+    await backupGate(book, project, server, pg.entry);
   });
 
   // G1: a second setup with Traefik running, then validation with Traefik stopped.
@@ -1550,7 +2318,7 @@ const runMain = async (book: GateBook): Promise<void> => {
     const probe = (async () => {
       while (probing) {
         const routed = await hostGet(REMOTE_TRAEFIK_PORT, upHost);
-        if (routed.status === 200) seen.ok++;
+        if (routed.status === 200 && routed.name === WHOAMI_NAME) seen.ok++;
         else seen.failed++;
         await sleep(1_000);
       }
@@ -1566,59 +2334,77 @@ const runMain = async (book: GateBook): Promise<void> => {
     book.find(
       "G1",
       "second-setup",
-      "A second setup on a set-up server finds Traefik and leaves it running: the container is not restarted and requests keep being answered",
+      "A second setup on a set-up server answers 200, finds Traefik and leaves it running: the container is not restarted and no request sampled once a second while it ran failed",
       [
-        second.rowStatus === "done",
-        second.markers.includes("Traefik already exists"),
-        typeof startedBefore === "string" && startedBefore === startedAfter,
-        seen.failed === 0 && seen.ok > 0,
+        answered(second.setup),
+        second.correlation.afterAnswer === undefined
+          ? undefined
+          : second.correlation.afterAnswer === "done",
+        second.logRead ? second.markers.includes("Traefik already exists") : undefined,
+        typeof startedBefore === "string" && typeof startedAfter === "string"
+          ? startedBefore === startedAfter
+          : undefined,
+        seen.ok + seen.failed === 0 ? undefined : seen.failed === 0,
       ],
-      `${setupText(second)}. Traefik's \`StartedAt\` was the same before and after: ${yesNo(startedBefore === startedAfter)}. Requests through the tunnel once a second while it ran: ${seen.ok} answered 200, ${seen.failed} did not. Setup took ${seconds(second.setup.ms)}`,
+      `${second.text}. Traefik's \`StartedAt\` was the same before and after: ${yesNo(startedBefore === startedAfter)}. Sampled requests through the tunnel, once a second: ${seen.ok} served this run's application, ${seen.failed} did not. Setup took ${seconds(second.setup.ms)}`,
     );
   });
-  await book.step("G1", "validate with Traefik stopped", async () => {
-    const stopped = await timed("POST", "docker.stopContainer", {
-      containerId: "dokploy-traefik",
-      serverId,
-    });
-    const check = await validate(server, "traefik-stopped").finally(async () => {
-      const started = await timed("POST", "docker.startContainer", {
-        containerId: "dokploy-traefik",
-        serverId,
-      });
-      if (started.exchange?.status !== 200) {
-        throw new Error(
-          `docker.startContainer for Traefik ${timedText(started)}; start it on the server by hand.`,
-        );
+  if (disruptive) {
+    await book.step("G1", "validate with Traefik stopped", async () => {
+      const stopped = await stopTraefik(serverId);
+      let stoppedState: HostState = "unknown";
+      let check: Awaited<ReturnType<typeof validate>>;
+      try {
+        stoppedState = (
+          await pollUntil({
+            read: () => traefikState(serverId),
+            done: (state) => state === "stopped",
+            timeoutMs: 60_000,
+          })
+        ).last;
+        check = await validate(serverId, "traefik-stopped");
+      } finally {
+        await startTraefik();
       }
+      const backState = await traefikState(serverId);
+      book.find(
+        "G1",
+        "validate-traefik-stopped",
+        "With Traefik's container stopped, `server.validate` still reports Traefik enabled: it reads the container's image, not whether it runs",
+        [
+          answered(stopped),
+          stoppedState === "unknown" ? undefined : stoppedState === "stopped",
+          check.body === undefined ? undefined : check.body.traefik.enabled === true,
+          backState === "unknown" ? undefined : backState === "running",
+        ],
+        `\`docker.stopContainer\` ${timedText(stopped)}; the container then read ${stoppedState}. \`server.validate\`: ${check.text} (${check.fixture}). After \`docker.startContainer\` it read ${backState}`,
+      );
     });
-    book.find(
-      "G1",
-      "validate-traefik-stopped",
-      "With Traefik's container stopped, `server.validate` still reports Traefik enabled: it reads the container's image, not whether it runs",
-      [
-        stopped.exchange?.status === 200,
-        field(check.read.exchange?.body, "traefik", "enabled") === true,
-      ],
-      `\`docker.stopContainer\` ${timedText(stopped)}. Then \`server.validate\`: ${check.text} (${check.fixture})`,
-    );
-  });
+  } else {
+    book.skipDisruptive("G1", "validate with Traefik stopped");
+  }
 
-  // G2 across both cuts: whether the node read failed every time.
-  if (clusterWhileCut.length > 0) {
+  // G2 across every cut: whether the node read failed with an SSH error every time.
+  if (cutSamples.length > 0) {
+    const samples = cutSamples.flatMap((item) => item.evidence.samples);
+    const unestablished = cutSamples.flatMap((item) => {
+      const reason = cutNotEstablished(item.evidence);
+      return reason === undefined ? [] : [`${item.window}: ${reason}`];
+    });
     book.find(
       "G2",
       "cluster-always-fails",
-      "`cluster.getNodes` failed every time it was read with SSH cut",
-      [clusterWhileCut.every(failedAnswer)],
-      `${clusterWhileCut.length} read(s) with SSH cut: ${clusterWhileCut.map(timedText).join("; ")}. The cut itself was detected by \`cluster.getNodes\` failing, so each window began with a failed read`,
+      "`cluster.getNodes` fails with an SSH error every time it is read with SSH cut (it lists nodes through Docker over SSH and does not catch: apps/dokploy/server/api/routers/cluster.ts:17-38)",
+      nodeSampleChecks(samples),
+      `${samples.length} samples across ${cutSamples.length} cut(s): ${cutSamples.map((item) => `${item.window}: ${item.evidence.samples.join(", ")}`).join("; ")}`,
+      unestablished.length === 0 ? undefined : unestablished.join("; "),
     );
   }
 
   // G4: deletes with SSH cut. They come last: they may leave things on the host.
   if (disruptive) {
     await book.step("G4", "deletes with SSH cut", async () => {
-      await deleteGate(book, sshKeyId, serverId);
+      await deleteGate(book, key, server, { project, app, compose, pg: pg.entry });
     });
   } else {
     book.skipDisruptive("G4", "deletes with SSH cut");
@@ -1627,107 +2413,90 @@ const runMain = async (book: GateBook): Promise<void> => {
   // G1: an install bound to fail, as a user without sudo.
   if (disruptive) {
     await book.step("G1", "setup as a user without sudo", async () => {
-      await failedSetupGate(book, sshKeyId, serverId);
+      await failedSetupGate(book, key);
     });
   } else {
     book.skipDisruptive("G1", "setup as a user without sudo");
   }
 };
 
-const createApp = async (environmentId: string, serverId: string): Promise<App> => {
-  const created = ok(
-    await call("POST", "application.create", {
-      environmentId,
-      serverId,
-      name: `${PREFIX}app`,
-      appName: `${PREFIX}app`,
-      description: "remote probes",
-    }),
-  );
-  const applicationId = field(created.body, "applicationId");
-  const appName = field(created.body, "appName");
-  if (typeof applicationId !== "string" || typeof appName !== "string") {
-    throw new Error("application.create answered no id or app name.");
-  }
-  owned.ids.applicationId.add(applicationId);
-  const app = { applicationId, appName };
-  apps.push(app);
-  ok(
-    await call("POST", "application.saveDockerProvider", {
-      applicationId,
-      dockerImage: WHOAMI,
-      username: "",
-      password: "",
-      registryUrl: "",
-    }),
-  );
-  return app;
+// ---------------------------------------------------------------------------
+// Row reads shared by the gates and the cleanup.
+
+const ONE: Readonly<Record<RowKind, string>> = {
+  sshKey: "sshKey.one",
+  server: "server.one",
+  project: "project.one",
+  application: "application.one",
+  compose: "compose.one",
+  postgres: "postgres.one",
+  destination: "destination.one",
+  backup: "backup.one",
 };
 
-const createPg = async (environmentId: string, serverId: string): Promise<Pg> => {
-  const password = makeCanary();
-  const created = ok(
-    await call("POST", "postgres.create", {
-      environmentId,
-      serverId,
-      name: `${PREFIX}pg`,
-      appName: `${PREFIX}pg`,
-      databaseName: DB_NAME,
-      databaseUser: DB_USER,
-      databasePassword: password,
-      dockerImage: PG_IMAGE,
-    }),
-  );
-  const postgresId = field(created.body, "postgresId");
-  const appName = field(created.body, "appName");
-  if (typeof postgresId !== "string" || typeof appName !== "string") {
-    throw new Error("postgres.create answered no id or app name.");
+/**
+ * Whether a journaled row is gone: its `one` read answers the specific
+ * not-found error, or a successful listing of its kind does not hold it.
+ * Each `find…ById` in v0.31.4 throws NOT_FOUND for a missing row
+ * (packages/server/src/services/application.ts:133, compose.ts:163,
+ * postgres.ts:97, server.ts:52, project.ts:117, destination.ts:42,
+ * ssh-key.ts:65, backup.ts:49).
+ */
+const absenceOf = async (entry: RowEntry): Promise<RowAbsence> => {
+  const id = idOf(entry);
+  const one = await timed("GET", ONE[entry.kind], { [OWNED_KEY[entry.kind]]: id });
+  let parent: { readonly read: Read; readonly ids: ReadonlyArray<string> } | undefined;
+  if (one.exchange?.status !== 200) {
+    const listed = await listerFor(entry)?.();
+    if (listed !== undefined)
+      parent = { read: { status: 200, body: null }, ids: listed.map((item) => item.id) };
   }
-  owned.ids.postgresId.add(postgresId);
-  const pg = { postgresId, appName, password };
-  pgs.push(pg);
-  return pg;
+  return rowAbsence(id, readOf(one), parent);
 };
 
-/** Rows of one backup's runs. */
-const backupRuns = async (backupId: string) =>
-  asArray((await call("GET", "deployment.allByType", { id: backupId, type: "backup" })).body);
+// ---------------------------------------------------------------------------
+// G6, G4 and the failed install.
 
 /**
  * G6. The dump and the upload run on the database's server
- * (packages/server/src/utils/backups/postgres.ts), so the destination's
+ * (packages/server/src/utils/backups/postgres.ts:37-41), so the destination's
  * endpoint is MinIO's port on that server's loopback, where rclone runs.
  * `backup.listBackupFiles` runs rclone on the server it is given
- * (apps/dokploy/server/api/routers/backup.ts:523-560).
+ * (apps/dokploy/server/api/routers/backup.ts:505-560). Backup runs log under
+ * the backup's own app name, not the database's, and
+ * `deployment.readLogs` does not resolve a backup's server
+ * (apps/dokploy/server/api/routers/deployment.ts:284-320), so the run's log
+ * is not read.
  */
 const backupGate = async (
   book: GateBook,
-  environmentId: string,
-  serverId: string,
+  project: RowEntry,
+  server: RowEntry,
+  pg: RowEntry,
 ): Promise<void> => {
-  const pg = pgs[0];
-  if (pg === undefined) throw new Error("there is no Postgres to back up.");
-  const minio = { access: makeCanary(), secret: makeCanary(), alias: `${PREFIX}minio` };
-  const store = await createCompose(environmentId, serverId, "minio", minioCompose(minio));
-  const bucket = `${PREFIX}bucket`;
-  let destinationId: string | undefined;
-  let backupId: string | undefined;
-  try {
-    const deployed = await deployCompose(store);
-    if (field(deployed.row, "status") !== "done") {
-      throw new Error(`MinIO's deploy ended ${String(field(deployed.row, "status"))}.`);
-    }
-    const made = await pollUntil({
-      read: () => createBucket(minio.access, minio.secret, bucket).catch(() => 0),
-      done: (status) => status === 200,
-      timeoutMs: 120_000,
-      intervalMs: 3_000,
-    });
-    if (made.ms === undefined)
-      throw new Error(`MinIO did not create the bucket: last answer ${made.last}.`);
-    const destination = ok(
-      await call("POST", "destination.create", {
-        name: `${PREFIX}dest`,
+  const serverId = idOf(server);
+  const minio = { access: makeCanary(), secret: makeCanary(), alias: markerFor("minio-alias") };
+  const store = await createCompose(project, server, "minio", minioCompose(minio));
+  const deployed = await deployCompose(store);
+  if (field(deployed.row, "status") !== "done") {
+    throw probeError(`MinIO's deploy ended ${code(field(deployed.row, "status"))}.`);
+  }
+  const bucket = markerFor("bucket");
+  const made = await pollUntil({
+    read: () => createBucket(minio.access, minio.secret, bucket).catch(() => 0),
+    done: (status) => status === 200,
+    timeoutMs: 120_000,
+    intervalMs: 3_000,
+  });
+  if (made.at === undefined)
+    throw probeError(`MinIO did not create the bucket: last answer ${made.last}.`);
+  const destination = (
+    await createRow({
+      kind: "destination",
+      role: "dest",
+      operation: "destination.create",
+      body: (marker) => ({
+        name: marker,
         provider: "Minio",
         accessKey: minio.access,
         secretAccessKey: minio.secret,
@@ -1736,421 +2505,609 @@ const backupGate = async (
         endpoint: `http://${LOCAL}:${MINIO_PORT}`,
         additionalFlags: [],
       }),
-    );
-    const madeId = field(destination.body, "destinationId");
-    if (typeof madeId !== "string") throw new Error("destination.create answered no id.");
-    destinationId = madeId;
-    owned.ids.destinationId.add(madeId);
-    const prefix = `${PREFIX}pg`;
-    ok(
-      await call("POST", "backup.create", {
-        postgresId: pg.postgresId,
+      idOf: (body) => field(body, "destinationId"),
+    })
+  ).entry;
+  const destinationId = idOf(destination);
+  const backup = (
+    await createRow({
+      kind: "backup",
+      role: "backup",
+      operation: "backup.create",
+      placement: { postgresId: idOf(pg) },
+      body: (marker) => ({
+        postgresId: idOf(pg),
         databaseType: "postgres",
         database: DB_NAME,
-        destinationId: madeId,
-        prefix,
+        destinationId,
+        prefix: marker,
         schedule: NEVER,
         enabled: false,
         keepLatestCount: 3,
       }),
-    );
-    const one = ok(await call("GET", "postgres.one", { postgresId: pg.postgresId }));
-    const found = field(
-      asArray(field(one.body, "backups")).find((item) => field(item, "prefix") === prefix),
-      "backupId",
-    );
-    if (typeof found !== "string") throw new Error("the new backup is not listed on the database.");
-    backupId = found;
-    owned.ids.backupId.add(found);
-    const manual = await timed("POST", "backup.manualBackupPostgres", { backupId: found }, LONG_MS);
-    const manualFixture = fxTimed(manual, ["$", ...ERROR_PATHS], "postgres");
-    const runs = await pollUntil({
-      read: () => backupRuns(found),
-      done: (rows) => rows.some((row) => FINAL.has(String(field(row, "status")))),
-      timeoutMs: 120_000,
-    });
-    const run = runs.last[0];
-    const runLog = await readLog(field(run, "deploymentId"));
-    const search = `${pg.appName}/${prefix}/`;
-    const listed = await timed(
-      "GET",
-      "backup.listBackupFiles",
-      { destinationId: madeId, search, serverId },
-      120_000,
-    );
-    const files = asArray(listed.exchange?.body)
-      .map((item) => String(field(item, "Path")))
-      .filter((path) => path.startsWith(search));
-    const listedFixture =
-      listed.exchange === undefined
-        ? "no fixture: no answer"
-        : fx(
-            withBody(
-              listed.exchange,
-              listed.exchange.status === 200
-                ? {
-                    count: asArray(listed.exchange.body).length,
-                    gzipped: files.filter((path) => path.endsWith(".sql.gz")).length,
-                  }
-                : listed.exchange.body,
-            ),
-            ["$", ...ERROR_PATHS],
-            "with-server",
-          );
-    const fromPanel = await timed(
-      "GET",
-      "backup.listBackupFiles",
-      { destinationId: madeId, search },
-      120_000,
-    );
-    book.find(
-      "G6",
-      "postgres-backup",
-      "A manual backup of the server's Postgres to a MinIO on the same server succeeds, and `backup.listBackupFiles` with the server's id lists the dump; without it the listing runs on the panel, which cannot reach that endpoint",
-      [
-        manual.exchange?.status === 200,
-        field(run, "status") === "done",
-        files.some((path) => path.endsWith(".sql.gz")),
-        failedAnswer(fromPanel) || asArray(fromPanel.exchange?.body).length === 0,
-      ],
-      `\`backup.manualBackupPostgres\` ${timedText(manual)} (${manualFixture}). The run row read ${code(field(run, "status"))} (${fx(withBody(runLog.exchange, runLog.exchange.body), ["$", ...ERROR_PATHS], "backup")}, ${runLog.lines} log line(s)). \`backup.listBackupFiles\` with \`serverId\` ${timedText(listed)}, ${files.length} file(s) under the backup's folder (${listedFixture}); without \`serverId\` ${timedText(fromPanel)} (${fxTimed(fromPanel, ERROR_PATHS, "without-server")})`,
-    );
-  } finally {
-    if (backupId !== undefined) {
-      const removed = await timed("POST", "backup.remove", { backupId });
-      if (removed.exchange?.status === 200) owned.ids.backupId.delete(backupId);
-    }
-    if (destinationId !== undefined) {
-      const removed = await timed("POST", "destination.remove", { destinationId });
-      if (removed.exchange?.status === 200) owned.ids.destinationId.delete(destinationId);
-    }
-    await deleteCompose(store);
-  }
-};
-
-/** Whether a row is gone: its `one` read answers 404 (or another failure). */
-const gone = async (operation: string, input: Record<string, unknown>): Promise<boolean> =>
-  (await call("GET", operation, input)).status !== 200;
-
-/**
- * G4. From source, each delete removes its row first, or runs every host
- * step in its own try block and swallows the error, so none should fail;
- * the open question is how long the SSH timeouts hold each request and what
- * stays on the host (application.ts:353-404, compose.ts:247-279 and
- * postgres.ts:306-336 under apps/dokploy/server/api/routers/;
- * `server.remove` in server.ts:594-634).
- */
-const deleteGate = async (book: GateBook, sshKeyId: string, serverId: string): Promise<void> => {
-  const app = apps[0];
-  const compose = composes[0];
-  const pg = pgs[0];
-  const spare = (await createServer(sshKeyId, "root", "spare")).server;
-  const cut = await withSshCut(serverId, async (cutMs) => {
-    const sent: Array<{ readonly label: string; readonly item: Timed }> = [];
-    if (app !== undefined) {
-      sent.push({
-        label: "application.delete",
-        item: await timed(
-          "POST",
-          "application.delete",
-          { applicationId: app.applicationId },
-          CUT_MS,
-        ),
-      });
-    }
-    if (compose !== undefined) {
-      sent.push({
-        label: "compose.delete",
-        item: await timed(
-          "POST",
-          "compose.delete",
-          { composeId: compose.composeId, deleteVolumes: true },
-          CUT_MS,
-        ),
-      });
-    }
-    if (pg !== undefined) {
-      sent.push({
-        label: "postgres.remove",
-        item: await timed("POST", "postgres.remove", { postgresId: pg.postgresId }, CUT_MS),
-      });
-    }
-    sent.push({
-      label: "server.remove",
-      item: await timed("POST", "server.remove", { serverId: spare.serverId }, CUT_MS),
-    });
-    return { cutMs, sent };
+    })
+  ).entry;
+  const backupId = idOf(backup);
+  const manual = await timed("POST", "backup.manualBackupPostgres", { backupId }, LONG_MS);
+  const runs = await pollUntil({
+    read: async () =>
+      asArray((await call("GET", "deployment.allByType", { id: backupId, type: "backup" })).body),
+    done: (rows) => rows.some((row) => FINAL.has(String(field(row, "status")))),
+    timeoutMs: 120_000,
   });
-  const { sent } = cut.result;
-  const rowsGone = {
-    app: app === undefined || (await gone("application.one", { applicationId: app.applicationId })),
-    compose: compose === undefined || (await gone("compose.one", { composeId: compose.composeId })),
-    pg: pg === undefined || (await gone("postgres.one", { postgresId: pg.postgresId })),
-    spare: await gone("server.one", { serverId: spare.serverId }),
-  };
-  // Rows that are gone are no longer this script's to remove; their leftovers on the host are swept.
-  if (app !== undefined && rowsGone.app) {
-    owned.ids.applicationId.delete(app.applicationId);
-    apps.splice(apps.indexOf(app), 1);
-  }
-  if (compose !== undefined && rowsGone.compose) {
-    owned.ids.composeId.delete(compose.composeId);
-    composes.splice(composes.indexOf(compose), 1);
-  }
-  if (pg !== undefined && rowsGone.pg) {
-    owned.ids.postgresId.delete(pg.postgresId);
-    pgs.splice(pgs.indexOf(pg), 1);
-  }
-  if (rowsGone.spare) {
-    owned.ids.serverId.delete(spare.serverId);
-    servers.splice(servers.indexOf(spare), 1);
-  }
-  const reads = await readAll(serverId, "after-cut-deletes", 120_000);
-  const leftServices = names(reads.services, "Name").filter((name) => name.startsWith(PREFIX));
-  const leftContainers = names(reads.allContainers).filter((name) => name.startsWith(PREFIX));
+  const runStatus = field(runs.last[0], "status");
+  const search = `${pg.appName ?? ""}/${backup.marker}/`;
+  const listed = await timed(
+    "GET",
+    "backup.listBackupFiles",
+    { destinationId, search, serverId },
+    120_000,
+  );
+  const files =
+    listed.exchange?.status === 200
+      ? asArray(listed.exchange.body)
+          .map((item) => field(item, "Path"))
+          .filter((path): path is string => typeof path === "string" && path.startsWith(search))
+      : [];
+  const listedFixture = fxSummary(
+    listed,
+    (body) => ({
+      count: asArray(body).length,
+      dumps: files.filter((path) => path.endsWith(".sql.gz")).length,
+    }),
+    "with-server",
+  );
   book.find(
-    "G4",
-    "deletes-ssh-cut",
-    "With SSH cut, `application.delete`, `compose.delete`, `postgres.remove` and `server.remove` each answer 200 once Dokploy's SSH attempts time out, remove their rows, and leave the workloads running on the server",
+    "G6",
+    "postgres-backup",
+    "A manual backup of the server's Postgres to a MinIO on the same server succeeds, and `backup.listBackupFiles` with the server's id answers 200 listing the dump under the backup's folder",
     [
-      sent.every(({ item }) => item.exchange?.status === 200),
-      rowsGone.app && rowsGone.compose && rowsGone.pg && rowsGone.spare,
-      leftServices.length > 0 || leftContainers.length > 0,
+      answered(manual),
+      typeof runStatus === "string" ? runStatus === "done" : undefined,
+      listed.exchange === undefined
+        ? undefined
+        : listed.exchange.status === 200 && files.some((path) => path.endsWith(".sql.gz")),
     ],
-    `${sent.map(({ label, item }) => `\`${label}\` ${timedText(item)} (${fxTimed(item, ERROR_PATHS, "ssh-cut")})`).join("; ")}. Rows gone afterwards: application ${yesNo(rowsGone.app)}, Compose ${yesNo(rowsGone.compose)}, Postgres ${yesNo(rowsGone.pg)}, server ${yesNo(rowsGone.spare)}. With SSH back (after ${seconds(cut.restoredMs)}) the server still runs services ${list(leftServices.map(code))} and containers ${list(leftContainers.map(code))}; the cleanup sweep removes them`,
+    `\`backup.manualBackupPostgres\` ${timedText(manual)} (${fxTimed(manual, ERROR_PATHS, "postgres")}). The run row read ${code(runStatus)}. \`backup.listBackupFiles\` with \`serverId\` ${timedText(listed)}, ${files.length} file(s) under the backup's folder (${listedFixture})`,
+  );
+  const fromPanel = await timed(
+    "GET",
+    "backup.listBackupFiles",
+    { destinationId, search },
+    120_000,
+  );
+  book.find(
+    "G6",
+    "listing-from-panel",
+    "Without the server's id, `backup.listBackupFiles` runs rclone on the panel, whose loopback holds no MinIO: what it answers",
+    [],
+    `${timedText(fromPanel)}, ${fromPanel.exchange?.status === 200 ? `${asArray(fromPanel.exchange.body).length} item(s)` : errorOf(fromPanel).category} (${fxTimed(fromPanel, ERROR_PATHS, "without-server")})`,
   );
 };
+
+const kindOf = (entry: RowEntry): "application" | "compose" | "postgres" => {
+  if (entry.kind === "application" || entry.kind === "compose" || entry.kind === "postgres") {
+    return entry.kind;
+  }
+  throw probeError(`the ${entry.kind} ${entry.marker} is not a workload.`);
+};
+const hostOf = (entry: RowEntry): ReadonlyArray<Omit<HostEntry, "state">> =>
+  entry.appName === undefined ? [] : hostEntriesFor(kindOf(entry), entry.appName);
+
+/**
+ * G4. From source, application and Compose deletes remove the row first and
+ * catch each host step's error, and the Postgres delete catches the row
+ * removal's error too (apps/dokploy/server/api/routers/application.ts:353-404,
+ * compose.ts:244-285, postgres.ts:306-336); `server.remove` refuses a server
+ * with services and may answer a Vector warning (server.ts:594-637). Every
+ * fixture must be running before the cut, and each delete is reported on
+ * its own.
+ */
+const deleteGate = async (
+  book: GateBook,
+  key: RowEntry,
+  server: RowEntry,
+  fixtures: {
+    readonly project: RowEntry;
+    readonly app: RowEntry;
+    readonly compose: RowEntry;
+    readonly pg: RowEntry;
+  },
+): Promise<void> => {
+  const serverId = idOf(server);
+  const { app, compose, pg } = fixtures;
+  const before = await workloadStates(serverId, app, compose, pg);
+  const states = { application: before.app, compose: before.compose, postgres: before.pg };
+  const notRunning = Object.entries(states).filter(([, state]) => state !== "running");
+  if (notRunning.length > 0) {
+    book.skip(
+      "G4",
+      "deletes with SSH cut",
+      `not every fixture was verified running before the cut: ${notRunning.map(([kind, state]) => `${kind} ${state}`).join(", ")}`,
+    );
+    return;
+  }
+  const hostBefore = {
+    application: await hostPresence(hostOf(app)),
+    compose: await hostPresence(hostOf(compose)),
+    postgres: await hostPresence(hostOf(pg)),
+  };
+  const spare = (await createServer(key, "root", "spare")).entry;
+  const window = await withSshCut(serverId, async () => {
+    const sent: Array<{ readonly label: string; readonly entry: RowEntry; readonly item: Timed }> =
+      [];
+    sent.push({
+      label: "application.delete",
+      entry: app,
+      item: await timed("POST", "application.delete", { applicationId: idOf(app) }, CUT_MS),
+    });
+    sent.push({
+      label: "compose.delete",
+      entry: compose,
+      item: await deleteCompose(compose, CUT_MS),
+    });
+    sent.push({
+      label: "postgres.remove",
+      entry: pg,
+      item: await timed("POST", "postgres.remove", { postgresId: idOf(pg) }, CUT_MS),
+    });
+    sent.push({
+      label: "server.remove",
+      entry: spare,
+      item: await timed("POST", "server.remove", { serverId: idOf(spare) }, CUT_MS),
+    });
+    return sent;
+  });
+  cutSamples.push({ window: "deletes", evidence: window.evidence });
+  const after = await workloadStates(serverId, app, compose, pg);
+  const statesAfter: Record<string, HostState> = {
+    application: after.app,
+    compose: after.compose,
+    postgres: after.pg,
+  };
+  for (const { label, entry, item } of window.result) {
+    const absence = await absenceOf(entry);
+    // A row proved gone is no longer Dokploy's to remove; its host entries stay journaled for the sweep.
+    if (absence === "gone") markRemoved(entry);
+    const fixture = fxTimed(item, ERROR_PATHS, "ssh-cut");
+    const timing = `With SSH cut \`${label}\` ${timedText(item)} (${fixture}); with SSH back the row read ${absence}`;
+    if (entry.kind === "server") {
+      const warning =
+        item.exchange?.status === 200
+          ? warningCategory(field(item.exchange.body, "vectorAgentRemovalWarning"))
+          : "no answer";
+      book.find(
+        "G4",
+        "server-remove",
+        "With SSH cut, `server.remove` of a server without services answers 200 once Dokploy's SSH attempts time out and removes the row",
+        [answered(item), absence === "unknown" ? undefined : absence === "gone"],
+        `${timing}. Its Vector warning: ${warning}. ${cutText(window)}`,
+        window.refusal,
+      );
+      continue;
+    }
+    const kind = kindOf(entry);
+    const stateAfter = statesAfter[kind] ?? "unknown";
+    const hostAfter = await hostPresence(hostOf(entry));
+    const panelSide =
+      kind === "compose"
+        ? `. Dokploy also ran \`removeComposeDirectory\` for this app name on the panel itself (apps/dokploy/server/api/routers/compose.ts:269-271); the app name carried Dokploy's random suffix, checked before the delete`
+        : "";
+    book.find(
+      "G4",
+      kind,
+      `With SSH cut, \`${label}\` answers 200 once Dokploy's SSH attempts time out, removes the row, and leaves the workload running on the server`,
+      [
+        answered(item),
+        absence === "unknown" ? undefined : absence === "gone",
+        runningCheck(stateAfter),
+      ],
+      `${timing}. On the server it read running before and ${stateAfter} after; its files, volumes and services read ${presenceText(hostBefore[kind])} before and ${presenceText(hostAfter)} after${panelSide}. ${cutText(window)}`,
+      window.refusal,
+    );
+  }
+};
+
+/** Add a user that can log in with the Dokploy key and has no sudo. */
+const nosudoScript = (user: string): string =>
+  [
+    "set -eu",
+    `u='${user}'`,
+    'id -u "$u" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$u"',
+    'install -d -m 700 -o "$u" -g "$u" "/home/$u/.ssh"',
+    `printf '%s\\n' '${keyPair.publicLine}' > "/home/$u/.ssh/authorized_keys"`,
+    'chown "$u:$u" "/home/$u/.ssh/authorized_keys"',
+    'chmod 600 "/home/$u/.ssh/authorized_keys"',
+  ].join("\n");
 
 /**
  * G1, a failed install. The install script exits 1 for a user that is not
  * root and has no passwordless sudo (packages/server/src/setup/server-setup.ts:147-157),
  * but `installRequirements` resolves when the SSH stream closes, whatever the
  * exit code (server-setup.ts:314-336), and `serverSetup` then marks the row
- * `done` (server-setup.ts:108-111).
+ * `done` (server-setup.ts:108-111). The user's name is unique to the run and
+ * journaled before it is added, and only that name is removed.
  */
-const failedSetupGate = async (
-  book: GateBook,
-  sshKeyId: string,
-  serverId: string,
-): Promise<void> => {
-  const made = await runOnServer(serverId, "nosudo-user", nosudoScript());
-  const { server } = await createServer(sshKeyId, NOSUDO_USER, "nosudo");
-  try {
-    const run = await runSetup(server, "nosudo");
-    const check = await validate(server, "nosudo");
-    book.find(
-      "G1",
-      "setup-without-sudo",
-      "Setup as a user without passwordless sudo stops at the sudo check, yet the request answers 200 and the `Setup Server` row ends `done`: the install script's exit code is never read",
-      [
-        run.setup.exchange?.status === 200,
-        run.markers.includes("Non-root user requires passwordless sudo access"),
-        run.rowStatus === "done",
-      ],
-      `The user was added by a server schedule whose run ended ${code(made)}. ${setupText(run)}. \`server.validate\` as that user: ${check.text} (${check.fixture})`,
-    );
-  } finally {
-    await removeServer(server);
+const failedSetupGate = async (book: GateBook, key: RowEntry): Promise<void> => {
+  const user = `alchemy-test-nosudo-${runId}`;
+  const refused = hostEntryRefusal({ kind: "user", name: user });
+  if (refused !== undefined) throw probeError(`refusing to add the user: ${refused}.`);
+  save(withHost(journal, [{ kind: "user", name: user }]));
+  if (!(await operator(nosudoScript(user))).ok) {
+    throw probeError("the user without sudo could not be added over the operator's SSH.");
   }
+  const { entry } = await createServer(key, user, "nosudo");
+  await assertRemoteFree(entry);
+  const run = await runSetup(entry, "nosudo");
+  const check = await validate(idOf(entry), "nosudo");
+  book.find(
+    "G1",
+    "setup-without-sudo",
+    "Setup as a user without passwordless sudo stops at the sudo check, yet the request answers 200 and the `Setup Server` row ends `done`: the install script's exit code is never read",
+    [
+      answered(run.setup),
+      run.logRead ? run.markers.includes(NOSUDO_MARKER) : undefined,
+      run.correlation.afterAnswer === undefined
+        ? undefined
+        : run.correlation.afterAnswer === "done",
+    ],
+    `${run.text}. \`server.validate\` as that user: ${check.text} (${check.fixture})`,
+  );
 };
 
 // ---------------------------------------------------------------------------
 // The identity part.
 
+const REBOOT_REASONS: Readonly<Record<Exclude<RebootCase, "rebooted">, string>> = {
+  "same boot": "the boot id is the one kept, so the server was not rebooted since",
+  rebuilt:
+    "the host key changed since the identity was kept: the server was rebuilt, which is not a reboot",
+  "another server": "the Hetzner server is not the one the identity was kept for",
+  unknown: "the boot id could not be read over the operator's SSH",
+};
+
 const runIdentity = async (book: GateBook): Promise<void> => {
-  const kept = readKeptIdentity();
+  let kept: KeptIdentity | undefined;
+  try {
+    kept = parseIdentity(readFileSync(IDENTITY_PATH, "utf8"));
+  } catch {
+    kept = undefined;
+  }
   if (kept === undefined) {
     book.skip(
       "G8",
       "node id after a reboot",
-      `there is no node id kept for this server at ${IDENTITY_PATH}; run the main part first`,
+      `there is no identity kept at ${rel(IDENTITY_PATH)}; run the main part first`,
     );
     return;
   }
-  const sshKeyId = await createKeyRow();
-  const { server } = await createServer(sshKeyId, "root", "identity");
-  const now = await identity(server.serverId, "after-reboot");
-  const restarted =
-    typeof now.traefikStartedAt === "string" && now.traefikStartedAt !== kept.traefikStartedAt;
+  const bootId = await readBootId();
+  const key = await createKeyRow();
+  const { entry } = await createServer(key, "root", "identity");
+  await assertRemoteFree(entry);
+  await assertServerRow(entry);
+  const now = await identity(idOf(entry), "after-reboot");
+  const reboot = rebootCase(kept, {
+    hetznerServerId: remote.hetznerServerId,
+    hostKeyFingerprint: remote.sshHostKeyFingerprint,
+    bootId,
+  });
   book.find(
     "G8",
     "after-reboot",
     "After the server is rebooted, `cluster.getNodes` lists the same node id, read through a new server row",
-    [restarted, now.nodeId === kept.nodeId, now.state === "ready"],
-    `The node id kept on ${kept.readAt.slice(0, 10)} ${now.nodeId === kept.nodeId ? "is" : "is not"} the one listed now (${now.nodesFixture}), state ${code(now.state)}. Traefik's \`StartedAt\` changed since then: ${yesNo(restarted)}, which is how a reboot shows (${now.traefikFixture}); if it did not change, the server was not rebooted and this does not answer the question`,
+    [now.nodeId === kept.nodeId, now.state === "ready"],
+    `Kept on ${kept.readAt.slice(0, 10)}. The boot id, read over the operator's SSH, says: ${reboot}. The node id ${now.nodeId === kept.nodeId ? "is" : "is not"} the one listed now (${now.nodesFixture}), state ${code(now.state)}`,
+    reboot === "rebooted" ? undefined : REBOOT_REASONS[reboot],
   );
 };
 
 // ---------------------------------------------------------------------------
-// Leftovers and cleanup.
+// Cleanup: only what the journal names, each row only once what depends on
+// it is proved gone.
 
-const named = (item: unknown): boolean => String(field(item, "name")).startsWith(PREFIX);
+interface CleanupResult {
+  readonly removed: number;
+  readonly failures: ReadonlyArray<string>;
+  readonly left: ReadonlyArray<string>;
+}
 
-/**
- * Take over the rows an earlier run left: everything named with this
- * script's prefix, and servers only at the remote's address. They are then
- * removed like this run's own. Returns how many were found.
- */
-const adoptLeftovers = async (): Promise<number> => {
-  let found = 0;
-  const adopt = (key: keyof Owned["ids"], id: unknown): boolean => {
-    if (typeof id !== "string") return false;
-    owned.ids[key].add(id);
-    found++;
-    return true;
-  };
-  for (const project of asArray(ok(await call("GET", "project.all")).body).filter(named)) {
-    adopt("projectId", field(project, "projectId"));
-    for (const environment of asArray(field(project, "environments"))) {
-      adopt("environmentId", field(environment, "environmentId"));
-      for (const item of asArray(field(environment, "applications"))) {
-        const id = field(item, "applicationId");
-        if (adopt("applicationId", id)) apps.push({ applicationId: String(id), appName: "" });
-      }
-      for (const item of asArray(field(environment, "compose"))) {
-        const id = field(item, "composeId");
-        if (adopt("composeId", id)) composes.push({ composeId: String(id), appName: "" });
-      }
-      for (const item of asArray(field(environment, "postgres"))) {
-        const id = field(item, "postgresId");
-        if (adopt("postgresId", id))
-          pgs.push({ postgresId: String(id), appName: "", password: "" });
-      }
-    }
-  }
-  for (const item of asArray(ok(await call("GET", "destination.all")).body).filter(named)) {
-    adopt("destinationId", field(item, "destinationId"));
-  }
-  for (const item of asArray(ok(await call("GET", "server.all")).body).filter(named)) {
-    if (field(item, "ipAddress") !== remote.address) continue;
-    const id = field(item, "serverId");
-    if (adopt("serverId", id)) {
-      servers.push({
-        serverId: String(id),
-        name: String(field(item, "name")),
-        username: String(field(item, "username")),
-      });
-    }
-  }
-  for (const item of asArray(ok(await call("GET", "sshKey.all")).body).filter(named)) {
-    adopt("sshKeyId", field(item, "sshKeyId"));
-  }
-  return found;
+const leftText = (): ReadonlyArray<string> => {
+  const left = unresolved(journal);
+  return [
+    ...left.rows.map((row) => `${row.kind} ${row.marker} (${row.state})`),
+    ...left.host.map((entry) => `${entry.kind} ${entry.name}`),
+    ...left.disruptions.map((name) => `disruption ${name}`),
+  ];
+};
+const cleanupText = (result: CleanupResult): string =>
+  [
+    `Removed ${result.removed} row(s)`,
+    result.failures.length === 0 ? "" : `failures: ${result.failures.join("; ")}`,
+    `left in the journal: ${list(result.left)}`,
+  ]
+    .filter((part) => part !== "")
+    .join("; ")
+    .concat(".");
+
+const SERVICE_RELATIONS = [
+  ["applications", "applicationId", "application"],
+  ["compose", "composeId", "compose"],
+  ["postgres", "postgresId", "postgres"],
+  ["mysql", "mysqlId", "mysql"],
+  ["mariadb", "mariadbId", "mariadb"],
+  ["mongo", "mongoId", "mongo"],
+  ["redis", "redisId", "redis"],
+  ["libsql", "libsqlId", "libsql"],
+] as const;
+/** Services whose `one` read lists their backups (`find…ById` with `backups` in packages/server/src/services/). */
+const WITH_BACKUPS: ReadonlySet<string> = new Set([
+  "compose",
+  "postgres",
+  "mysql",
+  "mariadb",
+  "mongo",
+  "libsql",
+]);
+
+const idsOf = (rows: unknown, key: string, kind: string): ReadonlyArray<Child> =>
+  asArray(rows).map((row) => ({ kind, id: String(field(row, key)) }));
+
+/** A project's services in every environment, and every environment but its own. */
+const projectChildren = async (entry: RowEntry): Promise<ReadonlyArray<Child> | undefined> => {
+  const one = await call("GET", "project.one", { projectId: idOf(entry) });
+  if (one.status !== 200) return undefined;
+  return asArray(field(one.body, "environments")).flatMap((environment) => [
+    ...(field(environment, "environmentId") === entry.environmentId
+      ? []
+      : [{ kind: "environment", id: String(field(environment, "environmentId")) }]),
+    ...SERVICE_RELATIONS.flatMap(([relation, key, kind]) =>
+      idsOf(field(environment, relation), key, kind),
+    ),
+  ]);
 };
 
-/** Remove everything this run owns: workloads, then the host's leftovers, then server rows, then the key row. */
-const cleanup = async (): Promise<string> => {
-  const steps: Array<string> = [];
-  if (blocked) {
-    try {
-      await restoreSsh(mainServer?.serverId ?? servers[0]?.serverId);
-      steps.push("put the panel's SSH rule back");
-    } catch (error) {
-      steps.push(`could not put SSH back: ${errorText(error)}`);
+/**
+ * Every backup and volume backup in the organization that writes to this
+ * destination. Removing a destination cascades to both
+ * (packages/server/src/db/schema/backups.ts:52, volume-backups.ts:72), and
+ * no read lists them by destination, so every service is read.
+ */
+const destinationChildren = async (
+  destinationId: string,
+): Promise<ReadonlyArray<Child> | undefined> => {
+  const projects = await call("GET", "project.all");
+  if (projects.status !== 200) return undefined;
+  const children: Array<Child> = [];
+  const environments = asArray(projects.body).flatMap((project) =>
+    asArray(field(project, "environments")),
+  );
+  for (const environment of environments) {
+    for (const [relation, key, kind] of SERVICE_RELATIONS) {
+      for (const service of asArray(field(environment, relation))) {
+        const id = field(service, key);
+        if (WITH_BACKUPS.has(kind)) {
+          const one = await call("GET", `${kind}.one`, { [key]: id });
+          if (one.status !== 200) return undefined;
+          for (const item of asArray(field(one.body, "backups"))) {
+            if (field(item, "destinationId") === destinationId) {
+              children.push({ kind: "backup", id: String(field(item, "backupId")) });
+            }
+          }
+        }
+        const volumes = await call("GET", "volumeBackups.list", { id, volumeBackupType: kind });
+        if (volumes.status !== 200) return undefined;
+        for (const item of asArray(volumes.body)) {
+          if (field(item, "destinationId") === destinationId) {
+            children.push({ kind: "volume backup", id: String(field(item, "volumeBackupId")) });
+          }
+        }
+      }
     }
   }
-  if (sshLost) {
-    return `${steps.join("; ")}. Nothing was removed: run \`infra/remote-block.sh restore\`, then this part again, which removes what this run left.`;
+  return children;
+};
+
+/**
+ * What removing a server row would delete with it: services (Dokploy
+ * refuses those itself), certificates, networks, sandboxes and schedules
+ * (`onDelete: "cascade"` on `serverId` in packages/server/src/db/schema/).
+ */
+const serverChildren = async (serverId: string): Promise<ReadonlyArray<Child> | undefined> => {
+  const all = await call("GET", "server.all");
+  const certificates = await call("GET", "certificate.all");
+  const networks = await call("GET", "network.all", { serverId });
+  const sandboxes = await call("GET", "sandbox.list", { serverId });
+  const schedules = await call("GET", "schedule.list", { id: serverId, scheduleType: "server" });
+  if ([all, certificates, networks, sandboxes, schedules].some((read) => read.status !== 200)) {
+    return undefined;
   }
-  const failed: Array<string> = [];
+  const row = asArray(all.body).find((item) => field(item, "serverId") === serverId);
+  const total = Number(field(row, "totalSum") ?? 0);
+  return [
+    ...(total > 0 ? [{ kind: "service", id: "unlisted" }] : []),
+    ...idsOf(
+      asArray(certificates.body).filter((item) => field(item, "serverId") === serverId),
+      "certificateId",
+      "certificate",
+    ),
+    ...idsOf(networks.body, "networkId", "network"),
+    ...idsOf(sandboxes.body, "sandboxId", "sandbox"),
+    ...idsOf(schedules.body, "scheduleId", "schedule"),
+  ];
+};
+
+const WORKLOADS = ["application", "compose", "postgres"] as const;
+const DELETE_OPERATION = {
+  application: "application.delete",
+  compose: "compose.delete",
+  postgres: "postgres.remove",
+} as const;
+
+const cleanup = async (): Promise<CleanupResult> => {
+  const failures: Array<string> = [];
+  let removed = 0;
+  const finish = (): CleanupResult => ({ removed, failures, left: leftText() });
+  if (sshLost || journal.disruptions.sshBlock !== undefined) {
+    failures.push("SSH from the panel is not restored, so nothing was removed");
+    return finish();
+  }
+  failures.push(...(await recoverIntents()));
+  const live = (kind: RowKind) =>
+    journal.rows.filter((row) => row.kind === kind && row.state === "created");
+  /** Send a removal, then prove the row gone; a failed read is not absence. */
   const remove = async (
-    label: string,
+    entry: RowEntry,
     operation: string,
-    input: Record<string, unknown>,
-    timeoutMs = LONG_MS,
-  ): Promise<boolean> => {
-    const removed = await timed("POST", operation, input, timeoutMs);
-    if (removed.exchange?.status === 200) return true;
-    failed.push(`${label}: ${timedText(removed)}`);
-    return false;
-  };
-  let count = 0;
-  // Each loop removes from what it walks, so it walks a copy.
-  for (const backupId of Array.from(owned.ids.backupId)) {
-    if (await remove("a backup", "backup.remove", { backupId })) {
-      owned.ids.backupId.delete(backupId);
-      count++;
-    }
-  }
-  for (const destinationId of Array.from(owned.ids.destinationId)) {
-    if (await remove("a destination", "destination.remove", { destinationId })) {
-      owned.ids.destinationId.delete(destinationId);
-      count++;
-    }
-  }
-  for (const pg of Array.from(pgs)) {
-    if (await remove("a database", "postgres.remove", { postgresId: pg.postgresId })) {
-      owned.ids.postgresId.delete(pg.postgresId);
-      pgs.splice(pgs.indexOf(pg), 1);
-      count++;
-    }
-  }
-  for (const compose of Array.from(composes)) {
-    const deleted = await deleteCompose(compose);
-    if (deleted.exchange?.status === 200) count++;
-    else failed.push(`a Compose project: ${timedText(deleted)}`);
-  }
-  for (const app of Array.from(apps)) {
-    if (
-      await remove("an application", "application.delete", { applicationId: app.applicationId })
-    ) {
-      owned.ids.applicationId.delete(app.applicationId);
-      apps.splice(apps.indexOf(app), 1);
-      count++;
-    }
-  }
-  for (const projectId of Array.from(owned.ids.projectId)) {
-    if (await remove("a project", "project.remove", { projectId })) {
-      owned.ids.projectId.delete(projectId);
-      count++;
-    }
-  }
-  steps.push(`removed ${count} workload row(s)`);
-  const sweeper = servers.find((server) => server.username === "root");
-  if (sweeper !== undefined) {
+    send: () => Promise<Timed>,
+  ): Promise<void> => {
+    let sent: Timed;
     try {
-      steps.push(
-        `swept the server's prefixed services, containers, volumes, networks, files and user (the run ended ${code(await runOnServer(sweeper.serverId, "sweep", HOST_SWEEP))})`,
-      );
+      sent = await send();
     } catch (error) {
-      failed.push(`the host sweep: ${errorText(error)}`);
+      failures.push(`${entry.kind} ${entry.marker}: ${kept(error)}`);
+      return;
+    }
+    const absence = await absenceOf(entry);
+    if (absence === "gone") {
+      markRemoved(entry);
+      removed++;
+      return;
+    }
+    failures.push(
+      `${entry.kind} ${entry.marker}: ${operation} ${timedText(sent)}, and the row then read ${absence}`,
+    );
+  };
+  /** Mark a row gone when it already is; answers whether it was. */
+  const goneAlready = async (entry: RowEntry): Promise<boolean> => {
+    if ((await absenceOf(entry)) !== "gone") return false;
+    markRemoved(entry);
+    return true;
+  };
+  /** Remove a row only when nothing this script did not create depends on it, and nothing of its own still does. */
+  const removeParent = async (
+    entry: RowEntry,
+    what: string,
+    operation: string,
+    children: () => Promise<ReadonlyArray<Child> | undefined>,
+    timeoutMs = 120_000,
+  ): Promise<void> => {
+    if (await goneAlready(entry)) return;
+    const listed = await children();
+    if (listed === undefined) {
+      failures.push(`${what}: what depends on it could not be read, so it is not removed`);
+      return;
+    }
+    const refused = cascadeRefusal(what, listed, journal);
+    if (refused !== undefined) {
+      failures.push(refused);
+      return;
+    }
+    await remove(entry, operation, () =>
+      timed("POST", operation, { [OWNED_KEY[entry.kind]]: idOf(entry) }, timeoutMs),
+    );
+  };
+
+  for (const entry of live("backup")) {
+    if (await goneAlready(entry)) continue;
+    await remove(entry, "backup.remove", () =>
+      timed("POST", "backup.remove", { backupId: idOf(entry) }),
+    );
+  }
+  for (const kind of WORKLOADS) {
+    for (const entry of live(kind)) {
+      const one = await timed("GET", ONE[kind], { [OWNED_KEY[kind]]: idOf(entry) });
+      if (rowAbsence(idOf(entry), readOf(one)) === "gone") {
+        markRemoved(entry);
+        continue;
+      }
+      if (one.exchange?.status !== 200) {
+        failures.push(`${kind} ${entry.marker}: its row could not be read`);
+        continue;
+      }
+      const refused = placementRefusal(
+        entry,
+        {
+          serverId: field(one.exchange.body, "serverId"),
+          environmentId: field(one.exchange.body, "environmentId"),
+        },
+        journal,
+      );
+      if (refused !== undefined) {
+        failures.push(`${kind} ${entry.marker}: ${refused}, so it is not deleted`);
+        continue;
+      }
+      await remove(entry, DELETE_OPERATION[kind], () =>
+        kind === "compose"
+          ? deleteCompose(entry)
+          : timed("POST", DELETE_OPERATION[kind], { [OWNED_KEY[kind]]: idOf(entry) }, LONG_MS),
+      );
     }
   }
-  for (const server of Array.from(servers)) {
-    const removed = await removeServer(server);
-    if (removed.exchange?.status !== 200) failed.push(`a server row: ${timedText(removed)}`);
+  const dependents = journal.rows.filter(
+    (row) =>
+      (row.kind === "backup" || (WORKLOADS as ReadonlyArray<string>).includes(row.kind)) &&
+      row.state !== "removed",
+  );
+  if (dependents.length > 0) {
+    failures.push("workloads or backups remain, so nothing they depend on is removed");
+    return finish();
   }
-  for (const sshKeyId of Array.from(owned.ids.sshKeyId)) {
-    if (await remove("the SSH key row", "sshKey.remove", { sshKeyId }, 60_000))
-      owned.ids.sshKeyId.delete(sshKeyId);
+
+  const pending = unresolved(journal).host.map(({ kind, name }) => ({ kind, name }));
+  if (pending.length > 0) {
+    const refused = await hostKeyRefusal();
+    let script: string | undefined;
+    try {
+      script = refused === undefined ? hostSweepScript(pending) : undefined;
+    } catch (error) {
+      failures.push(`the host sweep did not run: ${kept(error)}`);
+    }
+    if (refused !== undefined) failures.push(`the host sweep did not run: ${refused}`);
+    if (script !== undefined) {
+      if ((await operator(script, LONG_MS)).ok) save(hostRemoved(journal, pending));
+      else failures.push("the host sweep left something on the server, or could not run");
+    }
   }
-  const left = [
-    ...asArray((await call("GET", "project.all")).body).filter(named),
-    ...asArray((await call("GET", "server.all")).body).filter(named),
-    ...asArray((await call("GET", "sshKey.all")).body).filter(named),
-    ...asArray((await call("GET", "destination.all")).body).filter(named),
-  ].length;
-  steps.push(`then ${left} prefixed project, server, key or destination row(s) remained`);
-  if (failed.length > 0) steps.push(`failures: ${failed.join("; ")}`);
-  return `${steps.join("; ")}.`;
+
+  for (const entry of live("project")) {
+    await removeParent(entry, `the project ${entry.marker}`, "project.remove", () =>
+      projectChildren(entry),
+    );
+  }
+  for (const entry of live("destination")) {
+    await removeParent(entry, `the destination ${entry.marker}`, "destination.remove", () =>
+      destinationChildren(idOf(entry)),
+    );
+  }
+  for (const entry of live("server")) {
+    await removeParent(
+      entry,
+      `the server row ${entry.marker}`,
+      "server.remove",
+      () => serverChildren(idOf(entry)),
+      LONG_MS,
+    );
+  }
+  for (const entry of live("sshKey")) {
+    // Removing a key row clears the key of every server that uses it (packages/server/src/db/schema/server.ts:58-60).
+    await removeParent(entry, `the SSH key row ${entry.marker}`, "sshKey.remove", async () => {
+      const servers = await call("GET", "server.all");
+      if (servers.status !== 200) return undefined;
+      return idsOf(
+        asArray(servers.body).filter((row) => field(row, "sshKeyId") === idOf(entry)),
+        "serverId",
+        "server",
+      );
+    });
+  }
+  return finish();
 };
 
 // ---------------------------------------------------------------------------
 // Results.
 
-interface Notes {
-  readonly part: Part;
-  readonly date: string;
-  readonly version: string;
-  readonly disruptive: boolean;
-  readonly gates: ReadonlyArray<GateReport>;
-  readonly operations: ReadonlyArray<string>;
-  readonly cleanup: string;
-  readonly failure?: string;
-}
-
 const notesPath = (part: Part): string => join(DIR, part, "notes.json");
-const cell = (text: string): string => text.replaceAll("|", "\\|").replaceAll("\n", " ");
 
 const resultText = (): string => {
   const notes: Array<Notes> = [];
@@ -2158,55 +3115,12 @@ const resultText = (): string => {
     const path = notesPath(part);
     if (existsSync(path)) notes.push(JSON.parse(readFileSync(path, "utf8")) as Notes);
   }
-  const runs = notes
-    .map(
-      (item) =>
-        `\`${item.part}\` on ${item.date}${item.disruptive ? ` with ${DISRUPT_FLAG}=1` : ""}`,
-    )
-    .join(", ");
-  const lines = [
-    REMOTE_HEADING,
-    "",
-    `Written by \`probes/remote.ts\` (\`mise exec -- pnpm probes:remote [part]\`) against Dokploy ${notes[0]?.version ?? target.dokployVersion}, self-hosted, with the remote test server registered as a deploy server. Parts run: ${runs === "" ? "none" : runs}. Names start with \`${PREFIX}\`, hosts end in \`.invalid\`, and fixtures, under \`probes/fixtures/remote/<part>/\`, hold \`${REMOTE_ADDRESS}\` and \`${PANEL_ADDRESS}\` in place of the two addresses. SSH was cut by removing the panel's rule from the server's firewall.`,
-  ];
-  for (const gate of Object.keys(GATES) as ReadonlyArray<GateId>) {
-    const reports = notes.map((item) => ({
-      part: item.part,
-      report: item.gates.find((g) => g.gate === gate),
-    }));
-    const findings = reports.flatMap(({ part, report }) =>
-      (report?.findings ?? []).map((f) => ({ part, ...f })),
-    );
-    const skips = reports.flatMap(({ part, report }) =>
-      (report?.skips ?? []).map((s) => ({ part, ...s })),
-    );
-    const failures = reports.flatMap(({ part, report }) =>
-      (report?.failures ?? []).map((f) => ({ part, ...f })),
-    );
-    const status =
-      notes.length === 0 ? "not run" : gateStatus(findings.length, skips.length, failures.length);
-    lines.push("", `### ${gate}. ${GATES[gate]}: ${status}`, "");
-    if (findings.length > 0) {
-      lines.push("| # | Claim | Verdict | Evidence |", "|---|---|---|---|");
-      for (const item of findings) {
-        lines.push(
-          `| ${item.part}/${item.id} | ${cell(item.claim)} | ${item.verdict} | ${cell(item.evidence)} |`,
-        );
-      }
-    }
-    for (const item of skips)
-      lines.push(`- Skipped (${item.part}): ${item.step}, because ${item.reason}.`);
-    for (const item of failures) lines.push(`- Failed (${item.part}): ${item.step}: ${item.error}`);
-    if (findings.length === 0 && skips.length === 0 && failures.length === 0)
-      lines.push("Not answered yet.");
-  }
-  lines.push("", "### Cleanup", "");
-  for (const item of notes)
-    lines.push(
-      `- \`${item.part}\`: ${item.cleanup}${item.failure === undefined ? "" : ` The part stopped early: ${item.failure}`}`,
-    );
-  if (notes.length === 0) lines.push("No part has run.");
-  return lines.join("\n");
+  return remoteResultsText({
+    heading: REMOTE_HEADING,
+    notes,
+    version: target.dokployVersion,
+    redact,
+  });
 };
 
 // ---------------------------------------------------------------------------
@@ -2217,31 +3131,26 @@ const runPart = async (part: Part): Promise<boolean> => {
   rmSync(join(DIR, part), { recursive: true, force: true });
   const book = new GateBook(redact);
   let failure: unknown;
-  let cleanupText = "";
   try {
-    const leftovers = await adoptLeftovers();
-    if (leftovers > 0) {
-      console.log(
-        `remote probes: ${part}: removing ${leftovers} row(s) an earlier run left: ${printable(await cleanup())}`,
-      );
-    }
     if (part === "main") await runMain(book);
     else await runIdentity(book);
   } catch (error) {
     failure = error;
-  } finally {
-    try {
-      cleanupText = await cleanup();
-    } catch (error) {
-      cleanupText = `The cleanup failed: ${errorText(error)}`;
-      failure ??= error;
-    }
   }
-  console.log(`remote probes: ${part}: ${printable(cleanupText)}`);
+  const recovered = await recoverDisruptions();
+  let result: CleanupResult;
+  try {
+    result = await cleanup();
+  } catch (error) {
+    result = { removed: 0, failures: [kept(error)], left: leftText() };
+  }
+  const text = cleanupText(result);
+  console.log(`remote probes: ${part}: ${printable(text)}`);
   if (failure !== undefined) {
-    console.error(`remote probes: ${part} stopped: ${printable(errorText(failure))}`);
+    console.error(`remote probes: ${part} stopped: ${printable(kept(failure))}`);
     console.error(`remote probes: the last request sent was ${lastSent}`);
   }
+  if (!recovered) printRecovery();
   const notes: Notes = {
     part,
     date: new Date().toISOString().slice(0, 10),
@@ -2249,8 +3158,8 @@ const runPart = async (part: Part): Promise<boolean> => {
     disruptive,
     gates: book.report(),
     operations: [...called].toSorted(),
-    cleanup: redact(cleanupText),
-    ...(failure === undefined ? {} : { failure: redact(errorText(failure)) }),
+    cleanup: redact(text),
+    ...(failure === undefined ? {} : { failure: kept(failure) }),
   };
   writeSafe(notesPath(part), `${JSON.stringify(notes, null, 2)}\n`);
   for (const report of notes.gates) {
@@ -2258,13 +3167,20 @@ const runPart = async (part: Part): Promise<boolean> => {
       `remote probes: ${report.gate} ${report.status}: ${report.findings.map((item) => `${item.id} ${item.verdict}`).join(", ") || "no findings"}`,
     );
   }
-  return failure === undefined && !sshLost;
+  return (
+    failure === undefined &&
+    book.failed() === 0 &&
+    recovered &&
+    result.failures.length === 0 &&
+    isResolved(journal) &&
+    !sshLost
+  );
 };
 
 const main = async (): Promise<number> => {
   if (!disruptive) {
     console.log(
-      `remote probes: ${DISRUPT_FLAG} is not 1, so the steps that cut SSH or run a failing install are skipped.`,
+      `remote probes: ${DISRUPT_FLAG} is not 1, so the steps that cut SSH, stop Traefik or run a failing install are skipped.`,
     );
   }
   if (!(await portOpen(REMOTE_TRAEFIK_PORT))) {
@@ -2272,6 +3188,22 @@ const main = async (): Promise<number> => {
       `remote probes: nothing listens on ${LOCAL}:${REMOTE_TRAEFIK_PORT}; open the remote tunnel with infra/remote-tunnel.sh start.`,
     );
     return 1;
+  }
+  if (!isResolved(journal)) {
+    console.log(
+      `remote probes: ${rel(JOURNAL_PATH)} holds what an earlier run left; putting it back and removing it first.`,
+    );
+    if (!(await recoverDisruptions())) {
+      printRecovery();
+      return 1;
+    }
+    console.log(`remote probes: ${printable(cleanupText(await cleanup()))}`);
+    if (!isResolved(journal)) {
+      console.error(
+        `remote probes: refusing to start while the journal still holds ${printable(list(leftText()))}.`,
+      );
+      return 1;
+    }
   }
   const parts =
     asked.length === 0 ? (["main"] as const) : PARTS.filter((part) => asked.includes(part));
@@ -2286,6 +3218,7 @@ const main = async (): Promise<number> => {
   console.log(
     `remote probes: secret scan of ${scan.files} files under probes/fixtures/remote/: ${scan.withSecret === 0 ? "no secret found" : `secrets in ${scan.withSecret} file(s)`}.`,
   );
+  if (isResolved(journal)) rmSync(JOURNAL_PATH, { force: true });
   return clean && scan.withSecret === 0 ? 0 : 1;
 };
 
