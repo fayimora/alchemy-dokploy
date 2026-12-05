@@ -280,6 +280,156 @@ test.provider(
   LIVE_TIMEOUT,
 );
 
+/** The application `Web` on `serverId`, a domain `Kept` for `kept` and, when given, a domain `Dropped` for `dropped`. */
+const twoRoutes = (serverId: string, kept: string, dropped?: string) =>
+  Effect.gen(function* () {
+    const { web } = yield* site(serverId, undefined);
+    const keptDomain = yield* Domain("Kept", {
+      applicationId: web.applicationId,
+      host: kept,
+      port: 80,
+    });
+    const droppedDomain =
+      dropped === undefined
+        ? undefined
+        : yield* Domain("Dropped", { applicationId: web.applicationId, host: dropped, port: 80 });
+    return { web, kept: keptDomain, dropped: droppedDomain };
+  });
+
+test.provider(
+  "keeps the route of another domain of the application on the server when one domain goes",
+  (stack) =>
+    Effect.gen(function* () {
+      const { remote } = yield* guardRemote;
+      yield* withLedger(
+        "remote-app-siblings",
+        remote,
+        stack.destroy(),
+        Effect.gen(function* () {
+          const kept = testHost();
+          const dropped = testHost();
+          const both = yield* stack.deploy(twoRoutes(remote.serverId, kept, dropped));
+          expect(both.kept).not.toHaveProperty("routePending");
+          expect(both.dropped).not.toHaveProperty("routePending");
+          yield* waitFor(REMOTE_TRAEFIK, kept, serves);
+          yield* waitFor(REMOTE_TRAEFIK, dropped, serves);
+          // The delete of one domain rewrites the route file, and requires
+          // the other's routers in it afterwards.
+          const one = yield* stack.deploy(twoRoutes(remote.serverId, kept));
+          expect(one.kept).not.toHaveProperty("routePending");
+          expect(yield* domainRows(one.web.applicationId, dropped)).toEqual([]);
+          yield* waitFor(REMOTE_TRAEFIK, dropped, unrouted);
+          yield* waitFor(REMOTE_TRAEFIK, kept, serves);
+          const plan = yield* stack.plan(twoRoutes(remote.serverId, kept));
+          expect(plan.resources.Kept?.action).toBe("noop");
+          yield* stack.destroy();
+          yield* waitFor(REMOTE_TRAEFIK, kept, unrouted);
+        }),
+      );
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
+  "records the route file of an adopted domain on the server, so a dashboard edit is written back",
+  (stack) =>
+    Effect.gen(function* () {
+      const { remote } = yield* guardRemote;
+      yield* withLedger(
+        "remote-app-adopt-domain",
+        remote,
+        stack.destroy(),
+        Effect.gen(function* () {
+          const { web } = yield* stack.deploy(site(remote.serverId, undefined));
+          const host = testHost();
+          // A domain made outside the stack, which Dokploy routes on the server.
+          const made = yield* DomainApi.create({
+            applicationId: web.applicationId,
+            host,
+            path: "/",
+            port: 80,
+            https: false,
+            certificateType: "none",
+          });
+          yield* waitFor(REMOTE_TRAEFIK, host, serves);
+          const adopted = (domainHost: string) =>
+            Effect.gen(function* () {
+              const { web } = yield* site(remote.serverId, undefined);
+              return yield* Domain("Adopted", {
+                applicationId: web.applicationId,
+                domainId: made.domainId,
+                host: domainHost,
+                port: 80,
+              }).pipe(adopt(true));
+            });
+          // The claim writes nothing, and records where the route file is.
+          const claimed = yield* stack.deploy(adopted(host));
+          expect(claimed).toMatchObject({
+            adopted: true,
+            routeFile: { serverId: remote.serverId, nodeId: remote.nodeId, appName: web.appName },
+          });
+          // The dashboard moves it to another host. The ordinary deploy
+          // writes the declared host back and confirms its route on the server.
+          const moved = testHost();
+          yield* DomainApi.update({
+            domainId: made.domainId,
+            host: moved,
+            path: "/",
+            port: 80,
+            https: false,
+            certificateType: "none",
+          });
+          yield* waitFor(REMOTE_TRAEFIK, moved, serves);
+          expect((yield* stack.plan(adopted(host))).resources.Adopted?.action).toBe("update");
+          const written = yield* stack.deploy(adopted(host));
+          expect(written).not.toHaveProperty("routePending");
+          expect(yield* domainRows(web.applicationId, host)).toHaveLength(1);
+          yield* waitFor(REMOTE_TRAEFIK, host, serves);
+          yield* waitFor(REMOTE_TRAEFIK, moved, unrouted);
+          // Destroy keeps the adopted domain; the application's delete takes it.
+          yield* stack.destroy();
+          yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
+        }),
+      );
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
+  "lets a domain go once the server's route file of its deleted application is read gone",
+  (stack) =>
+    Effect.gen(function* () {
+      const { remote, placement } = yield* guardRemote;
+      yield* withLedger(
+        "remote-app-orphan-route",
+        remote,
+        stack.destroy(),
+        Effect.gen(function* () {
+          const host = testHost();
+          const { web } = yield* stack.deploy(site(remote.serverId, host));
+          yield* waitFor(REMOTE_TRAEFIK, host, serves);
+          // The application is deleted outside the stack. Dokploy removes
+          // its route file on the server with it.
+          yield* removeApplication(
+            {
+              applicationId: web.applicationId,
+              appName: web.appName,
+              environmentId: web.environmentId,
+              serverId: remote.serverId,
+            },
+            placement,
+          );
+          yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
+          // The domain's destroy reads the route file by server and path,
+          // and the application's proves its service gone on the node.
+          yield* stack.destroy();
+          expect(yield* resolved(placement, web)).toBe("Absent");
+        }),
+      );
+    }),
+  LIVE_TIMEOUT,
+);
+
 test.provider(
   "fails the rollout of an image that does not exist on the server",
   (stack) =>
