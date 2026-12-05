@@ -4129,7 +4129,7 @@ describe("Application on a remote server", () => {
       Effect.gen(function* () {
         // Dokploy answers the delete even when it could not reach the server.
         const fake = deletable(true);
-        const result = yield* destroyTimed(remoteOutput, fake);
+        const result = yield* destroyTimed({ ...remoteOutput, serviceId: SERVICE_ID }, fake);
         expect(result).toMatchObject({
           _tag: "Failure",
           failure: {
@@ -4137,9 +4137,47 @@ describe("Application on a remote server", () => {
             applicationId: "a1",
             appName: output.appName,
             serverId: SERVER,
+            nodeId: NODE,
+            serviceId: SERVICE_ID,
           },
         });
+        // By hand, only the service on the recorded node with the exact
+        // name, id and label goes, never one matched by name alone.
+        const message = result._tag === "Failure" ? result.failure.message : "";
+        expect(message).toContain(`prints ${NODE}`);
+        expect(message).toContain(`the id ${SERVICE_ID}, the name ${output.appName} and a1`);
+        expect(message).toContain('ContainerSpec.Labels "dokploy.application.id"');
+        expect(message).toContain("Never remove a service by its name alone");
+        expect(message).not.toContain("--filter name=");
         expect(written(fake.calls)).toEqual({ "application.delete": 1 });
+      }),
+  );
+
+  it.effect(
+    "fails with its own error, never advising removal, for another's service under the name",
+    () =>
+      Effect.gen(function* () {
+        // The row is gone, and a service with the app's name carries another id.
+        const server = remoteDaemon();
+        const foreign = swarmService(0, [], { "dokploy.application.id": "a9" });
+        Object.assign(server.objects, { [SERVICE_ID]: foreign, [output.appName]: foreign });
+        const fake = remoteDokploy(detail({ serverId: SERVER }), server, {
+          "application.one": notFound("application.one", "Service not found"),
+        });
+        const result = yield* destroyTimed(remoteOutput, fake);
+        expect(result).toMatchObject({
+          _tag: "Failure",
+          failure: {
+            _tag: "Dokploy.ApplicationServiceNotOwned",
+            applicationId: "a1",
+            appName: output.appName,
+            serverId: SERVER,
+            serviceId: SERVICE_ID,
+          },
+        });
+        const message = result._tag === "Failure" ? result.failure.message : "";
+        expect(message).toContain("do not remove it");
+        expect(written(fake.calls)).toEqual({});
       }),
   );
 

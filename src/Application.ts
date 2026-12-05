@@ -1030,9 +1030,34 @@ export class ApplicationServiceRemovalUnconfirmed extends Data.TaggedError(
   readonly applicationId: string;
   readonly appName: string;
   readonly serverId: string;
+  /** The server's Swarm node the service ran on. */
+  readonly nodeId: string;
+  /** The service's id, when state records it. */
+  readonly serviceId?: string;
 }> {
   override get message() {
-    return `Dokploy application ${this.applicationId} is deleted, but server ${this.serverId} could not be shown to no longer run its Swarm service ${this.appName}. Dokploy removes the service over SSH and answers the delete even when that failed. Check that Dokploy can reach the server. If \`docker service ls --filter name=${this.appName}\` on the server still lists the service, remove it there. Then run the destroy again: it checks again and sends nothing more.`;
+    const id = this.serviceId === undefined ? "" : `the id ${this.serviceId}, `;
+    return `Dokploy application ${this.applicationId} is deleted, but server ${this.serverId} could not be shown to no longer run its Swarm service ${this.appName}. Dokploy removes the service over SSH and answers the delete even when that failed. Check that Dokploy can reach the server. Remove a service on the server by hand only when all of these hold: \`docker info --format '{{.Swarm.NodeID}}'\` prints ${this.nodeId}, and \`docker service inspect --format '{{.ID}} {{.Spec.Name}} {{index .Spec.TaskTemplate.ContainerSpec.Labels "${DockerApi.OWNER_LABEL}"}}' ${this.appName}\` prints ${id}the name ${this.appName} and ${this.applicationId}. Never remove a service by its name alone. Then run the destroy again: it checks again and sends nothing more. For a server that is gone for good, see the provider's README.`;
+  }
+}
+
+/**
+ * The application's row is gone, and the Docker of its remote server runs
+ * a Swarm service with the application's name that does not carry the
+ * application's id in its `dokploy.application.id` label: not this
+ * application's service, and while it holds the name, this application's
+ * own cannot be shown gone. State keeps the application.
+ */
+export class ApplicationServiceNotOwned extends Data.TaggedError(
+  "Dokploy.ApplicationServiceNotOwned",
+)<{
+  readonly applicationId: string;
+  readonly appName: string;
+  readonly serverId: string;
+  readonly serviceId: string;
+}> {
+  override get message() {
+    return `Dokploy application ${this.applicationId} is deleted, but server ${this.serverId} runs a Swarm service named ${this.appName} (${this.serviceId}) that does not carry the label ${DockerApi.OWNER_LABEL}=${this.applicationId}, so it is not this application's: do not remove it for this destroy. While it holds the name, this application's own service cannot be shown gone, and state keeps the application. Find out what runs that service, then run the destroy again.`;
   }
 }
 
@@ -2882,22 +2907,49 @@ export const awaitTasksGone = Effect.fn(function* (
  * the wait going.
  */
 const awaitServiceGone = Effect.fn(function* (
-  query: Pick<DockerApi.ServiceQuery, "applicationId" | "appName">,
+  query: Pick<DockerApi.ServiceQuery, "applicationId" | "appName"> & {
+    readonly serviceId?: string | undefined;
+  },
   placement: ServerPlacement,
 ) {
-  const shown = DockerApi.resolveService({ ...query, neverDeployed: false }, placement).pipe(
-    Effect.map((resolved) => resolved._tag === "Absent"),
-    Effect.orElseSucceed(() => false),
+  const { applicationId, appName } = query;
+  // A service with the name but without the application's label is
+  // another's, and ends the wait.
+  const shown = DockerApi.resolveService(
+    { applicationId, appName, neverDeployed: false },
+    placement,
+  ).pipe(
+    Effect.map((resolved) => (resolved._tag === "Absent" ? ("absent" as const) : undefined)),
+    Effect.catchTag("Dokploy.ServiceOwnershipUnclear", (unclear) =>
+      Effect.succeed({ foreign: unclear.serviceId }),
+    ),
+    Effect.orElseSucceed(() => undefined),
   );
-  const gone = yield* shown.pipe(
-    Effect.repeat({ until: (absent) => absent, schedule: Schedule.spaced("1 second") }),
+  const seen = yield* shown.pipe(
+    Effect.repeat({
+      until: (result) => result !== undefined,
+      schedule: Schedule.spaced("1 second"),
+    }),
     Effect.timeoutOption(Duration.seconds(TASKS_GONE_WITHIN)),
   );
-  if (Option.isSome(gone)) return;
+  const result = Option.getOrUndefined(seen);
+  if (result === "absent") return;
+  if (result !== undefined) {
+    return yield* new ApplicationServiceNotOwned({
+      applicationId,
+      appName,
+      serverId: placement.serverId,
+      serviceId: result.foreign,
+    });
+  }
   return yield* new ApplicationServiceRemovalUnconfirmed({
-    applicationId: query.applicationId,
-    appName: query.appName,
+    applicationId,
+    appName,
     serverId: placement.serverId,
+    nodeId: placement.nodeId,
+    ...(query.serviceId === undefined || query.serviceId === ""
+      ? {}
+      : { serviceId: query.serviceId }),
   });
 });
 
@@ -2908,7 +2960,10 @@ const awaitServiceGone = Effect.fn(function* (
  * name.
  */
 const recordedServiceGone = Effect.fn(function* (
-  output: Pick<ApplicationAttributes, "applicationId" | "appName" | "serverId" | "nodeId">,
+  output: Pick<
+    ApplicationAttributes,
+    "applicationId" | "appName" | "serverId" | "nodeId" | "serviceId"
+  >,
 ) {
   if (output.serverId === undefined) return;
   const placement =
@@ -3424,7 +3479,9 @@ export const ApplicationProvider = () =>
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
         );
         if (!present) {
-          if (placement._tag === "Server") yield* awaitServiceGone(live, placement);
+          if (placement._tag === "Server") {
+            yield* awaitServiceGone({ ...live, serviceId: output.serviceId }, placement);
+          }
           return;
         }
         // Dokploy removes the service by name, so the delete goes ahead only
@@ -3446,7 +3503,7 @@ export const ApplicationProvider = () =>
           return yield* new ApplicationDeleteUnconfirmed({ applicationId: live.applicationId });
         }
         if (placement._tag === "Server") {
-          yield* awaitServiceGone(live, placement);
+          yield* awaitServiceGone({ ...live, serviceId: output.serviceId }, placement);
         } else {
           yield* awaitTasksGone(live.appName, session);
         }
