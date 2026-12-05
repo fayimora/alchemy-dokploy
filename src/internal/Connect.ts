@@ -80,6 +80,7 @@ export type ConnectionRefusal =
   | "unregistered"
   | "type"
   | "adopted"
+  | "server"
   | "password"
   | "key"
   | "cycle";
@@ -95,6 +96,8 @@ const REFUSALS: Record<ConnectionRefusal, string> = {
     "returns a database that is not declared in this stack. Declare it in the stack before the Service",
   type: "returns a resource of another type",
   adopted: "returns a database adopted by id. Only a database this stack created can be bound",
+  server:
+    "returns a database declared with a serverId. A Service runs on the Dokploy host, which cannot reach a database on a remote server by its host name",
   password:
     "returns a database whose password is neither a Redacted value nor a Config.Redacted read outside the Service, so the plan could hold it in clear. Give the database Redacted.make(...) or Config.Redacted(...)",
   key: "uses an env key another binding of this Service already uses. Give each database its own alias",
@@ -287,6 +290,7 @@ export const connect = (spec: ConnectSpec, alias: string, supplier: unknown) =>
     const database = yield* declarationOf(spec, alias, supplier());
     const props = (database.Props ?? {}) as Readonly<Record<string, unknown>>;
     if (props[spec.idField] !== undefined) return yield* refuse("adopted");
+    if (props.serverId !== undefined) return yield* refuse("server");
     if (!isSecretPassword(props.password)) return yield* refuse("password");
 
     const sid = `Dokploy.${spec.binding}(${alias}, ${database.FQN})`;

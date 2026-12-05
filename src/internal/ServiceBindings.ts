@@ -213,6 +213,9 @@ export const checkBoundDatabases = Effect.fn(function* (
     const live = yield* DatabaseApi.one(binding.engine, binding.databaseId).pipe(
       Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.fail(refuse("placement"))),
     );
+    // A Service runs on the Dokploy host, which reaches a database by its
+    // host name only on that host's own Swarm.
+    if (live.serverId !== null) return yield* refuse("placement");
     yield* Effect.mapError(
       Effect.suspend(() => checkSupport(engine, live)),
       () => refuse("placement"),

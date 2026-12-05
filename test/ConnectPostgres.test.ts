@@ -569,6 +569,9 @@ describe("ConnectPostgres with the engine", () => {
         // A database adopted by id is not bound.
         const adopted = yield* failureOf(timed(stack.plan(stackOf({ postgresId: "pgx" }))));
         expect(adopted).toMatchObject({ reason: "adopted" });
+        // Nor one on a remote server, which the Service cannot reach.
+        const remote = yield* failureOf(timed(stack.plan(stackOf({ serverId: "srv-1" }))));
+        expect(remote).toMatchObject({ reason: "server" });
         expect(
           dokploy.sent().filter((call) => /^(application|postgres)\./.test(call.procedure)),
         ).toEqual([]);
