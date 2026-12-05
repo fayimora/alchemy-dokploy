@@ -6,6 +6,7 @@ import * as DockerApi from "../../../src/api/docker.ts";
 import { apiClients } from "../../../src/Providers.ts";
 import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
 import { liveTest } from "../helpers.ts";
+import { whileSshBlocked } from "./sshBlock.ts";
 
 // The Docker readers against the remote test server, through the test
 // instance. The server holds what its setup left: the Traefik container
@@ -50,7 +51,11 @@ test.provider("reads the remote server's own Docker, not the Dokploy host's", ()
     expect(localNodes?.map((node) => node.id)).not.toContain(remote.nodeId);
     // The overlay network setup made is the server's, with its own id.
     const network = yield* DockerApi.defaultNetworkId(placement);
-    expect(network).not.toBe(yield* DockerApi.defaultNetworkId(DockerApi.LOCAL));
+    const localNetwork = yield* DockerApi.defaultNetworkId(DockerApi.LOCAL);
+    // Each must be read, since a failed read answers no id at all.
+    expect(network).toMatch(/^\w+$/);
+    expect(localNetwork).toMatch(/^\w+$/);
+    expect(network).not.toBe(localNetwork);
     // The listing of a server with no workload holds no service, and the
     // bracketed proof finds a name absent.
     expect(yield* DockerApi.listServices(placement)).toEqual([]);
@@ -68,24 +73,19 @@ test.provider.skipIf(!DISRUPTIVE)(
     Effect.gen(function* () {
       const { placement } = yield* remotePlacement;
       const blockScript = new URL("../../../infra/remote-block.sh", import.meta.url).pathname;
-      const restore = Effect.sync(() =>
-        execFileSync(blockScript, ["restore"], { stdio: "inherit" }),
-      );
-      yield* Effect.acquireUseRelease(
-        Effect.sync(() => execFileSync(blockScript, ["block"], { stdio: "inherit" })),
-        () =>
-          Effect.gen(function* () {
-            const resolved = yield* DockerApi.resolveService(
-              { applicationId: "none", appName: UNUSED, neverDeployed: false },
-              placement,
-            );
-            expect(resolved._tag).toBe("Unverifiable");
-            const containers = yield* DockerApi.serverContainers(placement);
-            expect(DockerApi.listingWitnessed(placement, containers)).toBe(false);
-            const nodes = yield* Effect.exit(DockerApi.clusterNodes(placement));
-            expect(nodes._tag).toBe("Failure");
-          }),
-        () => restore,
+      yield* whileSshBlocked(
+        (action) => execFileSync(blockScript, [action], { stdio: "inherit" }),
+        Effect.gen(function* () {
+          const resolved = yield* DockerApi.resolveService(
+            { applicationId: "none", appName: UNUSED, neverDeployed: false },
+            placement,
+          );
+          expect(resolved._tag).toBe("Unverifiable");
+          const containers = yield* DockerApi.serverContainers(placement);
+          expect(DockerApi.listingWitnessed(placement, containers)).toBe(false);
+          const nodes = yield* Effect.exit(DockerApi.clusterNodes(placement));
+          expect(nodes._tag).toBe("Failure");
+        }),
       );
     }),
   { timeout: 600_000 },
