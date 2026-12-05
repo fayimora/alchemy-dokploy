@@ -2,10 +2,12 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
+import { zipFiles } from "alchemy/Util/zip";
 import { Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { MARKER_LABEL, serviceMarker, workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { composeRow } from "./fakeCompose.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { pgRow } from "./fakePostgres.ts";
 import { blankRow } from "./fakeService.ts";
@@ -15,7 +17,10 @@ import {
   createLedger,
   DRAIN_TIMEOUT,
   type LedgerApplication,
+  type LedgerCompose,
   type LedgerDatabase,
+  recordCreate,
+  recordUpload,
   removeApplication,
 } from "./live/ledger.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
@@ -64,6 +69,47 @@ const foreignService = (name: string): Reply => {
   return { ...reply, body };
 };
 
+/** A Swarm service named `name` that the workload `owner` owns. */
+const ownedService = (name: string, owner: string): Reply => {
+  const reply = foreignService(name);
+  const body = reply.body as any;
+  body.Spec.TaskTemplate.ContainerSpec.Labels = { [OWNER]: owner };
+  return reply;
+};
+const OWNER = "dokploy.application.id";
+
+/** The remote test server, as its guard checked it. */
+const SERVER = "srv-1";
+const remote = Effect.succeed({ serverId: SERVER, nodeId: "node-1" });
+
+/** The images every Docker of the fake starts with. */
+const startingImages = (): Array<Image> => [
+  { Repository: APP_NAME, Tag: "latest", ID: "sha256:aaa", bundle: BUNDLE },
+  // Another repository's tag of the same image.
+  { Repository: "registry.invalid/copy", Tag: "keep", ID: "sha256:aaa", bundle: BUNDLE },
+  { Repository: "<none>", Tag: "<none>", ID: "sha256:bbb", bundle: BUNDLE },
+  { Repository: "<none>", Tag: "<none>", ID: "sha256:ccc", bundle: "c".repeat(64) },
+  { Repository: "dokploy/dokploy", Tag: "latest", ID: "sha256:ddd" },
+];
+
+const PANEL_CONTAINER = {
+  containerId: "d0d0d0d0d0d0",
+  name: "dokploy.1.abcdefghijklmnopqrstuvwxy",
+  state: "running",
+};
+const TRAEFIK = { containerId: "e0e0e0e0e0e0", name: "dokploy-traefik", state: "running" };
+
+const COMPOSE_NAME = "alchemy-test-stack-k7q2xz";
+
+/** A certificate row as `certificates.all` lists it, with no chain to read. */
+const certificate = (certificateId: string, name: string, serverId: string | null) => ({
+  certificateId,
+  name,
+  certificatePath: certificateId,
+  serverId,
+  certificateData: "",
+});
+
 const fakeInstance = () => {
   const state = {
     rows: new Map<string, Record<string, unknown>>([
@@ -109,15 +155,44 @@ const fakeInstance = () => {
     serverServices: new Map<string, ReadonlyArray<{ ID: string; Name: string }>>(),
     /** The `serverId` of each Docker read, `null` for the Dokploy host. */
     readServers: [] as Array<string | null>,
-    images: [
-      { Repository: APP_NAME, Tag: "latest", ID: "sha256:aaa", bundle: BUNDLE },
-      // Another repository's tag of the same image.
-      { Repository: "registry.invalid/copy", Tag: "keep", ID: "sha256:aaa", bundle: BUNDLE },
-      { Repository: "<none>", Tag: "<none>", ID: "sha256:bbb", bundle: BUNDLE },
-      { Repository: "<none>", Tag: "<none>", ID: "sha256:ccc", bundle: "c".repeat(64) },
-      { Repository: "dokploy/dokploy", Tag: "latest", ID: "sha256:ddd" },
-    ] as Array<Image>,
+    images: startingImages(),
+    /** Each server's volumes and images, by server id; the fields above are the Dokploy host's. */
+    serverVolumes: new Map<string, Array<{ Name: string }>>(),
+    serverImages: new Map<string, Array<Image>>(),
+    /** `docker ps -a` of each Docker, `null` for the Dokploy host. */
+    containers: new Map<string | null, Array<{ containerId: string; name: string; state: string }>>(
+      [
+        [null, [PANEL_CONTAINER]],
+        [SERVER, [TRAEFIK]],
+      ],
+    ),
+    /** The Swarm node each server's `cluster.getNodes` lists. */
+    nodes: new Map<string, string>([[SERVER, "node-1"]]),
+    composes: new Map<string, Record<string, unknown>>(),
+    /** libSQL rows of the test project, as `project.one` lists them. */
+    libsql: [] as Array<Record<string, unknown>>,
+    /** Network rows by the server `network.all` lists them for, `null` for the Dokploy host. */
+    networks: new Map<string | null, Array<Record<string, unknown>>>(),
+    certificates: [] as Array<ReturnType<typeof certificate>>,
   };
+  const volumesOf = (serverId: string | null | undefined) =>
+    serverId === null || serverId === undefined
+      ? state.volumes
+      : (state.serverVolumes.get(serverId) ?? []);
+  const imagesOf = (serverId: string | null | undefined) =>
+    serverId === null || serverId === undefined
+      ? state.images
+      : (state.serverImages.get(serverId) ?? []);
+  const setImages = (serverId: string | null | undefined, images: Array<Image>) => {
+    if (serverId === null || serverId === undefined) state.images = images;
+    else state.serverImages.set(serverId, images);
+  };
+  const listOf = <A extends { serverId?: unknown }>(rows: Iterable<A>, idField: string) =>
+    [...rows].map((row: any) => ({
+      [idField]: row[idField],
+      appName: row.appName,
+      serverId: row.serverId ?? null,
+    }));
   const http = recordingDokploy({
     "application.one": (_body, url) => {
       const row = state.rows.get(url.searchParams.get("applicationId") ?? "");
@@ -157,12 +232,88 @@ const fakeInstance = () => {
     "postgres.remove": (body) => state.remove(body.postgresId),
     "dockerVolume.getVolumes": (_body, url) => {
       state.readServers.push(url.searchParams.get("serverId"));
-      return ok(state.volumes);
+      return ok(volumesOf(url.searchParams.get("serverId")));
     },
     "dockerVolume.removeVolume": (body) => {
-      state.volumes = state.volumes.filter((volume) => volume.Name !== body.volumeName);
+      const left = volumesOf(body.serverId).filter((volume) => volume.Name !== body.volumeName);
+      if (body.serverId === undefined) state.volumes = left;
+      else state.serverVolumes.set(body.serverId, left);
       return ok(null);
     },
+    "cluster.getNodes": (_body, url) => {
+      const serverId = url.searchParams.get("serverId");
+      state.readServers.push(serverId);
+      const node = serverId === null ? "host-node" : state.nodes.get(serverId);
+      return node === undefined
+        ? { status: 500, body: { message: "connect ECONNREFUSED", code: "INTERNAL_SERVER_ERROR" } }
+        : ok([
+            {
+              ID: node,
+              Spec: { Role: "manager", Availability: "active" },
+              Status: { State: "ready" },
+            },
+          ]);
+    },
+    "docker.getContainersByAppNameMatch": (_body, url) => {
+      const serverId = url.searchParams.get("serverId");
+      state.readServers.push(serverId);
+      const appName = url.searchParams.get("appName") ?? "";
+      const listed = state.containers.get(serverId) ?? [];
+      return ok(
+        url.searchParams.get("appType") === "docker-compose"
+          ? listed.filter((line) => line.name.startsWith(`${appName}-`))
+          : listed.filter((line) => new RegExp(appName).test(line.name)),
+      );
+    },
+    "compose.one": (_body, url) => {
+      const row = state.composes.get(url.searchParams.get("composeId") ?? "");
+      return row === undefined
+        ? refusal("compose.one", 404, "Service not found")
+        : ok({
+            ...structuredClone(row),
+            environment: {
+              environmentId: row.environmentId,
+              projectId: "p1",
+              project: { projectId: "p1", organizationId: "org-1" },
+            },
+            domains: [],
+          });
+    },
+    "compose.delete": (body) => {
+      const row = state.composes.get(body.composeId);
+      state.composes.delete(body.composeId);
+      return row === undefined ? refusal("compose.delete", 404, "Service not found") : ok(row);
+    },
+    "project.one": () =>
+      ok({
+        projectId: "p1",
+        name: state.projectName,
+        environments: [
+          {
+            environmentId: "e1",
+            name: "production",
+            applications: listOf(state.rows.values(), "applicationId"),
+            compose: listOf(state.composes.values(), "composeId"),
+            postgres: listOf(state.databases.values(), "postgresId"),
+            libsql: state.libsql,
+            mariadb: [],
+            mongo: [],
+            mysql: [],
+            redis: [],
+          },
+        ],
+      }),
+    "network.all": (_body, url) => ok(state.networks.get(url.searchParams.get("serverId")) ?? []),
+    "network.remove": (body) => {
+      for (const [key, rows] of state.networks) {
+        state.networks.set(
+          key,
+          rows.filter((row) => row.networkId !== body.networkId),
+        );
+      }
+      return ok({ networkId: body.networkId });
+    },
+    "certificates.all": () => ok(state.certificates),
     "deployment.queueList": () => state.queue(),
     "docker.getConfig": (_body, url) => {
       state.readServers.push(url.searchParams.get("serverId"));
@@ -181,10 +332,18 @@ const fakeInstance = () => {
           : (state.serverServices.get(serverId) ?? []),
       );
     },
-    "dockerImage.getImages": () =>
-      ok(state.images.map(({ Repository, Tag, ID }) => ({ Repository, Tag, ID }))),
+    "dockerImage.getImages": (_body, url) =>
+      ok(
+        imagesOf(url.searchParams.get("serverId")).map(({ Repository, Tag, ID }) => ({
+          Repository,
+          Tag,
+          ID,
+        })),
+      ),
     "dockerImage.getImageConfig": (_body, url) => {
-      const image = state.images.find((item) => item.ID === url.searchParams.get("imageRef"));
+      const image = imagesOf(url.searchParams.get("serverId")).find(
+        (item) => item.ID === url.searchParams.get("imageRef"),
+      );
       return ok({
         Config: {
           Labels:
@@ -194,10 +353,13 @@ const fakeInstance = () => {
     },
     "dockerImage.removeImage": (body) => {
       const tagged = body.repository !== "<none>";
-      state.images = state.images.filter((item) =>
-        tagged
-          ? !(item.Repository === body.repository && item.Tag === body.tag)
-          : item.ID !== body.id,
+      setImages(
+        body.serverId,
+        imagesOf(body.serverId).filter((item) =>
+          tagged
+            ? !(item.Repository === body.repository && item.Tag === body.tag)
+            : item.ID !== body.id,
+        ),
       );
       return ok(null);
     },
@@ -214,9 +376,26 @@ const ledgerOf = (
 ) => {
   const dir = mkdtempSync(join(tmpdir(), "ledger-"));
   const ledger = createLedger(dir, name, ledgerTarget);
-  ledger.add({ applications: [application], databases, bundles: [BUNDLE] });
+  ledger.add({
+    applications: [application],
+    databases,
+    bundles: [{ bundle: BUNDLE, serverId: application.serverId ?? null }],
+  });
   return { dir, ...ledger };
 };
+
+/** Each image as `<repository>:<id>`. */
+const names = (images: ReadonlyArray<Image>) =>
+  images.map((image) => `${image.Repository}:${image.ID}`);
+
+/** An upload archive whose Dockerfile sets the bundle label `bundle`. */
+const upload = (bundle: string) =>
+  zipFiles([
+    {
+      path: "Dockerfile",
+      content: `FROM scratch\nLABEL run.alchemy.service.bundle="${bundle}"\n`,
+    },
+  ]);
 
 const run = <A, E>(fake: ReturnType<typeof fakeInstance>, effect: Effect.Effect<A, E, any>) =>
   effect.pipe(Effect.provide(fake.layer)) as Effect.Effect<A, E>;
@@ -229,16 +408,21 @@ describe("a fixture ledger", () => {
       target,
       applications: [listed],
       databases: [database],
-      bundles: [BUNDLE],
+      composes: [],
+      bundles: [{ bundle: BUNDLE, serverId: null }],
     });
     // A change replaces the file rather than rewriting it in place.
     const before = statSync(path).ino;
-    add({ bundles: ["d".repeat(64)] });
+    add({ bundles: [{ bundle: "d".repeat(64), serverId: null }] });
     expect(statSync(path).ino).not.toBe(before);
     expect(readdirSync(dir)).toEqual(["service-1.json"]);
     // Nothing new: no write at all.
     writeFileSync(path, "untouched");
-    add({ applications: [listed], databases: [database], bundles: [BUNDLE] });
+    add({
+      applications: [listed],
+      databases: [database],
+      bundles: [{ bundle: BUNDLE, serverId: null }],
+    });
     expect(readFileSync(path, "utf8")).toBe("untouched");
   });
 });
@@ -407,8 +591,6 @@ describe("the cleanup of a fixture ledger", () => {
 });
 
 describe("the cleanup of a fixture ledger's rows on a server", () => {
-  const SERVER = "srv-1";
-  const remote = Effect.succeed({ serverId: SERVER, nodeId: "node-1" });
   const onServer = (fake: ReturnType<typeof fakeInstance>) => {
     fake.state.rows.get("app1")!.serverId = SERVER;
     fake.state.databases.get("pg1")!.serverId = SERVER;
@@ -427,7 +609,9 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
       const fake = fakeInstance();
       onServer(fake);
       const { path, dir } = ledgerOn(SERVER);
-      expect(yield* run(fake, cleanLedgerFor(path, target, remote))).toBe(1);
+      fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "kept" }]);
+      fake.state.serverImages.set(SERVER, startingImages());
+      expect(yield* run(fake, cleanLedgerFor(path, target, remote))).toBe(2);
       expect(fake.state.rows.size).toBe(0);
       expect(fake.state.databases.size).toBe(0);
       expect(fake.state.readServers.length).toBeGreaterThan(0);
@@ -435,15 +619,31 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
       expect(fake.bodies("dockerVolume.removeVolume")).toEqual([
         { volumeName: `${DB_NAME}-data`, serverId: SERVER },
       ]);
-      // Bundles are built on the Dokploy host, so only the bundle's untagged
-      // image goes there; the application's repository is not the host's.
-      expect(fake.state.images.map((image) => `${image.Repository}:${image.ID}`)).toEqual([
-        `${APP_NAME}:sha256:aaa`,
+      // The application built on the server, so its images go there and the
+      // Dokploy host's images of the same names stay.
+      expect(names(fake.state.serverImages.get(SERVER)!)).toEqual([
         "registry.invalid/copy:sha256:aaa",
         "<none>:sha256:ccc",
         "dokploy/dokploy:sha256:ddd",
       ]);
+      expect(names(fake.state.images)).toEqual(names(startingImages()));
+      expect(fake.state.volumes).toContainEqual({ Name: `${DB_NAME}-data` });
       expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("names the ledger, and why nothing follows, when the server lists no volume", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      onServer(fake);
+      // The database's volume was the server's last, or the server cannot be reached.
+      const { path } = ledgerOn(SERVER);
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(error._tag).toBe("LedgerCleanupFailed");
+      expect(error.message).toContain(path);
+      expect(error.message).toContain("may have no volume left");
+      expect(error.message).toContain("cannot reach the server over SSH");
+      expect(readFileSync(path, "utf8")).toContain("pg1");
     }),
   );
 
@@ -509,6 +709,193 @@ describe("the drain of an application", () => {
         run(fake, removeApplication(listed)).pipe(Effect.timeout("1 second")),
       );
       expect(error).toMatchObject({ _tag: "Dokploy.ServiceOwnershipUnclear" });
+    }),
+  );
+});
+
+describe("the writers of a fixture ledger", () => {
+  it.live(
+    "record where each live row runs, so the cleanup finds it there once the rows are gone",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        fake.state.rows.get("app1")!.serverId = SERVER;
+        const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+        const ledger = createLedger(dir, "service-1", target);
+        yield* run(fake, recordUpload(ledger, "app1", yield* upload(BUNDLE)));
+        yield* Effect.promise(() =>
+          recordCreate(
+            ledger,
+            "postgres",
+            Response.json({
+              postgresId: "pg1",
+              appName: DB_NAME,
+              environmentId: "e1",
+              serverId: SERVER,
+            }),
+          ),
+        );
+        expect(JSON.parse(readFileSync(ledger.path, "utf8"))).toMatchObject({
+          applications: [{ applicationId: "app1", serverId: SERVER, buildServerId: null }],
+          databases: [{ databaseId: "pg1", serverId: SERVER }],
+          bundles: [{ bundle: BUNDLE, serverId: SERVER }],
+        });
+        // Both rows are gone, as a destroy or the sweep leaves them, and each
+        // Docker holds a volume and images of the same names.
+        fake.state.rows.clear();
+        fake.state.databases.clear();
+        fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "kept" }]);
+        fake.state.serverImages.set(SERVER, startingImages());
+        yield* run(fake, cleanLedgerFor(ledger.path, target, remote));
+        expect(fake.state.serverVolumes.get(SERVER)).toEqual([{ Name: "kept" }]);
+        expect(fake.state.volumes).toContainEqual({ Name: `${DB_NAME}-data` });
+        expect(names(fake.state.serverImages.get(SERVER)!)).toEqual([
+          "registry.invalid/copy:sha256:aaa",
+          "<none>:sha256:ccc",
+          "dokploy/dokploy:sha256:ddd",
+        ]);
+        expect(names(fake.state.images)).toEqual(names(startingImages()));
+        expect(readdirSync(dir)).toEqual([]);
+      }),
+  );
+
+  it.live("record the Dokploy host only from an explicit null", () =>
+    Effect.gen(function* () {
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "service-1", target);
+      const create = (row: Record<string, unknown>) =>
+        Effect.promise(() =>
+          recordCreate(ledger, "postgres", Response.json(row)).then(
+            () => "recorded",
+            () => "refused",
+          ),
+        );
+      const local = { postgresId: "pg1", appName: DB_NAME, environmentId: "e1", serverId: null };
+      expect(yield* create(local)).toBe("recorded");
+      expect(yield* create({ ...local, postgresId: "pg2", serverId: undefined })).toBe("refused");
+      expect(yield* create({ ...local, postgresId: "pg3", serverId: "" })).toBe("refused");
+      const file = JSON.parse(readFileSync(ledger.path, "utf8"));
+      expect(file.databases).toEqual([
+        expect.objectContaining({ databaseId: "pg1", serverId: null }),
+      ]);
+    }),
+  );
+});
+
+describe("the images of a fixture ledger", () => {
+  it.live("keeps the ledger until every server its bundles were built on is clean", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const { path, dir, add } = ledgerOf("service-1", target, []);
+      add({ bundles: [{ bundle: BUNDLE, serverId: SERVER }] });
+      // The server's image list answers empty, as Dokploy answers an SSH failure.
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", cause: "ImageListEmpty" });
+      expect(readdirSync(dir)).toEqual(["service-1.json"]);
+      // The Dokploy host was cleaned all the same.
+      expect(names(fake.state.images)).toEqual([
+        "registry.invalid/copy:sha256:aaa",
+        "<none>:sha256:ccc",
+        "dokploy/dokploy:sha256:ddd",
+      ]);
+      fake.state.serverImages.set(SERVER, startingImages());
+      yield* run(fake, cleanLedgerFor(path, target, remote));
+      // The application builds on the host, so only the server's bundle image goes there.
+      expect(names(fake.state.serverImages.get(SERVER)!)).toEqual([
+        `${APP_NAME}:sha256:aaa`,
+        "registry.invalid/copy:sha256:aaa",
+        "<none>:sha256:ccc",
+        "dokploy/dokploy:sha256:ddd",
+      ]);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+});
+
+describe("the cleanup of a recorded Compose", () => {
+  const entry = (serverId: string | null, appName = COMPOSE_NAME): LedgerCompose => ({
+    composeId: "c1",
+    appName,
+    environmentId: "e1",
+    serverId,
+  });
+  const ledgerWith = (compose: LedgerCompose) => {
+    const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+    const ledger = createLedger(dir, "sweep-1", target);
+    ledger.add({ composes: [compose] });
+    return { dir, path: ledger.path };
+  };
+  const container = {
+    containerId: "f1f1f1f1f1f1",
+    name: `${COMPOSE_NAME}-web-1`,
+    state: "running",
+  };
+
+  it.effect("keeps the record of a deleted Compose until its containers are shown gone", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      // The row is gone, but a container of the project still runs.
+      fake.state.containers.set(null, [PANEL_CONTAINER, container]);
+      const { dir, path } = ledgerWith(entry(null));
+      const fiber = yield* Effect.forkChild(Effect.flip(run(fake, cleanLedgerFor(path, target))));
+      while (fake.count("docker.getContainersByAppNameMatch") === 0) {
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      // Each retry waits two seconds after a read answers, so time moves in steps.
+      for (let step = 0; step <= 30; step++) {
+        yield* TestClock.adjust("2 seconds");
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      expect(yield* Fiber.join(fiber)).toMatchObject({
+        _tag: "LedgerCleanupFailed",
+        cause: "ComposeContainersLeft",
+      });
+      expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+      fake.state.containers.set(null, [PANEL_CONTAINER]);
+      yield* run(fake, cleanLedgerFor(path, target));
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("deletes a Compose on a server only while its app name carries Dokploy's suffix", () =>
+    Effect.gen(function* () {
+      for (const [appName, deleted] of [
+        ["alchemy-test-stack", false],
+        [COMPOSE_NAME, true],
+      ] as const) {
+        const fake = fakeInstance();
+        fake.state.composes.set("c1", composeRow({ composeId: "c1", appName, serverId: SERVER }));
+        const { path } = ledgerWith(entry(SERVER, appName));
+        const exit = yield* Effect.exit(run(fake, cleanLedgerFor(path, target, remote)));
+        expect(fake.count("compose.delete")).toBe(deleted ? 1 : 0);
+        if (deleted) {
+          expect(Exit.isSuccess(exit)).toBe(true);
+          // Its containers were shown gone on the server, between reads of its node.
+          expect(fake.count("cluster.getNodes")).toBe(2);
+          expect(new Set(fake.state.readServers)).toEqual(new Set([SERVER]));
+        } else {
+          expect(String(exit)).toContain("lacks the suffix Dokploy generates");
+        }
+      }
+    }),
+  );
+});
+
+describe("the removal of an application", () => {
+  it.live("refuses one that moved to another server while its jobs drained", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      let polls = 0;
+      fake.state.queue = () => {
+        polls += 1;
+        if (polls > 1) return ok([]);
+        // While its job runs, the row is moved to a server.
+        fake.state.rows.get("app1")!.serverId = SERVER;
+        return ok([{ id: "1", state: "active", data: { applicationId: "app1" } }]);
+      };
+      const error = yield* Effect.flip(run(fake, removeApplication(listed)));
+      expect(error).toMatchObject({ _tag: "RowMoved", row: "app1", recorded: null, live: SERVER });
+      expect(fake.count("application.delete")).toBe(0);
     }),
   );
 });
