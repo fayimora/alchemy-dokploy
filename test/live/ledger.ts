@@ -1527,6 +1527,28 @@ export const recordCreate = async (
   });
 };
 /**
+ * Record in `open` the Compose a `compose.create` answer made, where its
+ * row says it runs, before the answer reaches the provider and so before
+ * its first deploy.
+ */
+export const recordComposeCreate = async (open: FixtureLedger, response: Response) => {
+  if (!response.ok) return;
+  const row = (await response.clone().json()) as Record<string, unknown>;
+  const { composeId, appName, environmentId } = row;
+  if (typeof composeId !== "string" || typeof appName !== "string") return;
+  open.add({
+    composes: [
+      {
+        composeId,
+        appName,
+        environmentId: String(environmentId),
+        serverId: liveServer(composeId, row.serverId ?? null),
+      },
+    ],
+  });
+};
+
+/**
  * Note in `projects` the default environment of each project a
  * `project.create` answer made, by environment id, so an application
  * created in it can be recorded with its project.
