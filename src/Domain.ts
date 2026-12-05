@@ -847,10 +847,13 @@ const siblingsInFile = (
  * the other routes after a failed read of it (`loadOrCreateConfigRemote`
  * in `P/utils/traefik/application.ts`), and removes it whole when its own
  * delete then leaves no router (`deleteDomain` in
- * `P/utils/traefik/domain.ts`). After a write, a domain missing is kept
- * only while a fresh listing still has an enabled domain, other than
- * `ownId`, with one of its routers: one deleted or disabled meanwhile, by
- * another deploy or in the dashboard, has no routers to keep.
+ * `P/utils/traefik/domain.ts`). On a router missing the rows are listed
+ * once more. Before a write, the check is then made again with the
+ * domains that listing requires, which are returned. After a write, a
+ * domain missing is kept only while that listing still has an enabled
+ * domain, other than `ownId`, with one of its routers. Either way one
+ * deleted or disabled meanwhile, by another deploy or in the dashboard,
+ * has no routers to keep.
  */
 const requireSiblings = Effect.fn(function* (
   application: ApplicationApi.ApplicationServer,
@@ -862,15 +865,20 @@ const requireSiblings = Effect.fn(function* (
 ) {
   const { applicationId, appName } = application;
   const has = routersIn(text);
-  let lost = expected.filter(
-    (sibling) => has === undefined || !sibling.routers.every((name) => has.has(name)),
-  );
-  if (lost.length > 0 && written) {
-    const fresh = requiredSiblings(appName, ownId, yield* DomainApi.byApplicationId(applicationId));
+  const missing = (siblings: ReadonlyArray<DomainSiblingRoute>) =>
+    siblings.filter(
+      (sibling) => has === undefined || !sibling.routers.every((name) => has.has(name)),
+    );
+  let lost = missing(expected);
+  if (lost.length === 0) return expected;
+  const fresh = requiredSiblings(appName, ownId, yield* DomainApi.byApplicationId(applicationId));
+  if (written) {
     const enabled = new Set(fresh.flatMap((sibling) => sibling.routers));
     lost = lost.filter((sibling) => sibling.routers.some((name) => enabled.has(name)));
+  } else {
+    lost = missing(fresh);
   }
-  if (lost.length === 0) return;
+  if (lost.length === 0) return written ? expected : fresh;
   return yield* new DomainRoutesLost({
     applicationId,
     serverId,
@@ -882,10 +890,11 @@ const requireSiblings = Effect.fn(function* (
 /**
  * The other domains whose routers the route file must keep through a
  * write or delete of the domain `own` on a remote server: the enabled
- * ones `others` lists, and those the file read before it holds
- * ({@link siblingsInFile}). Fails with {@link DomainServerUnreachable} when
- * the file could not be read, and with {@link DomainRoutesLost}, before
- * anything is sent, when it lacks a router of a listed one.
+ * ones `others` lists, or a fresh listing when the file lacks a router of
+ * one, and those the file read before it holds ({@link siblingsInFile}).
+ * Fails with {@link DomainServerUnreachable} when the file could not be
+ * read, and with {@link DomainRoutesLost}, before anything is sent, when
+ * it lacks a router of a domain the fresh listing has enabled.
  */
 const routeFileKeeping = Effect.fn(function* (
   application: ApplicationApi.ApplicationServer,
@@ -895,9 +904,15 @@ const routeFileKeeping = Effect.fn(function* (
   others: ReadonlyArray<DomainApi.DomainRoute>,
 ) {
   const { appName } = application;
-  const listed = requiredSiblings(appName, own.domainId, others);
   const before = yield* routeFileBefore(application, placement, host);
-  yield* requireSiblings(application, placement.serverId, own.domainId, before, listed, false);
+  const listed = yield* requireSiblings(
+    application,
+    placement.serverId,
+    own.domainId,
+    before,
+    requiredSiblings(appName, own.domainId, others),
+    false,
+  );
   return [...listed, ...siblingsInFile(before, appName, own.uniqueConfigKey, listed)];
 });
 

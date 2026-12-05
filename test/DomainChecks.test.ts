@@ -1427,6 +1427,20 @@ describe("Domain on a remote server", () => {
         }),
     );
 
+    it.effect("deletes once a fresh listing has the domain the file lacks disabled", () =>
+      Effect.gen(function* () {
+        let count = 0;
+        // Disabled after the first listing, before the file was read.
+        const fake = remoteInstance([routeFile(own), null], {
+          "domain.byApplicationId": () => listed({ enabled: ++count === 1 }),
+          "domain.delete": ok(row()),
+        });
+        yield* destroy(remoteOutput).pipe(provide(fake));
+        expect(count).toBe(2);
+        expect(fake.count("domain.delete")).toBe(1);
+      }),
+    );
+
     it.effect("keeps the routes to keep with the attempt when a create's answer is lost", () =>
       Effect.gen(function* () {
         const siblingOnly = ok([
