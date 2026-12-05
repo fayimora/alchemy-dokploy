@@ -1199,11 +1199,168 @@ describe("Server install", () => {
       // Nor while its nodes cannot be read.
       fake.hosts.set(ADDRESS, { ...readyHost(), network: false });
       once("cluster.getNodes", () => refusal("cluster.getNodes", 400, "connect failed"));
-      yield* Effect.flip(stack.deploy(install()));
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRefused", reason: "swarm-unknown" });
       expect(setups()).toBe(0);
       // One ready, active manager missing only the network is set up.
       yield* stack.deploy(install());
       expect(setups()).toBe(1);
+    }),
+  );
+
+  test.provider(
+    "sends none to Docker whose Swarm Dokploy's check misses, when it has nodes",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        // A user with passwordless sudo outside the docker group: Dokploy's
+        // check runs `docker info` without sudo and reports no Swarm, while
+        // the script, run with sudo, would find a Swarm of two.
+        fake.hosts.set(ADDRESS, { ...bareHost(), docker: true, nodes: [node("a"), node("b")] });
+        const error = yield* Effect.flip(stack.deploy(install({ username: "deploy" })));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRefused", reason: "swarm" });
+        expect(setups()).toBe(0);
+      }),
+  );
+
+  for (const swarm of [false, true]) {
+    test.provider(
+      `sends none to Docker whose nodes cannot be read, with a Swarm reported ${swarm ? "active" : "absent"}`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          // Docker with no Swarm, or an inactive one, which Dokploy's check
+          // reports active since it matches `active` in `inactive`.
+          fake.hosts.set(ADDRESS, { ...bareHost(), docker: true, swarm });
+          once("cluster.getNodes", () =>
+            refusal("cluster.getNodes", 400, "This node is not a swarm manager."),
+          );
+          const error = yield* Effect.flip(stack.deploy(install()));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ServerSetupRefused",
+            reason: "swarm-unknown",
+          });
+          expect(error.message).toContain("Docker is installed");
+          expect(error.message).toContain('deploy with setup: "verify"');
+          expect(setups()).toBe(0);
+          expect((yield* recorded(stack))!.attr.setupSent).toBeUndefined();
+        }),
+    );
+  }
+
+  test.provider("waits on its own running setup in a retry with setup verify", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      once("server.setup", (_body, _url, real) => {
+        real();
+        fake.setupRows.set("server1", [{ deploymentId: "ours", status: "running" }]);
+        return lost;
+      });
+      for (const props of [{ setup: "install" as const }, {}]) {
+        const error = yield* Effect.flip(stack.deploy(declare(props)));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRunning", deploymentId: "ours" });
+        expect((yield* recorded(stack))!.attr.nodeId).toBeUndefined();
+      }
+      fake.setupRows.set("server1", [{ deploymentId: "ours", status: "done" }]);
+      expect(yield* stack.deploy(declare())).toMatchObject({ nodeId: "node-1" });
+      expect(setups()).toBe(1);
+    }),
+  );
+
+  for (const mode of ["install", "verify"] as const) {
+    test.provider(`lists the setup rows before a host read that can fail, with ${mode}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        once("server.create", (_body, _url, real) => {
+          const reply = real();
+          fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "running" }]);
+          return reply;
+        });
+        once("cluster.getNodes", () => refusal("cluster.getNodes", 400, "node unavailable"));
+        const error = yield* Effect.flip(stack.deploy(declare({ setup: mode })));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRunning", deploymentId: "theirs" });
+        expect((yield* recorded(stack))!.attr.setupSent).toBe(true);
+        expect(fake.count("cluster.getNodes")).toBe(0);
+        expect(setups()).toBe(0);
+      }),
+    );
+  }
+
+  for (const status of ["error", "cancelled"] as const) {
+    test.provider(`fails when its own setup ends ${status}, though the host passes`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.hosts.set(ADDRESS, bareHost());
+        once("server.setup", (_body, _url, real) => {
+          const reply = real();
+          fake.setupRows.set("server1", [{ deploymentId: "ours", status }]);
+          return reply;
+        });
+        for (const props of [{ setup: "install" as const }, {}]) {
+          const error = yield* Effect.flip(stack.deploy(declare(props)));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ServerSetupFailed",
+            deploymentId: "ours",
+            setupStatus: status,
+          });
+          expect(error).not.toHaveProperty("reason");
+          expect(error.message).toContain("deployment ours");
+          expect((yield* recorded(stack))!.attr).toMatchObject({ setupSent: true });
+        }
+        expect(setups()).toBe(1);
+        expect(fake.count("server.setupLog")).toBe(0);
+        // A later setup run in the dashboard that ends done lets the host be checked.
+        fake.setupRows.get("server1")!.unshift({ deploymentId: "theirs", status: "done" });
+        expect(yield* stack.deploy(install())).toMatchObject({ nodeId: "node-1" });
+        expect(setups()).toBe(1);
+      }),
+    );
+  }
+
+  test.provider("lists the setup rows again before the send, after the host's reads", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, { ...readyHost(), network: false });
+      // Another writer's setup ends while the provider reads the Swarm.
+      once("cluster.getNodes", (_body, _url, real) => {
+        fake.hosts.set(ADDRESS, readyHost());
+        fake.setupRows.set("server1", [{ deploymentId: "theirs", status: "done" }]);
+        return real();
+      });
+      expect(yield* stack.deploy(install())).toMatchObject({ nodeId: "node-1" });
+      expect(setups()).toBe(0);
+      expect(fake.setupRows.get("server1")).toHaveLength(1);
+    }),
+  );
+
+  test.provider("sends none when the last list of servers leaves the server out", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      once("deployment.allByServer", (_body, _url, real) => {
+        once("server.all", () => ok([]));
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRefused", reason: "unlisted" });
+      expect(setups()).toBe(0);
+    }),
+  );
+
+  test.provider("sends none once the API key no longer sees every server", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      fake.addServer("shared", { ipAddress: ADDRESS });
+      once("deployment.allByServer", (_body, _url, real) => {
+        fake.serviceState.role = "member";
+        fake.hidden.add("shared");
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(install()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ReferenceInventoryIncomplete" });
+      expect(setups()).toBe(0);
     }),
   );
 

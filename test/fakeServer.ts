@@ -79,7 +79,7 @@ export interface HostRecord {
 /** A server's setup row, as `deployment.allByServer` lists it. */
 export interface SetupRow {
   deploymentId: string;
-  status: "running" | "done" | "error";
+  status: "running" | "done" | "error" | "cancelled";
 }
 
 /** Traefik's container, as Dokploy's setup starts it. */
