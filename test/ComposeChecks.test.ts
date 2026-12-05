@@ -164,7 +164,6 @@ const live = (change: Partial<ComposeDetail> = {}): ComposeDetail => ({
 
 describe("checkRow", () => {
   for (const [field, change] of [
-    ["serverId", { serverId: "srv1" }],
     ["composeType", { composeType: "stack" }],
     ["sourceType", { sourceType: "git" }],
     ["command", { command: "up" }],
@@ -186,6 +185,10 @@ describe("checkRow", () => {
 
   it.effect("accepts a .env that is off when the env write turns it on", () =>
     checkRow(live({ createEnvFile: false }), true),
+  );
+
+  it.effect("leaves where the row runs to the placement checks", () =>
+    checkRow(live({ serverId: "srv1" }), false),
   );
 });
 
@@ -259,6 +262,7 @@ describe("planDomains", () => {
 const intent: Intent = {
   marker: "marker",
   environmentId: "e1",
+  serverId: null,
   stamp,
   file: Redacted.make(FILE),
   env: Redacted.make(`TOKEN='${ENV_CANARY}'`),
@@ -314,4 +318,27 @@ describe("checkIntent", () => {
       }),
     );
   }
+
+  it.effect("fails when the row runs on another server than the deploy's", () =>
+    Effect.gen(function* () {
+      const moved = yield* Effect.flip(
+        checkIntent(live({ serverId: "srv2" }), [row()], intent, "send"),
+      );
+      expect(moved).toMatchObject({
+        _tag: "Dokploy.ComposeNotOnServer",
+        serverId: null,
+        live: "srv2",
+      });
+      const back = yield* Effect.flip(
+        checkIntent(live(), [row()], { ...intent, serverId: "srv1" }, "success"),
+      );
+      expect(back).toMatchObject({ _tag: "Dokploy.ComposeNotOnServer", serverId: "srv1" });
+      yield* checkIntent(
+        live({ serverId: "srv1" }),
+        [row()],
+        { ...intent, serverId: "srv1" },
+        "send",
+      );
+    }),
+  );
 });

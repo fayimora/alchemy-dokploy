@@ -20,6 +20,14 @@ export { lost, type Intercept };
 // whose resulting config changed, giving each container the project,
 // service and owner labels and the Traefik labels the HTTPS probe saw for
 // the enabled domains. Every request is recorded.
+//
+// A row with a `serverId` runs on that server, which a test adds with
+// `addServer`: its deploys run there and its Docker reads answer from
+// there, as Dokploy reads a server's Docker over SSH. A server that is
+// `up: false` answers every Docker read as Dokploy answers one it cannot
+// reach, empty, and `cluster.getNodes` with a 500; a deploy there ends
+// `error`, and a delete removes the row and leaves the containers
+// (`probes/fixtures/remote/main/compose.delete.ssh-cut.json`).
 
 export const ENVIRONMENT_ID = "e1";
 export const PROJECT_ID = "p1";
@@ -59,6 +67,21 @@ export interface FakeContainer {
   mounts: Array<{ Type: string; Source?: string; Name?: string; Destination: string }>;
   /** What the container was made from: its service node, the env and its routes. */
   config: unknown;
+  /** The remote server it runs on, or `null` on the Dokploy server. */
+  serverId: string | null;
+}
+
+/** A remote server: what `server.one` answers, and its Docker. */
+export interface FakeServer {
+  /** Whether Dokploy reaches it over SSH. */
+  up: boolean;
+  /** Its Swarm nodes by id; each is a ready, active manager. */
+  nodes: Array<string>;
+  serverStatus: string;
+  serverType: string;
+  sshKeyId: string | null;
+  /** Whether its Docker lists the `dokploy-traefik` container Dokploy's setup starts. */
+  traefik: boolean;
 }
 
 export interface DeploymentRecord {
@@ -226,11 +249,21 @@ const DOKPLOY_CONTAINER = {
   state: "running",
 };
 
+/** The Traefik container Dokploy's setup starts on a remote server. */
+const TRAEFIK_CONTAINER = {
+  containerId: "7a7a7a7a7a7a",
+  name: "dokploy-traefik",
+  state: "running",
+};
+
+const EMPTY: Reply = { status: 200, body: "", contentType: "application/json" };
+
 export const fakeCompose = (routes: Record<string, Route> = {}) => {
   const rows = new Map<string, ComposeRow>();
   const domains = new Map<string, DomainRecord>();
   const deployments: Array<DeploymentRecord> = [];
   const containers = new Map<string, FakeContainer>();
+  const servers = new Map<string, FakeServer>();
   /** Deploy jobs not yet ended, oldest first. */
   const queue: Array<QueuedJob> = [];
   const intercepts: Record<string, Intercept> = {};
@@ -263,8 +296,14 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
 
   const projectOf = (row: ComposeRow) =>
     [...containers.values()].filter(
-      (container) => container.labels["com.docker.compose.project"] === row.appName,
+      (container) =>
+        container.labels["com.docker.compose.project"] === row.appName &&
+        container.serverId === (row.serverId ?? null),
     );
+
+  /** Whether Dokploy reaches the Docker that `serverId` names: the host's for `null`. */
+  const reachable = (serverId: string | null) =>
+    serverId === null || servers.get(serverId)?.up === true;
 
   const detail = (row: ComposeRow) => ({
     ...structuredClone(row),
@@ -282,6 +321,10 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
   /** Run the row's file as `docker compose up -d --remove-orphans` would, ending `deployment`. */
   const run = (row: ComposeRow, deployment: DeploymentRecord) => {
     deployment.status = "done";
+    if (!reachable(row.serverId ?? null)) {
+      deployment.status = "error";
+      return;
+    }
     let file: any;
     try {
       file = parse(row.composeFile);
@@ -365,6 +408,7 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
           "dokploy.application.id": row.composeId,
         },
         config,
+        serverId: row.serverId ?? null,
       });
     }
   };
@@ -428,6 +472,7 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
         environmentId: body.environmentId,
         sourceType: body.sourceType,
         composeType: body.composeType,
+        serverId: body.serverId ?? null,
       });
       rows.set(composeId, row);
       return ok(detail(row));
@@ -473,7 +518,10 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
       for (const domain of domains.values()) {
         if (domain.composeId === body.composeId) domains.delete(domain.domainId);
       }
-      for (const container of projectOf(row)) containers.delete(container.id);
+      // Dokploy deletes the row first and hides a failed take-down.
+      if (reachable(row.serverId ?? null)) {
+        for (const container of projectOf(row)) containers.delete(container.id);
+      }
       return ok(detail(row));
     },
     "deployment.allByCompose": (_body, url) => {
@@ -512,20 +560,38 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
       return ok(answer);
     },
     "docker.getContainersByAppNameMatch": (_body, url) => {
-      if (state.dockerFails) return ok([]);
+      const serverId = url.searchParams.get("serverId");
+      if (serverId !== null && !servers.has(serverId)) {
+        return refusal("docker.getContainersByAppNameMatch", 404, "Server not found");
+      }
+      if (state.dockerFails || !reachable(serverId)) return ok([]);
+      const here = [...containers.values()].filter((container) => container.serverId === serverId);
       const appName = url.searchParams.get("appName") ?? "";
-      if (appName === ".") return ok([DOKPLOY_CONTAINER, ...listing([...containers.values()])]);
+      if (appName === ".") {
+        const own =
+          serverId === null
+            ? [DOKPLOY_CONTAINER]
+            : servers.get(serverId)!.traefik
+              ? [TRAEFIK_CONTAINER]
+              : [];
+        return ok([...own, ...listing(here)]);
+      }
       return ok(
         listing(
-          [...containers.values()].filter(
-            (container) => container.labels["com.docker.compose.project"] === appName,
-          ),
+          here.filter((container) => container.labels["com.docker.compose.project"] === appName),
         ),
       );
     },
     "docker.getConfig": (_body, url) => {
+      const serverId = url.searchParams.get("serverId");
+      if (serverId !== null && !servers.has(serverId)) {
+        return refusal("docker.getConfig", 404, "Server not found");
+      }
       const asked = url.searchParams.get("containerId") ?? "";
-      const container = [...containers.values()].find((item) => item.id.startsWith(asked));
+      const container = [...containers.values()].find(
+        (item) => item.id.startsWith(asked) && item.serverId === serverId,
+      );
+      if (!reachable(serverId)) return EMPTY;
       if (container === undefined || state.dockerFails) return ok({});
       return ok({
         Id: container.id,
@@ -578,6 +644,41 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
     "schedule.list": idsOf(dependents.schedules, "scheduleId"),
     "volumeBackups.list": idsOf(dependents.volumeBackups, "volumeBackupId"),
     "patch.byEntityId": idsOf(dependents.patches, "patchId"),
+    "server.one": (_body, url) => {
+      const serverId = url.searchParams.get("serverId") ?? "";
+      const server = servers.get(serverId);
+      if (server === undefined) return refusal("server.one", 404, "Server not found");
+      return ok({
+        serverId,
+        name: `alchemy-test-${serverId}`,
+        description: null,
+        ipAddress: "192.0.2.10",
+        port: 22,
+        username: "root",
+        sshKeyId: server.sshKeyId,
+        serverType: server.serverType,
+        serverStatus: server.serverStatus,
+        enableDockerCleanup: false,
+        command: "",
+      });
+    },
+    "cluster.getNodes": (_body, url) => {
+      const server = servers.get(url.searchParams.get("serverId") ?? "");
+      if (server === undefined) return refusal("cluster.getNodes", 404, "Server not found");
+      if (!server.up) {
+        return {
+          status: 500,
+          body: { message: "Timed out while waiting for handshake", code: "INTERNAL_SERVER_ERROR" },
+        };
+      }
+      return ok(
+        server.nodes.map((ID) => ({
+          ID,
+          Spec: { Role: "manager", Availability: "active" },
+          Status: { State: "ready" },
+        })),
+      );
+    },
     "swarm.getNodes": () =>
       ok(
         state.nodes === undefined
@@ -623,10 +724,15 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
       ]),
   };
 
+  /** Every Docker and node read, with the server it asked, `null` for the Dokploy server. */
+  const asked: Array<{ readonly procedure: string; readonly serverId: string | null }> = [];
   const wired = Object.fromEntries(
     Object.entries(real).map(([procedure, answer]) => [
       procedure,
       (body: any, url: URL) => {
+        if (/^(docker|cluster|swarm)\./.test(procedure)) {
+          asked.push({ procedure, serverId: url.searchParams.get("serverId") });
+        }
         const intercept = intercepts[procedure];
         return intercept === undefined
           ? answer(body, url)
@@ -650,6 +756,8 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
     domains.clear();
     deployments.length = 0;
     containers.clear();
+    servers.clear();
+    asked.length = 0;
     queue.length = 0;
     answered.length = 0;
     for (const map of Object.values(dependents)) map.clear();
@@ -673,12 +781,29 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
     [...containers.values()].filter(
       (container) => container.labels["com.docker.compose.project"] === row.appName,
     );
+  /** Add a reachable deploy server with one Swarm node, `change` applied. */
+  const addServer = (serverId: string, change: Partial<FakeServer> = {}) => {
+    const server: FakeServer = {
+      up: true,
+      nodes: ["node-remote"],
+      serverStatus: "active",
+      serverType: "deploy",
+      sshKeyId: "k1",
+      traefik: true,
+      ...change,
+    };
+    servers.set(serverId, server);
+    return server;
+  };
   return {
     ...fake,
     rows,
     domains,
     deployments,
     containers,
+    servers,
+    addServer,
+    asked,
     queue,
     answered,
     dependents,
