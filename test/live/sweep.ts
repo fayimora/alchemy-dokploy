@@ -1,0 +1,325 @@
+import { rmSync } from "node:fs";
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { Clock, Data, Effect, Schedule, Schema } from "effect";
+import * as DatabaseApi from "../../src/api/database.ts";
+import * as DockerApi from "../../src/api/docker.ts";
+import * as NetworkApi from "../../src/api/network.ts";
+import { decodeResponse, query, whenNotFound } from "../../src/api/operation.ts";
+import * as ProjectApi from "../../src/api/project.ts";
+import { served } from "../../src/internal/CertificateChain.ts";
+import {
+  createLedger,
+  type LedgerTarget,
+  placementOf,
+  recordedPlacements,
+  removeApplication,
+  removeSweptCompose,
+  removeSweptDatabase,
+  type RemoteLookup,
+  RowMoved,
+} from "./ledger.ts";
+import { isTestCertificate, isTestName } from "./testRows.ts";
+
+// The part of the sweep of leftovers that removes the workloads of test
+// projects and the test networks, and the checks it makes first: every
+// row it would remove, and every test certificate, is placed on the
+// Dokploy host or the remote test server, and matches where a fixture
+// ledger recorded it, before anything is written.
+
+/** A test project holds a workload the sweep cannot remove. Nothing was removed. */
+export class UnsupportedWorkload extends Data.TaggedError("UnsupportedWorkload")<{
+  readonly projectId: string;
+  /** The list `project.one` names it in, such as `libsql`. */
+  readonly kind: string;
+  readonly id: string;
+  readonly serverId: string | null;
+}> {
+  override get message() {
+    const where = this.serverId === null ? "the Dokploy host" : `server ${this.serverId}`;
+    return `The test project ${this.projectId} holds the ${this.kind} row ${this.id} on ${where}, which the sweep cannot remove, so nothing was removed. Removing the project would delete the row and leave its service running. Remove it by hand.`;
+  }
+}
+
+/** Dokploy listed a network of another server than the one asked for. Nothing was removed. */
+export class NetworkListingMisplaced extends Data.TaggedError("NetworkListingMisplaced")<{
+  readonly networkId: string;
+  readonly asked: string;
+  readonly listed: string | null;
+}> {
+  override get message() {
+    return `Dokploy listed the network ${this.networkId} for server ${this.asked}, but it is on ${this.listed === null ? "the Dokploy host" : `server ${this.listed}`}, so nothing was removed.`;
+  }
+}
+
+/** The server a row runs on, as `project.one` lists it (`serviceColumns`, v0.31.4). */
+const ServerColumn = { appName: Schema.String, serverId: Schema.NullOr(Schema.String) };
+
+const SweptApplication = Schema.Struct({ applicationId: Schema.String, ...ServerColumn });
+
+const sweptDatabase = (engine: DatabaseApi.Engine) =>
+  Schema.Struct({ databaseId: Schema.String, ...ServerColumn }).pipe(
+    Schema.encodeKeys({ databaseId: DatabaseApi.ID_FIELDS[engine] }),
+  );
+
+const SweptCompose = Schema.Struct({ composeId: Schema.String, ...ServerColumn });
+
+/** A workload row of a test project, with its environment. */
+interface Row {
+  readonly environmentId: string;
+  readonly appName: string;
+  readonly serverId: string | null;
+}
+
+/** The workloads of the test projects, by kind. */
+interface Inventory {
+  readonly applications: ReadonlyArray<Row & { readonly applicationId: string }>;
+  readonly databases: ReadonlyArray<
+    Row & { readonly engine: DatabaseApi.Engine; readonly databaseId: string }
+  >;
+  readonly composes: ReadonlyArray<Row & { readonly composeId: string }>;
+}
+
+const isEngine = (kind: string): kind is DatabaseApi.Engine =>
+  (DatabaseApi.ENGINES as ReadonlyArray<string>).includes(kind);
+
+/** Whether a list in `project.one`'s environment holds workload rows: each has an app name and a server column. */
+const isWorkloadList = (value: unknown): value is ReadonlyArray<Record<string, unknown>> =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  value.every(
+    (item) => typeof item === "object" && item !== null && "appName" in item && "serverId" in item,
+  );
+
+/**
+ * Every workload of the project `projectId`, of every kind `project.one`
+ * lists (`findProjectById` in `services/project.ts`, v0.31.4). A kind the
+ * sweep cannot remove, such as libSQL, fails with {@link UnsupportedWorkload}
+ * naming the row. A project gone meanwhile holds nothing.
+ */
+const inventoryOf = (projectId: string) =>
+  Effect.gen(function* () {
+    const project = yield* Dokploy.project.getProject({ projectId }).pipe(
+      query(
+        "project.one",
+        Schema.Struct({
+          environments: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+        }),
+        whenNotFound(/^Project not found$/, () => new ProjectApi.ProjectNotFound({ projectId })),
+      ),
+      Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.succeed({ environments: [] })),
+    );
+    const inventory = { applications: [], databases: [], composes: [] } as {
+      -readonly [K in keyof Inventory]: Array<Inventory[K][number]>;
+    };
+    for (const environment of project.environments) {
+      const environmentId = String(environment.environmentId);
+      for (const [kind, list] of Object.entries(environment)) {
+        if (!isWorkloadList(list)) continue;
+        if (kind === "applications") {
+          const rows = yield* decodeResponse("project.one", Schema.Array(SweptApplication))(list);
+          inventory.applications.push(...rows.map((row) => ({ ...row, environmentId })));
+        } else if (kind === "compose") {
+          const rows = yield* decodeResponse("project.one", Schema.Array(SweptCompose))(list);
+          inventory.composes.push(...rows.map((row) => ({ ...row, environmentId })));
+        } else if (isEngine(kind)) {
+          const rows = yield* decodeResponse(
+            "project.one",
+            Schema.Array(sweptDatabase(kind)),
+          )(list);
+          inventory.databases.push(...rows.map((row) => ({ ...row, engine: kind, environmentId })));
+        } else {
+          const row = list[0]!;
+          return yield* new UnsupportedWorkload({
+            projectId,
+            kind,
+            id: String(row[`${kind}Id`] ?? row.appName),
+            serverId: typeof row.serverId === "string" ? row.serverId : null,
+          });
+        }
+      }
+    }
+    return inventory as Inventory;
+  });
+
+/** A row with the Docker it runs on. */
+export interface Placed<A> {
+  readonly row: A;
+  readonly placement: DockerApi.Placement;
+}
+
+/** What the sweep removes, each where it runs, checked before anything is written. */
+export interface SweepPlan {
+  readonly applications: ReadonlyArray<Placed<Inventory["applications"][number]>>;
+  readonly databases: ReadonlyArray<Placed<Inventory["databases"][number]>>;
+  readonly composes: ReadonlyArray<Placed<Inventory["composes"][number]>>;
+  /** The test networks on the Dokploy host, and on the remote test server when it passes its guard. */
+  readonly networks: ReadonlyArray<NetworkApi.NetworkRow>;
+  /** The test certificates whose server was checked, by id. */
+  readonly certificates: ReadonlySet<string>;
+}
+
+/**
+ * The test networks: the Dokploy host's, which `network.all` lists when
+ * asked for no server, and, when the remote test server passes its guard,
+ * that server's, which it lists only when asked by id (`routers/network.ts`,
+ * v0.31.4). A network listed for the server must be on it, or the plan
+ * fails with {@link NetworkListingMisplaced}.
+ */
+const testNetworks = (remote: RemoteLookup) =>
+  Effect.gen(function* () {
+    const local = yield* NetworkApi.all();
+    const server = yield* Effect.option(remote);
+    if (server._tag === "None") return local.filter((row) => isTestName(row.name));
+    const { serverId } = server.value;
+    const listed = yield* Dokploy.network
+      .listNetworks({ serverId })
+      .pipe(query("network.all", Schema.Array(NetworkApi.NetworkRow)));
+    const misplaced = listed.find((row) => row.serverId !== serverId);
+    if (misplaced !== undefined) {
+      return yield* new NetworkListingMisplaced({
+        networkId: misplaced.networkId,
+        asked: serverId,
+        listed: misplaced.serverId,
+      });
+    }
+    return [...local, ...listed].filter((row) => isTestName(row.name));
+  });
+
+/**
+ * Plan the sweep of the test projects `projects` before anything is
+ * written: list their workloads of every kind (see {@link inventoryOf}),
+ * place each on the Dokploy host or the remote test server as
+ * {@link placementOf} decides with `remote`, and fail with {@link RowMoved}
+ * on a row a fixture ledger of `target` in `dir` recorded on another
+ * server. Then check the server of each test certificate the same way,
+ * since its delete removes its files on that server, and list the test
+ * networks (see {@link testNetworks}).
+ */
+export const planSweep = (
+  projects: ReadonlyArray<{ readonly projectId: string }>,
+  remote: RemoteLookup,
+  ledgers: { readonly dir: string; readonly target: LedgerTarget },
+) =>
+  Effect.gen(function* () {
+    const inventories = yield* Effect.forEach(projects, (project) =>
+      inventoryOf(project.projectId),
+    );
+    const place = <A extends Row>(rows: ReadonlyArray<A>, id: (row: A) => string) =>
+      Effect.forEach(rows, (row) =>
+        Effect.map(placementOf(id(row), row.serverId, remote), (placement): Placed<A> => ({
+          row,
+          placement,
+        })),
+      );
+    const applications = yield* place(
+      inventories.flatMap((inventory) => inventory.applications),
+      (row) => row.applicationId,
+    );
+    const databases = yield* place(
+      inventories.flatMap((inventory) => inventory.databases),
+      (row) => row.databaseId,
+    );
+    const composes = yield* place(
+      inventories.flatMap((inventory) => inventory.composes),
+      (row) => row.composeId,
+    );
+    const recorded = yield* recordedPlacements(ledgers.dir, ledgers.target);
+    for (const [id, serverId] of [
+      ...applications.map(({ row }) => [row.applicationId, row.serverId] as const),
+      ...databases.map(({ row }) => [row.databaseId, row.serverId] as const),
+      ...composes.map(({ row }) => [row.composeId, row.serverId] as const),
+    ]) {
+      const entry = recorded.get(id);
+      if (entry !== undefined && entry.serverId !== serverId) {
+        return yield* new RowMoved({
+          row: id,
+          recorded: entry.serverId,
+          live: serverId,
+          path: entry.path,
+        });
+      }
+    }
+    // With no served host, every certificate a test made is selected.
+    const certificates = (yield* served()).filter((row) => isTestCertificate(row, []));
+    yield* Effect.forEach(certificates, (row) =>
+      placementOf(`certificate ${row.name} (${row.certificateId})`, row.serverId, remote),
+    );
+    return {
+      applications,
+      databases,
+      composes,
+      networks: yield* testNetworks(remote),
+      certificates: new Set(certificates.map((row) => row.certificateId)),
+    } satisfies SweepPlan;
+  });
+
+/**
+ * Remove what `plan` lists, each where it runs. Removing a project drops
+ * its applications' rows but leaves their Swarm services running, so the
+ * applications go first (see {@link removeApplication}). Then the databases
+ * and the Composes, each recorded in a ledger of `target` in `dir` before
+ * its row goes, since what proves it gone is read where it ran after the
+ * row is gone: a database's service must be shown gone before its volume
+ * goes (see {@link removeSweptDatabase}), and a Compose's containers after
+ * its delete, which keeps its named volumes (see {@link removeSweptCompose}).
+ * The ledger goes once all of them are; otherwise the next sweep finishes
+ * them. Then the test networks, each once no container uses it, which a
+ * Compose's removal leaves to Dokploy to bring about after it answers.
+ */
+export const sweepWorkloads = (
+  plan: SweepPlan,
+  ledgers: { readonly dir: string; readonly target: LedgerTarget },
+) =>
+  Effect.gen(function* () {
+    yield* Effect.forEach(plan.applications, ({ row, placement }) =>
+      removeApplication(row, placement),
+    );
+    if (plan.databases.length + plan.composes.length > 0) {
+      const ledger = createLedger(
+        ledgers.dir,
+        `sweep-${yield* Clock.currentTimeMillis}-${process.pid}`,
+        ledgers.target,
+      );
+      const databases = plan.databases.map(({ row, placement }) => ({
+        entry: {
+          engine: row.engine,
+          databaseId: row.databaseId,
+          appName: row.appName,
+          environmentId: row.environmentId,
+          volume: `${row.appName}-data`,
+          serverId: row.serverId,
+        },
+        placement,
+      }));
+      const composes = plan.composes.map(({ row, placement }) => ({
+        entry: {
+          composeId: row.composeId,
+          appName: row.appName,
+          environmentId: row.environmentId,
+          serverId: row.serverId,
+        },
+        placement,
+      }));
+      ledger.add({
+        databases: databases.map(({ entry }) => entry),
+        composes: composes.map(({ entry }) => entry),
+      });
+      yield* Effect.forEach(databases, ({ entry, placement }) =>
+        removeSweptDatabase(entry, placement),
+      );
+      yield* Effect.forEach(composes, ({ entry, placement }) =>
+        removeSweptCompose(entry, placement),
+      );
+      rmSync(ledger.path);
+    }
+    yield* Effect.forEach(plan.networks, (network) =>
+      NetworkApi.remove(network.networkId).pipe(
+        Effect.catchTag("Dokploy.NetworkNotFound", () => Effect.void),
+        Effect.retry({
+          schedule: Schedule.spaced("1 second"),
+          times: 60,
+          while: (error) => error._tag === "Dokploy.NetworkInUse",
+        }),
+      ),
+    );
+  });

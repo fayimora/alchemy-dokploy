@@ -7,14 +7,10 @@ import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Redacted, Schedule, Schema } from "effect";
 import * as AiApi from "../../src/api/ai.ts";
 import * as CertificateApi from "../../src/api/certificate.ts";
-import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DestinationApi from "../../src/api/destination.ts";
 import * as DnsApi from "../../src/api/dnsProvider.ts";
-import * as DockerApi from "../../src/api/docker.ts";
-import * as EnvironmentApi from "../../src/api/environment.ts";
 import * as GitProviderApi from "../../src/api/gitProvider.ts";
-import * as NetworkApi from "../../src/api/network.ts";
 import * as NotificationApi from "../../src/api/notification.ts";
 import { mutation, query, whenNotFound } from "../../src/api/operation.ts";
 import * as OrganizationApi from "../../src/api/organization.ts";
@@ -42,13 +38,12 @@ import {
   cleanLedgersIn,
   createLedger,
   LEDGER_DIR,
-  placementOf,
-  removeApplication,
   type LedgerTarget,
   type RemoteLookup,
 } from "./ledger.ts";
 import { refuseOutstandingJournal } from "./maintenanceSettings.ts";
 import { deleteOrganization, fixturesInUse } from "./organizations.ts";
+import { planSweep, sweepWorkloads } from "./sweep.ts";
 import {
   isTestAi,
   isTestApiKey,
@@ -90,22 +85,16 @@ export const guardResolvedCredentials = Effect.gen(function* () {
 });
 
 /**
- * Remove a test database and then its data volume, which Dokploy keeps,
- * from the Docker `placement` names. Docker refuses to remove the volume
- * until the service's last container is gone, so that is retried for a
- * minute.
+ * Remove a test database and then its data volume, which Dokploy keeps.
+ * Docker refuses to remove the volume until the service's last container
+ * is gone, so that is retried for a minute.
  */
-export const removeDatabase = (
-  engine: DatabaseApi.Engine,
-  databaseId: string,
-  appName: string,
-  placement: DockerApi.Placement = DockerApi.LOCAL,
-) =>
+export const removeDatabase = (engine: DatabaseApi.Engine, databaseId: string, appName: string) =>
   DatabaseApi.remove(engine, databaseId).pipe(
     Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
     Effect.andThen(
       Dokploy.dockerVolume
-        .removeDockerVolume({ volumeName: `${appName}-data`, ...DockerApi.serverField(placement) })
+        .removeDockerVolume({ volumeName: `${appName}-data` })
         .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 })),
     ),
   );
@@ -128,22 +117,6 @@ const remoteLookup = Effect.gen(function* () {
   return (yield* Effect.cached(check)) satisfies RemoteLookup;
 });
 
-/** The server a workload row runs on, as `project.one` lists it (`serviceColumns`, v0.31.4). */
-const ServerColumn = { serverId: Schema.optional(Schema.NullOr(Schema.String)) };
-
-const SweptApplication = Schema.Struct({
-  applicationId: Schema.String,
-  appName: Schema.String,
-  ...ServerColumn,
-});
-
-const sweptDatabase = (engine: DatabaseApi.Engine) =>
-  Schema.Struct({ databaseId: Schema.String, appName: Schema.String, ...ServerColumn }).pipe(
-    Schema.encodeKeys({ databaseId: DatabaseApi.ID_FIELDS[engine] }),
-  );
-
-const SweptCompose = Schema.Struct({ composeId: Schema.String, ...ServerColumn });
-
 const removeTag = (tagId: string) =>
   TagApi.remove(tagId).pipe(Effect.catchTag("Dokploy.NotFoundOrNotPermitted", () => Effect.void));
 
@@ -162,51 +135,56 @@ const removeRegistry = (registryId: string) =>
  * Remove the registries, SSH keys, certificates, notifications and Git
  * connections a test made, once the services in test projects are gone,
  * as `testRows.ts` selects them: only rows a field names as a test's,
- * and none that something still uses.
+ * and none that something still uses. A certificate goes only if its
+ * server was checked before the sweep wrote anything, which `checked`
+ * lists by id.
  */
-const removeTestRows = Effect.gen(function* () {
-  const inventory = yield* readInventory();
-  const registries = (yield* RegistryApi.all()).filter((row) => isTestRegistry(row, inventory));
-  yield* Effect.forEach(registries, (row) => removeRegistry(row.registryId));
-  const sshKeys = (yield* SshKeyApi.all()).filter((key) => isTestKey(key, inventory));
-  yield* Effect.forEach(sshKeys, (key) =>
-    SshKeyApi.remove(key.sshKeyId).pipe(
-      Effect.catchTag("Dokploy.SshKeyNotFound", () => Effect.void),
-    ),
-  );
-  const hosts = yield* servedHosts();
-  const certificates = (yield* served()).filter((row) => isTestCertificate(row, hosts));
-  yield* Effect.forEach(certificates, (row) =>
-    CertificateApi.remove(row.certificateId).pipe(
-      Effect.catchTag("Dokploy.CertificateNotFound", () => Effect.void),
-    ),
-  );
-  const notifications = yield* Effect.filter(yield* NotificationApi.all(), (row) =>
-    NotificationApi.one(row.notificationId).pipe(
-      Effect.map(isTestNotification),
-      Effect.catchTag("Dokploy.NotificationNotFound", () => Effect.succeed(false)),
-    ),
-  );
-  yield* Effect.forEach(notifications, (row) => NotificationApi.remove(row.notificationId));
-  const connections = yield* Effect.filter(yield* GitProviderApi.all(), (row) => {
-    const username =
-      row.bitbucket === null
-        ? Effect.succeed(null)
-        : GitProviderApi.oneBitbucket(row.bitbucket.bitbucketId).pipe(
-            Effect.map((live) => live.bitbucketUsername),
-            Effect.catchTag("Dokploy.GitConnectionNotFound", () => Effect.succeed(null)),
-          );
-    return Effect.map(username, (name) => isTestConnection(row, inventory, name));
+const removeTestRows = (checked: ReadonlySet<string>) =>
+  Effect.gen(function* () {
+    const inventory = yield* readInventory();
+    const registries = (yield* RegistryApi.all()).filter((row) => isTestRegistry(row, inventory));
+    yield* Effect.forEach(registries, (row) => removeRegistry(row.registryId));
+    const sshKeys = (yield* SshKeyApi.all()).filter((key) => isTestKey(key, inventory));
+    yield* Effect.forEach(sshKeys, (key) =>
+      SshKeyApi.remove(key.sshKeyId).pipe(
+        Effect.catchTag("Dokploy.SshKeyNotFound", () => Effect.void),
+      ),
+    );
+    const hosts = yield* servedHosts();
+    const certificates = (yield* served()).filter(
+      (row) => isTestCertificate(row, hosts) && checked.has(row.certificateId),
+    );
+    yield* Effect.forEach(certificates, (row) =>
+      CertificateApi.remove(row.certificateId).pipe(
+        Effect.catchTag("Dokploy.CertificateNotFound", () => Effect.void),
+      ),
+    );
+    const notifications = yield* Effect.filter(yield* NotificationApi.all(), (row) =>
+      NotificationApi.one(row.notificationId).pipe(
+        Effect.map(isTestNotification),
+        Effect.catchTag("Dokploy.NotificationNotFound", () => Effect.succeed(false)),
+      ),
+    );
+    yield* Effect.forEach(notifications, (row) => NotificationApi.remove(row.notificationId));
+    const connections = yield* Effect.filter(yield* GitProviderApi.all(), (row) => {
+      const username =
+        row.bitbucket === null
+          ? Effect.succeed(null)
+          : GitProviderApi.oneBitbucket(row.bitbucket.bitbucketId).pipe(
+              Effect.map((live) => live.bitbucketUsername),
+              Effect.catchTag("Dokploy.GitConnectionNotFound", () => Effect.succeed(null)),
+            );
+      return Effect.map(username, (name) => isTestConnection(row, inventory, name));
+    });
+    yield* Effect.forEach(connections, (row) => GitProviderApi.remove(row.gitProviderId));
+    return {
+      registries: registries.length,
+      sshKeys: sshKeys.length,
+      certificates: certificates.length,
+      notifications: notifications.length,
+      connections: connections.length,
+    };
   });
-  yield* Effect.forEach(connections, (row) => GitProviderApi.remove(row.gitProviderId));
-  return {
-    registries: registries.length,
-    sshKeys: sshKeys.length,
-    certificates: certificates.length,
-    notifications: notifications.length,
-    connections: connections.length,
-  };
-});
 
 /**
  * Remove the AI, DNS, vault and telemetry providers, the keys of the
@@ -295,10 +273,13 @@ export const SWEEP_HOOK_TIMEOUT = 15 * 60_000;
  * connections a test made (see {@link removeTestRows}), and the
  * organization rows, keys and organizations (see
  * {@link removeOrganizationRows}).
- * Each application, database and Compose is read and removed where its
- * `serverId` says it runs. A row on a server stops the sweep, naming the
- * row, before anything is removed, unless that server is the remote test
- * server and passes the remote guard (see {@link placementOf}).
+ * Before anything is removed, `planSweep` (`sweep.ts`) lists every
+ * workload of the test projects and places each, and each test
+ * certificate, on the Dokploy host or the remote test server, which must
+ * pass the remote guard; a row on any other server, a kind the sweep
+ * cannot remove, or a row a fixture ledger recorded on another server
+ * stops the sweep, naming the row. Each workload is then read and removed
+ * where it runs (`sweepWorkloads`).
  * {@link liveTest} runs it before and after each live file's tests. It
  * refuses to run, and so does every live file, while the journal of an
  * unverified restore of the instance settings is outstanding
@@ -311,76 +292,15 @@ export const removeLeftovers = Effect.gen(function* () {
   yield* refuseOutstandingJournal();
   const remote = yield* remoteLookup;
   const projects = (yield* ProjectApi.all()).filter((project) => isTestName(project.name));
-  const environments = projects.flatMap((project) => project.environments);
-  const applications = yield* Effect.forEach(environments, (environment) =>
-    EnvironmentApi.listed(environment.environmentId, "applications", SweptApplication).pipe(
-      Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
-    ),
-  ).pipe(Effect.map((lists) => lists.flat()));
-  const databases = yield* Effect.forEach(
-    environments.flatMap((environment) =>
-      DatabaseApi.ENGINES.map((engine) => ({ engine, environment })),
-    ),
-    ({ engine, environment }) =>
-      EnvironmentApi.listed(environment.environmentId, engine, sweptDatabase(engine)).pipe(
-        Effect.map((entries) => entries.map((entry) => ({ engine, ...entry }))),
-        Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
-      ),
-  ).pipe(Effect.map((lists) => lists.flat()));
-  const composes = yield* Effect.forEach(environments, (environment) =>
-    EnvironmentApi.listed(environment.environmentId, "compose", SweptCompose).pipe(
-      Effect.catchTag("Dokploy.EnvironmentNotFound", () => Effect.succeed([])),
-    ),
-  ).pipe(Effect.map((lists) => lists.flat()));
-  // Every row's server is settled before anything is removed.
-  const placed = <A extends { readonly serverId?: string | null | undefined }>(
-    rows: ReadonlyArray<A>,
-    id: (row: A) => string,
-  ) =>
-    Effect.forEach(rows, (row) =>
-      Effect.map(placementOf(id(row), row.serverId, remote), (placement) => ({
-        row,
-        placement,
-      })),
-    );
-  const placedApplications = yield* placed(applications, (row) => row.applicationId);
-  const placedDatabases = yield* placed(databases, (row) => row.databaseId);
-  yield* placed(composes, (row) => row.composeId);
-  // Removing a project drops its applications' rows but leaves their Swarm
-  // services running, so the applications go first.
-  yield* Effect.forEach(placedApplications, ({ row, placement }) =>
-    removeApplication({ applicationId: row.applicationId, appName: row.appName }, placement),
-  );
-  // So do the databases' services, and their data volumes outlive them.
-  yield* Effect.forEach(placedDatabases, ({ row, placement }) =>
-    removeDatabase(row.engine, row.databaseId, row.appName, placement),
-  );
-  // A project's removal drops its Compose rows without taking their
-  // containers down, so each Compose goes first, its volumes kept.
-  yield* Effect.forEach(composes, (compose) =>
-    ComposeApi.remove(compose.composeId).pipe(
-      Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.void),
-    ),
-  );
-  // A network goes once no container uses it, which a Compose's removal
-  // leaves to Dokploy to bring about after it answers.
-  const networks = (yield* NetworkApi.all()).filter((network) => isTestName(network.name));
-  yield* Effect.forEach(networks, (network) =>
-    NetworkApi.remove(network.networkId).pipe(
-      Effect.catchTag("Dokploy.NetworkNotFound", () => Effect.void),
-      Effect.retry({
-        schedule: Schedule.spaced("1 second"),
-        times: 60,
-        while: (error) => error._tag === "Dokploy.NetworkInUse",
-      }),
-    ),
-  );
+  const ledgers = { dir: LEDGER_DIR, target };
+  const plan = yield* planSweep(projects, remote, ledgers);
+  yield* sweepWorkloads(plan, ledgers);
   yield* Effect.forEach(projects, (project) =>
     ProjectApi.remove(project.projectId).pipe(
       Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.void),
     ),
   );
-  const rows = yield* removeTestRows;
+  const rows = yield* removeTestRows(plan.certificates);
   const organizationRows = yield* removeOrganizationRows;
   // Dokploy deletes the backups that write to a destination with it.
   const destinations = (yield* DestinationApi.all()).filter((destination) =>
@@ -398,15 +318,15 @@ export const removeLeftovers = Effect.gen(function* () {
     return marker !== undefined && !remaining.has(marker.projectId);
   });
   yield* Effect.forEach(tags, (tag) => removeTag(tag.tagId));
-  const ledgers = yield* cleanLedgersIn(LEDGER_DIR, target, remote);
+  const cleaned = yield* cleanLedgersIn(LEDGER_DIR, target, remote);
   return {
-    ledgers,
+    ledgers: cleaned,
     tags: tags.length,
     projects: projects.length,
-    applications: applications.length,
-    databases: databases.length,
-    composes: composes.length,
-    networks: networks.length,
+    applications: plan.applications.length,
+    databases: plan.databases.length,
+    composes: plan.composes.length,
+    networks: plan.networks.length,
     destinations: destinations.length,
     ...rows,
     ...organizationRows,

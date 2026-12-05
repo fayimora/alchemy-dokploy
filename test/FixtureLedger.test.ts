@@ -19,10 +19,12 @@ import {
   type LedgerApplication,
   type LedgerCompose,
   type LedgerDatabase,
+  NO_REMOTE,
   recordCreate,
   recordUpload,
   removeApplication,
 } from "./live/ledger.ts";
+import { planSweep, sweepWorkloads } from "./live/sweep.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
 
 // The fixture ledgers of the live tests and the cleanup that removes what
@@ -896,6 +898,216 @@ describe("the removal of an application", () => {
       const error = yield* Effect.flip(run(fake, removeApplication(listed)));
       expect(error).toMatchObject({ _tag: "RowMoved", row: "app1", recorded: null, live: SERVER });
       expect(fake.count("application.delete")).toBe(0);
+    }),
+  );
+});
+
+describe("the sweep of the test projects", () => {
+  const projects = [{ projectId: "p1" }];
+  const sweepDir = () => mkdtempSync(join(tmpdir(), "ledger-"));
+  /** What the sweep sends first on the way to a delete; a refused plan sends none of it. */
+  const WRITES = [
+    "deployment.queueList",
+    "application.delete",
+    "postgres.remove",
+    "compose.delete",
+    "dockerVolume.removeVolume",
+    "network.remove",
+  ];
+  const sentWrites = (fake: ReturnType<typeof fakeInstance>) =>
+    WRITES.filter((procedure) => fake.count(procedure) > 0);
+  const network = (networkId: string, name: string, serverId: string | null) => ({
+    networkId,
+    name,
+    dockerId: null,
+    serverId,
+  });
+
+  it.live("removes each workload where it runs, and drops the record it kept meanwhile", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.composes.set("c1", composeRow({ composeId: "c1", appName: COMPOSE_NAME }));
+      const dir = sweepDir();
+      const plan = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+      yield* run(fake, sweepWorkloads(plan, { dir, target }));
+      expect(fake.state.rows.size).toBe(0);
+      expect(fake.state.databases.size).toBe(0);
+      expect(fake.state.composes.size).toBe(0);
+      expect(fake.state.volumes).toEqual([{ Name: "dokploy-postgres" }]);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("refuses a row a fixture ledger recorded on another server, before any write", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const dir = sweepDir();
+      // Recorded on the server, the row now reads as the Dokploy host's.
+      createLedger(dir, "service-1", target).add({
+        applications: [{ ...listed, serverId: SERVER }],
+      });
+      const error = yield* Effect.flip(run(fake, planSweep(projects, remote, { dir, target })));
+      expect(error).toMatchObject({ _tag: "RowMoved", row: "app1", recorded: SERVER, live: null });
+      expect(error.message).toContain(join(dir, "service-1.json"));
+      expect(sentWrites(fake)).toEqual([]);
+    }),
+  );
+
+  it.live(
+    "refuses a project holding a libSQL row, naming it and its server, before any write",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        fake.state.libsql = [
+          { libsqlId: "ls1", name: "kv", appName: "alchemy-test-kv-q8w2e4", serverId: "srv-9" },
+        ];
+        const error = yield* Effect.flip(
+          run(fake, planSweep(projects, remote, { dir: sweepDir(), target })),
+        );
+        expect(error).toMatchObject({
+          _tag: "UnsupportedWorkload",
+          kind: "libsql",
+          id: "ls1",
+          serverId: "srv-9",
+        });
+        expect(error.message).toContain("ls1");
+        expect(error.message).toContain("srv-9");
+        expect(sentWrites(fake)).toEqual([]);
+      }),
+  );
+
+  it.live("checks the server of every test certificate before any write", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.certificates = [certificate("cert-1", "alchemy-test-cert-a", "srv-9")];
+      const error = yield* Effect.flip(
+        run(fake, planSweep(projects, remote, { dir: sweepDir(), target })),
+      );
+      expect(error._tag).toBe("RowOnOtherServer");
+      expect(error.message).toContain("alchemy-test-cert-a (cert-1)");
+      expect(error.message).toContain("srv-9");
+      expect(sentWrites(fake)).toEqual([]);
+      // On the Dokploy host or the remote test server a test certificate is
+      // checked; another's certificate is never selected.
+      fake.state.certificates = [
+        certificate("cert-2", "alchemy-test-cert-b", SERVER),
+        certificate("cert-3", "alchemy-test-cert-c", null),
+        certificate("cert-4", "production", "srv-9"),
+      ];
+      const plan = yield* run(fake, planSweep(projects, remote, { dir: sweepDir(), target }));
+      expect([...plan.certificates]).toEqual(["cert-2", "cert-3"]);
+    }),
+  );
+
+  it.effect("keeps a swept database's volume and its record until its service is shown gone", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      fake.state.databases.get("pg1")!.serverId = SERVER;
+      fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "kept" }]);
+      // Dokploy deleted the row, but the service, scaled to zero, is still there.
+      fake.state.services.set(DB_NAME, ownedService(DB_NAME, "pg1"));
+      const dir = sweepDir();
+      const plan = yield* run(fake, planSweep(projects, remote, { dir, target }));
+      const fiber = yield* Effect.forkChild(
+        Effect.exit(run(fake, sweepWorkloads(plan, { dir, target }))),
+      );
+      while (fake.count("postgres.remove") === 0) {
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      for (let step = 0; step <= 61; step++) {
+        yield* TestClock.adjust("2 seconds");
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      expect(Exit.isFailure(yield* Fiber.join(fiber))).toBe(true);
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+      const [record] = readdirSync(dir);
+      expect(record).toMatch(/^sweep-\d+-\d+\.json$/);
+      expect(JSON.parse(readFileSync(join(dir, record!), "utf8")).databases).toEqual([
+        expect.objectContaining({ databaseId: "pg1", serverId: SERVER }),
+      ]);
+      // The next sweep finishes it from the record, once the service is gone.
+      fake.state.services.delete(DB_NAME);
+      fake.state.serverServices.set(SERVER, [{ ID: "mdkuso4hooxv", Name: "alchemy-test-other" }]);
+      fake.state.services.set("mdkuso4hooxv", foreignService("alchemy-test-other"));
+      yield* run(fake, cleanLedgersIn(dir, target, remote));
+      expect(fake.state.serverVolumes.get(SERVER)).toEqual([{ Name: "kept" }]);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("refuses a database or Compose moved after the plan, before its delete", () =>
+    Effect.gen(function* () {
+      for (const moved of ["database", "compose"] as const) {
+        const fake = fakeInstance();
+        fake.state.rows.clear();
+        fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "kept" }]);
+        fake.state.composes.set("c1", composeRow({ composeId: "c1", appName: COMPOSE_NAME }));
+        if (moved === "compose") fake.state.databases.clear();
+        const dir = sweepDir();
+        const plan = yield* run(fake, planSweep(projects, remote, { dir, target }));
+        // The row moves to the server after the plan placed it on the Dokploy host.
+        if (moved === "database") fake.state.databases.get("pg1")!.serverId = SERVER;
+        else fake.state.composes.get("c1")!.serverId = SERVER;
+        const error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
+        expect(error).toMatchObject({
+          _tag: "RowMoved",
+          row: moved === "database" ? "pg1" : "c1",
+          recorded: null,
+          live: SERVER,
+        });
+        expect(fake.count("postgres.remove")).toBe(0);
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+        expect(readdirSync(dir)).toHaveLength(1);
+      }
+    }),
+  );
+
+  it.live("keeps a Compose on a server whose app name lacks Dokploy's suffix", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      fake.state.databases.clear();
+      fake.state.composes.set(
+        "c1",
+        composeRow({ composeId: "c1", appName: "alchemy-test-stack", serverId: SERVER }),
+      );
+      const dir = sweepDir();
+      const plan = yield* run(fake, planSweep(projects, remote, { dir, target }));
+      const error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
+      expect(error).toMatchObject({ _tag: "ComposeDeleteRefused", composeId: "c1" });
+      expect(fake.count("compose.delete")).toBe(0);
+      expect(readdirSync(dir)).toHaveLength(1);
+    }),
+  );
+
+  it.live("lists the remote test server's networks by its id, and only there", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      fake.state.databases.clear();
+      const dir = sweepDir();
+      const reset = () => {
+        fake.state.networks.set(null, [
+          network("n1", "alchemy-test-net-a", null),
+          network("n2", "production", null),
+        ]);
+        fake.state.networks.set(SERVER, [network("n3", "alchemy-test-net-b", SERVER)]);
+      };
+      reset();
+      const plan = yield* run(fake, planSweep(projects, remote, { dir, target }));
+      expect(plan.networks.map((row) => row.networkId)).toEqual(["n1", "n3"]);
+      yield* run(fake, sweepWorkloads(plan, { dir, target }));
+      expect(fake.bodies("network.remove")).toEqual([{ networkId: "n1" }, { networkId: "n3" }]);
+      // Without a remote test server that passes its guard, the host's only.
+      reset();
+      const local = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+      expect(local.networks.map((row) => row.networkId)).toEqual(["n1"]);
+      // A listing for the server that holds a network elsewhere removes nothing.
+      fake.state.networks.set(SERVER, [network("n4", "alchemy-test-net-c", null)]);
+      const error = yield* Effect.flip(run(fake, planSweep(projects, remote, { dir, target })));
+      expect(error).toMatchObject({ _tag: "NetworkListingMisplaced", networkId: "n4" });
     }),
   );
 });
