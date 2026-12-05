@@ -4434,6 +4434,23 @@ describe("Application on a remote server", () => {
     }),
   );
 
+  it.effect("recovers an interrupted replacement on the server and node state records", () =>
+    Effect.gen(function* () {
+      const fake = yield* interrupted(SERVER);
+      const replacing = {
+        Res: { ...intentRow().Res, status: "replacing", old: engineRow(output) },
+      };
+      const recovered = yield* read(remoteProps, replacing, fake);
+      expect(recovered).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+      // Another generation's intent is not this one's.
+      const other = { Res: { ...replacing.Res, instanceId: "other" } };
+      expect(yield* Effect.flip(read(remoteProps, other, fake))).toMatchObject({
+        _tag: "Dokploy.ApplicationCreateUnrecorded",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
   it.effect("refuses an interrupted create on a server for which state records no create", () =>
     Effect.gen(function* () {
       const fake = yield* interrupted(SERVER);

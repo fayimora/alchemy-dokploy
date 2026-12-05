@@ -122,7 +122,8 @@ export const recordCreateIntent = Effect.fn(function* (
 /**
  * The intent {@link recordCreateIntent} recorded for the generation
  * `instanceId` of the resource at `fqn`, while its row is still `creating`,
- * or `undefined`.
+ * or `replacing` for the create of a replacement generation, or
+ * `undefined`.
  */
 export const createIntent = Effect.fn(function* (
   fqn: string,
@@ -130,7 +131,8 @@ export const createIntent = Effect.fn(function* (
   instanceId: string,
 ) {
   const row = yield* stateRow(fqn, resourceType);
-  if (row?.status !== "creating" || row.instanceId !== instanceId) return undefined;
+  if (row === undefined || row.instanceId !== instanceId) return undefined;
+  if (row.status !== "creating" && row.status !== "replacing") return undefined;
   return (row as unknown as Record<string, unknown>)[INTENT] as object | undefined;
 });
 
