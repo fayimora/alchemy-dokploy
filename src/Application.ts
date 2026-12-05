@@ -1902,23 +1902,83 @@ const placementOf = Effect.fn(function* (
 const nodeOf = (placement: DockerApi.Placement): Pick<Bookkeeping, "nodeId"> =>
   placement._tag === "Server" ? { nodeId: placement.nodeId } : {};
 
+/** The source columns of an application row that say whether it holds a source yet. */
+type SourceColumns = Pick<
+  ApplicationApi.ApplicationDetail,
+  | "sourceType"
+  | "dockerImage"
+  | "githubId"
+  | "giteaId"
+  | "gitlabId"
+  | "owner"
+  | "repository"
+  | "branch"
+  | "buildPath"
+  | "giteaOwner"
+  | "giteaRepository"
+  | "giteaBranch"
+  | "giteaBuildPath"
+  | "gitlabProjectId"
+  | "gitlabPathNamespace"
+  | "gitlabOwner"
+  | "gitlabRepository"
+  | "gitlabBranch"
+  | "gitlabBuildPath"
+  | "customGitUrl"
+  | "customGitBranch"
+  | "customGitBuildPath"
+  | "customGitSSHKeyId"
+>;
+
+const unset = (value: string | number | null) => value === null || value === "";
+
+/**
+ * Whether `live` holds exactly the source Dokploy gives a new application
+ * and nothing set since: GitHub, with no connection, owner, repository,
+ * branch, custom Git field or Docker image, and the default build paths
+ * (the column defaults in `P/db/schema/application.ts:136-172`, Dokploy
+ * v0.31.4; `probes/fixtures/application.one.json`).
+ */
+const blankSource = (live: SourceColumns) =>
+  live.sourceType === "github" &&
+  live.dockerImage === null &&
+  live.customGitUrl === null &&
+  [
+    live.githubId,
+    live.giteaId,
+    live.gitlabId,
+    live.owner,
+    live.repository,
+    live.branch,
+    live.giteaOwner,
+    live.giteaRepository,
+    live.giteaBranch,
+    live.gitlabProjectId,
+    live.gitlabPathNamespace,
+    live.gitlabOwner,
+    live.gitlabRepository,
+    live.gitlabBranch,
+    live.customGitBranch,
+    live.customGitBuildPath,
+    live.customGitSSHKeyId,
+  ].every(unset) &&
+  [live.buildPath, live.giteaBuildPath, live.gitlabBuildPath].every(
+    (path) => path === null || path === "/",
+  );
+
 /**
  * Fail unless the source the live application holds on a remote server is
  * a Docker image, the only one deployed there yet, or, when
- * `unconfigured`, the default Dokploy gives an application this resource
- * created and has not yet set a source for. Checked before anything else
- * is read of the server or the Dokploy host's Docker, and before any write.
+ * `unconfigured`, exactly the blank source Dokploy gives an application
+ * this resource created and has not yet set a source for
+ * ({@link blankSource}). Checked before anything else is read of the
+ * server or the Dokploy host's Docker, and before any write.
  */
 const checkLiveServerSource = (
-  live: Pick<
-    ApplicationApi.ApplicationDetail,
-    "applicationId" | "serverId" | "sourceType" | "dockerImage"
-  >,
+  live: Pick<ApplicationApi.ApplicationDetail, "applicationId" | "serverId"> & SourceColumns,
   unconfigured: boolean,
 ) =>
-  live.serverId === null ||
-  live.sourceType === "docker" ||
-  (unconfigured && live.sourceType === "github" && live.dockerImage === null)
+  live.serverId === null || live.sourceType === "docker" || (unconfigured && blankSource(live))
     ? Effect.void
     : Effect.fail(
         new ApplicationServerSourceUnsupported({
@@ -2358,8 +2418,9 @@ const converge = Effect.fn(function* (input: Converge) {
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
   // Only an application this resource created and has not deployed yet
-  // may still hold the source Dokploy gives a new one.
-  const unconfigured = !current.adopted && current.rollout === undefined;
+  // may still hold the source Dokploy gives a new one, and only until this
+  // reconcile writes its own.
+  let unconfigured = !current.adopted && current.rollout === undefined;
   yield* checkLiveServerSource(live, unconfigured);
   yield* checkServerSource(applicationId, live.serverId, desired.git?.repo.type);
   const placement = yield* placementOf(live, news.serverId ?? null, current.nodeId);
@@ -2585,6 +2646,7 @@ const converge = Effect.fn(function* (input: Converge) {
   if (Object.keys(config).length > 0) {
     yield* guard;
     yield* ApplicationApi.update({ applicationId, ...config });
+    if ("sourceType" in config) unconfigured = false;
   }
 
   let ports: ReadonlyArray<ManagedPort> = current.ports;

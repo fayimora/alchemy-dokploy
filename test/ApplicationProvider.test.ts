@@ -4750,6 +4750,74 @@ describe("Application on a remote server", () => {
       }),
   );
 
+  describe("a pending first rollout of a created app", () => {
+    /** The row Dokploy gives a new application on {@link SERVER}: GitHub, nothing set. */
+    const blank = {
+      serverId: SERVER,
+      labelsSwarm: null,
+      ports: [],
+      sourceType: "github",
+      dockerImage: null,
+      buildPath: "/",
+    };
+    const pending: ApplicationAttributes = {
+      ...remoteOutput,
+      rollout: undefined,
+      markerValue: undefined,
+      neverDeployed: true,
+      rolloutPending: true,
+      ports: [],
+    };
+
+    it.effect("writes nothing once a guard read shows a GitHub connection and repository", () =>
+      Effect.gen(function* () {
+        let reads = 0;
+        const configured = { ...blank, githubId: "gh1", owner: "acme", repository: "web" };
+        // The planning reads see the blank row; the guard before the first write does not.
+        const fake = remoteDokploy(detail(blank), remoteDaemon(), {
+          "application.one": () => ok(detail(reads++ < 2 ? blank : configured)),
+        });
+        const error = yield* Effect.flip(reconcile(pending, remoteProps).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationServerSourceUnsupported",
+          serverId: SERVER,
+          sourceType: "github",
+        });
+        expect(reads).toBeGreaterThan(2);
+        expect(written(fake.calls)).toEqual({});
+      }),
+    );
+
+    it.effect("takes the blank row no more once its Docker source is written", () =>
+      Effect.gen(function* () {
+        // The row keeps the label written, and reads blank even after the source write.
+        const fake: ReturnType<typeof remoteDokploy> = remoteDokploy(
+          detail(blank),
+          remoteDaemon(),
+          {
+            "application.one": () => {
+              const sent = (fake.bodies["application.update"] ?? []) as Array<{
+                labelsSwarm?: Record<string, string>;
+              }>;
+              const labelled = sent.find((body) => body.labelsSwarm !== undefined);
+              return ok(detail({ ...blank, labelsSwarm: labelled?.labelsSwarm ?? null }));
+            },
+          },
+        );
+        const error = yield* Effect.flip(reconcile(pending, remoteProps).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationServerSourceUnsupported",
+          sourceType: "github",
+        });
+        expect(fake.bodies["application.update"]).toEqual([
+          expect.objectContaining({ labelsSwarm: expect.any(Object) }),
+          expect.objectContaining({ sourceType: "docker" }),
+        ]);
+        expect(written(fake.calls)).toEqual({ "application.update": 2 });
+      }),
+    );
+  });
+
   it.effect("deletes nothing when the server's Swarm node is not the one recorded", () =>
     Effect.gen(function* () {
       const fake = deletable();
