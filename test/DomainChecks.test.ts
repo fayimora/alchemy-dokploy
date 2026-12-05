@@ -283,6 +283,24 @@ describe("Domain create", () => {
     }),
   );
 
+  it.effect("refuses a host another domain routes under another spelling of it", () =>
+    Effect.gen(function* () {
+      // Dokploy writes both into the rule as 127.0.0.1, here to two ports.
+      const fake = instance({
+        "domain.byApplicationId": ok([
+          { domainId: "d9", host: "127.0.0.1", path: "/", port: 8080, uniqueConfigKey: 9 },
+        ]),
+        "domain.create": ok(row({ host: "127.1" })),
+      });
+      const error = yield* Effect.flip(
+        reconcile({ ...props, host: "127.1", port: 80 }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DomainConflict", domainId: "d9" });
+      expect(fake.count("domain.create")).toBe(0);
+      expect(fake.count("application.one")).toBe(0);
+    }),
+  );
+
   it.effect("lets only one of two concurrent creates of a route through", () =>
     Effect.gen(function* () {
       const live: Array<{ domainId: string; host: string; path: string }> = [];

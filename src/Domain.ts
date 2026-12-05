@@ -13,7 +13,7 @@ import { keptOnDestroy } from "./internal/Adoption.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { routerNames, routersIn, routes } from "./internal/RouteFile.ts";
+import { routerNames, routersIn, routes, ruleHost } from "./internal/RouteFile.ts";
 import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
@@ -149,8 +149,9 @@ export type Domain = Resource<
  * state. A domain is never taken over without `adopt(true)` and its
  * `domainId`. Before it makes or changes a route, the provider reads the
  * application's other domains and fails with {@link DomainConflict} when one
- * already has the same host and path, compared lowercase and without a
- * trailing dot; deploys in one process do this one at a time per
+ * already has the same host and path, with the host compared as Dokploy
+ * writes it into the router's rule, so `127.1` and `127.0.0.1` are one
+ * host; deploys in one process do this one at a time per
  * application. Routes of other applications are not checked: two
  * applications with the same host and path both get a Traefik router.
  *
@@ -532,8 +533,15 @@ export const desiredDomain = (
 };
 
 /**
+ * The host a router's rule matches: the one Dokploy writes into it
+ * ({@link ruleHost}), from the host in canonical form. Two spellings Dokploy
+ * writes as one rule, such as `127.1` and `127.0.0.1`, are one host.
+ */
+const routedHost = (host: string): string => ruleHost(canonicalHost(host));
+
+/**
  * The first of `routes`, other than `ownId`, that routes the same host and
- * path as `route`, compared in canonical form, or `undefined`.
+ * path as `route`, compared as Traefik's rules match them, or `undefined`.
  */
 export const findConflict = (
   routes: ReadonlyArray<DomainApi.DomainRoute>,
@@ -543,7 +551,7 @@ export const findConflict = (
   routes.find(
     (other) =>
       other.domainId !== ownId &&
-      canonicalHost(other.host) === canonicalHost(route.host) &&
+      routedHost(other.host) === routedHost(route.host) &&
       canonicalPath(other.path) === canonicalPath(route.path),
   );
 
