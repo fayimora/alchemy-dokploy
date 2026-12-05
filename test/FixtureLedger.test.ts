@@ -26,7 +26,7 @@ import {
   remoteFor,
   removeApplication,
 } from "./live/ledger.ts";
-import { planSweep, sweepWorkloads } from "./live/sweep.ts";
+import { planSweep, removeSweptProjects, sweepWorkloads } from "./live/sweep.ts";
 import { selfSigned } from "./live/tls.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
 
@@ -335,6 +335,8 @@ const fakeInstance = () => {
     "certificates.all": () => ok(state.certificates),
     "settings.getWebServerSettings": () => ok({ id: "instance-1", host: state.panelHost }),
     "server.all": () => ok([]),
+    "project.remove": (body) =>
+      ok({ projectId: body.projectId, name: state.projectName, description: null }),
     "deployment.allByCompose": (_body, url) =>
       ok(state.composeDeployments.get(url.searchParams.get("composeId") ?? "") ?? []),
     "deployment.queueList": () => state.queue(),
@@ -1205,6 +1207,31 @@ describe("the writes of the sweep and the ledger cleanup", () => {
         expect(fake.count("postgres.remove")).toBe(0);
         expect(readdirSync(dir)).toEqual(["service-1.json"]);
       }
+    }),
+  );
+
+  it.live("keeps a test project that gained a row after the plan", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.databases.clear();
+      const dir = sweepDir();
+      const plan = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+      // A libSQL row is added while the application's jobs drain.
+      fake.state.queue = () => {
+        fake.state.libsql = [
+          { libsqlId: "ls1", name: "kv", appName: "alchemy-test-kv-q8w2e4", serverId: "srv-9" },
+        ];
+        return ok([]);
+      };
+      yield* run(fake, sweepWorkloads(plan, { dir, target }));
+      const error = yield* Effect.flip(run(fake, removeSweptProjects(projects)));
+      expect(error).toMatchObject({ _tag: "ProjectKept", projectId: "p1" });
+      expect(error.message).toContain("libsql row ls1");
+      expect(fake.count("project.remove")).toBe(0);
+      // Emptied again, it goes.
+      fake.state.libsql = [];
+      yield* run(fake, removeSweptProjects(projects));
+      expect(fake.bodies("project.remove")).toEqual([{ projectId: "p1" }]);
     }),
   );
 

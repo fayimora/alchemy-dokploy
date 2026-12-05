@@ -45,7 +45,7 @@ import {
 } from "./ledger.ts";
 import { refuseOutstandingJournal } from "./maintenanceSettings.ts";
 import { deleteOrganization, fixturesInUse } from "./organizations.ts";
-import { planSweep, sweepWorkloads } from "./sweep.ts";
+import { planSweep, removeSweptProjects, sweepWorkloads } from "./sweep.ts";
 import {
   isTestAi,
   isTestApiKey,
@@ -282,7 +282,8 @@ export const SWEEP_HOOK_TIMEOUT = 15 * 60_000;
  * pass the remote guard; a row on any other server, a kind the sweep
  * cannot remove, or a row a fixture ledger recorded on another server
  * stops the sweep, naming the row. Each workload is then read and removed
- * where it runs (`sweepWorkloads`).
+ * where it runs (`sweepWorkloads`), and each project only if it is read
+ * empty right before its delete (`removeSweptProjects`).
  * {@link liveTest} runs it before and after each live file's tests. It
  * refuses to run, and so does every live file, while the journal of an
  * unverified restore of the instance settings is outstanding
@@ -298,11 +299,7 @@ export const removeLeftovers = Effect.gen(function* () {
   const ledgers = { dir: LEDGER_DIR, target };
   const plan = yield* planSweep(projects, remote, ledgers);
   yield* sweepWorkloads(plan, ledgers);
-  yield* Effect.forEach(projects, (project) =>
-    ProjectApi.remove(project.projectId).pipe(
-      Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.void),
-    ),
-  );
+  yield* removeSweptProjects(projects);
   const rows = yield* removeTestRows(plan.certificates);
   const organizationRows = yield* removeOrganizationRows;
   // Dokploy deletes the backups that write to a destination with it.

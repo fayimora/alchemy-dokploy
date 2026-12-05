@@ -3,6 +3,7 @@ import * as Dokploy from "@distilled.cloud/dokploy";
 import { Clock, Data, Effect, Schedule, Schema } from "effect";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DockerApi from "../../src/api/docker.ts";
+import { WORKLOAD_LISTS } from "../../src/api/environment.ts";
 import * as NetworkApi from "../../src/api/network.ts";
 import { decodeResponse, query, whenNotFound } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
@@ -52,6 +53,17 @@ export class NetworkListingMisplaced extends Data.TaggedError("NetworkListingMis
   }
 }
 
+/** A test project the sweep was to remove no longer holds only what it removed. It was kept. */
+export class ProjectKept extends Data.TaggedError("ProjectKept")<{
+  readonly projectId: string;
+  /** Why, completing "which ...". */
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The test project ${this.projectId}, which ${this.reason}, was kept: removing it would delete every row it holds and leave their services running. Check it, and remove it by hand once it is empty.`;
+  }
+}
+
 /** The server a row runs on, as `project.one` lists it (`serviceColumns`, v0.31.4). */
 const ServerColumn = { appName: Schema.String, serverId: Schema.NullOr(Schema.String) };
 
@@ -91,6 +103,20 @@ const isWorkloadList = (value: unknown): value is ReadonlyArray<Record<string, u
     (item) => typeof item === "object" && item !== null && "appName" in item && "serverId" in item,
   );
 
+/** A project's name and environments as `project.one` answers them, or `undefined` once it is gone. */
+const readProject = (projectId: string) =>
+  Dokploy.project.getProject({ projectId }).pipe(
+    query(
+      "project.one",
+      Schema.Struct({
+        name: Schema.String,
+        environments: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+      }),
+      whenNotFound(/^Project not found$/, () => new ProjectApi.ProjectNotFound({ projectId })),
+    ),
+    Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.undefined),
+  );
+
 /**
  * Every workload of the project `projectId`, of every kind `project.one`
  * lists (`findProjectById` in `services/project.ts`, v0.31.4). A kind the
@@ -99,16 +125,7 @@ const isWorkloadList = (value: unknown): value is ReadonlyArray<Record<string, u
  */
 const inventoryOf = (projectId: string) =>
   Effect.gen(function* () {
-    const project = yield* Dokploy.project.getProject({ projectId }).pipe(
-      query(
-        "project.one",
-        Schema.Struct({
-          environments: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
-        }),
-        whenNotFound(/^Project not found$/, () => new ProjectApi.ProjectNotFound({ projectId })),
-      ),
-      Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.succeed({ environments: [] })),
-    );
+    const project = (yield* readProject(projectId)) ?? { environments: [] };
     const inventory = { applications: [], databases: [], composes: [] } as {
       -readonly [K in keyof Inventory]: Array<Inventory[K][number]>;
     };
@@ -330,3 +347,42 @@ export const sweepWorkloads = (
       ),
     );
   });
+
+/**
+ * Remove the test projects `projects` once {@link sweepWorkloads} emptied
+ * them. Removing a project deletes every row it holds and leaves their
+ * services running (`db/schema/environment.ts` and each workload's
+ * schema, v0.31.4), so each is read again right before its delete: one
+ * that is no longer a test project, or holds a row in any list
+ * `project.one` gives, as one added since the plan would, fails with
+ * {@link ProjectKept}. A project gone meanwhile is skipped.
+ */
+export const removeSweptProjects = (projects: ReadonlyArray<{ readonly projectId: string }>) =>
+  Effect.forEach(projects, ({ projectId }) =>
+    Effect.gen(function* () {
+      const project = yield* readProject(projectId);
+      if (project === undefined) return;
+      const kept = (reason: string) => Effect.fail(new ProjectKept({ projectId, reason }));
+      if (!isTestName(project.name)) return yield* kept("is no longer a test project");
+      for (const environment of project.environments) {
+        const lists = new Set<string>(WORKLOAD_LISTS);
+        for (const kind of lists) {
+          if (!Array.isArray(environment[kind])) {
+            return yield* kept(`was listed without its ${kind} list`);
+          }
+        }
+        for (const [kind, list] of Object.entries(environment)) {
+          if (
+            lists.has(kind) ? (list as ReadonlyArray<unknown>).length > 0 : isWorkloadList(list)
+          ) {
+            const row = (list as ReadonlyArray<Record<string, unknown>>)[0]!;
+            const id = row[`${kind}Id`] ?? row.appName;
+            return yield* kept(`now holds the ${kind} row ${String(id)}`);
+          }
+        }
+      }
+      yield* ProjectApi.remove(projectId).pipe(
+        Effect.catchTag("Dokploy.ProjectNotFound", () => Effect.void),
+      );
+    }),
+  );
