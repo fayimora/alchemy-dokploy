@@ -1,0 +1,735 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { describe, expect, it } from "@effect/vitest";
+import { adopt } from "alchemy/AdoptPolicy";
+import * as Output from "alchemy/Output";
+import * as State from "alchemy/State";
+import { Cause, Effect, Fiber, Redacted } from "effect";
+import { TestClock } from "effect/testing";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import {
+  Postgres,
+  PostgresProvider,
+  type PostgresAttributes,
+  type PostgresProps,
+} from "../src/Postgres.ts";
+import { appliedThenLost, databaseTest, lostBefore } from "./databaseProvider.ts";
+import { refusal } from "./fakeDokploy.ts";
+import { pgRow } from "./fakePostgres.ts";
+import { noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
+
+// Postgres on a remote server, against a fake Dokploy that answers each
+// Docker read from the Docker of the server it names, answers every CLI
+// read empty and `cluster.getNodes` with a 500 while the server cannot be
+// reached, and leaves the service on the server when a remove cannot reach
+// it, as Dokploy v0.31.4 does (`probes/fixtures/remote/main/`).
+
+const { fake, test, recorded, once } = databaseTest(
+  "postgres",
+  Postgres as never,
+  PostgresProvider() as never,
+);
+
+const SERVER = "srv-1";
+const NODE = "node-remote";
+const PASSWORD = "canarypassword0123456789";
+const NEW_PASSWORD = "rotatedcanary9876543210";
+
+const props = (change: Partial<PostgresProps> = {}): PostgresProps => ({
+  environmentId: "e1",
+  image: "postgres:17.5-alpine",
+  databaseName: "app",
+  databaseUser: "app",
+  password: Redacted.make(PASSWORD),
+  settle: "10 millis",
+  serverId: SERVER,
+  ...change,
+});
+
+const declare = (change: Partial<PostgresProps> = {}) => Postgres("Db", props(change));
+
+/** A fresh fake with {@link SERVER} reachable on {@link NODE}. */
+const fresh = () => {
+  fake.reset();
+  return fake.addServer(SERVER);
+};
+
+/** The Docker reads that went anywhere but {@link SERVER}. */
+const elsewhere = () => fake.asked.filter((call) => call.serverId !== SERVER);
+
+const writesSince = (count: number) => fake.writes().slice(count);
+
+/** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
+const destroyFailure = (stack: ScratchStack) =>
+  Effect.map(
+    Effect.flip(stack.destroy()),
+    (error: any) => Cause.squash(error.failures[0].cause) as any,
+  );
+
+/** Write the state row of `Db` with `change` applied. */
+const rewriteRow = (stack: ScratchStack, change: (row: any) => any) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const row = yield* recorded(stack);
+    yield* state.set({
+      stack: stack.name,
+      stage: stack.stage,
+      fqn: "Db",
+      value: change(row) as never,
+    });
+  });
+
+describe("Postgres on a remote server", () => {
+  test.provider(
+    "creates on the server, records its server and node, and reads its Docker only",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const db = yield* stack.deploy(declare());
+        expect(fake.bodies("postgres.create")).toEqual([
+          expect.objectContaining({ serverId: SERVER }),
+        ]);
+        expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+        expect(db.rollout).toMatchObject({ image: "postgres:17.5-alpine" });
+        expect(fake.services.get(db.appName)!.serverId).toBe(SERVER);
+        expect(fake.asked.length).toBeGreaterThan(0);
+        expect(elsewhere()).toEqual([]);
+        // Nothing changed, nothing written, still on the server only.
+        const count = fake.writes().length;
+        yield* stack.deploy(declare());
+        expect(writesSince(count)).toEqual([]);
+        expect(elsewhere()).toEqual([]);
+      }),
+  );
+
+  test.provider("records the server and node in state before the create is sent", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      once("postgres.create", lostBefore);
+      yield* Effect.flip(stack.deploy(declare()));
+      const row = (yield* recorded(stack)) as any;
+      expect(row.createIntent).toEqual({ serverId: SERVER, nodeId: NODE });
+      // That create made nothing, so the next one goes ahead.
+      const db = yield* stack.deploy(declare());
+      expect(fake.rows.size).toBe(1);
+      expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE });
+    }),
+  );
+
+  test.provider("recovers a create whose answer was lost on the server it was sent to", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      once("postgres.create", appliedThenLost);
+      const db = yield* stack.deploy(declare());
+      expect(fake.count("postgres.create")).toBe(1);
+      expect(fake.rows.size).toBe(1);
+      expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+    }),
+  );
+
+  /** A create that lands while its answer is a refusal, so this run does not look for it. */
+  const createRefused = () =>
+    once("postgres.create", (_body, _url, real) => {
+      real();
+      return refusal("postgres.create", 400, "Bad Request");
+    });
+
+  test.provider(
+    "recovers an interrupted create only with the node state recorded for it",
+    (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        createRefused();
+        yield* Effect.flip(stack.deploy(declare()));
+        expect(fake.rows.size).toBe(1);
+        server.nodes = ["node-other"];
+        const count = fake.writes().length;
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          serverId: SERVER,
+          reason: "node-changed",
+        });
+        expect(writesSince(count)).toEqual([]);
+        expect(fake.rows.size).toBe(1);
+        // On the node it was sent to, the create is recovered, not repeated.
+        server.nodes = [NODE];
+        const db = yield* stack.deploy(declare());
+        expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+        expect(fake.count("postgres.create")).toBe(1);
+      }),
+  );
+
+  test.provider(
+    "manages no interrupted create on the server that state records no intent for",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        createRefused();
+        yield* Effect.flip(stack.deploy(declare()));
+        // Without the intent, no node tells the machine apart, so the row
+        // found is neither managed nor created again.
+        yield* rewriteRow(stack, ({ createIntent: _, ...row }) => row);
+        const count = fake.writes().length;
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseCreateUnrecorded",
+          serverId: SERVER,
+        });
+        expect(writesSince(count)).toEqual([]);
+        expect(fake.rows.size).toBe(1);
+      }),
+  );
+
+  test.provider("records no database whose create made it on another server", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      fake.addServer("srv-2");
+      once("postgres.create", (_body, _url, real) => {
+        const answer = real();
+        for (const row of fake.rows.values()) row.serverId = "srv-2";
+        return answer;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseNotOnServer", live: "srv-2" });
+      expect((yield* recorded(stack))?.attr).toBeUndefined();
+      for (const row of fake.rows.values()) row.serverId = SERVER;
+    }),
+  );
+
+  test.provider("refuses a changed serverId as a replacement, writing nothing", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      fake.addServer("srv-2");
+      const db = yield* stack.deploy(declare());
+      const count = fake.writes().length;
+      const unknown = Effect.flatMap(Postgres("Up", props()), (up) =>
+        Postgres("Db", {
+          ...props(),
+          serverId: Output.map(up.environmentId, () => SERVER) as never,
+        }),
+      );
+      for (const declaration of [
+        declare({ serverId: "srv-2" }),
+        declare({ serverId: undefined }),
+        unknown,
+      ]) {
+        for (const run of [stack.plan(declaration), stack.deploy(declaration)]) {
+          const error = yield* Effect.flip(run as Effect.Effect<unknown, any>);
+          expect(error).toMatchObject({
+            _tag: "Dokploy.DatabaseReplacementRefused",
+            databaseId: db.postgresId,
+            reason: "server",
+          });
+          expect(error.message).toContain("would start empty");
+        }
+      }
+      expect(writesSince(count)).toEqual([]);
+      expect(fake.rows.size).toBe(1);
+    }),
+  );
+
+  test.provider("refuses a database that runs on another server since, writing nothing", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      fake.addServer("srv-2");
+      const db = yield* stack.deploy(declare());
+      fake.rows.get(db.postgresId)!.serverId = "srv-2";
+      const count = fake.writes().length;
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseNotOnServer",
+        serverId: SERVER,
+        live: "srv-2",
+      });
+      expect(writesSince(count)).toEqual([]);
+      const destroyed = yield* destroyFailure(stack);
+      expect(destroyed).toMatchObject({ _tag: "Dokploy.DatabaseNotOnServer" });
+      expect(fake.rows.size).toBe(1);
+    }),
+  );
+
+  test.provider("writes nothing once the server reports another node than recorded", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      yield* stack.deploy(declare());
+      server.nodes = ["node-other"];
+      const count = fake.writes().length;
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD), externalPort: 33082 })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        serverId: SERVER,
+        reason: "node-changed",
+      });
+      expect(writesSince(count)).toEqual([]);
+      const destroyed = yield* destroyFailure(stack);
+      expect(destroyed).toMatchObject({ reason: "node-changed" });
+      expect(fake.rows.size).toBe(1);
+      server.nodes = [NODE];
+    }),
+  );
+
+  test.provider("writes and deletes nothing while the server cannot be reached", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      const db = yield* stack.deploy(declare());
+      server.up = false;
+      const count = fake.writes().length;
+      // Dokploy answers a 500 for the server's nodes while it cannot reach it.
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })).pipe(Dokploy.Retry.none),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+      const destroyed = yield* destroyFailure(stack).pipe(Dokploy.Retry.none);
+      expect(destroyed).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+      expect(writesSince(count)).toEqual([]);
+      expect(fake.rows.has(db.postgresId)).toBe(true);
+      expect((yield* recorded(stack))?.attr).toMatchObject({ postgresId: db.postgresId });
+      server.up = true;
+    }),
+  );
+
+  test.provider(
+    "publishes and closes a port on the server",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* stack.deploy(declare());
+        const published = yield* stack.deploy(declare({ externalPort: 33082 }));
+        expect(fake.bodies("postgres.saveExternalPort")).toEqual([
+          expect.objectContaining({ externalPort: 33082 }),
+        ]);
+        expect(published).toMatchObject({ externalPort: 33082, rollout: { externalPort: 33082 } });
+        const ports = fake.services.get(published.appName)!.inspect.Spec.EndpointSpec.Ports;
+        expect(ports).toEqual([
+          expect.objectContaining({ PublishedPort: 33082, TargetPort: 5432 }),
+        ]);
+        const closed = yield* stack.deploy(declare({ externalPort: null }));
+        expect(closed).toMatchObject({ externalPort: null, rollout: { externalPort: null } });
+        expect(elsewhere()).toEqual([]);
+      }),
+    30_000,
+  );
+
+  test.provider("changes the password on the server", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const db = yield* stack.deploy(declare());
+      const count = fake.writes().length;
+      yield* stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) }));
+      expect(writesSince(count)).toEqual(["postgres.changePassword"]);
+      expect(fake.rows.get(db.postgresId)!.databasePassword).toBe(NEW_PASSWORD);
+      expect(elsewhere()).toEqual([]);
+    }),
+  );
+
+  // The node is read again right before each write that reaches the
+  // server, so a machine that took the server's address after the first
+  // read gets nothing.
+  test.provider("sends no password change once the node changed since the first read", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      yield* stack.deploy(declare());
+      once("docker.getConfig", (_body, _url, real) => {
+        server.nodes = ["node-other"];
+        return real();
+      });
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })),
+      );
+      expect(error).toMatchObject({ reason: "node-changed" });
+      expect(fake.count("postgres.changePassword")).toBe(0);
+      server.nodes = [NODE];
+    }),
+  );
+
+  test.provider("sends no deploy once the node changed since the config write", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      yield* stack.deploy(declare());
+      once("postgres.update", (_body, _url, real) => {
+        server.nodes = ["node-other"];
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect(error).toMatchObject({ reason: "node-changed" });
+      expect(fake.count("postgres.deploy")).toBe(1);
+      expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
+      server.nodes = [NODE];
+    }),
+  );
+
+  test.provider("counts a deploy only while the node still runs the server after it", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      yield* stack.deploy(declare());
+      once("postgres.deploy", (_body, _url, real) => {
+        const answer = real();
+        server.nodes = ["node-other"];
+        return answer;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect(error).toMatchObject({ reason: "node-changed" });
+      expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
+      server.nodes = [NODE];
+    }),
+  );
+
+  test.provider(
+    "destroys on the server once its service is shown gone there, keeping the volume",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const db = yield* stack.deploy(declare());
+        yield* stack.destroy();
+        expect(fake.count("postgres.remove")).toBe(1);
+        expect(fake.rows.size).toBe(0);
+        expect(fake.services.has(db.appName)).toBe(false);
+        expect(yield* recorded(stack)).toBeUndefined();
+        expect(elsewhere()).toEqual([]);
+      }),
+  );
+
+  test.provider("removes nothing once the node changed since the service was found", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      yield* stack.deploy(declare());
+      once("docker.getConfig", (_body, _url, real) => {
+        server.nodes = ["node-other"];
+        return real();
+      });
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ reason: "node-changed" });
+      expect(fake.count("postgres.remove")).toBe(0);
+      expect(fake.rows.size).toBe(1);
+      server.nodes = [NODE];
+    }),
+  );
+
+  test.provider("records no row that moved to another server during the reconcile", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      fake.addServer("srv-2");
+      const db = yield* stack.deploy(declare());
+      once("postgres.changePassword", (_body, _url, real) => {
+        const answer = real();
+        fake.rows.get(db.postgresId)!.serverId = "srv-2";
+        return answer;
+      });
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseNotOnServer", live: "srv-2" });
+      fake.rows.get(db.postgresId)!.serverId = SERVER;
+    }),
+  );
+
+  /** A database made in the dashboard on {@link SERVER}, deployed. */
+  const seedOnServer = () => {
+    const row = pgRow({
+      postgresId: "pgx",
+      appName: "legacy-db-abc123",
+      databasePassword: PASSWORD,
+      serverId: SERVER,
+    });
+    fake.rows.set("pgx", row);
+    fake.deploy(row);
+    return row;
+  };
+
+  test.provider("labels no adopted database once the node changed since the first read", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      seedOnServer();
+      once("docker.getConfig", (_body, _url, real) => {
+        server.nodes = ["node-other"];
+        return real();
+      });
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ postgresId: "pgx" }).pipe(adopt(true))),
+      );
+      expect(error).toMatchObject({ reason: "node-changed" });
+      expect(fake.writes()).toEqual([]);
+      server.nodes = [NODE];
+    }),
+  );
+
+  test.provider(
+    "keeps the label of an adopted database that runs on another server since",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        fake.addServer("srv-2");
+        seedOnServer();
+        yield* stack.deploy(declare({ postgresId: "pgx" }).pipe(adopt(true)));
+        fake.rows.get("pgx")!.serverId = "srv-2";
+        const count = fake.writes().length;
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseNotOnServer", live: "srv-2" });
+        expect(writesSince(count)).toEqual([]);
+        fake.rows.get("pgx")!.serverId = SERVER;
+      }),
+  );
+
+  test.provider("adopts a database on the server it is declared on", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      seedOnServer();
+      const db = yield* stack.deploy(declare({ postgresId: "pgx" }).pipe(adopt(true)));
+      expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+      expect(elsewhere()).toEqual([]);
+      const count = fake.writes().length;
+      yield* stack.destroy();
+      // Only the label goes.
+      expect(writesSince(count)).toEqual(["postgres.update"]);
+      expect(fake.rows.has("pgx")).toBe(true);
+    }),
+  );
+});
+
+// Hooks called directly, for drift repair, which hands reconcile no output,
+// and for the minute-long wait of a destroy.
+
+const hooks = providerOf<Postgres>("Dokploy.Postgres");
+
+const attributes = (change: Partial<PostgresAttributes> = {}): PostgresAttributes => ({
+  postgresId: "pg1",
+  appName: "db-x1y2z3",
+  name: "db",
+  description: null,
+  environmentId: "e1",
+  projectId: "p1",
+  serverId: SERVER,
+  nodeId: NODE,
+  image: "postgres:17.5-alpine",
+  databaseName: "app",
+  databaseUser: "app",
+  externalPort: null,
+  host: "db-x1y2z3",
+  port: 5432,
+  dataVolume: "db-x1y2z3-data",
+  markerValue: workloadMarker(
+    { stack: "test-stack", stage: "test", logicalId: "Res" },
+    "created",
+    "pg1",
+  ),
+  target: stamp,
+  adopted: false,
+  claimed: true,
+  ...change,
+});
+
+/** The engine's state row of `Res` recording `attr`, as drift repair leaves it. */
+const settled = (attr: PostgresAttributes) => ({
+  Res: {
+    status: "created",
+    fqn: "Res",
+    logicalId: "Res",
+    instanceId: "instance",
+    namespace: undefined,
+    resourceType: "Dokploy.Postgres",
+    props: props(),
+    attr,
+    providerVersion: 0,
+    bindings: [],
+    downstream: [],
+  },
+});
+
+const reconcile = (rows: Record<string, unknown>) =>
+  Effect.flatMap(hooks, (provider) =>
+    provider.reconcile({
+      id: "Res",
+      fqn: "Res",
+      instanceId: "instance",
+      news: props(),
+      olds: props(),
+      output: undefined,
+      session: noteTaker().session,
+      bindings: [],
+    } as never),
+  ).pipe(provide(fake, rows));
+
+const destroy = (output: PostgresAttributes) =>
+  Effect.flatMap(hooks, (provider) =>
+    provider.delete({
+      id: "Res",
+      fqn: "Res",
+      instanceId: "instance",
+      output,
+      session: noteTaker().session,
+      bindings: [],
+    } as never),
+  ).pipe(provide(fake));
+
+describe("Postgres on a remote server, reconcile", () => {
+  it.effect("refuses a changed serverId before anything is read or written", () =>
+    Effect.gen(function* () {
+      fresh();
+      fake.addServer("srv-2");
+      for (const serverId of ["srv-2", undefined]) {
+        const error = yield* Effect.flip(
+          Effect.flatMap(hooks, (provider) =>
+            provider.reconcile({
+              id: "Res",
+              fqn: "Res",
+              instanceId: "instance",
+              news: props({ serverId }),
+              olds: props(),
+              output: attributes(),
+              session: noteTaker().session,
+              bindings: [],
+            } as never),
+          ).pipe(provide(fake, settled(attributes()))),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseReplacementRefused",
+          reason: "server",
+        });
+      }
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+});
+
+describe("Postgres on a remote server, drift repair", () => {
+  it.effect("creates nothing once the server reports another node than state records", () =>
+    Effect.gen(function* () {
+      const server = fresh();
+      server.nodes = ["node-other"];
+      const error = yield* Effect.flip(reconcile(settled(attributes())));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseNodeChanged",
+        databaseId: "pg1",
+        serverId: SERVER,
+        recordedNodeId: NODE,
+        nodeId: "node-other",
+      });
+      expect(error.message).toContain("ordinary deploy");
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  it.effect("creates nothing on the same node, where state cannot record the create first", () =>
+    Effect.gen(function* () {
+      for (const rows of [settled(attributes()), {}]) {
+        fresh();
+        const error = yield* Effect.flip(reconcile(rows));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseRepairNeedsDeploy",
+          serverId: SERVER,
+        });
+        expect(fake.writes()).toEqual([]);
+      }
+    }),
+  );
+});
+
+describe("Postgres on a remote server, destroy", () => {
+  /** `output`'s row on the server, deployed, and a remove that cuts SSH first, as G4 saw. */
+  const seeded = (output: PostgresAttributes) => {
+    const server = fresh();
+    const row = pgRow({
+      postgresId: "pg1",
+      appName: output.appName,
+      databasePassword: PASSWORD,
+      serverId: SERVER,
+      labelsSwarm: { "run.alchemy.owner": output.markerValue! },
+    });
+    fake.rows.set("pg1", row);
+    fake.deploy(row);
+    once("postgres.remove", (_body, _url, real) => {
+      server.up = false;
+      return real();
+    });
+    return { server, row };
+  };
+
+  it.effect("keeps state until the service is shown gone from the recorded node", () =>
+    Effect.gen(function* () {
+      const output = attributes();
+      const { server, row } = seeded(output);
+      const fiber = yield* destroy(output).pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("61 seconds");
+      const error = yield* Fiber.join(fiber);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseServiceRemovalUnconfirmed",
+        databaseId: "pg1",
+        appName: output.appName,
+        serverId: SERVER,
+        nodeId: NODE,
+      });
+      expect(error.message).toContain(`keep the data volume ${output.appName}-data`);
+      expect(fake.rows.size).toBe(0);
+      expect(fake.services.has(row.appName)).toBe(true);
+
+      // With SSH back, the service Dokploy could not remove still runs, so
+      // the next destroy fails again, sending nothing.
+      server.up = true;
+      const count = fake.writes().length;
+      const again = yield* destroy(output).pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("61 seconds");
+      expect(yield* Fiber.join(again)).toMatchObject({
+        _tag: "Dokploy.DatabaseServiceRemovalUnconfirmed",
+        nodeId: NODE,
+      });
+      expect(writesSince(count)).toEqual([]);
+
+      // Removed by hand, it is shown gone, and state lets it go.
+      fake.services.delete(row.appName);
+      yield* destroy(output);
+      expect(writesSince(count)).toEqual([]);
+    }),
+  );
+
+  it.effect("keeps the label of an unfinished adoption that runs on another server since", () =>
+    Effect.gen(function* () {
+      const output = attributes({ postgresId: "pgx", adopted: true, claimed: false });
+      fresh();
+      fake.addServer("srv-2");
+      const label = workloadMarker(
+        { stack: "test-stack", stage: "test", logicalId: "Res" },
+        "adopted",
+        "pgx",
+      );
+      fake.rows.set(
+        "pgx",
+        pgRow({
+          postgresId: "pgx",
+          appName: output.appName,
+          databasePassword: PASSWORD,
+          serverId: "srv-2",
+          labelsSwarm: { "run.alchemy.owner": label },
+        }),
+      );
+      const error = yield* Effect.flip(destroy(output));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseNotOnServer", live: "srv-2" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  it.effect("names a service on the server with the name that is not the database's", () =>
+    Effect.gen(function* () {
+      const output = attributes();
+      const { server, row } = seeded(output);
+      server.up = true;
+      fake.intercepts["postgres.remove"] = (_body, _url, real) => {
+        delete fake.intercepts["postgres.remove"];
+        const answer = real();
+        // Dokploy left the service, and something relabelled it.
+        fake.deploy({ ...row, postgresId: "other" } as never);
+        return answer;
+      };
+      const error = yield* Effect.flip(destroy(output));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseServiceRemovalUnconfirmed",
+        foreignServiceId: expect.any(String),
+      });
+      expect(error.message).toContain("does not carry the database's id");
+    }),
+  );
+});

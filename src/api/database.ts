@@ -238,6 +238,8 @@ export interface CreateInput {
   readonly dockerImage: string;
   readonly description?: string | null;
   readonly password: Redacted.Redacted<string>;
+  /** The remote server to run on; left out, the Dokploy host. */
+  readonly serverId?: string;
 }
 
 /** What each engine's `create` takes besides {@link CreateInput}. */
@@ -295,6 +297,7 @@ const common = (input: CreateInput) => ({
   dockerImage: input.dockerImage,
   databasePassword: input.password,
   ...(input.description === undefined ? {} : { description: input.description }),
+  ...(input.serverId === undefined ? {} : { serverId: input.serverId }),
 });
 
 const PROCEDURES: { readonly [E in Engine]: Procedures<E> } = {
@@ -416,8 +419,10 @@ export const one = (
 /**
  * Create a database and its data mount row, `<appName>-data`. Dokploy
  * appends `-` and six characters to `appName` (`postgres.create.named.json`)
- * and creates no service until the first deploy. `serverId` is never sent,
- * so the database runs on Dokploy's own server. Sent once.
+ * and creates no service until the first deploy. With `serverId` the
+ * database runs on that remote server, which Dokploy checks the API key may
+ * use (`routers/postgres.ts:87-95`, v0.31.4); without it, on Dokploy's own
+ * server. Sent once.
  */
 export const create = <E extends Engine>(
   engine: E,

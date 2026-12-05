@@ -1023,7 +1023,7 @@ describe("Postgres adoption", () => {
       "a row on another server",
       { serverId: "remote" },
       undefined,
-      { _tag: "Dokploy.DatabaseUnsupported", field: "serverId" },
+      { _tag: "Dokploy.DatabaseNotOnServer", serverId: null, live: "remote" },
     ],
     [
       "a data directory the image does not use",

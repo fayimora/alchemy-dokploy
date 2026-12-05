@@ -154,15 +154,23 @@ export interface DatabaseReads<E = never, R = never> {
   readonly taskSpec: (taskId: string) => Effect.Effect<TaskSpec | undefined, E, R>;
 }
 
-/** {@link DatabaseReads} through the API layer. */
-export const databaseReads: DatabaseReads<
+/**
+ * {@link DatabaseReads} through the API layer, with the Docker reads sent
+ * to `placement`: the Docker of the server the database runs on.
+ */
+export const placedDatabaseReads = (
+  placement: DockerApi.Placement,
+): DatabaseReads<
   ApiError | DockerApi.DockerReadMisplaced | RolloutUnverifiable | ServiceOwnershipUnclear,
   DokployOpContext
-> = {
-  service: (query) => DockerApi.resolveService(query, DockerApi.LOCAL),
-  tasks: (appName) => DockerApi.tasks(appName, DockerApi.LOCAL),
-  taskSpec: (taskId) => DockerApi.taskSpec(taskId, DockerApi.LOCAL),
-};
+> => ({
+  service: (query) => DockerApi.resolveService(query, placement),
+  tasks: (appName) => DockerApi.tasks(appName, placement),
+  taskSpec: (taskId) => DockerApi.taskSpec(taskId, placement),
+});
+
+/** {@link DatabaseReads} through the API layer, for a database on the Dokploy host. */
+export const databaseReads = placedDatabaseReads(DockerApi.LOCAL);
 
 const locks = new Map<string, Semaphore.Semaphore>();
 

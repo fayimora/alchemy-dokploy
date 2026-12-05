@@ -80,6 +80,7 @@ export const POSTGRES: DatabaseEngine<"postgres", "postgresId", PostgresProps> =
   engine: "postgres",
   type: "Dokploy.Postgres",
   idField: "postgresId",
+  remote: true,
   repository: "postgres",
   versionParts: 2,
   // From 10 on, the first number is the major version, and a major

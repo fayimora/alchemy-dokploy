@@ -2,7 +2,7 @@ import { Unowned } from "alchemy/AdoptPolicy";
 import { isResolved } from "alchemy/Diff";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Duration, Effect, Redacted } from "effect";
+import { Duration, Effect, Option, Redacted, Schedule } from "effect";
 import * as DatabaseApi from "../api/database.ts";
 import type { DatabaseDetail, Engine } from "../api/database.ts";
 import * as DockerApi from "../api/docker.ts";
@@ -22,25 +22,29 @@ import {
   checkSupport,
   DatabaseAdoptionWithdrawn,
   DatabaseConfigChanged,
+  DatabaseCreateUnrecorded,
   DatabaseDeleteUnconfirmed,
   DatabaseHasDependents,
   DatabaseIdChanged,
   DatabaseImageChangeRefused,
   DatabaseManagedElsewhere,
+  DatabaseNodeChanged,
   DatabaseNotInEnvironment,
   DatabaseNotInOrganization,
+  DatabaseNotOnServer,
   DatabaseOwnedElsewhere,
   DatabaseOwnershipAmbiguous,
   DatabaseOwnershipChanged,
   DatabasePasswordUnconfirmed,
   DatabasePortUnpublished,
   DatabaseRenameUnsupported,
+  DatabaseRepairNeedsDeploy,
   DatabaseReplacementRefused,
   DatabaseServiceLeft,
+  DatabaseServiceRemovalUnconfirmed,
   DatabaseServicesRemain,
   DatabaseSingleNodeRequired,
   DatabaseTypeChanged,
-  DatabaseUnsupported,
   imageChange,
   isStopFirst,
   plain,
@@ -52,26 +56,30 @@ import {
   type ReplacementReason,
 } from "./DatabaseChecks.ts";
 import {
-  databaseReads,
   databaseRollout,
+  placedDatabaseReads,
   runsConfig,
   withDatabaseLock,
   type DatabaseRolloutSucceeded,
   type ExpectedSpec,
 } from "./DatabaseDeploy.ts";
 import { isOwnImage } from "./Deploy.ts";
+import { outcomeUnknown } from "./DeployQueue.ts";
 import { prepareEnv, sameEnv, swarmEnv, type EnvMap } from "./Env.ts";
 import { confirmedExists, existsNow, ObjectGone } from "./Gone.ts";
 import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
 import { requireFullView } from "./References.ts";
 import { refuseRename } from "./Rename.ts";
+import { serverPlacement, type ServerPlacement } from "./ServerPlacement.ts";
 import { managedServices } from "./ServiceApplication.ts";
 import {
   beginReconcile,
   checkpointAttempt,
+  createIntent,
   duringReplacement,
   failGone,
+  recordCreateIntent,
   refuseTypeChange,
   stateRow,
 } from "./StateRow.ts";
@@ -109,6 +117,15 @@ export interface DatabaseAttributes {
   description: string | null;
   environmentId: string;
   projectId: string;
+  /** The remote server the database runs on; absent on the Dokploy host. */
+  serverId?: string;
+  /**
+   * The Swarm node of that server, recorded when the server was first
+   * checked for the database. Every later Docker read and write requires
+   * it, so another machine that takes the server's address is never read
+   * or written as the database's.
+   */
+  nodeId?: string;
   /** The image the database row holds. */
   image: string;
   databaseName?: string;
@@ -156,12 +173,16 @@ export type AttributesOf<Id extends string> = DatabaseAttributes & { readonly [K
  */
 const STOP_FIRST_ROLLBACK = { Parallelism: 1, Order: "stop-first" } as const;
 
-/** Fail unless Swarm lists exactly one node, which holds the data volume. */
+/**
+ * Fail unless Swarm lists exactly one node, which holds the data volume.
+ * A remote server's placement was checked for that already.
+ */
 const checkSingleNode = Effect.fn(function* (
   engine: Engine,
   databaseId: string | undefined,
   placement: DockerApi.Placement,
 ) {
+  if (placement._tag === "Server") return;
   const nodes = yield* DockerApi.nodes(placement);
   if (nodes?.length !== 1) {
     return yield* new DatabaseSingleNodeRequired({ engine, databaseId, nodes: nodes?.length });
@@ -169,15 +190,18 @@ const checkSingleNode = Effect.fn(function* (
 });
 
 /**
- * The service of the database, or `undefined` when it has none. One that
- * can be neither found nor shown absent fails before `withheld` is done.
+ * The service of the database on the Docker of `placement`, or
+ * `undefined` when it has none. One that can be neither found nor shown
+ * absent fails before `withheld` is done. On a server, absence counts only
+ * when proven between two reads of the recorded node (`resolveService`).
  */
 const findService = Effect.fn(function* (
   engine: Engine,
   query: Omit<DockerApi.ServiceQuery, "workload">,
   withheld: DockerApi.ServiceUnverifiable["withheld"],
+  placement: DockerApi.Placement,
 ) {
-  const resolved = yield* DockerApi.resolveService({ ...query, workload: engine }, DockerApi.LOCAL);
+  const resolved = yield* DockerApi.resolveService({ ...query, workload: engine }, placement);
   if (resolved._tag === "Unverifiable") {
     return yield* new DockerApi.ServiceUnverifiable({
       applicationId: query.applicationId,
@@ -202,6 +226,7 @@ const recordedImage = (current: DatabaseAttributes) => current.rollout?.image ??
 
 type Bookkeeping = Pick<
   DatabaseAttributes,
+  | "nodeId"
   | "envRevision"
   | "passwordRevision"
   | "rollout"
@@ -215,6 +240,7 @@ type Bookkeeping = Pick<
 >;
 
 const bookkeeping = (attributes: DatabaseAttributes): Bookkeeping => ({
+  ...(attributes.nodeId === undefined ? {} : { nodeId: attributes.nodeId }),
   envRevision: attributes.envRevision,
   passwordRevision: attributes.passwordRevision,
   rollout: attributes.rollout,
@@ -247,6 +273,7 @@ const toAttributes = <Id extends string>(
     description: live.description,
     environmentId: live.environmentId,
     projectId: live.environment.projectId,
+    ...(live.serverId === null ? {} : { serverId: live.serverId }),
     image: live.dockerImage,
     ...(live.databaseName === undefined ? {} : { databaseName: live.databaseName }),
     ...(live.databaseUser === undefined ? {} : { databaseUser: live.databaseUser }),
@@ -324,15 +351,71 @@ const readLive = (engine: AnyEngine, current: DatabaseAttributes, news: object) 
 };
 
 /**
+ * `live`, or {@link DatabaseNotOnServer} unless it runs where `serverId`
+ * says, the Dokploy host for `null`. Dokploy's `move` changes only the
+ * environment (`routers/postgres.ts:482-517`, v0.31.4), but every read
+ * that a write, a deploy, a delete or state follows is checked.
+ */
+const onServer = <L extends Pick<DatabaseDetail, "databaseId" | "serverId">>(
+  engine: Engine,
+  live: L,
+  serverId: string | null,
+): Effect.Effect<L, DatabaseNotOnServer> =>
+  live.serverId === serverId
+    ? Effect.succeed(live)
+    : Effect.fail(
+        new DatabaseNotOnServer({
+          engine,
+          databaseId: live.databaseId,
+          serverId,
+          live: live.serverId,
+        }),
+      );
+
+/**
+ * Fail unless the live database runs where `serverId` says, the Dokploy
+ * host for `null`, and return the placement its Docker reads go to. On a
+ * server, the server must take workloads and run one Swarm node: `nodeId`
+ * when one was recorded.
+ */
+const placementOf = Effect.fn(function* (
+  engine: Engine,
+  live: Pick<DatabaseDetail, "databaseId" | "serverId">,
+  serverId: string | null,
+  nodeId: string | undefined,
+) {
+  yield* onServer(engine, live, serverId);
+  return serverId === null ? DockerApi.LOCAL : yield* serverPlacement(serverId, nodeId);
+});
+
+/** The node id state records for `placement`: none on the Dokploy host. */
+const nodeOf = (placement: DockerApi.Placement): Pick<Bookkeeping, "nodeId"> =>
+  placement._tag === "Server" ? { nodeId: placement.nodeId } : {};
+
+/**
+ * On a server, read its Swarm again and fail with
+ * {@link WorkloadServerUnusable} unless it is still the one node recorded:
+ * run right before every write is sent, and after a deploy is verified, so
+ * the Docker reads in between came from the recorded machine.
+ */
+const recheckNode = (placement: DockerApi.Placement) =>
+  placement._tag === "Server"
+    ? Effect.asVoid(serverPlacement(placement.serverId, placement.nodeId))
+    : Effect.void;
+
+/**
  * Read the database again and fail, before anything more is sent, unless
- * its label is exactly `witness`, or still absent when that is `undefined`.
+ * it still runs where `serverId` says and its label is exactly
+ * `witness`, or still absent when that is `undefined`.
  */
 const guardWitness = Effect.fn(function* (
   engine: Engine,
   databaseId: string,
   witness: string | undefined,
+  serverId: string | null,
 ) {
   const live = yield* DatabaseApi.one(engine, databaseId);
+  yield* onServer(engine, live, serverId);
   if (markerLabel(live.labelsSwarm) !== witness) {
     return yield* new DatabaseOwnershipChanged({ engine, databaseId });
   }
@@ -386,10 +469,31 @@ const expectedSpec = (
 };
 
 /**
+ * What state records before a create is sent to a remote server: the
+ * server and the Swarm node checked for it. A create whose answer is lost
+ * is recovered only there, and only while that node runs the server.
+ */
+interface CreateIntent {
+  readonly serverId: string;
+  readonly nodeId: string;
+}
+
+/** The {@link CreateIntent} state records for the generation `instanceId` at `fqn`, or `undefined`. */
+const recordedIntent = Effect.fn(function* (fqn: string, type: string, instanceId: string) {
+  const intent = (yield* createIntent(fqn, type, instanceId)) as Partial<CreateIntent> | undefined;
+  return typeof intent?.serverId === "string" && typeof intent.nodeId === "string"
+    ? { serverId: intent.serverId, nodeId: intent.nodeId }
+    : undefined;
+});
+
+/**
  * The database an interrupted create of this resource made: in the
  * environment, with the intended name, an `appName` that is this
  * resource's base plus Dokploy's six characters, and no label but this
- * resource's own `created` marker.
+ * resource's own `created` marker. It must run on the server the create
+ * was sent for, the Dokploy host when `serverId` is left out: one found
+ * elsewhere fails with {@link DatabaseNotOnServer}, so it is neither
+ * managed nor taken as a reason to create another.
  */
 const findInterrupted = Effect.fn(function* <Id extends string>(
   engine: DatabaseEngine<Engine, Id, DatabaseProps>,
@@ -397,12 +501,16 @@ const findInterrupted = Effect.fn(function* <Id extends string>(
     readonly id: string;
     readonly instanceId: string;
     readonly environmentId: unknown;
+    readonly serverId: unknown;
     readonly name: string | undefined;
     readonly owner: Owner;
     readonly stamp: TargetStamp;
+    /** The server and node the create was sent for, as state records them before it. */
+    readonly intent: CreateIntent | undefined;
   },
 ) {
   if (typeof input.environmentId !== "string") return undefined;
+  if (input.serverId !== undefined && typeof input.serverId !== "string") return undefined;
   const base = yield* appNameBase(input.id, input.instanceId);
   const name = input.name ?? base;
   const entries = (yield* environmentDatabases(input.environmentId, engine.engine)).filter(
@@ -424,7 +532,20 @@ const findInterrupted = Effect.fn(function* <Id extends string>(
   }
   const [live] = owned;
   if (live === undefined) return undefined;
+  // On a server, only where state says the create was sent, and with the
+  // node checked for it, which every later Docker read and write requires.
+  const { intent } = input;
+  if (intent !== undefined) yield* onServer(engine.engine, live, intent.serverId);
+  yield* onServer(engine.engine, live, (input.serverId as string | undefined) ?? null);
+  if (live.serverId !== null && intent === undefined) {
+    return yield* new DatabaseCreateUnrecorded({
+      engine: engine.engine,
+      databaseId: live.databaseId,
+      serverId: live.serverId,
+    });
+  }
   return toAttributes(engine, live, {
+    ...(intent === undefined ? {} : { nodeId: intent.nodeId }),
     markerValue: markerLabel(live.labelsSwarm),
     target: input.stamp,
     adopted: false,
@@ -471,11 +592,15 @@ interface Converge<Id extends string, P extends DatabaseProps> {
  * generation and image runs. Only then does its spec say what runs: a
  * paused or unfinished update leaves a spec no task may run.
  */
-const runsCurrentGeneration = Effect.fn(function* (appName: string, service: DockerApi.Service) {
+const runsCurrentGeneration = Effect.fn(function* (
+  appName: string,
+  service: DockerApi.Service,
+  placement: DockerApi.Placement,
+) {
   if (service.updateState !== undefined && service.updateState !== "completed") return false;
-  for (const task of yield* DockerApi.tasks(appName, DockerApi.LOCAL)) {
+  for (const task of yield* DockerApi.tasks(appName, placement)) {
     if (task.desired !== "running" || task.state !== "running") continue;
-    const spec = yield* DockerApi.taskSpec(task.taskId, DockerApi.LOCAL);
+    const spec = yield* DockerApi.taskSpec(task.taskId, placement);
     if (
       spec?.serviceId === service.id &&
       spec.forceUpdate === service.forceUpdate &&
@@ -495,6 +620,10 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   const live = yield* readLive(engine, current, news);
   const databaseId = live.databaseId;
   yield* checkPlacement(engine.engine, live, news.environmentId, stamp);
+  // Its Docker reads go to the server it runs on, which must be the one
+  // declared and take workloads.
+  const serverId = news.serverId ?? null;
+  const placement = yield* placementOf(engine.engine, live, serverId, current.nodeId);
   const reading = readMarker(markerLabel(live.labelsSwarm), databaseId, owner);
   if (reading.kind === "foreign") {
     return yield* new DatabaseOwnedElsewhere({
@@ -506,11 +635,12 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   if (news.env !== undefined) yield* checkEnvKeysNamed(engine.engine, live, [news.env]);
   // The service must be the database's own, or shown absent, and one this
   // provider deploys over, before anything is reserved or written.
-  yield* checkSingleNode(engine.engine, databaseId, DockerApi.LOCAL);
+  yield* checkSingleNode(engine.engine, databaseId, placement);
   const service = yield* findService(
     engine.engine,
     { applicationId: databaseId, appName: live.appName, neverDeployed: false },
     "writes",
+    placement,
   );
   yield* checkAdmission(engine, live, service, desired, news.env, live.dockerImage);
   // Another declaration may have claimed the same database in this deploy
@@ -532,12 +662,13 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   if (marker !== value) {
     yield* (yield* Target).assertWritable;
     // Dokploy replaces the whole map, so it is built from the latest read.
-    const fresh = yield* guardWitness(engine.engine, databaseId, marker);
+    const fresh = yield* guardWitness(engine.engine, databaseId, marker, serverId);
+    yield* recheckNode(placement);
     yield* DatabaseApi.update(engine.engine, databaseId, {
       labelsSwarm: withMarker(fresh.labelsSwarm, value),
     });
     // The claim is complete only once a read shows the marker.
-    row = yield* guardWitness(engine.engine, databaseId, value);
+    row = yield* guardWitness(engine.engine, databaseId, value, serverId);
   }
   // The claim deploys nothing and changes no password. A revision stands
   // for a value only when the row holds it; what runs counts as deployed
@@ -553,8 +684,9 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   const runs =
     service !== undefined &&
     runsConfig(service, expectedSpec(engine, row, desired, row.externalPort, value)) &&
-    (yield* runsCurrentGeneration(row.appName, service));
+    (yield* runsCurrentGeneration(row.appName, service, placement));
   return toAttributes(engine, row, {
+    ...nodeOf(placement),
     envRevision,
     passwordRevision,
     rollout: runs
@@ -583,6 +715,10 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   const target = yield* Target;
   const live = yield* readLive(engine, current, news);
   yield* checkPlacement(kind, live, news.environmentId, stamp);
+  // Every Docker read goes to the server the database runs on, which must
+  // still be the machine recorded.
+  const serverId = news.serverId ?? null;
+  const placement = yield* placementOf(kind, live, serverId, current.nodeId);
 
   // The label is the ownership witness, checked again on every write.
   const liveMarker = markerLabel(live.labelsSwarm);
@@ -666,9 +802,10 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
             neverDeployed: current.neverDeployed === true,
           },
           "writes",
+          placement,
         )
       : undefined;
-  if (writes || deploying) yield* checkSingleNode(kind, databaseId, DockerApi.LOCAL);
+  if (writes || deploying) yield* checkSingleNode(kind, databaseId, placement);
   yield* checkAdmission(engine, live, service, desired, news.env, recordedImage(current));
   // A plain deploy publishes the stored port without Dokploy's check that
   // it is free, so it never goes out while the service does not publish it.
@@ -690,9 +827,17 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
 
   // State records the marker the row carries now; the new one only once
   // the row is seen to carry it.
-  let book: Bookkeeping = { ...bookkeeping(current), markerValue: liveMarker };
+  let book: Bookkeeping = {
+    ...bookkeeping(current),
+    ...nodeOf(placement),
+    markerValue: liveMarker,
+  };
   let witness = liveMarker;
-  const guard = Effect.suspend(() => guardWitness(kind, databaseId, witness));
+  // Right before every write: the row, still where it runs and labelled as
+  // this run left it, and on a server, the recorded node.
+  const guard = Effect.suspend(() => guardWitness(kind, databaseId, witness, serverId)).pipe(
+    Effect.tap(() => recheckNode(placement)),
+  );
   const checkpoint = (row: DatabaseDetail) =>
     checkpointAttempt(input.fqn, engine.type, input.instanceId, toAttributes(engine, row, book));
   if (writes || deploying || rotating) {
@@ -733,6 +878,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
         neverDeployed: book.neverDeployed === true,
       },
       "deploy",
+      placement,
     );
     yield* checkAdmission(engine, fresh, serviceNow, desired, news.env, recordedImage(current));
     if (
@@ -753,7 +899,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
             return checkpoint(fresh);
           })
         : Effect.void;
-    deployed = yield* databaseRollout(databaseReads, {
+    deployed = yield* databaseRollout(placedDatabaseReads(placement), {
       engine: kind,
       databaseId,
       appName: fresh.appName,
@@ -777,17 +923,25 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
             book = { ...book, rolloutPending: current.rolloutPending };
             yield* checkpoint(fresh);
           } else if (writesPort) {
-            yield* portReport(engine, databaseId, fresh.appName, port, session);
+            yield* portReport(engine, databaseId, fresh.appName, port, session, placement);
           }
         }),
       ),
     );
+    // On a server the node read before the send and again here brackets
+    // every Docker read that verified the deploy.
+    yield* recheckNode(placement);
     book = { ...book, serviceId: deployed.serviceId };
   }
 
   if (rotating) yield* rotate(engine, databaseId, desired, guard, news.env);
 
-  const after = writes || deploying || rotating ? yield* DatabaseApi.one(kind, databaseId) : live;
+  const after =
+    writes || deploying || rotating
+      ? yield* Effect.flatMap(DatabaseApi.one(kind, databaseId), (row) =>
+          onServer(kind, row, serverId),
+        )
+      : live;
   return toAttributes(engine, after, {
     ...book,
     envRevision,
@@ -806,6 +960,7 @@ const portReport = (
   appName: string,
   port: number | null,
   session: { readonly note: (note: string) => Effect.Effect<void> },
+  placement: DockerApi.Placement,
 ) =>
   Effect.gen(function* () {
     const row = yield* Effect.option(DatabaseApi.one(engine.engine, databaseId));
@@ -817,7 +972,7 @@ const portReport = (
           workload: engine.engine,
           neverDeployed: false,
         },
-        DockerApi.LOCAL,
+        placement,
       ),
     );
     const stored = row._tag === "None" ? "unknown" : row.value.externalPort === port ? "yes" : "no";
@@ -842,7 +997,10 @@ const portReport = (
  * Change the database user's password in the running database. The
  * row's identity must still be the declared one, since Dokploy changes
  * the account the row names. The row, which Dokploy writes in the same
- * request, decides the outcome, also when the answer is lost.
+ * request, decides the outcome, also when the answer is lost. On a remote
+ * server Dokploy finds the container and runs the change there over SSH,
+ * inside the transaction that writes the row (`routers/postgres.ts:440-471`,
+ * v0.31.4), so the row decides there too.
  */
 const rotate = Effect.fn(function* <E, R>(
   engine: AnyEngine,
@@ -899,13 +1057,68 @@ const checkDependents = Effect.fn(function* (kind: Engine, databaseId: string) {
 /** How long destroy waits for a removed database's service to be shown gone. */
 const SERVICE_GONE_WITHIN = 60;
 
-/** Wait until the service of a removed database is shown gone, or fail naming it. */
+/**
+ * Wait until the service of a removed database on a remote server is shown
+ * gone, or fail with {@link DatabaseServiceRemovalUnconfirmed} naming the
+ * server, its node and the service. Dokploy removes it over SSH, swallows
+ * the failure and deletes the row anyway (`routers/postgres.ts:326-337`,
+ * v0.31.4; `remote/main/postgres.remove.ssh-cut.json`), and an empty
+ * answer from a server proves nothing, so only the absence proof between
+ * two reads of the recorded node counts. A service found, or one neither
+ * found nor shown absent, keeps the wait going; one with the name that is
+ * not the database's ends it.
+ */
+const awaitServerServiceGone = Effect.fn(function* (
+  engine: Engine,
+  databaseId: string,
+  appName: string,
+  serviceId: string | undefined,
+  placement: ServerPlacement,
+) {
+  const shown = DockerApi.resolveService(
+    { applicationId: databaseId, appName, workload: engine, serviceId, neverDeployed: false },
+    placement,
+  ).pipe(
+    Effect.map((resolved) => (resolved._tag === "Absent" ? ("absent" as const) : undefined)),
+    Effect.catchTag("Dokploy.ServiceOwnershipUnclear", (unclear) =>
+      Effect.succeed({ foreign: unclear.serviceId }),
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
+  const seen = yield* shown.pipe(
+    Effect.repeat({
+      until: (result) => result !== undefined,
+      schedule: Schedule.spaced("1 second"),
+    }),
+    Effect.timeoutOption(Duration.seconds(SERVICE_GONE_WITHIN)),
+  );
+  const result = Option.getOrUndefined(seen);
+  if (result === "absent") return;
+  return yield* new DatabaseServiceRemovalUnconfirmed({
+    engine,
+    databaseId,
+    appName,
+    serverId: placement.serverId,
+    nodeId: placement.nodeId,
+    ...(serviceId === undefined || serviceId === "" ? {} : { serviceId }),
+    ...(result === undefined ? {} : { foreignServiceId: result.foreign }),
+  });
+});
+
+/**
+ * Wait until the service of a removed database is shown gone from the
+ * Docker of `placement`, or fail naming it.
+ */
 const awaitServiceGone = Effect.fn(function* (
   engine: Engine,
   databaseId: string,
   appName: string,
   serviceId: string | undefined,
+  placement: DockerApi.Placement,
 ) {
+  if (placement._tag === "Server") {
+    return yield* awaitServerServiceGone(engine, databaseId, appName, serviceId, placement);
+  }
   for (let second = 0; second < SERVICE_GONE_WITHIN; second++) {
     const resolved = yield* DockerApi.resolveService(
       {
@@ -977,6 +1190,21 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           return yield* new DatabaseNotInEnvironment({ engine: kind, databaseId, environmentId });
         }
         return yield* refuse("environment");
+      }
+      // Nor to another server: its data volume stays on the machine it
+      // runs on, so a database made elsewhere would start empty. One whose
+      // server is not known yet is refused too.
+      const serverId = (news as { readonly serverId?: unknown }).serverId;
+      if (!isResolved(serverId) || serverId !== output.serverId) {
+        if (output.claimed !== true && isResolved(serverId)) {
+          return yield* new DatabaseNotOnServer({
+            engine: kind,
+            databaseId,
+            serverId: typeof serverId === "string" ? serverId : null,
+            live: output.serverId ?? null,
+          });
+        }
+        return yield* refuse("server");
       }
       const exists = yield* confirmedExists(
         kind,
@@ -1088,9 +1316,11 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         id,
         instanceId,
         environmentId: olds.environmentId,
+        serverId: olds.serverId,
         name: olds.name,
         owner,
         stamp,
+        intent: yield* recordedIntent(fqn, engine.type, instanceId),
       });
     }),
 
@@ -1173,6 +1403,16 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
             reason: "environment",
           });
         }
+        if (news.serverId !== output.serverId) {
+          return output.claimed === true
+            ? yield* new DatabaseReplacementRefused({ engine: kind, databaseId, reason: "server" })
+            : yield* new DatabaseNotOnServer({
+                engine: kind,
+                databaseId,
+                serverId: news.serverId ?? null,
+                live: output.serverId ?? null,
+              });
+        }
         const changed =
           output.claimed === true ? identityChange(engine, desired, output, olds) : undefined;
         if (changed !== undefined) {
@@ -1199,26 +1439,110 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           id,
           instanceId,
           environmentId: news.environmentId,
+          serverId: news.serverId,
           name: news.name,
           owner,
           stamp,
+          intent: yield* recordedIntent(fqn, engine.type, instanceId),
         });
       }
       if (current === undefined) {
-        yield* checkSingleNode(kind, undefined, DockerApi.LOCAL);
+        // A remote server must take workloads and run one Swarm node,
+        // which holds the data volume.
+        const placement =
+          news.serverId === undefined
+            ? DockerApi.LOCAL
+            : yield* serverPlacement(news.serverId, undefined);
+        yield* checkSingleNode(kind, undefined, placement);
         const base = yield* appNameBase(id, instanceId);
+        // A create whose answer is lost may still have made the database.
+        // State records the server and node checked above before the
+        // create is sent, and a later process recovers it only there.
+        const intent =
+          placement._tag === "Server"
+            ? { serverId: placement.serverId, nodeId: placement.nodeId }
+            : undefined;
+        if (intent !== undefined) {
+          // Drift repair hands reconcile no output, but its row still
+          // records the node the database ran on, whose data volume a
+          // create on another machine would not have.
+          const recorded = (yield* stateRow(fqn, engine.type))?.attr as
+            | Partial<DatabaseAttributes & Record<Id, string>>
+            | undefined;
+          const recordedId = recorded?.[engine.idField];
+          if (
+            recorded?.serverId === intent.serverId &&
+            typeof recordedId === "string" &&
+            typeof recorded.nodeId === "string" &&
+            recorded.nodeId !== intent.nodeId
+          ) {
+            return yield* new DatabaseNodeChanged({
+              engine: kind,
+              databaseId: recordedId,
+              serverId: intent.serverId,
+              recordedNodeId: recorded.nodeId,
+              nodeId: intent.nodeId,
+            });
+          }
+          // An earlier attempt whose create found no row made nothing, so
+          // its intent gives way to this one.
+          const earlier = yield* recordedIntent(fqn, engine.type, instanceId);
+          if (!(yield* recordCreateIntent(fqn, engine.type, instanceId, intent))) {
+            return yield* new DatabaseRepairNeedsDeploy({
+              engine: kind,
+              serverId: intent.serverId,
+            });
+          }
+          if (
+            earlier !== undefined &&
+            (earlier.serverId !== intent.serverId || earlier.nodeId !== intent.nodeId)
+          ) {
+            yield* session.note(
+              `Replaced an earlier create intent for server ${earlier.serverId} with node ${earlier.nodeId}: no ${kind} database of it was found, so the create goes to server ${intent.serverId} with node ${intent.nodeId}.`,
+            );
+          }
+        }
         yield* target.assertWritable;
-        const created = yield* DatabaseApi.create(kind, {
+        const createdId = yield* DatabaseApi.create(kind, {
           name: news.name ?? base,
           appName: base,
           environmentId: news.environmentId,
           dockerImage: desired.image,
           description: news.description,
           password: desired.password,
+          ...(news.serverId === undefined ? {} : { serverId: news.serverId }),
           ...engine.credentials(news),
-        });
-        const live = yield* DatabaseApi.one(kind, created.databaseId);
+        }).pipe(
+          Effect.map((row) => row.databaseId),
+          // On a server, a lost answer is recovered at once, with the node
+          // checked for the create.
+          Effect.catchIf(
+            (error) => intent !== undefined && outcomeUnknown(error),
+            (lostAnswer) =>
+              Effect.flatMap(
+                findInterrupted(engine, {
+                  id,
+                  instanceId,
+                  environmentId: news.environmentId,
+                  serverId: news.serverId,
+                  name: news.name,
+                  owner,
+                  stamp,
+                  intent,
+                }),
+                (found) =>
+                  found === undefined
+                    ? Effect.fail(lostAnswer)
+                    : Effect.succeed(idOf(engine, found)),
+              ),
+          ),
+        );
+        // State records the row only once it is where the create was sent.
+        const live = yield* DatabaseApi.one(kind, createdId);
+        yield* checkPlacement(kind, live, news.environmentId, stamp);
+        yield* onServer(kind, live, news.serverId ?? null);
         current = toAttributes(engine, live, {
+          ...nodeOf(placement),
           target: stamp,
           adopted: false,
           claimed: true,
@@ -1271,9 +1595,16 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         const live = yield* findDatabase(kind, databaseId);
         if (live === undefined) {
           // A delete that removed the row may have left the service, which
-          // only its stored name and id still lead to.
+          // only its stored name and id still lead to, on the server and
+          // node state records.
           if (kept === undefined) {
-            yield* awaitServiceGone(kind, databaseId, output.appName, output.serviceId);
+            const placement =
+              output.serverId === undefined
+                ? DockerApi.LOCAL
+                : output.nodeId === undefined
+                  ? yield* serverPlacement(output.serverId, undefined)
+                  : (DockerApi.onServer(output.serverId, output.nodeId) as ServerPlacement);
+            yield* awaitServiceGone(kind, databaseId, output.appName, output.serviceId, placement);
           }
           return;
         }
@@ -1282,6 +1613,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           // with no state to prove it. Only that exact label goes.
           const owner = yield* currentOwner(fqn);
           if (markerLabel(live.labelsSwarm) === workloadMarker(owner, "adopted", databaseId)) {
+            yield* onServer(kind, live, output.serverId ?? null);
             yield* target.assertDeletable;
             yield* DatabaseApi.update(kind, databaseId, {
               labelsSwarm: withoutMarker(live.labelsSwarm),
@@ -1295,6 +1627,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         if (kept === "adopted") {
           if (markerLabel(live.labelsSwarm) === undefined) return;
           yield* checkWitness(kind, live, output.markerValue);
+          yield* onServer(kind, live, output.serverId ?? null);
           yield* target.assertDeletable;
           yield* DatabaseApi.update(kind, databaseId, {
             labelsSwarm: withoutMarker(live.labelsSwarm),
@@ -1344,11 +1677,10 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           // generated name.
           return yield* new DatabaseOwnershipChanged({ engine: kind, databaseId });
         }
-        // Absence of the service on this Docker host proves something only
-        // for a database on Dokploy's own server.
-        if (live.serverId !== null) {
-          return yield* new DatabaseUnsupported({ engine: kind, databaseId, field: "serverId" });
-        }
+        // Its Docker reads go to the server it runs on, which must still be
+        // the machine recorded.
+        const serverId = output.serverId ?? null;
+        const placement = yield* placementOf(kind, live, serverId, output.nodeId);
         yield* checkDependents(kind, databaseId);
         yield* target.assertDeletable;
         // Dokploy removes the service by name, so the delete goes ahead only
@@ -1362,8 +1694,10 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
             neverDeployed: output.neverDeployed === true,
           },
           "delete",
+          placement,
         );
-        yield* guardWitness(kind, databaseId, witness);
+        yield* guardWitness(kind, databaseId, witness, serverId);
+        yield* recheckNode(placement);
         // Dokploy swallows the errors of every step of a remove, and its
         // answer may be lost, so a fresh read decides.
         yield* DatabaseApi.remove(kind, databaseId).pipe(
@@ -1376,7 +1710,13 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         if (yield* databaseExistsNow(kind, databaseId, live.environmentId)) {
           return yield* new DatabaseDeleteUnconfirmed({ engine: kind, databaseId });
         }
-        yield* awaitServiceGone(kind, databaseId, live.appName, service?.id ?? output.serviceId);
+        yield* awaitServiceGone(
+          kind,
+          databaseId,
+          live.appName,
+          service?.id ?? output.serviceId,
+          placement,
+        );
         yield* session.note(
           `Kept the data volume ${live.appName}-data of ${kind} database ${output.name}. Remove it by hand when the data is no longer needed.`,
         );

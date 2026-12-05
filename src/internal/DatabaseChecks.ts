@@ -197,7 +197,7 @@ export class DatabaseImageChangeRefused extends Data.TaggedError(
   }
 }
 
-export type ReplacementReason = "environment" | "gone" | IdentityField;
+export type ReplacementReason = "environment" | "server" | "gone" | IdentityField;
 
 /**
  * The deploy would replace the database, which this resource never does:
@@ -219,7 +219,116 @@ export class DatabaseReplacementRefused extends Data.TaggedError(
     if (this.reason === "environment") {
       return `The ${this.engine} database ${this.databaseId} would move to another environment, and a database never moves, so nothing was changed. Set environmentId back, or declare a new database under another logical id.`;
     }
+    if (this.reason === "server") {
+      return `The ${this.engine} database ${this.databaseId} would move to another server, or its server is not known yet. Its data volume stays on the machine it runs on, and a database made on another machine would start empty, so nothing was changed. Set serverId back, or declare a new database under another logical id and move the data by hand.`;
+    }
     return `The ${this.reason} of ${this.engine} database ${this.databaseId} would change, but the database reads it only when it first starts on an empty volume, so nothing was changed. Set it back, or declare a new database under another logical id and move the data by hand.`;
+  }
+}
+
+/**
+ * The database runs somewhere other than state or the declaration says:
+ * on another remote server, or on the Dokploy host instead of a server, or
+ * the other way round. Nothing was changed.
+ */
+export class DatabaseNotOnServer extends Data.TaggedError("Dokploy.DatabaseNotOnServer")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  /** The server declared or recorded, or `null` for the Dokploy host. */
+  readonly serverId: string | null;
+  /** The server the row names, or `null` for the Dokploy host. */
+  readonly live: string | null;
+}> {
+  override get message() {
+    const place = (serverId: string | null) =>
+      serverId === null ? "the Dokploy host" : `server ${serverId}`;
+    return `The ${this.engine} database ${this.databaseId} runs on ${place(this.live)}, not on ${place(this.serverId)}, so nothing was changed.`;
+  }
+}
+
+/**
+ * A database on a remote server has the name of an interrupted create of
+ * this resource, but state records no create sent to that server with the
+ * Swarm node checked for it, so this provider cannot tell the machine it
+ * runs on from another that took the server's address. Nothing was
+ * changed.
+ */
+export class DatabaseCreateUnrecorded extends Data.TaggedError("Dokploy.DatabaseCreateUnrecorded")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `The ${this.engine} database ${this.databaseId} on server ${this.serverId} has the name of an interrupted create of this resource, but state records no create sent to that server with the Swarm node checked for it. Nothing was changed. Check the database in Dokploy, delete it there if it is this resource's, then run the deploy or destroy again.`;
+  }
+}
+
+/**
+ * A create on a remote server where state cannot record the server and
+ * the Swarm node checked for it before it is sent, as in drift repair,
+ * whose row is not in flight. Nothing was created.
+ */
+export class DatabaseRepairNeedsDeploy extends Data.TaggedError(
+  "Dokploy.DatabaseRepairNeedsDeploy",
+)<{
+  readonly engine: Engine;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Drift repair does not create a ${this.engine} database on server ${this.serverId}: state cannot record the server and its Swarm node before the create is sent. Nothing was created. Run a deploy, which records them first.`;
+  }
+}
+
+/**
+ * State records the database on a remote server with one Swarm node, and
+ * the server now reports another, so its address may reach another
+ * machine while the database and its data volume are still on the old
+ * one. It is not created again there. Nothing was created.
+ */
+export class DatabaseNodeChanged extends Data.TaggedError("Dokploy.DatabaseNodeChanged")<{
+  readonly engine: Engine;
+  /** The database state records. */
+  readonly databaseId: string;
+  readonly serverId: string;
+  /** The node state records for the database. */
+  readonly recordedNodeId: string;
+  /** The node the server reports now. */
+  readonly nodeId: string;
+}> {
+  override get message() {
+    return `State records ${this.engine} database ${this.databaseId} on server ${this.serverId} with Swarm node ${this.recordedNodeId}, but the server now reports node ${this.nodeId}, so the database was not created again: the server's address may now reach another machine, and the old one may still hold its data. Nothing was created. Check the machine that ran node ${this.recordedNodeId}, then run an ordinary deploy, not a drift repair.`;
+  }
+}
+
+/**
+ * The database's row is gone, but the Docker of its remote server was not
+ * shown, within 60 seconds, to no longer run its Swarm service, or runs a
+ * service of that name without the database's id in its owner label.
+ * Dokploy deletes the row and answers even when it could not remove the
+ * service over SSH. State keeps the database, and the next destroy checks
+ * again. The data volume is kept either way.
+ */
+export class DatabaseServiceRemovalUnconfirmed extends Data.TaggedError(
+  "Dokploy.DatabaseServiceRemovalUnconfirmed",
+)<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly serverId: string;
+  /** The server's Swarm node the service ran on. */
+  readonly nodeId: string;
+  /** The service's id, when state records it. */
+  readonly serviceId?: string;
+  /** The id of a service with the name that is not the database's, when one was found. */
+  readonly foreignServiceId?: string;
+}> {
+  override get message() {
+    const foreign =
+      this.foreignServiceId === undefined
+        ? `could not be shown to no longer run its Swarm service ${this.appName}`
+        : `runs a Swarm service ${this.foreignServiceId} named ${this.appName} that does not carry the database's id`;
+    const id = this.serviceId === undefined ? "" : `the id ${this.serviceId}, `;
+    return `The ${this.engine} database ${this.databaseId} is deleted, but server ${this.serverId} ${foreign}. Dokploy removes the service over SSH and answers the delete even when that failed. Check that Dokploy can reach the server. Remove a service on the server by hand only when all of these hold: \`docker info --format '{{.Swarm.NodeID}}'\` prints ${this.nodeId}, and \`docker service inspect\` of ${this.appName} shows ${id}the name ${this.appName} and ${this.databaseId} in its \`dokploy.application.id\` label. Never remove a service by its name alone, and keep the data volume ${this.appName}-data. Then run the destroy again: it checks again and sends nothing more.`;
   }
 }
 
@@ -822,7 +931,7 @@ export const isStopFirst = (column: Readonly<Record<string, unknown>> | null) =>
 
 /**
  * Fail unless this provider supports the live row: on the Dokploy server
- * itself, one replica in the mode Dokploy derives, no endpoint, network,
+ * itself, unless the engine runs on a remote server, one replica in the mode Dokploy derives, no endpoint, network,
  * entrypoint or argument override, stop-first update and rollback order
  * where set, and nothing the engine refuses. For an engine whose container
  * Dokploy gives arguments of its own, any stored arguments, even none,
@@ -830,7 +939,7 @@ export const isStopFirst = (column: Readonly<Record<string, unknown>> | null) =>
  */
 export const checkSupport = (engine: AnyEngine, live: DatabaseDetail) => {
   const field =
-    live.serverId !== null
+    live.serverId !== null && engine.remote !== true
       ? "serverId"
       : live.modeSwarm !== null
         ? "modeSwarm"
