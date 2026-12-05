@@ -835,6 +835,7 @@ describe("the drain of an application", () => {
         run(fake, removeApplication(listed)).pipe(Effect.timeout("1 second")),
       );
       expect(error).toMatchObject({ _tag: "Dokploy.ServiceOwnershipUnclear" });
+      expect(fake.count("application.delete")).toBe(0);
     }),
   );
 });

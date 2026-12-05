@@ -244,6 +244,19 @@ export class RowChanged extends Data.TaggedError("RowChanged")<{
   }
 }
 
+/**
+ * A test application's Swarm service could not be shown absent or its own
+ * right before its row's delete, so the row was not deleted.
+ */
+export class ServiceUnverified extends Data.TaggedError("ServiceUnverified")<{
+  readonly row: string;
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The Swarm service of test row ${this.row} could not be shown absent or its own (${this.reason}), so the row was not deleted. Check the service where the row runs, and remove the row by hand if it is a leftover.`;
+  }
+}
+
 /** A test workload's deploy still runs, so its row was not deleted. Its record is kept. */
 export class StillDeploying extends Data.TaggedError("StillDeploying")<{
   readonly row: string;
@@ -629,6 +642,39 @@ const applicationNow = (applicationId: string) =>
   );
 
 /**
+ * Fail unless the application's Swarm service, resolved where `placement`
+ * says it runs, is absent or its own: named for it and labelled with its
+ * id, also when found by a recorded `serviceId`. One another workload
+ * owns fails with `ServiceOwnershipUnclear`, and one that could not be
+ * checked with {@link ServiceUnverified}.
+ */
+const serviceAbsentOrOwned = (
+  application: {
+    readonly applicationId: string;
+    readonly appName: string;
+    readonly serviceId?: string;
+  },
+  placement: DockerApi.Placement,
+) =>
+  DockerApi.resolveService(
+    {
+      applicationId: application.applicationId,
+      appName: application.appName,
+      neverDeployed: false,
+      ...(application.serviceId === undefined ? {} : { serviceId: application.serviceId }),
+    },
+    placement,
+  ).pipe(
+    Effect.flatMap((resolved) =>
+      resolved._tag === "Unverifiable"
+        ? Effect.fail(
+            new ServiceUnverified({ row: application.applicationId, reason: resolved.reason }),
+          )
+        : Effect.void,
+    ),
+  );
+
+/**
  * Take an application down for good: let its queued and running jobs
  * finish, since a running build can still create the Swarm service after
  * the row is gone, then read the row again and delete it, and wait until
@@ -636,10 +682,14 @@ const applicationNow = (applicationId: string) =>
  * is read where `placement` says the application runs. A row that by
  * then runs anywhere else, or is in another environment or under another
  * app name than `application` names, as a change during the drain leaves
- * it, fails as {@link stillPlanned} decides, before the delete.
+ * it, fails as {@link stillPlanned} decides, before the delete. So does a
+ * service of its name that is not shown absent or its own there
+ * ({@link serviceAbsentOrOwned}), since Dokploy's delete removes the
+ * service of that name whoever owns it
+ * (`apps/dokploy/server/api/routers/application.ts:397`).
  */
 export const removeApplication = (
-  application: Identity & { readonly applicationId: string },
+  application: Identity & { readonly applicationId: string; readonly serviceId?: string },
   placement: DockerApi.Placement = DockerApi.LOCAL,
 ) =>
   drainJobs(application.applicationId).pipe(
@@ -648,6 +698,7 @@ export const removeApplication = (
       live === undefined
         ? Effect.void
         : stillPlanned(application.applicationId, application, placement, live).pipe(
+            Effect.andThen(serviceAbsentOrOwned(application, placement)),
             Effect.andThen(
               ApplicationApi.remove(application.applicationId).pipe(
                 Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
