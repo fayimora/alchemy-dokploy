@@ -146,13 +146,19 @@ export const parseJournal = (
   return { journal: value as unknown as Journal };
 };
 
-/** Read the journal at `path`; an absent file is an empty journal. Throws on a journal that cannot be used. */
+/**
+ * Read the journal at `path`; only an absent file is an empty journal. Throws
+ * on a journal that cannot be read or used: what it holds is unknown.
+ */
 export const loadJournal = (path: string, scope: JournalScope): Journal => {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
-  } catch {
-    return emptyJournal(scope);
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
+      return emptyJournal(scope);
+    }
+    throw probeError(`the probe journal at ${path} cannot be read, so what it holds is unknown.`);
   }
   const parsed = parseJournal(text, scope);
   if ("refusal" in parsed) {

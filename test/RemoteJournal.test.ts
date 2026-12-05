@@ -82,6 +82,13 @@ describe("the journal file", () => {
     expect(loadJournal(path, SCOPE)).toEqual(journal);
   });
 
+  it("refuses a journal that is there but cannot be read, instead of calling it empty", () => {
+    const dir = mkdtempSync(join(tmpdir(), "alchemy-test-journal-"));
+    dirs.push(dir);
+    // A directory in the journal's place cannot be read as a file.
+    expect(() => loadJournal(dir, SCOPE)).toThrow(/cannot be read/);
+  });
+
   it("refuses a journal of another scope, or of unknown form", () => {
     const text = JSON.stringify(journalWith(created("server", "main", "srv-1")));
     expect(parseJournal(text, { ...SCOPE, address: "45.33.0.8" })).toEqual({

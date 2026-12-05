@@ -13,9 +13,11 @@
  * record belongs to that panel and organization, that the record's address
  * is a public IPv4 address that is neither the panel's stored address nor
  * the panel host's recorded one, that the machine there offers the pinned
- * host key, and, when the record names a Dokploy server and Swarm node, that
- * Dokploy still reports both. Before the first setup it refuses a remote
- * that any Dokploy row it did not create points at.
+ * host key. It then acts on an earlier run's journal, if any, and only then
+ * checks, when the record names a Dokploy server and Swarm node, that
+ * Dokploy still reports both, and that the tunnel is open. Before the first
+ * setup it refuses a remote that any Dokploy row it did not create points
+ * at.
  *
  * It registers the server itself with raw calls, under an SSH key row made
  * from the key at `.alchemy/test-server/remote/dokploy_ed25519`. Every create
@@ -333,20 +335,23 @@ registerSecret(remote.address);
 for (const address of panelAddresses) registerSecret(address);
 registerSecret(remote.sshHostKeyFingerprint);
 
-if (remote.serverId !== undefined || remote.nodeId !== undefined) {
+/**
+ * Why the Dokploy server and Swarm node the record names, if any, are not
+ * reported any more. Read after an earlier run's journal is acted on: a cut
+ * that run left in place fails the node read.
+ */
+const recordedRegistrationRefusal = async (): Promise<string | undefined> => {
+  if (remote.serverId === undefined && remote.nodeId === undefined) return undefined;
   const read = async (operation: string) =>
     remote.serverId === undefined
       ? undefined
       : await client.call("GET", operation, { serverId: remote.serverId });
-  const registration = registrationRefusal({
+  return registrationRefusal({
     remote,
     server: await read("server.one"),
     nodes: await read("cluster.getNodes"),
   });
-  if (registration !== undefined) {
-    fail(`Refusing to run against the remote test server: ${registration}`);
-  }
-}
+};
 
 /** The key Dokploy connects with. Its private half is never written anywhere. */
 const readKeyPair = (): { readonly privateKey: string; readonly publicLine: string } => {
@@ -3228,12 +3233,7 @@ const main = async (): Promise<number> => {
       `remote probes: ${DISRUPT_FLAG} is not 1, so the steps that cut SSH, stop Traefik or run a failing install are skipped.`,
     );
   }
-  if (!(await portOpen(REMOTE_TRAEFIK_PORT))) {
-    console.error(
-      `remote probes: nothing listens on ${LOCAL}:${REMOTE_TRAEFIK_PORT}; open the remote tunnel with infra/remote-tunnel.sh start.`,
-    );
-    return 1;
-  }
+  // An earlier run's journal is acted on first: what it left disrupted is put back before any other check.
   if (!isResolved(journal)) {
     console.log(
       `remote probes: ${rel(JOURNAL_PATH)} holds what an earlier run left; putting it back and removing it first.`,
@@ -3249,6 +3249,17 @@ const main = async (): Promise<number> => {
       );
       return 1;
     }
+  }
+  const registration = await recordedRegistrationRefusal();
+  if (registration !== undefined) {
+    console.error(`remote probes: Refusing to run against the remote test server: ${registration}`);
+    return 1;
+  }
+  if (!(await portOpen(REMOTE_TRAEFIK_PORT))) {
+    console.error(
+      `remote probes: nothing listens on ${LOCAL}:${REMOTE_TRAEFIK_PORT}; open the remote tunnel with infra/remote-tunnel.sh start.`,
+    );
+    return 1;
   }
   const parts =
     asked.length === 0 ? (["main"] as const) : PARTS.filter((part) => asked.includes(part));
