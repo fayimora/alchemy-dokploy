@@ -489,14 +489,13 @@ const serverExists = (recorded: Registered) =>
 const holdingToken = (rows: ReadonlyArray<ServerApi.ServerRow>, attempt: string) =>
   rows.filter((row) => row.description === attemptDescription(attempt));
 
-/** The server an interrupted create made: the one row holding the token. */
-const findAttempt = Effect.fn(function* (attempt: string) {
-  const found = holdingToken(yield* ServerApi.rows(), attempt);
-  if (found.length > 1) {
-    return yield* new ServerOwnershipAmbiguous({ serverIds: found.map((row) => row.serverId) });
-  }
-  return found[0];
-});
+/** The server an interrupted create made: the one row of `rows` holding the token. */
+const findAttempt = (rows: ReadonlyArray<ServerApi.ServerRow>, attempt: string) => {
+  const found = holdingToken(rows, attempt);
+  return found.length > 1
+    ? Effect.fail(new ServerOwnershipAmbiguous({ serverIds: found.map((row) => row.serverId) }))
+    : Effect.succeed(found[0]);
+};
 
 /**
  * Fail when a server other than the registered one holds the create token:
@@ -692,18 +691,21 @@ export const ServerProvider = () =>
       if (changed.length > 0) {
         return yield* new ServerChangeRefused({ serverId: registered.serverId, fields: changed });
       }
+      // Neither "unchanged" nor a replacement holds while another row may
+      // hold the create token, so every server is listed and searched.
+      yield* requireFullView();
+      const rows = yield* ServerApi.rows();
+      yield* refuseStrays(rows, registered);
       // A registration that never passed verification is made again by
       // reconcile; a verified one gone is replaced.
       if (!(yield* serverExists(registered))) {
         return registered.nodeId === undefined ? UPDATE : ({ action: "replace" } as const);
       }
       if (registered.nodeId === undefined || registered.markerValue === undefined) return UPDATE;
-      const rows = yield* ServerApi.rows();
       const live = yield* readServer(registered.serverId, rows);
       if (live === undefined) return UPDATE;
       // Unchanged props still need the row to be the one registered.
       yield* checkRow(live, registered, registered.markerValue);
-      yield* refuseStrays(rows, registered);
       const name = desired.name ?? registered.name;
       return live.name !== name ? UPDATE : undefined;
     }),
@@ -793,9 +795,14 @@ export const ServerProvider = () =>
 
       let current: Registered | undefined =
         recorded?.serverId === undefined ? undefined : (recorded as Registered);
-      if (current === undefined && recorded !== undefined) {
+      // A row besides the registered one holding the token is a create that
+      // landed late; with none registered, the one holding it is claimed.
+      const rows = yield* ServerApi.rows();
+      if (current !== undefined) {
+        yield* refuseStrays(rows, current);
+      } else if (recorded !== undefined) {
         const attempt = recorded as ServerAttempt;
-        const found = yield* findAttempt(attempt.attempt);
+        const found = yield* findAttempt(rows, attempt.attempt);
         if (found !== undefined) {
           const { refused: _, ...sent } = attempt;
           current = { ...sent, serverId: found.serverId, name: found.name };
@@ -808,7 +815,7 @@ export const ServerProvider = () =>
           });
         }
       }
-      let live = current === undefined ? undefined : yield* readServer(current.serverId);
+      let live = current === undefined ? undefined : yield* readServer(current.serverId, rows);
       if (current !== undefined && live === undefined) {
         if (current.nodeId !== undefined) {
           const gone = new ObjectGone({
@@ -868,7 +875,7 @@ export const ServerProvider = () =>
           const refused = sent.failure;
           // An answer of any kind means the handler has finished, so then
           // the search by token is final.
-          made = yield* findAttempt(token);
+          made = yield* findAttempt(yield* ServerApi.rows(), token);
           if (made === undefined) {
             if (
               refused._tag === "Dokploy.ServerInputRefused" ||
@@ -890,7 +897,6 @@ export const ServerProvider = () =>
 
       const { serverId } = current;
       const expected = workloadMarker(owner, "created", serverId);
-      yield* refuseStrays(yield* ServerApi.rows(), current);
       yield* checkRow(live, current, expected);
 
       const verification = yield* verifyHost(serverId);

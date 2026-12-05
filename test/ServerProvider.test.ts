@@ -432,6 +432,55 @@ describe("Server create, update and destroy", () => {
     }),
   );
 
+  test.provider("plans no change only with an API key that can list every server", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const { attempt } = (yield* recorded(stack))!.attr;
+      // A row a lost create left, which a member's key is not shown.
+      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      fake.hidden.add("late");
+      fake.serviceState.role = "member";
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ReferenceInventoryIncomplete" });
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+    }),
+  );
+
+  test.provider("neither replaces nor creates while another row holds its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const { attempt } = (yield* recorded(stack))!.attr;
+      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      fake.servers.delete("server1");
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerOwnershipAmbiguous",
+        serverIds: ["server1", "late"],
+      });
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+      expect([...fake.servers.keys()]).toEqual(["late"]);
+    }),
+  );
+
+  test.provider(
+    "registers a removed unverified row again only while no other holds its token",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.hosts.set(ADDRESS, bareHost());
+        yield* Effect.flip(stack.deploy(declare()));
+        const { attempt } = (yield* recorded(stack))!.attr;
+        fake.servers.delete("server1");
+        fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+        fake.hosts.set(ADDRESS, readyHost());
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServerOwnershipAmbiguous" });
+        expect(fake.serverWrites()).toEqual(["server.create"]);
+      }),
+  );
+
   test.provider("refuses to create with an API key that cannot list every server", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -739,6 +788,30 @@ describe("Server drift detection", () => {
       }),
     );
   }
+});
+
+describe("Server drift repair", () => {
+  const repair = (stack: ScratchStack) =>
+    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
+
+  test.provider("writes back no name while another row holds its token", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      const { attempt } = (yield* recorded(stack))!.attr;
+      fake.servers.get("server1")!.name = "alchemy-test-dashboard";
+      fake.addServer("late", { description: `alchemy-create-attempt/v1/${attempt}` });
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.ServerOwnershipAmbiguous" });
+      expect(fake.serverWrites()).toEqual(["server.create", "server.update"]);
+    }),
+  );
 });
 
 describe("Server declaration", () => {
