@@ -10,6 +10,7 @@ import {
   emptyJournal,
   foreignRegistrationRefusal,
   HOST_READ_FAILED,
+  addUserScript,
   hostEntriesFor,
   hostEntryRefusal,
   hostPresenceScript,
@@ -26,6 +27,7 @@ import {
   saveJournal,
   unresolved,
   updateRow,
+  userFreeScript,
   withDisruption,
   withHost,
   withRow,
@@ -384,6 +386,54 @@ describe("host scripts with a Docker or a path that cannot be read", () => {
       true,
     ]);
     expect(run(hostPresenceScript(user), { getent: "exit 1" }).status).toBe(HOST_READ_FAILED);
+  });
+});
+
+describe("the user without sudo", () => {
+  const user = "alchemy-test-nosudo-abc123";
+  const dirs: Array<string> = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  /** Run a script with fake `getent` and `useradd`; the fake `useradd` only records that it ran. */
+  const run = (script: string, getent: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "alchemy-test-user-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "getent"), `#!/bin/sh\n${getent}\n`);
+    writeFileSync(join(dir, "useradd"), `#!/bin/sh\ntouch '${dir}/useradd-ran'\nexit 1\n`);
+    chmodSync(join(dir, "getent"), 0o755);
+    chmodSync(join(dir, "useradd"), 0o755);
+    const result = spawnSync("bash", ["-c", script], {
+      encoding: "utf8",
+      env: { PATH: `${dir}:/usr/bin:/bin` },
+    });
+    let ran = true;
+    try {
+      statSync(join(dir, "useradd-ran"));
+    } catch {
+      ran = false;
+    }
+    return { status: result.status, stdout: result.stdout.trim(), ran };
+  };
+
+  it("is free only when the user database proves neither the user nor its home exists", () => {
+    expect(run(userFreeScript(user), "exit 2")).toMatchObject({ status: 0, stdout: "free" });
+    expect(run(userFreeScript(user), "exit 0")).toMatchObject({ status: 0, stdout: "taken" });
+    expect(run(userFreeScript(user), "exit 1").status).toBe(HOST_READ_FAILED);
+  });
+
+  it("is never reused: adding an existing user changes nothing", () => {
+    expect(run(addUserScript(user, `ssh-ed25519 ${"A".repeat(68)}`), "exit 0")).toEqual({
+      status: HOST_READ_FAILED,
+      stdout: "exists",
+      ran: false,
+    });
+    expect(run(addUserScript(user, `ssh-ed25519 ${"A".repeat(68)}`), "exit 2").ran).toBe(true);
+  });
+
+  it("refuses names and keys of another form", () => {
+    expect(() => userFreeScript("root")).toThrow(/refusing/);
+    expect(() => addUserScript(user, "ssh-ed25519 AAAA' ; rm -rf / ; '")).toThrow(/refusing/);
   });
 });
 

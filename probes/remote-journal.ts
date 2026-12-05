@@ -491,6 +491,49 @@ export const hostPresenceScript = (entries: ReadonlyArray<Omit<HostEntry, "state
     })
     .join("\n");
 
+const userRefusal = (user: string): void => {
+  const refused = hostEntryRefusal({ kind: "user", name: user });
+  if (refused !== undefined) throw probeError(`refusing to use the user: ${refused}.`);
+};
+
+/**
+ * A bash script that prints `free` when neither the user nor its home
+ * directory exists, `taken` when either does, and exits
+ * {@link HOST_READ_FAILED} when that cannot be read. Throws when the name is
+ * not of the expected form.
+ */
+export const userFreeScript = (user: string): string => {
+  userRefusal(user);
+  return [
+    `${presenceRead({ kind: "user", name: user })}; [ "$found" = 1 ] && { echo taken; exit 0; }`,
+    `${presenceRead({ kind: "path", name: `/home/${user}` })}; [ "$found" = 1 ] && { echo taken; exit 0; }`,
+    "echo free",
+  ].join("\n");
+};
+
+/**
+ * A bash script that adds a user who logs in with this public key and has
+ * no sudo. It changes nothing, prints `exists` and exits
+ * {@link HOST_READ_FAILED} when the user or its home directory already
+ * exists: an account it did not add is never reused.
+ */
+export const addUserScript = (user: string, publicLine: string): string => {
+  userRefusal(user);
+  if (!/^ssh-ed25519 [A-Za-z0-9+/]+=*$/.test(publicLine)) {
+    throw probeError("refusing to add the user: the public key is not an ed25519 key line.");
+  }
+  return [
+    "set -eu",
+    `u='${user}'`,
+    `if getent passwd "$u" >/dev/null || [ -e "/home/$u" ] || [ -L "/home/$u" ]; then echo exists; exit ${HOST_READ_FAILED}; fi`,
+    'useradd --create-home --shell /bin/bash "$u"',
+    'install -d -m 700 -o "$u" -g "$u" "/home/$u/.ssh"',
+    `printf '%s\\n' '${publicLine}' > "/home/$u/.ssh/authorized_keys"`,
+    'chown "$u:$u" "/home/$u/.ssh/authorized_keys"',
+    'chmod 600 "/home/$u/.ssh/authorized_keys"',
+  ].join("\n");
+};
+
 /** The output of {@link hostPresenceScript} for `count` entries, or undefined when it is not that. */
 export const parsePresence = (
   stdout: string,

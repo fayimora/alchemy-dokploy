@@ -117,10 +117,10 @@ import {
   type Listed,
   type RowEntry,
   type RowKind,
+  addUserScript,
   cascadeRefusal,
   foreignRegistrationRefusal,
   hostEntriesFor,
-  hostEntryRefusal,
   hostPresenceScript,
   hostRemoved,
   hostSweepScript,
@@ -134,6 +134,7 @@ import {
   saveJournal,
   unresolved,
   updateRow,
+  userFreeScript,
   withDisruption,
   withHost,
   withRow,
@@ -2746,32 +2747,35 @@ const deleteGate = async (
   }
 };
 
-/** Add a user that can log in with the Dokploy key and has no sudo. */
-const nosudoScript = (user: string): string =>
-  [
-    "set -eu",
-    `u='${user}'`,
-    'id -u "$u" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$u"',
-    'install -d -m 700 -o "$u" -g "$u" "/home/$u/.ssh"',
-    `printf '%s\\n' '${keyPair.publicLine}' > "/home/$u/.ssh/authorized_keys"`,
-    'chown "$u:$u" "/home/$u/.ssh/authorized_keys"',
-    'chmod 600 "/home/$u/.ssh/authorized_keys"',
-  ].join("\n");
-
 /**
  * G1, a failed install. The install script exits 1 for a user that is not
  * root and has no passwordless sudo (packages/server/src/setup/server-setup.ts:147-157),
  * but `installRequirements` resolves when the SSH stream closes, whatever the
  * exit code (server-setup.ts:314-336), and `serverSetup` then marks the row
- * `done` (server-setup.ts:108-111). The user's name is unique to the run and
- * journaled before it is added, and only that name is removed.
+ * `done` (server-setup.ts:108-111). The user's name is unique to the run.
+ * When that user or its home already exists the step refuses before it
+ * journals or changes anything; otherwise the user is journaled before it
+ * is added, and only that name is removed.
  */
 const failedSetupGate = async (book: GateBook, key: RowEntry): Promise<void> => {
   const user = `alchemy-test-nosudo-${runId}`;
-  const refused = hostEntryRefusal({ kind: "user", name: user });
-  if (refused !== undefined) throw probeError(`refusing to add the user: ${refused}.`);
-  save(withHost(journal, [{ kind: "user", name: user }]));
-  if (!(await operator(nosudoScript(user))).ok) {
+  const userEntry = { kind: "user", name: user } as const;
+  const free = await operator(userFreeScript(user));
+  if (!free.ok || free.stdout.trim() !== "free") {
+    throw probeError(
+      free.ok && free.stdout.trim() === "taken"
+        ? `refusing to add the user ${user}: it or its home already exists on the server.`
+        : `whether the user ${user} or its home exists could not be read over the operator's SSH, so it is not added.`,
+    );
+  }
+  save(withHost(journal, [userEntry]));
+  const added = await operator(addUserScript(user, keyPair.publicLine));
+  if (!added.ok) {
+    if (added.stdout.trim() === "exists") {
+      // It appeared after the check: not this run's, so it is never removed.
+      save(hostRemoved(journal, [userEntry]));
+      throw probeError(`refusing to add the user ${user}: it or its home appeared on the server.`);
+    }
     throw probeError("the user without sudo could not be added over the operator's SSH.");
   }
   const { entry } = await createServer(key, user, "nosudo");
