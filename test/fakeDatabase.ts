@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Redacted } from "effect";
 import { ID_FIELDS, type Engine } from "../src/api/database.ts";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
@@ -27,6 +28,22 @@ export type TaskState = "running" | "preparing" | "stopping" | "shutdown";
 export interface DbService {
   inspect: Record<string, any>;
   tasks: Array<{ taskId: string; forceUpdate: number; image: string; state: TaskState }>;
+  /** The remote server whose Docker runs it, or `null` for the Dokploy host's. */
+  serverId?: string | null;
+}
+
+/**
+ * A remote server, as `server.one` answers it, and its Docker as Dokploy
+ * reaches it over SSH. Tests change it between reads to cut or restore the
+ * connection or to put another machine at its address.
+ */
+export interface DbServer {
+  /** Whether Dokploy reaches the server. */
+  up: boolean;
+  /** Its Swarm node ids; each is a ready, active manager. */
+  nodes: Array<string>;
+  /** Columns of its `server.one` row that differ from a usable deploy server's. */
+  row: Record<string, unknown>;
 }
 
 /** How `docker service ps` lists a task in each state, as Dokploy parses it. */
@@ -193,11 +210,37 @@ const ID_PREFIXES: Record<Engine, string> = {
   redis: "rd",
 };
 
+const EMPTY: Reply = { status: 200, body: "", contentType: "application/json" };
+
+/** A usable deploy server's row, as Dokploy answers `server.one`. */
+const SERVER_ROW = JSON.parse(
+  readFileSync(
+    new URL("../probes/fixtures/deps-a/server/server.create.json", import.meta.url),
+    "utf8",
+  ),
+).sample;
+
+/** The 500 Dokploy answers when its SSH connection to a server fails. */
+const unreachable: Reply = {
+  status: 500,
+  body: { message: "Timed out while waiting for handshake", code: "INTERNAL_SERVER_ERROR" },
+};
+
 export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {}) => {
   const shape = SHAPES[engine];
   const idField = ID_FIELDS[engine];
   const rows = new Map<string, DbRow>();
   const services = new Map<string, DbService>();
+  /**
+   * Remote servers by id. A Docker read with a `serverId` asks that
+   * server's Docker, one without asks the Dokploy host's, as Dokploy
+   * v0.31.4 does (`services/docker.ts`, `routers/cluster.ts`). A server
+   * that cannot be reached answers every CLI read empty and
+   * `cluster.getNodes` with a 500 (`remote/main/*.cut-one.json`).
+   */
+  const servers = new Map<string, DbServer>();
+  /** Every Docker read, in order, with the server it asked, `null` for the Dokploy host. */
+  const asked: Array<{ readonly procedure: string; readonly serverId: string | null }> = [];
   const intercepts: Record<string, Intercept> = {};
   /** Ports another container publishes, which `saveExternalPort` refuses. */
   const usedPorts = new Set<number>();
@@ -209,10 +252,43 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
 
   const missing = (procedure: string) => refusal(procedure, 404, shape.notFound);
 
-  const serviceOf = (id: string) =>
-    [...services.values()].find(
+  /** Where a Docker read goes: the Dokploy host (`null`), a known server, or one Dokploy refuses. */
+  const dockerOf = (url: URL) => {
+    const serverId = url.searchParams.get("serverId");
+    if (serverId === null || serverId === "") return { serverId: null, server: undefined };
+    const server = servers.get(serverId);
+    return server === undefined ? undefined : { serverId, server };
+  };
+
+  /** The services the Docker at `serverId` runs, the Dokploy host's for `null`. */
+  const servicesAt = (serverId: string | null) =>
+    [...services.values()].filter((service) => (service.serverId ?? null) === serverId);
+
+  const serviceOf = (id: string, serverId: string | null = null) =>
+    servicesAt(serverId).find(
       (service) => service.inspect.ID === id || service.inspect.Spec.Name === id,
     );
+
+  /**
+   * Answer a Docker read through `answer` for the Docker it asks, empty
+   * when that is a server Dokploy cannot reach, and as Dokploy refuses an
+   * unknown server otherwise.
+   */
+  const docker =
+    (procedure: string, empty: Reply, answer: (serverId: string | null, url: URL) => Reply) =>
+    (_body: any, url: URL): Reply => {
+      asked.push({ procedure, serverId: url.searchParams.get("serverId") || null });
+      const place = dockerOf(url);
+      if (place === undefined) return refusal(procedure, 404, "Server not found");
+      if (place.server !== undefined && !place.server.up) return empty;
+      return answer(place.serverId, url);
+    };
+
+  /** The row of `serverId`, or why Dokploy answers otherwise. */
+  const serverDown = (row: DbRow) => {
+    const serverId = row.serverId as string | null;
+    return serverId !== null && servers.get(serverId)?.up === false;
+  };
 
   const deploy = (row: DbRow) => {
     const existing = services.get(row.appName);
@@ -278,7 +354,11 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       image: row.dockerImage,
       state: "running" as TaskState,
     };
-    services.set(row.appName, { inspect, tasks: [...(existing?.tasks ?? []), task] });
+    services.set(row.appName, {
+      inspect,
+      tasks: [...(existing?.tasks ?? []), task],
+      serverId: row.serverId ?? null,
+    });
     return ok({ ...row });
   };
 
@@ -332,6 +412,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
         databasePassword: body.databasePassword,
         dockerImage: body.dockerImage,
         environmentId: body.environmentId,
+        serverId: body.serverId ?? null,
       });
       rows.set(id, row);
       return ok({ ...row });
@@ -347,9 +428,12 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       Object.assign(row, fields);
       return ok(true);
     },
+    // On a server Dokploy pulls the image over SSH first, so a server it
+    // cannot reach fails the deploy before the service is touched.
     [`${engine}.deploy`]: (body) => {
       const row = rows.get(body[idField]);
-      return row === undefined ? missing(`${engine}.deploy`) : deploy(row);
+      if (row === undefined) return missing(`${engine}.deploy`);
+      return serverDown(row) ? unreachable : deploy(row);
     },
     [`${engine}.saveExternalPort`]: (body) => {
       const row = rows.get(body[idField]);
@@ -366,6 +450,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       }
       const before = structuredClone(row);
       row.externalPort = body.externalPort;
+      if (serverDown(row)) return unreachable;
       deploy(row);
       startLater(row.appName);
       return ok(before);
@@ -373,6 +458,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     [`${engine}.changePassword`]: (body) => {
       const row = rows.get(body[idField]);
       if (row === undefined) return missing(`${engine}.changePassword`);
+      if (serverDown(row)) return unreachable;
       const running = services.get(row.appName)?.tasks.some((task) => task.state === "running");
       if (running !== true) {
         return refusal(
@@ -389,7 +475,9 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       const row = rows.get(body[idField]);
       if (row === undefined) return missing(`${engine}.remove`);
       rows.delete(body[idField]);
-      services.delete(row.appName);
+      // Dokploy swallows the failure to remove the service over SSH and
+      // deletes the row anyway (`remote/main/postgres.remove.ssh-cut.json`).
+      if (!serverDown(row)) services.delete(row.appName);
       return ok({ ...row });
     },
     "volumeBackups.list": (_body, url) => {
@@ -397,14 +485,14 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       const id = url.searchParams.get("id");
       return ok(volumeBackups.filter((row) => row[`${kind}Id`] === id));
     },
-    "docker.getConfig": (_body, url) => {
+    "docker.getConfig": docker("docker.getConfig", EMPTY, (serverId, url) => {
       const asked = url.searchParams.get("containerId") ?? "";
       if (asked === "dokploy-network") {
         return ok({ Name: asked, Id: DEFAULT_NETWORK_ID, Driver: "overlay", Scope: "swarm" });
       }
-      const service = serviceOf(asked);
+      const service = serviceOf(asked, serverId);
       if (service !== undefined) return ok(structuredClone(service.inspect));
-      for (const owner of services.values()) {
+      for (const owner of servicesAt(serverId)) {
         const task = owner.tasks.find((item) => item.taskId === asked);
         if (task !== undefined) {
           return ok({
@@ -415,37 +503,93 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
         }
       }
       return ok({});
-    },
-    "docker.getServiceContainersByAppName": (_body, url) => {
-      const appName = url.searchParams.get("appName") ?? "";
-      listTasks(appName);
-      return ok(
-        (services.get(appName)?.tasks ?? []).map((task) => ({
-          containerId: task.taskId,
-          ...TASK_LINES[task.state],
-          error: "Error:",
-        })),
-      );
-    },
-    // Dokploy runs as a Swarm service itself, so the listing is never empty.
-    "swarm.getNodeApps": () =>
+    }),
+    "docker.getServiceContainersByAppName": docker(
+      "docker.getServiceContainersByAppName",
+      ok([]),
+      (serverId, url) => {
+        const appName = url.searchParams.get("appName") ?? "";
+        const service = serviceOf(appName, serverId);
+        if (service === undefined) return ok([]);
+        listTasks(appName);
+        return ok(
+          service.tasks.map((task) => ({
+            containerId: task.taskId,
+            ...TASK_LINES[task.state],
+            error: "Error:",
+          })),
+        );
+      },
+    ),
+    // Every container, as `docker ps -a` lists it: the panel's own task
+    // container on the Dokploy host, Traefik on a server, and a task
+    // container of each task that has not shut down.
+    "docker.getContainersByAppNameMatch": docker(
+      "docker.getContainersByAppNameMatch",
+      ok([]),
+      (serverId, url) => {
+        const containers = [
+          serverId === null
+            ? { containerId: "aaaaaaaaaaaa", name: `dokploy.1.${"k".repeat(25)}`, state: "running" }
+            : { containerId: "bbbbbbbbbbbb", name: "dokploy-traefik", state: "running" },
+          ...servicesAt(serverId).flatMap((service) =>
+            service.tasks
+              .filter((task) => task.state !== "shutdown")
+              .map((task) => ({
+                containerId: task.taskId.padEnd(12, "0").slice(0, 12),
+                name: `${service.inspect.Spec.Name}.1.${task.taskId}`,
+                state: "running",
+              })),
+          ),
+        ];
+        const pattern = new RegExp(url.searchParams.get("appName") ?? "");
+        return ok(containers.filter((container) => pattern.test(container.name)));
+      },
+    ),
+    // Dokploy runs as a Swarm service on its own host, so that listing is
+    // never empty. A server runs no panel.
+    "swarm.getNodeApps": docker("swarm.getNodeApps", ok([]), (serverId) =>
       ok([
-        { ID: "dokploy00000", Name: "dokploy" },
-        ...[...services.values()].map((service) => ({
+        ...(serverId === null ? [{ ID: "dokploy00000", Name: "dokploy" }] : []),
+        ...servicesAt(serverId).map((service) => ({
           ID: service.inspect.ID.slice(0, 12),
           Name: service.inspect.Spec.Name,
         })),
       ]),
-    "swarm.getNodes": () =>
-      ok(
-        state.nodes === undefined
+    ),
+    "swarm.getNodes": docker("swarm.getNodes", EMPTY, (serverId) => {
+      const nodes =
+        serverId === null
+          ? state.nodes === undefined
+            ? undefined
+            : Array.from({ length: state.nodes }, (_, index) => `node${index}`)
+          : servers.get(serverId)!.nodes;
+      return ok(
+        nodes === undefined
           ? {}
-          : Array.from({ length: state.nodes }, (_, index) => ({
-              ID: `node${index}`,
-              Status: "Ready",
-              Availability: "Active",
-            })),
-      ),
+          : nodes.map((ID) => ({ ID, Status: "Ready", Availability: "Active" })),
+      );
+    }),
+    // Through Docker's API over SSH: a server Dokploy cannot reach fails it.
+    "cluster.getNodes": (_body, url) => {
+      asked.push({ procedure: "cluster.getNodes", serverId: url.searchParams.get("serverId") });
+      const place = dockerOf(url);
+      if (place?.server === undefined) return refusal("cluster.getNodes", 404, "Server not found");
+      if (!place.server.up) return unreachable;
+      return ok(
+        place.server.nodes.map((ID) => ({
+          ID,
+          Spec: { Role: "manager", Availability: "active" },
+          Status: { State: "ready" },
+        })),
+      );
+    },
+    "server.one": (_body, url) => {
+      const serverId = url.searchParams.get("serverId") ?? "";
+      const server = servers.get(serverId);
+      if (server === undefined) return refusal("server.one", 404, "Server not found");
+      return ok({ ...SERVER_ROW, serverId, serverStatus: "active", ...server.row });
+    },
     "environment.one": (_body, url) =>
       url.searchParams.get("environmentId") === ENVIRONMENT_ID
         ? ok({
@@ -511,6 +655,8 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   const reset = () => {
     rows.clear();
     services.clear();
+    servers.clear();
+    asked.length = 0;
     usedPorts.clear();
     starting.clear();
     volumeBackups.length = 0;
@@ -518,10 +664,19 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     Object.assign(state, { nodes: 1, ids: 0, tasks: 0, suffix: "x1y2z3" });
   };
+  /** Register the remote server `serverId`, reachable, with one node `node-remote`. */
+  const addServer = (serverId: string, change: Partial<DbServer> = {}) => {
+    const server: DbServer = { up: true, nodes: ["node-remote"], row: {}, ...change };
+    servers.set(serverId, server);
+    return server;
+  };
   return {
     ...fake,
     rows,
     services,
+    servers,
+    addServer,
+    asked,
     intercepts,
     usedPorts,
     volumeBackups,
