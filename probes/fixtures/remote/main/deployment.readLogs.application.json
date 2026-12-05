@@ -1,0 +1,24 @@
+{
+  "operation": "deployment.readLogs",
+  "variant": "application",
+  "method": "GET",
+  "path": "/api/deployment.readLogs",
+  "request": {
+    "deploymentId": "p5d5LDYqsvgbuL2vjpLDT",
+    "tail": 10000
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 703,
+  "kept": ["$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$.lines", "$.bytes"],
+  "sample": {
+    "lines": 20,
+    "bytes": 679
+  },
+  "fields": {
+    "$": "object",
+    "$.lines": "number",
+    "$.bytes": "number"
+  }
+}

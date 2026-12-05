@@ -1,0 +1,56 @@
+{
+  "operation": "domain.create",
+  "variant": "ssh-up",
+  "method": "POST",
+  "path": "/api/domain.create",
+  "request": {
+    "host": "alchemy-test-rprobe-c22b22-up.invalid",
+    "applicationId": "T_tHepyrNS2u80iXQJ2YQ",
+    "port": 80,
+    "path": "/",
+    "https": false,
+    "certificateType": "none",
+    "domainType": "application"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 479,
+  "kept": [
+    "$.host",
+    "$.https",
+    "$.port",
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path"
+  ],
+  "sample": {
+    "host": "alchemy-test-rprobe-c22b22-up.invalid",
+    "https": false,
+    "port": 80
+  },
+  "fields": {
+    "$": "object",
+    "$.domainId": "string",
+    "$.host": "string",
+    "$.https": "boolean",
+    "$.port": "number",
+    "$.customEntrypoint": "null",
+    "$.path": "string",
+    "$.serviceName": "null",
+    "$.domainType": "string",
+    "$.uniqueConfigKey": "number",
+    "$.createdAt": "string",
+    "$.composeId": "null",
+    "$.customCertResolver": "null",
+    "$.applicationId": "string",
+    "$.previewDeploymentId": "null",
+    "$.certificateType": "string",
+    "$.internalPath": "string",
+    "$.stripPath": "boolean",
+    "$.middlewares": "array (empty)",
+    "$.forwardAuthEnabled": "boolean",
+    "$.enabled": "boolean"
+  }
+}

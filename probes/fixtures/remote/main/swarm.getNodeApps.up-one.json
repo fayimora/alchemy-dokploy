@@ -1,0 +1,24 @@
+{
+  "operation": "swarm.getNodeApps",
+  "variant": "up-one",
+  "method": "GET",
+  "path": "/api/swarm.getNodeApps",
+  "request": {
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 149,
+  "kept": ["$.count", "$.names"],
+  "sample": {
+    "count": 1,
+    "names": ["alchemy-test-rprobe-c22b22-app-7bkjhj"]
+  },
+  "fields": {
+    "$": "object",
+    "$.count": "number",
+    "$.names": "array",
+    "$.names[]": "string"
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "operation": "docker.getServerHealth",
+  "variant": "after-workloads",
+  "method": "GET",
+  "path": "/api/docker.getServerHealth",
+  "request": {
+    "serverId": "d-2CDePGprQnv4578tM5C",
+    "sinceHours": 1
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1214,
+  "kept": [
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.checkedAt",
+    "$.containers.containerCount",
+    "$.containers.serviceCount",
+    "$.resources.memTotalBytes",
+    "$.resources.memUsedBytes",
+    "$.resources.cpuCount",
+    "$.disk.totalBytes",
+    "$.disk.usedBytes",
+    "$.dockerNetworks.count"
+  ],
+  "sample": {
+    "checkedAt": "2026-12-05T13:34:44.338Z",
+    "containers": {
+      "containerCount": 5,
+      "serviceCount": 2
+    },
+    "resources": {
+      "memTotalBytes": 4005421056,
+      "memUsedBytes": 602361856,
+      "cpuCount": 2
+    },
+    "disk": {
+      "totalBytes": 39956590592,
+      "usedBytes": 3192008704
+    },
+    "dockerNetworks": {
+      "count": 7
+    }
+  },
+  "fields": {
+    "$": "object",
+    "$.checkedAt": "string",
+    "$.containers": "object",
+    "$.containers.containerCount": "number",
+    "$.containers.serviceCount": "number",
+    "$.resources": "object",
+    "$.resources.memTotalBytes": "number",
+    "$.resources.memUsedBytes": "number",
+    "$.resources.cpuCount": "number",
+    "$.inotify": "object",
+    "$.inotify.maxWatches": "number",
+    "$.inotify.maxInstances": "number",
+    "$.inotify.maxQueuedEvents": "number",
+    "$.inotify.currentInstances": "number",
+    "$.inotify.persisted": "boolean",
+    "$.disk": "object",
+    "$.disk.totalBytes": "number",
+    "$.disk.usedBytes": "number",
+    "$.dockerNetworks": "object",
+    "$.dockerNetworks.count": "number",
+    "$.dockerNetworks.addressPools": "null",
+    "$.dockerNetworks.usage": "array",
+    "$.dockerNetworks.usage[]": "object",
+    "$.dockerNetworks.usage[].name": "string",
+    "$.dockerNetworks.usage[].driver": "string",
+    "$.dockerNetworks.usage[].subnet": "string",
+    "$.dockerNetworks.usage[].containersInUse": "number",
+    "$.dockerNetworks.usage[].capacity": "number",
+    "$.dockerNetworks.usage[].percentUsed": "number",
+    "$.daemonErrors": "array (empty)",
+    "$.daemonLogsWindow": "object",
+    "$.daemonLogsWindow.fromEpoch": "number",
+    "$.daemonLogsWindow.toEpoch": "number",
+    "$.reservation": "object",
+    "$.reservation.memoryReservedBytes": "number",
+    "$.reservation.cpuReservedNanoCpus": "number",
+    "$.reservation.appCount": "number",
+    "$.reservation.unsupportedComposeCount": "number"
+  }
+}

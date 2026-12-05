@@ -1,0 +1,47 @@
+{
+  "operation": "swarm.getNodes",
+  "variant": "up-empty",
+  "method": "GET",
+  "path": "/api/swarm.getNodes",
+  "request": {
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 192,
+  "kept": [
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].ID",
+    "$[].Hostname",
+    "$[].Status",
+    "$[].Availability",
+    "$[].ManagerStatus",
+    "$[].EngineVersion"
+  ],
+  "sample": [
+    {
+      "ID": "zino3lzs2be48alrugiuklt8g",
+      "Hostname": "dokploy-test-remote",
+      "Status": "Ready",
+      "Availability": "Active",
+      "ManagerStatus": "Leader",
+      "EngineVersion": "28.5.0"
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].Availability": "string",
+    "$[].EngineVersion": "string",
+    "$[].Hostname": "string",
+    "$[].ID": "string",
+    "$[].ManagerStatus": "string",
+    "$[].Self": "boolean",
+    "$[].Status": "string",
+    "$[].TLSStatus": "string"
+  }
+}

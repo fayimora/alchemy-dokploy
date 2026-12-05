@@ -1,0 +1,97 @@
+{
+  "part": "identity",
+  "date": "2026-12-05",
+  "version": "v0.31.4",
+  "disruptive": true,
+  "gates": [
+    {
+      "gate": "G1",
+      "title": "Setup",
+      "status": "not run",
+      "findings": [],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G2",
+      "title": "Absence",
+      "status": "not run",
+      "findings": [],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G3",
+      "title": "Routing",
+      "status": "not run",
+      "findings": [],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G4",
+      "title": "Deletes with the host unreachable",
+      "status": "not run",
+      "findings": [],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G5",
+      "title": "One workload of each kind",
+      "status": "not run",
+      "findings": [],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G6",
+      "title": "Backup",
+      "status": "not run",
+      "findings": [],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G7",
+      "title": "Size",
+      "status": "not run",
+      "findings": [],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G8",
+      "title": "Identity",
+      "status": "answered",
+      "findings": [
+        {
+          "gate": "G8",
+          "id": "after-reboot",
+          "claim": "After the server is rebooted, `cluster.getNodes` lists the same node id, read through a new server row",
+          "verdict": "confirmed",
+          "evidence": "Kept on 2026-12-05. The boot id, read over the operator's SSH, says: rebooted. The node id is the one listed now (`identity/cluster.getNodes.after-reboot.json`), state `ready`"
+        }
+      ],
+      "skips": [],
+      "failures": []
+    }
+  ],
+  "operations": [
+    "certificates.all",
+    "cluster.getNodes",
+    "docker.getConfig",
+    "network.all",
+    "sandbox.list",
+    "schedule.list",
+    "server.all",
+    "server.create",
+    "server.one",
+    "server.remove",
+    "sshKey.all",
+    "sshKey.create",
+    "sshKey.one",
+    "sshKey.remove"
+  ],
+  "cleanup": "Removed 2 row(s); left in the journal: none."
+}

@@ -1,0 +1,18 @@
+{
+  "operation": "backup.manualBackupPostgres",
+  "variant": "postgres",
+  "method": "POST",
+  "path": "/api/backup.manualBackupPostgres",
+  "request": {
+    "backupId": "cNxkpoZ7XkG9g8LtLs1Tk"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {
+    "$": "boolean"
+  }
+}

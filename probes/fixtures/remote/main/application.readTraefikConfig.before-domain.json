@@ -1,0 +1,23 @@
+{
+  "operation": "application.readTraefikConfig",
+  "variant": "before-domain",
+  "method": "GET",
+  "path": "/api/application.readTraefikConfig",
+  "request": {
+    "applicationId": "T_tHepyrNS2u80iXQJ2YQ"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 4,
+  "kept": ["$.present", "$.hosts"],
+  "sample": {
+    "present": false,
+    "hosts": []
+  },
+  "fields": {
+    "$": "object",
+    "$.present": "boolean",
+    "$.hosts": "array (empty)"
+  }
+}

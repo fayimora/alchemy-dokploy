@@ -1,0 +1,23 @@
+{
+  "operation": "swarm.getNodeApps",
+  "variant": "up-empty",
+  "method": "GET",
+  "path": "/api/swarm.getNodeApps",
+  "request": {
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$.count", "$.names"],
+  "sample": {
+    "count": 0,
+    "names": []
+  },
+  "fields": {
+    "$": "object",
+    "$.count": "number",
+    "$.names": "array (empty)"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "operation": "swarm.getNodes",
+  "variant": "cut-empty",
+  "method": "GET",
+  "path": "/api/swarm.getNodes",
+  "request": {
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": [
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].ID",
+    "$[].Hostname",
+    "$[].Status",
+    "$[].Availability",
+    "$[].ManagerStatus",
+    "$[].EngineVersion"
+  ],
+  "sample": null,
+  "fields": {}
+}

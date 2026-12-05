@@ -1,0 +1,323 @@
+{
+  "part": "main",
+  "date": "2026-12-05",
+  "version": "v0.31.4",
+  "disruptive": true,
+  "gates": [
+    {
+      "gate": "G1",
+      "title": "Setup",
+      "status": "answered",
+      "findings": [
+        {
+          "gate": "G1",
+          "id": "validate-before",
+          "claim": "Before setup, `server.validate` reaches the server over SSH and reports Docker, Swarm, `dokploy-network`, `/etc/dokploy` and Traefik each missing on a freshly built server",
+          "verdict": "confirmed",
+          "evidence": "`server.create` answered 200 with an object (`main/server.create.json`). `server.validate`: Docker `{\"enabled\":false,\"version\":\"0.0.0\"}`, Traefik `{\"enabled\":false,\"version\":\"0.0.0\"}`, rclone `false`, Swarm `false`, `dokploy-network` `false`, `/etc/dokploy` `false`, privilege `root`, Docker group `false` after 1.0 s (`main/server.validate.before-setup.json`)"
+        },
+        {
+          "gate": "G1",
+          "id": "setup",
+          "claim": "`server.setup` holds the request open for the whole install and answers 200 with no body: the one new `Setup Server` row reads `running` while the request is open and is final right after it answers, `done` with `Setup Server: ✅` in the log",
+          "verdict": "confirmed",
+          "evidence": "On a fresh server: `server.setup` 200 with an empty body after 51.4 s (`main/server.setup.first.json`). 1 new `Setup Server` row(s) appeared (of 12 reads, `main/deployment.allByServer.first.json`); while the request was open the row read `running`, and in the first read after it answered `done`. `server.setupLog` answered 200 with an object and holds `Running as root`, `Swarm initialized`, `Network created`, `Traefik version`, `Setup Server: ✅` (`main/server.setupLog.first.json`)"
+        },
+        {
+          "gate": "G1",
+          "id": "validate-after",
+          "claim": "After setup, `server.validate` reports Docker, Swarm, `dokploy-network`, `/etc/dokploy` and Traefik present",
+          "verdict": "confirmed",
+          "evidence": "Docker `{\"enabled\":true,\"version\":\"28.5.0\"}`, Traefik `{\"enabled\":true,\"version\":\"3.7.19\"}`, rclone `true`, Swarm `true`, `dokploy-network` `true`, `/etc/dokploy` `true`, privilege `root`, Docker group `false` after 1.1 s (`main/server.validate.after-setup.json`)"
+        },
+        {
+          "gate": "G1",
+          "id": "second-setup",
+          "claim": "A second setup on a set-up server answers 200, finds Traefik and leaves it running: the container is not restarted and no request sampled once a second while it ran failed",
+          "verdict": "confirmed",
+          "evidence": "`server.setup` 200 with an empty body after 6.0 s (`main/server.setup.second.json`). 1 new `Setup Server` row(s) appeared (of 3 reads, `main/deployment.allByServer.second.json`); while the request was open the row read `running`, and in the first read after it answered `done`. `server.setupLog` answered 200 with an object and holds `Running as root`, `Already part of a Docker Swarm`, `Network dokploy-network already exists`, `Traefik already exists`, `Setup Server: ✅` (`main/server.setupLog.second.json`). Traefik's `StartedAt` was the same before and after: yes. Sampled requests through the tunnel, once a second: 7 served this run's application, 0 did not. Setup took 6.0 s"
+        },
+        {
+          "gate": "G1",
+          "id": "validate-traefik-stopped",
+          "claim": "With Traefik's container stopped, `server.validate` still reports Traefik enabled: it reads the container's image, not whether it runs",
+          "verdict": "confirmed",
+          "evidence": "`docker.stopContainer` 200 with an empty body after 0.6 s; the container then read stopped. `server.validate`: Docker `{\"enabled\":true,\"version\":\"28.5.0\"}`, Traefik `{\"enabled\":true,\"version\":\"3.7.19\"}`, rclone `true`, Swarm `true`, `dokploy-network` `true`, `/etc/dokploy` `true`, privilege `root`, Docker group `false` after 0.8 s (`main/server.validate.traefik-stopped.json`). After `docker.startContainer` it read running"
+        },
+        {
+          "gate": "G1",
+          "id": "setup-without-sudo",
+          "claim": "Setup as a user without passwordless sudo stops at the sudo check, yet the request answers 200 and the `Setup Server` row ends `done`: the install script's exit code is never read",
+          "verdict": "confirmed",
+          "evidence": "`server.setup` 200 with an empty body after 0.7 s (`main/server.setup.nosudo.json`). 1 new `Setup Server` row(s) appeared (of 2 reads, `main/deployment.allByServer.nosudo.json`); while the request was open the row read none, and in the first read after it answered `done`. `server.setupLog` answered 200 with an object and holds `Non-root user requires passwordless sudo access`, `Setup Server: ✅`, `❌` (`main/server.setupLog.nosudo.json`). `server.validate` as that user: Docker `{\"enabled\":true,\"version\":\"28.5.0\"}`, Traefik `{\"enabled\":false,\"version\":\"0.0.0\"}`, rclone `true`, Swarm `false`, `dokploy-network` `false`, `/etc/dokploy` `true`, privilege `none`, Docker group `false` after 1.0 s (`main/server.validate.nosudo.json`)"
+        }
+      ],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G2",
+      "title": "Absence",
+      "status": "answered",
+      "findings": [
+        {
+          "gate": "G2",
+          "id": "up-empty",
+          "claim": "With SSH up on an empty Swarm, the service listing is empty, both node listings list the node, `dokploy-traefik` is in the full container listing, and `docker.getConfig` answers Traefik otherwise than a name nothing has",
+          "verdict": "confirmed",
+          "evidence": "`cluster.getNodes` 200 with an array of 1 after 0.3 s; `swarm.getNodes` 200 with an array of 1 after 0.4 s; `swarm.getNodeApps` 200 with an array of 0 after 0.3 s, names none; the full container listing 200 with an array of 1 after 0.4 s, `dokploy-traefik` in it: yes; the listing for a name nothing has 200 with an array of 0 after 0.4 s; `docker.getConfig` of `dokploy-traefik` 200 with an object after 0.4 s, of a name nothing has 200 with an empty body after 0.4 s (fixtures `main/*.up-empty*.json`)"
+        },
+        {
+          "gate": "G2",
+          "id": "up-one",
+          "claim": "With SSH up and the application as the only service, the service listing names it, `docker.getConfig` inspects it, and its task container is listed",
+          "verdict": "confirmed",
+          "evidence": "`cluster.getNodes` 200 with an array of 1 after 0.5 s; `swarm.getNodes` 200 with an array of 1 after 0.4 s; `swarm.getNodeApps` 200 with an array of 1 after 0.4 s, names `alchemy-test-rprobe-c22b22-app-7bkjhj`; the full container listing 200 with an array of 2 after 0.4 s, `dokploy-traefik` in it: yes; the listing for a name nothing has 200 with an array of 0 after 0.3 s; `docker.getConfig` of `dokploy-traefik` 200 with an object after 0.3 s, of a name nothing has 200 with an empty body after 0.4 s; `docker.getConfig` of the app name 200 with an object after 0.4 s; the listing for the app name 200 with an array of 1 after 0.3 s; `application.readTraefikConfig` 200 with a string after 0.3 s (fixtures `main/*.up-one*.json`)"
+        },
+        {
+          "gate": "G2",
+          "id": "cut-empty",
+          "claim": "With SSH cut on an empty Swarm, the service listing, the full container listing and `docker.getConfig` of Traefik each answer exactly as the same read answers for something missing with SSH up, and `swarm.getNodes` answers 200 with nothing (it catches the error: `getSwarmNodes` in packages/server/src/services/docker.ts:584-612)",
+          "verdict": "confirmed",
+          "evidence": "The firewall read blocked, the operator's SSH worked: yes, a panel read without SSH answered before: yes and after: yes. Dokploy first failed to reach the server 20.1 s after the block; 5 samples of `cluster.getNodes` through the cut: 5 ssh. Dokploy reached the server again 1.1 s after the restore. `cluster.getNodes` 500, ssh, INTERNAL_SERVER_ERROR, \"Timed out while waiting for handshake\" after 20.1 s; `swarm.getNodes` 200 with an empty body after 20.1 s; `swarm.getNodeApps` 200 with an array of 0 after 20.1 s, names none; the full container listing 200 with an array of 0 after 20.1 s, `dokploy-traefik` in it: no; the listing for a name nothing has 200 with an array of 0 after 20.1 s; `docker.getConfig` of `dokploy-traefik` 200 with an empty body after 20.1 s, of a name nothing has 200 with an empty body after 20.1 s (fixtures `main/*.cut-empty*.json`)"
+        },
+        {
+          "gate": "G2",
+          "id": "cut-one",
+          "claim": "With SSH cut and one service, the service listing, the listing for its name, the inspect of it and its route file through `application.readTraefikConfig` each answer exactly as the same read answers for something missing with SSH up, and `swarm.getNodes` answers 200 with nothing",
+          "verdict": "confirmed",
+          "evidence": "The firewall read blocked, the operator's SSH worked: yes, a panel read without SSH answered before: yes and after: yes. Dokploy first failed to reach the server 20.1 s after the block; 8 samples of `cluster.getNodes` through the cut: 8 ssh. Dokploy reached the server again 1.0 s after the restore. `cluster.getNodes` 500, ssh, INTERNAL_SERVER_ERROR, \"Timed out while waiting for handshake\" after 20.1 s; `swarm.getNodes` 200 with an empty body after 20.1 s; `swarm.getNodeApps` 200 with an array of 0 after 20.1 s, names none; the full container listing 200 with an array of 0 after 20.1 s, `dokploy-traefik` in it: no; the listing for a name nothing has 200 with an array of 0 after 20.1 s; `docker.getConfig` of `dokploy-traefik` 200 with an empty body after 20.1 s, of a name nothing has 200 with an empty body after 20.1 s; `docker.getConfig` of the app name 200 with an empty body after 20.1 s; the listing for the app name 200 with an array of 0 after 20.1 s; `application.readTraefikConfig` 200 with null after 20.1 s (fixtures `main/*.cut-one*.json`); the route file before any domain 200 with null after 0.3 s, with SSH cut 200 with null after 20.1 s"
+        },
+        {
+          "gate": "G2",
+          "id": "cluster-always-fails",
+          "claim": "`cluster.getNodes` fails with an SSH error every time it is read with SSH cut (it lists nodes through Docker over SSH and does not catch: apps/dokploy/server/api/routers/cluster.ts:17-38)",
+          "verdict": "confirmed",
+          "evidence": "24 samples across 3 cut(s): empty Swarm: ssh, ssh, ssh, ssh, ssh; one service: ssh, ssh, ssh, ssh, ssh, ssh, ssh, ssh; deletes: ssh, ssh, ssh, ssh, ssh, ssh, ssh, ssh, ssh, ssh, ssh"
+        }
+      ],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G3",
+      "title": "Routing",
+      "status": "answered",
+      "findings": [
+        {
+          "gate": "G3",
+          "id": "ssh-up",
+          "claim": "A domain created with SSH up is written to the server: the route file names its host, read through `application.readTraefikConfig` and over the operator's SSH, and a request through the tunnel with that Host header reaches this run's application",
+          "verdict": "confirmed",
+          "evidence": "`domain.create` answered 200 with an object (`main/domain.create.ssh-up.json`). `application.readTraefikConfig` 200 with a string after 0.4 s naming hosts `alchemy-test-rprobe-c22b22-up.invalid` (`main/application.readTraefikConfig.ssh-up.json`); over the operator's SSH the file names `alchemy-test-rprobe-c22b22-up.invalid`. Through the tunnel the host answered 200 from whoami, this run's name after 0.1 s"
+        },
+        {
+          "gate": "G3",
+          "id": "ssh-cut",
+          "claim": "A domain created with SSH cut answers 200 and keeps its row, yet with SSH back the route file, read through Dokploy and over the operator's SSH, still names the original host and not the new one, the original host serves this run's application, and the new host gets Traefik's own 404",
+          "verdict": "confirmed",
+          "evidence": "With SSH cut `domain.create` 200 with an object after 40.1 s (`main/domain.create.ssh-cut.json`) and `application.readTraefikConfig` 200 with null after 20.1 s. With SSH back: `domain.byApplicationId` 200 with an array of 2 (`main/domain.byApplicationId.after-cut.json`); the route file through Dokploy (`main/application.readTraefikConfig.after-cut.json`) names the original host but not the new one: yes, over the operator's SSH: yes; the original host answered 200 from whoami, this run's name, the new host 404, Traefik's own 404"
+        }
+      ],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G4",
+      "title": "Deletes with the host unreachable",
+      "status": "answered",
+      "findings": [
+        {
+          "gate": "G4",
+          "id": "application",
+          "claim": "With SSH cut, `application.delete` answers 200 once Dokploy's SSH attempts time out, removes the row, and leaves the workload running on the server",
+          "verdict": "confirmed",
+          "evidence": "With SSH cut `application.delete` 200 with an object after 120.1 s (`main/application.delete.ssh-cut.json`); with SSH back the row read gone. On the server it read running before and running after; its files, volumes and services read 3 of 4 present before and 3 of 4 present after. The firewall read blocked, the operator's SSH worked: yes, a panel read without SSH answered before: yes and after: yes. Dokploy first failed to reach the server 20.1 s after the block; 11 samples of `cluster.getNodes` through the cut: 11 ssh. Dokploy reached the server again 1.0 s after the restore"
+        },
+        {
+          "gate": "G4",
+          "id": "compose",
+          "claim": "With SSH cut, `compose.delete` answers 200 once Dokploy's SSH attempts time out, removes the row, and leaves the workload running on the server",
+          "verdict": "confirmed",
+          "evidence": "With SSH cut `compose.delete` 200 with an object after 40.2 s (`main/compose.delete.ssh-cut.json`); with SSH back the row read gone. On the server it read running before and running after; its files, volumes and services read 3 of 3 present before and 3 of 3 present after. Dokploy also ran `removeComposeDirectory` for this app name on the panel itself (apps/dokploy/server/api/routers/compose.ts:269-271); the app name carried Dokploy's random suffix, checked before the delete. The firewall read blocked, the operator's SSH worked: yes, a panel read without SSH answered before: yes and after: yes. Dokploy first failed to reach the server 20.1 s after the block; 11 samples of `cluster.getNodes` through the cut: 11 ssh. Dokploy reached the server again 1.0 s after the restore"
+        },
+        {
+          "gate": "G4",
+          "id": "postgres",
+          "claim": "With SSH cut, `postgres.remove` answers 200 once Dokploy's SSH attempts time out, removes the row, and leaves the workload running on the server",
+          "verdict": "confirmed",
+          "evidence": "With SSH cut `postgres.remove` 200 with an object after 20.1 s (`main/postgres.remove.ssh-cut.json`); with SSH back the row read gone. On the server it read running before and running after; its files, volumes and services read 2 of 2 present before and 2 of 2 present after. The firewall read blocked, the operator's SSH worked: yes, a panel read without SSH answered before: yes and after: yes. Dokploy first failed to reach the server 20.1 s after the block; 11 samples of `cluster.getNodes` through the cut: 11 ssh. Dokploy reached the server again 1.0 s after the restore"
+        },
+        {
+          "gate": "G4",
+          "id": "server-remove",
+          "claim": "With SSH cut, `server.remove` of a server without services answers 200 once Dokploy's SSH attempts time out and removes the row",
+          "verdict": "confirmed",
+          "evidence": "With SSH cut `server.remove` 200 with an object after 40.1 s (`main/server.remove.ssh-cut.json`); with SSH back the row read gone. Its Vector warning: present. The firewall read blocked, the operator's SSH worked: yes, a panel read without SSH answered before: yes and after: yes. Dokploy first failed to reach the server 20.1 s after the block; 11 samples of `cluster.getNodes` through the cut: 11 ssh. Dokploy reached the server again 1.0 s after the restore"
+        }
+      ],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G5",
+      "title": "One workload of each kind",
+      "status": "answered",
+      "findings": [
+        {
+          "gate": "G5",
+          "id": "application",
+          "claim": "An application deploys on the server: its queued job carries `server: true` and the server's id, its row ends `done`, `deployment.readLogs` answers the log, which it reads from the server over SSH, and its task runs there",
+          "verdict": "confirmed",
+          "evidence": "`deployment.queueList` right after the request: the job carried both placement fields: yes. The row read `done` 4.3 s after the request (`main/deployment.all.application.json`). `deployment.readLogs` answered 200 with an object with 20 non-empty line(s) (`main/deployment.readLogs.application.json`). The task read running"
+        },
+        {
+          "gate": "G5",
+          "id": "compose",
+          "claim": "A Compose project deploys on the server: its row ends `done`, `deployment.readLogs` answers the log, and its container runs there",
+          "verdict": "confirmed",
+          "evidence": "The row read `done` 2.2 s after the request (`main/deployment.allByCompose.compose.json`). `deployment.readLogs` answered 200 with an object with 20 non-empty line(s) (`main/deployment.readLogs.compose.json`). Its container read running"
+        },
+        {
+          "gate": "G5",
+          "id": "postgres",
+          "claim": "A Postgres database deploys on the server, publishes its external port there, and `postgres.changePassword` changes the password inside the running database: the new password logs in, the server rejects the old one, and the new one still logs in after that",
+          "verdict": "confirmed",
+          "evidence": "`postgres.deploy` 200 with an object after 11.9 s (`main/postgres.deploy.postgres.json`). `postgres.saveExternalPort` with 33082 200 with an object after 10.2 s; a login through the tunnel first read ok. `postgres.changePassword` 200 with a boolean after 0.7 s (`main/postgres.changePassword.postgres.json`); then the new password: ok, the old one: auth rejected, the new one again: ok. Its task read running"
+        }
+      ],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G6",
+      "title": "Backup",
+      "status": "answered",
+      "findings": [
+        {
+          "gate": "G6",
+          "id": "postgres-backup",
+          "claim": "A manual backup of the server's Postgres to a MinIO on the same server succeeds, and `backup.listBackupFiles` with the server's id answers 200 listing the dump under the backup's folder",
+          "verdict": "confirmed",
+          "evidence": "`backup.manualBackupPostgres` 200 with a boolean after 1.3 s (`main/backup.manualBackupPostgres.postgres.json`). The run row read `done`. `backup.listBackupFiles` with `serverId` 200 with an array of 1 after 0.4 s, 1 file(s) under the backup's folder (`main/backup.listBackupFiles.with-server.json`)"
+        },
+        {
+          "gate": "G6",
+          "id": "listing-from-panel",
+          "claim": "Without the server's id, `backup.listBackupFiles` runs rclone on the panel, whose loopback holds no MinIO: what it answers",
+          "verdict": "observed",
+          "evidence": "no answer after 120.0 s (no answer, no answer), no answer (no fixture: no answer)"
+        }
+      ],
+      "skips": [],
+      "failures": []
+    },
+    {
+      "gate": "G7",
+      "title": "Size",
+      "status": "partly answered",
+      "findings": [
+        {
+          "gate": "G7",
+          "id": "after-setup",
+          "claim": "Memory and disk after setup, one snapshot",
+          "verdict": "observed",
+          "evidence": "The first setup took 51.4 s. After it: memory 582 MiB of 3820 MiB, disk 2710 MiB of 38106 MiB, `1` containers and `0` services (`main/docker.getServerHealth.after-setup.json`)"
+        },
+        {
+          "gate": "G7",
+          "id": "after-workloads",
+          "claim": "Memory and disk with one application, one Compose project and one Postgres verified running, one snapshot",
+          "verdict": "observed",
+          "evidence": "memory 574 MiB of 3820 MiB, disk 3044 MiB of 38106 MiB, `5` containers and `2` services (`main/docker.getServerHealth.after-workloads.json`)"
+        }
+      ],
+      "skips": [
+        {
+          "gate": "G7",
+          "step": "build capacity",
+          "reason": "no source build ran and no peak was measured, so whether the server has room to build stays unanswered"
+        }
+      ],
+      "failures": []
+    },
+    {
+      "gate": "G8",
+      "title": "Identity",
+      "status": "answered",
+      "findings": [
+        {
+          "gate": "G8",
+          "id": "shape",
+          "claim": "`cluster.getNodes` for the server lists one node, a ready manager and leader, with an `ID`",
+          "verdict": "confirmed",
+          "evidence": "200 with an array of 1 after 0.3 s: role `manager`, state `ready`, leader `true`; the node id, the boot id and the host key are kept outside the repository for the `identity` part (`main/cluster.getNodes.after-setup.json`)"
+        }
+      ],
+      "skips": [],
+      "failures": []
+    }
+  ],
+  "operations": [
+    "application.create",
+    "application.delete",
+    "application.deploy",
+    "application.one",
+    "application.readTraefikConfig",
+    "application.saveDockerProvider",
+    "application.saveEnvironment",
+    "backup.create",
+    "backup.listBackupFiles",
+    "backup.manualBackupPostgres",
+    "backup.one",
+    "certificate.all",
+    "cluster.getNodes",
+    "compose.create",
+    "compose.delete",
+    "compose.deploy",
+    "compose.one",
+    "deployment.all",
+    "deployment.allByCompose",
+    "deployment.allByServer",
+    "deployment.allByType",
+    "deployment.queueList",
+    "deployment.readLogs",
+    "destination.all",
+    "destination.create",
+    "destination.one",
+    "destination.remove",
+    "docker.getConfig",
+    "docker.getContainersByAppNameMatch",
+    "docker.getServerHealth",
+    "docker.startContainer",
+    "docker.stopContainer",
+    "domain.byApplicationId",
+    "domain.create",
+    "network.all",
+    "postgres.changePassword",
+    "postgres.create",
+    "postgres.deploy",
+    "postgres.one",
+    "postgres.remove",
+    "postgres.saveExternalPort",
+    "project.all",
+    "project.create",
+    "project.one",
+    "project.remove",
+    "sandbox.list",
+    "schedule.list",
+    "server.all",
+    "server.create",
+    "server.one",
+    "server.remove",
+    "server.setup",
+    "server.setupLog",
+    "server.validate",
+    "sshKey.all",
+    "sshKey.create",
+    "sshKey.one",
+    "swarm.getNodeApps",
+    "swarm.getNodes"
+  ],
+  "cleanup": "Removed 3 row(s); failures: the server row alchemy-test-rprobe-c22b22-main: what depends on it could not be read, so it is not removed; the server row alchemy-test-rprobe-c22b22-nosudo: what depends on it could not be read, so it is not removed; the SSH key row alchemy-test-rprobe-c22b22-key still holds 2 of this script's own row(s), so it is not removed yet; left in the journal: sshKey alchemy-test-rprobe-c22b22-key (created), server alchemy-test-rprobe-c22b22-main (created), server alchemy-test-rprobe-c22b22-nosudo (created)."
+}

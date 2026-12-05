@@ -1,0 +1,34 @@
+{
+  "operation": "server.setupLog",
+  "variant": "nosudo",
+  "method": "GET",
+  "path": "/api/server.setupLog",
+  "request": {
+    "serverId": "1KhkoP2q9qDcD7zf54PJa"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 340,
+  "kept": [
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.status",
+    "$.bytes",
+    "$.markers"
+  ],
+  "sample": {
+    "status": "done",
+    "bytes": 301,
+    "markers": ["Non-root user requires passwordless sudo access", "Setup Server: ✅", "❌"]
+  },
+  "fields": {
+    "$": "object",
+    "$.status": "string",
+    "$.bytes": "number",
+    "$.markers": "array",
+    "$.markers[]": "string"
+  }
+}

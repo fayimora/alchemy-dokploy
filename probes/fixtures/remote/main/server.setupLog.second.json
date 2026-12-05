@@ -1,0 +1,40 @@
+{
+  "operation": "server.setupLog",
+  "variant": "second",
+  "method": "GET",
+  "path": "/api/server.setupLog",
+  "request": {
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1318,
+  "kept": [
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$.status",
+    "$.bytes",
+    "$.markers"
+  ],
+  "sample": {
+    "status": "done",
+    "bytes": 1225,
+    "markers": [
+      "Running as root",
+      "Already part of a Docker Swarm",
+      "Network dokploy-network already exists",
+      "Traefik already exists",
+      "Setup Server: ✅"
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.status": "string",
+    "$.bytes": "number",
+    "$.markers": "array",
+    "$.markers[]": "string"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "operation": "backup.listBackupFiles",
+  "variant": "with-server",
+  "method": "GET",
+  "path": "/api/backup.listBackupFiles",
+  "request": {
+    "destinationId": "q-DU4qeB5sWHa8jX2umQe",
+    "search": "alchemy-test-rprobe-c22b22-pg-wnh3be/alchemy-test-rprobe-c22b22-backup/",
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 194,
+  "kept": ["$.count", "$.dumps"],
+  "sample": {
+    "count": 1,
+    "dumps": 1
+  },
+  "fields": {
+    "$": "object",
+    "$.count": "number",
+    "$.dumps": "number"
+  }
+}

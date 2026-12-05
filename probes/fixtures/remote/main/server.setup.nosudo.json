@@ -1,0 +1,16 @@
+{
+  "operation": "server.setup",
+  "variant": "nosudo",
+  "method": "POST",
+  "path": "/api/server.setup",
+  "request": {
+    "serverId": "1KhkoP2q9qDcD7zf54PJa"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

@@ -1,0 +1,16 @@
+{
+  "operation": "sshKey.create",
+  "method": "POST",
+  "path": "/api/sshKey.create",
+  "request": {
+    "name": "alchemy-test-rprobe-c22b22-key",
+    "privateKey": "<the remote's Dokploy key>"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": true,
+  "bodyBytes": 0,
+  "kept": ["$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": null,
+  "fields": {}
+}

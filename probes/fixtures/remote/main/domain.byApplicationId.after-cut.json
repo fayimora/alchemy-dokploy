@@ -1,0 +1,48 @@
+{
+  "operation": "domain.byApplicationId",
+  "variant": "after-cut",
+  "method": "GET",
+  "path": "/api/domain.byApplicationId",
+  "request": {
+    "applicationId": "T_tHepyrNS2u80iXQJ2YQ"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1254,
+  "kept": ["$[].host", "$[].https", "$.code", "$.data.code", "$.data.httpStatus", "$.data.path"],
+  "sample": [
+    {
+      "host": "alchemy-test-rprobe-c22b22-up.invalid",
+      "https": false
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].domainId": "string",
+    "$[].host": "string",
+    "$[].https": "boolean",
+    "$[].port": "number",
+    "$[].customEntrypoint": "null",
+    "$[].path": "string",
+    "$[].serviceName": "null",
+    "$[].domainType": "string",
+    "$[].uniqueConfigKey": "number",
+    "$[].createdAt": "string",
+    "$[].composeId": "null",
+    "$[].customCertResolver": "null",
+    "$[].applicationId": "string",
+    "$[].previewDeploymentId": "null",
+    "$[].certificateType": "string",
+    "$[].internalPath": "string",
+    "$[].stripPath": "boolean",
+    "$[].middlewares": "array (empty)",
+    "$[].forwardAuthEnabled": "boolean",
+    "$[].enabled": "boolean",
+    "$[].application": "object",
+    "$[].application.applicationId": "string",
+    "$[].application.appName": "string",
+    "$[].application.name": "string"
+  }
+}

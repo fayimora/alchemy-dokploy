@@ -1,0 +1,83 @@
+{
+  "operation": "server.validate",
+  "variant": "after-setup",
+  "method": "GET",
+  "path": "/api/server.validate",
+  "request": {
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 441,
+  "kept": [
+    "$.docker",
+    "$.rclone",
+    "$.nixpacks",
+    "$.buildpacks",
+    "$.railpack",
+    "$.traefik",
+    "$.isSwarmInstalled",
+    "$.isDokployNetworkInstalled",
+    "$.isMainDirectoryInstalled",
+    "$.privilegeMode",
+    "$.dockerGroupMember"
+  ],
+  "sample": {
+    "docker": {
+      "enabled": true,
+      "version": "28.5.0"
+    },
+    "rclone": {
+      "enabled": true,
+      "version": "1.76.0"
+    },
+    "nixpacks": {
+      "enabled": true,
+      "version": "1.41.0"
+    },
+    "buildpacks": {
+      "enabled": true,
+      "version": "0.39.1+git-dc9220d.build-6702"
+    },
+    "railpack": {
+      "enabled": true,
+      "version": "0.15.4"
+    },
+    "traefik": {
+      "enabled": true,
+      "version": "3.7.19"
+    },
+    "isSwarmInstalled": true,
+    "isDokployNetworkInstalled": true,
+    "isMainDirectoryInstalled": true,
+    "privilegeMode": "root",
+    "dockerGroupMember": false
+  },
+  "fields": {
+    "$": "object",
+    "$.docker": "object",
+    "$.docker.enabled": "boolean",
+    "$.docker.version": "string",
+    "$.rclone": "object",
+    "$.rclone.enabled": "boolean",
+    "$.rclone.version": "string",
+    "$.nixpacks": "object",
+    "$.nixpacks.enabled": "boolean",
+    "$.nixpacks.version": "string",
+    "$.buildpacks": "object",
+    "$.buildpacks.enabled": "boolean",
+    "$.buildpacks.version": "string",
+    "$.railpack": "object",
+    "$.railpack.enabled": "boolean",
+    "$.railpack.version": "string",
+    "$.traefik": "object",
+    "$.traefik.enabled": "boolean",
+    "$.traefik.version": "string",
+    "$.isSwarmInstalled": "boolean",
+    "$.isDokployNetworkInstalled": "boolean",
+    "$.isMainDirectoryInstalled": "boolean",
+    "$.privilegeMode": "string",
+    "$.dockerGroupMember": "boolean"
+  }
+}

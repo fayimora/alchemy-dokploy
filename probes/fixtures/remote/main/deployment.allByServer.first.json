@@ -1,0 +1,23 @@
+{
+  "operation": "deployment.allByServer",
+  "variant": "first",
+  "method": "GET",
+  "path": "/api/deployment.allByServer",
+  "request": {
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$.code", "$.data.code", "$.data.httpStatus", "$.data.path", "$.known", "$.newRows"],
+  "sample": {
+    "known": 0,
+    "newRows": 1
+  },
+  "fields": {
+    "$": "object",
+    "$.known": "number",
+    "$.newRows": "number"
+  }
+}

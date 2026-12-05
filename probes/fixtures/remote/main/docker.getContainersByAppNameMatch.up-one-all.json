@@ -1,0 +1,28 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "up-one-all",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": ".",
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 247,
+  "kept": ["$.count", "$.names"],
+  "sample": {
+    "count": 2,
+    "names": [
+      "alchemy-test-rprobe-c22b22-app-7bkjhj.1.abnq41i77ok1w4xtvblii4iu3",
+      "dokploy-traefik"
+    ]
+  },
+  "fields": {
+    "$": "object",
+    "$.count": "number",
+    "$.names": "array",
+    "$.names[]": "string"
+  }
+}

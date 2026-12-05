@@ -1,0 +1,98 @@
+{
+  "operation": "cluster.getNodes",
+  "variant": "after-reboot",
+  "method": "GET",
+  "path": "/api/cluster.getNodes",
+  "request": {
+    "serverId": "8ryDYz70rQFiQLaRGBQsq"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 1876,
+  "kept": [
+    "$.code",
+    "$.data.code",
+    "$.data.httpStatus",
+    "$.data.path",
+    "$[].ID",
+    "$[].CreatedAt",
+    "$[].Spec.Role",
+    "$[].Spec.Availability",
+    "$[].Description.Hostname",
+    "$[].Description.Resources",
+    "$[].Description.Engine.EngineVersion",
+    "$[].Status.State",
+    "$[].Status.Addr",
+    "$[].ManagerStatus.Leader",
+    "$[].ManagerStatus.Reachability",
+    "$[].ManagerStatus.Addr"
+  ],
+  "sample": [
+    {
+      "ID": "zino3lzs2be48alrugiuklt8g",
+      "CreatedAt": "2026-12-05T13:24:35.059740457Z",
+      "Spec": {
+        "Role": "manager",
+        "Availability": "active"
+      },
+      "Description": {
+        "Hostname": "dokploy-test-remote",
+        "Resources": {
+          "NanoCPUs": 2000000000,
+          "MemoryBytes": 4005421056
+        },
+        "Engine": {
+          "EngineVersion": "28.5.0"
+        }
+      },
+      "Status": {
+        "State": "ready",
+        "Addr": "<remote-address>"
+      },
+      "ManagerStatus": {
+        "Leader": true,
+        "Reachability": "reachable",
+        "Addr": "<remote-address>:2377"
+      }
+    }
+  ],
+  "fields": {
+    "$": "array",
+    "$[]": "object",
+    "$[].ID": "string",
+    "$[].Version": "object",
+    "$[].Version.Index": "number",
+    "$[].CreatedAt": "string",
+    "$[].UpdatedAt": "string",
+    "$[].Spec": "object",
+    "$[].Spec.Labels": "object",
+    "$[].Spec.Role": "string",
+    "$[].Spec.Availability": "string",
+    "$[].Description": "object",
+    "$[].Description.Hostname": "string",
+    "$[].Description.Platform": "object",
+    "$[].Description.Platform.Architecture": "string",
+    "$[].Description.Platform.OS": "string",
+    "$[].Description.Resources": "object",
+    "$[].Description.Resources.NanoCPUs": "number",
+    "$[].Description.Resources.MemoryBytes": "number",
+    "$[].Description.Engine": "object",
+    "$[].Description.Engine.EngineVersion": "string",
+    "$[].Description.Engine.Plugins": "array",
+    "$[].Description.Engine.Plugins[]": "object",
+    "$[].Description.Engine.Plugins[].Type": "string",
+    "$[].Description.Engine.Plugins[].Name": "string",
+    "$[].Description.TLSInfo": "object",
+    "$[].Description.TLSInfo.TrustRoot": "string",
+    "$[].Description.TLSInfo.CertIssuerSubject": "string",
+    "$[].Description.TLSInfo.CertIssuerPublicKey": "string",
+    "$[].Status": "object",
+    "$[].Status.State": "string",
+    "$[].Status.Addr": "string",
+    "$[].ManagerStatus": "object",
+    "$[].ManagerStatus.Leader": "boolean",
+    "$[].ManagerStatus.Reachability": "string",
+    "$[].ManagerStatus.Addr": "string"
+  }
+}

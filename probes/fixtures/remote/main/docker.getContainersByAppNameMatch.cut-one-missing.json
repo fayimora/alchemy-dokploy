@@ -1,0 +1,24 @@
+{
+  "operation": "docker.getContainersByAppNameMatch",
+  "variant": "cut-one-missing",
+  "method": "GET",
+  "path": "/api/docker.getContainersByAppNameMatch",
+  "request": {
+    "appName": "alchemy-test-rprobe-c22b22-missing",
+    "serverId": "d-2CDePGprQnv4578tM5C"
+  },
+  "status": 200,
+  "contentType": "application/json",
+  "emptyBody": false,
+  "bodyBytes": 2,
+  "kept": ["$.count", "$.names"],
+  "sample": {
+    "count": 0,
+    "names": []
+  },
+  "fields": {
+    "$": "object",
+    "$.count": "number",
+    "$.names": "array (empty)"
+  }
+}
