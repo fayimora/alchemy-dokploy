@@ -1542,6 +1542,37 @@ describe("Domain on a remote server", () => {
     }),
   );
 
+  it.effect("reports a refused route read after the write as a check that failed", () =>
+    Effect.gen(function* () {
+      const refusedRead = {
+        status: 401,
+        body: {
+          message: "Permission denied",
+          code: "UNAUTHORIZED",
+          data: { code: "UNAUTHORIZED", httpStatus: 401, path: "application.readTraefikConfig" },
+        },
+      };
+      let reads = 0;
+      const fake = remoteInstance([], {
+        "domain.create": ok(row()),
+        "application.readTraefikConfig": () => (reads++ === 0 ? ok(null) : refusedRead),
+      });
+      const { error, attr } = yield* Effect.gen(function* () {
+        const error = yield* Effect.flip(reconcile(props));
+        return { error, attr: yield* recordedAttr };
+      }).pipe(provide(fake, creating));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainReadRefused",
+        operation: "application.readTraefikConfig",
+        written: true,
+      });
+      expect(error.message).not.toContain("Nothing was written");
+      expect(error.message).toContain("could not be checked");
+      expect(fake.count("domain.create")).toBe(1);
+      expect(attr).toMatchObject({ routePending: true });
+    }),
+  );
+
   describe("destroy", () => {
     const deletable = (files: Array<string | null>, reachable?: Array<boolean>) => {
       let deleted = false;

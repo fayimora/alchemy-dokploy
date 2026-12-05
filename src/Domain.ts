@@ -428,7 +428,9 @@ export class DomainRepairNeedsDeploy extends Data.TaggedError("Dokploy.DomainRep
 /**
  * The API key may not read the application of a domain, or on a remote
  * server its route file. Managing a domain needs both reads: the first
- * tells where the route is written, the second shows it there.
+ * tells where the route is written, the second shows it there. Refused
+ * before a write, nothing was written; refused after one (`written`),
+ * the write or delete went out and its route could not be checked.
  */
 export class DomainReadRefused extends Data.TaggedError("Dokploy.DomainReadRefused")<{
   readonly applicationId: string;
@@ -436,13 +438,17 @@ export class DomainReadRefused extends Data.TaggedError("Dokploy.DomainReadRefus
     | "application.one"
     | "application.readTraefikConfig"
     | "settings.readTraefikFile";
+  readonly written: boolean;
 }> {
   override get message() {
     const what =
       this.operation === "application.one"
         ? "read the application (the service read permission)"
         : "read its Traefik route file (the Traefik files read permission)";
-    return `Dokploy refused ${this.operation} for application ${this.applicationId}. Managing a domain needs the API key to ${what}. Nothing was written. Grant it, then deploy again.`;
+    const done = this.written
+      ? "The domain was written or deleted before the refusal, so its route could not be checked; state keeps it to check again."
+      : "Nothing was written.";
+    return `Dokploy refused ${this.operation} for application ${this.applicationId}. Managing a domain needs the API key to ${what}. ${done} Grant it, then run the deploy or destroy again.`;
   }
 }
 
@@ -596,11 +602,11 @@ const refused = (error: { readonly _tag: string }): error is RequestFailed =>
 
 /** `self`, failing with {@link DomainReadRefused} when Dokploy refuses it the permission. */
 const permitted =
-  (applicationId: string, operation: DomainReadRefused["operation"]) =>
+  (applicationId: string, operation: DomainReadRefused["operation"], written = false) =>
   <A, E extends { readonly _tag: string }, R>(self: Effect.Effect<A, E, R>) =>
     self.pipe(
       Effect.catchIf(refused, () =>
-        Effect.fail(new DomainReadRefused({ applicationId, operation })),
+        Effect.fail(new DomainReadRefused({ applicationId, operation, written })),
       ),
     );
 
@@ -673,10 +679,10 @@ const readRouteFile = (
     Effect.gen(function* () {
       const { applicationId } = application;
       const text = yield* ApplicationApi.readTraefikConfig(applicationId).pipe(
-        permitted(applicationId, "application.readTraefikConfig"),
+        permitted(applicationId, "application.readTraefikConfig", written),
       );
       const now = yield* ApplicationApi.serverOf(applicationId).pipe(
-        permitted(applicationId, "application.one"),
+        permitted(applicationId, "application.one", written),
       );
       yield* checkRouteIdentity(
         now,
@@ -1353,7 +1359,7 @@ export const DomainProvider = () =>
           placement,
           SettingsApi.readTraefikFile(route.serverId, `dynamic/${route.appName}.yml`).pipe(
             Effect.catchTag("Dokploy.TraefikFileNotRead", () => Effect.succeed(null)),
-            permitted(output.applicationId, "settings.readTraefikFile"),
+            permitted(output.applicationId, "settings.readTraefikFile", true),
             // A read that failed otherwise proves nothing either way.
             Effect.catchTag("Dokploy.RequestFailed", () => Effect.undefined),
           ),
