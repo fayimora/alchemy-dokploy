@@ -4807,6 +4807,25 @@ describe("Application on a remote server", () => {
       }),
     );
 
+    it.effect.each([
+      ["a Bitbucket connection", { bitbucketId: "bb1" }],
+      ["a Bitbucket build path", { bitbucketBuildPath: "/web" }],
+      ["a Bitbucket repository", { bitbucketOwner: "acme", bitbucketRepository: "web" }],
+      ["Git submodules", { enableSubmodules: true }],
+      ["a drop build root", { dropBuildPath: "web" }],
+    ] as const)("writes nothing to a pending row that holds %s", ([, set]) =>
+      Effect.gen(function* () {
+        const fake = remoteDokploy(detail({ ...blank, ...set }), remoteDaemon());
+        const error = yield* Effect.flip(reconcile(pending, remoteProps).pipe(provide(fake)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationServerSourceUnsupported",
+          serverId: SERVER,
+          sourceType: "github",
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
+    );
+
     it.effect("takes the blank row no more once its Docker source is written", () =>
       Effect.gen(function* () {
         // The row keeps the label written, and reads blank even after the source write.

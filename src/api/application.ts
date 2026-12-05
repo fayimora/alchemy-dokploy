@@ -183,6 +183,14 @@ export const ApplicationDetail = Schema.Struct({
   gitlabRepository: NullOrString,
   gitlabBranch: NullOrString,
   gitlabBuildPath: NullOrString,
+  bitbucketId: NullOrString,
+  bitbucketOwner: NullOrString,
+  bitbucketRepository: NullOrString,
+  bitbucketRepositorySlug: NullOrString,
+  bitbucketBranch: NullOrString,
+  bitbucketBuildPath: NullOrString,
+  /** A build root inside an uploaded archive, for the drop source. */
+  dropBuildPath: NullOrString,
   githubId: NullOrString,
   /** Whether Dokploy deploys on a push to the source. */
   autoDeploy: Schema.NullOr(Schema.Boolean).pipe(Schema.withDecodingDefault(Effect.succeed(null))),

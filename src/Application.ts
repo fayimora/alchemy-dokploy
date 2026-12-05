@@ -1928,6 +1928,14 @@ type SourceColumns = Pick<
   | "customGitBranch"
   | "customGitBuildPath"
   | "customGitSSHKeyId"
+  | "enableSubmodules"
+  | "bitbucketId"
+  | "bitbucketOwner"
+  | "bitbucketRepository"
+  | "bitbucketRepositorySlug"
+  | "bitbucketBranch"
+  | "bitbucketBuildPath"
+  | "dropBuildPath"
 >;
 
 const unset = (value: string | number | null) => value === null || value === "";
@@ -1935,14 +1943,20 @@ const unset = (value: string | number | null) => value === null || value === "";
 /**
  * Whether `live` holds exactly the source Dokploy gives a new application
  * and nothing set since: GitHub, with no connection, owner, repository,
- * branch, custom Git field or Docker image, and the default build paths
- * (the column defaults in `P/db/schema/application.ts:136-172`, Dokploy
- * v0.31.4; `probes/fixtures/application.one.json`).
+ * branch, custom Git field, submodules, drop build root or Docker image,
+ * and the default build paths. These are the column defaults for every
+ * source in `P/db/schema/application.ts`, Dokploy v0.31.4: GitHub, GitLab
+ * and Gitea at 138-156, Bitbucket at 158-162, Git at 169-178 with
+ * `enableSubmodules` false, the drop build root at 183, and the
+ * connections at 222-233 (`probes/fixtures/application.one.json`). The
+ * registry account is left out: on a row this resource created, writing
+ * the declared one back is the drift a deploy corrects.
  */
 const blankSource = (live: SourceColumns) =>
   live.sourceType === "github" &&
   live.dockerImage === null &&
   live.customGitUrl === null &&
+  !live.enableSubmodules &&
   [
     live.githubId,
     live.giteaId,
@@ -1961,8 +1975,14 @@ const blankSource = (live: SourceColumns) =>
     live.customGitBranch,
     live.customGitBuildPath,
     live.customGitSSHKeyId,
+    live.bitbucketId,
+    live.bitbucketOwner,
+    live.bitbucketRepository,
+    live.bitbucketRepositorySlug,
+    live.bitbucketBranch,
+    live.dropBuildPath,
   ].every(unset) &&
-  [live.buildPath, live.giteaBuildPath, live.gitlabBuildPath].every(
+  [live.buildPath, live.giteaBuildPath, live.gitlabBuildPath, live.bitbucketBuildPath].every(
     (path) => path === null || path === "/",
   );
 
