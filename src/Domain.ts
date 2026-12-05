@@ -321,6 +321,33 @@ export class DomainServerUnreachable extends Data.TaggedError("Dokploy.DomainSer
 }
 
 /**
+ * The domain's application no longer runs where the domain's route was
+ * written: on another server, on the Dokploy host, or under another
+ * `appName`. Dokploy's transfer keeps the application id, so a domain
+ * named by its application's id would follow it. Before a write nothing
+ * was written; after one (`written`), its route could not be checked.
+ */
+export class DomainApplicationMoved extends Data.TaggedError("Dokploy.DomainApplicationMoved")<{
+  readonly applicationId: string;
+  readonly host: string;
+  /** The server the route was written on. */
+  readonly serverId: string;
+  /** The application's `appName` there, which names its route file. */
+  readonly appName: string;
+  /** The server the application runs on now, or `null` for the Dokploy host. */
+  readonly live: string | null;
+  readonly written: boolean;
+}> {
+  override get message() {
+    const now = this.live === null ? "the Dokploy host" : `server ${this.live}`;
+    const done = this.written
+      ? "This deploy wrote the domain before it saw the move, so its route could not be checked."
+      : "Nothing was written.";
+    return `Dokploy application ${this.applicationId} of domain ${this.host} now runs on ${now}, or under another app name, not as ${this.appName} on server ${this.serverId}, where the domain's route is. ${done} A domain does not follow its application to another server. Move the application back and deploy again, or check /etc/dokploy/traefik/dynamic/${this.appName}.yml on server ${this.serverId} and declare the domain again under a new logical id.`;
+  }
+}
+
+/**
  * A domain on a remote server was deleted or disabled, but its routers
  * could not be shown gone from the route file on that server: the file
  * still holds one of them (`routed`), it could not be read between two
@@ -558,19 +585,49 @@ const permitted =
     );
 
 /**
+ * Fail with {@link DomainApplicationMoved} unless `application` runs on the
+ * server and under the `appName` a route was written for.
+ */
+const checkRouteIdentity = (
+  application: ApplicationApi.ApplicationServer,
+  route: Pick<DomainRouteFile, "serverId" | "appName">,
+  host: string,
+  written: boolean,
+) =>
+  application.serverId === route.serverId && application.appName === route.appName
+    ? Effect.void
+    : Effect.fail(
+        new DomainApplicationMoved({
+          applicationId: application.applicationId,
+          host,
+          serverId: route.serverId,
+          appName: route.appName,
+          live: application.serverId,
+          written,
+        }),
+      );
+
+/**
  * Where the domain's application runs. On a remote server, with the
  * placement of the server once it is checked as an application's is: one
- * ready manager node, `nodeId` when one was recorded. A refused read is
- * never taken for the Dokploy host.
+ * ready manager node, the recorded one when a route was recorded. A
+ * recorded route must still be where the application runs, so a domain
+ * whose application moved writes nothing. A refused read is never taken
+ * for the Dokploy host.
  */
-const placeApplication = Effect.fn(function* (applicationId: string, nodeId: string | undefined) {
+const placeApplication = Effect.fn(function* (
+  applicationId: string,
+  recorded: DomainRouteFile | undefined,
+  host: string,
+) {
   const application = yield* ApplicationApi.serverOf(applicationId).pipe(
     permitted(applicationId, "application.one"),
   );
+  if (recorded !== undefined) yield* checkRouteIdentity(application, recorded, host, false);
   const placement =
     application.serverId === null
       ? undefined
-      : yield* serverPlacement(application.serverId, nodeId);
+      : yield* serverPlacement(application.serverId, recorded?.nodeId);
   return { application, placement };
 });
 
@@ -580,23 +637,44 @@ const placeApplication = Effect.fn(function* (applicationId: string, nodeId: str
  * when the node was not listed both times in time. Dokploy answers `null`
  * for a missing file and for a failed SSH read alike
  * (`remote/main/application.readTraefikConfig.cut-one.json`), so `null`
- * means no file only inside the bracket.
+ * means no file only inside the bracket. Dokploy reads the file of the
+ * server the application runs on at that moment, so the application is
+ * read again after the file, and one that moved fails with
+ * {@link DomainApplicationMoved}.
  */
-const readRouteFile = (applicationId: string, placement: ServerPlacement) =>
+const readRouteFile = (
+  application: ApplicationApi.ApplicationServer,
+  placement: ServerPlacement,
+  host: string,
+  written: boolean,
+) =>
   DockerApi.bracketed(
     placement,
-    ApplicationApi.readTraefikConfig(applicationId).pipe(
-      permitted(applicationId, "application.readTraefikConfig"),
-    ),
+    Effect.gen(function* () {
+      const { applicationId } = application;
+      const text = yield* ApplicationApi.readTraefikConfig(applicationId).pipe(
+        permitted(applicationId, "application.readTraefikConfig"),
+      );
+      const now = yield* ApplicationApi.serverOf(applicationId).pipe(
+        permitted(applicationId, "application.one"),
+      );
+      yield* checkRouteIdentity(
+        now,
+        { serverId: placement.serverId, appName: application.appName },
+        host,
+        written,
+      );
+      return text;
+    }),
   );
 
 /** The route file before a write on a remote server, or {@link DomainServerUnreachable}. */
 const routeFileBefore = Effect.fn(function* (
-  applicationId: string,
+  application: ApplicationApi.ApplicationServer,
   placement: ServerPlacement,
   host: string,
 ) {
-  const before = yield* readRouteFile(applicationId, placement);
+  const before = yield* readRouteFile(application, placement, host, false);
   if (before === undefined) {
     return yield* new DomainServerUnreachable({ host, serverId: placement.serverId });
   }
@@ -650,7 +728,7 @@ const confirmRoute = Effect.fn(function* (
 ) {
   const { appName } = application;
   const { serverId } = placement;
-  const after = yield* readRouteFile(application.applicationId, placement);
+  const after = yield* readRouteFile(application, placement, written.host, true);
   const key = written.uniqueConfigKey;
   const notWritten = new DomainRouteNotWritten({
     domainId: written.domainId,
@@ -1016,7 +1094,11 @@ export const DomainProvider = () =>
             if (conflict !== undefined) {
               return yield* conflictWith(applicationId, desired, conflict);
             }
-            const { application, placement } = yield* placeApplication(applicationId, undefined);
+            const { application, placement } = yield* placeApplication(
+              applicationId,
+              undefined,
+              desired.host,
+            );
             // On a remote server a failed route write must be recorded for
             // the next deploy, and the server must answer before the write.
             if (placement !== undefined && !(yield* inFlight(fqn, "Dokploy.Domain", instanceId))) {
@@ -1025,7 +1107,7 @@ export const DomainProvider = () =>
             const before =
               placement === undefined
                 ? null
-                : yield* routeFileBefore(applicationId, placement, desired.host);
+                : yield* routeFileBefore(application, placement, desired.host);
             yield* target.assertWritable;
             const created = yield* DomainApi.create({ applicationId, ...desired });
             const attributes = {
@@ -1099,7 +1181,8 @@ export const DomainProvider = () =>
           }
           const { application, placement } = yield* placeApplication(
             applicationId,
-            output.routeFile?.nodeId,
+            output.routeFile,
+            desired.host,
           );
           let before: string | null = null;
           if (placement !== undefined) {
@@ -1114,7 +1197,7 @@ export const DomainProvider = () =>
             if (!(yield* checkpointAttributes(fqn, "Dokploy.Domain", instanceId, pending))) {
               return yield* new DomainRepairNeedsDeploy({ host: desired.host });
             }
-            before = yield* routeFileBefore(applicationId, placement, desired.host);
+            before = yield* routeFileBefore(application, placement, desired.host);
           }
           yield* target.assertWritable;
           const updated = yield* DomainApi.update({ domainId: live.domainId, ...desired });
@@ -1177,11 +1260,18 @@ export const DomainProvider = () =>
         );
         return;
       }
-      if (application.serverId !== route.serverId) return yield* unconfirmed("moved");
+      const moved = () => unconfirmed("moved");
+      if (application.serverId !== route.serverId || application.appName !== route.appName) {
+        return yield* moved();
+      }
       const placement = DockerApi.onServer(route.serverId, route.nodeId) as ServerPlacement;
-      yield* routeFileBefore(output.applicationId, placement, output.host);
+      yield* routeFileBefore(application, placement, output.host).pipe(
+        Effect.catchTag("Dokploy.DomainApplicationMoved", moved),
+      );
       yield* remove;
-      const after = yield* readRouteFile(output.applicationId, placement);
+      const after = yield* readRouteFile(application, placement, output.host, true).pipe(
+        Effect.catchTag("Dokploy.DomainApplicationMoved", moved),
+      );
       if (!withdrawn(after, route.appName, route.uniqueConfigKey)) {
         return yield* unconfirmed(after === undefined ? "unverified" : "routed");
       }

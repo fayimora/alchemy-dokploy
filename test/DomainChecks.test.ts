@@ -1262,6 +1262,60 @@ describe("Domain on a remote server", () => {
     }),
   );
 
+  it.effect.each([
+    ["the Dokploy host", null],
+    ["another server", "srv-2"],
+  ] as const)(
+    "writes nothing for a domain named by application id once the app moved to %s",
+    ([, live]) =>
+      Effect.gen(function* () {
+        // No managed Application in this stack refuses the move first.
+        const fake = remoteInstance([routeFile(own)], {
+          "application.one": ok({ ...remote, serverId: live }),
+          "domain.one": ok(row()),
+          "domain.update": (body) => ok(row(body)),
+        });
+        const error = yield* Effect.flip(
+          reconcile({ ...props, host: OTHER }, remoteOutput).pipe(
+            provide(fake, updating(remoteOutput)),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DomainApplicationMoved",
+          serverId: SERVER,
+          appName: APP,
+          live,
+          written: false,
+        });
+        expect(error.message).toContain("Nothing was written");
+        expect(fake.count("domain.update")).toBe(0);
+        expect(fake.count("application.readTraefikConfig")).toBe(0);
+      }),
+  );
+
+  it.effect("fails the route check of a write the app moved away from after planning", () =>
+    Effect.gen(function* () {
+      // The app moves once the file before the write was read.
+      let reads = 0;
+      const fake = remoteInstance([routeFile(own), routeFile({ ...own, host: OTHER })], {
+        "application.one": () => ok({ ...remote, serverId: reads++ < 2 ? SERVER : null }),
+        "domain.one": ok(row()),
+        "domain.update": (body) => ok(row(body)),
+      });
+      const { error, attr } = yield* Effect.gen(function* () {
+        const error = yield* Effect.flip(reconcile({ ...props, host: OTHER }, remoteOutput));
+        return { error, attr: yield* recordedAttr };
+      }).pipe(provide(fake, updating(remoteOutput)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DomainApplicationMoved",
+        live: null,
+        written: true,
+      });
+      expect(fake.count("domain.update")).toBe(1);
+      expect(attr).toMatchObject({ routePending: true, routeFile: remoteOutput.routeFile });
+    }),
+  );
+
   it.effect("refuses drift repair, and the next deploy plans the write", () =>
     Effect.gen(function* () {
       // The dashboard moved the domain to port 8080; drift repair hands
