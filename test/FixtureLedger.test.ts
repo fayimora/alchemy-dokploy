@@ -143,6 +143,7 @@ const fakeInstance = () => {
           appName: DB_NAME,
           environmentId: "e1",
           labelsSwarm: { [MARKER_LABEL]: DB_MARKER },
+          applicationStatus: "done",
           environment: {
             environmentId: "e1",
             projectId: "p1",
@@ -186,6 +187,10 @@ const fakeInstance = () => {
     certificates: [] as Array<ReturnType<typeof certificate>>,
     /** The panel's own host, which Traefik routes. */
     panelHost: null as string | null,
+    /** The deployment rows of each Compose, by id. */
+    composeDeployments: new Map<string, Array<Record<string, unknown>>>(),
+    /** Called on each read of the project list or of Docker, before it answers. */
+    onRead: (_procedure: string) => {},
   };
   const volumesOf = (serverId: string | null | undefined) =>
     serverId === null || serverId === undefined
@@ -216,8 +221,9 @@ const fakeInstance = () => {
       state.rows.delete(body.applicationId);
       return ok({ applicationId: body.applicationId, name: "api" });
     },
-    "project.all": () =>
-      ok([
+    "project.all": () => {
+      state.onRead("project.all");
+      return ok([
         {
           projectId: "p1",
           name: state.projectName,
@@ -234,7 +240,8 @@ const fakeInstance = () => {
             },
           ],
         },
-      ]),
+      ]);
+    },
     "postgres.one": (_body, url) => {
       const row = state.databases.get(url.searchParams.get("postgresId") ?? "");
       return row === undefined
@@ -328,8 +335,11 @@ const fakeInstance = () => {
     "certificates.all": () => ok(state.certificates),
     "settings.getWebServerSettings": () => ok({ id: "instance-1", host: state.panelHost }),
     "server.all": () => ok([]),
+    "deployment.allByCompose": (_body, url) =>
+      ok(state.composeDeployments.get(url.searchParams.get("composeId") ?? "") ?? []),
     "deployment.queueList": () => state.queue(),
     "docker.getConfig": (_body, url) => {
+      state.onRead("docker.getConfig");
       state.readServers.push(url.searchParams.get("serverId"));
       return state.services.get(url.searchParams.get("containerId") ?? "") ?? ok({});
     },
@@ -338,6 +348,7 @@ const fakeInstance = () => {
       return ok([]);
     },
     "swarm.getNodeApps": (_body, url) => {
+      state.onRead("swarm.getNodeApps");
       const serverId = url.searchParams.get("serverId");
       state.readServers.push(serverId);
       return ok(
@@ -1127,6 +1138,169 @@ describe("the sweep of the test projects", () => {
 describe("the writes of the sweep and the ledger cleanup", () => {
   const projects = [{ projectId: "p1" }];
   const sweepDir = () => mkdtempSync(join(tmpdir(), "ledger-"));
+  /** Let the forked cleanup run until it waits on the clock, then move the clock in steps. */
+  const advance = (seconds: number, step = 1) =>
+    Effect.gen(function* () {
+      for (let elapsed = 0; elapsed <= seconds; elapsed += step) {
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+        yield* TestClock.adjust(`${step} seconds`);
+      }
+      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+    });
+
+  it.live("refuses a row moved to another environment on its server after the plan", () =>
+    Effect.gen(function* () {
+      for (const kind of ["application", "database", "compose"] as const) {
+        const fake = fakeInstance();
+        fake.state.composes.set("c1", composeRow({ composeId: "c1", appName: COMPOSE_NAME }));
+        // Only the row that moves, and what the sweep removes before it, is there.
+        if (kind !== "application") fake.state.rows.clear();
+        if (kind === "compose") fake.state.databases.clear();
+        const dir = sweepDir();
+        const plan = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+        // A dashboard move changes the environment and keeps the server.
+        const row =
+          kind === "application"
+            ? fake.state.rows.get("app1")!
+            : kind === "database"
+              ? fake.state.databases.get("pg1")!
+              : fake.state.composes.get("c1")!;
+        row.environmentId = "e2";
+        const error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
+        expect(error).toMatchObject({ _tag: "RowChanged" });
+        expect(fake.count("application.delete")).toBe(0);
+        expect(fake.count("postgres.remove")).toBe(0);
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+      }
+    }),
+  );
+
+  it.live("reads a ledger's row again after its last check, right before the delete", () =>
+    Effect.gen(function* () {
+      for (const kind of ["application", "database"] as const) {
+        const fake = fakeInstance();
+        const dir = sweepDir();
+        const ledger = createLedger(dir, "service-1", target);
+        ledger.add(kind === "application" ? { applications: [listed] } : { databases: [database] });
+        let drained = kind === "database";
+        fake.state.queue = () => {
+          drained = true;
+          return ok([]);
+        };
+        // The row moves to the server during the last read of its checks:
+        // the application's Docker lookup, the database's project list.
+        fake.state.onRead = (procedure) => {
+          if (!drained) return;
+          const row =
+            kind === "application"
+              ? procedure !== "project.all" && fake.state.rows.get("app1")
+              : procedure === "project.all" && fake.state.databases.get("pg1");
+          if (row) row.serverId = SERVER;
+        };
+        const error = yield* Effect.flip(run(fake, cleanLedgerFor(ledger.path, target, remote)));
+        expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", path: ledger.path });
+        expect(error.message).toContain("is no longer on the server it was recorded on");
+        expect(fake.count("application.delete")).toBe(0);
+        expect(fake.count("postgres.remove")).toBe(0);
+        expect(readdirSync(dir)).toEqual(["service-1.json"]);
+      }
+    }),
+  );
+
+  it.effect(
+    "waits for a database's running deploy, and keeps it and its record while it runs",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        fake.state.rows.clear();
+        fake.state.databases.get("pg1")!.applicationStatus = "running";
+        const dir = sweepDir();
+        const plan = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+        const fiber = yield* Effect.forkChild(
+          Effect.exit(run(fake, sweepWorkloads(plan, { dir, target }))),
+        );
+        yield* advance(130, 2);
+        const exit = yield* Fiber.join(fiber);
+        expect(String(exit)).toContain("StillDeploying");
+        expect(fake.count("postgres.one")).toBeGreaterThan(2);
+        expect(fake.count("postgres.remove")).toBe(0);
+        expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+        expect(readdirSync(dir)).toHaveLength(1);
+        // Once the deploy has ended, the next sweep removes it from the record.
+        fake.state.databases.get("pg1")!.applicationStatus = "done";
+        yield* run(fake, cleanLedgersIn(dir, target));
+        expect(fake.state.databases.size).toBe(0);
+        expect(readdirSync(dir)).toEqual([]);
+      }),
+  );
+
+  it.effect("waits for a Compose's running job before its delete, row or not", () =>
+    Effect.gen(function* () {
+      for (const source of ["sweep", "ledger"] as const) {
+        const fake = fakeInstance();
+        fake.state.rows.clear();
+        fake.state.databases.clear();
+        // A `docker compose up` still runs, and has started no container yet.
+        fake.state.queue = () => ok([{ id: "7", state: "active", data: { composeId: "c1" } }]);
+        const dir = sweepDir();
+        let cleanup: Effect.Effect<unknown, unknown>;
+        if (source === "sweep") {
+          fake.state.composes.set("c1", composeRow({ composeId: "c1", appName: COMPOSE_NAME }));
+          const plan = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+          cleanup = run(fake, sweepWorkloads(plan, { dir, target }));
+        } else {
+          // Its row is already gone, as a delete the sweep made leaves it.
+          const ledger = createLedger(dir, "sweep-1", target);
+          ledger.add({
+            composes: [
+              { composeId: "c1", appName: COMPOSE_NAME, environmentId: "e1", serverId: null },
+            ],
+          });
+          cleanup = run(fake, cleanLedgerFor(ledger.path, target));
+        }
+        const fiber = yield* Effect.forkChild(Effect.exit(cleanup));
+        yield* advance(250);
+        const exit = yield* Fiber.join(fiber);
+        expect(String(exit)).toContain("A deploy of the test Compose c1 still runs");
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(readdirSync(dir)).toHaveLength(1);
+      }
+    }),
+  );
+
+  it.live("refuses a stack Compose by name, deleting nothing of it", () =>
+    Effect.gen(function* () {
+      for (const source of ["sweep", "ledger"] as const) {
+        const fake = fakeInstance();
+        fake.state.rows.clear();
+        fake.state.databases.clear();
+        fake.state.composes.set(
+          "c1",
+          composeRow({ composeId: "c1", appName: COMPOSE_NAME, composeType: "stack" }),
+        );
+        const dir = sweepDir();
+        let error: unknown;
+        if (source === "sweep") {
+          const plan = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+          error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
+          expect(error).toMatchObject({ _tag: "ComposeTypeRefused", composeId: "c1" });
+        } else {
+          const ledger = createLedger(dir, "sweep-1", target);
+          ledger.add({
+            composes: [
+              { composeId: "c1", appName: COMPOSE_NAME, environmentId: "e1", serverId: null },
+            ],
+          });
+          error = yield* Effect.flip(run(fake, cleanLedgerFor(ledger.path, target)));
+        }
+        expect(String((error as Error).message)).toContain("c1");
+        expect(String((error as Error).message)).toContain("stack");
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(readdirSync(dir)).toHaveLength(1);
+      }
+    }),
+  );
 
   it.live("refuses to record an upload built elsewhere than the application's first", () =>
     Effect.gen(function* () {

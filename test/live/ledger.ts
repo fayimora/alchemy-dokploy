@@ -12,14 +12,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { unzipFiles } from "alchemy/Util/zip";
-import { Data, Effect, Schedule, Schema } from "effect";
+import { Data, Duration, Effect, Schedule, Schema } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DockerApi from "../../src/api/docker.ts";
-import { mutation, query } from "../../src/api/operation.ts";
+import { mutation, query, type SdkFailure } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
+import { drain } from "../../src/internal/DeployQueue.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { SERVICE_BUNDLE_LABEL } from "../../src/internal/ServiceBundle.ts";
 import { markerLabel } from "../../src/internal/WorkloadMarker.ts";
@@ -192,6 +193,39 @@ export class RowMoved extends Data.TaggedError("RowMoved")<{
   override get message() {
     const source = this.path === undefined ? "" : ` in ${this.path}`;
     return `The test row ${this.row} was recorded${source} on ${where(this.recorded)} and is now on ${where(this.live)}, so nothing of it was removed. Its Docker objects may be on either; check both and remove them by hand.`;
+  }
+}
+
+/**
+ * A test row is no longer in the environment, or under the app name, the
+ * sweep planned to remove it from. Nothing of it was removed.
+ */
+export class RowChanged extends Data.TaggedError("RowChanged")<{
+  readonly row: string;
+}> {
+  override get message() {
+    return `The test row ${this.row} is no longer in the environment, or under the app name, it was planned to be removed with, so nothing of it was removed. Check it, and remove it by hand if it is a leftover.`;
+  }
+}
+
+/** A test workload's deploy still runs, so its row was not deleted. Its record is kept. */
+export class StillDeploying extends Data.TaggedError("StillDeploying")<{
+  readonly row: string;
+  readonly kind: "database" | "Compose";
+}> {
+  override get message() {
+    return `A deploy of the test ${this.kind} ${this.row} still runs, so its row was not deleted: the deploy could bring its service or containers up again once the row is gone. Its record is kept, and a later sweep removes it once the deploy has ended.`;
+  }
+}
+
+/** A test Compose that is not a plain Docker Compose project, such as a stack. It was kept. */
+export class ComposeTypeRefused extends Data.TaggedError("ComposeTypeRefused")<{
+  readonly composeId: string;
+  readonly appName: string;
+  readonly composeType: string;
+}> {
+  override get message() {
+    return `The test Compose ${this.composeId} (${this.appName}) is of type ${this.composeType}, and the cleanup can show only a docker-compose project's containers gone, so it was not deleted. Remove it, and its services, by hand.`;
   }
 }
 
@@ -496,43 +530,83 @@ const serviceGone = (
     Effect.timeout(SERVICE_GONE_TIMEOUT),
   );
 
+/** Where a workload row is: what its read right before its delete is compared with. */
+interface Identity {
+  readonly appName: string;
+  readonly environmentId: string;
+  /** `null` or left out for the Dokploy host. */
+  readonly serverId?: string | null;
+}
+
+const IdentityFields = {
+  appName: Schema.String,
+  environmentId: Schema.String,
+  serverId: Schema.NullOr(Schema.String),
+};
+
+/** Why the row read as `live` is not the one `expected` describes, or `undefined`. */
+const changed = (expected: Identity, live: Identity) =>
+  live.appName !== expected.appName || live.environmentId !== expected.environmentId
+    ? "is no longer in the environment it was recorded in"
+    : (live.serverId ?? null) !== (expected.serverId ?? null)
+      ? "is no longer on the server it was recorded on"
+      : undefined;
+
+/**
+ * Fail unless the row `row`, read as `live` right before its delete, is
+ * still where the sweep planned it: on `placement`, else
+ * {@link RowMoved}, and in its environment under its app name, else
+ * {@link RowChanged}.
+ */
+const stillPlanned = (
+  row: string,
+  planned: Identity,
+  placement: DockerApi.Placement,
+  live: Identity,
+): Effect.Effect<void, RowMoved | RowChanged> =>
+  (live.serverId ?? null) !== serverOf(placement)
+    ? Effect.fail(new RowMoved({ row, recorded: serverOf(placement), live: live.serverId ?? null }))
+    : live.appName !== planned.appName || live.environmentId !== planned.environmentId
+      ? Effect.fail(new RowChanged({ row }))
+      : Effect.void;
+
+/** An application's place, read right before its delete; `undefined` once its row is gone. */
+const applicationNow = (applicationId: string) =>
+  Dokploy.application.getApplication({ applicationId }).pipe(
+    query(
+      "application.one",
+      Schema.Struct(IdentityFields),
+      ApplicationApi.missingApplication(applicationId),
+    ),
+    Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
+  );
+
 /**
  * Take an application down for good: let its queued and running jobs
  * finish, since a running build can still create the Swarm service after
  * the row is gone, then read the row again and delete it, and wait until
  * the service is gone. Each wait has its own wall-clock bound. The service
- * is read where `placement` says the application runs. A row that runs
- * anywhere else by then, as a move during the drain leaves it, fails with
- * {@link RowMoved} before the delete.
+ * is read where `placement` says the application runs. A row that by
+ * then runs anywhere else, or is in another environment or under another
+ * app name than `application` names, as a change during the drain leaves
+ * it, fails as {@link stillPlanned} decides, before the delete.
  */
 export const removeApplication = (
-  application: {
-    readonly applicationId: string;
-    readonly appName: string;
-  },
+  application: Identity & { readonly applicationId: string },
   placement: DockerApi.Placement = DockerApi.LOCAL,
 ) =>
   drainJobs(application.applicationId).pipe(
-    Effect.andThen(
-      ApplicationApi.referencesOf(application.applicationId).pipe(
-        Effect.map((live): string | null | undefined => live.serverId ?? null),
-        Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
-      ),
-    ),
+    Effect.andThen(applicationNow(application.applicationId)),
     Effect.flatMap((live) =>
-      Effect.gen(function* () {
-        if (live === undefined) return;
-        if (live !== serverOf(placement)) {
-          return yield* new RowMoved({
-            row: application.applicationId,
-            recorded: serverOf(placement),
-            live,
-          });
-        }
-        yield* ApplicationApi.remove(application.applicationId).pipe(
-          Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
-        );
-      }),
+      live === undefined
+        ? Effect.void
+        : stillPlanned(application.applicationId, application, placement, live).pipe(
+            Effect.andThen(
+              ApplicationApi.remove(application.applicationId).pipe(
+                Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
+              ),
+            ),
+          ),
     ),
     Effect.andThen(serviceGone(application, placement)),
   );
@@ -586,17 +660,29 @@ const stillTheFixtures = (path: string, entry: LedgerApplication, placement: Doc
 
 /**
  * Remove an application the ledger at `path` lists, checked as
- * {@link stillTheFixtures} checks it before the drain and again before the
- * delete.
+ * {@link stillTheFixtures} checks it before the drain and again after it.
+ * Then its row is read once more, with nothing read between that and the
+ * delete, and must still be where it was recorded.
  */
 const removeListed = (path: string, entry: LedgerApplication, placement: DockerApi.Placement) =>
   Effect.gen(function* () {
     yield* stillTheFixtures(path, entry, placement);
     yield* drainJobs(entry.applicationId);
     if (yield* stillTheFixtures(path, entry, placement)) {
-      yield* ApplicationApi.remove(entry.applicationId).pipe(
-        Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
-      );
+      const live = yield* applicationNow(entry.applicationId);
+      if (live !== undefined) {
+        const reason = changed(entry, live);
+        if (reason !== undefined) {
+          return yield* new LedgerCleanupRefused({
+            path,
+            applicationId: entry.applicationId,
+            reason,
+          });
+        }
+        yield* ApplicationApi.remove(entry.applicationId).pipe(
+          Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
+        );
+      }
     }
     yield* serviceGone(entry, placement);
   });
@@ -714,9 +800,67 @@ const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement) =>
     }
   });
 
+/** Each engine's `one`, read for a database's place and deploy status only. */
+const DATABASE_READS: Record<
+  DatabaseApi.Engine,
+  (id: string) => Effect.Effect<unknown, SdkFailure, Dokploy.DokployOpContext>
+> = {
+  postgres: (postgresId) => Dokploy.postgres.getPostgres({ postgresId }),
+  mysql: (mysqlId) => Dokploy.mysql.getMysql({ mysqlId }),
+  mariadb: (mariadbId) => Dokploy.mariadb.getMariadb({ mariadbId }),
+  mongo: (mongoId) => Dokploy.mongo.getMongo({ mongoId }),
+  redis: (redisId) => Dokploy.redis.getRedis({ redisId }),
+};
+
+const DatabaseNow = Schema.Struct({ ...IdentityFields, applicationStatus: Schema.String });
+
+/** How long a database's running deploy is waited for before its delete, by the wall clock. */
+const DEPLOY_SETTLE_TIMEOUT = "2 minutes";
+
+/**
+ * A database's place, read once no deploy of it runs, or `undefined` once
+ * its row is gone. A deploy sets the row's `applicationStatus` to
+ * `running` until it ends, and builds the service from the row it read
+ * when it began, so a delete meanwhile leaves a service that the deploy
+ * may still create (`deployPostgres` in `services/postgres.ts`, and each
+ * engine's own, v0.31.4). The row is read again every two seconds; one
+ * still `running` after {@link DEPLOY_SETTLE_TIMEOUT} fails with
+ * {@link StillDeploying}. The read that shows it settled is the one its
+ * delete follows.
+ */
+const settledDatabase = (entry: LedgerDatabase) =>
+  DATABASE_READS[entry.engine](entry.databaseId).pipe(
+    query(
+      `${entry.engine}.one`,
+      DatabaseNow,
+      DatabaseApi.missingDatabase(entry.engine, entry.databaseId),
+    ),
+    Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.undefined),
+    Effect.flatMap((live) =>
+      live?.applicationStatus === "running"
+        ? Effect.fail("deploying" as const)
+        : Effect.succeed(live),
+    ),
+    Effect.retry({
+      schedule: Schedule.spaced("2 seconds"),
+      while: (error) => error === "deploying",
+    }),
+    Effect.timeoutOrElse({
+      duration: DEPLOY_SETTLE_TIMEOUT,
+      orElse: () => Effect.fail("deploying" as const),
+    }),
+    Effect.mapError((error) =>
+      error === "deploying"
+        ? new StillDeploying({ row: entry.databaseId, kind: "database" })
+        : error,
+    ),
+  );
+
 /**
  * Remove a database the ledger at `path` lists, checked as
- * {@link stillTheFixturesDatabase} checks it, then finish it as
+ * {@link stillTheFixturesDatabase} checks it. Then its row is read as
+ * {@link settledDatabase} reads it, with nothing read between that and the
+ * delete, and must still be where it was recorded. Then it is finished as
  * {@link databaseGone} does where `placement` says it runs.
  */
 const removeListedDatabase = (
@@ -726,32 +870,32 @@ const removeListedDatabase = (
 ) =>
   Effect.gen(function* () {
     if (yield* stillTheFixturesDatabase(path, entry)) {
-      yield* DatabaseApi.remove(entry.engine, entry.databaseId).pipe(
-        Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
-      );
+      const live = yield* settledDatabase(entry);
+      if (live !== undefined) {
+        const reason = changed(entry, live);
+        if (reason !== undefined) {
+          return yield* new LedgerCleanupRefused({ path, databaseId: entry.databaseId, reason });
+        }
+        yield* DatabaseApi.remove(entry.engine, entry.databaseId).pipe(
+          Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
+        );
+      }
     }
     yield* databaseGone(entry, placement);
   });
 
 /**
  * Remove a database the sweep found in a test project and recorded in a
- * ledger first. Its row is read again right before the delete, and one
- * that now runs elsewhere than `placement` fails with {@link RowMoved}.
- * Then it is finished as {@link databaseGone} does.
+ * ledger first. Its row is read again right before the delete, as
+ * {@link settledDatabase} reads it, and must still be where the sweep
+ * planned it (see {@link stillPlanned}). Then it is finished as
+ * {@link databaseGone} does.
  */
 export const removeSweptDatabase = (entry: LedgerDatabase, placement: DockerApi.Placement) =>
   Effect.gen(function* () {
-    const live = yield* DatabaseApi.one(entry.engine, entry.databaseId).pipe(
-      Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.undefined),
-    );
+    const live = yield* settledDatabase(entry);
     if (live !== undefined) {
-      if ((live.serverId ?? null) !== serverOf(placement)) {
-        return yield* new RowMoved({
-          row: entry.databaseId,
-          recorded: serverOf(placement),
-          live: live.serverId ?? null,
-        });
-      }
+      yield* stillPlanned(entry.databaseId, entry, placement, live);
       yield* DatabaseApi.remove(entry.engine, entry.databaseId).pipe(
         Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
       );
@@ -825,56 +969,115 @@ const composeGone = (entry: LedgerCompose, placement: DockerApi.Placement) =>
   );
 
 /**
+ * Wait until no deploy of the Compose is queued or running, as the
+ * provider's own delete does (`drainCompose`), for at most four minutes,
+ * or fail with {@link StillDeploying}. Dokploy's delete drops only the
+ * Compose's waiting jobs (`cleanQueuesByCompose` in
+ * `server/queues/queueSetup.ts`, v0.31.4), and a `docker compose up`
+ * already running can start containers after the delete answered, so a
+ * job of a Compose whose row is gone is waited for too. Its deployment
+ * rows go with its row (`db/schema/deployment.ts`).
+ */
+const drainCompose = (composeId: string) =>
+  drain(
+    {
+      rows: () =>
+        DeploymentApi.allByCompose(composeId).pipe(
+          Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.succeed([])),
+        ),
+      queue: DeploymentApi.queue,
+    },
+    { field: "composeId", id: composeId },
+    Duration.minutes(4),
+  ).pipe(
+    Effect.flatMap((drained) =>
+      drained._tag === "Drained"
+        ? Effect.void
+        : Effect.fail(new StillDeploying({ row: composeId, kind: "Compose" })),
+    ),
+  );
+
+/** A Compose's place and type, read right before its delete; `undefined` once its row is gone. */
+const composeNow = (composeId: string) =>
+  Dokploy.compose.getCompose({ composeId }).pipe(
+    query(
+      "compose.one",
+      Schema.Struct({ ...IdentityFields, composeType: Schema.String }),
+      ComposeApi.missingCompose(composeId),
+    ),
+    Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.undefined),
+  );
+
+/**
+ * Fail unless the Compose read as `live` is a docker-compose project.
+ * Dokploy takes a stack down with `docker stack rm` (`services/compose.ts`,
+ * v0.31.4), whose services {@link composeGone} does not read.
+ */
+const plainCompose = (
+  live: { readonly appName: string; readonly composeType: string },
+  composeId: string,
+) =>
+  live.composeType === "docker-compose"
+    ? Effect.void
+    : Effect.fail(
+        new ComposeTypeRefused({ composeId, appName: live.appName, composeType: live.composeType }),
+      );
+
+/**
  * Remove a Compose the ledger at `path` lists: while its row exists, only
  * when it is still in the environment it was recorded in, in a test
- * project, on the server it was recorded on; then wait until its
- * containers are shown gone as {@link composeGone} does.
+ * project, on the server it was recorded on. Its deploys are waited for as
+ * {@link drainCompose} waits, row or not. Then its row is read once more,
+ * with nothing read between that and the delete, and must still be where
+ * it was recorded and a docker-compose project (see {@link plainCompose}).
+ * Then its containers must be shown gone as {@link composeGone} shows them.
  */
 const removeListedCompose = (path: string, entry: LedgerCompose, placement: DockerApi.Placement) =>
   Effect.gen(function* () {
     const refuse = (reason: string) =>
       Effect.fail(new LedgerCleanupRefused({ path, composeId: entry.composeId, reason }));
-    const live = yield* ComposeApi.one(entry.composeId).pipe(
+    const owned = yield* ComposeApi.one(entry.composeId).pipe(
       Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.undefined),
     );
-    if (live !== undefined) {
-      if (live.appName !== entry.appName || live.environmentId !== entry.environmentId) {
-        return yield* refuse("is no longer in the environment it was recorded in");
-      }
-      if ((live.serverId ?? null) !== (entry.serverId ?? null)) {
-        return yield* refuse("is no longer on the server it was recorded on");
-      }
+    if (owned !== undefined) {
+      const reason = changed(entry, owned);
+      if (reason !== undefined) return yield* refuse(reason);
       const project = (yield* ProjectApi.all()).find(
-        (row) => row.projectId === live.environment.projectId,
+        (row) => row.projectId === owned.environment.projectId,
       );
       if (project === undefined || !isTestName(project.name)) {
         return yield* refuse("is no longer in a test project");
       }
-      yield* deleteCompose(entry, placement);
+    }
+    yield* drainCompose(entry.composeId);
+    if (owned !== undefined) {
+      const live = yield* composeNow(entry.composeId);
+      if (live !== undefined) {
+        const reason = changed(entry, live);
+        if (reason !== undefined) return yield* refuse(reason);
+        yield* plainCompose(live, entry.composeId);
+        yield* deleteCompose(entry, placement);
+      }
     }
     yield* composeGone(entry, placement);
   });
 
 /**
  * Remove a Compose the sweep found in a test project and recorded in a
- * ledger first. Its row is read again right before the delete, and one
- * that now runs elsewhere than `placement` fails with {@link RowMoved}.
- * Its named volumes are kept. Then its containers must be shown gone as
- * {@link composeGone} shows them.
+ * ledger first. Its deploys are waited for as {@link drainCompose} waits.
+ * Then its row is read again right before the delete, and must still be
+ * where the sweep planned it (see {@link stillPlanned}) and a
+ * docker-compose project (see {@link plainCompose}). Its named volumes are
+ * kept. Then its containers must be shown gone as {@link composeGone}
+ * shows them.
  */
 export const removeSweptCompose = (entry: LedgerCompose, placement: DockerApi.Placement) =>
   Effect.gen(function* () {
-    const live = yield* ComposeApi.one(entry.composeId).pipe(
-      Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.undefined),
-    );
+    yield* drainCompose(entry.composeId);
+    const live = yield* composeNow(entry.composeId);
     if (live !== undefined) {
-      if ((live.serverId ?? null) !== serverOf(placement)) {
-        return yield* new RowMoved({
-          row: entry.composeId,
-          recorded: serverOf(placement),
-          live: live.serverId ?? null,
-        });
-      }
+      yield* stillPlanned(entry.composeId, entry, placement, live);
+      yield* plainCompose(live, entry.composeId);
       yield* deleteCompose(entry, placement);
     }
     yield* composeGone(entry, placement);
@@ -1010,7 +1213,10 @@ const describeFailure = (error: unknown) =>
   error instanceof RowOnOtherServer ||
   error instanceof RowMoved ||
   error instanceof RemoteVolumeListEmpty ||
-  error instanceof ComposeDeleteRefused
+  error instanceof ComposeDeleteRefused ||
+  error instanceof RowChanged ||
+  error instanceof StillDeploying ||
+  error instanceof ComposeTypeRefused
     ? error.message
     : tagOf(error);
 
