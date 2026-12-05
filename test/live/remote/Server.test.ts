@@ -1,7 +1,10 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { expect } from "@effect/vitest";
 import * as State from "alchemy/State";
-import { Effect, Redacted } from "effect";
+import { Effect, Redacted, Schema } from "effect";
+import { mutation } from "../../../src/api/operation.ts";
+import * as ProjectApi from "../../../src/api/project.ts";
 import * as ServerApi from "../../../src/api/server.ts";
 import { Server } from "../../../src/Server.ts";
 import { SshKey } from "../../../src/SshKey.ts";
@@ -88,12 +91,12 @@ test.provider("looks up the recorded server with its one Swarm node", (stack) =>
   }),
 );
 
-// The second registration stays in Dokploy after the test: removing it
-// while SSH works would also remove the host's Vector and cAdvisor
-// services, which the recorded registration may run. infra/remote-down.sh
-// removes every registration of the host before it deletes the server.
+// Destroy removes the second registration. Dokploy's removal also removes
+// the services `dokploy-vector` and `dokploy-cadvisor` from the host over
+// SSH, whichever registration of it runs them. Setup installs neither: the
+// server held no service after it (`remote/main/docker.getServerHealth.after-setup.json`).
 test.provider(
-  "registers the host again, verifies the same node, renames it, and forgets it on destroy",
+  "registers the host again, verifies the same node, renames it, and removes it on destroy",
   (stack) =>
     Effect.gen(function* () {
       const remote = yield* guardRemote;
@@ -127,8 +130,61 @@ test.provider(
       ]);
 
       yield* stack.destroy();
-      expect((yield* own).map((row) => row.serverId)).toEqual([server.serverId]);
+      expect(yield* own).toEqual([]);
+      expect((yield* ServerApi.rows()).map((row) => row.serverId)).toContain(remote.serverId);
     }),
+);
+
+test.provider("keeps a registration an application is placed on, then removes it", (stack) =>
+  Effect.gen(function* () {
+    const remote = yield* guardRemote;
+    const recorded = yield* stack.deploy(
+      Effect.sync(() => Server.lookup({ serverId: remote.serverId })),
+    );
+    const server = yield* stack.deploy(
+      Server("Edge", { name: NAME, ipAddress: remote.address, sshKeyId: recorded.sshKeyId }),
+    );
+    const own = Effect.map(ServerApi.rows(), (rows) =>
+      rows.filter((row) => row.serverId === server.serverId),
+    );
+    const made: { projectId?: string; applicationId?: string } = {};
+    yield* Effect.gen(function* () {
+      const created = yield* ProjectApi.create({ name: `${TEST_PREFIX}remote-server-held` });
+      made.projectId = created.project.projectId;
+      // A made-up application record placed on the server; nothing is deployed for it.
+      const application = yield* Dokploy.application
+        .createApplication({
+          name: `${TEST_PREFIX}remote-server-app`,
+          appName: `${TEST_PREFIX}remote-server-app`,
+          environmentId: created.environment.environmentId,
+          serverId: server.serverId,
+        })
+        .pipe(mutation("application.create", Schema.Struct({ applicationId: Schema.String })));
+      made.applicationId = application.applicationId;
+
+      const refused = yield* failure(stack.destroy());
+      expect(refused).toMatchObject({
+        _tag: "Dokploy.ServerNotEmpty",
+        serverId: server.serverId,
+        held: [{ kind: "application", id: application.applicationId }],
+        dockerCleanup: false,
+      });
+      expect((yield* own).map((row) => row.serverId)).toEqual([server.serverId]);
+    }).pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          if (made.applicationId !== undefined) {
+            yield* Dokploy.application
+              .deleteApplication({ applicationId: made.applicationId })
+              .pipe(mutation("application.delete", Schema.Unknown));
+          }
+          if (made.projectId !== undefined) yield* ProjectApi.remove(made.projectId);
+        }).pipe(Effect.ignore),
+      ),
+    );
+    yield* stack.destroy();
+    expect(yield* own).toEqual([]);
+  }),
 );
 
 test.provider("keeps a registration on a port where nothing answers SSH", (stack) =>
