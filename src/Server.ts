@@ -152,14 +152,17 @@ export type Server = Resource<
  * });
  * ```
  *
- * While some props wait on another resource, the plan does not check
- * them, so the declaration does: an `sshKeyId` known by then that is not a
- * Dokploy id makes it die with `ServerInvalidProps` before the plan can
- * record it. One that is itself known only during the deploy is checked
- * then, after the plan recorded it.
+ * The declaration checks an `sshKeyId` known by then, whether or not
+ * other props wait on another resource: one that is not a Dokploy id makes
+ * it die with `ServerInvalidProps` before the plan can record it. A
+ * `Config` is declared as the string that was checked. One that is itself
+ * known only during the deploy is checked then, after the plan recorded it.
  */
-export const Server = guardDeclaration(Resource<Server>(TYPE), (props) =>
-  isRecord(props) && isResolved(props.sshKeyId) ? checkKeyId(props.sshKeyId) : Effect.void,
+export const Server = guardDeclaration(
+  Resource<Server>(TYPE),
+  (props) =>
+    isRecord(props) && isResolved(props.sshKeyId) ? checkKeyId(props.sshKeyId) : Effect.void,
+  { resolved: true, strings: ["sshKeyId"] },
 );
 
 /** A prop is invalid or not supported. Nothing was sent. */

@@ -80,6 +80,13 @@ const recorded = (stack: ScratchStack) =>
       | undefined;
   });
 
+/** What `run` failed or died with. */
+const failureOf = (run: Effect.Effect<unknown, unknown>) =>
+  Effect.map(Effect.exit(run), (exit): any => {
+    expect(Exit.isFailure(exit)).toBe(true);
+    return Cause.squash((exit as Exit.Failure<unknown, unknown>).cause);
+  });
+
 /** Every state row of the stack, as JSON. */
 const stateText = (stack: ScratchStack) =>
   Effect.gen(function* () {
@@ -807,7 +814,8 @@ describe("Server props", () => {
     test.provider(`refuses ${field} ${JSON.stringify(value)} before any request`, (stack) =>
       Effect.gen(function* () {
         reset();
-        const error = yield* Effect.flip(stack.deploy(declare({ [field]: value } as never)));
+        // A malformed sshKeyId dies in the declaration, the others fail the deploy.
+        const error = yield* failureOf(stack.deploy(declare({ [field]: value } as never)));
         expect(error).toMatchObject({ _tag: "Dokploy.ServerInvalidProps", field });
         expect(fake.sent.filter((call) => /^(server|cluster)\./.test(call.procedure))).toEqual([]);
       }),
@@ -839,7 +847,7 @@ describe("Server props", () => {
           Layer.succeed(References.MinimumLogLevel, "Debug"),
           yield* telemetryDebug,
         );
-        const error = yield* Effect.flip(stack.deploy(declare({ sshKeyId: material }))).pipe(
+        const error = yield* failureOf(stack.deploy(declare({ sshKeyId: material }))).pipe(
           Effect.withTracer(traced.tracer),
           Effect.provide(debug),
         );
@@ -972,6 +980,59 @@ describe("Server declaration", () => {
         }),
     );
   }
+
+  test.provider(
+    "refuses a malformed sshKeyId with every prop known, after a failed deploy left a state row",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const first = yield* failureOf(stack.deploy(declare({ sshKeyId: "nope" })));
+        expect(first).toMatchObject({ _tag: "Dokploy.ServerSshKeyNotFound" });
+        expect(yield* recorded(stack)).toBeDefined();
+        const sent = fake.sent.length;
+        const program = declare({ sshKeyId: material });
+        for (const run of [stack.plan(program), stack.deploy(program)]) {
+          const error = yield* failureOf(run as Effect.Effect<unknown, unknown>);
+          expect(error).toMatchObject({ _tag: "Dokploy.ServerInvalidProps", field: "sshKeyId" });
+          // Checked without printing what might hold the material.
+          expect((JSON.stringify(error) + String(error.message)).includes(canary)).toBe(false);
+        }
+        expect((yield* stateText(stack)).includes(canary)).toBe(false);
+        expect(fake.sent.slice(sent)).toEqual([]);
+      }),
+  );
+
+  test.provider(
+    "declares the sshKeyId a scoped Config gave the check, whatever provider the plan reads with",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        process.env.ALCHEMY_TEST_PLAN_SSH_KEY_ID = material;
+        // "key1" under the declaration's provider, the material under the plan's.
+        const sshKeyId = Config.String("ALCHEMY_TEST_DECLARED_SSH_KEY_ID").pipe(
+          Config.orElse(() => Config.String("ALCHEMY_TEST_PLAN_SSH_KEY_ID")),
+        );
+        const scoped = ConfigProvider.layer(
+          ConfigProvider.fromUnknown({ ALCHEMY_TEST_DECLARED_SSH_KEY_ID: "key1" }),
+        );
+        const program = Effect.gen(function* () {
+          const upstream = yield* SshKey("Upstream", { name: "alchemy-test-upstream" });
+          return yield* Server("Edge", {
+            name: upstream.name,
+            ipAddress: ADDRESS,
+            sshKeyId: sshKeyId as never,
+          }).pipe(Effect.provide(scoped));
+        });
+        const [plan, server] = yield* Effect.all([stack.plan(program), stack.deploy(program)]).pipe(
+          Effect.ensuring(Effect.sync(() => delete process.env.ALCHEMY_TEST_PLAN_SSH_KEY_ID)),
+        );
+        expect(server.sshKeyId).toBe("key1");
+        expect(fake.bodies("server.create").map((body) => body.sshKeyId)).toEqual(["key1"]);
+        // Checked without printing what might hold the material.
+        expect(JSON.stringify(plan).includes(canary)).toBe(false);
+        expect((yield* stateText(stack)).includes(canary)).toBe(false);
+      }),
+  );
 
   test.provider("plans a well-formed sshKeyId while the name waits on another resource", (stack) =>
     Effect.gen(function* () {
