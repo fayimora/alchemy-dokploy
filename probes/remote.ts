@@ -924,9 +924,14 @@ const controlRead = async (): Promise<boolean> =>
 
 /**
  * Cut the panel's SSH for `work` and always put it back (see `withSshCut`
- * in probes/remote-disruption.ts).
+ * in probes/remote-disruption.ts). With `establishFirst`, the work runs
+ * only once the cut is established and sampled.
  */
-const sshCut = <T>(serverId: string, work: () => Promise<T>): Promise<CutWindow<T>> =>
+const sshCut = <T>(
+  serverId: string,
+  work: () => Promise<T>,
+  establishFirst?: (refusal: string) => T,
+): Promise<CutWindow<T>> =>
   withSshCut(
     {
       control: controlRead,
@@ -937,7 +942,11 @@ const sshCut = <T>(serverId: string, work: () => Promise<T>): Promise<CutWindow<
       sleep,
     },
     work,
-    { sampleEveryMs: SAMPLE_EVERY_MS, firstFailureMs: 120_000 },
+    {
+      sampleEveryMs: SAMPLE_EVERY_MS,
+      firstFailureMs: 120_000,
+      ...(establishFirst === undefined ? {} : { establishFirst }),
+    },
   );
 
 /** Every sample of `cluster.getNodes` taken through a cut, for the one finding about all of them. */
@@ -2641,32 +2650,45 @@ const deleteGate = async (
     postgres: await hostPresence(hostOf(pg)),
   };
   const spare = (await createServer(key, "root", "spare")).entry;
+  // The deletes are sent only once the cut is established and sampled; otherwise none is.
   type Sent = { readonly label: string; readonly entry: RowEntry; readonly item: Timed };
-  const window = await sshCut(serverId, async () => {
-    const sent: Array<Sent> = [];
-    sent.push({
-      label: "application.delete",
-      entry: app,
-      item: await timed("POST", "application.delete", { applicationId: idOf(app) }, CUT_MS),
-    });
-    sent.push({
-      label: "compose.delete",
-      entry: compose,
-      item: await deleteCompose(compose, CUT_MS),
-    });
-    sent.push({
-      label: "postgres.remove",
-      entry: pg,
-      item: await timed("POST", "postgres.remove", { postgresId: idOf(pg) }, CUT_MS),
-    });
-    sent.push({
-      label: "server.remove",
-      entry: spare,
-      item: await timed("POST", "server.remove", { serverId: idOf(spare) }, CUT_MS),
-    });
-    return sent;
-  });
+  const window = await sshCut(
+    serverId,
+    async () => {
+      const sent: Array<Sent> = [];
+      sent.push({
+        label: "application.delete",
+        entry: app,
+        item: await timed("POST", "application.delete", { applicationId: idOf(app) }, CUT_MS),
+      });
+      sent.push({
+        label: "compose.delete",
+        entry: compose,
+        item: await deleteCompose(compose, CUT_MS),
+      });
+      sent.push({
+        label: "postgres.remove",
+        entry: pg,
+        item: await timed("POST", "postgres.remove", { postgresId: idOf(pg) }, CUT_MS),
+      });
+      sent.push({
+        label: "server.remove",
+        entry: spare,
+        item: await timed("POST", "server.remove", { serverId: idOf(spare) }, CUT_MS),
+      });
+      return sent;
+    },
+    (): ReadonlyArray<Sent> => [],
+  );
   cutSamples.push({ window: "deletes", evidence: window.evidence });
+  if (window.refusedBefore !== undefined) {
+    book.skip(
+      "G4",
+      "deletes with SSH cut",
+      `the cut was not established before the deletes, so none was sent: ${window.refusedBefore}`,
+    );
+    return;
+  }
   const after = await workloadStates(serverId, app, compose, pg);
   const statesAfter: Record<string, HostState> = {
     application: after.app,

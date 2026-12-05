@@ -125,10 +125,16 @@ export interface CutActions {
   readonly sleep: (ms: number) => Promise<void>;
 }
 
-export interface CutOptions {
+export interface CutOptions<T> {
   readonly sampleEveryMs: number;
   /** How long `cluster.getNodes` may keep answering after the block before the cut fails. */
   readonly firstFailureMs: number;
+  /**
+   * Establish the cut before the work: take the minimum samples and a
+   * control read first, and when that already refuses the window, answer
+   * this instead of running the work.
+   */
+  readonly establishFirst?: (refusal: string) => T;
 }
 
 /** What one cut established, and the samples of `cluster.getNodes` taken through it. */
@@ -137,6 +143,8 @@ export interface CutWindow<T> {
   readonly evidence: CutEvidence;
   /** Why the window does not count as SSH cut, or undefined when it does. */
   readonly refusal: string | undefined;
+  /** With `establishFirst`: why the work was not run, or undefined when it was. */
+  readonly refusedBefore: string | undefined;
   readonly cutMs: number | undefined;
   readonly restoredMs: number | undefined;
 }
@@ -150,12 +158,13 @@ export interface CutWindow<T> {
 export const withSshCut = async <T>(
   actions: CutActions,
   work: () => Promise<T>,
-  options: CutOptions,
+  options: CutOptions<T>,
 ): Promise<CutWindow<T>> => {
   const controlBefore = await actions.control();
   const samples: Array<NodeSample> = [];
   let result: T;
   let evidence: CutEvidence;
+  let refusedBefore: string | undefined;
   let cutMs: number | undefined;
   let restoredMs: number | undefined;
   const topUp = async () => {
@@ -182,23 +191,37 @@ export const withSshCut = async <T>(
       await actions.sleep(3_000);
     }
     cutMs = Date.now() - started;
-    let sampling = true;
-    let wake: () => void = () => undefined;
-    const woken = new Promise<void>((done) => {
-      wake = done;
-    });
-    const sampler = (async () => {
-      while (sampling) {
-        await Promise.race([actions.sleep(options.sampleEveryMs), woken]);
-        if (sampling) samples.push(await actions.sample());
+    if (options.establishFirst !== undefined) {
+      await topUp();
+      refusedBefore = cutRefusal({
+        firewall,
+        witness,
+        controlBefore,
+        controlAfter: await actions.control(),
+        samples,
+      });
+    }
+    if (refusedBefore !== undefined && options.establishFirst !== undefined) {
+      result = options.establishFirst(refusedBefore);
+    } else {
+      let sampling = true;
+      let wake: () => void = () => undefined;
+      const woken = new Promise<void>((done) => {
+        wake = done;
+      });
+      const sampler = (async () => {
+        while (sampling) {
+          await Promise.race([actions.sleep(options.sampleEveryMs), woken]);
+          if (sampling) samples.push(await actions.sample());
+        }
+      })();
+      try {
+        result = await work();
+      } finally {
+        sampling = false;
+        wake();
+        await sampler;
       }
-    })();
-    try {
-      result = await work();
-    } finally {
-      sampling = false;
-      wake();
-      await sampler;
     }
     await topUp();
     evidence = {
@@ -216,6 +239,7 @@ export const withSshCut = async <T>(
     result,
     evidence,
     refusal: cutRefusal(evidence),
+    refusedBefore,
     cutMs,
     restoredMs,
   };

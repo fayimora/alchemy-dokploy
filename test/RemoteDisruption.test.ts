@@ -171,8 +171,57 @@ describe("the SSH cut window", () => {
     return { log, actions };
   };
   const options = { sampleEveryMs: 20_000, firstFailureMs: 120_000 } as const;
+  const refused = (): ReadonlyArray<string> => [];
 
-  it("runs the work, judges the window afterwards, and always restores", async () => {
+  it("with the cut established first, sends nothing when the samples before the work refuse it", async () => {
+    const { log, actions } = fake({ samples: ["ssh", "ssh", "ok"] });
+    let ran = false;
+    const window = await withSshCut(
+      actions,
+      async (): Promise<ReadonlyArray<string>> => {
+        ran = true;
+        return ["application.delete"];
+      },
+      { ...options, establishFirst: refused },
+    );
+    expect(ran).toBe(false);
+    expect(window.result).toEqual([]);
+    expect(window.refusedBefore).toMatch(/did not fail with an SSH error/);
+    expect(window.refusal).toBeDefined();
+    expect(log).toEqual(["block", "restore"]);
+  });
+
+  it("with the cut established first, refuses a firewall that does not read blocked or a lost witness", async () => {
+    for (const setup of [{ firewall: "unknown" as const }, { witness: false }]) {
+      const { actions } = fake(setup);
+      let ran = false;
+      const window = await withSshCut(
+        actions,
+        async () => {
+          ran = true;
+          return ["sent"];
+        },
+        { ...options, establishFirst: refused },
+      );
+      expect(ran).toBe(false);
+      expect(window.refusedBefore).toBeDefined();
+    }
+  });
+
+  it("runs the work once the cut is established and sampled, and samples it throughout", async () => {
+    const { log, actions } = fake({});
+    const window = await withSshCut(actions, async () => ["sent"], {
+      ...options,
+      establishFirst: refused,
+    });
+    expect(window.result).toEqual(["sent"]);
+    expect(window.refusedBefore).toBeUndefined();
+    expect(window.refusal).toBeUndefined();
+    expect(window.evidence.samples.length).toBeGreaterThanOrEqual(MIN_CUT_SAMPLES);
+    expect(log).toEqual(["block", "restore"]);
+  });
+
+  it("without it, runs the work and judges the window afterwards, and always restores", async () => {
     const { log, actions } = fake({ samples: ["ssh", "ok"] });
     const window = await withSshCut(actions, async () => "read", options);
     expect(window.result).toBe("read");
