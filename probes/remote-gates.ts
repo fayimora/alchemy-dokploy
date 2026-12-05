@@ -363,6 +363,12 @@ export const workloadState = (listing: Read, owns: (name: string) => boolean): H
   return ours.some((item) => item.state === "running") ? "running" : "stopped";
 };
 
+/** Each workload a state read did not show running, as "<kind> <state>"; none when all run. */
+export const notRunning = (states: Readonly<Record<string, HostState>>): ReadonlyArray<string> =>
+  Object.entries(states).flatMap(([kind, state]) =>
+    state === "running" ? [] : [`${kind} ${state}`],
+  );
+
 /** The task containers of a Swarm service are named `<service>.<slot>.<task id>`. */
 export const serviceContainer = (service: string) => (name: string) =>
   name.startsWith(`${service}.`);

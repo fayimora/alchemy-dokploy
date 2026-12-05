@@ -9,6 +9,7 @@ import {
   emptyCheck,
   freshnessOf,
   nodeSamplesCheck,
+  notRunning,
   pgCheck,
   pgOutcomeOf,
   queueCheck,
@@ -319,6 +320,15 @@ describe("G4: deletes", () => {
     expect(workloadState({ status: 500, body: undefined }, app)).toBe("unknown");
     expect(composeContainer("cmp-aB3dE9")("cmp-aB3dE9-whoami-1")).toBe(true);
     expect(serviceContainer("app")("app2.1.x")).toBe(false);
+  });
+
+  it("names each workload a state read did not show running", () => {
+    expect(notRunning({ application: "running", compose: "running", postgres: "running" })).toEqual(
+      [],
+    );
+    expect(notRunning({ application: "running", compose: "stopped", postgres: "unknown" })).toEqual(
+      ["compose stopped", "postgres unknown"],
+    );
   });
 
   it("records the server removal warning as a category only", () => {

@@ -94,6 +94,7 @@ import {
   emptyCheck,
   freshnessOf,
   nodeSamplesCheck,
+  notRunning,
   pgCheck,
   pgOutcomeOf,
   queueCheck,
@@ -2005,7 +2006,6 @@ const runMain = async (book: GateBook): Promise<void> => {
   const upDomain = await call("POST", "domain.create", domainInput(upHost, applicationId));
   const upDomainFixture = fx(upDomain, ["$.host", "$.https", "$.port", ...ERROR_PATHS], "ssh-up");
   ok(upDomain);
-  const verified = { app: false, compose: false, pg: false };
   await book.step("G5", "application deploy", async () => {
     const known = new Set((await appRows(applicationId)).map((row) => field(row, "deploymentId")));
     const title = `${PREFIX}deploy`;
@@ -2035,7 +2035,6 @@ const runMain = async (book: GateBook): Promise<void> => {
       done: (state) => state === "running",
       timeoutMs: 120_000,
     });
-    verified.app = running.last === "running";
     book.find(
       "G5",
       "application",
@@ -2260,7 +2259,6 @@ const runMain = async (book: GateBook): Promise<void> => {
       done: (state) => state === "running",
       timeoutMs: 120_000,
     });
-    verified.compose = running.last === "running";
     book.find(
       "G5",
       "compose",
@@ -2302,7 +2300,6 @@ const runMain = async (book: GateBook): Promise<void> => {
     const withOld = await pgLogin(pg.password);
     const again = await pgLogin(rotated);
     const state = await workloadStates(serverId, app, compose, pg.entry);
-    verified.pg = state.pg === "running";
     book.find(
       "G5",
       "postgres",
@@ -2320,7 +2317,14 @@ const runMain = async (book: GateBook): Promise<void> => {
       `\`postgres.deploy\` ${timedText(deployed)} (${fxTimed(deployed, ERROR_PATHS, "postgres")}). \`postgres.saveExternalPort\` with ${PG_PORT} ${timedText(opened)}; a login through the tunnel first read ${first.last}. \`postgres.changePassword\` ${timedText(changed)} (${fxTimed(changed, ERROR_PATHS, "postgres")}); then the new password: ${withNew}, the old one: ${withOld}, the new one again: ${again}. Its task read ${state.pg}`,
     );
   });
-  if (verified.app && verified.compose && verified.pg) {
+  // The snapshot is taken only right after a read shows all three running.
+  const current = await workloadStates(serverId, app, compose, pg.entry);
+  const stopped = notRunning({
+    application: current.app,
+    compose: current.compose,
+    postgres: current.pg,
+  });
+  if (stopped.length === 0) {
     book.find(
       "G7",
       "after-workloads",
@@ -2329,7 +2333,11 @@ const runMain = async (book: GateBook): Promise<void> => {
       await health(serverId, "after-workloads"),
     );
   } else {
-    book.skip("G7", "snapshot with the workloads", "not every workload was verified running");
+    book.skip(
+      "G7",
+      "snapshot with the workloads",
+      `the workloads did not all read running right before it: ${stopped.join(", ")}`,
+    );
   }
 
   // G6: a backup of the remote's Postgres to a MinIO on the same server.
@@ -2644,13 +2652,16 @@ const deleteGate = async (
   const serverId = idOf(server);
   const { app, compose, pg } = fixtures;
   const before = await workloadStates(serverId, app, compose, pg);
-  const states = { application: before.app, compose: before.compose, postgres: before.pg };
-  const notRunning = Object.entries(states).filter(([, state]) => state !== "running");
-  if (notRunning.length > 0) {
+  const stopped = notRunning({
+    application: before.app,
+    compose: before.compose,
+    postgres: before.pg,
+  });
+  if (stopped.length > 0) {
     book.skip(
       "G4",
       "deletes with SSH cut",
-      `not every fixture was verified running before the cut: ${notRunning.map(([kind, state]) => `${kind} ${state}`).join(", ")}`,
+      `not every fixture was verified running before the cut: ${stopped.join(", ")}`,
     );
     return;
   }
