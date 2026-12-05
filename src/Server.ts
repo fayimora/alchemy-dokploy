@@ -54,7 +54,7 @@ export interface ServerProps {
    * Traefik's container runs. `install` also runs Dokploy's install script,
    * as root or through passwordless sudo, once, when Dokploy's check of a
    * registration that never passed finds something missing and no setup
-   * of the server is listed.
+   * of the server is listed. A host with Docker is set up only as root.
    */
   setup?: "verify" | "install";
 }
@@ -334,20 +334,29 @@ export class ServerSetupRunning extends Data.TaggedError("Dokploy.ServerSetupRun
 }
 
 /**
- * The provider did not send Dokploy's setup: the host has Docker and its
- * Swarm is not shown to be one ready, active manager, another registration
+ * The provider did not send Dokploy's setup: the host has Docker and the
+ * server's user is not root, or its Swarm is not shown to be one ready,
+ * active manager, another registration
  * of the organization names the same address, the list of servers read
  * right before the setup does not hold this one, or the row holds a custom
  * setup command. Nothing was sent.
  */
 export class ServerSetupRefused extends Data.TaggedError("Dokploy.ServerSetupRefused")<{
   readonly serverId: string;
-  readonly reason: "swarm" | "swarm-unknown" | "shared" | "unlisted" | "command";
+  readonly reason:
+    | "docker-non-root"
+    | "swarm"
+    | "swarm-unknown"
+    | "shared"
+    | "unlisted"
+    | "command";
   /** For `shared`: the other servers registered at the address. */
   readonly serverIds?: ReadonlyArray<string>;
 }> {
   override get message() {
     const why = {
+      "docker-non-root":
+        "Docker is installed on the host and the server's user is not root. Dokploy's script runs Docker with sudo, while the provider reads the Swarm as the user without sudo, which may reach another Docker daemon, so it cannot tell which Swarm the script would change. Run Setup Server on the server's page in the dashboard, then deploy with setup: \"verify\"",
       swarm:
         "the host runs a Docker Swarm that is not one node, a ready and active manager, and Dokploy's script would replace the Swarm's Traefik service with a container on this machine",
       "swarm-unknown":
@@ -888,8 +897,13 @@ const afterSetup = Effect.fn(function* (current: Unverified, install: boolean) {
 });
 
 /**
- * Fail unless Dokploy's setup may be sent for the registration now. A host
- * with Docker must run a Swarm of one ready, active manager, read with
+ * Fail unless Dokploy's setup may be sent for the registration now. On a
+ * host with Docker the user must be root: the node read runs the Docker
+ * CLI as the registration's user without sudo
+ * (`P/utils/servers/remote-docker.ts:12-22`), while the script runs it
+ * with sudo for any other user (`P/setup/server-setup.ts:147-155`), so
+ * the two may reach different daemons. Its Swarm must be one ready,
+ * active manager, read with
  * `cluster.getNodes` whatever Dokploy's check says of the Swarm: the
  * check runs `docker info` without sudo and matches `inactive` too
  * (`P/setup/server-validate.ts:20-25`), and the script, run with sudo,
@@ -909,6 +923,9 @@ const refuseSetup = Effect.fn(function* (
 ) {
   const { serverId } = current;
   if (verification._tag === "Failed" && verification.docker === true) {
+    if (current.username !== "root") {
+      return yield* new ServerSetupRefused({ serverId, reason: "docker-non-root" });
+    }
     const read = yield* Effect.result(singleNode(serverId));
     if (Result.isFailure(read)) {
       return yield* new ServerSetupRefused({ serverId, reason: "swarm-unknown" });

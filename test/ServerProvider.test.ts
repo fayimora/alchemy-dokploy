@@ -1213,14 +1213,53 @@ describe("Server install", () => {
     (stack) =>
       Effect.gen(function* () {
         reset();
-        // A user with passwordless sudo outside the docker group: Dokploy's
-        // check runs `docker info` without sudo and reports no Swarm, while
-        // the script, run with sudo, would find a Swarm of two.
+        // Dokploy's check reports no Swarm, while the script would find a
+        // Swarm of two.
         fake.hosts.set(ADDRESS, { ...bareHost(), docker: true, nodes: [node("a"), node("b")] });
-        const error = yield* Effect.flip(stack.deploy(install({ username: "deploy" })));
+        const error = yield* Effect.flip(stack.deploy(install()));
         expect(error).toMatchObject({ _tag: "Dokploy.ServerSetupRefused", reason: "swarm" });
         expect(setups()).toBe(0);
       }),
+  );
+
+  test.provider("sends none to a host with Docker unless the user is root", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      // One ready manager, as the node read sees it, missing the network.
+      // The read runs as the user without sudo, the script with sudo, so
+      // the two may reach different daemons.
+      fake.hosts.set(ADDRESS, { ...readyHost(), network: false });
+      const error = yield* Effect.flip(stack.deploy(install({ username: "deploy" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServerSetupRefused",
+        reason: "docker-non-root",
+      });
+      expect(error.message).toContain('deploy with setup: "verify"');
+      expect(setups()).toBe(0);
+      expect((yield* recorded(stack))!.attr.setupSent).toBeUndefined();
+    }),
+  );
+
+  test.provider("sets up a host with Docker and one ready manager as root", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, { ...readyHost(), network: false });
+      expect(yield* stack.deploy(install({ username: "root" }))).toMatchObject({
+        nodeId: "node-1",
+      });
+      expect(setups()).toBe(1);
+    }),
+  );
+
+  test.provider("sets up a host without Docker for a user other than root", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.hosts.set(ADDRESS, bareHost());
+      expect(yield* stack.deploy(install({ username: "deploy" }))).toMatchObject({
+        nodeId: "node-1",
+      });
+      expect(setups()).toBe(1);
+    }),
   );
 
   for (const swarm of [false, true]) {
