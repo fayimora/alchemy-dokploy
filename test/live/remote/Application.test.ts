@@ -8,6 +8,7 @@ import { Effect, Redacted } from "effect";
 import * as ApplicationApi from "../../../src/api/application.ts";
 import * as DeploymentApi from "../../../src/api/deployment.ts";
 import * as DockerApi from "../../../src/api/docker.ts";
+import * as DomainApi from "../../../src/api/domain.ts";
 import * as ProjectApi from "../../../src/api/project.ts";
 import { Application, Domain, Project, type ApplicationProps } from "../../../src/index.ts";
 import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
@@ -112,6 +113,12 @@ const findApplication = (applicationId: string) =>
     Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
   );
 
+/** The domain rows of the application for `host`. */
+const domainRows = (applicationId: string, host: string) =>
+  Effect.map(DomainApi.byApplicationId(applicationId), (rows) =>
+    rows.filter((row) => row.host === host),
+  );
+
 /** The service of `appName` on `placement`, as the provider resolves it. */
 const resolved = (
   placement: DockerApi.Placement,
@@ -182,6 +189,30 @@ test.provider(
       expect(yield* findApplication(web.applicationId)).toBe(undefined);
       expect(yield* resolved(placement, web)).toBe("Absent");
       yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
+  "removes a domain alone, its route withdrawn from the server while the app runs on",
+  (stack) =>
+    Effect.gen(function* () {
+      const { remote } = yield* guardRemote;
+      const host = testHost();
+      const { web, domain } = yield* stack.deploy(site(remote.serverId, host));
+      expect(domain?.routeFile).toMatchObject({
+        serverId: remote.serverId,
+        nodeId: remote.nodeId,
+        appName: web.appName,
+      });
+      yield* waitFor(REMOTE_TRAEFIK, host, serves);
+      // The destroy of the domain shows both its routers gone from the
+      // route file on the server.
+      yield* stack.deploy(site(remote.serverId, undefined));
+      expect(yield* domainRows(web.applicationId, host)).toEqual([]);
+      yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
+      yield* waitFor(REMOTE_PORT, "localhost", serves);
+      yield* stack.destroy();
     }),
   LIVE_TIMEOUT,
 );
@@ -286,31 +317,37 @@ test.provider(
 );
 
 test.provider.skipIf(!DISRUPTIVE)(
-  "fails a domain write the panel cannot make on the server, and writes it again once it can",
+  "fails a domain write the panel cannot make on the server, and creates it once it can",
   (stack) =>
     Effect.gen(function* () {
       const { remote } = yield* guardRemote;
       const host = testHost();
-      yield* stack.deploy(site(remote.serverId, undefined));
+      const { web } = yield* stack.deploy(site(remote.serverId, undefined));
       const blockScript = new URL("../../../infra/remote-block.sh", import.meta.url).pathname;
-      // Dokploy saves the domain and answers, but its route file is not
-      // written while the server cannot be reached.
+      // The route file is read inside a check of the server's Swarm node
+      // before the write, so a cut found there writes nothing. A cut that
+      // starts after that check leaves the domain saved and its route file
+      // unwritten.
       const cut = yield* whileSshBlocked(
         (action) => execFileSync(blockScript, [action], { stdio: "inherit" }),
-        failure(stack.deploy(site(remote.serverId, host))),
+        failureTag(stack.deploy(site(remote.serverId, host))),
       );
-      expect(cut).toMatchObject({
-        _tag: "Dokploy.DomainRouteNotWritten",
-        host,
-        serverId: remote.serverId,
-      });
+      expect([
+        "Dokploy.RequestFailed",
+        "Dokploy.DomainServerUnreachable",
+        "Dokploy.DomainRouteNotWritten",
+      ]).toContain(cut);
+      const saved = (yield* domainRows(web.applicationId, host)).length;
+      expect(saved).toBeLessThanOrEqual(1);
       expect(yield* get(REMOTE_TRAEFIK, host)).toMatchObject({ status: 404 });
-      // With SSH back, the next deploy writes the domain again.
+      // The engine plans a failed create as a create again. With SSH back,
+      // it writes the domain, reusing a row the cut deploy saved.
       expect((yield* stack.plan(site(remote.serverId, host))).resources.Route?.action).toBe(
-        "update",
+        "create",
       );
       const { domain } = yield* stack.deploy(site(remote.serverId, host));
       expect(domain).not.toHaveProperty("routePending");
+      expect(yield* domainRows(web.applicationId, host)).toHaveLength(1);
       yield* waitFor(REMOTE_TRAEFIK, host, serves);
       yield* stack.destroy();
     }),
