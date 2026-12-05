@@ -53,6 +53,7 @@
     "infra:down": "infra/down.sh",
     "infra:tunnel": "infra/tunnel.sh",
     "bootstrap": "node test/bootstrap.ts",
+    "bootstrap:remote": "node test/bootstrapRemote.ts",
     "probes": "node probes/run.ts && oxfmt probes/fixtures",
     "probes:deploy": "node probes/deploy.ts && oxfmt probes/fixtures/deploy",
     "probes:extras": "node probes/application-extras.ts && oxfmt probes/fixtures/extras",
