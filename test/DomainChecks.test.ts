@@ -1371,6 +1371,60 @@ describe("Domain on a remote server", () => {
     const lostOther = { _tag: "Dokploy.DomainRoutesLost", serverId: SERVER, hosts: [OTHER] };
     const keeps = [{ domainId: "d2", host: OTHER, routers: [`${APP}-router-32`] }];
 
+    it.effect.each([
+      ["missing or unreadable", null],
+      ["without its router", routeFile(own)],
+    ] as const)(
+      "creates nothing while the file before it is %s for an enabled domain",
+      ([, before]) =>
+        Effect.gen(function* () {
+          const fake = remoteInstance([before, routeFile(own)], {
+            "domain.byApplicationId": ok([
+              { domainId: "d2", host: OTHER, path: "/", uniqueConfigKey: 32, enabled: true },
+            ]),
+            "domain.create": ok(row()),
+          });
+          const error = yield* Effect.flip(reconcile(props).pipe(provide(fake, creating)));
+          expect(error).toMatchObject({ ...lostOther, written: false });
+          expect(error.message).toContain("no domain write or delete was sent");
+          expect(fake.count("domain.create")).toBe(0);
+        }),
+    );
+
+    it.effect("keeps the routes to keep with the attempt when a create's answer is lost", () =>
+      Effect.gen(function* () {
+        const siblingOnly = ok([
+          { domainId: "d2", host: OTHER, path: "/", uniqueConfigKey: 32, enabled: true },
+        ]);
+        const fake = remoteInstance([routeFile(sibling)], {
+          "domain.byApplicationId": siblingOnly,
+          "domain.create": {
+            status: 500,
+            body: { message: "Internal error", code: "INTERNAL_SERVER_ERROR" },
+          },
+        });
+        const { error, row: kept } = yield* Effect.gen(function* () {
+          const error = yield* Effect.flip(reconcile(props));
+          const state = yield* yield* State.State;
+          const row = yield* state.get({ stack: "test-stack", stage: "test", fqn: "Res" });
+          return { error, row };
+        }).pipe(provide(fake, creating));
+        expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+        expect(fake.count("domain.create")).toBe(1);
+        expect(kept).toMatchObject({ status: "creating", createIntent: { siblingRoutes: keeps } });
+        // The retry starts from the file the lost create left, without them.
+        const retry = remoteInstance([routeFile(own)], {
+          "domain.byApplicationId": siblingOnly,
+          "domain.create": ok(row()),
+        });
+        const again = yield* Effect.flip(
+          reconcile(props).pipe(provide(retry, { Res: kept as object })),
+        );
+        expect(again).toMatchObject({ ...lostOther, written: false });
+        expect(retry.count("domain.create")).toBe(0);
+      }),
+    );
+
     it.effect("fails a delete that drops another domain's route, and every retry after it", () =>
       Effect.gen(function* () {
         let deleted = false;
