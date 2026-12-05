@@ -11,6 +11,7 @@ import { composeRow } from "./fakeCompose.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { pgRow } from "./fakePostgres.ts";
 import { blankRow } from "./fakeService.ts";
+import { TestTargetRefused } from "./guard.ts";
 import {
   cleanLedgerFor,
   cleanLedgersIn,
@@ -22,6 +23,7 @@ import {
   NO_REMOTE,
   recordCreate,
   recordUpload,
+  remoteFor,
   removeApplication,
 } from "./live/ledger.ts";
 import { planSweep, sweepWorkloads } from "./live/sweep.ts";
@@ -1113,6 +1115,7 @@ describe("the sweep of the test projects", () => {
 });
 
 describe("the writes of the sweep and the ledger cleanup", () => {
+  const projects = [{ projectId: "p1" }];
   const sweepDir = () => mkdtempSync(join(tmpdir(), "ledger-"));
 
   it.live("refuses to record an upload built elsewhere than the application's first", () =>
@@ -1131,6 +1134,33 @@ describe("the writes of the sweep and the ledger cleanup", () => {
       expect(Exit.isFailure(exit)).toBe(true);
       expect(String(exit)).toContain(`now builds on server ${SERVER}`);
       expect(readFileSync(ledger.path, "utf8")).toBe(before);
+    }),
+  );
+
+  it.live("fails a sweep whose recorded remote test server fails its guard", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      fake.state.databases.clear();
+      fake.state.networks.set(SERVER, [
+        { networkId: "n3", name: "alchemy-test-net-b", dockerId: null, serverId: SERVER },
+      ]);
+      const refused = new TestTargetRefused({
+        message: "the server's Swarm does not list the node.",
+      });
+      const error = yield* Effect.flip(
+        run(fake, planSweep(projects, Effect.fail(refused), { dir: sweepDir(), target })),
+      );
+      expect(error).toBe(refused);
+      expect(fake.count("network.remove")).toBe(0);
+      // Only a missing record leaves the sweep to the Dokploy host.
+      const dir = sweepDir();
+      const check = Effect.fail(refused);
+      expect(yield* Effect.flip(remoteFor(join(dir, "none.json"), check))).toMatchObject({
+        _tag: "NoRemoteServer",
+      });
+      writeFileSync(join(dir, "remote.json"), "{}");
+      expect(yield* Effect.flip(remoteFor(join(dir, "remote.json"), check))).toBe(refused);
     }),
   );
 });

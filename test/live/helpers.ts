@@ -31,6 +31,7 @@ import {
   assertRemoteTarget,
   assertTestTarget,
   readTargetRecord,
+  REMOTE_RECORD_PATH,
   TestTargetRefused,
 } from "../guard.ts";
 import {
@@ -40,6 +41,7 @@ import {
   LEDGER_DIR,
   type LedgerTarget,
   type RemoteLookup,
+  remoteFor,
 } from "./ledger.ts";
 import { refuseOutstandingJournal } from "./maintenanceSettings.ts";
 import { deleteOrganization, fixturesInUse } from "./organizations.ts";
@@ -101,9 +103,10 @@ export const removeDatabase = (engine: DatabaseApi.Engine, databaseId: string, a
 
 /**
  * The remote test server as {@link assertRemoteTarget} checks it with the
- * resolved credentials, run the first time a row on a server needs it and
- * then remembered. A missing remote record refuses, so a row on a server
- * stops the sweep unless that server is the recorded one.
+ * resolved credentials, run the first time something needs it and then
+ * remembered. With no remote record, a row on a server stops the sweep;
+ * with one, a server that fails the check stops it too (see
+ * {@link remoteFor}).
  */
 const remoteLookup = Effect.gen(function* () {
   const config = yield* yield* Credentials;
@@ -114,7 +117,7 @@ const remoteLookup = Effect.gen(function* () {
         ? cause
         : new TestTargetRefused({ message: "The remote target check could not run." }),
   }).pipe(Effect.map(({ serverId, nodeId }) => ({ serverId, nodeId })));
-  return (yield* Effect.cached(check)) satisfies RemoteLookup;
+  return remoteFor(REMOTE_RECORD_PATH, yield* Effect.cached(check)) satisfies RemoteLookup;
 });
 
 const removeTag = (tagId: string) =>

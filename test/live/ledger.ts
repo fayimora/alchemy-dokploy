@@ -104,13 +104,32 @@ export interface RemoteServer {
   readonly nodeId: string;
 }
 
-/** The remote test server, checked when first needed, or why it cannot be used. */
-export type RemoteLookup = Effect.Effect<RemoteServer, TestTargetRefused>;
+/** No remote test server is recorded, so none was checked. */
+export class NoRemoteServer extends Data.TaggedError("NoRemoteServer")<{}> {
+  override get message() {
+    return "No remote test server was checked for this cleanup.";
+  }
+}
+
+/**
+ * The remote test server, checked when first needed, or why it cannot be
+ * used: {@link NoRemoteServer} when none is recorded, or the refusal of
+ * its guard.
+ */
+export type RemoteLookup = Effect.Effect<RemoteServer, TestTargetRefused | NoRemoteServer>;
 
 /** No remote test server: a row on any server is refused. */
-export const NO_REMOTE: RemoteLookup = Effect.fail(
-  new TestTargetRefused({ message: "No remote test server was checked for this cleanup." }),
-);
+export const NO_REMOTE: RemoteLookup = Effect.fail(new NoRemoteServer());
+
+/**
+ * The remote test server a cleanup uses: `check` while a remote record
+ * exists at `recordPath`, so a server that fails its guard fails whatever
+ * needs it, and {@link NO_REMOTE} only when no record exists.
+ */
+export const remoteFor = (
+  recordPath: string,
+  check: Effect.Effect<RemoteServer, TestTargetRefused>,
+): RemoteLookup => (existsSync(recordPath) ? check : NO_REMOTE);
 
 /** A test row on a server the cleanup may not read or remove. Nothing of it was changed. */
 export class RowOnOtherServer extends Data.TaggedError("RowOnOtherServer")<{

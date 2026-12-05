@@ -152,7 +152,7 @@ export interface SweepPlan {
   readonly applications: ReadonlyArray<Placed<Inventory["applications"][number]>>;
   readonly databases: ReadonlyArray<Placed<Inventory["databases"][number]>>;
   readonly composes: ReadonlyArray<Placed<Inventory["composes"][number]>>;
-  /** The test networks on the Dokploy host, and on the remote test server when it passes its guard. */
+  /** The test networks on the Dokploy host, and on the remote test server when one is recorded. */
   readonly networks: ReadonlyArray<NetworkApi.NetworkRow>;
   /** The test certificates whose server was checked, by id. */
   readonly certificates: ReadonlySet<string>;
@@ -160,17 +160,20 @@ export interface SweepPlan {
 
 /**
  * The test networks: the Dokploy host's, which `network.all` lists when
- * asked for no server, and, when the remote test server passes its guard,
- * that server's, which it lists only when asked by id (`routers/network.ts`,
- * v0.31.4). A network listed for the server must be on it, or the plan
+ * asked for no server, and, when a remote test server is recorded, that
+ * server's, which it lists only when asked by id (`routers/network.ts`,
+ * v0.31.4). A recorded server must pass its guard, or the plan fails with
+ * its refusal. A network listed for the server must be on it, or the plan
  * fails with {@link NetworkListingMisplaced}.
  */
 const testNetworks = (remote: RemoteLookup) =>
   Effect.gen(function* () {
     const local = yield* NetworkApi.all();
-    const server = yield* Effect.option(remote);
-    if (server._tag === "None") return local.filter((row) => isTestName(row.name));
-    const { serverId } = server.value;
+    // Only a server that is not recorded leaves the Dokploy host's alone to
+    // sweep; one recorded that fails its guard fails the plan.
+    const server = yield* remote.pipe(Effect.catchTag("NoRemoteServer", () => Effect.undefined));
+    if (server === undefined) return local.filter((row) => isTestName(row.name));
+    const { serverId } = server;
     const listed = yield* Dokploy.network
       .listNetworks({ serverId })
       .pipe(query("network.all", Schema.Array(NetworkApi.NetworkRow)));
