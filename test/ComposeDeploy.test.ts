@@ -761,6 +761,44 @@ describe("projectInventory", () => {
     }),
   );
 
+  it.effect(
+    "reads a server's project between two reads of its node, and trusts no empty listing there",
+    () =>
+      Effect.gen(function* () {
+        const traefik = [
+          { containerId: "7a7a7a7a7a7a", name: "dokploy-traefik", state: "running" },
+        ];
+        let proven = true;
+        /** A server's reads: shown to come from its node while `proven`. */
+        const onServer = (script: ReturnType<typeof scripted>): ComposeReads => ({
+          ...script.reads,
+          bracket: (reads) => Effect.map(reads, (value) => (proven ? value : undefined)),
+          witnessed: (listing) => listing.some((line) => line.name === "dokploy-traefik"),
+        });
+        const input = { ...identity(MAIN), neverDeployed: true, withheld: "delete" as const };
+        const script = scripted(() => ({ server: traefik }));
+        expect(yield* projectInventory(onServer(script), input)).toEqual([]);
+        // A Compose never deployed by this resource is still read there.
+        expect(script.calls).toEqual(["containers", "server"]);
+        proven = false;
+        const unproven = yield* Effect.flip(projectInventory(onServer(script), input));
+        expect(unproven).toMatchObject({
+          _tag: "Dokploy.ComposeContainersUnverifiable",
+          reason: "server-unproven",
+          withheld: "delete",
+          containerIds: [],
+        });
+        expect(unproven.message).toContain("Nothing was deleted.");
+        // The panel's own container shows nothing on a server.
+        proven = true;
+        const panel = yield* serverAfterFailure;
+        const error = yield* Effect.flip(
+          projectInventory(onServer(scripted(() => ({ server: panel }))), input),
+        );
+        expect(error).toMatchObject({ reason: "absence-unproven" });
+      }),
+  );
+
   it.effect("refuses a container listed and then not found", () =>
     Effect.gen(function* () {
       const { reads } = scripted(() => ({ containers: [{ id: "a".repeat(64), missing: true }] }));
@@ -915,6 +953,39 @@ describe("rolloutCompose", () => {
       expect(error).not.toHaveProperty("running");
       // Behind a done row the read's own error stands.
       expect(failureOf(yield* failingOnce("done"))).toBe("inspect failed");
+    }),
+  );
+
+  it.effect("never counts a poll on a server that its node does not bracket", () =>
+    Effect.gen(function* () {
+      const running = [yield* web(), yield* box()];
+      const traefik = [{ containerId: "7a7a7a7a7a7a", name: "dokploy-traefik", state: "running" }];
+      const script = scripted((title, sent) => ({
+        ...deployWorld([], running)(title, sent),
+        server: traefik,
+      }));
+      let brackets = 0;
+      // The baseline before the send is proven; no poll after it is.
+      const reads: ComposeReads = {
+        ...script.reads,
+        bracket: (effect) =>
+          Effect.map(effect, (value) => (script.sends.length === 0 ? value : undefined)),
+        witnessed: (listing) => listing.some((line) => line.name === "dokploy-traefik"),
+      };
+      const counted: ComposeReads = {
+        ...reads,
+        bracket: (effect) => {
+          brackets++;
+          return reads.bracket!(effect);
+        },
+      };
+      const error = failureOf(yield* run(counted, { neverDeployed: true }));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeDeploymentTimedOut",
+        phase: "verifying",
+      });
+      expect(script.sends).toHaveLength(1);
+      expect(brackets).toBeGreaterThan(2);
     }),
   );
 

@@ -193,7 +193,11 @@ export class ComposeDeploymentTimedOut extends Data.TaggedError(
   }
 }
 
-export type ContainersUnverifiableReason = "foreign" | "absence-unproven" | "unreadable";
+export type ContainersUnverifiableReason =
+  | "foreign"
+  | "absence-unproven"
+  | "unreadable"
+  | "server-unproven";
 
 const UNVERIFIABLE_TAILS: Record<ContainersUnverifiableReason, string> = {
   foreign:
@@ -201,6 +205,8 @@ const UNVERIFIABLE_TAILS: Record<ContainersUnverifiableReason, string> = {
   "absence-unproven":
     "Dokploy listed no container in the project. It answers an empty list on any Docker error, and its listing of every container either lacked Dokploy's own, which shows Docker was read, or held a container named after the project, so the project is not shown to be empty.",
   unreadable: "Dokploy listed containers it could then not inspect.",
+  "server-unproven":
+    "The reads are not shown to come from the Docker of the Compose's server: its Swarm node was not listed as the recorded one, a ready and active manager, both before and after them within 10 seconds, as when Dokploy cannot reach the server over SSH. Dokploy answers every Docker read of an unreachable server as empty.",
 };
 
 /** The project's containers could not all be shown to be this Compose's, so nothing that acts on them was done. */
@@ -246,7 +252,33 @@ export interface ComposeReads<E = never, R = never> {
     readonly title: string;
     readonly description: string;
   }) => Effect.Effect<"sent" | "unknown", E, R>;
+  /**
+   * Run the Docker reads of one proof or poll so that they are shown to
+   * come from the Compose's server, or answer `undefined`. Given only for
+   * a remote server, where it is {@link DockerApi.bracketed}; on the
+   * Dokploy host the reads run as they are.
+   */
+  readonly bracket?: <A, E2, R2>(
+    reads: Effect.Effect<A, E2, R2>,
+  ) => Effect.Effect<A | undefined, E | E2, R | R2>;
+  /**
+   * Whether a listing of every container shows that Docker was read, as
+   * {@link DockerApi.listingWitnessed} asks. Left out, the Dokploy host's
+   * rule: the listing holds Dokploy's own container.
+   */
+  readonly witnessed?: (listing: ReadonlyArray<ProjectContainer>) => boolean;
 }
+
+/** The Docker reads of `reads` run as {@link ComposeReads.bracket} says, on the host as they are. */
+const bracketOf =
+  <E, R>(reads: ComposeReads<E, R>) =>
+  <A, E2, R2>(effect: Effect.Effect<A, E2, R2>): Effect.Effect<A | undefined, E | E2, R | R2> =>
+    reads.bracket === undefined ? effect : reads.bracket(effect);
+
+const witnessedBy =
+  <E, R>(reads: ComposeReads<E, R>) =>
+  (listing: ReadonlyArray<ProjectContainer>) =>
+    reads.witnessed === undefined ? listing.some(isDokployContainer) : reads.witnessed(listing);
 
 /** The errors {@link dokployComposeReads} fails with. */
 export type ComposeReadError =
@@ -255,20 +287,41 @@ export type ComposeReadError =
   | DockerApi.DockerReadMisplaced
   | RolloutUnverifiable;
 
-/** {@link ComposeReads} through the API layer. */
-export const dokployComposeReads: ComposeReads<ComposeReadError, DokployOpContext> = {
+/**
+ * {@link ComposeReads} through the API layer, with the Docker reads sent to
+ * `placement`: the Docker of the server the Compose runs on. Dokploy runs
+ * a remote Compose's `docker compose` over SSH on that server
+ * (`deployCompose`, `P/services/compose.ts:228-305`, Dokploy v0.31.4),
+ * and its container reads take the same `serverId` (`R/docker.ts:218-261`).
+ * On a server every proof and poll runs inside {@link DockerApi.bracketed},
+ * and a listing of every container counts only when it holds the server's
+ * Traefik container ({@link DockerApi.listingWitnessed}).
+ */
+export const placedComposeReads = (
+  placement: DockerApi.Placement,
+): ComposeReads<ComposeReadError, DokployOpContext> => ({
   rows: DeploymentApi.allByCompose,
   queue: DeploymentApi.queue,
-  containers: (appName) => DockerApi.projectContainers(appName, DockerApi.LOCAL),
-  serverContainers: () => DockerApi.serverContainers(DockerApi.LOCAL),
-  inspect: (containerId, appName) =>
-    DockerApi.projectContainer(containerId, appName, DockerApi.LOCAL),
+  containers: (appName) => DockerApi.projectContainers(appName, placement),
+  serverContainers: () => DockerApi.serverContainers(placement),
+  inspect: (containerId, appName) => DockerApi.projectContainer(containerId, appName, placement),
   send: (input) =>
     ComposeApi.deploy(input).pipe(
       Effect.as("sent" as const),
       Effect.catchIf(outcomeUnknown, () => Effect.succeed("unknown" as const)),
     ),
-};
+  ...(placement._tag === "Server"
+    ? {
+        bracket: <A, E2, R2>(reads: Effect.Effect<A, E2, R2>) =>
+          DockerApi.bracketed(placement, reads),
+        witnessed: (listing: ReadonlyArray<ProjectContainer>) =>
+          DockerApi.listingWitnessed(placement, listing),
+      }
+    : {}),
+});
+
+/** {@link ComposeReads} through the API layer, for a Compose on the Dokploy host. */
+export const dokployComposeReads = placedComposeReads(DockerApi.LOCAL);
 
 const subject = (composeId: string): DeploySubject => ({ field: "composeId", id: composeId });
 
@@ -367,11 +420,14 @@ const readInventory = <E, R>(reads: ComposeReads<E, R>, appName: string) =>
  * Every container of the project, each shown to be this Compose's, one-off
  * containers included. An empty listing counts as an empty project when
  * `neverDeployed` says the provider created the Compose and never sent it
- * a deploy, or when the listing of every container on the server, read
- * next, holds Dokploy's own container, which shows Docker was read, and
- * none named `<appName>-...`, as Compose names the project's containers.
- * Otherwise it fails with {@link ComposeContainersUnverifiable}, as it
- * does for a foreign container or one listed and then not found.
+ * a deploy, on the Dokploy host only, or when the listing of every
+ * container on the server, read next, shows that Docker was read
+ * ({@link ComposeReads.witnessed}) and holds none named `<appName>-...`,
+ * as Compose names the project's containers. Otherwise it fails with
+ * {@link ComposeContainersUnverifiable}, as it does for a foreign
+ * container or one listed and then not found. On a remote server the
+ * reads run inside {@link ComposeReads.bracket}, and reads not shown to
+ * come from the server fail with reason `server-unproven`.
  */
 export const projectInventory = <E, R>(
   reads: ComposeReads<E, R>,
@@ -389,12 +445,23 @@ export const projectInventory = <E, R>(
         withheld: input.withheld,
         containerIds,
       });
-    const inventory = yield* readInventory(reads, input.appName);
+    // Someone else may deploy a Compose on a server, so there an empty
+    // listing always needs the server's own proof.
+    const trustRecord = input.neverDeployed && reads.bracket === undefined;
+    const read = yield* bracketOf(reads)(
+      Effect.gen(function* () {
+        const inventory = yield* readInventory(reads, input.appName);
+        const everything =
+          inventory._tag === "Empty" && !trustRecord ? yield* reads.serverContainers() : undefined;
+        return { inventory, everything };
+      }),
+    );
+    if (read === undefined) return yield* refuse("server-unproven", []);
+    const { inventory, everything } = read;
     if (inventory._tag === "Empty") {
-      if (input.neverDeployed) return [];
-      const everything = yield* reads.serverContainers();
+      if (everything === undefined) return [];
       const named = everything.filter((line) => line.name.startsWith(`${input.appName}-`));
-      if (everything.some(isDokployContainer) && named.length === 0) return [];
+      if (witnessedBy(reads)(everything) && named.length === 0) return [];
       return yield* refuse(
         "absence-unproven",
         named.map((line) => short(line.containerId)),
@@ -836,10 +903,11 @@ export const rolloutCompose = <E, R, E2 = never, R2 = never>(
       };
       return {
         memory: initialComposeMemory(sent.competitorJobs),
+        // A poll on a server counts only inside the bracket.
         poll: () =>
           Effect.result(
-            Effect.map(readInventory(reads, input.appName), (inventory) =>
-              inventory._tag === "Complete" ? inventory.containers : undefined,
+            Effect.map(bracketOf(reads)(readInventory(reads, input.appName)), (inventory) =>
+              inventory?._tag === "Complete" ? inventory.containers : undefined,
             ),
           ),
         judge: ({ rows, jobs }, read, memory, now) => {
