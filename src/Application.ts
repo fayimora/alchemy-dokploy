@@ -6,7 +6,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Data, Duration, Effect, Option, Redacted, Schema } from "effect";
+import { Data, Duration, Effect, Option, Redacted, Schedule, Schema } from "effect";
 import * as ApplicationApi from "./api/application.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
@@ -28,6 +28,7 @@ import {
   drain,
   MAX_SETTLE,
   MAX_TIMEOUT,
+  placedReads,
   rollout,
   withApplicationLock,
   type RolloutSucceeded,
@@ -53,6 +54,7 @@ import {
 } from "./internal/Ports.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { serverPlacement } from "./internal/ServerPlacement.ts";
 import {
   ApplicationInvalidProps,
   checkCredentials,
@@ -328,6 +330,16 @@ export interface ApplicationProps {
    * move it fails the plan with `ApplicationReplacementRefused`.
    */
   environmentId: string;
+  /**
+   * The remote server the application runs on, such as `server.serverId`
+   * of a `Dokploy.Server`. Omitted means the Dokploy host. It cannot
+   * change: Dokploy moves no application between servers through its API,
+   * so a deploy that would move it fails the plan with
+   * `ApplicationReplacementRefused`. Only a Docker image source runs on a
+   * server so far; a Git source there fails with
+   * `ApplicationServerSourceUnsupported`.
+   */
+  serverId?: string;
   /** Display name. Defaults to the generated `appName` base. Changing it does not restart the app. */
   name?: string;
   /** Left as it is in Dokploy when omitted. */
@@ -478,6 +490,13 @@ export interface ApplicationAttributes {
   description: string | null;
   environmentId: string;
   projectId: string;
+  /** The remote server the application runs on. Absent for one on the Dokploy host. */
+  serverId?: string;
+  /**
+   * The id of the server's one Swarm node, as a deploy last found it. Absent
+   * for an application on the Dokploy host.
+   */
+  nodeId?: string;
   /** The image the application row holds. */
   image: string | null;
   /** The source the application row holds. */
@@ -743,20 +762,64 @@ export class ApplicationIdChanged extends Data.TaggedError("Dokploy.ApplicationI
 /**
  * The deploy would replace the application, which this resource never
  * does here: its `environmentId` changed or is not known yet
- * (`environment`), which no application allows, or it was adopted or is
- * declared by `applicationId` and no longer exists (`gone`). Nothing was
- * changed.
+ * (`environment`), or its `serverId` did (`server`), which no
+ * application allows, or it was adopted or is declared by `applicationId`
+ * and no longer exists (`gone`). Nothing was changed.
  */
 export class ApplicationReplacementRefused extends Data.TaggedError(
   "Dokploy.ApplicationReplacementRefused",
 )<{
   readonly applicationId: string;
-  readonly reason: "environment" | "gone";
+  readonly reason: "environment" | "server" | "gone";
 }> {
   override get message() {
+    if (this.reason === "gone") {
+      return `Dokploy application ${this.applicationId} no longer exists. It was adopted or is declared by applicationId, so it is never replaced, and nothing was changed. Make the change by hand in Dokploy, or set the props back.`;
+    }
     return this.reason === "environment"
       ? `Dokploy application ${this.applicationId} would move to another environment, and an application never moves, so nothing was changed. Set environmentId back. To run it in the other environment, declare a new application there under another logical id, deploy, then remove this one.`
-      : `Dokploy application ${this.applicationId} no longer exists. It was adopted or is declared by applicationId, so it is never replaced, and nothing was changed. Make the change by hand in Dokploy, or set the props back.`;
+      : `Dokploy application ${this.applicationId} would move to another server, and an application never moves, so nothing was changed. Set serverId back. To run it on the other server, declare a new application there under another logical id, deploy, then remove this one.`;
+  }
+}
+
+/**
+ * The application runs on another server than the one declared or
+ * recorded, or on the Dokploy host instead of a server, or the reverse.
+ * Nothing was changed.
+ */
+export class ApplicationNotOnServer extends Data.TaggedError("Dokploy.ApplicationNotOnServer")<{
+  readonly applicationId: string;
+  /** The server declared or recorded, or `null` for the Dokploy host. */
+  readonly serverId: string | null;
+  /** The server the row names, or `null` for the Dokploy host. */
+  readonly live: string | null;
+}> {
+  override get message() {
+    const place = (serverId: string | null) =>
+      serverId === null ? "the Dokploy host" : `server ${serverId}`;
+    return `Dokploy application ${this.applicationId} runs on ${place(this.live)}, not on ${place(this.serverId)}, so nothing was changed.`;
+  }
+}
+
+/**
+ * A Git source on a remote server, which this provider does not deploy
+ * yet: it deploys only Docker images to a server. Nothing was written.
+ */
+export class ApplicationServerSourceUnsupported extends Data.TaggedError(
+  "Dokploy.ApplicationServerSourceUnsupported",
+)<{
+  /** `undefined` for an application this resource has not created yet. */
+  readonly applicationId: string | undefined;
+  readonly serverId: string;
+  /** The source type declared, or the one the live row holds. */
+  readonly sourceType: string;
+}> {
+  override get message() {
+    const application =
+      this.applicationId === undefined
+        ? "The Dokploy application"
+        : `Dokploy application ${this.applicationId}`;
+    return `${application} on server ${this.serverId} has a ${this.sourceType} source. This provider deploys only Docker images to a remote server so far, so nothing was written. Use a Docker image source, or leave serverId out.`;
   }
 }
 
@@ -776,7 +839,6 @@ export class ApplicationLiveSettingOverridesProps extends Data.TaggedError(
 export class ApplicationUnsupported extends Data.TaggedError("Dokploy.ApplicationUnsupported")<{
   readonly applicationId: string;
   readonly field:
-    | "serverId"
     | "sourceType"
     | "modeSwarm"
     | "endpointSpecSwarm"
@@ -791,7 +853,6 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
 }> {
   override get message() {
     const what = {
-      serverId: "runs on a remote server",
       sourceType: "is not built from a source the props declare",
       modeSwarm: "is not in replicated mode",
       endpointSpecSwarm: "sets endpointSpecSwarm, which overrides its ports",
@@ -1242,6 +1303,9 @@ const checkLabels = Effect.fn(function* (labels: unknown) {
  * stores. Fails with {@link ApplicationInvalidProps} naming the field.
  */
 export const checkProps = Effect.fn(function* (props: ApplicationProps) {
+  if (props.serverId !== undefined && !isText(props.serverId)) {
+    return yield* invalid("serverId", "must be a server id: a string that is not empty");
+  }
   const source = props.source as unknown as SourceInput | undefined;
   let image = "";
   let credentials: DesiredCredentials | undefined;
@@ -1547,6 +1611,7 @@ const changedLimits = (live: ApplicationLimits, desired: ApplicationLimits) => {
 /** What attributes keep besides what the live row says. */
 type Bookkeeping = Pick<
   ApplicationAttributes,
+  | "nodeId"
   | "envRevision"
   | "ports"
   | "rollout"
@@ -1568,6 +1633,7 @@ type Bookkeeping = Pick<
 >;
 
 const bookkeeping = (attributes: ApplicationAttributes): Bookkeeping => ({
+  ...(attributes.nodeId === undefined ? {} : { nodeId: attributes.nodeId }),
   envRevision: attributes.envRevision,
   ports: attributes.ports,
   rollout: attributes.rollout,
@@ -1617,6 +1683,7 @@ const toAttributes = (
   description: live.description,
   environmentId: live.environmentId,
   projectId: live.environment.projectId,
+  ...(live.serverId === null ? {} : { serverId: live.serverId }),
   image: live.dockerImage,
   source: liveSource(live),
   envFile: live.createEnvFile,
@@ -1684,6 +1751,41 @@ const checkPlacement = (
   return Effect.void;
 };
 
+/**
+ * Fail unless the live application runs where `serverId` says, the
+ * Dokploy host for `null`, and return the placement its Docker reads go
+ * to. On a server, the server must take workloads and run one Swarm node:
+ * `nodeId` when one was recorded.
+ */
+const placementOf = Effect.fn(function* (
+  live: Pick<ApplicationApi.ApplicationDetail, "applicationId" | "serverId">,
+  serverId: string | null,
+  nodeId: string | undefined,
+) {
+  if (live.serverId !== serverId) {
+    return yield* new ApplicationNotOnServer({
+      applicationId: live.applicationId,
+      serverId,
+      live: live.serverId,
+    });
+  }
+  return serverId === null ? DockerApi.LOCAL : yield* serverPlacement(serverId, nodeId);
+});
+
+/** The node id state records for `placement`: none on the Dokploy host. */
+const nodeOf = (placement: DockerApi.Placement): Pick<Bookkeeping, "nodeId"> =>
+  placement._tag === "Server" ? { nodeId: placement.nodeId } : {};
+
+/** Fail unless a source on a remote server is a Docker image, the only one deployed there yet. */
+const checkServerSource = (
+  applicationId: string | undefined,
+  serverId: string | null | undefined,
+  sourceType: string | undefined,
+) =>
+  serverId === undefined || serverId === null || sourceType === undefined
+    ? Effect.void
+    : Effect.fail(new ApplicationServerSourceUnsupported({ applicationId, serverId, sourceType }));
+
 const CONNECTION_IDS = ["giteaId", "gitlabId", "githubId"] as const;
 
 /**
@@ -1700,7 +1802,6 @@ export const checkSupported = (
   live: Pick<
     ApplicationApi.ApplicationDetail,
     | "applicationId"
-    | "serverId"
     | "sourceType"
     | "dockerImage"
     | "modeSwarm"
@@ -1724,7 +1825,6 @@ export const checkSupported = (
   const { applicationId } = live;
   const unsupported = (field: ApplicationUnsupported["field"]) =>
     Effect.fail(new ApplicationUnsupported({ applicationId, field }));
-  if (live.serverId !== null) return unsupported("serverId");
   const fresh = unconfigured && live.sourceType === "github" && live.dockerImage === null;
   if (
     live.sourceType !== "docker" &&
@@ -1914,6 +2014,8 @@ const claim = Effect.fn(function* (input: Converge) {
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
   yield* checkSupported(live, false, [refsOf(input.desired)]);
+  const placement = yield* placementOf(live, news.serverId ?? null, undefined);
+  yield* checkServerSource(live.applicationId, live.serverId, input.desired.git?.repo.type);
   const reading = readMarker(markerLabel(live.labelsSwarm), live.applicationId, owner);
   if (reading.kind === "foreign") {
     return yield* new ApplicationOwnedElsewhere({
@@ -1943,6 +2045,7 @@ const claim = Effect.fn(function* (input: Converge) {
   const service = yield* findService(
     { applicationId: live.applicationId, appName: live.appName, neverDeployed: false },
     "writes",
+    placement,
   );
   if (input.desired.git !== undefined) {
     yield* checkGitTarget(
@@ -2012,6 +2115,7 @@ const claim = Effect.fn(function* (input: Converge) {
   return toAttributes(
     live,
     {
+      ...nodeOf(placement),
       envRevision,
       ports: [],
       rollout,
@@ -2051,6 +2155,8 @@ const converge = Effect.fn(function* (input: Converge) {
   const drained = yield* drain(dokployReads, { applicationId, queueTimeout: desired.queueTimeout });
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
+  yield* checkServerSource(applicationId, live.serverId, desired.git?.repo.type);
+  const placement = yield* placementOf(live, news.serverId ?? null, current.nodeId);
   // The row may still hold the refs this resource wrote last, which the
   // source write below clears when the props no longer set them.
   const ownRefs = refsOf(desired);
@@ -2194,6 +2300,7 @@ const converge = Effect.fn(function* (input: Converge) {
             neverDeployed: current.neverDeployed === true,
           },
           "writes",
+          placement,
         )
       : undefined;
   const deploying = rollouts(service !== undefined);
@@ -2204,7 +2311,11 @@ const converge = Effect.fn(function* (input: Converge) {
 
   // State records the marker the row carries now; the new one only once
   // the row is seen to carry it.
-  let book: Bookkeeping = { ...bookkeeping(current), markerValue: liveMarker };
+  let book: Bookkeeping = {
+    ...bookkeeping(current),
+    ...nodeOf(placement),
+    markerValue: liveMarker,
+  };
   // Every write and deploy goes out only while the row still carries it.
   let witness = liveMarker;
   const guard = Effect.suspend(() => guardWitness(applicationId, witness));
@@ -2319,7 +2430,7 @@ const converge = Effect.fn(function* (input: Converge) {
               return checkpointAttempt(input.fqn, TYPE, input.instanceId, attributes(live, book));
             })
           : Effect.void;
-      deployed = yield* rollout(dokployReads, ready, {
+      deployed = yield* rollout(placedReads(placement), ready, {
         applicationId,
         appName: live.appName,
         // Each round starts from the service the one before it verified.
@@ -2567,15 +2678,16 @@ const checkBuilt = Effect.fn(function* (
 });
 
 /**
- * The application's Swarm service, or `undefined` when it has none. One
- * that can be neither found nor shown absent fails before `withheld` is
- * done.
+ * The application's Swarm service on the Docker of `placement`, or
+ * `undefined` when it has none. One that can be neither found nor shown
+ * absent fails before `withheld` is done.
  */
 export const findService = Effect.fn(function* (
   query: DockerApi.ServiceQuery,
   withheld: DockerApi.ServiceUnverifiable["withheld"],
+  placement: DockerApi.Placement = DockerApi.LOCAL,
 ) {
-  const resolved = yield* DockerApi.resolveService(query, DockerApi.LOCAL);
+  const resolved = yield* DockerApi.resolveService(query, placement);
   if (resolved._tag === "Unverifiable") {
     return yield* new DockerApi.ServiceUnverifiable({
       applicationId: query.applicationId,
@@ -2612,6 +2724,32 @@ export const awaitTasksGone = Effect.fn(function* (
   yield* session.note(`Swarm service ${appName} may still have running tasks.`);
 });
 
+/**
+ * Wait until the deleted application's service is shown gone from its
+ * server, or note that it may be left there. Dokploy removes it over SSH
+ * and answers the delete even when that failed
+ * (`remote/main/application.delete.ssh-cut.json`), and an empty task list
+ * from a server proves nothing, so only the absence proof counts.
+ */
+const awaitServiceGone = Effect.fn(function* (
+  query: Pick<DockerApi.ServiceQuery, "applicationId" | "appName">,
+  placement: Extract<DockerApi.Placement, { readonly _tag: "Server" }>,
+  session: { readonly note: (note: string) => Effect.Effect<void> },
+) {
+  const shown = DockerApi.resolveService({ ...query, neverDeployed: false }, placement).pipe(
+    Effect.map((resolved) => resolved._tag === "Absent"),
+    Effect.orElseSucceed(() => false),
+  );
+  const gone = yield* shown.pipe(
+    Effect.repeat({ until: (absent) => absent, schedule: Schedule.spaced("1 second") }),
+    Effect.timeoutOption(Duration.seconds(TASKS_GONE_WITHIN)),
+  );
+  if (Option.isSome(gone)) return;
+  yield* session.note(
+    `Swarm service ${query.appName} may still be on server ${placement.serverId}: it could not be shown gone.`,
+  );
+});
+
 export const ApplicationProvider = () =>
   Provider.succeed(Application, {
     // Physical ids only: the engine finds a lookup of a managed resource by
@@ -2646,6 +2784,19 @@ export const ApplicationProvider = () =>
           });
         }
         return yield* refuse("environment");
+      }
+      // Nor to another server: Dokploy cannot move one through its API. One
+      // whose server is not known yet is refused too.
+      const serverId = (news as { readonly serverId?: unknown }).serverId;
+      if (!isResolved(serverId) || serverId !== output.serverId) {
+        if (output.claimed !== true && isResolved(serverId)) {
+          return yield* new ApplicationNotOnServer({
+            applicationId: output.applicationId,
+            serverId: typeof serverId === "string" ? serverId : null,
+            live: output.serverId ?? null,
+          });
+        }
+        return yield* refuse("server");
       }
       // The application id is stable, so one that is gone is replaced, not
       // made again by an update; there is nothing left to delete first.
@@ -2768,7 +2919,8 @@ export const ApplicationProvider = () =>
         if (
           reading.kind === "own" &&
           live.environment.project.organizationId === stamp.organizationId &&
-          live.environmentId === olds.environmentId
+          live.environmentId === olds.environmentId &&
+          live.serverId === (olds.serverId ?? null)
         ) {
           return toAttributes(live, {
             ports: [],
@@ -2885,6 +3037,12 @@ export const ApplicationProvider = () =>
             reason: "environment",
           });
         }
+        if (output.claimed === true && news.serverId !== output.serverId) {
+          return yield* new ApplicationReplacementRefused({
+            applicationId: output.applicationId,
+            reason: "server",
+          });
+        }
         // A candidate found by id is claimed only while the declaration
         // still names it. The engine does not pass the adoption policy to
         // reconcile, so naming the id is all that can be checked.
@@ -2915,6 +3073,13 @@ export const ApplicationProvider = () =>
       if (current === undefined) {
         // A Git source needs one node, so none is created on another Swarm,
         // nor for a source that names something unusable.
+        // Only a Docker image runs on a server so far, and only on a
+        // server that can take it.
+        yield* checkServerSource(undefined, news.serverId, desired.git?.repo.type);
+        const placement =
+          news.serverId === undefined
+            ? DockerApi.LOCAL
+            : yield* serverPlacement(news.serverId, undefined);
         if (desired.git !== undefined) yield* checkSingleNode(undefined, DockerApi.LOCAL);
         yield* admitSource(undefined, desired, stamp);
         const base = yield* appNameBase(id, instanceId);
@@ -2924,9 +3089,11 @@ export const ApplicationProvider = () =>
           appName: base,
           environmentId: news.environmentId,
           description: news.description,
+          ...(news.serverId === undefined ? {} : { serverId: news.serverId }),
         });
         const live = yield* ApplicationApi.one(created.applicationId);
         current = toAttributes(live, {
+          ...nodeOf(placement),
           ports: [],
           target: stamp,
           adopted: false,
@@ -3023,11 +3190,16 @@ export const ApplicationProvider = () =>
           // generated name.
           return yield* new ApplicationOwnershipChanged({ applicationId: live.applicationId });
         }
+        // Its Docker reads go to the server it runs on, which must still be
+        // the machine recorded.
+        const placement = yield* placementOf(live, output.serverId ?? null, output.nodeId);
         yield* target.assertDeletable;
         // A deploy still queued or running would recreate the service after
         // the delete, so it finishes first. A drain that times out leaves
         // the application and its service.
-        const present = yield* drain(dokployReads, { applicationId: live.applicationId }).pipe(
+        const present = yield* drain(placedReads(placement), {
+          applicationId: live.applicationId,
+        }).pipe(
           Effect.andThen(guardWitness(live.applicationId, witness)),
           Effect.as(true),
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed(false)),
@@ -3043,6 +3215,7 @@ export const ApplicationProvider = () =>
             neverDeployed: output.neverDeployed === true,
           },
           "delete",
+          placement,
         );
         yield* ApplicationApi.remove(live.applicationId).pipe(
           Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
@@ -3050,7 +3223,11 @@ export const ApplicationProvider = () =>
         if ((yield* findApplication(live.applicationId)) !== undefined) {
           return yield* new ApplicationDeleteUnconfirmed({ applicationId: live.applicationId });
         }
-        yield* awaitTasksGone(live.appName, session);
+        if (placement._tag === "Server") {
+          yield* awaitServiceGone(live, placement, session);
+        } else {
+          yield* awaitTasksGone(live.appName, session);
+        }
       }).pipe(withApplicationLock(output.target.origin, output.applicationId));
     }),
   });

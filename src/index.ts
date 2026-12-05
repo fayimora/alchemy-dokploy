@@ -139,11 +139,13 @@ export {
   ApplicationManagedElsewhere,
   ApplicationNotInEnvironment,
   ApplicationNotInOrganization,
+  ApplicationNotOnServer,
   ApplicationOwnedElsewhere,
   ApplicationOwnershipAmbiguous,
   ApplicationOwnershipChanged,
   ApplicationRenameUnsupported,
   ApplicationReplacementRefused,
+  ApplicationServerSourceUnsupported,
   ApplicationSingleNodeRequired,
   ApplicationSourceChanged,
   ApplicationSshBuildsConcurrency,
@@ -151,6 +153,7 @@ export {
   ApplicationUnsupported,
 } from "./Application.ts";
 export { ApplicationNotFound } from "./api/application.ts";
+export { WorkloadServerUnusable } from "./internal/ServerPlacement.ts";
 export {
   ServiceDrifted,
   ServiceDriftUnverified,

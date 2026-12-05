@@ -1,0 +1,318 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { request } from "node:http";
+import { Credentials } from "@distilled.cloud/dokploy/Credentials";
+import { expect } from "@effect/vitest";
+import { adopt } from "alchemy/AdoptPolicy";
+import { Effect, Redacted } from "effect";
+import * as ApplicationApi from "../../../src/api/application.ts";
+import * as DeploymentApi from "../../../src/api/deployment.ts";
+import * as DockerApi from "../../../src/api/docker.ts";
+import * as ProjectApi from "../../../src/api/project.ts";
+import { Application, Domain, Project, type ApplicationProps } from "../../../src/index.ts";
+import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
+import { failure, failureTag, liveTest, TEST_PREFIX } from "../helpers.ts";
+import { whileSshBlocked } from "./sshBlock.ts";
+
+// Dokploy.Application with a Docker image on the remote test server, and a
+// Dokploy.Domain on it. The server's Traefik answers at 127.0.0.1:33080 and
+// the port a test publishes there at 127.0.0.1:33081, through the remote
+// tunnel; the panel's Traefik answers at 127.0.0.1:13080. A test that blocks
+// the panel's SSH to the server runs only with
+// DOKPLOY_TEST_REMOTE_DISRUPTIVE=1.
+
+const { test } = liveTest();
+
+const DISRUPTIVE = process.env.DOKPLOY_TEST_REMOTE_DISRUPTIVE === "1";
+const LIVE_TIMEOUT = { timeout: 600_000 };
+
+const WHOAMI = "traefik/whoami:v1.10";
+const WHOAMI_NAME = `${TEST_PREFIX}remote-web`;
+const rollout = { queueTimeout: "2 minutes", timeout: "2 minutes", settle: "3 seconds" } as const;
+
+/** The server's Traefik and the published test port, through the remote tunnel. */
+const REMOTE_TRAEFIK = 33080;
+const REMOTE_PORT = 33081;
+/** The panel's Traefik, through the panel's tunnel. */
+const PANEL_TRAEFIK = 13080;
+
+/** The remote test server, checked against the panel and its Swarm, as a placement. */
+const guardRemote = Effect.gen(function* () {
+  const config = yield* yield* Credentials;
+  const remote = yield* Effect.tryPromise({
+    try: () => assertRemoteTarget({ url: config.url, apiKey: Redacted.value(config.apiKey) }),
+    catch: (cause) =>
+      cause instanceof TestTargetRefused
+        ? cause
+        : new TestTargetRefused({ message: "The remote target check could not run." }),
+  });
+  return { remote, placement: DockerApi.onServer(remote.serverId, remote.nodeId) };
+});
+
+/** A made-up host that resolves nowhere, inside the test prefix. */
+const testHost = () => `${TEST_PREFIX}${randomUUID().slice(0, 8)}.invalid`;
+
+interface Answer {
+  readonly status: number;
+  /** The `Name:` line whoami prints, when it answered. */
+  readonly name: string | undefined;
+}
+
+/**
+ * GET / on 127.0.0.1:`port` with `host` as the `Host` header, on a new
+ * connection each time. `fetch` does not let a caller set `Host`.
+ */
+const get = (port: number, host: string) =>
+  Effect.promise(
+    () =>
+      new Promise<Answer>((resolve) => {
+        const sent = request(
+          { host: "127.0.0.1", port, path: "/", headers: { host }, agent: false, timeout: 5_000 },
+          (response) => {
+            let body = "";
+            response.setEncoding("utf8");
+            response.on("data", (chunk: string) => {
+              body += chunk;
+            });
+            response.on("end", () => {
+              const line = body.split("\n").find((item) => item.startsWith("Name: "));
+              resolve({
+                status: response.statusCode ?? 0,
+                name: line?.slice("Name: ".length).trim(),
+              });
+            });
+          },
+        );
+        sent.on("timeout", () => sent.destroy());
+        sent.on("error", () => resolve({ status: -1, name: undefined }));
+        sent.end();
+      }),
+  );
+
+/** Poll until the answer satisfies `done`; fail after a minute. */
+const waitFor = (port: number, host: string, done: (answer: Answer) => boolean) =>
+  Effect.gen(function* () {
+    let last: Answer | undefined;
+    for (let attempt = 0; attempt < 120; attempt++) {
+      last = yield* get(port, host);
+      if (done(last)) return last;
+      yield* Effect.sleep("500 millis");
+    }
+    return yield* Effect.die(`No expected answer on port ${port} for ${host}: ${last?.status}`);
+  });
+
+const serves = (answer: Answer) => answer.status === 200 && answer.name === WHOAMI_NAME;
+const unrouted = (answer: Answer) => answer.status === 404;
+
+const deploymentCount = (applicationId: string) =>
+  Effect.map(DeploymentApi.all(applicationId), (rows) => rows.length);
+
+const findApplication = (applicationId: string) =>
+  ApplicationApi.one(applicationId).pipe(
+    Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.undefined),
+  );
+
+/** The service of `appName` on `placement`, as the provider resolves it. */
+const resolved = (
+  placement: DockerApi.Placement,
+  app: { readonly applicationId: string; readonly appName: string },
+) =>
+  Effect.map(
+    DockerApi.resolveService({ ...app, neverDeployed: false }, placement),
+    (resolution) => resolution._tag,
+  );
+
+/** The application `Web` on `serverId` in the stack's project, and a domain for `host` on it. */
+const site = (serverId: string, host: string | undefined, change: Partial<ApplicationProps> = {}) =>
+  Effect.gen(function* () {
+    const project = yield* Project("RemoteProject", { name: `${TEST_PREFIX}remote-app` });
+    const web = yield* Application("Web", {
+      name: `${TEST_PREFIX}remote-web`,
+      environmentId: project.defaultEnvironmentId,
+      serverId,
+      source: { type: "docker", image: WHOAMI },
+      env: { WHOAMI_NAME },
+      ports: [{ published: REMOTE_PORT, target: 80 }],
+      rollout,
+      ...change,
+    });
+    const domain =
+      host === undefined
+        ? undefined
+        : yield* Domain("Route", { applicationId: web.applicationId, host, port: 80 });
+    return { web, domain };
+  });
+
+test.provider(
+  "serves an image on the server through its Traefik, deploys nothing again, refuses a move and proves the service gone",
+  (stack) =>
+    Effect.gen(function* () {
+      const { remote, placement } = yield* guardRemote;
+      const host = testHost();
+      const { web, domain } = yield* stack.deploy(site(remote.serverId, host));
+      expect(web).toMatchObject({ serverId: remote.serverId, nodeId: remote.nodeId });
+      expect(domain).toMatchObject({ host, port: 80 });
+      expect(domain).not.toHaveProperty("routePending");
+
+      // The server's Traefik routes the host, and the panel's does not.
+      yield* waitFor(REMOTE_TRAEFIK, host, serves);
+      expect(yield* get(PANEL_TRAEFIK, host)).toMatchObject({ status: 404 });
+      // The published port is the server's.
+      yield* waitFor(REMOTE_PORT, "localhost", serves);
+      // The service runs on the server's Swarm, not the panel's.
+      expect(yield* resolved(placement, web)).toBe("Found");
+      expect(yield* resolved(DockerApi.LOCAL, web)).toBe("Absent");
+
+      // A second deploy sends nothing.
+      const deployments = yield* deploymentCount(web.applicationId);
+      const plan = yield* stack.plan(site(remote.serverId, host));
+      expect(plan.resources.Web?.action).toBe("noop");
+      expect(plan.resources.Route?.action).toBe("noop");
+      yield* stack.deploy(site(remote.serverId, host));
+      expect(yield* deploymentCount(web.applicationId)).toBe(deployments);
+
+      // A changed serverId fails the plan.
+      expect(yield* failure(stack.plan(site("alchemy-test-other-server", host)))).toMatchObject({
+        _tag: "Dokploy.ApplicationReplacementRefused",
+        reason: "server",
+      });
+
+      // Destroy proves the service gone from the server.
+      yield* stack.destroy();
+      expect(yield* findApplication(web.applicationId)).toBe(undefined);
+      expect(yield* resolved(placement, web)).toBe("Absent");
+      yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider(
+  "fails the rollout of an image that does not exist on the server",
+  (stack) =>
+    Effect.gen(function* () {
+      const { remote } = yield* guardRemote;
+      const broken = site(remote.serverId, undefined, {
+        source: { type: "docker", image: "traefik/whoami:no-such-tag" },
+        ports: undefined,
+      });
+      expect(yield* failureTag(stack.deploy(broken))).toBe("Dokploy.DeploymentFailed");
+      yield* stack.destroy();
+    }),
+  LIVE_TIMEOUT,
+);
+
+/**
+ * Make an application outside the stack, on `serverId` or the Dokploy
+ * host, run `body` on it, and delete it and its project whatever happens.
+ */
+const withScratchApplication = <A, E, R>(
+  serverId: string | undefined,
+  body: (application: ApplicationApi.ApplicationRow) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const { project, environment } = yield* ProjectApi.create({
+      name: `${TEST_PREFIX}remote-adopt`,
+    });
+    let made: ApplicationApi.ApplicationRow | undefined;
+    return yield* Effect.gen(function* () {
+      const name = `${TEST_PREFIX}remote-adopt`;
+      made = yield* ApplicationApi.create({
+        name,
+        appName: name,
+        environmentId: environment.environmentId,
+        ...(serverId === undefined ? {} : { serverId }),
+      });
+      yield* ApplicationApi.saveDockerProvider({
+        applicationId: made.applicationId,
+        dockerImage: WHOAMI,
+      });
+      return yield* body(made);
+    }).pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          if (made !== undefined) {
+            yield* ApplicationApi.remove(made.applicationId).pipe(
+              Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
+            );
+          }
+          yield* ProjectApi.remove(project.projectId);
+        }).pipe(Effect.orDie),
+      ),
+    );
+  });
+
+test.provider(
+  "refuses to adopt an application that runs somewhere else than declared",
+  (stack) =>
+    Effect.gen(function* () {
+      const { remote } = yield* guardRemote;
+      const declared = (application: ApplicationApi.ApplicationRow, serverId: string | undefined) =>
+        Effect.gen(function* () {
+          return yield* Application("Taken", {
+            applicationId: application.applicationId,
+            environmentId: application.environmentId,
+            ...(serverId === undefined ? {} : { serverId }),
+            source: { type: "docker", image: WHOAMI },
+          }).pipe(adopt(true));
+        });
+      // On the Dokploy host, declared for the server.
+      yield* withScratchApplication(undefined, (application) =>
+        Effect.gen(function* () {
+          expect(
+            yield* failure(stack.deploy(declared(application, remote.serverId))),
+          ).toMatchObject({
+            _tag: "Dokploy.ApplicationNotOnServer",
+            serverId: remote.serverId,
+            live: null,
+          });
+          expect((yield* findApplication(application.applicationId))?.labelsSwarm ?? null).toBe(
+            null,
+          );
+        }),
+      );
+      // On the server, declared for the Dokploy host.
+      yield* withScratchApplication(remote.serverId, (application) =>
+        Effect.gen(function* () {
+          expect(yield* failure(stack.deploy(declared(application, undefined)))).toMatchObject({
+            _tag: "Dokploy.ApplicationNotOnServer",
+            serverId: null,
+            live: remote.serverId,
+          });
+        }),
+      );
+      yield* stack.destroy();
+    }),
+  LIVE_TIMEOUT,
+);
+
+test.provider.skipIf(!DISRUPTIVE)(
+  "fails a domain write the panel cannot make on the server, and writes it again once it can",
+  (stack) =>
+    Effect.gen(function* () {
+      const { remote } = yield* guardRemote;
+      const host = testHost();
+      yield* stack.deploy(site(remote.serverId, undefined));
+      const blockScript = new URL("../../../infra/remote-block.sh", import.meta.url).pathname;
+      // Dokploy saves the domain and answers, but its route file is not
+      // written while the server cannot be reached.
+      const cut = yield* whileSshBlocked(
+        (action) => execFileSync(blockScript, [action], { stdio: "inherit" }),
+        failure(stack.deploy(site(remote.serverId, host))),
+      );
+      expect(cut).toMatchObject({
+        _tag: "Dokploy.DomainRouteNotWritten",
+        host,
+        serverId: remote.serverId,
+      });
+      expect(yield* get(REMOTE_TRAEFIK, host)).toMatchObject({ status: 404 });
+      // With SSH back, the next deploy writes the domain again.
+      expect((yield* stack.plan(site(remote.serverId, host))).resources.Route?.action).toBe(
+        "update",
+      );
+      const { domain } = yield* stack.deploy(site(remote.serverId, host));
+      expect(domain).not.toHaveProperty("routePending");
+      yield* waitFor(REMOTE_TRAEFIK, host, serves);
+      yield* stack.destroy();
+    }),
+  { timeout: 900_000 },
+);

@@ -1,4 +1,4 @@
-import { fixtureReply, fakeDokploy, refusal, type Reply } from "./fakeDokploy.ts";
+import { fixtureReply, fakeDokploy, refusal, type Reply, type Route } from "./fakeDokploy.ts";
 
 // A fake Dokploy that reads Docker per server, as Dokploy v0.31.4 does: a
 // read without `serverId` asks the Dokploy host, one with it asks that
@@ -117,13 +117,15 @@ export interface Asked {
 }
 
 /**
- * A fake Dokploy whose Docker reads answer from `daemons`: the Dokploy
+ * The Docker reads of a fake Dokploy, answered from `daemons`: the Dokploy
  * host's under {@link HOST}, each server's under its id. A `serverId` it
  * does not hold is refused as Dokploy refuses an unknown server. Every
- * Docker read is kept in `asked`.
+ * Docker read is pushed to `asked`.
  */
-export const fakeDocker = (daemons: Record<string, Daemon>) => {
-  const asked: Array<Asked> = [];
+export const dockerRoutes = (
+  daemons: Record<string, Daemon>,
+  asked: Array<Asked>,
+): Record<string, Route> => {
   const route =
     (procedure: string, answer: (docker: Daemon, params: Record<string, string>) => Reply) =>
     (url: URL): Reply => {
@@ -144,7 +146,7 @@ export const fakeDocker = (daemons: Record<string, Daemon>) => {
     (empty: Reply, answer: (docker: Daemon, params: Record<string, string>) => Reply) =>
     (docker: Daemon, params: Record<string, string>) =>
       docker.up ? answer(docker, params) : empty;
-  const fake = fakeDokploy({
+  return {
     "docker.getConfig": route(
       "docker.getConfig",
       cli(EMPTY, (docker, { containerId = "" }) =>
@@ -212,6 +214,11 @@ export const fakeDocker = (daemons: Record<string, Daemon>) => {
             })),
           );
     }),
-  });
-  return { ...fake, asked };
+  };
+};
+
+/** A fake Dokploy that answers only the Docker reads of {@link dockerRoutes}, kept in `asked`. */
+export const fakeDocker = (daemons: Record<string, Daemon>) => {
+  const asked: Array<Asked> = [];
+  return { ...fakeDokploy(dockerRoutes(daemons, asked)), asked };
 };

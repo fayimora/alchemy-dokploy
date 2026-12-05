@@ -216,19 +216,27 @@ export type DokployReadError =
   | RolloutUnverifiable
   | ServiceOwnershipUnclear;
 
-/** {@link DeployReads} through the API layer. */
-export const dokployReads: DeployReads<DokployReadError, DokployOpContext> = {
+/**
+ * {@link DeployReads} through the API layer, with the Docker reads sent to
+ * `placement`: the Docker of the server the application runs on.
+ */
+export const placedReads = (
+  placement: DockerApi.Placement,
+): DeployReads<DokployReadError, DokployOpContext> => ({
   rows: DeploymentApi.all,
   queue: DeploymentApi.queue,
-  service: (query) => DockerApi.resolveService(query, DockerApi.LOCAL),
-  tasks: (appName) => DockerApi.tasks(appName, DockerApi.LOCAL),
-  taskSpec: (taskId) => DockerApi.taskSpec(taskId, DockerApi.LOCAL),
+  service: (query) => DockerApi.resolveService(query, placement),
+  tasks: (appName) => DockerApi.tasks(appName, placement),
+  taskSpec: (taskId) => DockerApi.taskSpec(taskId, placement),
   send: (input) =>
     ApplicationApi.deploy(input).pipe(
       Effect.as("sent" as const),
       Effect.catchIf(outcomeUnknown, () => Effect.succeed("unknown" as const)),
     ),
-};
+});
+
+/** {@link DeployReads} through the API layer, for an application on the Dokploy host. */
+export const dokployReads = placedReads(DockerApi.LOCAL);
 
 const subject = (applicationId: string): DeploySubject => ({
   field: "applicationId",

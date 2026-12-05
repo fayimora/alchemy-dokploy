@@ -15,6 +15,15 @@ import { swarmEnv } from "../src/internal/Env.ts";
 import { createApplication, intentName } from "../src/internal/ServiceApplication.ts";
 import { MARKER_LABEL, serviceMarker, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import {
+  dockerRoutes,
+  HOST,
+  hostDaemon,
+  serverDaemon,
+  TRAEFIK,
+  type Asked,
+  type Daemon,
+} from "./fakeDocker.ts";
+import {
   DEFAULT_SWARM,
   DOCKER_APP_COLUMNS,
   refusal,
@@ -359,7 +368,6 @@ describe("Application reconcile", () => {
   );
 
   it.effect.each([
-    ["serverId", { serverId: "s1" }],
     ["sourceType", { sourceType: "gitlab" }],
     ["modeSwarm", { modeSwarm: { Global: {} } }],
     ["endpointSpecSwarm", { endpointSpecSwarm: { Mode: "vip" } }],
@@ -3140,9 +3148,9 @@ describe("Application adoption", () => {
 
   it.effect("refuses an unsupported app before the marker", () =>
     Effect.gen(function* () {
-      const fake = instance(routes(detail({ labelsSwarm: null, serverId: "s1" })));
+      const fake = instance(routes(detail({ labelsSwarm: null, sourceType: "gitlab" })));
       const error = yield* Effect.flip(reconcile(candidate, byId).pipe(provide(fake)));
-      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "serverId" });
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "sourceType" });
       expect(written(fake.calls)).toEqual({});
     }),
   );
@@ -3648,6 +3656,16 @@ describe("Application read", () => {
     }),
   );
 
+  it.effect("takes back its own app only on the declared server, else offers a candidate", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes(detail({ serverId: "srv-1" })));
+      const own = yield* read({ ...props, applicationId: "a1", serverId: "srv-1" }, {}, fake);
+      expect(own).toMatchObject({ serverId: "srv-1", claimed: true, markerValue: created });
+      const elsewhere = yield* read({ ...props, applicationId: "a1" }, {}, fake);
+      expect(elsewhere).toMatchObject({ serverId: "srv-1", claimed: false });
+    }),
+  );
+
   it.effect("offers no app whose Git URL it does not accept, and names only the field", () =>
     Effect.gen(function* () {
       const url = "https://user:secret@github.com/a/b.git";
@@ -3705,5 +3723,441 @@ describe("Application read", () => {
           applicationIds: ["a1", "a2"],
         });
       }),
+  );
+});
+
+const SERVER = "srv-1";
+const NODE = "node-remote";
+const remoteProps: ApplicationProps = { ...props, serverId: SERVER };
+const remoteOutput: ApplicationAttributes = { ...output, serverId: SERVER, nodeId: NODE };
+
+/** `server.one` for {@link SERVER}, a deploy server Dokploy can reach, with `change` applied. */
+const serverOne = (change: Record<string, unknown> = {}) =>
+  ok({
+    serverId: SERVER,
+    name: "alchemy-test-server",
+    description: null,
+    ipAddress: "192.0.2.10",
+    port: 22,
+    username: "root",
+    sshKeyId: "k1",
+    serverType: "deploy",
+    serverStatus: "active",
+    enableDockerCleanup: false,
+    command: "",
+    ...change,
+  });
+
+/** The server's Docker, running `a1`'s service as its only service, with one task container. */
+const remoteDaemon = (): Daemon =>
+  serverDaemon({
+    objects: { [SERVICE_ID]: swarmService(0), [output.appName]: swarmService(0) },
+    services: [{ ID: SERVICE_ID, Name: output.appName }],
+    containers: [
+      TRAEFIK,
+      {
+        containerId: "cccccccccccc",
+        name: `${output.appName}.1.k2m4p6r8t0v2x4z6b8d0f2h4j`,
+        state: "running",
+        service: output.appName,
+      },
+    ],
+  });
+
+/**
+ * A fake Dokploy where `a1` runs on {@link SERVER}: its Docker reads go to
+ * `server`, or to the Dokploy host's Docker without a `serverId`, and
+ * each is kept in `asked`.
+ */
+const remoteDokploy = (
+  live: unknown = detail({ serverId: SERVER }),
+  server: Daemon = remoteDaemon(),
+  extra: Record<string, Route> = {},
+) => {
+  const asked: Array<Asked> = [];
+  const fake = instance({
+    ...routes(live),
+    ...dockerRoutes({ [HOST]: hostDaemon(), [SERVER]: server }, asked),
+    "server.one": serverOne(),
+    ...extra,
+  });
+  return { ...fake, asked, server };
+};
+
+/** The Docker reads that went anywhere but {@link SERVER}. */
+const elsewhere = (asked: ReadonlyArray<Asked>) => asked.filter((call) => call.serverId !== SERVER);
+
+/** What `environment.one` answers for `e1` before anything is created in it. */
+const emptyEnvironment = {
+  "environment.one": ok({
+    environmentId: "e1",
+    name: "production",
+    description: null,
+    projectId: "p1",
+    isDefault: true,
+    env: "",
+  }),
+  "project.one": ok({ environments: [{ environmentId: "e1", applications: [] }] }),
+};
+
+describe("Application on a remote server", () => {
+  it.effect("writes nothing for an unchanged app, and records the server's node", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy();
+      const result = yield* reconcile(remoteOutput, remoteProps).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({});
+      expect(result).toMatchObject({ serverId: SERVER, nodeId: NODE });
+      expect(fake.calls["cluster.getNodes"]).toBe(1);
+      expect(elsewhere(fake.asked)).toEqual([]);
+    }),
+  );
+
+  it.live("sends every Docker read of a deploy to the app's server", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy();
+      const error = yield* Effect.flip(
+        reconcile(remoteOutput, {
+          ...remoteProps,
+          ports: [{ published: 30080, target: 8080 }],
+          ...quickly,
+          rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+        }).pipe(provide(fake)),
+      );
+      // The fake never lists the deploy, so the rollout fails after sending it.
+      expect(error._tag).toMatch(/^Dokploy\.Deployment/);
+      expect(written(fake.calls)).toEqual({ "port.update": 1, "application.deploy": 1 });
+      expect(fake.asked.map((call) => call.procedure)).toEqual(
+        expect.arrayContaining(["docker.getConfig", "docker.getServiceContainersByAppName"]),
+      );
+      expect(elsewhere(fake.asked)).toEqual([]);
+    }),
+  );
+
+  it.live("creates the app on the server after checking the server", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ serverId: SERVER, ports: [] }), remoteDaemon(), {
+        ...emptyEnvironment,
+        "application.create": ok(detail({ serverId: SERVER, ports: [] })),
+      });
+      const error = yield* Effect.flip(
+        reconcile(undefined, {
+          ...remoteProps,
+          rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+        }).pipe(provide(fake)),
+      );
+      expect(error._tag).toMatch(/^Dokploy\.Deployment/);
+      expect(fake.bodies["application.create"]).toEqual([
+        {
+          name: "web",
+          appName: "test-stack-res-test-",
+          environmentId: "e1",
+          description: "old",
+          serverId: SERVER,
+        },
+      ]);
+      expect(elsewhere(fake.asked)).toEqual([]);
+    }),
+  );
+
+  it.live("sends no serverId when it creates an app on the Dokploy host", () =>
+    Effect.gen(function* () {
+      const fake = instance({
+        ...routes(detail({ ports: [] })),
+        ...emptyEnvironment,
+        "application.create": ok(detail({ ports: [] })),
+      });
+      const error = yield* Effect.flip(
+        reconcile(undefined, {
+          ...props,
+          rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+        }).pipe(provide(fake)),
+      );
+      expect(error._tag).toMatch(/^Dokploy\.Deployment/);
+      expect(fake.bodies["application.create"]).toEqual([
+        { name: "web", appName: "test-stack-res-test-", environmentId: "e1", description: "old" },
+      ]);
+      expect(fake.calls["server.one"]).toBeUndefined();
+    }),
+  );
+
+  it.effect.each([
+    ["inactive", { serverStatus: "inactive" }],
+    ["build", { serverType: "build" }],
+    ["keyless", { sshKeyId: null }],
+  ] as const)("creates nothing on a server that is %s", ([reason, change]) =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ serverId: SERVER }), remoteDaemon(), {
+        ...emptyEnvironment,
+        "server.one": serverOne(change),
+      });
+      const error = yield* Effect.flip(reconcile(undefined, remoteProps).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        serverId: SERVER,
+        reason,
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("creates nothing on a server whose Swarm has more than one node", () =>
+    Effect.gen(function* () {
+      const server = remoteDaemon();
+      server.nodes.push("node-second");
+      const fake = remoteDokploy(detail({ serverId: SERVER }), server, emptyEnvironment);
+      const error = yield* Effect.flip(reconcile(undefined, remoteProps).pipe(provide(fake)));
+      expect(error).toMatchObject({ _tag: "Dokploy.WorkloadServerUnusable", reason: "nodes" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("creates nothing on a server Dokploy cannot reach", () =>
+    Effect.gen(function* () {
+      const server = remoteDaemon();
+      server.up = false;
+      const fake = remoteDokploy(detail({ serverId: SERVER }), server, emptyEnvironment);
+      // Dokploy's 500 is retried as any failed read is, then fails the create.
+      const run = yield* Effect.forkChild(
+        Effect.flip(reconcile(undefined, remoteProps).pipe(provide(fake))),
+      );
+      yield* TestClock.adjust("10 minutes");
+      yield* Fiber.join(run);
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses a Git source on a server before it reads anything of the server", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ serverId: SERVER }), remoteDaemon(), emptyEnvironment);
+      const error = yield* Effect.flip(
+        reconcile(undefined, { ...gitProps, serverId: SERVER }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationServerSourceUnsupported",
+        serverId: SERVER,
+        sourceType: "git",
+      });
+      expect(fake.calls["server.one"]).toBeUndefined();
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses a switch to a Git source on a server before any write", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy();
+      const error = yield* Effect.flip(
+        reconcile(remoteOutput, { ...gitProps, serverId: SERVER }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationServerSourceUnsupported",
+        applicationId: "a1",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("writes nothing when the server's Swarm node is not the one recorded", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy();
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...remoteOutput, nodeId: "node-old" },
+          { ...remoteProps, description: "new" },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each([
+    ["from the Dokploy host to a server", output, remoteProps],
+    ["from a server to another", remoteOutput, { ...remoteProps, serverId: "srv-2" }],
+    ["from a server to the Dokploy host", remoteOutput, props],
+  ] as const)("fails the plan for a move %s", ([, current, news]) =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const error = yield* Effect.flip(diff(current, news).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationReplacementRefused",
+        applicationId: "a1",
+        reason: "server",
+      });
+      expect(error.message).toContain("Set serverId back");
+      const refused = yield* Effect.flip(reconcile(current, news).pipe(provide(fake)));
+      expect(refused).toMatchObject({
+        _tag: "Dokploy.ApplicationReplacementRefused",
+        reason: "server",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("plans nothing for an unchanged server", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy();
+      expect(
+        yield* diff(remoteOutput, remoteProps, remoteProps).pipe(provide(fake)),
+      ).toBeUndefined();
+    }),
+  );
+
+  it.effect.each([
+    ["on another server", detail({ labelsSwarm: null, serverId: "srv-2" }), remoteProps],
+    [
+      "on a server, declared for the Dokploy host",
+      detail({ labelsSwarm: null, serverId: SERVER }),
+      props,
+    ],
+    ["on the Dokploy host, declared for a server", detail({ labelsSwarm: null }), remoteProps],
+  ] as const)("refuses to adopt an app %s before any write", ([, live, news]) =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(live);
+      const error = yield* Effect.flip(
+        reconcile(candidate, { ...news, applicationId: "a1", ports: undefined }).pipe(
+          provide(fake),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationNotOnServer", applicationId: "a1" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("refuses in the plan a candidate on another server", () =>
+    Effect.gen(function* () {
+      const fake = instance(routes());
+      const error = yield* Effect.flip(
+        diff({ ...candidate, serverId: "srv-2" }, { ...remoteProps, applicationId: "a1" }).pipe(
+          provide(fake),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationNotOnServer",
+        serverId: SERVER,
+        live: "srv-2",
+      });
+    }),
+  );
+
+  it.effect("adopts an app on its declared server, reading only that server", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ labelsSwarm: { team: "web" }, serverId: SERVER }));
+      const result = yield* reconcile(candidate, {
+        ...remoteProps,
+        applicationId: "a1",
+        ports: undefined,
+      }).pipe(provide(fake));
+      expect(result).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(elsewhere(fake.asked)).toEqual([]);
+    }),
+  );
+
+  /** Delete `a1`, keeping the notes the delete writes. */
+  const destroyNoting = (current: ApplicationAttributes) => {
+    const { notes, session } = noteTaker();
+    return Effect.flatMap(providerOf<Application>("Dokploy.Application"), (provider) =>
+      provider.delete({
+        id: "Res",
+        fqn: "Res",
+        instanceId: "instance",
+        olds: remoteProps,
+        output: current,
+        session,
+        bindings: [],
+      }),
+    ).pipe(Effect.as(notes));
+  };
+
+  /**
+   * {@link remoteDokploy} where `application.delete` removes the row and,
+   * unless `leave` is set, the service and its task from the server.
+   */
+  const deletable = (leave = false) => {
+    let deleted = false;
+    const server = remoteDaemon();
+    const fake = remoteDokploy(detail({ serverId: SERVER }), server, {
+      "application.one": () =>
+        deleted
+          ? notFound("application.one", "Service not found")
+          : ok(detail({ serverId: SERVER })),
+      "application.delete": () => {
+        deleted = true;
+        if (!leave) {
+          for (const key of Object.keys(server.objects)) delete server.objects[key];
+          server.services.length = 0;
+          server.containers.splice(0, server.containers.length, TRAEFIK);
+        }
+        return ok({ applicationId: "a1", name: "web" });
+      },
+    });
+    return fake;
+  };
+
+  it.effect("deletes the app and proves its only service gone from the server", () =>
+    Effect.gen(function* () {
+      const fake = deletable();
+      const notes = yield* destroyNoting(remoteOutput).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.delete": 1 });
+      expect(notes).toEqual([]);
+      expect(elsewhere(fake.asked)).toEqual([]);
+    }),
+  );
+
+  it.effect("notes a service the server still runs after Dokploy deleted the row", () =>
+    Effect.gen(function* () {
+      // Dokploy answers the delete even when it could not reach the server.
+      const fake = deletable(true);
+      const run = yield* Effect.forkChild(destroyNoting(remoteOutput).pipe(provide(fake)));
+      yield* TestClock.adjust("1 minute");
+      const notes = yield* Fiber.join(run);
+      expect(written(fake.calls)).toEqual({ "application.delete": 1 });
+      expect(notes).toEqual([
+        `Swarm service ${output.appName} may still be on server ${SERVER}: it could not be shown gone.`,
+      ]);
+    }),
+  );
+
+  it.effect("deletes nothing when the server's Swarm node is not the one recorded", () =>
+    Effect.gen(function* () {
+      const fake = deletable();
+      const error = yield* Effect.flip(
+        destroyNoting({ ...remoteOutput, nodeId: "node-old" }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("deletes nothing while the server cannot be reached", () =>
+    Effect.gen(function* () {
+      const fake = deletable();
+      fake.server.up = false;
+      const run = yield* Effect.forkChild(
+        Effect.flip(destroyNoting(remoteOutput).pipe(provide(fake))),
+      );
+      yield* TestClock.adjust("10 minutes");
+      yield* Fiber.join(run);
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("deletes nothing when the row moved to another server", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ serverId: "srv-2" }));
+      const error = yield* Effect.flip(destroyNoting(remoteOutput).pipe(provide(fake)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationNotOnServer",
+        serverId: SERVER,
+        live: "srv-2",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
   );
 });

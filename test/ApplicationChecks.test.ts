@@ -329,7 +329,6 @@ describe("checkSupported", () => {
   );
 
   it.effect.each([
-    ["serverId", { serverId: "s1" }],
     ["sourceType", { sourceType: "gitlab" }],
     ["modeSwarm", { modeSwarm: "global" }],
     ["modeSwarm", { modeSwarm: "other" }],
