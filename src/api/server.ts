@@ -47,6 +47,23 @@ export class ServerInputRefused extends Data.TaggedError("Dokploy.ServerInputRef
 }
 
 /**
+ * Dokploy refused the create in one of its checks before the insert: the
+ * owner's server limit is reached (`R/server.ts:107-112`), or no SSH key
+ * has the id (`R/server.ts:113-116` through `assertSshKeyInOrganization`,
+ * `R/server.ts:88-93`, and `P/services/ssh-key.ts:62-66`). Nothing was
+ * written.
+ */
+export class ServerCreateRefused extends Data.TaggedError("Dokploy.ServerCreateRefused")<{
+  readonly reason: "limit" | "sshKey";
+}> {
+  override get message() {
+    return this.reason === "limit"
+      ? "Dokploy refused the server: the organization's owner cannot register more servers. Nothing was written."
+      : "Dokploy refused the server: it has no SSH key with the id sent. Nothing was written.";
+  }
+}
+
+/**
  * `server.remove` refused: an application, Compose service or database
  * row is still on the server (`server.remove.with-application.json`).
  */
@@ -148,7 +165,9 @@ export interface Registration {
 /**
  * Register a server. Dokploy inserts the row and never contacts the host
  * (`R/server.ts` `create`, `server.create.json`), and answers the row. Sent
- * once, never retried.
+ * once, never retried. Only the refusals of the checks before the insert
+ * are typed (`R/server.ts:103-116`): the router answers any later error
+ * as `Error creating the server`, which may come after the insert.
  */
 export const create = (input: Registration) =>
   Dokploy.server.createServer(input).pipe(
@@ -156,6 +175,11 @@ export const create = (input: Registration) =>
       "server.create",
       ServerRow,
       whenBadRequest(/^Input validation failed$/, () => new ServerInputRefused()),
+      whenBadRequest(
+        /^You cannot create more servers$/,
+        () => new ServerCreateRefused({ reason: "limit" }),
+      ),
+      whenNotFound(/^SSH Key not found$/, () => new ServerCreateRefused({ reason: "sshKey" })),
     ),
   );
 

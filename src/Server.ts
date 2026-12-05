@@ -663,10 +663,12 @@ const unapplied = (after: ServerApi.ServerRow, sent: ServerApi.Registration) =>
   ).filter((field) => after[field] !== sent[field]);
 
 /**
- * Dokploy answered the create with a refusal, so its handler ended; with
- * no row holding the token, it inserted nothing.
+ * Whether Dokploy refused the create in a check before its insert, so this
+ * request inserted nothing. Any other failure, a refusal of another kind
+ * included, may come after the insert.
  */
-const REFUSALS: ReadonlyArray<string> = ["BadRequest", "NotFound", "Unauthorized", "Forbidden"];
+const refusedBeforeInsert = (error: { readonly _tag: string }) =>
+  error._tag === "Dokploy.ServerInputRefused" || error._tag === "Dokploy.ServerCreateRefused";
 
 const UPDATE = { action: "update" } as const;
 
@@ -872,22 +874,16 @@ export const ServerProvider = () =>
         if (Result.isSuccess(sent)) {
           made = sent.success;
         } else {
-          const refused = sent.failure;
-          // An answer of any kind means the handler has finished, so then
-          // the search by token is final.
+          const failure = sent.failure;
+          // Recorded before the search, which may fail: this request
+          // inserted nothing, and the next deploy searches again first.
+          const refused = refusedBeforeInsert(failure);
+          if (refused) yield* checkpoint({ ...attempt, refused: true });
           made = yield* findAttempt(yield* ServerApi.rows(), token);
           if (made === undefined) {
-            if (
-              refused._tag === "Dokploy.ServerInputRefused" ||
-              (refused._tag === "Dokploy.RequestFailed" && REFUSALS.includes(refused.reason))
-            ) {
-              yield* checkpoint({ ...attempt, refused: true });
-              return yield* refused;
-            }
-            return yield* new ServerCreateUnconfirmed({
-              fqn,
-              description: attemptDescription(token),
-            });
+            return yield* refused
+              ? Effect.fail(failure)
+              : new ServerCreateUnconfirmed({ fqn, description: attemptDescription(token) });
           }
         }
         current = { ...attempt, serverId: made.serverId, name: made.name };

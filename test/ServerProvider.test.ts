@@ -24,6 +24,7 @@ import {
   type Intercept,
 } from "./fakeServer.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
+import { ok } from "./recordingDokploy.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
 // The Server provider driven by the Alchemy engine, against a fake Dokploy
@@ -400,19 +401,78 @@ describe("Server create, update and destroy", () => {
     }),
   );
 
-  test.provider("sends the create again only after Dokploy refused it", (stack) =>
+  for (const [title, status, message, expected] of [
+    [
+      "the server limit",
+      400,
+      "You cannot create more servers",
+      { _tag: "Dokploy.ServerCreateRefused", reason: "limit" },
+    ],
+    [
+      "a missing key",
+      404,
+      "SSH Key not found",
+      { _tag: "Dokploy.ServerCreateRefused", reason: "sshKey" },
+    ],
+    ["its fields", 400, "Input validation failed", { _tag: "Dokploy.ServerInputRefused" }],
+  ] as const) {
+    test.provider(
+      `sends the create again after Dokploy refused ${title} before the insert`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          once("server.create", () => refusal("server.create", status, message));
+          const error = yield* Effect.flip(stack.deploy(declare()));
+          expect(error).toMatchObject(expected);
+          const server = yield* stack.deploy(declare());
+          expect(server.serverId).toBe("server1");
+          const [first, second] = fake.bodies("server.create");
+          expect(second.description).toBe(first.description);
+          expect([...fake.servers.keys()]).toEqual(["server1"]);
+        }),
+    );
+  }
+
+  test.provider("records a refusal before the search for the token, which may fail", (stack) =>
     Effect.gen(function* () {
       reset();
-      once("server.create", () => refusal("server.create", 400, "You cannot create more servers"));
+      once("server.create", () => {
+        // The listing after it answers something that is not a list.
+        once("server.all", () => ok("down"));
+        return refusal("server.create", 400, "You cannot create more servers");
+      });
       const error = yield* Effect.flip(stack.deploy(declare()));
-      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason: "BadRequest" });
+      expect(error).toMatchObject({ _tag: "Dokploy.UnexpectedResponse", operation: "server.all" });
+      expect((yield* recorded(stack))!.attr).toMatchObject({ refused: true });
       const server = yield* stack.deploy(declare());
       expect(server.serverId).toBe("server1");
-      const [first, second] = fake.bodies("server.create");
-      expect(second.description).toBe(first.description);
-      expect([...fake.servers.keys()]).toEqual(["server1"]);
+      expect(fake.count("server.create")).toBe(2);
     }),
   );
+
+  const unauthorized = (message: string) => {
+    const data = { code: "UNAUTHORIZED", httpStatus: 401, path: "server.create" };
+    return { status: 401, body: { message, code: "UNAUTHORIZED", data } };
+  };
+  for (const [title, reply] of [
+    ["an error the router wraps", refusal("server.create", 400, "Error creating the server")],
+    [
+      "a refusal of the key's organization",
+      unauthorized("You are not authorized to use this SSH key"),
+    ],
+  ] as const) {
+    test.provider(`sends no second create after ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        once("server.create", () => reply);
+        for (let deploy = 0; deploy < 2; deploy++) {
+          const error = yield* Effect.flip(stack.deploy(declare()));
+          expect(error).toMatchObject({ _tag: "Dokploy.ServerCreateUnconfirmed" });
+        }
+        expect(fake.count("server.create")).toBe(1);
+      }),
+    );
+  }
 
   test.provider("refuses a late row holding its token after it registered one", (stack) =>
     Effect.gen(function* () {
