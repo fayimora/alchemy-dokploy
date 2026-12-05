@@ -19,6 +19,7 @@ import {
   HOST,
   hostDaemon,
   serverDaemon,
+  serviceBody,
   TRAEFIK,
   type Asked,
   type Daemon,
@@ -4174,6 +4175,35 @@ describe("Application on a remote server", () => {
       expect(written(fake.calls)).toEqual({ "application.delete": 1 });
       expect(elsewhere(fake.asked)).toEqual([]);
     }),
+  );
+
+  it.effect(
+    "takes no proof from a listing of another service unless the node is listed before and after it",
+    () =>
+      Effect.gen(function* () {
+        // The row is gone, and the server runs only another application's service.
+        const server = remoteDaemon();
+        clear(server);
+        server.objects["othersvc0000"] = serviceBody("othersvc0000000000000000", "other-app", "a9");
+        server.services.push({ ID: "othersvc0000", Name: "other-app" });
+        // Every node read before a listing fails, and every one after it answers.
+        const flapping = Array.from({ length: 200 }, (_, index) =>
+          index % 2 === 0 ? undefined : [NODE],
+        );
+        Object.assign(server, { cluster: flapping });
+        const fake = remoteDokploy(detail({ serverId: SERVER }), server, {
+          "application.one": notFound("application.one", "Service not found"),
+        });
+        expect(yield* destroyTimed(remoteOutput, fake)).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed" },
+        });
+        // Listed both times, the same listing proves it.
+        Object.assign(server, { cluster: [] });
+        expect(yield* destroyTimed(remoteOutput, fake)).toMatchObject({ _tag: "Success" });
+        expect(written(fake.calls)).toEqual({});
+        expect(elsewhere(fake.asked)).toEqual([]);
+      }),
   );
 
   it.effect("proves the service gone when the row vanishes during the drain", () =>

@@ -1343,12 +1343,40 @@ const loneServiceGone = (appName: string, placement: ServerPlacement) =>
   ).pipe(Effect.map((gone) => gone === true));
 
 /**
+ * The bracketed proof that the service `appName` is gone from a remote
+ * server whose service listing holds another service, since another
+ * machine at the server's address would have services of its own. Within
+ * {@link bracketed}, the reads are made again: the name inspects as
+ * nothing or as its image, no task is listed, the listing has no entry for
+ * the name, and another service in it inspects as itself.
+ */
+const listedServiceGone = (appName: string, placement: ServerPlacement) =>
+  bracketed(
+    placement,
+    Effect.gen(function* () {
+      const byName = yield* inspect(appName, placement);
+      const listed = yield* tasks(appName, placement);
+      const listing = yield* listServices(placement);
+      const other = listing.find((line) => line.Name !== appName);
+      if (other === undefined || listing.some((line) => line.Name === appName)) return false;
+      const inspected = yield* inspect(other.ID, placement);
+      return (
+        (byName.kind === "nothing" || byName.kind === "image") &&
+        listed.length === 0 &&
+        inspected.kind === "service" &&
+        inspected.name === other.Name &&
+        inspected.service.id.startsWith(other.ID)
+      );
+    }),
+  ).pipe(Effect.map((gone) => gone === true));
+
+/**
  * Whether a service listing with no entry for `appName` came from a Docker
  * that answered. On the Dokploy host the panel's own service `dokploy` is
- * in every such listing. A remote server runs no panel, so there another
- * service in the listing must inspect as itself, and the server must still
- * list its recorded node, since another machine at its address would have
- * services of its own. An empty listing needs {@link loneServiceGone}.
+ * in every such listing. A remote server runs no panel, so there the
+ * absence is observed again between two reads of the recorded node:
+ * {@link listedServiceGone} when the listing holds another service,
+ * {@link loneServiceGone} when it is empty.
  */
 const listingWorked = (
   listing: ReadonlyArray<typeof ServiceLine.Type>,
@@ -1357,14 +1385,9 @@ const listingWorked = (
 ) =>
   Effect.gen(function* () {
     if (placement._tag === "Local") return listing.some((line) => line.Name === "dokploy");
-    const other = listing.find((line) => line.Name !== appName);
-    if (other === undefined) return yield* loneServiceGone(appName, placement);
-    const inspected = yield* inspect(other.ID, placement);
-    const itself =
-      inspected.kind === "service" &&
-      inspected.name === other.Name &&
-      inspected.service.id.startsWith(other.ID);
-    return itself && (yield* nodeListed(placement));
+    return listing.some((line) => line.Name !== appName)
+      ? yield* listedServiceGone(appName, placement)
+      : yield* loneServiceGone(appName, placement);
   });
 
 /**
