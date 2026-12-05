@@ -9,6 +9,7 @@ import { Stage } from "alchemy/Stage";
 import { Data, Effect, Result } from "effect";
 import * as ServerApi from "./api/server.ts";
 import * as SshKeyApi from "./api/sshKey.ts";
+import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import { ObjectGone } from "./internal/Gone.ts";
 import type { Owner } from "./internal/ProjectMarker.ts";
 import { requireFullView } from "./internal/References.ts";
@@ -151,8 +152,16 @@ export type Server = Resource<
  *   sshKeyId: key.sshKeyId,
  * });
  * ```
+ *
+ * While some props wait on another resource, the plan does not check
+ * them, so the declaration does: an `sshKeyId` known by then that is not a
+ * Dokploy id makes it die with `ServerInvalidProps` before the plan can
+ * record it. One that is itself known only during the deploy is checked
+ * then, after the plan recorded it.
  */
-export const Server = Resource<Server>(TYPE);
+export const Server = guardDeclaration(Resource<Server>(TYPE), (props) =>
+  isRecord(props) && isResolved(props.sshKeyId) ? checkKeyId(props.sshKeyId) : Effect.void,
+);
 
 /** A prop is invalid or not supported. Nothing was sent. */
 export class ServerInvalidProps extends Data.TaggedError("Dokploy.ServerInvalidProps")<{
@@ -375,6 +384,17 @@ const BLANK = /\s/;
 /** What a Dokploy id looks like: a nanoid, `[A-Za-z0-9_-]`, 21 characters by default. */
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
+/** Fail unless `value` is a Dokploy id. The value is never repeated: a wrong wiring could pass key material. */
+const checkKeyId = (value: unknown): Effect.Effect<string, ServerInvalidProps> =>
+  typeof value === "string" && ID.test(value)
+    ? Effect.succeed(value)
+    : Effect.fail(
+        invalid(
+          "sshKeyId",
+          "must be a Dokploy SSH key id: 1 to 64 letters, digits, _ or -. Pass the sshKeyId attribute of a Dokploy.SshKey.",
+        ),
+      );
+
 /** Check the props and fill in the defaults. Nothing is read or written. */
 const checkProps = Effect.fn(function* (props: unknown) {
   if (!isRecord(props)) return yield* invalid("props", "must be an object.");
@@ -388,13 +408,7 @@ const checkProps = Effect.fn(function* (props: unknown) {
   if (!isText(ipAddress) || BLANK.test(ipAddress) || ipAddress.length > 253) {
     return yield* invalid("ipAddress", "must be an address or host name, without blanks.");
   }
-  // The value is never repeated: a wrong wiring could pass key material.
-  if (typeof sshKeyId !== "string" || !ID.test(sshKeyId)) {
-    return yield* invalid(
-      "sshKeyId",
-      "must be a Dokploy SSH key id: 1 to 64 letters, digits, _ or -. Pass the sshKeyId attribute of a Dokploy.SshKey.",
-    );
-  }
+  yield* checkKeyId(sshKeyId);
   if (
     port !== undefined &&
     !(Number.isInteger(port) && (port as number) >= 1 && (port as number) <= 65_535)
@@ -418,7 +432,7 @@ const checkProps = Effect.fn(function* (props: unknown) {
   }
   return {
     ipAddress,
-    sshKeyId,
+    sshKeyId: sshKeyId as string,
     port: (port as number | undefined) ?? 22,
     username: (username as string | undefined) ?? "root",
     name: name as string | undefined,

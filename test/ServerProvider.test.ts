@@ -5,7 +5,7 @@ import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { ConfigProvider, Effect, Layer, Logger, References } from "effect";
+import { Cause, Config, ConfigProvider, Effect, Exit, Layer, Logger, References } from "effect";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
@@ -76,6 +76,17 @@ const recorded = (stack: ScratchStack) =>
     return (yield* state.get({ stack: stack.name, stage: stack.stage, fqn: "Edge" })) as unknown as
       | { readonly status: string; readonly attr: any }
       | undefined;
+  });
+
+/** Every state row of the stack, as JSON. */
+const stateText = (stack: ScratchStack) =>
+  Effect.gen(function* () {
+    const state = yield* yield* State.State;
+    const fqns = yield* state.list({ stack: stack.name, stage: stack.stage });
+    const rows = yield* Effect.forEach(fqns, (fqn) =>
+      state.get({ stack: stack.name, stage: stack.stage, fqn }),
+    );
+    return JSON.stringify(rows);
   });
 
 const TOKEN = /^alchemy-create-attempt\/v1\/[0-9a-f-]{36}$/;
@@ -673,6 +684,60 @@ describe("Server props", () => {
         }
         expect(fake.sent.filter((call) => /^(server|cluster)\./.test(call.procedure))).toEqual([]);
       }),
+  );
+});
+
+describe("Server declaration", () => {
+  const canary = "alchemy-test-server-key-canary-7d02";
+  const material = `-----BEGIN OPENSSH PRIVATE KEY-----\n${canary}\n-----END OPENSSH PRIVATE KEY-----\n`;
+
+  /** A server whose name is an output of a key this plan creates too. */
+  const deferred = (sshKeyId: unknown, form: "object" | "effect" | "yielded" = "object") =>
+    Effect.gen(function* () {
+      const upstream = yield* SshKey("Upstream", { name: "alchemy-test-upstream" });
+      const props = { name: upstream.name, ipAddress: ADDRESS, sshKeyId: sshKeyId as string };
+      if (form === "effect") return yield* Server("Edge", Effect.succeed(props) as never);
+      if (form === "yielded") return yield* (yield* Server)("Edge", props);
+      return yield* Server("Edge", props);
+    });
+
+  for (const [title, program] of [
+    ["a literal", deferred(material)],
+    ["a Config", deferred(Config.succeed(material))],
+    ["props given as an Effect", deferred(material, "effect")],
+    ["the constructor yielding Server gives", deferred(material, "yielded")],
+  ] as const) {
+    test.provider(
+      `refuses a malformed sshKeyId given as ${title} while the name waits on another resource`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const runs: ReadonlyArray<Effect.Effect<unknown, unknown>> = [
+            stack.plan(program),
+            stack.deploy(program),
+          ];
+          for (const run of runs) {
+            const exit: Exit.Exit<unknown, unknown> = yield* Effect.exit(run);
+            expect(Exit.isFailure(exit)).toBe(true);
+            const error = Cause.squash((exit as Exit.Failure<unknown, unknown>).cause) as any;
+            expect(error).toMatchObject({ _tag: "Dokploy.ServerInvalidProps", field: "sshKeyId" });
+            // Checked without printing what might hold the material.
+            expect((JSON.stringify(error) + String(error.message)).includes(canary)).toBe(false);
+          }
+          expect((yield* stateText(stack)).includes(canary)).toBe(false);
+          expect(
+            fake.sent.filter((call) => /^(server|cluster|sshKey)\./.test(call.procedure)),
+          ).toEqual([]);
+        }),
+    );
+  }
+
+  test.provider("plans a well-formed sshKeyId while the name waits on another resource", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const planned = yield* stack.plan(deferred("key1"));
+      expect(JSON.stringify(planned).includes("Edge")).toBe(true);
+    }),
   );
 });
 
