@@ -437,7 +437,7 @@ export class DomainRoutesLost extends Data.TaggedError("Dokploy.DomainRoutesLost
     const what = this.written
       ? `A domain write or delete of application ${this.applicationId} left the route file on server ${this.serverId} without the routes of ${hosts}.`
       : `The route file of application ${this.applicationId} on server ${this.serverId} lacks the routes of ${hosts}, so no domain write or delete was sent: Dokploy rewrites that file from what it reads.`;
-    return `${what} Dokploy reads that file over SSH and writes it back empty after a failed read. Save each of those domains again in the dashboard, or change it and deploy, to write its route back. Until then, or until it is removed or disabled, every retry of this domain fails naming it again.`;
+    return `${what} Dokploy reads that file over SSH and writes it back empty after a failed read. Save each of those domains again in the dashboard, or disable and re-enable it there, to write its route back; a deploy of one of them refuses while another still lacks its routes. Until then, or until it is removed or disabled, every retry of this domain fails naming it again.`;
   }
 }
 
