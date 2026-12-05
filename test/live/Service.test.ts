@@ -83,9 +83,12 @@ test.provider(
             projectId: first.result.project.projectId,
             environmentId: api.environmentId,
             marker: expect.stringMatching(/./),
+            serverId: null,
+            buildServerId: null,
           },
         ]);
-        expect(listed.bundles).toEqual([api.bundleHash]);
+        // Built on the Dokploy host, where the row runs.
+        expect(listed.bundles).toEqual([{ bundle: api.bundleHash, serverId: null }]);
         started = Date.now();
         yield* waitFor(host, `version:a-${suffix}`);
         yield* Effect.logInfo(`first answer through Traefik: ${seconds(started)} s`);
@@ -202,6 +205,7 @@ test.provider(
             appName: created.db.appName,
             environmentId: created.api.environmentId,
             volume: `${created.db.appName}-data`,
+            serverId: null,
           },
         ]);
         expect(created.db.externalPort).toBeNull();
