@@ -84,7 +84,8 @@ const notFound = (procedure: string, message: string) => refusal(procedure, 404,
 
 const props: DomainProps = { applicationId: "a1", host: "alchemy-test-a.invalid", port: 80 };
 
-const output: DomainAttributes = {
+/** What state records of the domain `d1`, but for where its route is. */
+const unplaced: DomainAttributes = {
   domainId: "d1",
   applicationId: "a1",
   host: "alchemy-test-a.invalid",
@@ -96,6 +97,9 @@ const output: DomainAttributes = {
   adopted: false,
   claimed: true,
 };
+
+/** What state records of `d1` with its route on the Dokploy host. */
+const output: DomainAttributes = { ...unplaced, panelRoute: true };
 
 const hookArgs = (
   news: object | undefined,
@@ -830,7 +834,7 @@ describe("Domain adoption", () => {
     Effect.gen(function* () {
       const lookup = Effect.flatMap(provider, (domain) => domain.lookup!({ domainId: "d1" }));
       expect(yield* lookup.pipe(provide(instance({ "domain.one": ok(row()) })))).toEqual({
-        ...output,
+        ...unplaced,
         adopted: false,
         claimed: false,
       });
@@ -1031,7 +1035,7 @@ describe("Domain on a remote server", () => {
   const OTHER = "alchemy-test-b.invalid";
   const remote = { applicationId: "a1", appName: APP, serverId: SERVER };
   const remoteOutput: DomainAttributes = {
-    ...output,
+    ...unplaced,
     routeFile: { serverId: SERVER, nodeId: NODE, appName: APP, uniqueConfigKey: 31 },
   };
 
@@ -1452,6 +1456,74 @@ describe("Domain on a remote server", () => {
     );
   });
 
+  describe("a domain written on the Dokploy host", () => {
+    const movedThere = (routes: Record<string, Route> = {}) =>
+      remoteInstance([routeFile(own)], {
+        "domain.one": ok(row()),
+        "domain.update": (body) => ok(row(body)),
+        "domain.delete": ok(row()),
+        ...routes,
+      });
+
+    it.effect.each([
+      ["recorded there", output],
+      ["from state that predates the record", unplaced],
+    ] as const)(
+      "deletes nothing once its application moved to a remote server, %s",
+      ([, recorded]) =>
+        Effect.gen(function* () {
+          const fake = movedThere();
+          const error = yield* Effect.flip(destroy(recorded).pipe(provide(fake)));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.DomainApplicationMoved",
+            serverId: null,
+            appName: APP,
+            live: SERVER,
+            written: false,
+          });
+          expect(error.message).toContain("the Dokploy host");
+          expect(fake.count("domain.delete")).toBe(0);
+          expect(fake.count("application.one")).toBe(1);
+          expect(fake.count("cluster.getNodes")).toBe(0);
+          expect(fake.count("application.readTraefikConfig")).toBe(0);
+        }),
+    );
+
+    it.effect("writes nothing, and reads nothing of the server, once its application moved", () =>
+      Effect.gen(function* () {
+        const fake = movedThere();
+        const error = yield* Effect.flip(
+          reconcile({ ...props, port: 8080 }, output).pipe(provide(fake, updating(output))),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DomainApplicationMoved",
+          serverId: null,
+          live: SERVER,
+          written: false,
+        });
+        expect(fake.count("domain.update")).toBe(0);
+        expect(fake.count("server.one")).toBe(0);
+        expect(fake.count("cluster.getNodes")).toBe(0);
+      }),
+    );
+
+    it.effect("records the Dokploy host for state that predates the record, on a write", () =>
+      Effect.gen(function* () {
+        const fake = instance({
+          "domain.one": ok(row()),
+          "domain.byApplicationId": ok([]),
+          "domain.update": (body) => ok(row(body)),
+          "domain.delete": ok(row()),
+        });
+        const updated = yield* reconcile({ ...props, port: 8080 }, unplaced).pipe(provide(fake));
+        expect(updated).toEqual({ ...output, port: 8080 });
+        yield* destroy(unplaced).pipe(provide(fake));
+        expect(fake.count("domain.delete")).toBe(1);
+        expect(fake.count("application.one")).toBe(2);
+      }),
+    );
+  });
+
   it.effect.each([
     ["the Dokploy host", null],
     ["another server", "srv-2"],
@@ -1803,10 +1875,13 @@ describe("Domain on a remote server", () => {
         });
         const error = yield* Effect.flip(destroy(remoteOutput).pipe(provide(fake)));
         expect(error).toMatchObject({
-          _tag: "Dokploy.DomainRouteRemovalUnconfirmed",
-          reason: "moved",
+          _tag: "Dokploy.DomainApplicationMoved",
+          serverId: SERVER,
+          live: "srv-2",
+          written: false,
         });
         expect(fake.count("domain.delete")).toBe(0);
+        expect(fake.count("application.readTraefikConfig")).toBe(0);
       }),
     );
   });
