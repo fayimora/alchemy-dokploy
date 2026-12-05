@@ -1425,6 +1425,53 @@ describe("Domain on a remote server", () => {
       }),
     );
 
+    it.effect("deletes two domains of the application run together, and both succeed", () =>
+      Effect.gen(function* () {
+        const domains = new Map([
+          ["d1", own],
+          ["d2", sibling],
+        ]);
+        const rows = () =>
+          [...domains].map(([domainId, { key, host }]) => ({
+            domainId,
+            host,
+            path: "/",
+            uniqueConfigKey: key,
+            enabled: true,
+            https: false,
+          }));
+        // Each answer waits a turn, so that the two deletes interleave
+        // wherever nothing holds them apart.
+        const later = (reply: () => Reply) => Effect.yieldNow.pipe(Effect.map(reply));
+        const fake = remoteInstance([], {
+          "application.readTraefikConfig": () =>
+            later(() => {
+              const left = [...domains.values()];
+              return left.length === 0
+                ? ok(null)
+                : { ...ok(JSON.stringify(routeFile(...left))), contentType: "application/json" };
+            }),
+          "domain.byApplicationId": () => later(() => ok(rows())),
+          "domain.delete": (body) =>
+            later(() => {
+              domains.delete(body.domainId);
+              return ok(row({ domainId: body.domainId }));
+            }),
+        });
+        const second: DomainAttributes = {
+          ...remoteOutput,
+          domainId: "d2",
+          host: OTHER,
+          routeFile: { ...remoteOutput.routeFile!, uniqueConfigKey: 32 },
+        };
+        yield* Effect.all([destroy(remoteOutput), destroy(second)], {
+          concurrency: "unbounded",
+        }).pipe(provide(fake));
+        expect(fake.count("domain.delete")).toBe(2);
+        expect(domains.size).toBe(0);
+      }),
+    );
+
     it.effect("fails a delete that drops another domain's route, and every retry after it", () =>
       Effect.gen(function* () {
         let deleted = false;
