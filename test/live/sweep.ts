@@ -7,6 +7,7 @@ import * as NetworkApi from "../../src/api/network.ts";
 import { decodeResponse, query, whenNotFound } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import { served } from "../../src/internal/CertificateChain.ts";
+import { servedHosts } from "../../src/internal/CertificateCoverage.ts";
 import {
   createLedger,
   type LedgerTarget,
@@ -194,9 +195,9 @@ const testNetworks = (remote: RemoteLookup) =>
  * place each on the Dokploy host or the remote test server as
  * {@link placementOf} decides with `remote`, and fail with {@link RowMoved}
  * on a row a fixture ledger of `target` in `dir` recorded on another
- * server. Then check the server of each test certificate the same way,
- * since its delete removes its files on that server, and list the test
- * networks (see {@link testNetworks}).
+ * server. Then check the server of each test certificate the removal
+ * would select now, the same way, since its delete removes its files on
+ * that server, and list the test networks (see {@link testNetworks}).
  */
 export const planSweep = (
   projects: ReadonlyArray<{ readonly projectId: string }>,
@@ -242,8 +243,11 @@ export const planSweep = (
         });
       }
     }
-    // With no served host, every certificate a test made is selected.
-    const certificates = (yield* served()).filter((row) => isTestCertificate(row, []));
+    // Only what the removal would select now, with the same routed hosts
+    // excluded. A certificate that becomes free once the test projects'
+    // routes are gone is not in the plan, so the next sweep checks it first.
+    const hosts = yield* servedHosts();
+    const certificates = (yield* served()).filter((row) => isTestCertificate(row, hosts));
     yield* Effect.forEach(certificates, (row) =>
       placementOf(`certificate ${row.name} (${row.certificateId})`, row.serverId, remote),
     );

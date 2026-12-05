@@ -27,6 +27,7 @@ import {
   removeApplication,
 } from "./live/ledger.ts";
 import { planSweep, sweepWorkloads } from "./live/sweep.ts";
+import { selfSigned } from "./live/tls.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
 
 // The fixture ledgers of the live tests and the cleanup that removes what
@@ -106,12 +107,17 @@ const TRAEFIK = { containerId: "e0e0e0e0e0e0", name: "dokploy-traefik", state: "
 const COMPOSE_NAME = "alchemy-test-stack-k7q2xz";
 
 /** A certificate row as `certificates.all` lists it, with no chain to read. */
-const certificate = (certificateId: string, name: string, serverId: string | null) => ({
+const certificate = (
+  certificateId: string,
+  name: string,
+  serverId: string | null,
+  certificateData = "",
+) => ({
   certificateId,
   name,
   certificatePath: certificateId,
   serverId,
-  certificateData: "",
+  certificateData,
 });
 
 const fakeInstance = () => {
@@ -178,6 +184,8 @@ const fakeInstance = () => {
     /** Network rows by the server `network.all` lists them for, `null` for the Dokploy host. */
     networks: new Map<string | null, Array<Record<string, unknown>>>(),
     certificates: [] as Array<ReturnType<typeof certificate>>,
+    /** The panel's own host, which Traefik routes. */
+    panelHost: null as string | null,
   };
   const volumesOf = (serverId: string | null | undefined) =>
     serverId === null || serverId === undefined
@@ -318,6 +326,8 @@ const fakeInstance = () => {
       return ok({ networkId: body.networkId });
     },
     "certificates.all": () => ok(state.certificates),
+    "settings.getWebServerSettings": () => ok({ id: "instance-1", host: state.panelHost }),
+    "server.all": () => ok([]),
     "deployment.queueList": () => state.queue(),
     "docker.getConfig": (_body, url) => {
       state.readServers.push(url.searchParams.get("serverId"));
@@ -1134,6 +1144,26 @@ describe("the writes of the sweep and the ledger cleanup", () => {
       expect(Exit.isFailure(exit)).toBe(true);
       expect(String(exit)).toContain(`now builds on server ${SERVER}`);
       expect(readFileSync(ledger.path, "utf8")).toBe(before);
+    }),
+  );
+
+  it.live("checks only the certificates the removal would select", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.panelHost = "panel.example.invalid";
+      // A test-named certificate on another server serves the panel's host,
+      // so the removal keeps it, and the plan need not check its server.
+      fake.state.certificates = [
+        certificate(
+          "cert-1",
+          "alchemy-test-cert-a",
+          "srv-9",
+          selfSigned(["panel.example.invalid"]).certificate,
+        ),
+        certificate("cert-2", "alchemy-test-cert-b", null),
+      ];
+      const plan = yield* run(fake, planSweep(projects, remote, { dir: sweepDir(), target }));
+      expect([...plan.certificates]).toEqual(["cert-2"]);
     }),
   );
 
