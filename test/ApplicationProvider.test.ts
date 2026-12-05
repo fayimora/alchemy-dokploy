@@ -4470,6 +4470,26 @@ describe("Application on a remote server", () => {
     }),
   );
 
+  it.live("notes an earlier intent for another node that found no app, and creates", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ serverId: SERVER, ports: [] }), remoteDaemon(), {
+        ...emptyEnvironment,
+        "application.create": ok(detail({ serverId: SERVER, ports: [] })),
+      });
+      const { notes, session } = noteTaker();
+      yield* Effect.flip(
+        reconcile(
+          undefined,
+          { ...remoteProps, rollout: { queueTimeout: "10 millis", timeout: "10 millis" } },
+          session,
+        ).pipe(provide(fake, intentRow("node-old"))),
+      );
+      expect(written(fake.calls)).toMatchObject({ "application.create": 1 });
+      expect(notes).toEqual([expect.stringContaining("node node-old")]);
+      expect(notes[0]).toContain(`node ${NODE}`);
+    }),
+  );
+
   describe("a create whose answer is lost, recovered by a later process", () => {
     /**
      * Run a first process whose create on {@link SERVER} makes the app but

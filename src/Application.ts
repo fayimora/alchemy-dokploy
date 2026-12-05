@@ -3381,8 +3381,20 @@ export const ApplicationProvider = () =>
               nodeId: intent.nodeId,
             });
           }
+          // An earlier attempt whose create found no row made nothing, so
+          // its intent gives way to this one, on the machine the server
+          // names now.
+          const earlier = yield* recordedIntent(fqn, instanceId);
           if (!(yield* recordCreateIntent(fqn, TYPE, instanceId, intent))) {
             return yield* new ApplicationRepairNeedsDeploy({ serverId: intent.serverId });
+          }
+          if (
+            earlier !== undefined &&
+            (earlier.serverId !== intent.serverId || earlier.nodeId !== intent.nodeId)
+          ) {
+            yield* session.note(
+              `Replaced an earlier create intent for server ${earlier.serverId} with node ${earlier.nodeId}: no application of it was found, so the create goes to server ${intent.serverId} with node ${intent.nodeId}.`,
+            );
           }
         }
         yield* target.assertWritable;
