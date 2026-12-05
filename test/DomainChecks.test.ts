@@ -1440,6 +1440,48 @@ describe("Domain on a remote server", () => {
     }),
   );
 
+  it.effect(
+    "claims an adopted domain with its route file, so a dashboard edit is written back",
+    () =>
+      Effect.gen(function* () {
+        const declared = { ...props, domainId: "d1" };
+        const candidate = { ...output, adopted: true, claimed: false };
+        const claiming = remoteInstance([], { "domain.one": ok(row()) });
+        const claimed = yield* reconcile(declared, candidate).pipe(provide(claiming));
+        expect(claimed).toEqual({ ...remoteOutput, adopted: true });
+        expect(claiming.count("domain.update")).toBe(0);
+        expect(claiming.count("application.readTraefikConfig")).toBe(0);
+        // The dashboard moves it to port 8080. Drift repair writes nothing.
+        const drifted = row({ port: 8080 });
+        const rows = { Res: attemptRow("Dokploy.Domain", { status: "created", attr: claimed }) };
+        const repair = remoteInstance([routeFile(own)], {
+          "domain.one": ok(drifted),
+          "domain.update": (body) => ok(row(body)),
+        });
+        expect(
+          yield* Effect.flip(
+            reconcile(declared, { ...claimed, port: 8080 }).pipe(provide(repair, rows)),
+          ),
+        ).toMatchObject({ _tag: "Dokploy.DomainRepairNeedsDeploy" });
+        expect(repair.count("domain.update")).toBe(0);
+        // The ordinary deploy plans the write, makes it and confirms the route.
+        const plan = remoteInstance([], { "domain.one": ok(drifted) });
+        expect(yield* diff(declared, claimed).pipe(provide(plan, rows))).toEqual({
+          action: "update",
+        });
+        const deploy = remoteInstance([routeFile({ ...own, port: 8080 }), routeFile(own)], {
+          "domain.one": ok(drifted),
+          "domain.update": (body) => ok(row(body)),
+        });
+        const written = yield* reconcile(declared, claimed).pipe(
+          provide(deploy, updating(claimed)),
+        );
+        expect(written).toEqual({ ...remoteOutput, adopted: true });
+        expect(deploy.count("domain.update")).toBe(1);
+        expect(deploy.count("application.readTraefikConfig")).toBe(2);
+      }),
+  );
+
   it.effect("refuses drift repair, and the next deploy plans the write", () =>
     Effect.gen(function* () {
       // The dashboard moved the domain to port 8080; drift repair hands

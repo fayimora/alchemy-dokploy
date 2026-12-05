@@ -1228,7 +1228,18 @@ export const DomainProvider = () =>
             if (holder !== undefined) {
               return yield* new DomainManagedElsewhere({ domainId: live.domainId, fqn: holder });
             }
-            return toAttributes(live, { ...observed, adopted: output.adopted });
+            // On a remote server the claim records where the route is, on
+            // a server and node it checked, so every later deploy compares
+            // the live row and checks the route there.
+            const { application, placement } = yield* placeApplication(
+              applicationId,
+              undefined,
+              live.host,
+            );
+            return {
+              ...toAttributes(live, { ...observed, adopted: output.adopted }),
+              ...routeFileOf(application, placement, live),
+            };
           }
           // A new certificate revision alone sends the same values again:
           // that rewrite is what makes Traefik load the new chain.
