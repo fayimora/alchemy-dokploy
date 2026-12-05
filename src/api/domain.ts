@@ -46,6 +46,10 @@ export const DomainRow = Schema.Struct({
   certificateType: CertificateType,
   domainType: Schema.NullOr(Schema.Literals(["compose", "application", "preview"])),
   enabled: Schema.Boolean,
+  /** The number Dokploy names the domain's Traefik router and service with. */
+  uniqueConfigKey: Schema.optional(Schema.Number),
+  /** An entrypoint set in the dashboard, which takes the place of `web` and `websecure`. */
+  customEntrypoint: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type DomainRow = typeof DomainRow.Type;
 

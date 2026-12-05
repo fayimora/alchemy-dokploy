@@ -384,6 +384,8 @@ export const missingApplication = (applicationId: string) =>
  *   (`permission.ts:389-394`).
  * - 401 `You need to use a server to create an application`: router lines
  *   103-111.
+ * - 401 `You are not authorized to access this server`: router lines
+ *   120-128, for a `serverId` the key's member may not use.
  * - 409 `Application with this 'AppName' already exists`:
  *   `createApplication` checks the generated name
  *   (`packages/server/src/services/application.ts:61-67`) before its
@@ -407,6 +409,11 @@ const CREATE_REFUSALS = [
     "Unauthorized",
     /^You need to use a server to create an application$/,
     "Dokploy creates applications only on remote servers",
+  ],
+  [
+    "Unauthorized",
+    /^You are not authorized to access this server$/,
+    "the key's member may not use the server",
   ],
   [
     "Conflict",
@@ -433,30 +440,83 @@ export const createRefused = (error: { readonly _tag: string }): boolean =>
  * Create an application. Dokploy appends `-` and six characters to
  * `appName` (`application.create.json`); a missing environment is a 404
  * (`deploy/application.create.not-found.json`). The refusals of
- * {@link CREATE_REFUSALS} carry their description.
+ * {@link CREATE_REFUSALS} carry their description. With `serverId` the
+ * application runs on that remote server; the field is sent only then.
+ * Dokploy refuses a server the API key may not see with a 401 `You are not
+ * authorized to access this server`, after the checks above and before
+ * the insert.
  */
-export const create = (input: {
+export const create = ({
+  serverId,
+  ...input
+}: {
   readonly name: string;
   readonly appName: string;
   readonly environmentId: string;
   readonly description?: string | null;
+  readonly serverId?: string;
 }) =>
-  Dokploy.application.createApplication(input).pipe(
-    mutation(
-      "application.create",
-      ApplicationRow,
-      whenNotFound(
-        /^Environment not found$/,
-        () => new EnvironmentNotFound({ environmentId: input.environmentId }),
+  Dokploy.application
+    .createApplication(serverId === undefined ? input : { ...input, serverId })
+    .pipe(
+      mutation(
+        "application.create",
+        ApplicationRow,
+        whenNotFound(
+          /^Environment not found$/,
+          () => new EnvironmentNotFound({ environmentId: input.environmentId }),
+        ),
+        ...CREATE_REFUSALS.map(([tag, message, description]) =>
+          whenKnown(tag, message, description),
+        ),
       ),
-      ...CREATE_REFUSALS.map(([tag, message, description]) => whenKnown(tag, message, description)),
-    ),
-  );
+    );
 
 export const one = (applicationId: string) =>
   Dokploy.application
     .getApplication({ applicationId })
     .pipe(query("application.one", ApplicationDetail, missingApplication(applicationId)));
+
+/** Where an application runs: `serverId` is `null` on the Dokploy host. */
+export const ApplicationServer = Schema.Struct({
+  applicationId: Schema.String,
+  appName: Schema.String,
+  serverId: Schema.NullOr(Schema.String),
+});
+export type ApplicationServer = typeof ApplicationServer.Type;
+
+/** An application narrowed to its app name and server. */
+export const serverOf = (applicationId: string) =>
+  Dokploy.application
+    .getApplication({ applicationId })
+    .pipe(query("application.one", ApplicationServer, missingApplication(applicationId)));
+
+// Dokploy answers `null` for no route file, which the SDK reads as `{}`.
+const NoFile = Schema.Record(Schema.String, Schema.Never).pipe(
+  Schema.decodeTo(Schema.Null, {
+    decode: SchemaGetter.transform(() => null),
+    encode: SchemaGetter.transform(() => ({})),
+  }),
+);
+
+/**
+ * The text of the application's route file in Traefik's dynamic
+ * directory, or `null`. On a remote server Dokploy reads the file over
+ * SSH and answers `null` for a missing file and for any SSH error alike,
+ * so `null` proves nothing (`R/application.ts:930-947`,
+ * `readRemoteConfig` in `P/utils/traefik/application.ts`,
+ * `remote/main/application.readTraefikConfig.cut-one.json`).
+ */
+export const readTraefikConfig = (applicationId: string) =>
+  Dokploy.application
+    .readApplicationTraefikConfig({ applicationId })
+    .pipe(
+      query(
+        "application.readTraefikConfig",
+        Schema.Union([Schema.String, NoFile]),
+        missingApplication(applicationId),
+      ),
+    );
 
 /** An application narrowed to what a generated Service checks; see {@link ServiceDetail}. */
 export const serviceDetail = (applicationId: string) =>

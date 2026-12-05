@@ -260,6 +260,78 @@ describe("application", () => {
     }),
   );
 
+  it.effect("sends serverId on create only for a server", () =>
+    Effect.gen(function* () {
+      const fake = fakeDokploy({
+        "application.create": withBody("application.create", (body) => {
+          body.appName = "n-x1y2z3";
+        }),
+      });
+      const input = { name: "n", appName: "n", environmentId: "e" };
+      yield* ApplicationApi.create(input).pipe(Effect.provide(fake.layer));
+      yield* ApplicationApi.create({ ...input, serverId: "srv-1" }).pipe(
+        Effect.provide(fake.layer),
+      );
+      expect(fake.bodies["application.create"]).toEqual([input, { ...input, serverId: "srv-1" }]);
+    }),
+  );
+
+  it.effect("reads a server the key may not use as a refused create", () =>
+    Effect.gen(function* () {
+      const message = "You are not authorized to access this server";
+      const code = "UNAUTHORIZED";
+      const error = yield* failAgainst(
+        "application.create",
+        {
+          status: 401,
+          body: { message, code, data: { code, httpStatus: 401, path: "application.create" } },
+        },
+        ApplicationApi.create({ name: "n", appName: "n", environmentId: "e", serverId: "srv-1" }),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        reason: "Unauthorized",
+        description: "the key's member may not use the server",
+      });
+      expect(ApplicationApi.createRefused(error)).toBe(true);
+    }),
+  );
+
+  it.effect("reads the route file as text, and Dokploy's null as null", () =>
+    Effect.gen(function* () {
+      const read = ApplicationApi.readTraefikConfig("a1");
+      const text = "http:\n  routers: {}\n";
+      // Dokploy sends the file as a JSON string (`remote/main/application.readTraefikConfig.up-one.json`).
+      expect(
+        yield* against(
+          "application.readTraefikConfig",
+          { status: 200, body: JSON.stringify(text), contentType: "application/json" },
+          read,
+        ),
+      ).toBe(text);
+      expect(
+        yield* against("application.readTraefikConfig", { status: 200, body: null }, read),
+      ).toBe(null);
+    }),
+  );
+
+  it.effect("reads where an application runs", () =>
+    Effect.gen(function* () {
+      const where = yield* against(
+        "application.one",
+        applicationReply((body) => {
+          body.serverId = "srv-1";
+        }),
+        ApplicationApi.serverOf("a1"),
+      );
+      expect(where).toEqual({
+        applicationId: expect.any(String),
+        appName: expect.any(String),
+        serverId: "srv-1",
+      });
+    }),
+  );
+
   it.effect("reads a missing environment on create as EnvironmentNotFound", () =>
     Effect.gen(function* () {
       const error = yield* failAgainst(

@@ -42,7 +42,7 @@ application.deploy	POST	deployApplication	action	yes	Fetch/build and roll out. `
 application.cleanQueues	POST	cleanApplicationQueues	action	yes	Drop waiting work. `apps/dokploy/server/api/routers/application.ts:924`	missing
 application.clearDeployments	POST	clearApplicationDeployments	internal	yes	Historical log housekeeping. `apps/dokploy/server/api/routers/application.ts:932`	missing
 application.killBuild	POST	killApplicationBuild	action	yes	Signal active build process. `apps/dokploy/server/api/routers/application.ts:948`	missing
-application.readTraefikConfig	GET	readApplicationTraefikConfig	resource-lifecycle	yes	Read app config file. `apps/dokploy/server/api/routers/application.ts:963`	missing
+application.readTraefikConfig	GET	readApplicationTraefikConfig	resource-lifecycle	yes	Read app config file. `apps/dokploy/server/api/routers/application.ts:963`	implemented
 application.dropDeployment	POST	dropApplicationDeployment	action	yes	Upload source and deploy, also sets sourceType. `apps/dokploy/server/api/routers/application.ts:982`	tested
 application.updateTraefikConfig	POST	updateApplicationTraefikConfig	resource-lifecycle	yes	Write app config file. `apps/dokploy/server/api/routers/application.ts:1041`	missing
 application.readAppMonitoring	GET	readApplicationAppMonitoring	internal	yes	Dashboard metrics. `apps/dokploy/server/api/routers/application.ts:1065`	missing

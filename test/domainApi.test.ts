@@ -41,6 +41,8 @@ describe("domain API", () => {
         certificateType: "none",
         domainType: "application",
         enabled: true,
+        uniqueConfigKey: 31,
+        customEntrypoint: null,
       });
       expect(fake.bodies("domain.create")).toEqual([
         {
