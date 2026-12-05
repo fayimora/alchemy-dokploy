@@ -189,7 +189,10 @@ interface Ledger {
 /** A ledger file a live test keeps up to date while its fixture builds. */
 export interface FixtureLedger {
   readonly path: string;
-  /** Add entries; the file is replaced at once when that changes it. */
+  /**
+   * Add entries; the file is replaced at once when that changes it. An
+   * application already listed as built elsewhere throws, adding nothing.
+   */
   readonly add: (entries: {
     readonly applications?: ReadonlyArray<LedgerApplication>;
     readonly databases?: ReadonlyArray<LedgerDatabase>;
@@ -216,6 +219,18 @@ export const createLedger = (dir: string, name: string, target: LedgerTarget): F
   let ledger: Ledger = { target, applications: [], databases: [], composes: [], bundles: [] };
   let written = JSON.stringify(ledger, null, 2);
   replaceFile(path, written);
+  // The images of an application are cleaned up only where its recorded
+  // entry says it builds, so an upload built anywhere else is refused.
+  const checkBuilds = (added: ReadonlyArray<LedgerApplication>) => {
+    for (const entry of added) {
+      const known = ledger.applications.find((row) => row.applicationId === entry.applicationId);
+      if (known !== undefined && buildServer(known) !== buildServer(entry)) {
+        throw new Error(
+          `The fixture ledger ${path} records application ${entry.applicationId} as built on ${where(buildServer(known))}, and it now builds on ${where(buildServer(entry))}, whose images the cleanup would not remove, so the upload is not recorded or sent.`,
+        );
+      }
+    }
+  };
   const newOnly = <A>(
     known: ReadonlyArray<A>,
     added: ReadonlyArray<A>,
@@ -234,6 +249,7 @@ export const createLedger = (dir: string, name: string, target: LedgerTarget): F
   return {
     path,
     add: (entries) => {
+      checkBuilds(entries.applications ?? []);
       ledger = {
         target,
         applications: newOnly(

@@ -1111,3 +1111,26 @@ describe("the sweep of the test projects", () => {
     }),
   );
 });
+
+describe("the writes of the sweep and the ledger cleanup", () => {
+  const sweepDir = () => mkdtempSync(join(tmpdir(), "ledger-"));
+
+  it.live("refuses to record an upload built elsewhere than the application's first", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const dir = sweepDir();
+      const ledger = createLedger(dir, "service-1", target);
+      yield* run(fake, recordUpload(ledger, "app1", yield* upload(BUNDLE)));
+      // Uploading again from the same place records nothing new.
+      yield* run(fake, recordUpload(ledger, "app1", yield* upload(BUNDLE)));
+      const before = readFileSync(ledger.path, "utf8");
+      fake.state.rows.get("app1")!.serverId = SERVER;
+      const exit = yield* Effect.exit(
+        run(fake, recordUpload(ledger, "app1", yield* upload("d".repeat(64)))),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(String(exit)).toContain(`now builds on server ${SERVER}`);
+      expect(readFileSync(ledger.path, "utf8")).toBe(before);
+    }),
+  );
+});
