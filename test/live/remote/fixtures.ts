@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { Effect, Exit, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -10,6 +11,8 @@ import {
   noteProjectCreate,
   recordApplicationCreate,
   recordCreate,
+  recordRemove,
+  removedDatabase,
   type RemoteServer,
 } from "../ledger.ts";
 
@@ -37,12 +40,14 @@ const ENGINES: ReadonlyArray<DatabaseApi.Engine> = [
 /**
  * Run `body` with each application and database it creates recorded in a
  * fixture ledger as its create answers, before its first deploy: id, app
- * name and environment, the server it runs on and, for an application, its
- * project and that server's node. Then destroy the stack, whatever `body`
- * did, and clean up the ledger, which reads each row where it was recorded,
- * on that node, and lets it go only once its service is shown gone there,
- * with a database's data volume. A ledger that is not cleaned up stays for
- * the next sweep.
+ * name and environment, the server it runs on and that server's node, and,
+ * for an application, its project. Before a database's remove is sent, its
+ * own service using its data volume is recorded too (`recordRemove`), and
+ * only that record lets the cleanup remove the volume. Then destroy the
+ * stack, whatever `body` did, and clean up the ledger, which reads each
+ * row where it was recorded, on that node, and lets it go only once its
+ * service is shown gone there, with a database's data volume. A ledger
+ * that is not cleaned up stays for the next sweep.
  */
 export const withLedger = <A, E, R, E2, R2>(
   name: string,
@@ -54,18 +59,26 @@ export const withLedger = <A, E, R, E2, R2>(
     const open = yield* openLedger(`${name}-${randomUUID().slice(0, 8)}`);
     const projects = new Map<string, string>();
     const nodes = new Map([[remote.serverId, remote.nodeId]]);
+    // Reads made before a remove use the fetch outside `recording`.
+    const context = yield* Effect.context<Dokploy.DokployOpContext>();
     const recording = <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) =>
       effect.pipe(
         Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
           const url = input instanceof Request ? input.url : String(input);
           const procedure = new URL(url).pathname.split("/").at(-1) ?? "";
+          const removed = removedDatabase(procedure, init);
+          if (removed !== undefined) {
+            await Effect.runPromiseWith(context)(
+              recordRemove(open, removed.databaseId, Effect.succeed(remote)),
+            );
+          }
           const response = await globalThis.fetch(input, init);
           if (procedure === "project.create") await noteProjectCreate(projects, response);
           if (procedure === "application.create") {
             await recordApplicationCreate(open, projects, nodes, response);
           }
           const engine = ENGINES.find((item) => procedure === `${item}.create`);
-          if (engine !== undefined) await recordCreate(open, engine, response);
+          if (engine !== undefined) await recordCreate(open, engine, response, nodes);
           return response;
         }),
       );

@@ -329,6 +329,7 @@ export const sweepWorkloads = (
           environmentId: row.environmentId,
           volume: `${row.appName}-data`,
           serverId: row.serverId,
+          ...(placement._tag === "Server" ? { nodeId: placement.nodeId } : {}),
         },
         placement,
       }));
@@ -341,16 +342,20 @@ export const sweepWorkloads = (
         },
         placement,
       }));
+      const kept = (cause: string) =>
+        Effect.fail(new LedgerCleanupFailed({ path: ledger.path, cause }));
       ledger.add({
         databases: databases.map(({ entry }) => entry),
         composes: composes.map(({ entry }) => entry),
       });
       yield* Effect.forEach(databases, ({ entry, placement }) =>
-        removeSweptDatabase(entry, placement),
+        removeSweptDatabase(ledger, entry, placement),
       ).pipe(
-        Effect.catchTag("RemoteVolumeListEmpty", (error) =>
-          Effect.fail(new LedgerCleanupFailed({ path: ledger.path, cause: error.message })),
-        ),
+        Effect.catchTags({
+          RemoteVolumeListEmpty: (error) => kept(error.message),
+          RemoteNodeUnverified: (error) => kept(error.message),
+          VolumeOwnerUnrecorded: (error) => kept(error.message),
+        }),
       );
       yield* Effect.forEach(composes, ({ entry, placement }) =>
         removeSweptCompose(entry, placement),

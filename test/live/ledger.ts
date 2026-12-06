@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { unzipFiles } from "alchemy/Util/zip";
-import { Data, Duration, Effect, Schedule, Schema } from "effect";
+import { Data, Duration, Effect, Option, Schedule, Schema } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
@@ -72,6 +72,14 @@ export interface LedgerDatabase {
   readonly volume: string;
   /** The server it runs on; `null` or left out for the Dokploy host. */
   readonly serverId?: string | null;
+  /** The Swarm node of its server when it was recorded; read and removed only while that node runs it. */
+  readonly nodeId?: string;
+  /**
+   * The full id of the database's own Swarm service, seen mounting
+   * `volume` before a remove was sent. Only then is the volume removed: a
+   * name alone could be a volume made again since, or another's.
+   */
+  readonly volumeUser?: string;
 }
 
 /** A Compose recorded before its delete, so that its containers are shown gone even after the row is. */
@@ -301,6 +309,10 @@ export interface FixtureLedger {
     readonly composes?: ReadonlyArray<LedgerCompose>;
     readonly bundles?: ReadonlyArray<LedgerBundle>;
   }) => void;
+  /** The database entry of `databaseId`, if one is listed. */
+  readonly database: (databaseId: string) => LedgerDatabase | undefined;
+  /** Record that the database's own service `serviceId` was seen mounting its volume. */
+  readonly noteVolumeUser: (databaseId: string, serviceId: string) => void;
 }
 
 /** Replace the file at `path` with `text`, mode 0600, so a kill leaves the old file or the new one. */
@@ -348,8 +360,19 @@ export const createLedger = (dir: string, name: string, target: LedgerTarget): F
       }),
     ];
   };
+  const write = () => {
+    const text = JSON.stringify(ledger, null, 2);
+    if (text === written) return;
+    replaceFile(path, text);
+    written = text;
+  };
   return {
     path,
+    database: (databaseId) => ledger.databases.find((entry) => entry.databaseId === databaseId),
+    noteVolumeUser: (databaseId, serviceId) => {
+      ledger = { ...ledger, databases: withVolumeUser(ledger.databases, databaseId, serviceId) };
+      write();
+    },
     add: (entries) => {
       checkBuilds(entries.applications ?? []);
       ledger = {
@@ -367,13 +390,20 @@ export const createLedger = (dir: string, name: string, target: LedgerTarget): F
           (entry) => `${entry.bundle}@${entry.serverId}`,
         ),
       };
-      const text = JSON.stringify(ledger, null, 2);
-      if (text === written) return;
-      replaceFile(path, text);
-      written = text;
+      write();
     },
   };
 };
+
+/** `databases` with `serviceId` recorded as the volume user of `databaseId`. */
+const withVolumeUser = (
+  databases: ReadonlyArray<LedgerDatabase>,
+  databaseId: string,
+  serviceId: string,
+) =>
+  databases.map((entry) =>
+    entry.databaseId === databaseId ? { ...entry, volumeUser: serviceId } : entry,
+  );
 
 const LedgerFile = Schema.Struct({
   target: Schema.Struct({
@@ -404,6 +434,8 @@ const LedgerFile = Schema.Struct({
         environmentId: Schema.String,
         volume: Schema.String,
         serverId: Schema.optional(Schema.NullOr(Schema.String)),
+        nodeId: Schema.optional(Schema.String),
+        volumeUser: Schema.optional(Schema.String),
       }),
     ),
   ),
@@ -483,7 +515,7 @@ export const recordedPlacements = (dir: string, target: LedgerTarget) =>
         ...applications.map(
           (entry) => [entry.applicationId, entry.serverId, entry.nodeId] as const,
         ),
-        ...databases.map((entry) => [entry.databaseId, entry.serverId, undefined] as const),
+        ...databases.map((entry) => [entry.databaseId, entry.serverId, entry.nodeId] as const),
         ...composes.map((entry) => [entry.composeId, entry.serverId, undefined] as const),
       ]) {
         recorded.set(id, {
@@ -848,30 +880,188 @@ const stillTheFixturesDatabase = (path: string, entry: LedgerDatabase) =>
 const VolumeLine = Schema.Struct({ Name: Schema.String });
 
 /**
- * Dokploy listed no Docker volume on a server. That is what a server with
- * no volume left looks like, and also what Dokploy answers when it cannot
- * reach the server over SSH, so nothing can be concluded from it.
+ * Dokploy listed no Docker volume on a server, also when asked again. That
+ * is what a server with no volume left looks like, and also what Dokploy
+ * answers when it cannot reach the server over SSH, so nothing can be
+ * concluded from it.
  */
 export class RemoteVolumeListEmpty extends Data.TaggedError("RemoteVolumeListEmpty")<{
   readonly serverId: string;
 }> {
   override get message() {
-    return `Dokploy listed no Docker volume on server ${this.serverId}. The server may have no volume left, but Dokploy answers the same empty list when it cannot reach the server over SSH, so the database's volume could not be shown gone`;
+    return `Dokploy listed no Docker volume on server ${this.serverId}, each time it was asked. The server may have no volume left, but Dokploy answers the same empty list when it cannot reach the server over SSH, so the database's volume could not be shown gone`;
   }
 }
 
-/** Dokploy answers `[]` when Docker fails, so an empty list proves nothing. */
-const volumeNames = (placement: DockerApi.Placement) =>
-  Dokploy.dockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }).pipe(
-    query("dockerVolume.getVolumes", Schema.Array(VolumeLine)),
-    Effect.flatMap((lines): Effect.Effect<Set<string>, RemoteVolumeListEmpty | "VolumeListEmpty"> =>
-      lines.length > 0
-        ? Effect.succeed(new Set(lines.map((line) => line.Name)))
-        : placement._tag === "Server"
-          ? Effect.fail(new RemoteVolumeListEmpty({ serverId: placement.serverId }))
-          : Effect.fail("VolumeListEmpty" as const),
+/**
+ * A server did not list exactly the Swarm node a test row was recorded
+ * on, as a ready and active manager, around a read or before a remove
+ * there. Nothing more was sent to it.
+ */
+export class RemoteNodeUnverified extends Data.TaggedError("RemoteNodeUnverified")<{
+  readonly serverId: string;
+  readonly nodeId: string;
+}> {
+  override get message() {
+    return `Server ${this.serverId} was not shown running exactly the Swarm node ${this.nodeId} its test row was recorded on, so nothing more was removed there. Another machine may have its address; check the server, and remove what is left by hand.`;
+  }
+}
+
+/** How many times in all an empty volume list of a server is read, and how far apart. */
+const VOLUME_LIST_TRIES = 5;
+const VOLUME_LIST_SPACING = "2 seconds";
+
+/**
+ * Fail unless `placement`, when it is a server, lists exactly its recorded
+ * node as a ready and active manager, read now with no retry.
+ */
+const nodeStill = (placement: DockerApi.Placement) =>
+  placement._tag === "Local"
+    ? Effect.void
+    : DockerApi.clusterNodes(placement).pipe(
+        Dokploy.Retry.none,
+        Effect.option,
+        Effect.flatMap((nodes) => {
+          const [node, ...others] = Option.getOrElse(nodes, (): Array<DockerApi.ClusterNode> => []);
+          return others.length === 0 &&
+            node?.id === placement.nodeId &&
+            node.role === "manager" &&
+            node.availability === "active" &&
+            node.state === "ready"
+            ? Effect.void
+            : Effect.fail(
+                new RemoteNodeUnverified({
+                  serverId: placement.serverId,
+                  nodeId: placement.nodeId,
+                }),
+              );
+        }),
+      );
+
+/**
+ * The volume names on `placement`. Dokploy answers `[]` when Docker fails,
+ * so an empty list proves nothing. On a server the list is read between
+ * two reads of its node (`DockerApi.bracketed`), and an empty or
+ * unbracketed answer is read again, {@link VOLUME_LIST_TRIES} times in all,
+ * before it fails.
+ */
+const volumeNames = (placement: DockerApi.Placement) => {
+  const list = Dokploy.dockerVolume
+    .getDockerVolumes({ ...DockerApi.serverField(placement) })
+    .pipe(query("dockerVolume.getVolumes", Schema.Array(VolumeLine)));
+  const names = (lines: ReadonlyArray<typeof VolumeLine.Type>) =>
+    new Set(lines.map((line) => line.Name));
+  if (placement._tag === "Local") {
+    return list.pipe(
+      Effect.flatMap((lines) =>
+        lines.length > 0 ? Effect.succeed(names(lines)) : Effect.fail("VolumeListEmpty" as const),
+      ),
+    );
+  }
+  return DockerApi.bracketed(placement, list).pipe(
+    Effect.flatMap((lines) =>
+      lines === undefined
+        ? Effect.fail("unbracketed" as const)
+        : lines.length === 0
+          ? Effect.fail("empty" as const)
+          : Effect.succeed(names(lines)),
+    ),
+    Effect.retry({
+      schedule: Schedule.spaced(VOLUME_LIST_SPACING),
+      times: VOLUME_LIST_TRIES - 1,
+      while: (error) => error === "empty" || error === "unbracketed",
+    }),
+    Effect.mapError((error) =>
+      error === "empty"
+        ? new RemoteVolumeListEmpty({ serverId: placement.serverId })
+        : error === "unbracketed"
+          ? new RemoteNodeUnverified({ serverId: placement.serverId, nodeId: placement.nodeId })
+          : error,
     ),
   );
+};
+
+/** Whether `service` mounts the Docker volume `volume`. */
+const mountsVolume = (service: DockerApi.Service, volume: string) =>
+  service.mounts.some((mount) => mount.type === "volume" && mount.source === volume);
+
+/**
+ * The database's own Swarm service on `placement`, or `undefined` when it
+ * is shown absent there, read between two checks of the recorded node: a
+ * service of its exact name that carries its id as owner and, when the
+ * ledger recorded one, is that exact service. One another workload owns
+ * fails with `ServiceOwnershipUnclear`, and one that cannot be shown
+ * absent or its own with {@link ServiceUnverified}.
+ */
+const ownServiceOrNone = (entry: LedgerDatabase, placement: DockerApi.Placement) =>
+  Effect.gen(function* () {
+    yield* nodeStill(placement);
+    const resolved = yield* DockerApi.resolveService(
+      {
+        applicationId: entry.databaseId,
+        appName: entry.appName,
+        workload: entry.engine,
+        neverDeployed: false,
+        ...(entry.volumeUser === undefined ? {} : { serviceId: entry.volumeUser }),
+      },
+      placement,
+    );
+    if (resolved._tag === "Unverifiable") {
+      return yield* new ServiceUnverified({ row: entry.databaseId, reason: resolved.reason });
+    }
+    if (
+      resolved._tag === "Found" &&
+      entry.volumeUser !== undefined &&
+      resolved.service.id !== entry.volumeUser
+    ) {
+      return yield* new ServiceUnverified({
+        row: entry.databaseId,
+        reason: `the service of its name is ${resolved.service.id}, not the recorded ${entry.volumeUser}`,
+      });
+    }
+    yield* nodeStill(placement);
+    return resolved._tag === "Found" ? resolved.service : undefined;
+  });
+
+/**
+ * Check the database's service as {@link ownServiceOrNone} does, then send
+ * its remove: Dokploy's remove takes down the service of its name whoever
+ * owns it (`R/postgres.ts:324-337`, v0.31.4). When the service is its own
+ * and mounts its volume, `note` records its id before the remove is sent.
+ * Returns the entry to finish with, carrying that record.
+ */
+const removeChecked = <E, R>(
+  entry: LedgerDatabase,
+  placement: DockerApi.Placement,
+  note: (serviceId: string) => Effect.Effect<void, E, R>,
+) =>
+  Effect.gen(function* () {
+    const service = yield* ownServiceOrNone(entry, placement);
+    const finished =
+      service !== undefined && mountsVolume(service, entry.volume)
+        ? { ...entry, volumeUser: service.id }
+        : entry;
+    if (finished.volumeUser !== entry.volumeUser) yield* note(finished.volumeUser!);
+    yield* DatabaseApi.remove(entry.engine, entry.databaseId).pipe(
+      Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
+    );
+    return finished;
+  });
+
+/**
+ * The volume of a test database was left: no record shows the database's
+ * own service using it, so the name alone could be a volume made again
+ * since, or another's. Its record is kept.
+ */
+export class VolumeOwnerUnrecorded extends Data.TaggedError("VolumeOwnerUnrecorded")<{
+  readonly databaseId: string;
+  readonly volume: string;
+  readonly serverId: string | null;
+}> {
+  override get message() {
+    return `The volume ${this.volume} of test database ${this.databaseId} on ${where(this.serverId)} was left: no record shows the database's own service using it, so it may not be the fixture's. Its record is kept; check the volume, and remove it and the record by hand.`;
+  }
+}
 
 /**
  * Finish a database whose row is gone or was just deleted: read it again
@@ -881,10 +1071,13 @@ const volumeNames = (placement: DockerApi.Placement) =>
  * error of taking the service down and deletes the row anyway
  * (`removeService` in `utils/docker/utils.ts`, `routers/postgres.ts`,
  * v0.31.4), and a service scaled to zero holds no volume, so the volume
- * goes only once the service is shown gone. Docker refuses that until the
- * service's last container is gone, so it is retried for a minute. A
- * volume list read again afterwards must not show it. Its service and
- * volume are read where `placement` says the database ran.
+ * goes only once the service is shown gone, and only when the entry
+ * records the database's own service using it; otherwise it fails with
+ * {@link VolumeOwnerUnrecorded}. Docker refuses the remove until the
+ * service's last container is gone, so it is retried for a minute, each
+ * try after the recorded node is checked again. A volume list read again
+ * afterwards must not show it. Its service and volume are read where
+ * `placement` says the database ran, pinned to its recorded node.
  */
 const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement) =>
   Effect.gen(function* () {
@@ -911,15 +1104,70 @@ const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement) =>
       }),
       Effect.timeout(SERVICE_GONE_TIMEOUT),
     );
-    if ((yield* volumeNames(placement)).has(entry.volume)) {
-      yield* Dokploy.dockerVolume
-        .removeDockerVolume({ volumeName: entry.volume, ...DockerApi.serverField(placement) })
-        .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }));
+    if (!(yield* volumeNames(placement)).has(entry.volume)) return;
+    if (entry.volumeUser === undefined) {
+      return yield* new VolumeOwnerUnrecorded({
+        databaseId: entry.databaseId,
+        volume: entry.volume,
+        serverId: serverOf(placement),
+      });
     }
+    yield* nodeStill(placement).pipe(
+      Effect.andThen(
+        Dokploy.dockerVolume.removeDockerVolume({
+          volumeName: entry.volume,
+          ...DockerApi.serverField(placement),
+        }),
+      ),
+      Effect.retry({
+        schedule: Schedule.spaced("1 second"),
+        times: 60,
+        while: (error) => !(error instanceof RemoteNodeUnverified),
+      }),
+    );
     if ((yield* volumeNames(placement)).has(entry.volume)) {
       return yield* Effect.fail("VolumeLeft" as const);
     }
   });
+
+/**
+ * Record in the ledger file at `path` that the database's own service
+ * `serviceId` was seen mounting its volume.
+ */
+const noteVolumeUserAt = (path: string, databaseId: string, serviceId: string) =>
+  Effect.map(readLedger(path), (ledger) =>
+    replaceFile(
+      path,
+      JSON.stringify(
+        { ...ledger, databases: withVolumeUser(ledger.databases, databaseId, serviceId) },
+        null,
+        2,
+      ),
+    ),
+  );
+
+/**
+ * Before the remove of a database `open` lists is sent, by the stack or a
+ * test: record in `open` its own Swarm service, read as
+ * {@link ownServiceOrNone} reads it where the entry says it runs, when
+ * the service mounts its data volume. The ledger's cleanup removes that
+ * volume only with such a record. Nothing is recorded when the service
+ * cannot be read or is not its own, or the entry is on a server with no
+ * recorded node.
+ */
+export const recordRemove = (open: FixtureLedger, databaseId: string, remote: RemoteLookup) =>
+  Effect.gen(function* () {
+    const entry = open.database(databaseId);
+    if (entry === undefined || entry.volumeUser !== undefined) return;
+    if (entry.serverId !== null && entry.serverId !== undefined && entry.nodeId === undefined) {
+      return;
+    }
+    const placement = yield* placementOf(databaseId, entry.serverId, remote, entry.nodeId);
+    const service = yield* ownServiceOrNone(entry, placement);
+    if (service !== undefined && mountsVolume(service, entry.volume)) {
+      open.noteVolumeUser(databaseId, service.id);
+    }
+  }).pipe(Effect.ignore);
 
 /** Each engine's `one`, read for a database's place and deploy status only. */
 const DATABASE_READS: Record<
@@ -980,9 +1228,12 @@ const settledDatabase = (entry: LedgerDatabase) =>
 /**
  * Remove a database the ledger at `path` lists, checked as
  * {@link stillTheFixturesDatabase} checks it. Then its row is read as
- * {@link settledDatabase} reads it, with nothing read between that and the
- * delete, and must still be where it was recorded. Then it is finished as
- * {@link databaseGone} does where `placement` says it runs.
+ * {@link settledDatabase} reads it and must still be where it was
+ * recorded, and its service is checked and the remove sent as
+ * {@link removeChecked} does; a service another workload owns, or one
+ * that cannot be shown absent or its own, refuses the remove and keeps
+ * the ledger. Then it is finished as {@link databaseGone} does where
+ * `placement` says it runs.
  */
 const removeListedDatabase = (
   path: string,
@@ -990,38 +1241,56 @@ const removeListedDatabase = (
   placement: DockerApi.Placement,
 ) =>
   Effect.gen(function* () {
+    const refuse = (reason: string) =>
+      new LedgerCleanupRefused({ path, databaseId: entry.databaseId, reason });
+    let finished = entry;
     if (yield* stillTheFixturesDatabase(path, entry)) {
       const live = yield* settledDatabase(entry);
       if (live !== undefined) {
         const reason = changed(entry, live);
-        if (reason !== undefined) {
-          return yield* new LedgerCleanupRefused({ path, databaseId: entry.databaseId, reason });
-        }
-        yield* DatabaseApi.remove(entry.engine, entry.databaseId).pipe(
-          Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
+        if (reason !== undefined) return yield* refuse(reason);
+        finished = yield* removeChecked(entry, placement, (serviceId) =>
+          noteVolumeUserAt(path, entry.databaseId, serviceId),
+        ).pipe(
+          Effect.catchTags({
+            "Dokploy.ServiceOwnershipUnclear": () =>
+              Effect.fail(refuse("has a Swarm service of its name that another workload owns")),
+            ServiceUnverified: (error) =>
+              Effect.fail(
+                refuse(
+                  `has a Swarm service that could not be shown absent or its own (${error.reason})`,
+                ),
+              ),
+          }),
         );
       }
     }
-    yield* databaseGone(entry, placement);
+    yield* databaseGone(finished, placement);
   });
 
 /**
- * Remove a database the sweep found in a test project and recorded in a
- * ledger first. Its row is read again right before the delete, as
- * {@link settledDatabase} reads it, and must still be where the sweep
- * planned it (see {@link stillPlanned}). Then it is finished as
- * {@link databaseGone} does.
+ * Remove a database the sweep found in a test project and recorded in
+ * `ledger` first. Its row is read again as {@link settledDatabase} reads
+ * it and must still be where the sweep planned it (see
+ * {@link stillPlanned}), and its service is checked and the remove sent as
+ * {@link removeChecked} does, recording in `ledger` its own service using
+ * its volume. Then it is finished as {@link databaseGone} does.
  */
-export const removeSweptDatabase = (entry: LedgerDatabase, placement: DockerApi.Placement) =>
+export const removeSweptDatabase = (
+  ledger: FixtureLedger,
+  entry: LedgerDatabase,
+  placement: DockerApi.Placement,
+) =>
   Effect.gen(function* () {
+    let finished = entry;
     const live = yield* settledDatabase(entry);
     if (live !== undefined) {
       yield* stillPlanned(entry.databaseId, entry, placement, live);
-      yield* DatabaseApi.remove(entry.engine, entry.databaseId).pipe(
-        Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
+      finished = yield* removeChecked(entry, placement, (serviceId) =>
+        Effect.sync(() => ledger.noteVolumeUser(entry.databaseId, serviceId)),
       );
     }
-    yield* databaseGone(entry, placement);
+    yield* databaseGone(finished, placement);
   });
 
 /**
@@ -1342,6 +1611,24 @@ const describeFailure = (error: unknown) =>
     : tagOf(error);
 
 /**
+ * Where a database entry's Docker objects are, as {@link placementOf}
+ * decides with its recorded node. An entry on a server with no recorded
+ * node fails naming it: no read there could be tied to the machine it ran
+ * on.
+ */
+const databasePlacement = (entry: LedgerDatabase, remote: RemoteLookup) =>
+  entry.serverId !== null && entry.serverId !== undefined && entry.nodeId === undefined
+    ? Effect.fail(
+        new RowOnOtherServer({
+          row: entry.databaseId,
+          serverId: entry.serverId,
+          reason:
+            "the ledger recorded with no Swarm node, so no read there can be tied to the machine the row ran on",
+        }),
+      )
+    : placementOf(entry.databaseId, entry.serverId, remote, entry.nodeId);
+
+/**
  * Remove what the ledger at `path` lists, on its own five-minute budget:
  * each application as {@link removeListed} does, then each database and
  * its volume as {@link removeListedDatabase} does, then each Compose as
@@ -1384,11 +1671,12 @@ export const cleanLedgerFor = (
           ),
         ),
       )),
-      ...(yield* placed(
-        ledger.databases,
-        (entry) => entry.databaseId,
-        (entry) => entry.serverId,
-        (entry, placement) => removeListedDatabase(path, entry, placement),
+      ...(yield* Effect.forEach(ledger.databases, (entry) =>
+        Effect.result(
+          Effect.flatMap(databasePlacement(entry, remote), (placement) =>
+            removeListedDatabase(path, entry, placement),
+          ),
+        ),
       )),
       ...(yield* placed(
         ledger.composes,
@@ -1501,18 +1789,23 @@ export const recordUpload = (open: FixtureLedger, applicationId: string, zip: Ui
 
 /**
  * Record in `open` the database a create answered with, where its row says
- * it runs, before the answer reaches the provider.
+ * it runs and, on a server, that server's node from `nodes`, before the
+ * answer reaches the provider. One on a server `nodes` does not know is
+ * recorded with no node, which the cleanup refuses.
  */
 export const recordCreate = async (
   open: FixtureLedger,
   engine: DatabaseApi.Engine,
   response: Response,
+  nodes: ReadonlyMap<string, string> = new Map(),
 ) => {
   if (!response.ok) return;
   const row = (await response.clone().json()) as Record<string, unknown>;
   const databaseId = row[`${engine}Id`];
   const { appName, environmentId } = row;
   if (typeof databaseId !== "string" || typeof appName !== "string") return;
+  const serverId = liveServer(databaseId, row.serverId);
+  const nodeId = serverId === null ? undefined : nodes.get(serverId);
   open.add({
     databases: [
       {
@@ -1521,10 +1814,36 @@ export const recordCreate = async (
         appName,
         environmentId: String(environmentId),
         volume: `${appName}-data`,
-        serverId: liveServer(databaseId, row.serverId),
+        serverId,
+        ...(nodeId === undefined ? {} : { nodeId }),
       },
     ],
   });
+};
+
+/**
+ * The database id a remove request names, for the engine whose remove
+ * `procedure` is, or `undefined` for any other request.
+ */
+export const removedDatabase = (
+  procedure: string,
+  init: RequestInit | undefined,
+): { readonly engine: DatabaseApi.Engine; readonly databaseId: string } | undefined => {
+  const engine = DatabaseApi.ENGINES.find((item) => procedure === `${item}.remove`);
+  const body = init?.body;
+  const text =
+    typeof body === "string"
+      ? body
+      : body instanceof Uint8Array
+        ? new TextDecoder().decode(body)
+        : undefined;
+  if (engine === undefined || text === undefined) return undefined;
+  try {
+    const databaseId = (JSON.parse(text) as Record<string, unknown>)[`${engine}Id`];
+    return typeof databaseId === "string" ? { engine, databaseId } : undefined;
+  } catch {
+    return undefined;
+  }
 };
 /**
  * Note in `projects` the default environment of each project a

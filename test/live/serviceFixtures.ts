@@ -1,3 +1,4 @@
+import type * as Dokploy from "@distilled.cloud/dokploy";
 import { Cause, Effect, Exit, Layer } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as DatabaseApi from "../../src/api/database.ts";
@@ -5,7 +6,7 @@ import { serviceReads } from "../../src/internal/ServiceDeploy.ts";
 import { providers } from "../../src/Providers.ts";
 import { ServiceRolloutReads } from "../../src/ServiceProvider.ts";
 import { cleanLedger, type FixtureLedger, liveTest } from "./helpers.ts";
-import { recordCreate, recordUpload } from "./ledger.ts";
+import { NO_REMOTE, recordCreate, recordRemove, recordUpload, removedDatabase } from "./ledger.ts";
 
 // What the live Service tests record of their fixtures, before each is
 // built: every upload's application and bundle, and every database as its
@@ -42,16 +43,25 @@ const CREATES = new Map<string, DatabaseApi.Engine>(
 
 /**
  * Run `effect`, recording each database it creates before the create's
- * answer reaches the provider, and count the requests it sends that
- * upload code or start a plain deploy.
+ * answer reaches the provider, and its own service using its data volume
+ * before its remove is sent, and count the requests it sends that upload
+ * code or start a plain deploy.
  */
 export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const sent = { uploads: 0, deploys: 0 };
+    // Reads made before a remove use the fetch outside this one.
+    const context = yield* Effect.context<Dokploy.DokployOpContext>();
     const result = yield* effect.pipe(
       Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
         const url = input instanceof Request ? input.url : String(input);
         const procedure = new URL(url).pathname.split("/").at(-1) ?? "";
+        const removed = removedDatabase(procedure, init);
+        if (removed !== undefined && recording.ledger !== undefined) {
+          await Effect.runPromiseWith(context)(
+            recordRemove(recording.ledger, removed.databaseId, NO_REMOTE),
+          );
+        }
         if (procedure === "application.dropDeployment") sent.uploads += 1;
         if (procedure === "application.deploy" || procedure === "application.redeploy") {
           sent.deploys += 1;
@@ -68,13 +78,14 @@ export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   });
 
 /**
- * Run `destroy`, which bounds itself, then clean up the ledger at `path`
- * and what it lists, on its own budget; a failure of either fails the
- * test, and the ledger stays until everything it lists is gone.
+ * Run `destroy`, which bounds itself, recorded as {@link tracked} records,
+ * then clean up the ledger at `path` and what it lists, on its own budget;
+ * a failure of either fails the test, and the ledger stays until
+ * everything it lists is gone.
  */
 export const cleanUp = <R>(destroy: Effect.Effect<unknown, never, R>, path: string) =>
   Effect.gen(function* () {
-    const destroyed = yield* Effect.exit(destroy);
+    const destroyed = yield* Effect.exit(tracked(destroy));
     const cleaned = yield* Effect.exit(cleanLedger(path));
     if (Exit.isSuccess(cleaned)) {
       yield* Effect.logInfo(`removed ${cleaned.value} built images`);
