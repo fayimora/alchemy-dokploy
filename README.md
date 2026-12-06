@@ -414,7 +414,7 @@ const db = yield* Dokploy.MariaDB("Db", {
 
 ### `Dokploy.Mongo`
 
-A Mongo database that runs the official `mongo` image as one Swarm service, not a replica set, with its data in a Docker volume on `/data/db`. It works as `Dokploy.Postgres` does, except for what follows.
+A Mongo database that runs the official `mongo` image as one Swarm service, not a replica set, on the Dokploy server or on a remote server (`serverId`), with its data in a Docker volume on `/data/db`. It works as `Dokploy.Postgres` does, the remote server included, except for what follows.
 
 ```ts
 const db = yield* Dokploy.Mongo("Db", {
@@ -431,7 +431,7 @@ const db = yield* Dokploy.Mongo("Db", {
 - **Password.** A password change runs through Dokploy's `changePassword`, which logs in as the user with the password Dokploy holds and then stores the new one. When its answer is lost and Dokploy still holds the old password, the database may have taken the new one anyway; sending the change again would then fail to log in. So `DatabasePasswordUnconfirmed` and `DatabasePasswordChangeFailed` tell you to check which password the database accepts first. If it accepts the declared one, store it in Dokploy with `mongo.update` and `databasePassword`, then deploy again. This window is known and tracked.
 - **Attributes.** As for Postgres, with `mongoId`, `port` 27017 and no `databaseName`.
 - **Destroy.** As for Postgres, it refuses while backups or volume backups still reference the database (`DatabaseHasDependents`).
-- **Remote server.** This engine does not run on a remote server yet: a `serverId` fails with `DatabaseServerUnsupported` where the database is declared, even while it waits on another resource, and again in the plan, before anything is sent. Nuke leaves one this provider created that was transferred to a server in the dashboard, failing it with `DatabaseNukeRefused` (reason `engine-unsupported`) and sending nothing, so its environment and project stay too.
+- **Remote server.** `serverId` works as for Postgres. Dokploy changes the password with `mongosh` in the container on the server, logged in as the user against the `admin` database with the password Dokploy holds, so the window after a lost answer described under Password is the same there. A replica set is refused on a server too. Clients log in against `admin` (`authSource=admin`) on port 27017. Not yet tested on a remote server: these checks follow Dokploy v0.31.4's source, and their tests run against a fake.
 
 ### `Dokploy.Redis`
 

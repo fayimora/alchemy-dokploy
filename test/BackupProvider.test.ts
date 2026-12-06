@@ -808,6 +808,7 @@ describe("Backup refusals before any write", () => {
   for (const [engine, id, change] of [
     ["mysql", "my1", { database: { mysqlId: "my1" }, databaseRevision: "r" }],
     ["mariadb", "ma1", { database: { mariadbId: "ma1" }, databaseRevision: "r" }],
+    ["mongo", "mo1", { database: { mongoId: "mo1" }, databaseName: "app", databaseRevision: "r" }],
   ] as const) {
     test.provider(`refuses a ${engine} database on a remote server`, (stack) =>
       Effect.gen(function* () {

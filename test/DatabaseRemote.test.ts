@@ -12,6 +12,7 @@ import { databaseProvider } from "../src/internal/Database.ts";
 import type { DatabaseEngine, DatabaseProps } from "../src/internal/DatabaseChecks.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { MariaDB, MARIADB, MariaDBProvider } from "../src/MariaDB.ts";
+import { Mongo, MONGO, MongoProvider } from "../src/Mongo.ts";
 import { MySQL, MYSQL, MySQLProvider } from "../src/MySQL.ts";
 import { appliedThenLost, databaseTest, lostBefore, timed } from "./databaseProvider.ts";
 import { databaseRow } from "./fakeDatabase.ts";
@@ -859,3 +860,68 @@ rootPasswordTests(
   "mariadb",
   "mariadbId",
 );
+
+// Mongo: the user is the root user the image creates in the `admin`
+// database, and Dokploy's password change logs in as that user with the
+// password the row holds (`routers/mongo.ts:433-467`, v0.31.4).
+
+const mongo = remoteDatabase({
+  engine: "mongo",
+  definition: MONGO,
+  type: "Dokploy.Mongo",
+  idField: "mongoId",
+  resource: Mongo,
+  provider: MongoProvider(),
+  props: { image: "mongo:8.0.12", databaseUser: "app" },
+  upgrade: "mongo:8.0.15",
+  port: 27017,
+  dataPath: "/data/db",
+  identity: { databaseUser: "app" },
+  columns: {},
+  rotation: ["mongo.changePassword"],
+});
+
+describe("Mongo on a remote server, its own rules", () => {
+  mongo.test.provider("creates the user and changes its password on the server", (stack) =>
+    Effect.gen(function* () {
+      mongo.fresh();
+      const db = yield* stack.deploy(mongo.declare());
+      expect(mongo.fake.bodies("mongo.create")).toEqual([
+        expect.objectContaining({ serverId: SERVER, databaseUser: "app" }),
+      ]);
+      expect(mongo.fake.bodies("mongo.create")[0]).not.toHaveProperty("replicaSets");
+      yield* stack.deploy(mongo.declare({ password: Redacted.make(NEW_PASSWORD) }));
+      expect(mongo.fake.bodies("mongo.changePassword")).toEqual([
+        { mongoId: db.mongoId, password: NEW_PASSWORD },
+      ]);
+    }),
+  );
+
+  // Dokploy logs in with the password the row holds, so a change whose
+  // answer was lost may have reached the database while the row kept the
+  // old one.
+  mongo.test.provider("tells a lost password change on the server to check the database", (stack) =>
+    Effect.gen(function* () {
+      mongo.fresh();
+      yield* stack.deploy(mongo.declare());
+      mongo.once("mongo.changePassword", lostBefore);
+      const lost = yield* Effect.flip(
+        stack.deploy(mongo.declare({ password: Redacted.make(NEW_PASSWORD) })),
+      );
+      expect(lost).toMatchObject({ _tag: "Dokploy.DatabasePasswordUnconfirmed", row: "unchanged" });
+      expect(lost.message).not.toContain("Run again to change it");
+      expect(mongo.elsewhere()).toEqual([]);
+    }),
+  );
+
+  mongo.test.provider("refuses a replica set on the server, writing nothing", (stack) =>
+    Effect.gen(function* () {
+      mongo.fresh();
+      mongo.seed("mox", { appName: "legacy-db-abc123", replicaSets: true });
+      expect(
+        yield* Effect.flip(stack.deploy(mongo.declare({ mongoId: "mox" }).pipe(adopt(true)))),
+      ).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "replicaSets" });
+      expect(mongo.fake.writes()).toEqual([]);
+    }),
+  );
+});

@@ -74,6 +74,13 @@ export const MONGO: DatabaseEngine<"mongo", "mongoId", MongoProps> = {
   engine: "mongo",
   type: "Dokploy.Mongo",
   idField: "mongoId",
+  // On a server Dokploy builds the same service through that server's
+  // Docker (`getRemoteDocker`, `utils/databases/mongo.ts:121`), pulls the
+  // image there first (`services/mongo.ts:164-174`) and changes the
+  // password with `mongosh` over SSH, logged in as the user against the
+  // `admin` database, inside the transaction that writes the row
+  // (`routers/mongo.ts:433-467`, v0.31.4).
+  remote: true,
   repository: "mongo",
   versionParts: 3,
   // A release series is its first two numbers, such as 7.0 or 8.0. A later
