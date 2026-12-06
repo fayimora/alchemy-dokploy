@@ -119,7 +119,7 @@ deployment.queueList	GET	getDeploymentQueueList	action	yes	Inspect transient dep
 deployment.allByType	GET	listDeploymentsByType	action	yes	Observe selected service/job history. `apps/dokploy/server/api/routers/deployment.ts:148`	tested
 deployment.killProcess	POST	killDeploymentProcess	action	yes	Signal running PID. `apps/dokploy/server/api/routers/deployment.ts:226`	missing
 deployment.removeDeployment	POST	removeDeployment	internal	yes	Delete history, not workload state. `apps/dokploy/server/api/routers/deployment.ts:262`	missing
-deployment.readLogs	GET	readDeploymentLogs	action	yes	Fetch deployment build/task log tail. `apps/dokploy/server/api/routers/deployment.ts:284`	missing
+deployment.readLogs	GET	readDeploymentLogs	action	yes	Fetch deployment build/task log tail. `apps/dokploy/server/api/routers/deployment.ts:284`	implemented
 previewDeployment.all	GET	listPreviewDeployments	internal	yes	PR-generated preview inventory, not declared resources. `apps/dokploy/server/api/routers/preview-deployment.ts:18`	tested
 previewDeployment.one	GET	getPreviewDeployment	internal	yes	Read PR-generated preview. `apps/dokploy/server/api/routers/preview-deployment.ts:27`	missing
 previewDeployment.delete	POST	deletePreviewDeployment	action	yes	Tear down preview and history. `apps/dokploy/server/api/routers/preview-deployment.ts:41`	missing
