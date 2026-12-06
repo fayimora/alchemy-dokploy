@@ -968,6 +968,41 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
       }),
   );
 
+  it.effect("names the node when it changes during a volume listing without the witness", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      onServer(fake);
+      fake.state.witness = false;
+      fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }]);
+      // The first five listings lack the witness; another node answers the sixth.
+      let lists = 0;
+      fake.state.onRead = (procedure) => {
+        if (procedure === "dockerVolume.getVolumes" && ++lists === 6) {
+          fake.state.nodes.set(SERVER, "node-2");
+        }
+      };
+      const { path } = ledgerOn(SERVER);
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(run(fake, cleanLedgerFor(path, target, remote))),
+      );
+      yield* advanceUntil(() => fake.count("dockerVolume.getVolumes") > 0, 12);
+      const error = yield* Fiber.join(fiber);
+      expect(error._tag).toBe("LedgerCleanupFailed");
+      expect(error.message).toContain("Swarm node node-1");
+      expect(error.message).not.toContain(REMOTE_VOLUME_WITNESS);
+      expect(fake.count("dockerVolume.getVolumes")).toBe(6);
+      // Each listing, the failed ones too, was followed by its closing node read.
+      const order = fake.sent.map((call) => call.procedure);
+      order.forEach((procedure, index) => {
+        if (procedure !== "dockerVolume.getVolumes") return;
+        expect(order[index + 1]).toBe("cluster.getNodes");
+      });
+      expect(fake.count("dockerVolume.getVolumeConfig")).toBe(0);
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+      expect(readFileSync(path, "utf8")).toContain("pg1");
+    }),
+  );
+
   it.live("refuses a database whose service name another workload holds, sending no remove", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();

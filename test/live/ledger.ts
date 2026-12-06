@@ -1243,50 +1243,56 @@ const nodeStill = (placement: DockerApi.Placement) =>
         }),
       );
 
-/**
- * `reads` on `placement`: on a server between two reads of the recorded
- * node within {@link DockerApi.BRACKET_BUDGET} ({@link DockerApi.bracketed}),
- * failing with {@link RemoteNodeUnverified} when the node does not frame
- * them, since they may then come from another machine or from a server
- * that dropped in between.
- */
-const framedVolumeReads = <A, E, R>(
-  placement: DockerApi.Placement,
-  reads: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E | RemoteNodeUnverified, R | Dokploy.DokployOpContext> =>
-  placement._tag === "Server"
-    ? Effect.flatMap(DockerApi.bracketed(placement, reads), (outcome) =>
-        outcome === undefined
-          ? Effect.fail(
-              new RemoteNodeUnverified({ serverId: placement.serverId, nodeId: placement.nodeId }),
-            )
-          : Effect.succeed(outcome),
-      )
-    : reads;
+/** The volumes Docker lists where `placement` says, read once, as Dokploy answers. */
+const listVolumes = (placement: DockerApi.Placement) =>
+  Dokploy.dockerVolume
+    .getDockerVolumes({ ...DockerApi.serverField(placement) })
+    .pipe(query("dockerVolume.getVolumes", Schema.Array(VolumeLine)));
 
 /**
- * The volumes Docker lists where `placement` says, read once. Dokploy
- * answers `[]` when Docker fails, so an empty list proves nothing, and on
- * a server only a listing that shows {@link REMOTE_VOLUME_WITNESS} with its
- * label ({@link isRemoteWitness}) counts: another fails with
- * {@link RemoteVolumeListUnwitnessed}. Read it inside
- * {@link framedVolumeReads} and {@link untilWitnessed}.
+ * Run `use` on the names of the volumes Docker lists where `placement`
+ * says, read once. Dokploy answers `[]` when Docker fails, so an empty
+ * list proves nothing, and on a server only a listing that shows
+ * {@link REMOTE_VOLUME_WITNESS} with its label ({@link isRemoteWitness})
+ * counts. On a server the listing and `use` run between two reads of the
+ * recorded node within {@link DockerApi.BRACKET_BUDGET}
+ * ({@link DockerApi.bracketed}). A listing without the witness leaves the
+ * bracket as a value, so `use` never runs on it and the closing node read
+ * still does. Then a node that did not frame the reads fails with
+ * {@link RemoteNodeUnverified}, since they may come from another machine
+ * or from a server that dropped in between, and only after that check a
+ * listing without the witness fails with {@link RemoteVolumeListUnwitnessed}.
+ * Run it inside {@link untilWitnessed}.
  */
-const listVolumes = (placement: DockerApi.Placement) =>
-  Dokploy.dockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }).pipe(
-    query("dockerVolume.getVolumes", Schema.Array(VolumeLine)),
-    Effect.flatMap(
-      (lines): Effect.Effect<Set<string>, RemoteVolumeListUnwitnessed | "VolumeListEmpty"> => {
-        const names = new Set(lines.map((line) => line.Name));
-        if (placement._tag === "Server") {
-          return lines.some(isRemoteWitness)
-            ? Effect.succeed(names)
-            : Effect.fail(new RemoteVolumeListUnwitnessed({ serverId: placement.serverId }));
-        }
-        return names.size > 0 ? Effect.succeed(names) : Effect.fail("VolumeListEmpty" as const);
-      },
-    ),
-  );
+const observeVolumes = <A, E, R>(
+  placement: DockerApi.Placement,
+  use: (names: Set<string>) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    if (placement._tag === "Local") {
+      const names = new Set((yield* listVolumes(placement)).map((line) => line.Name));
+      if (names.size === 0) return yield* Effect.fail("VolumeListEmpty" as const);
+      return yield* use(names);
+    }
+    const outcome = yield* DockerApi.bracketed(
+      placement,
+      Effect.gen(function* () {
+        const lines = yield* listVolumes(placement);
+        if (!lines.some(isRemoteWitness)) return "unwitnessed" as const;
+        return { value: yield* use(new Set(lines.map((line) => line.Name))) };
+      }),
+    );
+    if (outcome === undefined) {
+      return yield* new RemoteNodeUnverified({
+        serverId: placement.serverId,
+        nodeId: placement.nodeId,
+      });
+    }
+    if (outcome === "unwitnessed") {
+      return yield* new RemoteVolumeListUnwitnessed({ serverId: placement.serverId });
+    }
+    return outcome.value;
+  });
 
 /** How long a cleanup reads a server's volumes again until a listing shows the witness, from its first read. */
 const WITNESS_WITHIN = Duration.seconds(10);
@@ -1318,12 +1324,11 @@ const untilWitnessed = <A, E, R>(observe: Effect.Effect<A, E, R>) =>
   });
 
 /**
- * The volume names on `placement`, read as {@link listVolumes} reads them:
- * on a server between two reads of its node ({@link framedVolumeReads}),
- * the whole read made again as {@link untilWitnessed} makes it.
+ * The volume names on `placement`, read as {@link observeVolumes} reads
+ * them, the whole read made again as {@link untilWitnessed} makes it.
  */
 const volumeNames = (placement: DockerApi.Placement) =>
-  untilWitnessed(framedVolumeReads(placement, listVolumes(placement)));
+  untilWitnessed(observeVolumes(placement, Effect.succeed));
 
 /**
  * The remote test server's {@link REMOTE_VOLUME_WITNESS} was about to be
@@ -2118,8 +2123,8 @@ const VolumeInspect = Schema.Struct({
  * removes it only while it carries {@link VOLUME_RUN_LABEL} with the
  * recorded run. A volume of that name without it is another's: it stays,
  * and the cleanup fails keeping the ledger. An attempt whose listing
- * lacks the witness volume, or that the node does not frame, is made again
- * whole, node reads included, as {@link untilWitnessed} does, and fails
+ * lacks the witness volume inspects and removes nothing ({@link observeVolumes}).
+ * It, or one that the node does not frame, is made again whole, node reads included, as {@link untilWitnessed} does, and fails
  * with the last of those causes. Docker refuses to remove a volume a
  * container still holds, so an attempt whose removal fails is made again,
  * with the same checks, for a minute. A listing read afterwards, on the
@@ -2129,10 +2134,9 @@ const removeVolumes = (path: string, entry: LedgerCompose, placement: DockerApi.
   Effect.forEach(entry.volumes ?? [], (volume) =>
     Effect.gen(function* () {
       const field = DockerApi.serverField(placement);
-      const attempt = framedVolumeReads(
-        placement,
+      const attempt = observeVolumes(placement, (names) =>
         Effect.gen(function* () {
-          if (!(yield* listVolumes(placement)).has(volume)) return "gone" as const;
+          if (!names.has(volume)) return "gone" as const;
           const inspected = yield* Dokploy.dockerVolume
             .getDockerVolumeConfig({ volumeName: volume, ...field })
             .pipe(query("dockerVolume.getVolumeConfig", VolumeInspect));
