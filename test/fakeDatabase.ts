@@ -248,6 +248,8 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   const state = { nodes: 1 as number | undefined, ids: 0, tasks: 0, suffix: "x1y2z3" };
   /** Services whose newest task starts after this many more task listings. */
   const starting = new Map<string, number>();
+  /** How many times a service of each name was made, so one made again gets a new id. */
+  const made = new Map<string, number>();
   /** Volume backup rows, which name their service by `<engine>Id`. */
   const volumeBackups: Array<{ volumeBackupId: string } & Record<string, unknown>> = [];
 
@@ -303,8 +305,11 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     const forceUpdate =
       existing === undefined ? 0 : existing.inspect.Spec.TaskTemplate.ForceUpdate + 1;
     const env = swarmEnv(Redacted.make(`${shape.env(row)}${row.env ? `\n${row.env}` : ""}`));
+    // Docker gives a service made again a new id.
+    const times = existing === undefined ? (made.get(row.appName) ?? 0) : undefined;
+    if (times !== undefined) made.set(row.appName, times + 1);
     const inspect = {
-      ID: existing?.inspect.ID ?? `svc${row[idField]}0000000000000`,
+      ID: existing?.inspect.ID ?? `svc${row[idField]}${String(times).padStart(13, "0")}`,
       Spec: {
         Name: row.appName,
         Mode: { Replicated: { Replicas: row.replicas } },
@@ -667,6 +672,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     asked.length = 0;
     usedPorts.clear();
     starting.clear();
+    made.clear();
     volumeBackups.length = 0;
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];

@@ -1481,6 +1481,34 @@ describe("Postgres on a remote server, read", () => {
     30_000,
   );
 
+  // Docker gives a service made again a new id.
+  test.provider(
+    "reports the id of the service a deploy made again after its answer was lost",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const spec = declare({ serverId });
+          const db = yield* stack.deploy(spec);
+          fake.services.delete(db.appName);
+          once("postgres.deploy", appliedThenLost);
+          const failed = yield* Effect.flip(timed(stack.deploy(spec)));
+          expect(failed._tag).toBe("Dokploy.DatabaseDeployAmbiguous");
+          const made = fake.services.get(db.appName)!.inspect.ID;
+          expect(made).not.toBe(db.serviceId);
+          const saved = (yield* recorded(stack))!.attr as unknown as PostgresAttributes;
+          expect(saved.serviceId).toBe(db.serviceId);
+          expect(saved.rolloutPending).toBe(true);
+          const live = (yield* read(saved)) as PostgresAttributes;
+          expect(live.serviceId).toBe(made);
+          expect(live.rolloutPending).toBe(true);
+          yield* stack.deploy(spec);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
   it.effect("refuses to read a database transferred to another server as the recorded one", () =>
     Effect.gen(function* () {
       fresh();

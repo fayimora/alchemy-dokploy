@@ -1629,15 +1629,12 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         yield* sameAppName(kind, live, output.appName, "read");
         const service = yield* observedService(engine, idOf(engine, output), output);
         // The port reported is the one the service publishes, not the
-        // number the row stores, and a service shown absent is not
-        // reported as the one the last deploy ran.
-        const book = bookkeeping(output);
+        // number the row stores. The service id is the one Docker reports
+        // now: none for a service shown absent, and the new one for a
+        // service made again, as by a deploy whose answer was lost. A
+        // deploy still due stays due.
         return {
-          ...toAttributes(
-            engine,
-            live,
-            service === undefined ? { ...book, serviceId: undefined } : book,
-          ),
+          ...toAttributes(engine, live, { ...bookkeeping(output), serviceId: service?.id }),
           externalPort: publishedTcp(engine, service),
         };
       }
