@@ -710,6 +710,25 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   let row = live;
   if (marker !== value) {
     yield* (yield* Target).assertWritable;
+    // On a server, state records the candidate's server and verified node,
+    // still unclaimed, before the label is written, so finishing or
+    // abandoning the claim later goes to that node only.
+    if (placement._tag === "Server" && current.nodeId !== placement.nodeId) {
+      const recorded = yield* checkpointAttempt(
+        input.fqn,
+        engine.type,
+        input.instanceId,
+        toAttributes(engine, live, { ...bookkeeping(current), ...nodeOf(placement) }),
+      );
+      if (!recorded) {
+        return yield* new DatabaseRepairNeedsDeploy({
+          engine: engine.engine,
+          action: "adopt",
+          serverId: placement.serverId,
+          databaseId,
+        });
+      }
+    }
     // Dokploy replaces the whole map, so it is built from the latest read.
     const fresh = yield* guardWitness(engine.engine, databaseId, marker, where);
     yield* recheckNode(placement);
@@ -1583,6 +1602,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           if (!(yield* recordCreateIntent(fqn, engine.type, instanceId, intent))) {
             return yield* new DatabaseRepairNeedsDeploy({
               engine: kind,
+              action: "create",
               serverId: intent.serverId,
             });
           }
@@ -1712,12 +1732,24 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           }
           return;
         }
+        // A label goes only from the server and node state records: on a
+        // server, the claim recorded its node before writing the label, so
+        // one with no node recorded was not written by it.
+        const labelServer = output.serverId ?? null;
+        if (kept !== undefined && labelServer !== null && output.nodeId === undefined) {
+          yield* onServer(kind, live, labelServer);
+          yield* session.note(
+            `Left ${kind} database ${output.name} and its labels alone: state records no Swarm node of server ${labelServer} for it.`,
+          );
+          return;
+        }
+        const labelPlacement = placementOf(kind, live, labelServer, output.nodeId);
         if (kept === "unclaimed") {
           // An adoption interrupted after its label write leaves the label
           // with no state to prove it. Only that exact label goes.
           const owner = yield* currentOwner(fqn);
           if (markerLabel(live.labelsSwarm) === workloadMarker(owner, "adopted", databaseId)) {
-            yield* onServer(kind, live, output.serverId ?? null);
+            yield* labelPlacement;
             yield* target.assertDeletable;
             yield* DatabaseApi.update(kind, databaseId, {
               labelsSwarm: withoutMarker(live.labelsSwarm),
@@ -1731,7 +1763,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         if (kept === "adopted") {
           if (markerLabel(live.labelsSwarm) === undefined) return;
           yield* checkWitness(kind, live, output.markerValue);
-          yield* onServer(kind, live, output.serverId ?? null);
+          yield* labelPlacement;
           yield* target.assertDeletable;
           yield* DatabaseApi.update(kind, databaseId, {
             labelsSwarm: withoutMarker(live.labelsSwarm),

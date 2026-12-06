@@ -65,6 +65,9 @@ const elsewhere = () => fake.asked.filter((call) => call.serverId !== SERVER);
 
 const writesSince = (count: number) => fake.writes().slice(count);
 
+/** The Alchemy owner label on a fake row. */
+const markerOf = (row: any): string | undefined => row.labelsSwarm?.["run.alchemy.owner"];
+
 /** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
 const destroyFailure = (stack: ScratchStack) =>
   Effect.map(
@@ -705,6 +708,66 @@ describe("Postgres on a remote server", () => {
       }),
   );
 
+  test.provider(
+    "records the verified node before the adoption label, so a retry needs it",
+    (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        const row = seedOnServer();
+        const declaration = () => declare({ postgresId: "pgx" }).pipe(adopt(true));
+        once("postgres.update", (_body, _url, real) => {
+          real();
+          return refusal("postgres.update", 400, "Interrupted");
+        });
+        yield* Effect.flip(stack.deploy(declaration()));
+        expect((yield* recorded(stack))?.attr).toMatchObject({ nodeId: NODE, claimed: false });
+        // The server's address now reaches another, empty machine.
+        server.nodes = ["node-replacement"];
+        fake.services.clear();
+        const count = fake.writes().length;
+        const error = yield* Effect.flip(stack.deploy(declaration()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          reason: "node-changed",
+        });
+        expect(writesSince(count)).toEqual([]);
+        expect(fake.count("postgres.deploy")).toBe(0);
+
+        // Abandoning the claim needs the recorded node too.
+        const destroyed = yield* destroyFailure(stack);
+        expect(destroyed).toMatchObject({ reason: "node-changed" });
+        expect(writesSince(count)).toEqual([]);
+        expect(markerOf(row)).toBeDefined();
+
+        server.nodes = [NODE];
+        yield* stack.destroy();
+        expect(writesSince(count)).toEqual(["postgres.update"]);
+        expect(markerOf(row)).toBeUndefined();
+        expect(yield* recorded(stack)).toBeUndefined();
+      }),
+  );
+
+  test.provider("removes the label of an adopted database only on the recorded node", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      const row = seedOnServer();
+      yield* stack.deploy(declare({ postgresId: "pgx" }).pipe(adopt(true)));
+      server.nodes = ["node-replacement"];
+      const count = fake.writes().length;
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(writesSince(count)).toEqual([]);
+      expect((yield* recorded(stack))?.attr).toMatchObject({ postgresId: "pgx" });
+      server.nodes = [NODE];
+      yield* stack.destroy();
+      expect(writesSince(count)).toEqual(["postgres.update"]);
+      expect(markerOf(row)).toBeUndefined();
+    }),
+  );
+
   test.provider("labels no adopted database once the node changed since the first read", (stack) =>
     Effect.gen(function* () {
       const server = fresh();
@@ -831,6 +894,52 @@ const destroy = (output: PostgresAttributes) =>
   ).pipe(provide(fake));
 
 describe("Postgres on a remote server, reconcile", () => {
+  it.effect("adopts nothing when state cannot record the node first", () =>
+    Effect.gen(function* () {
+      fresh();
+      const row = pgRow({
+        postgresId: "pgx",
+        appName: "legacy-db-abc123",
+        databasePassword: PASSWORD,
+        serverId: SERVER,
+      });
+      fake.rows.set("pgx", row);
+      fake.deploy(row);
+      const candidate = attributes({
+        postgresId: "pgx",
+        appName: "legacy-db-abc123",
+        host: "legacy-db-abc123",
+        dataVolume: "legacy-db-abc123-data",
+        nodeId: undefined,
+        markerValue: undefined,
+        adopted: true,
+        claimed: false,
+      });
+      // Drift repair's row is not in flight, so no checkpoint can be written.
+      const error = yield* Effect.flip(
+        Effect.flatMap(hooks, (provider) =>
+          provider.reconcile({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            news: props({ postgresId: "pgx" }),
+            olds: props({ postgresId: "pgx" }),
+            output: candidate,
+            session: noteTaker().session,
+            bindings: [],
+          } as never),
+        ).pipe(provide(fake, settled(candidate))),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseRepairNeedsDeploy",
+        action: "adopt",
+        serverId: SERVER,
+        databaseId: "pgx",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
   it.effect("refuses a changed serverId before anything is read or written", () =>
     Effect.gen(function* () {
       fresh();

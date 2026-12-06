@@ -265,18 +265,24 @@ export class DatabaseCreateUnrecorded extends Data.TaggedError("Dokploy.Database
 }
 
 /**
- * A create on a remote server where state cannot record the server and
- * the Swarm node checked for it before it is sent, as in drift repair,
- * whose row is not in flight. Nothing was created.
+ * A write state cannot record first, as in drift repair, whose row is not
+ * in flight: a create on a remote server (`create`) or an adoption label
+ * on one (`adopt`), before state records the server and the Swarm node
+ * checked for it. Nothing was written.
  */
 export class DatabaseRepairNeedsDeploy extends Data.TaggedError(
   "Dokploy.DatabaseRepairNeedsDeploy",
 )<{
   readonly engine: Engine;
+  readonly action: "create" | "adopt";
   readonly serverId: string;
+  /** The database, when it exists. */
+  readonly databaseId?: string;
 }> {
   override get message() {
-    return `Drift repair does not create a ${this.engine} database on server ${this.serverId}: state cannot record the server and its Swarm node before the create is sent. Nothing was created. Run a deploy, which records them first.`;
+    return this.action === "create"
+      ? `Drift repair does not create a ${this.engine} database on server ${this.serverId}: state cannot record the server and its Swarm node before the create is sent. Nothing was created. Run a deploy, which records them first.`
+      : `The ${this.engine} database ${this.databaseId} on server ${this.serverId} was not adopted: state could not record the server and its Swarm node before the label is written. Nothing was written. Run a deploy, which records them first.`;
   }
 }
 
