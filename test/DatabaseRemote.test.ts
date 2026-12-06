@@ -14,6 +14,7 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { MariaDB, MARIADB, MariaDBProvider } from "../src/MariaDB.ts";
 import { Mongo, MONGO, MongoProvider } from "../src/Mongo.ts";
 import { MySQL, MYSQL, MySQLProvider } from "../src/MySQL.ts";
+import { Postgres, POSTGRES, PostgresProvider } from "../src/Postgres.ts";
 import { Redis, REDIS, RedisProvider } from "../src/Redis.ts";
 import { appliedThenLost, databaseTest, lostBefore, timed } from "./databaseProvider.ts";
 import { databaseRow } from "./fakeDatabase.ts";
@@ -63,7 +64,8 @@ interface RemoteEngine {
   readonly rotation: ReadonlyArray<string>;
 }
 
-const remoteDatabase = (spec: RemoteEngine) => {
+/** The fake, the declarations and the helpers of one engine's remote tests. */
+const remoteHarness = (spec: RemoteEngine) => {
   const { engine, idField } = spec;
   const { fake, test, recorded, once } = databaseTest(
     engine,
@@ -221,6 +223,134 @@ const remoteDatabase = (spec: RemoteEngine) => {
     ).pipe(provide(fake));
 
   const label = spec.type.slice("Dokploy.".length);
+
+  return {
+    spec,
+    engine,
+    idField,
+    label,
+    fake,
+    test,
+    recorded,
+    once,
+    resource,
+    props,
+    declare,
+    fresh,
+    elsewhere,
+    writesSince,
+    destroyFailure,
+    rewriteRow,
+    seed,
+    provider,
+    asRes,
+    attributes,
+    settled,
+    reconcile,
+    destroy,
+  };
+};
+
+type RemoteHarness = ReturnType<typeof remoteHarness>;
+
+/**
+ * What keeps a database on the data its volume holds, for every engine,
+ * Postgres included: the shared code runs the same checks for each.
+ */
+const dataSafetyTests = (suite: RemoteHarness) => {
+  const { engine, idField, label, fake, test, declare, fresh, writesSince, seed, once, spec } =
+    suite;
+  const containerOf = (appName: string) =>
+    fake.services.get(appName)!.inspect.Spec.TaskTemplate.ContainerSpec;
+  // Docker keeps a volume mount's subdirectory in the service spec, and
+  // Dokploy's deploy mounts the whole volume, so the database would start
+  // on the volume's root.
+  const mountSubdirectory = (appName: string) =>
+    Object.assign(containerOf(appName).Mounts[0], { VolumeOptions: { Subpath: "database" } });
+
+  describe(`${label} on a remote server, its data on its volume`, () => {
+    test.provider(
+      "adopts no service that mounts a subdirectory of its data volume, writing nothing",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const row = seed("dbx");
+          mountSubdirectory(row.appName);
+          const error = yield* Effect.flip(
+            timed(stack.deploy(declare({ [idField]: "dbx" }).pipe(adopt(true)))),
+          );
+          expect(error).toMatchObject({
+            _tag: "Dokploy.DatabaseDataOutsideVolume",
+            field: "subpath",
+          });
+          expect(fake.writes()).toEqual([]);
+        }),
+    );
+
+    test.provider(
+      "deploys no service that mounts a subdirectory of its data volume, writing nothing",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const db = yield* stack.deploy(declare());
+          mountSubdirectory(db.appName);
+          const count = fake.writes().length;
+          const error = yield* Effect.flip(timed(stack.deploy(declare({ env: { TZ: "UTC" } }))));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.DatabaseDataOutsideVolume",
+            field: "subpath",
+          });
+          expect(writesSince(count)).toEqual([]);
+        }),
+    );
+
+    test.provider(
+      "counts no deploy whose service mounts a subdirectory of its data volume",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const db = yield* stack.deploy(declare());
+          once(`${engine}.deploy`, (_body, _url, real) => {
+            const answer = real();
+            mountSubdirectory(db.appName);
+            return answer;
+          });
+          const error = yield* Effect.flip(timed(stack.deploy(declare({ image: spec.upgrade }))));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.DatabaseDeployFailed",
+            reason: "config-changed",
+          });
+        }),
+    );
+  });
+};
+
+const remoteDatabase = (spec: RemoteEngine) => {
+  const harness = remoteHarness(spec);
+  const {
+    engine,
+    idField,
+    label,
+    fake,
+    test,
+    recorded,
+    once,
+    resource,
+    props,
+    declare,
+    fresh,
+    elsewhere,
+    writesSince,
+    destroyFailure,
+    rewriteRow,
+    seed,
+    provider,
+    asRes,
+    attributes,
+    settled,
+    reconcile,
+    destroy,
+  } = harness;
 
   describe(`${label} on a remote server`, () => {
     test.provider(
@@ -738,7 +868,9 @@ const remoteDatabase = (spec: RemoteEngine) => {
     );
   });
 
-  return { label, fake, test, recorded, once, props, declare, fresh, elsewhere, writesSince, seed };
+  dataSafetyTests(harness);
+
+  return harness;
 };
 
 // MySQL and MariaDB: the root password, which Dokploy's password change
@@ -1013,3 +1145,23 @@ describe("Redis on a remote server, its own rules", () => {
       }),
   );
 });
+
+// Postgres has its own remote tests (`PostgresRemote.test.ts`); the shared
+// checks that keep a database on its data run for it here too.
+dataSafetyTests(
+  remoteHarness({
+    engine: "postgres",
+    definition: POSTGRES,
+    type: "Dokploy.Postgres",
+    idField: "postgresId",
+    resource: Postgres,
+    provider: PostgresProvider(),
+    props: { image: "postgres:17.5-alpine", databaseName: "app", databaseUser: "app" },
+    upgrade: "postgres:17.6-alpine",
+    port: 5432,
+    dataPath: "/var/lib/postgresql/data",
+    identity: { databaseName: "app", databaseUser: "app" },
+    columns: {},
+    rotation: ["postgres.changePassword"],
+  }),
+);

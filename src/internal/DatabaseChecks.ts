@@ -414,10 +414,16 @@ export class DatabaseDataOutsideVolume extends Data.TaggedError(
 )<{
   readonly engine: Engine;
   readonly databaseId: string;
-  /** The env key, `command` or `args`. */
+  /**
+   * The env key, `command`, `args`, or `subpath` when the data mount
+   * mounts a subdirectory of the volume.
+   */
   readonly field: string;
 }> {
   override get message() {
+    if (this.field === "subpath") {
+      return `The Swarm service of ${this.engine} database ${this.databaseId} mounts only a subdirectory of its data volume, so nothing was written: Dokploy's deploy mounts the whole volume, and the database would start on its root, which may hold none of that data. Move the data to the root of the volume by hand, deploy the database from the dashboard, and run again.`;
+    }
     return `The Swarm service of ${this.engine} database ${this.databaseId} runs with a ${this.field} that may keep its data outside its data volume, so nothing was written: a deploy would start the database on the volume, which may hold none of that data. Move the data into the volume by hand, deploy the database from the dashboard, and run again.`;
   }
 }
@@ -1278,9 +1284,12 @@ const dataOverride = (engine: AnyEngine, service: DockerApi.Service, target: str
 
 /**
  * Fail unless the existing service is one this provider deploys over: one
- * replica, updating stop-first, with only the data volume mounted where
- * the declared image keeps its data, its data directory there, no shell
- * setting in its env, and the placement the row will apply.
+ * replica, updating stop-first, with only the data volume mounted, whole,
+ * where the declared image keeps its data, its data directory there, no
+ * shell setting in its env, and the placement the row will apply. Dokploy
+ * mounts the whole volume (`utils/docker/utils.ts:604-616`, v0.31.4), so a
+ * service that mounts a subdirectory of it would start on the volume's
+ * root after a deploy.
  */
 export const checkService = (
   engine: AnyEngine,
@@ -1305,6 +1314,11 @@ export const checkService = (
   ) {
     return Effect.fail(
       new DatabaseUnsupported({ engine: engine.engine, databaseId, field: "mounts" }),
+    );
+  }
+  if (mount!.subpath !== undefined && mount!.subpath !== "") {
+    return Effect.fail(
+      new DatabaseDataOutsideVolume({ engine: engine.engine, databaseId, field: "subpath" }),
     );
   }
   const moved = dataOverride(engine, service, target);

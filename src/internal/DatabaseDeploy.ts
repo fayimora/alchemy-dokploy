@@ -206,7 +206,7 @@ export interface ExpectedSpec {
   readonly args: Redacted.Redacted<ReadonlyArray<string>>;
   /** Every port the service publishes; the set is compared whole. */
   readonly ports: ReadonlyArray<PublishedPort>;
-  /** The data volume. */
+  /** The data volume, mounted whole: a subdirectory of it does not count. */
   readonly mount: { readonly source: string; readonly target: string };
   /** The value of the owner label. */
   readonly marker: string;
@@ -339,7 +339,8 @@ export const runsConfig = (service: Service, expected: Omit<ExpectedSpec, "marke
     (mount) =>
       mount.type === "volume" &&
       mount.source === expected.mount.source &&
-      mount.target === expected.mount.target,
+      mount.target === expected.mount.target &&
+      (mount.subpath === undefined || mount.subpath === ""),
   );
 
 /**

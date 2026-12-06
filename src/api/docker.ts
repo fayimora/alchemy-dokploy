@@ -187,6 +187,12 @@ const ServiceInspect = Schema.Struct({
               Type: Schema.String,
               Source: Schema.optional(Schema.String),
               Target: Schema.String,
+              // Docker keeps a volume mount's subdirectory in the service
+              // spec (`daemon/cluster/convert/container.go:129,418` in
+              // moby/moby v28.5.1).
+              VolumeOptions: Schema.optional(
+                Schema.Struct({ Subpath: Schema.optional(Schema.String) }),
+              ),
             }),
           ),
         ),
@@ -266,6 +272,11 @@ export interface ServiceMount {
   /** The volume name or host path; a tmpfs mount has none. */
   readonly source: string | undefined;
   readonly target: string;
+  /**
+   * The subdirectory of the volume mounted on the target, Docker's
+   * `VolumeOptions.Subpath`. Left out, or empty, the whole volume is.
+   */
+  readonly subpath?: string;
 }
 
 /** Swarm settings as Docker reports them; a field Docker leaves out is absent. */
@@ -368,6 +379,9 @@ const toService = (inspect: typeof ServiceInspect.Type): Service => {
       type: mount.Type,
       source: mount.Source,
       target: mount.Target,
+      ...(mount.VolumeOptions?.Subpath === undefined
+        ? {}
+        : { subpath: mount.VolumeOptions.Subpath }),
     })),
     settings: {
       healthCheck: ContainerSpec.Healthcheck,
