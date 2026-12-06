@@ -1911,6 +1911,38 @@ const readHook = (rows: Record<string, unknown>) =>
 
 describe("Compose on a remote server, through the hooks", () => {
   it.effect(
+    "finds an interrupted create by its generated name after a rename in the dashboard",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        const rows: Record<string, any> = engineRow("creating");
+        once("compose.create", (_body, _url, real) => {
+          real();
+          return notFound("compose.create", "unavailable");
+        });
+        yield* Effect.flip(reconcileHook(rows));
+        expect(rows.Res).toMatchObject({ createIntent: { serverId: SERVER, nodeId: NODE } });
+        const row = fake.rows.get("cmp1")!;
+        row.name = "renamed-in-dashboard";
+        expect(yield* readHook(structuredClone(rows))).toMatchObject({
+          composeId: "cmp1",
+          serverId: SERVER,
+          nodeId: NODE,
+        });
+        // Another description under the generated name is refused, not read as absent.
+        row.description = "someone else's";
+        expect(yield* Effect.flip(readHook(structuredClone(rows)))).toMatchObject({
+          _tag: "Dokploy.ComposeOwnershipChanged",
+          composeId: "cmp1",
+          reason: "description",
+        });
+        expect(rows.Res.createIntent).toEqual({ serverId: SERVER, nodeId: NODE });
+        expect(fake.rows.has("cmp1")).toBe(true);
+      }),
+  );
+
+  it.effect(
     "reads the recorded node for drift on a server, and nothing of Docker on the panel",
     () =>
       Effect.gen(function* () {

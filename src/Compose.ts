@@ -1186,9 +1186,12 @@ const recordedIntent = Effect.fn(function* (fqn: string, instanceId: string) {
 
 /**
  * The Compose an interrupted create of this resource made: in the
- * environment, with the intended name, an `appName` that is this
- * resource's base plus Dokploy's six characters, and a description that
- * is empty or exactly this resource's marker. It must run on the server
+ * environment, with an `appName` that is this resource's base plus
+ * Dokploy's six characters, and a description that is empty or exactly
+ * this resource's marker. Without a {@link CreateIntent} it must also have
+ * the intended name. With one, the name may have changed since, and a row
+ * with that `appName` and another description fails with
+ * {@link ComposeOwnershipChanged} rather than read as absent. It must run on the server
  * the create was sent for, the Dokploy server when `serverId` is left
  * out: one found elsewhere fails with {@link ComposeNotOnServer}, so it is
  * neither managed nor taken as a reason to create another. One on a
@@ -1209,13 +1212,28 @@ const findInterrupted = Effect.fn(function* (input: {
   if (input.serverId !== undefined && typeof input.serverId !== "string") return undefined;
   const base = yield* appNameBase(input.id, input.instanceId);
   const name = input.name ?? base;
-  const owned = (yield* environmentComposes(input.environmentId)).filter(
-    (entry) =>
-      entry.name === name &&
-      matchesBase(entry.appName, base) &&
-      (entry.description === null ||
-        entry.description === "" ||
-        entry.description === workloadMarker(input.owner, "created", entry.composeId)),
+  const ours = (entry: { readonly composeId: string; readonly description: string | null }) =>
+    entry.description === null ||
+    entry.description === "" ||
+    entry.description === workloadMarker(input.owner, "created", entry.composeId);
+  const generated = (yield* environmentComposes(input.environmentId)).filter((entry) =>
+    matchesBase(entry.appName, base),
+  );
+  // With an intent recorded, the generated `appName`, whose base is this
+  // generation's own, finds the create whatever its display name became.
+  // One with that name and another description is not taken for absent,
+  // which would let destroy drop the intent while the row stays.
+  if (input.intent !== undefined) {
+    const foreign = generated.find((entry) => !ours(entry));
+    if (foreign !== undefined) {
+      return yield* new ComposeOwnershipChanged({
+        composeId: foreign.composeId,
+        reason: "description",
+      });
+    }
+  }
+  const owned = generated.filter(
+    (entry) => (input.intent !== undefined || entry.name === name) && ours(entry),
   );
   if (owned.length > 1) {
     return yield* new ComposeOwnershipAmbiguous({
