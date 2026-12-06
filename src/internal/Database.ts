@@ -21,6 +21,7 @@ import {
   checkRow,
   checkSupport,
   DatabaseAdoptionWithdrawn,
+  DatabaseAppNameChanged,
   DatabaseConfigChanged,
   DatabaseCreateUnrecorded,
   DatabaseDeleteUnconfirmed,
@@ -1988,6 +1989,17 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         });
         if (last.applicationStatus === "running") {
           return yield* new DatabaseStillDeploying({ engine: kind, databaseId });
+        }
+        // Dokploy removes the service the row names when the remove runs,
+        // so it must still be the one the checks above found or found gone.
+        if (last.appName !== live.appName) {
+          return yield* new DatabaseAppNameChanged({
+            engine: kind,
+            databaseId,
+            appName: live.appName,
+            live: last.appName,
+            withheld: "remove",
+          });
         }
         yield* recheckNode(placement).pipe(unverified(service?.id ?? output.serviceId));
         // Dokploy swallows the errors of every step of a remove, and its

@@ -603,6 +603,28 @@ export class DatabasePortUnpublished extends Data.TaggedError("Dokploy.DatabaseP
   }
 }
 
+/**
+ * The row's `appName` is no longer the one whose Swarm service this run
+ * checked. Dokploy's `update` accepts a new one
+ * (`db/schema/postgres.ts:208-214`, `routers/postgres.ts:397-407`,
+ * v0.31.4), and its deploy and remove go to the service the row names then
+ * (`routers/postgres.ts:305-309,326-337`), so the deploy or the remove was
+ * not sent.
+ */
+export class DatabaseAppNameChanged extends Data.TaggedError("Dokploy.DatabaseAppNameChanged")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  /** The name whose service this run checked. */
+  readonly appName: string;
+  /** The name the row holds now. */
+  readonly live: string;
+  readonly withheld: "deploy" | "remove";
+}> {
+  override get message() {
+    return `The app name of ${this.engine} database ${this.databaseId} is now ${this.live}, not ${this.appName}, whose Swarm service this run checked. Dokploy ${this.withheld === "deploy" ? "deploys" : "removes"} the service the row names, so the ${this.withheld} was not sent. Set the app name back to ${this.appName} in the dashboard, then run again.`;
+  }
+}
+
 /** The row changed between this run's writes and its deploy. Nothing was deployed. */
 export class DatabaseConfigChanged extends Data.TaggedError("Dokploy.DatabaseConfigChanged")<{
   readonly engine: Engine;

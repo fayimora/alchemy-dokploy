@@ -443,6 +443,43 @@ describe("Postgres on a remote server", () => {
     }),
   );
 
+  // Dokploy's `update` accepts a new `appName`, and its remove goes to the
+  // service the row names then.
+  test.provider(
+    "removes nothing when the row names another service right before the remove",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const db = yield* stack.deploy(declare());
+        const row = fake.rows.get(db.postgresId)!;
+        const other = structuredClone(row);
+        other.appName = "unrelated-service";
+        other.postgresId = "other-owner";
+        fake.deploy(other);
+        once("docker.getConfig", (_body, _url, real) => {
+          const answer = real();
+          row.appName = other.appName;
+          return answer;
+        });
+        const count = fake.writes().length;
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseAppNameChanged",
+          appName: db.appName,
+          live: other.appName,
+          withheld: "remove",
+        });
+        expect(writesSince(count)).toEqual([]);
+        expect(fake.services.has(other.appName)).toBe(true);
+        expect(fake.services.has(db.appName)).toBe(true);
+        expect(yield* recorded(stack)).toBeDefined();
+        row.appName = db.appName;
+        fake.services.delete(other.appName);
+        yield* stack.destroy();
+        expect(fake.rows.has(db.postgresId)).toBe(false);
+      }),
+  );
+
   // Dokploy deletes the row even when it could not remove the service
   // (probe G4), so a replacement would start empty beside the old one.
   test.provider(

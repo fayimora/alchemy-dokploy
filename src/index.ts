@@ -340,6 +340,7 @@ export type { DatabaseProps } from "./internal/DatabaseChecks.ts";
 export {
   DatabaseAdoptionWithdrawn,
   DatabaseAdoptionWouldDropEnvKeys,
+  DatabaseAppNameChanged,
   DatabaseConfigChanged,
   DatabaseCreateUnrecorded,
   DatabaseDataOutsideVolume,
