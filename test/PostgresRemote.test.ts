@@ -1429,6 +1429,46 @@ describe("Postgres on a remote server, drift repair by the engine", () => {
       inPlan,
     ) as Effect.Effect<unknown, any>;
 
+  // Dokploy deletes the row even when it could not remove the service
+  // (probe G4), and drift repair hands reconcile no output.
+  test.provider(
+    "creates nothing for a database whose row is gone, and a deploy checks the old service",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId }));
+          fake.rows.delete(db.postgresId);
+          fake.state.suffix = "b5c6d7";
+          const count = fake.writes().length;
+          const error = yield* Effect.flip(repair(stack));
+          expect(error._tag).toBe("DriftResourceError");
+          expect(error.cause).toMatchObject({
+            _tag: "Dokploy.DatabaseRepairNeedsDeploy",
+            action: "create",
+            databaseId: db.postgresId,
+            appName: db.appName,
+            dataVolume: db.dataVolume,
+            ...(serverId === undefined ? {} : { serverId }),
+          });
+          expect(error.cause.message).toContain(db.dataVolume);
+          expect(writesSince(count)).toEqual([]);
+          expect(fake.services.size).toBe(1);
+          expect((yield* recorded(stack))?.attr.dataVolume).toBe(db.dataVolume);
+          // An ordinary deploy still refuses while the old service runs.
+          expect(yield* Effect.flip(stack.plan(declare({ serverId })))).toMatchObject({
+            _tag: "Dokploy.DatabaseServiceRemains",
+            appName: db.appName,
+          });
+          fake.services.delete(db.appName);
+          const made = yield* stack.deploy(declare({ serverId }));
+          expect(made.dataVolume).not.toBe(db.dataVolume);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
   // Dokploy stores the port before it deploys it (`routers/postgres.ts:210-215`,
   // v0.31.4), and drift repair cannot record first that a deploy is due.
   test.provider(

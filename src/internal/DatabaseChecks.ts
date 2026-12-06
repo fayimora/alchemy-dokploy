@@ -278,10 +278,18 @@ export class DatabaseRepairNeedsDeploy extends Data.TaggedError(
   readonly action: "create" | "adopt" | "repair";
   /** The server, when the database runs on one. */
   readonly serverId?: string;
-  /** The database, when it exists. */
+  /** The database, when it exists, or for `create`, the one state records whose row is gone. */
   readonly databaseId?: string;
+  /** For `create`: the Swarm service of the database state records, which may remain. */
+  readonly appName?: string;
+  /** For `create`: the data volume of the database state records, which remains. */
+  readonly dataVolume?: string;
 }> {
   override get message() {
+    if (this.action === "create" && this.appName !== undefined) {
+      const where = this.serverId === undefined ? "" : ` on server ${this.serverId}`;
+      return `Drift repair does not create ${this.engine} database ${this.databaseId} again: its row is gone, but Dokploy deletes the row even when it could not remove the service, so its Swarm service ${this.appName} may still run${where}, and a new database would start with an empty volume beside it. Its data volume ${this.dataVolume} is kept. Nothing was created. Run a deploy, which creates it only once the old service is shown gone.`;
+    }
     if (this.action === "create") {
       return `Drift repair does not create a ${this.engine} database on server ${this.serverId}: state cannot record the server and its Swarm node before the create is sent. Nothing was created. Run a deploy, which records them first.`;
     }

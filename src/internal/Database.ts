@@ -89,6 +89,7 @@ import {
   createIntent,
   duringReplacement,
   failGone,
+  inFlight,
   recordCreateIntent,
   refuseTypeChange,
   stateRow,
@@ -1732,28 +1733,46 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           placement._tag === "Server"
             ? { serverId: placement.serverId, nodeId: placement.nodeId }
             : undefined;
+        // Drift repair hands reconcile no output, but its row still records
+        // the database it lost, and the node it ran on.
+        const recorded = (yield* stateRow(fqn, engine.type))?.attr as
+          | Partial<DatabaseAttributes & Record<Id, string>>
+          | undefined;
+        const recordedId = recorded?.[engine.idField];
+        // A create on another machine would not have its data volume.
+        if (
+          intent !== undefined &&
+          recorded?.serverId === intent.serverId &&
+          typeof recordedId === "string" &&
+          typeof recorded.nodeId === "string" &&
+          recorded.nodeId !== intent.nodeId
+        ) {
+          return yield* new DatabaseNodeChanged({
+            engine: kind,
+            databaseId: recordedId,
+            serverId: intent.serverId,
+            recordedNodeId: recorded.nodeId,
+            nodeId: intent.nodeId,
+          });
+        }
+        // Dokploy deletes the row even when it could not remove the
+        // service, and only a deploy shows the old service gone before it
+        // makes a new database, whose volume starts empty.
+        if (
+          typeof recordedId === "string" &&
+          typeof recorded?.appName === "string" &&
+          !(yield* inFlight(fqn, engine.type, instanceId))
+        ) {
+          return yield* new DatabaseRepairNeedsDeploy({
+            engine: kind,
+            action: "create",
+            databaseId: recordedId,
+            appName: recorded.appName,
+            dataVolume: recorded.dataVolume ?? `${recorded.appName}-data`,
+            ...(recorded.serverId === undefined ? {} : { serverId: recorded.serverId }),
+          });
+        }
         if (intent !== undefined) {
-          // Drift repair hands reconcile no output, but its row still
-          // records the node the database ran on, whose data volume a
-          // create on another machine would not have.
-          const recorded = (yield* stateRow(fqn, engine.type))?.attr as
-            | Partial<DatabaseAttributes & Record<Id, string>>
-            | undefined;
-          const recordedId = recorded?.[engine.idField];
-          if (
-            recorded?.serverId === intent.serverId &&
-            typeof recordedId === "string" &&
-            typeof recorded.nodeId === "string" &&
-            recorded.nodeId !== intent.nodeId
-          ) {
-            return yield* new DatabaseNodeChanged({
-              engine: kind,
-              databaseId: recordedId,
-              serverId: intent.serverId,
-              recordedNodeId: recorded.nodeId,
-              nodeId: intent.nodeId,
-            });
-          }
           // An earlier attempt whose create found no row made nothing, so
           // its intent gives way to this one.
           const earlier = yield* recordedIntent(fqn, engine.type, instanceId);
