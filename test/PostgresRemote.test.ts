@@ -1741,6 +1741,39 @@ describe("Postgres on a remote server, drift repair by the engine", () => {
     30_000,
   );
 
+  test.provider(
+    "names the kept service and volume of a database declared by id whose row is gone",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const row = pgRow({
+          postgresId: "pgx",
+          appName: "legacy-db-abc123",
+          databasePassword: PASSWORD,
+          serverId: SERVER,
+        });
+        fake.rows.set("pgx", row);
+        fake.deploy(row);
+        const db = yield* stack.deploy(declare({ postgresId: "pgx" }).pipe(adopt(true)));
+        fake.rows.delete(db.postgresId);
+        const count = fake.writes().length;
+        const error = yield* Effect.flip(repair(stack));
+        expect(error.cause).toMatchObject({
+          _tag: "Dokploy.DatabaseRepairNeedsDeploy",
+          action: "create",
+          databaseId: "pgx",
+          appName: "legacy-db-abc123",
+          dataVolume: db.dataVolume,
+          serverId: SERVER,
+          byId: { adopted: true },
+        });
+        expect(error.cause.message).toContain(db.dataVolume);
+        expect(error.cause.message).toContain("ordinary deploy will not create it again");
+        expect(writesSince(count)).toEqual([]);
+        yield* stack.destroy();
+      }),
+  );
+
   // Dokploy deletes the row even when it could not remove the service
   // (probe G4), and drift repair hands reconcile no output.
   test.provider(

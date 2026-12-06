@@ -1798,6 +1798,26 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       let current = output;
       if (current === undefined) {
         if (named !== undefined) {
+          // Drift repair hands reconcile no output, but its row still
+          // records the database it lost: what may remain of it is named.
+          const recorded = (yield* stateRow(fqn, engine.type))?.attr as
+            | Partial<DatabaseAttributes & Record<Id, string>>
+            | undefined;
+          if (
+            recorded?.[engine.idField] === named &&
+            typeof recorded.appName === "string" &&
+            !(yield* inFlight(fqn, engine.type, instanceId))
+          ) {
+            return yield* new DatabaseRepairNeedsDeploy({
+              engine: kind,
+              action: "create",
+              databaseId: named,
+              appName: recorded.appName,
+              dataVolume: recorded.dataVolume ?? `${recorded.appName}-data`,
+              ...(recorded.serverId === undefined ? {} : { serverId: recorded.serverId }),
+              byId: { adopted: recorded.adopted === true },
+            });
+          }
           return yield* new DatabaseApi.DatabaseNotFound({ engine: kind, databaseId: named });
         }
         // Props that were unresolved during the plan skip `read`, so the

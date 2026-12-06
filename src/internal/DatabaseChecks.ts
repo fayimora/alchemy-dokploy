@@ -284,11 +284,23 @@ export class DatabaseRepairNeedsDeploy extends Data.TaggedError(
   readonly appName?: string;
   /** For `create`: the data volume of the database state records, which remains. */
   readonly dataVolume?: string;
+  /**
+   * For `create`, when the declaration names the database by id: whether
+   * it was adopted. No deploy creates such a database again.
+   */
+  readonly byId?: { readonly adopted: boolean };
 }> {
   override get message() {
     if (this.action === "create" && this.appName !== undefined) {
       const where = this.serverId === undefined ? "" : ` on server ${this.serverId}`;
-      return `Drift repair does not create ${this.engine} database ${this.databaseId} again: its row is gone, but Dokploy deletes the row even when it could not remove the service, so its Swarm service ${this.appName} may still run${where}, and a new database would start with an empty volume beside it. Its data volume ${this.dataVolume} is kept. Nothing was created. Run a deploy, which creates it only once the old service is shown gone.`;
+      const head = `Drift repair does not create ${this.engine} database ${this.databaseId} again: its row is gone, but Dokploy deletes the row even when it could not remove the service, so its Swarm service ${this.appName} may still run${where}, and a new database would start with an empty volume beside it. Its data volume ${this.dataVolume} is kept. Nothing was created.`;
+      if (this.byId !== undefined) {
+        const why = this.byId.adopted
+          ? "It was adopted, so an ordinary deploy will not create it again either"
+          : "The declaration names it by id, so an ordinary deploy will not create it again either";
+        return `${head} ${why}. Check the service and the volume by hand, then remove the declaration or declare another database.`;
+      }
+      return `${head} Run a deploy, which creates it only once the old service is shown gone.`;
     }
     if (this.action === "create") {
       return `Drift repair does not create a ${this.engine} database on server ${this.serverId}: state cannot record the server and its Swarm node before the create is sent. Nothing was created. Run a deploy, which records them first.`;
