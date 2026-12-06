@@ -183,6 +183,15 @@ export interface ComposeAttributes {
    * `revisions` so that a retry of the same file expects the same labels.
    */
   pendingRevisions?: Readonly<Record<string, string>>;
+  /**
+   * The Docker names of named volumes Docker may hold for this Compose that
+   * `volumes` does not: ones a deploy was sent for that did not succeed,
+   * recorded before the send since a failed deploy may still have made
+   * them, and ones an earlier file declared and the current one dropped.
+   * Docker keeps both. Destroy keeps them, and with `volumes` they keep a
+   * gone Compose from being made again.
+   */
+  pendingVolumes?: ReadonlyArray<string>;
   /** The domain rows this resource made, by key. */
   domains: Readonly<Record<string, ComposeDomain>>;
   /** The deployment row of the last successful rollout. */
@@ -438,8 +447,9 @@ export class ComposeOwnershipChanged extends Data.TaggedError("Dokploy.ComposeOw
  * The deploy would replace the Compose, which this resource refuses: its
  * `environmentId` changed or is not known yet (`environment`), its
  * `serverId` changed or is not known yet (`server`), or it is
- * gone and has named volumes, which a replacement would make new and empty
- * under another project name (`gone-with-volumes`), or it is gone and its
+ * gone and has named volumes, or a deploy that did not finish may have made
+ * some, which a replacement would make new and empty under another project
+ * name (`gone-with-volumes`), or it is gone and its
  * file is not known yet, so neither is whether it has some
  * (`gone-file-unknown`). Nothing was changed.
  */
@@ -458,7 +468,7 @@ export class ComposeReplacementRefused extends Data.TaggedError(
     }
     const why =
       this.reason === "gone-with-volumes"
-        ? "it has named volumes"
+        ? "it has named volumes, or a deploy that did not finish may have made some"
         : "its file is known only once the deploy runs, so it may declare named volumes";
     return `Dokploy Compose ${this.composeId} no longer exists, and ${why}. A new Compose would get a new project name and so new, empty volumes while the old ones stay, so it was not replaced. Remove the resource from the stack, or move the data and declare it under a new logical id.`;
   }
@@ -772,6 +782,15 @@ export const checkProps = Effect.fn(function* (props: ComposeProps) {
   }
   return { model, env, domains, ...durations } satisfies DesiredCompose;
 });
+
+/**
+ * The names of `pending` that `confirmed` does not hold, each once, or
+ * `undefined` for none.
+ */
+const unconfirmed = (pending: ReadonlyArray<string>, confirmed: ReadonlyArray<string>) => {
+  const left = [...new Set(pending)].filter((name) => !confirmed.includes(name));
+  return left.length === 0 ? undefined : left;
+};
 
 /** The Docker names of the named volumes the file makes, external ones left out. */
 export const volumeNames = (model: ComposeModel, appName: string): ReadonlyArray<string> => {
@@ -1363,7 +1382,18 @@ const converge = Effect.fn(function* (input: Converge) {
     // Dokploy empties the project's files at every deploy, so the file as
     // it is and the containers' mounts must keep nothing there.
     yield* checkProjectFiles(live, containers, "deploy");
-    book = { ...book, rolloutPending: true, pendingRevisions: revisions };
+    // Docker Compose makes the file's named volumes at the deploy, which
+    // may then fail, so their names are in state before it is sent.
+    const attempted = volumeNames(desired.model, live.appName);
+    book = {
+      ...book,
+      rolloutPending: true,
+      pendingRevisions: revisions,
+      pendingVolumes: unconfirmed(
+        [...(current.pendingVolumes ?? []), ...attempted],
+        current.volumes,
+      ),
+    };
     yield* checkpoint(book);
   }
 
@@ -1488,6 +1518,8 @@ const converge = Effect.fn(function* (input: Converge) {
     volumes,
     revisions,
     pendingRevisions: undefined,
+    // A volume an earlier file declared stays in Docker when this one drops it.
+    pendingVolumes: unconfirmed([...(book.pendingVolumes ?? []), ...current.volumes], volumes),
     rolloutPending: undefined,
     neverDeployed: undefined,
     deploymentId: deployed.deploymentId,
@@ -1758,7 +1790,9 @@ const composeExists = (
 const checkReplaceable = Effect.fn(function* (output: ComposeAttributes, props: unknown) {
   const refuse = (reason: ComposeReplacementRefused["reason"]) =>
     new ComposeReplacementRefused({ composeId: output.composeId, reason });
-  if (output.volumes.length > 0) return yield* refuse("gone-with-volumes");
+  if (output.volumes.length + (output.pendingVolumes?.length ?? 0) > 0) {
+    return yield* refuse("gone-with-volumes");
+  }
   const file = (props as Partial<ComposeProps> | undefined)?.composeFile;
   if (file === undefined || !isResolved(file)) return yield* refuse("gone-file-unknown");
   const model = yield* parseComposeFile(file);
@@ -2254,10 +2288,16 @@ export const ComposeProvider = () =>
         if ((yield* findCompose(composeId)) !== undefined) {
           return yield* new ComposeDeleteUnconfirmed({ composeId });
         }
+        const where = serverId === null ? "" : ` on server ${serverId}`;
         if (output.volumes.length > 0) {
-          const where = serverId === null ? "" : ` on server ${serverId}`;
           yield* session.note(
             `Kept the volumes of Compose ${output.name}${where}: ${output.volumes.join(", ")}. Remove them by hand when the data is no longer needed.`,
+          );
+        }
+        const pending = output.pendingVolumes ?? [];
+        if (pending.length > 0) {
+          yield* session.note(
+            `A deploy of Compose ${output.name} that did not finish may have made the volumes ${pending.join(", ")}${where}, which were kept too. Check them with docker volume inspect, and remove them by hand when the data is no longer needed.`,
           );
         }
         yield* awaitContainersGone(output, placement);

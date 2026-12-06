@@ -1346,6 +1346,52 @@ describe("Compose on a remote server", () => {
     }),
   );
 
+  for (const where of ["the Dokploy server", "a remote server"] as const) {
+    const declared = (change: Partial<ComposeProps> = {}) =>
+      where === "a remote server" ? remote(change) : declare(change);
+    test.provider(`keeps the volumes a failed first rollout may have made, on ${where}`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        fake.state.crash = true;
+        const error = yield* Effect.flip(stack.deploy(declared()));
+        expect(error).toMatchObject({ _tag: "Dokploy.ComposeDeploymentFailed" });
+        const first = (yield* recorded(stack))!.attr;
+        expect(first.volumes).toEqual([]);
+        expect(first.pendingVolumes).toEqual([`${first.appName}_data`]);
+        // Removed in the dashboard with its volumes kept.
+        fake.rows.delete(first.composeId);
+        fake.containers.clear();
+        fake.state.crash = false;
+        const refused = yield* Effect.flip(stack.deploy(declared({ composeFile: single })));
+        expect(refused).toMatchObject({
+          _tag: "Dokploy.ComposeReplacementRefused",
+          reason: "gone-with-volumes",
+        });
+        expect(fake.count("compose.create")).toBe(1);
+      }),
+    );
+  }
+
+  test.provider("confirms the volumes a rollout was sent for once it succeeds", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      fake.state.crash = true;
+      yield* Effect.flip(stack.deploy(remote()));
+      fake.state.crash = false;
+      fake.containers.clear();
+      const deployed = yield* stack.deploy(remote());
+      expect(deployed.volumes).toEqual([`${deployed.appName}_data`]);
+      expect(deployed.pendingVolumes).toBeUndefined();
+      // A file without the volume leaves Docker's volume; state keeps its name.
+      const dropped = yield* stack.deploy(remote({ composeFile: single }));
+      expect(dropped.volumes).toEqual([]);
+      expect(dropped.pendingVolumes).toEqual([`${deployed.appName}_data`]);
+      fake.containers.clear();
+    }),
+  );
+
   test.provider("refuses an unchanged plan once the server reports another node", (stack) =>
     Effect.gen(function* () {
       fake.reset();
