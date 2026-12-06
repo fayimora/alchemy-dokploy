@@ -265,6 +265,17 @@ const shownAbsent = (
   }).pipe(Effect.orElseSucceed(() => false));
 
 /**
+ * Whether the row reads as not deploying: Dokploy marks it `running` from
+ * the start of a deploy until it ends. A row that cannot be read is
+ * `false`.
+ */
+const notDeploying = (engine: Engine, databaseId: string) =>
+  DatabaseApi.one(engine, databaseId).pipe(
+    Effect.map((row) => row.applicationStatus !== "running"),
+    Effect.orElseSucceed(() => false),
+  );
+
+/**
  * Whether the database may hold data from before: anything but a row this
  * stack created and has never sent a deploy. An adopted row, or one with
  * no verified deploy of this stack, may have run before, and a transfer in
@@ -1201,7 +1212,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     // Whether Dokploy refused the send itself at its permission check,
     // which each engine's deploy and `saveExternalPort` run before they
     // write or deploy anything (`routers/postgres.ts:197-229,255-270`,
-    // v0.31.4, and each engine's router).
+    // v0.31.4, and each engine's router). Only its own JSON error of the
+    // procedure reads as one; a gateway's page fails as an answer that
+    // never arrived (`onlyDokployDenials`).
     let sendForbidden = false;
     const sending = (
       sendsPort
@@ -1260,15 +1273,17 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
         Effect.gen(function* () {
           // A first deploy that Dokploy refused before it wrote anything,
           // for its permission or the port, or whose image pull failed,
-          // made no service and no volume while its service is shown
-          // absent after, so the database is still one this stack never
-          // deployed. Any other failure, a server error or a lost answer
-          // among them, may have made both.
+          // made no service and no volume while its row reads as no longer
+          // deploying and its service is shown absent after, so the
+          // database is still one this stack never deployed. Any other
+          // failure, a server error or a lost answer among them, may have
+          // made both.
           if (
             firstDeploy &&
             (sendForbidden ||
               error._tag === "Dokploy.DatabaseExternalPortInUse" ||
               (error instanceof DatabaseDeployFailed && error.reason === "rejected")) &&
+            (yield* notDeploying(kind, databaseId)) &&
             (yield* shownAbsent(kind, databaseId, fresh.appName, placement))
           ) {
             book = { ...book, neverDeployed: true };

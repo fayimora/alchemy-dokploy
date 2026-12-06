@@ -6,6 +6,7 @@ import type { ApiError } from "./errors.ts";
 import {
   Ignored,
   mutation,
+  onlyDokployDenials,
   query,
   whenNotFound,
   type ErrorRule,
@@ -497,12 +498,15 @@ const deployStep =
  * service, then wait up to 45 s for a running task. The request lasts the
  * whole deploy and leaves no deployment row (`postgres.deploy.cold.json`).
  * Its answer, the row read before the deploy with its passwords, is
- * dropped while decoding. Sent once.
+ * dropped while decoding. A 401 or 403 counts as Dokploy's denial only
+ * as its JSON error of this procedure ({@link onlyDokployDenials}). Sent
+ * once.
  */
 export const deploy = (engine: Engine, databaseId: string) =>
   PROCEDURES[engine]
     .deploy(databaseId)
     .pipe(
+      onlyDokployDenials(`${engine}.deploy`),
       mutation(
         `${engine}.deploy`,
         Ignored,
@@ -517,10 +521,12 @@ export const deploy = (engine: Engine, databaseId: string) =>
  * does, in the same request (`postgres.saveExternalPort.open.json`). A port
  * another container publishes is refused with 409 before any write
  * (`postgres.saveExternalPort.conflict.json`). Its answer, the row with its
- * passwords, is dropped while decoding. Sent once.
+ * passwords, is dropped while decoding. A 401 or 403 counts as Dokploy's
+ * denial only as its JSON error of this procedure. Sent once.
  */
 export const saveExternalPort = (engine: Engine, databaseId: string, port: number | null) =>
   PROCEDURES[engine].saveExternalPort(databaseId, port).pipe(
+    onlyDokployDenials(`${engine}.saveExternalPort`),
     mutation(
       `${engine}.saveExternalPort`,
       Ignored,
@@ -541,7 +547,8 @@ export const saveExternalPort = (engine: Engine, databaseId: string, port: numbe
  * the row's. The service env keeps the old password until the next deploy
  * (`postgres.changePassword.running.json`). Redis is left out: its password
  * is on the service's command line, so only a deploy changes it for good.
- * Sent once.
+ * A 401 or 403 counts as Dokploy's denial only as its JSON error of this
+ * procedure. Sent once.
  */
 export const changePassword = (
   engine: PasswordEngine,
@@ -549,6 +556,7 @@ export const changePassword = (
   password: Redacted.Redacted<string>,
 ) =>
   PASSWORD_CHANGES[engine](databaseId, password).pipe(
+    onlyDokployDenials(`${engine}.changePassword`),
     mutation(
       `${engine}.changePassword`,
       Schema.Literal(true),

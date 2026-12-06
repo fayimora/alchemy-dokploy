@@ -93,22 +93,25 @@ export const decodeResponse =
 const isJson = (contentType: string | undefined) =>
   contentType !== undefined && /^application\/json\b/i.test(contentType);
 
+type StatusCodes = Partial<Record<number, string>>;
+
 /** The tRPC code Dokploy puts in a refusal with this status. */
-const REFUSAL_CODES: Partial<Record<number, string>> = { 400: "BAD_REQUEST", 404: "NOT_FOUND" };
+const REFUSAL_CODES: StatusCodes = { 400: "BAD_REQUEST", 404: "NOT_FOUND" };
+
+/** The tRPC code Dokploy puts in a denial with this status. */
+const DENIAL_CODES: StatusCodes = { 401: "UNAUTHORIZED", 403: "FORBIDDEN" };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * Whether `text` is Dokploy's tRPC refusal of `operation` with `status`: a
- * JSON object with a string `message` and the status's `code`, and `data`
- * that says the same: the same code, the same HTTP status and the same
- * procedure path. Dokploy sends all three with every refusal. A body that
- * leaves any out, or contradicts itself, is not a refusal.
+ * Whether `text` is Dokploy's tRPC error of `operation` with `status` and
+ * its `code`: a JSON object with a string `message` and that `code`, and
+ * `data` that says the same: the same code, the same HTTP status and the
+ * same procedure path. Dokploy sends all three with every error. A body
+ * that leaves any out, or contradicts itself, is not Dokploy's.
  */
-export const isDokployRefusal = (status: number, operation: string, text: string): boolean => {
-  const code = REFUSAL_CODES[status];
-  if (code === undefined) return true;
+const isTrpcError = (code: string, status: number, operation: string, text: string): boolean => {
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -120,6 +123,15 @@ export const isDokployRefusal = (status: number, operation: string, text: string
   return (
     isObject(data) && data.code === code && data.httpStatus === status && data.path === operation
   );
+};
+
+/**
+ * Whether `text` is Dokploy's tRPC refusal of `operation` with `status`,
+ * 400 or 404, as {@link isTrpcError} reads it. Any other status passes.
+ */
+export const isDokployRefusal = (status: number, operation: string, text: string): boolean => {
+  const code = REFUSAL_CODES[status];
+  return code === undefined || isTrpcError(code, status, operation, text);
 };
 
 const notFromDokploy = (response: HttpClientResponse.HttpClientResponse) =>
@@ -142,18 +154,36 @@ const notFromDokploy = (response: HttpClientResponse.HttpClientResponse) =>
  * read once here and kept, so the SDK reads the same text.
  */
 const onlyDokployRefusals =
-  (operation: string) =>
+  (operation: string, codes: StatusCodes = REFUSAL_CODES) =>
   (client: HttpClient.HttpClient): HttpClient.HttpClient =>
     HttpClient.transformResponse(client, (sent) =>
       Effect.flatMap(sent, (response) => {
-        if (REFUSAL_CODES[response.status] === undefined) return Effect.succeed(response);
+        const code = codes[response.status];
+        if (code === undefined) return Effect.succeed(response);
         if (!isJson(response.headers["content-type"])) return Effect.fail(notFromDokploy(response));
         return Effect.flatMap(response.text, (text) =>
-          isDokployRefusal(response.status, operation, text)
+          isTrpcError(code, response.status, operation, text)
             ? Effect.succeed(response)
             : Effect.fail(notFromDokploy(response)),
         );
       }),
+    );
+
+/**
+ * Hold a 401 or 403 answer of the SDK call to the proof a 400 or 404 is
+ * held to: Dokploy's JSON tRPC error of `operation` with the code
+ * `UNAUTHORIZED` or `FORBIDDEN`, and `data` that says the same (see
+ * {@link isDokployRefusal}). A gateway or proxy in front of Dokploy may
+ * answer either status with its own page while the request runs on, so
+ * any other body fails as an `HttpClientError`, which reads as an answer
+ * that never arrived. Apply it to the SDK call, before {@link mutation},
+ * where a denial is taken as proof that Dokploy ran nothing.
+ */
+export const onlyDokployDenials =
+  (operation: string) =>
+  <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R | HttpClient.HttpClient> =>
+    self.pipe(
+      Effect.updateService(HttpClient.HttpClient, onlyDokployRefusals(operation, DENIAL_CODES)),
     );
 
 /**

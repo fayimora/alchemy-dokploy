@@ -796,6 +796,70 @@ describe("secrets in logs and spans", () => {
   );
 });
 
+describe("denials", () => {
+  const sends = (engine: Engine): ReadonlyArray<readonly [string, ApiCall]> => [
+    [`${engine}.deploy`, DatabaseApi.deploy(engine, "d")],
+    [`${engine}.saveExternalPort`, DatabaseApi.saveExternalPort(engine, "d", 33082)],
+    ...(engine === "redis"
+      ? []
+      : [
+          [
+            `${engine}.changePassword`,
+            DatabaseApi.changePassword(engine, "d", Redacted.make(CANARY)),
+          ] as const,
+        ]),
+  ];
+  const trpc = (status: 401 | 403, path: string): Reply => {
+    const code = status === 401 ? "UNAUTHORIZED" : "FORBIDDEN";
+    return {
+      status,
+      body: { message: "Permission denied", code, data: { code, httpStatus: status, path } },
+    };
+  };
+
+  it.effect.each(DatabaseApi.ENGINES)(
+    "reads Dokploy's own 401 or 403 of a %s deploy, port or password change as its denial",
+    (engine) =>
+      Effect.gen(function* () {
+        for (const [procedure, call] of sends(engine)) {
+          for (const [status, reason] of [
+            [401, "Unauthorized"],
+            [403, "Forbidden"],
+          ] as const) {
+            const error = yield* failAgainst(procedure, trpc(status, procedure), call);
+            expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", reason });
+          }
+        }
+      }),
+  );
+
+  // A gateway in front of Dokploy may answer with its own page while the
+  // request runs on.
+  it.effect.each(DatabaseApi.ENGINES)(
+    "reads any other 401 or 403 of a %s deploy, port or password change as an answer that never arrived",
+    (engine) =>
+      Effect.gen(function* () {
+        for (const [procedure, call] of sends(engine)) {
+          for (const reply of [
+            { status: 403, body: "<html>Gateway error</html>" },
+            { status: 401, body: "<html>Unauthorized</html>" },
+            { status: 403, body: "{", contentType: "application/json" },
+            { status: 403, body: "", contentType: "application/json" },
+            { status: 403, body: { message: "Forbidden", code: "FORBIDDEN" } },
+            trpc(403, "project.all"),
+            { ...trpc(401, procedure), status: 403 },
+          ] satisfies ReadonlyArray<Reply>) {
+            const error = yield* failAgainst(procedure, reply, call);
+            expect(error).toMatchObject({
+              _tag: "Dokploy.RequestFailed",
+              reason: "HttpClientError",
+            });
+          }
+        }
+      }),
+  );
+});
+
 describe("secrets in Docker inspection spans", () => {
   // A health check that logs in carries the password on its command line,
   // which no decoding can tell from any other word of it.

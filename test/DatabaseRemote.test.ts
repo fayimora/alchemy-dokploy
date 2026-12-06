@@ -289,6 +289,20 @@ const forbidden = (procedure: string) => ({
 });
 
 /**
+ * Answers with a 401 or 403 that are not Dokploy's denial of `procedure`:
+ * a gateway's page, a malformed or empty JSON body, and another
+ * procedure's denial.
+ */
+const notDokploysDenials = (procedure: string) => [
+  { status: 403, body: "<html>Response blocked</html>" },
+  { status: 401, body: "<html>Unauthorized</html>" },
+  { status: 403, body: "{", contentType: "application/json" },
+  { status: 403, body: "", contentType: "application/json" },
+  { ...forbidden("project.all"), status: 403 },
+  { ...forbidden(procedure), body: { message: "Forbidden", code: "FORBIDDEN" } },
+];
+
+/**
  * What keeps a database on the data its volume holds, for every engine,
  * Postgres included: the shared code runs the same checks for each.
  */
@@ -498,6 +512,59 @@ const dataSafetyTests = (suite: RemoteHarness) => {
         }),
     );
 
+    // A gateway in front of Dokploy may answer with its own page while the
+    // deploy runs on and makes the service and volume.
+    test.provider("treats a first deploy as sent after a denial that is not Dokploy's", (stack) =>
+      Effect.gen(function* () {
+        const procedure = `${engine}.deploy`;
+        for (const denial of notDokploysDenials(procedure)) {
+          fresh();
+          // The answer comes before Dokploy marks the row deploying.
+          let finish: (() => unknown) | undefined;
+          once(procedure, (_body, _url, real) => {
+            finish = real;
+            return denial;
+          });
+          yield* Effect.flip(timed(stack.deploy(declare())));
+          expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+          finish!();
+          const row = [...fake.rows.values()][0]!;
+          expect(fake.services.has(row.appName)).toBe(true);
+          // The server's Docker data is restored to before the create.
+          fake.services.delete(row.appName);
+          fake.volumesAt(SERVER).delete(`${row.appName}-data`);
+          const sends = fake.count(procedure);
+          expect(yield* Effect.flip(timed(stack.deploy(declare())))).toMatchObject({
+            _tag: "Dokploy.DatabaseVolumeMissing",
+          });
+          expect(fake.count(procedure)).toBe(sends);
+          yield* stack.destroy();
+        }
+      }),
+    );
+
+    // A row that reads as deploying after the refusal may be a deploy
+    // that started after all, or another one.
+    test.provider(
+      "treats a first deploy as sent when its row still deploys after a refusal",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const procedure = `${engine}.deploy`;
+          once(procedure, (body) => {
+            fake.rows.get(body[idField])!.applicationStatus = "running";
+            return forbidden(procedure);
+          });
+          expect(yield* Effect.flip(timed(stack.deploy(declare())))).toMatchObject({
+            _tag: "Dokploy.RequestFailed",
+            reason: "Forbidden",
+          });
+          expect(fake.services.size).toBe(0);
+          expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+          [...fake.rows.values()][0]!.applicationStatus = "idle";
+        }),
+    );
+
     // A server error or a lost answer may come after Dokploy made the
     // service, and a refusal counts only while the service is shown absent.
     test.provider(
@@ -634,6 +701,40 @@ const pendingPasswordTests = (suite: RemoteHarness) => {
           expect(fake.count(procedure)).toBe(count);
           delete fake.intercepts[procedure];
           yield* stack.destroy();
+        }
+      }),
+    );
+
+    // A gateway in front of Dokploy may answer with its own page after the
+    // command ran and the row was rolled back.
+    test.provider("keeps a password change pending after a denial that is not Dokploy's", (stack) =>
+      Effect.gen(function* () {
+        const procedure = `${engine}.changePassword`;
+        const placements = [SERVER, undefined];
+        for (const [serverId, denial] of placements.flatMap((serverId) =>
+          notDokploysDenials(procedure).map((denial) => [serverId, denial] as const),
+        )) {
+          fresh();
+          const declaration = declare({ serverId });
+          const db = yield* timed(stack.deploy(declaration));
+          const accepts = { password: PASSWORD };
+          once(procedure, (body) => {
+            accepts.password = body.password;
+            return denial;
+          });
+          yield* Effect.flip(
+            timed(stack.deploy(declare({ serverId, password: Redacted.make(NEW_PASSWORD) }))),
+          );
+          expect(accepts.password).toBe(NEW_PASSWORD);
+          expect(fake.rows.get(db[idField])!.databasePassword).toBe(PASSWORD);
+          expect((yield* recorded(stack))!.attr.passwordPending).toBe(true);
+          follow(accepts);
+          const count = fake.count(procedure);
+          yield* timed(stack.deploy(declaration));
+          expect(fake.count(procedure)).toBe(count + 1);
+          expect(accepts.password).toBe(PASSWORD);
+          delete fake.intercepts[procedure];
+          yield* timed(stack.destroy());
         }
       }),
     );
