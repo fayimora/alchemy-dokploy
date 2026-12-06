@@ -38,6 +38,7 @@ import {
   DatabaseOwnershipAmbiguous,
   DatabaseOwnershipChanged,
   DatabasePasswordUnconfirmed,
+  DatabasePortStillPublished,
   DatabasePortUnknown,
   DatabasePortUnpublished,
   DatabaseRenameUnsupported,
@@ -232,6 +233,19 @@ const findService = Effect.fn(function* (
  * ran is held to it: no read proves its volume is empty.
  */
 const recordedImage = (current: DatabaseAttributes) => current.rollout?.image ?? current.image;
+
+/**
+ * The host port `service` publishes the database's port on, or `null`:
+ * only a TCP publication of the engine's port counts, since a client
+ * reaches the database over TCP. A service shown absent publishes none.
+ * Read, plan, admission and the final attributes all use this.
+ */
+const publishedTcp = (
+  engine: { readonly port: number },
+  service: DockerApi.Service | undefined,
+): number | null =>
+  service?.ports.find((item) => item.target === engine.port && item.protocol === "tcp")
+    ?.published ?? null;
 
 // ---------------------------------------------------------------------------
 // Attributes.
@@ -783,7 +797,7 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
     service !== undefined &&
     runsConfig(service, expectedSpec(engine, row, desired, row.externalPort, value)) &&
     (yield* runsCurrentGeneration(row.appName, service, placement));
-  return toAttributes(engine, row, {
+  const attributes = toAttributes(engine, row, {
     ...nodeOf(placement),
     envRevision,
     passwordRevision,
@@ -801,6 +815,8 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
     adopted: current.adopted,
     claimed: true,
   });
+  // The port reported is the one the service publishes, not the number the row stores.
+  return { ...attributes, externalPort: publishedTcp(engine, service) };
 });
 
 /** Every later reconcile: config, then the deploy, then the password, under the database's lock. */
@@ -871,6 +887,20 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     externalPort: port,
     ...(engine.rotation === "deploy" ? { password: passwordRevision } : {}),
   };
+  // The service is found, or shown absent, before anything is written: it
+  // must be the database's own, and one this provider deploys over. Its
+  // published port is what the attributes report.
+  const service = yield* findService(
+    kind,
+    {
+      applicationId: databaseId,
+      appName: live.appName,
+      serviceId: current.serviceId,
+      neverDeployed: current.neverDeployed === true,
+    },
+    "writes",
+    placement,
+  );
   // Whether something besides the port needs a deploy.
   const deploysOther =
     current.rolloutPending === true ||
@@ -894,34 +924,30 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   const relabel = liveMarker !== expected;
   const writes = relabel || Object.keys(config).length > 0;
 
-  // The service is found, or shown absent, before anything is written: it
-  // must be the database's own, and one this provider deploys over.
-  const service =
-    writes || deploying || rotating || live.externalPort !== null
-      ? yield* findService(
-          kind,
-          {
-            applicationId: databaseId,
-            appName: live.appName,
-            serviceId: current.serviceId,
-            neverDeployed: current.neverDeployed === true,
-          },
-          "writes",
-          placement,
-        )
-      : undefined;
   if (writes || deploying) yield* checkSingleNode(kind, databaseId, placement);
   yield* checkAdmission(engine, live, service, desired, news.env, recordedImage(current));
   // A plain deploy publishes the stored port without Dokploy's check that
   // it is free, so it never goes out while the service does not publish it.
   const checkPublished = (stored: number | null, found: DockerApi.Service | undefined) =>
-    stored !== null &&
-    (found?.ports.find((item) => item.target === engine.port)?.published ?? null) !== stored
+    stored !== null && publishedTcp(engine, found) !== stored
       ? Effect.fail(new DatabasePortUnpublished({ engine: kind, databaseId, port: stored }))
       : Effect.void;
   // Nor is a stored port reported published while the service does not
   // publish it.
   if (!writesPort) yield* checkPublished(live.externalPort, service);
+  // Nor a port declared closed reported closed while the service still
+  // publishes one. Only a deploy, which publishes what the row stores,
+  // would close it, and none is due.
+  const observed = publishedTcp(engine, service);
+  if (desired.externalPort === null && !deploying && observed !== null) {
+    return yield* new DatabasePortStillPublished({
+      engine: kind,
+      databaseId,
+      appName: live.appName,
+      port: observed,
+      ...(serverId === null ? {} : { serverId }),
+    });
+  }
   // An adopted env is written whole, so a key added in Dokploy after the
   // claim, which neither these props nor the last ones name, is not
   // dropped. Checked here, before anything is written, and again on the
@@ -1110,7 +1136,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     writes || deploying || rotating
       ? yield* Effect.tap(DatabaseApi.one(kind, databaseId), (row) => checkWhere(kind, row, where))
       : live;
-  return toAttributes(engine, after, {
+  const attributes = toAttributes(engine, after, {
     ...book,
     envRevision,
     passwordRevision: sameSecret(after.databasePassword, desired.password)
@@ -1119,6 +1145,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     rollout: deployed === undefined ? current.rollout : rollout,
     rolloutPending: undefined,
   });
+  // The port reported is the one the service publishes: the one the
+  // rollout verified, else the one read before the writes.
+  return { ...attributes, externalPort: deployed === undefined ? observed : port };
 });
 
 /** Note where a port that failed to deploy stands: stored on the row, published by the service, or unknown. */
@@ -1151,8 +1180,7 @@ const portReport = (
           ? port === null
             ? "yes"
             : "no"
-          : (service.value.service.ports.find((item) => item.target === engine.port)?.published ??
-                null) === port
+          : publishedTcp(engine, service.value.service) === port
             ? "yes"
             : "no";
     const what = port === null ? "closing the external port" : `external port ${port}`;
@@ -1280,12 +1308,13 @@ const oldServiceGone = Effect.fn(function* (
 });
 
 /**
- * The port the database's service publishes now, read on the Docker state
- * records, between two reads of the recorded node on a server: `null` when
- * it publishes none or is shown absent. A service that cannot be read, or
- * is not the database's own, fails with {@link DatabasePortUnknown}.
+ * The database's service now, read on the Docker state records, between
+ * two reads of the recorded node on a server, or `undefined` when it is
+ * shown absent. A service that cannot be read, or is not the database's
+ * own, fails with {@link DatabasePortUnknown}: the port it publishes is
+ * unknown.
  */
-const publishedPort = Effect.fn(function* (
+const observedService = Effect.fn(function* (
   engine: AnyEngine,
   databaseId: string,
   output: DatabaseAttributes,
@@ -1305,7 +1334,7 @@ const publishedPort = Effect.fn(function* (
     placement,
   ).pipe(Effect.orElseSucceed(() => undefined));
   yield* recheckNode(placement);
-  if (resolved?._tag === "Absent") return null;
+  if (resolved?._tag === "Absent") return undefined;
   if (resolved?._tag !== "Found") {
     return yield* new DatabasePortUnknown({
       engine: engine.engine,
@@ -1314,7 +1343,7 @@ const publishedPort = Effect.fn(function* (
       ...(output.serverId === undefined ? {} : { serverId: output.serverId }),
     });
   }
-  return resolved.service.ports.find((item) => item.target === engine.port)?.published ?? null;
+  return resolved.service;
 });
 
 /** How long destroy waits for a running deploy of the database to end, in seconds. */
@@ -1557,7 +1586,8 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       if (row === undefined) return { action: "update" as const };
       yield* onServer(kind, row, output.serverId ?? null);
       yield* sameAppName(kind, row, output.appName, "read");
-      const published = yield* publishedPort(engine, databaseId, output);
+      const service = yield* observedService(engine, databaseId, output);
+      const published = publishedTcp(engine, service);
       const changed =
         row.dockerImage !== desired.image ||
         // The port as the dashboard left it, and as the service publishes it.
@@ -1590,11 +1620,12 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         // server, nor one renamed as the recorded one.
         yield* onServer(kind, live, output.serverId ?? null);
         yield* sameAppName(kind, live, output.appName, "read");
+        const service = yield* observedService(engine, idOf(engine, output), output);
         // The port reported is the one the service publishes, not the
         // number the row stores.
         return {
           ...toAttributes(engine, live, bookkeeping(output)),
-          externalPort: yield* publishedPort(engine, idOf(engine, output), output),
+          externalPort: publishedTcp(engine, service),
         };
       }
       if (olds === undefined) return undefined;

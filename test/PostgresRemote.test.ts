@@ -152,6 +152,26 @@ describe("Postgres on a remote server", () => {
     }),
   );
 
+  // A client reaches the database over TCP only.
+  test.provider("counts only a TCP publication of the database's port as published", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const spec = declare({ externalPort: 33082 });
+      const db = yield* stack.deploy(spec);
+      const ports = fake.services.get(db.appName)!.inspect.Spec.EndpointSpec.Ports;
+      ports[0].Protocol = "udp";
+      expect((yield* stack.plan(spec)).resources.Db?.action).toBe("update");
+      const count = fake.writes().length;
+      expect(yield* Effect.flip(timed(stack.deploy(spec)))).toMatchObject({
+        _tag: "Dokploy.DatabasePortUnpublished",
+        port: 33082,
+      });
+      expect(writesSince(count)).toEqual([]);
+      ports[0].Protocol = "tcp";
+      yield* stack.destroy();
+    }),
+  );
+
   // The diff reads the row and the service, not the number state recorded.
   test.provider(
     "plans an update for a port the dashboard closed while the declaration leaves it alone",
@@ -1219,6 +1239,20 @@ describe("Postgres on a remote server", () => {
       }),
   );
 
+  test.provider(
+    "reports the port an adopted service publishes, not the one its row stores",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const row = seedOnServer();
+        row.externalPort = 33082;
+        const db = yield* stack.deploy(declare({ postgresId: "pgx" }).pipe(adopt(true)));
+        expect(db.externalPort).toBeNull();
+        expect(fake.services.get(row.appName)!.inspect.Spec.EndpointSpec.Ports).toHaveLength(0);
+        yield* stack.destroy();
+      }),
+  );
+
   test.provider("adopts a database on the server it is declared on", (stack) =>
     Effect.gen(function* () {
       fresh();
@@ -1616,6 +1650,49 @@ describe("Postgres on a remote server, drift repair by the engine", () => {
       Effect.provideService(Stage, stack.stage),
       inPlan,
     ) as Effect.Effect<unknown, any>;
+
+  test.provider(
+    "reports the TCP port Docker publishes, and refuses to report a declared close while one is",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const externalPort of [null, undefined]) {
+          fresh();
+          const spec = declare({ serverId: undefined, externalPort });
+          const db = yield* stack.deploy(spec);
+          const ports = fake.services.get(db.appName)!.inspect.Spec.EndpointSpec.Ports;
+          ports.push({
+            Protocol: "tcp",
+            TargetPort: 5432,
+            PublishedPort: 33082,
+            PublishMode: "host",
+          });
+          expect((yield* stack.plan(spec)).resources.Db?.action).toBe("update");
+          const count = fake.writes().length;
+          if (externalPort === null) {
+            const closed = {
+              _tag: "Dokploy.DatabasePortStillPublished",
+              appName: db.appName,
+              port: 33082,
+            };
+            const error = yield* Effect.flip(repair(stack));
+            expect(error.cause).toMatchObject(closed);
+            expect(yield* Effect.flip(stack.deploy(spec))).toMatchObject(closed);
+            expect((yield* recorded(stack))?.attr.externalPort).toBeNull();
+          } else {
+            // Left out, the port is refreshed from the service, with no rollout.
+            expect((yield* stack.deploy(spec)).externalPort).toBe(33082);
+            expect((yield* stack.plan(spec)).resources.Db?.action).toBe("noop");
+            yield* repair(stack);
+            expect((yield* recorded(stack))?.attr.externalPort).toBe(33082);
+          }
+          expect(writesSince(count)).toEqual([]);
+          expect(ports[0].PublishedPort).toBe(33082);
+          expect(fake.count("postgres.deploy")).toBe(1);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
 
   // Dokploy deletes the row even when it could not remove the service
   // (probe G4), and drift repair hands reconcile no output.

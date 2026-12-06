@@ -612,6 +612,27 @@ export class DatabasePortUnpublished extends Data.TaggedError("Dokploy.DatabaseP
 }
 
 /**
+ * The declaration closes the external port, and Dokploy stores none, but
+ * the database's service still publishes one over TCP. Dokploy's own
+ * deploy publishes only the port the row stores, and nothing was sent.
+ */
+export class DatabasePortStillPublished extends Data.TaggedError(
+  "Dokploy.DatabasePortStillPublished",
+)<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  /** The host port the service publishes. */
+  readonly port: number;
+  readonly serverId?: string;
+}> {
+  override get message() {
+    const where = this.serverId === undefined ? "" : ` on server ${this.serverId}`;
+    return `The external port of ${this.engine} database ${this.databaseId} is declared closed, and Dokploy stores none, but its Swarm service ${this.appName}${where} still publishes port ${this.port}, so it is not reported closed. Nothing was sent. Redeploy the database in the Dokploy dashboard, which publishes only the port the row stores, then run again.`;
+  }
+}
+
+/**
  * The database's Swarm service could not be read, or is not the
  * database's own, so the port it publishes is unknown and none is reported.
  */
