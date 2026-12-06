@@ -104,6 +104,12 @@ const waitFor = (port: number, host: string, done: (answer: Answer) => boolean) 
     return yield* Effect.die(`No expected answer on port ${port} for ${host}: ${last?.status}`);
   });
 
+/** The `_tag` of an error, and nothing else of it. */
+const tagOnly = (error: unknown) =>
+  typeof error === "object" && error !== null && "_tag" in error && typeof error._tag === "string"
+    ? error._tag
+    : "untagged";
+
 const serves = (answer: Answer) => answer.status === 200 && answer.name === WHOAMI_NAME;
 const unrouted = (answer: Answer) => answer.status === 404;
 
@@ -236,18 +242,28 @@ test.provider(
               }),
             ),
           );
-          expect(failed).toMatchObject({ _tag: "Dokploy.DeploymentFailed" });
-          expect(JSON.stringify(failed)).not.toContain(canary);
-          expect(String(failed)).not.toContain(canary);
+          // Only the error's tag and booleans reach a matcher, with fixed
+          // messages, so a failed assertion prints neither the password nor
+          // the error or log that might hold it.
+          expect(tagOnly(failed), "the deploy fails as DeploymentFailed").toBe(
+            "Dokploy.DeploymentFailed",
+          );
+          expect(
+            (JSON.stringify(failed) ?? "").includes(canary),
+            "the error's fields hold the password",
+          ).toBe(false);
+          expect(String(failed).includes(canary), "the error's message holds the password").toBe(
+            false,
+          );
 
           // The server logged in and failed before the pull. Dokploy's log of
           // the deploy, read on the server, does not hold the password either.
           const rows = yield* DeploymentApi.all(web.applicationId);
           const last = rows.toSorted((a, b) => b.createdAt - a.createdAt)[0];
-          expect(last).toMatchObject({ status: "error" });
+          expect(last?.status === "error", "Dokploy's last deployment failed").toBe(true);
           const log = yield* DeploymentApi.readLogs(last!.deploymentId, 200);
-          expect(log).toContain("Login failed");
-          expect(log).not.toContain(canary);
+          expect(log.includes("Login failed"), "Dokploy's log shows the failed login").toBe(true);
+          expect(log.includes(canary), "Dokploy's log holds the password").toBe(false);
 
           // The service on the server still runs the image it ran.
           const after = yield* serviceOf(placement, web);
