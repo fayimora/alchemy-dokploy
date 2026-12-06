@@ -19,6 +19,7 @@ import {
   checkProps,
   checkDeclared,
   checkRow,
+  checkService,
   checkSupport,
   DatabaseAdoptionWithdrawn,
   DatabaseAppNameChanged,
@@ -953,17 +954,46 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   if (deploying) {
     // Right before the rollout, the row must still be one this provider
     // deploys and hold what this run wrote.
+    const holdsWrite = Effect.fn(function* (row: DatabaseDetail) {
+      yield* checkRow(engine, row, desired, news.env);
+      if (
+        row.dockerImage !== desired.image ||
+        (!writesPort && row.externalPort !== port) ||
+        (news.env !== undefined && !sameEnv(row.env ?? Redacted.make(""), news.env)) ||
+        (engine.rotation === "deploy" && !sameSecret(row.databasePassword, desired.password)) ||
+        !isStopFirst(row.rollbackConfigSwarm)
+      ) {
+        return yield* new DatabaseConfigChanged({ engine: kind, databaseId });
+      }
+    });
     const fresh = yield* guard;
-    yield* checkRow(engine, fresh, desired, news.env);
-    if (
-      fresh.dockerImage !== desired.image ||
-      (!writesPort && fresh.externalPort !== port) ||
-      (news.env !== undefined && !sameEnv(fresh.env ?? Redacted.make(""), news.env)) ||
-      (engine.rotation === "deploy" && !sameSecret(fresh.databasePassword, desired.password)) ||
-      !isStopFirst(fresh.rollbackConfigSwarm)
-    ) {
-      return yield* new DatabaseConfigChanged({ engine: kind, databaseId });
-    }
+    yield* holdsWrite(fresh);
+    // Dokploy builds the service from the row it reads when the deploy
+    // starts, so the row read last before the send must be the one the
+    // rollout is judged against: the same service name, inputs, data mount
+    // and port.
+    const unchanged = Effect.fn(function* (row: DatabaseDetail) {
+      if (row.appName !== fresh.appName) {
+        return yield* new DatabaseAppNameChanged({
+          engine: kind,
+          databaseId,
+          appName: fresh.appName,
+          live: row.appName,
+          withheld: "deploy",
+        });
+      }
+      yield* holdsWrite(row);
+      if (
+        row.externalPort !== fresh.externalPort ||
+        (row.env === null ? "" : Redacted.value(row.env)) !==
+          (fresh.env === null ? "" : Redacted.value(fresh.env)) ||
+        !sameSecret(row.databasePassword, fresh.databasePassword) ||
+        engine.containerEnv(row) !== engine.containerEnv(fresh) ||
+        engine.args(row).join("\n") !== engine.args(fresh).join("\n")
+      ) {
+        return yield* new DatabaseConfigChanged({ engine: kind, databaseId });
+      }
+    });
     // Once the deploy is sent, state no longer says there was none.
     const sent =
       book.neverDeployed === true
@@ -979,9 +1009,10 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       serviceId: service?.id ?? current.serviceId,
       neverDeployed: book.neverDeployed === true,
       // The service read last before the send, which the rollout is then
-      // judged against, must be one this provider deploys over. On a
-      // server, the row's placement and the node are read again after
-      // those Docker reads, right before the send.
+      // judged against, must be one this provider deploys over. The row,
+      // its placement and on a server the node, are read again after those
+      // Docker reads, right before the send, and must still hold what the
+      // rollout is judged against.
       admit: (serviceNow) =>
         Effect.gen(function* () {
           yield* checkAdmission(
@@ -993,7 +1024,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
             recordedImage(current),
           );
           if (!writesPort) yield* checkPublished(port, serviceNow);
-          if (placement._tag === "Server") yield* guard;
+          const last = yield* guard;
+          yield* unchanged(last);
+          if (serviceNow !== undefined) yield* checkService(engine, last, serviceNow, desired);
         }),
       send: Effect.andThen(
         sent,

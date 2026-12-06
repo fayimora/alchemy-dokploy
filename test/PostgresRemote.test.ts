@@ -96,6 +96,66 @@ const rewriteRow = (stack: ScratchStack, change: (row: any) => any) =>
   });
 
 describe("Postgres on a remote server", () => {
+  // Dokploy builds the service from the row it reads when the deploy starts.
+  test.provider(
+    "deploys nothing when the row read right before the send names another image",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId }));
+          const row = fake.rows.get(db.postgresId)!;
+          once("postgres.update", (_body, _url, real) => {
+            once("docker.getServiceContainersByAppName", (_task, _u, tasks) => {
+              row.dockerImage = "postgres:18-alpine";
+              return tasks();
+            });
+            return real();
+          });
+          const count = fake.count("postgres.deploy");
+          const error = yield* Effect.flip(
+            timed(stack.deploy(declare({ serverId, image: "postgres:17.6-alpine" }))),
+          );
+          expect(error).toMatchObject({ _tag: "Dokploy.DatabaseConfigChanged" });
+          expect(fake.count("postgres.deploy")).toBe(count);
+          expect(
+            fake.services.get(db.appName)!.inspect.Spec.TaskTemplate.ContainerSpec.Image,
+          ).toContain("postgres:17.5-alpine");
+          yield* stack.destroy();
+        }
+      }),
+  );
+
+  test.provider(
+    "deploys nothing when the row read right before the send names another service",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const db = yield* stack.deploy(declare());
+        const row = fake.rows.get(db.postgresId)!;
+        once("postgres.update", (_body, _url, real) => {
+          once("docker.getServiceContainersByAppName", (_task, _u, tasks) => {
+            row.appName = "unrelated-service";
+            return tasks();
+          });
+          return real();
+        });
+        const count = fake.count("postgres.deploy");
+        const error = yield* Effect.flip(
+          timed(stack.deploy(declare({ image: "postgres:17.6-alpine" }))),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseAppNameChanged",
+          appName: db.appName,
+          live: "unrelated-service",
+          withheld: "deploy",
+        });
+        expect(fake.count("postgres.deploy")).toBe(count);
+        row.appName = db.appName;
+        yield* stack.destroy();
+      }),
+  );
+
   test.provider(
     "creates on the server, records its server and node, and reads its Docker only",
     (stack) =>
