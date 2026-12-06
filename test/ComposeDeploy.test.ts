@@ -8,6 +8,7 @@ import {
   drainCompose,
   initialComposeMemory,
   judgeCompose,
+  projectAbsence,
   projectInventory,
   rolloutCompose,
   routeLabels,
@@ -714,6 +715,21 @@ const deployWorld =
     return { rows: [row("d1", status, title)], containers: status === "done" ? after : before };
   };
 
+/** Dokploy's own container, which shows that a listing of every container read Docker. */
+const PANEL: ProjectContainer = {
+  containerId: "d0d0d0d0d0d0",
+  name: "dokploy.1.abcdefghijklmnopqrstuvwxy",
+  state: "running",
+};
+
+/** `world` with a listing of every container that holds Dokploy's own and the project's. */
+const witnessed =
+  (world: (title: string | undefined, sent: number | undefined) => Frame) =>
+  (title: string | undefined, sent: number | undefined): Frame => {
+    const frame = world(title, sent);
+    return { ...frame, server: [PANEL, ...(frame.containers ?? []).map((item) => line(item.id))] };
+  };
+
 /** Every container on the server as the Compose probe listed it after a failed first deploy. */
 const serverAfterFailure = against(
   "docker.getContainersByAppNameMatch",
@@ -861,11 +877,65 @@ describe("projectInventory", () => {
 
   it.effect("refuses a container listed and then not found", () =>
     Effect.gen(function* () {
-      const { reads } = scripted(() => ({ containers: [{ id: "a".repeat(64), missing: true }] }));
+      const { reads } = scripted(() => ({
+        containers: [{ id: "a".repeat(64), missing: true }],
+        server: [PANEL],
+      }));
       const error = yield* Effect.flip(
         projectInventory(reads, { ...identity(MAIN), neverDeployed: true, withheld: "deploy" }),
       );
       expect(error).toMatchObject({ reason: "unreadable", containerIds: ["aaaaaaaaaaaa"] });
+    }),
+  );
+
+  it.effect("finds a container of the project that a listing holding others left out", () =>
+    Effect.gen(function* () {
+      const own = yield* web();
+      const id = "c0ffee000002".padEnd(64, "2");
+      // Custom-named, with the project's label and another owner.
+      const foreign = yield* web({ labels: { "run.alchemy.owner": "other" }, body: { Id: id } });
+      const input = { ...identity(MAIN), neverDeployed: false, withheld: "delete" as const };
+      const server = [
+        PANEL,
+        line(own.id),
+        { containerId: id.slice(0, 12), name: "debug", state: "running" },
+      ];
+      // The filter answers only the Compose's own container.
+      const script = scripted(() => ({ containers: [own], server, others: [foreign] }));
+      expect(yield* Effect.flip(projectInventory(script.reads, input))).toMatchObject({
+        reason: "foreign",
+        containerIds: [id.slice(0, 12)],
+      });
+      expect(script.calls).toContain("server");
+      // Nor is a listing that holds containers taken whole without Docker shown read.
+      const unwitnessed = scripted(() => ({ containers: [own], server: server.slice(1) }));
+      expect(yield* Effect.flip(projectInventory(unwitnessed.reads, input))).toMatchObject({
+        reason: "absence-unproven",
+      });
+      // With nothing else of the project there, the listing's containers are the project.
+      const whole = scripted(() => ({ containers: [own], server: server.slice(0, 2) }));
+      expect(yield* projectInventory(whole.reads, input)).toEqual([own]);
+    }),
+  );
+});
+
+describe("projectAbsence", () => {
+  it.effect("finds a container of the project that a listing holding others left out", () =>
+    Effect.gen(function* () {
+      const unrelated = stranger("0badc0ffee01");
+      const id = "c0ffee000003".padEnd(64, "3");
+      const left = yield* web({ labels: { "run.alchemy.owner": "other" }, body: { Id: id } });
+      const server = [
+        PANEL,
+        line(unrelated.id),
+        { containerId: id.slice(0, 12), name: "debug", state: "running" },
+      ];
+      const script = scripted(() => ({ containers: [unrelated], server, others: [left] }));
+      expect(yield* projectAbsence(script.reads, { ...identity(MAIN), recorded: [] })).toEqual({
+        _tag: "Left",
+        survivors: [],
+        ambiguous: [id.slice(0, 12)],
+      });
     }),
   );
 });
@@ -895,7 +965,7 @@ describe("rolloutCompose", () => {
   it.effect("sends nothing when a foreign container is in the project", () =>
     Effect.gen(function* () {
       const stranger = yield* web({ labels: { "run.alchemy.owner": undefined } });
-      const script = scripted(deployWorld([stranger, yield* box()], []));
+      const script = scripted(witnessed(deployWorld([stranger, yield* box()], [])));
       const error = failureOf(yield* run(script.reads));
       expect(error).toMatchObject({
         _tag: "Dokploy.ComposeContainersUnverifiable",
@@ -980,7 +1050,7 @@ describe("rolloutCompose", () => {
   it.effect("fails a missing image's error row while the earlier containers keep running", () =>
     Effect.gen(function* () {
       const old = [yield* web({ revision: OLD_REV }), yield* box({ revision: OLD_REV })];
-      const script = scripted(deployWorld(old, [], "error"));
+      const script = scripted(witnessed(deployWorld(old, [], "error")));
       expect(failureOf(yield* run(script.reads))).toMatchObject({
         reason: "deployment-error",
         running: ["1232a1870199", "70a3df258216"],
@@ -994,7 +1064,7 @@ describe("rolloutCompose", () => {
       const old = [yield* web({ revision: OLD_REV }), yield* box({ revision: OLD_REV })];
       /** The script's reads, with every inspect failing once a row is `status`. */
       const failingOnce = (status: DeploymentRow["status"]) => {
-        const script = scripted(deployWorld(old, old, status));
+        const script = scripted(witnessed(deployWorld(old, old, status)));
         let failing = false;
         const reads: ComposeReads<string> = {
           ...script.reads,
@@ -1057,7 +1127,7 @@ describe("rolloutCompose", () => {
       const kept = yield* box({ body: { RestartCount: 7 } });
       const twice = yield* box({ body: { RestartCount: 9 } });
       const script = scripted(
-        deployWorld([yield* web({ revision: OLD_REV }), kept], [yield* web(), twice]),
+        witnessed(deployWorld([yield* web({ revision: OLD_REV }), kept], [yield* web(), twice])),
       );
       const exit = yield* run(script.reads);
       expect(exit._tag).toBe("Success");

@@ -213,7 +213,7 @@ const UNVERIFIABLE_TAILS: Record<ContainersUnverifiableReason, string> = {
   foreign:
     "Containers in the project do not carry this Compose's project, owner and marker labels together, and Docker Compose would stop or remove them.",
   "absence-unproven":
-    "Dokploy listed no container in the project. It answers an empty list on any Docker error, and its listing of every container either lacked Dokploy's own, which shows Docker was read, or held a container named after the project, so the project is not shown to be empty.",
+    "Dokploy answers an empty or partial list of the project on a Docker error, so it is checked against Dokploy's listing of every container, and that listing lacked the container that shows Docker was read: Dokploy's own, or dokploy-traefik on a remote server. So the project's containers are not all shown.",
   unreadable: "Dokploy listed containers it could then not inspect.",
   "server-unproven":
     "The reads are not shown to come from the Docker of the Compose's server: its Swarm node was not listed as the recorded one, a ready and active manager, both before and after them within 10 seconds, as when Dokploy cannot reach the server over SSH. Dokploy answers every Docker read of an unreachable server as empty.",
@@ -445,42 +445,68 @@ const readInventory = <E, R>(reads: ComposeReads<E, R>, appName: string) =>
   });
 
 /**
- * The project's containers by their labels: each container of a listing of
- * the whole server inspected, and those whose project label is the app name
- * kept, whatever their name. A container listed and then not found makes
- * the read `Unreadable`, since it could have been the project's.
+ * The lines of `listed`, the project's listing by its label, then each line
+ * of `everything`, the listing of the whole server, that `listed` does not
+ * hold: every container that could be in the project, each once.
+ */
+const unaccounted = (
+  listed: ReadonlyArray<ProjectContainer>,
+  everything: ReadonlyArray<ProjectContainer>,
+) => {
+  const inProject = new Set(listed.map((line) => line.containerId));
+  return [...listed, ...everything.filter((line) => !inProject.has(line.containerId))];
+};
+
+/**
+ * The project's containers by their labels: each container the project's
+ * listing holds, and each other container of a listing of the whole
+ * server, inspected, and those of the latter whose project label is the
+ * app name kept, whatever their name. A container listed and then not
+ * found makes the read `Unreadable`, since it could have been the
+ * project's.
  */
 const membersByLabel = <E, R>(
   reads: ComposeReads<E, R>,
-  listing: ReadonlyArray<ProjectContainer>,
+  listed: ReadonlyArray<ProjectContainer>,
+  everything: ReadonlyArray<ProjectContainer>,
   appName: string,
 ) =>
-  Effect.map(inspectEach(reads, listing, appName), (inspected): Inventory => {
-    const missing = inspected.filter((item) => item.container === undefined);
-    if (missing.length > 0) {
+  Effect.map(
+    inspectEach(reads, unaccounted(listed, everything), appName),
+    (inspected): Inventory => {
+      const missing = inspected.filter((item) => item.container === undefined);
+      if (missing.length > 0) {
+        return {
+          _tag: "Unreadable",
+          containerIds: missing.map((item) => short(item.line.containerId)),
+        };
+      }
+      const inProject = new Set(listed.map((line) => line.containerId));
       return {
-        _tag: "Unreadable",
-        containerIds: missing.map((item) => short(item.line.containerId)),
+        _tag: "Complete",
+        containers: inspected
+          .filter(
+            (item) =>
+              inProject.has(item.line.containerId) ||
+              item.container!.labels[PROJECT_LABEL] === appName,
+          )
+          .map((item) => item.container!),
       };
-    }
-    return {
-      _tag: "Complete",
-      containers: inspected
-        .map((item) => item.container!)
-        .filter((container) => container.labels[PROJECT_LABEL] === appName),
-    };
-  });
+    },
+  );
 
 /**
  * Every container of the project, each shown to be this Compose's, one-off
- * containers included. A listing by the project's label that holds a
- * container is the project. An empty one counts as an empty project when
- * `neverDeployed` says the provider created the Compose and never sent it
- * a deploy, on the Dokploy host only. Otherwise the listing of every
- * container on the server is read next: it must show that Docker was read
- * ({@link ComposeReads.witnessed}), and each container in it is inspected,
- * so that one with the project's label is found whatever its name. Then
- * the project is the containers with that label. Otherwise it fails with
+ * containers included. An empty listing by the project's label counts as
+ * an empty project when `neverDeployed` says the provider created the
+ * Compose and never sent it a deploy, on the Dokploy host only. Otherwise
+ * the listing of every container on the server is read next, whatever the
+ * project's listing held, since nothing shows that listing whole: it must
+ * show that Docker was read ({@link ComposeReads.witnessed}), and each
+ * container in it that the project's listing left out is inspected, so
+ * that one with the project's label is found whatever its name. Then the
+ * project is the containers its listing held and those with that label.
+ * Otherwise it fails with
  * {@link ComposeContainersUnverifiable}, as it does for a foreign container
  * or one listed and then not found. On a remote server the reads run
  * inside {@link ComposeReads.bracket}, and reads not shown to come from the
@@ -507,17 +533,20 @@ export const projectInventory = <E, R>(
     const trustRecord = input.neverDeployed && reads.bracket === undefined;
     const read = yield* bracketOf(reads)(
       Effect.gen(function* () {
-        const inventory = yield* readInventory(reads, input.appName);
-        if (inventory._tag !== "Empty" || trustRecord) return { inventory };
-        // An empty answer is also what a failed filter gives, so the project
-        // is found by its label in the listing of every container.
+        const listed = yield* reads.containers(input.appName);
+        if (listed.length === 0 && trustRecord) {
+          return { found: { _tag: "Empty" } satisfies Inventory };
+        }
+        // An empty answer is also what a failed filter gives, and a partial
+        // one cannot be told from a whole one, so the project is also found
+        // by its label in the listing of every container.
         const everything = yield* reads.serverContainers();
-        if (!witnessedBy(reads)(everything)) return { inventory, members: undefined };
-        return { inventory, members: yield* membersByLabel(reads, everything, input.appName) };
+        if (!witnessedBy(reads)(everything)) return { found: undefined };
+        return { found: yield* membersByLabel(reads, listed, everything, input.appName) };
       }),
     );
     if (read === undefined) return yield* refuse("server-unproven", []);
-    const found = "members" in read ? read.members : read.inventory;
+    const { found } = read;
     if (found === undefined) return yield* refuse("absence-unproven", []);
     if (found._tag === "Empty") return [];
     if (found._tag === "Unreadable") return yield* refuse("unreadable", found.containerIds);
@@ -557,12 +586,11 @@ export type ProjectAbsence =
  * One read of whether the project of the Compose is gone, all inside one
  * {@link ComposeReads.bracket} on a remote server: the project's listing,
  * then the listing of every container, which must show that Docker was
- * read. The containers the project lists are inspected, with those of the
- * full listing whose id is in `recorded`, the full ids state records. When
- * the project lists none, as a failed filter also answers, every container
- * of the full listing is inspected, a few at a time, for the project's
- * label. The project is gone when no container carries that label and none
- * has a recorded id.
+ * read. The containers the project lists are inspected, and so is every
+ * other container of the full listing, a few at a time, for the project's
+ * label, since a failed filter answers none and nothing shows a listing
+ * that holds some whole. The project is gone when no container carries
+ * that label and none has an id in `recorded`, the full ids state records.
  */
 export const projectAbsence = <E, R>(
   reads: ComposeReads<E, R>,
@@ -574,19 +602,7 @@ export const projectAbsence = <E, R>(
         const listed = yield* reads.containers(input.appName);
         const everything = yield* reads.serverContainers();
         if (!witnessedBy(reads)(everything)) return undefined;
-        const inProject = new Set(listed.map((line) => line.containerId));
-        const lines =
-          listed.length === 0
-            ? everything
-            : [
-                ...listed,
-                ...everything.filter(
-                  (line) =>
-                    !inProject.has(line.containerId) &&
-                    input.recorded.some((id) => id.startsWith(line.containerId)),
-                ),
-              ];
-        return yield* inspectEach(reads, lines, input.appName);
+        return yield* inspectEach(reads, unaccounted(listed, everything), input.appName);
       }),
     ),
     (inspected): ProjectAbsence => {

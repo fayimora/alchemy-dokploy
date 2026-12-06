@@ -1321,6 +1321,47 @@ describe("Compose on a remote server", () => {
       }),
   );
 
+  it.effect(
+    "deletes nothing while a listing holding its own container leaves out a foreign one",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        const output = attributes({ serverId: SERVER, nodeId: NODE });
+        const row = composeRow({
+          composeId: output.composeId,
+          appName: output.appName,
+          description: output.markerValue!,
+          serverId: SERVER,
+          composeFile: `services:\n  web:\n    image: nginx\n    labels:\n      run.alchemy.owner: "${output.markerValue}"\n`,
+        });
+        fake.rows.set(row.composeId, row);
+        fake.up(row, "before");
+        const [own] = fake.project(row);
+        // Another workload's container in the project, with a name of its own.
+        const id = "fedcba987654".padEnd(64, "0");
+        fake.containers.set(id, {
+          ...own!,
+          id,
+          name: "debug",
+          labels: { ...own!.labels, "run.alchemy.owner": "foreign" },
+        });
+        // The project's listing answers only the Compose's own container.
+        once("docker.getContainersByAppNameMatch", () =>
+          ok([{ containerId: own!.id.slice(0, 12), name: own!.name, state: "running" }]),
+        );
+        const error = yield* Effect.flip(deleteHook(output));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ComposeContainersUnverifiable",
+          reason: "foreign",
+          withheld: "delete",
+          containerIds: [id.slice(0, 12)],
+        });
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(fake.containers.has(id)).toBe(true);
+      }),
+  );
+
   test.provider("deploys nothing while a failed filter leaves out a foreign container", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -1800,17 +1841,21 @@ describe("Compose hooks", () => {
           return { ...real(), delay: "12 seconds" };
         };
         const fiber = yield* Effect.forkChild(Effect.flip(deleteHook(output)));
-        // The inventory before the delete reads the project's listing once.
+        // The inventory before the delete reads the project's listing, then
+        // the listing of every container.
         yield* TestClock.adjust("12 seconds");
         expect(listings).toBe(2);
-        yield* TestClock.adjust("30 seconds");
+        yield* TestClock.adjust("12 seconds");
+        yield* TestClock.adjust("29 seconds");
+        expect(fiber.pollUnsafe()).toBeUndefined();
+        yield* TestClock.adjust("1 second");
         expect(fiber.pollUnsafe()).toBeDefined();
         expect(yield* Fiber.join(fiber)).toMatchObject({
           _tag: "Dokploy.ComposeContainersLeft",
           survivors: [container!.id],
         });
         // After the delete: one read of both listings, then one of the project's cut short.
-        expect(listings).toBe(4);
+        expect(listings).toBe(5);
       }),
   );
 
