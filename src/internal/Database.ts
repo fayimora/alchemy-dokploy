@@ -1630,7 +1630,8 @@ const volumeShown = Effect.fn(function* (
 });
 
 /**
- * Before an update is planned for a claimed database that may hold data
+ * Before an update is planned, or the plan of props not known yet is left
+ * to their diff, for a claimed database that may hold data
  * (`mayHoldData`), fail with {@link DatabaseVolumeMissing} when its
  * service is shown absent and the Docker it ran on does not list its data
  * volume: the deploy would make the service again on an empty one. A
@@ -1870,8 +1871,11 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       }
       // The refusals come first: a pending deploy does not skip them.
       if (!isResolved(news)) {
-        if (output.rolloutPending !== true && output.passwordPending !== true) return undefined;
+        // Props not known yet leave the plan to the diff of the props,
+        // which may still be an update: the recorded database and
+        // placement are checked first, as for any update.
         yield* planRecovery(engine, databaseId, output);
+        if (output.rolloutPending !== true && output.passwordPending !== true) return undefined;
         return { action: "update" as const };
       }
       const desired = yield* checkProps(engine, news);

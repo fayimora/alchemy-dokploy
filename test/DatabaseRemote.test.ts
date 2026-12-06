@@ -402,6 +402,28 @@ const dataSafetyTests = (suite: RemoteHarness) => {
         }),
     );
 
+    // Props not known until another resource is deployed leave the plan to
+    // their diff, which may be an update.
+    test.provider(
+      "plans no change of props not yet known for a database whose service and volume are gone",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const db = yield* stack.deploy(declare());
+          fake.services.delete(db.appName);
+          fake.volumesAt(SERVER).delete(db.dataVolume);
+          const declaration = Effect.flatMap(suite.resource("Up", suite.props()), (up) =>
+            suite.resource("Db", {
+              ...suite.props(),
+              description: Output.map(up.environmentId, () => "new"),
+            }),
+          );
+          expect(yield* Effect.flip(stack.plan(declaration))).toMatchObject(
+            missingOn(db.dataVolume),
+          );
+        }),
+    );
+
     // A pull that failed left no service and no volume, so a database this
     // stack created is still one it never deployed.
     test.provider("deploys a new database on a new volume after its first pull failed", (stack) =>
