@@ -26,7 +26,12 @@ import { drain } from "../../src/internal/DeployQueue.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { SERVICE_BUNDLE_LABEL } from "../../src/internal/ServiceBundle.ts";
 import { markerLabel } from "../../src/internal/WorkloadMarker.ts";
-import { REMOTE_VOLUME_WITNESS, TestTargetRefused } from "../guard.ts";
+import {
+  isRemoteWitness,
+  REMOTE_VOLUME_WITNESS,
+  REMOTE_WITNESS_LABEL,
+  TestTargetRefused,
+} from "../guard.ts";
 import { isTestName } from "./testRows.ts";
 
 // What a live fixture builds, kept in a file outside the repository so a
@@ -96,9 +101,10 @@ export interface LedgerDatabase {
 
 /**
  * The Docker volume that the remote test server always holds, made by
- * `infra/remote-up.sh`. Dokploy answers a volume listing it cannot get from
- * the server with an empty list, so a listing of that server counts as
- * answered only when it names this volume. Nothing ever removes it.
+ * `infra/remote-witness.sh`. Dokploy answers a volume listing it cannot
+ * get from the server with an empty list, so a listing of that server
+ * counts as answered only when it shows this volume with its label.
+ * Nothing ever removes it.
  */
 export const VOLUME_WITNESS = REMOTE_VOLUME_WITNESS;
 
@@ -965,18 +971,19 @@ const stillTheFixturesDatabase = (path: string, entry: LedgerDatabase) =>
     return true;
   });
 
-const VolumeLine = Schema.Struct({ Name: Schema.String });
+/** A line of Dokploy's volume listing; `Labels` is Docker's text form, `key=value,key=value`. */
+const VolumeLine = Schema.Struct({ Name: Schema.String, Labels: Schema.optional(Schema.String) });
 
 /**
- * Dokploy listed the Docker volumes of a server without {@link VOLUME_WITNESS},
- * also when asked again. Dokploy answers an empty list when it cannot reach
- * the server over SSH, so such a listing shows nothing.
+ * Dokploy listed the Docker volumes of a server without {@link VOLUME_WITNESS}
+ * and its label, also when asked again. Dokploy answers an empty list when
+ * it cannot reach the server over SSH, so such a listing shows nothing.
  */
 export class RemoteVolumeListUnwitnessed extends Data.TaggedError("RemoteVolumeListUnwitnessed")<{
   readonly serverId: string;
 }> {
   override get message() {
-    return `Dokploy listed the Docker volumes of server ${this.serverId} without the volume ${VOLUME_WITNESS} the server always holds, each time it was asked. Dokploy answers an empty list when it cannot reach the server over SSH, so the database's volume could not be shown gone. If the server lacks that volume, run infra/remote-up.sh again`;
+    return `Dokploy listed the Docker volumes of server ${this.serverId} without the volume ${VOLUME_WITNESS}, labelled ${REMOTE_WITNESS_LABEL}=true, that the server always holds, each time it was asked. Dokploy answers an empty list when it cannot reach the server over SSH, so the database's volume could not be shown gone. If the server lacks that volume or its label, run infra/remote-witness.sh.`;
   }
 }
 
@@ -1029,7 +1036,8 @@ const nodeStill = (placement: DockerApi.Placement) =>
  * The volume names on `placement`. Dokploy answers `[]` when Docker fails,
  * so an empty list proves nothing. On a server the list is read between
  * two reads of its node (`DockerApi.bracketed`), and counts as answered
- * only when it names {@link VOLUME_WITNESS}; any other answer, or one not
+ * only when it shows {@link VOLUME_WITNESS} with its label
+ * (`isRemoteWitness`); any other answer, or one not
  * bracketed, is read again, {@link VOLUME_LIST_TRIES} times in all, before
  * it fails.
  */
@@ -1050,7 +1058,7 @@ const volumeNames = (placement: DockerApi.Placement) => {
     Effect.flatMap((lines) =>
       lines === undefined
         ? Effect.fail("unbracketed" as const)
-        : !lines.some((line) => line.Name === VOLUME_WITNESS)
+        : !lines.some(isRemoteWitness)
           ? Effect.fail("unwitnessed" as const)
           : Effect.succeed(names(lines)),
     ),

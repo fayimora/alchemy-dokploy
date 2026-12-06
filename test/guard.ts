@@ -235,11 +235,31 @@ export const assertRemoteRecord = async (input: RemoteCheckInput): Promise<Remot
  */
 /**
  * The Docker volume the remote test server always holds, made by
- * `infra/remote-up.sh` and never removed. Dokploy answers a volume listing
- * it cannot get from the server with an empty list, so a listing of that
- * server counts as answered only when it names this volume.
+ * `infra/remote-witness.sh` and never removed. Dokploy answers a volume
+ * listing it cannot get from the server with an empty list, so a listing
+ * of that server counts as answered only when it shows this volume with
+ * its label (see {@link isRemoteWitness}).
  */
 export const REMOTE_VOLUME_WITNESS = "alchemy-test-volume-witness";
+
+/** The label `infra/remote-witness.sh` gives {@link REMOTE_VOLUME_WITNESS}, with the value `true`. */
+export const REMOTE_WITNESS_LABEL = "alchemy-dokploy.test-witness";
+
+/**
+ * Whether a line of Dokploy's volume listing is the witness: named
+ * {@link REMOTE_VOLUME_WITNESS} and labelled {@link REMOTE_WITNESS_LABEL}
+ * `=true`. Dokploy lists volumes with `docker volume ls --format '{{json .}}'`
+ * (`packages/server/src/services/docker-volume.ts:23-39`, v0.31.4), which
+ * gives the labels in Docker's text form, `key=value,key=value`.
+ */
+export const isRemoteWitness = (volume: unknown): boolean => {
+  const labels = field(volume, "Labels");
+  return (
+    field(volume, "Name") === REMOTE_VOLUME_WITNESS &&
+    typeof labels === "string" &&
+    labels.split(",").includes(`${REMOTE_WITNESS_LABEL}=true`)
+  );
+};
 
 /**
  * Check the remote test server as {@link assertRemoteTarget} does, then
@@ -254,12 +274,9 @@ export const assertRemoteWitness = async (input: RemoteCheckInput): Promise<Regi
     `${remote.origin}/api/dockerVolume.getVolumes?${query}`,
     input.apiKey ?? "",
   );
-  if (
-    !Array.isArray(volumes) ||
-    !volumes.some((volume) => field(volume, "Name") === REMOTE_VOLUME_WITNESS)
-  ) {
+  if (!Array.isArray(volumes) || !volumes.some(isRemoteWitness)) {
     return refuseRemote(
-      `Dokploy's listing of the server's Docker volumes does not name ${REMOTE_VOLUME_WITNESS}, which the cleanup needs to tell an answered listing from a failed one. Run infra/remote-up.sh to create it.`,
+      `Dokploy's listing of the server's Docker volumes does not show ${REMOTE_VOLUME_WITNESS} labelled ${REMOTE_WITNESS_LABEL}=true, which the cleanup needs to tell an answered listing from a failed one. Run infra/remote-witness.sh to create it.`,
     );
   }
   return remote;

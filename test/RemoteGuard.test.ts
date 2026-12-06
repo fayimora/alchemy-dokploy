@@ -96,15 +96,23 @@ describe("assertRemoteWitness", () => {
       },
     );
 
-  it("accepts a server whose volume listing names the witness", async () => {
-    answers["dockerVolume.getVolumes"] = [{ Name: "other" }, { Name: REMOTE_VOLUME_WITNESS }];
+  it("accepts a server whose volume listing shows the labelled witness", async () => {
+    answers["dockerVolume.getVolumes"] = [
+      { Name: "other", Labels: "" },
+      { Name: REMOTE_VOLUME_WITNESS, Labels: "a=b,alchemy-dokploy.test-witness=true" },
+    ];
     expect(await witnessed()).toBe("accepted");
   });
 
-  it("refuses a listing without the witness, as Dokploy answers a failed one", async () => {
-    for (const listing of [[], [{ Name: "other" }]]) {
+  it("refuses a listing without the labelled witness, as Dokploy answers a failed one", async () => {
+    for (const listing of [
+      [],
+      [{ Name: "other" }],
+      [{ Name: REMOTE_VOLUME_WITNESS }],
+      [{ Name: REMOTE_VOLUME_WITNESS, Labels: "alchemy-dokploy.test-witness=false" }],
+    ]) {
       answers["dockerVolume.getVolumes"] = listing;
-      expect(await witnessed()).toContain("infra/remote-up.sh");
+      expect(await witnessed()).toContain("infra/remote-witness.sh");
     }
   });
 });
