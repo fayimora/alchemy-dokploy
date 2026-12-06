@@ -1252,6 +1252,7 @@ Tests for workloads on a server other than the panel host use a second Hetzner V
 ```sh
 mise exec -- infra/remote-up.sh              # create the VM and its firewall, write the remote record
 mise exec -- infra/remote-tunnel.sh start    # the VM's Traefik at http://127.0.0.1:33080, test ports 33081 and 33082 under their own numbers
+mise exec -- infra/remote-witness.sh         # keep the witness volume the remote tests read
 mise exec -- infra/remote-block.sh block     # cut SSH from the panel host to the VM
 mise exec -- infra/remote-block.sh restore   # let it in again
 mise exec -- infra/remote-rebuild.sh --yes   # wipe the VM back to bare Ubuntu, keeping its address
@@ -1262,6 +1263,7 @@ mise exec -- infra/remote-down.sh            # delete the VM, which stops the bi
 - `remote-up.sh` makes two key pairs in `.alchemy/test-server/remote/`. `id_ed25519` is for the scripts, and `dokploy_ed25519` is the key the panel connects with. Both are authorized for root when the VM is created, and the scripts never print them.
 - It writes `.alchemy/dokploy-test-remote.json` with the panel's origin and organization, the Hetzner server id, the VM's address, its SSH host key fingerprint and its creation time. `pnpm bootstrap:remote` adds the Dokploy server id and the Swarm node id (see "Running the tests"). The record holds no key.
 - Set `DOKPLOY_REMOTE_LOCATION` or `DOKPLOY_REMOTE_SERVER_TYPE` before the first `remote-up.sh` if nbg1 has no cx23 left. An existing VM keeps its location and type, because changing either would replace it.
+- Dokploy answers an empty volume list when it cannot reach the VM over SSH, so the remote tests count a volume list as answered only when it shows the volume `alchemy-test-volume-witness`, labelled `alchemy-dokploy.test-witness=true`. Run `remote-witness.sh` once the VM has Docker, after `pnpm bootstrap:remote` on a new or rebuilt VM. `remote-up.sh` runs it too when Docker is already there. No test removes that volume.
 - `remote-block.sh block` removes the panel's rule from the firewall and leaves the VM alone, so Dokploy loses SSH while your own session keeps it.
 - `remote-rebuild.sh` keeps the Dokploy registration and drops the Swarm node id from the record, so the remote tests refuse to run until the VM is set up again.
 - `remote-down.sh` first removes every Dokploy server row at the VM's address, and then each SSH key row they used that holds the VM's Dokploy key. While any of those servers still holds an application, Compose project or database row, it lists the rows and deletes nothing, because rows on a deleted VM point at nothing and `server.remove` refuses them. `--force` deletes the VM anyway and leaves those rows in Dokploy.

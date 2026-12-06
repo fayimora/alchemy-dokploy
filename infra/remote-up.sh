@@ -94,5 +94,10 @@ jq -n \
      else {} end)' >"$REMOTE_RECORD.new"
 mv "$REMOTE_RECORD.new" "$REMOTE_RECORD"
 
+if remote_vm 'command -v docker' >/dev/null 2>&1; then
+  echo "==> Keeping the witness volume the live tests read"
+  bash "$(dirname "$0")/remote-witness.sh"
+fi
+
 echo "Done. $REMOTE_NAME ($server_id) at $host, recorded in $REMOTE_RECORD."
 echo "Open its tunnel with infra/remote-tunnel.sh start. Delete it with infra/remote-down.sh when the session ends."
