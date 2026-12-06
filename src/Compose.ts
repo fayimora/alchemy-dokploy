@@ -643,7 +643,8 @@ export class ComposeContainersLeft extends Data.TaggedError("Dokploy.ComposeCont
         ? "on the Dokploy server"
         : `on server ${this.serverId}, once docker info --format '{{.Swarm.NodeID}}' there prints ${this.nodeId ?? "the node state records"},`;
     const removed = `Dokploy Compose ${this.composeId} was removed from Dokploy, but`;
-    const again = "then destroy again. Nuke cannot find them, since the row is gone.";
+    const again =
+      "then run the destroy, or the deploy that replaces the Compose, again. Nuke cannot find them, since the row is gone.";
     if (this.survivors.length + this.ambiguous.length === 0) {
       return `${removed} its containers cannot be shown gone: Dokploy's listing of every container could not be shown complete${this.serverId === undefined ? "" : ", or read from the recorded node of the server, as when Dokploy cannot reach it"}. Check ${where} with docker ps -a --filter label=com.docker.compose.project=${this.appName}, ${again}`;
     }
@@ -1680,6 +1681,33 @@ const checkUnchanged = Effect.fn(function* (
 });
 
 /**
+ * The attributes of each earlier generation of a Compose on a server that
+ * a replacement of the resource at `fqn` still records, newest first:
+ * the generations the engine replaces and deletes, or keeps under
+ * `RemovalPolicy.retain()`.
+ */
+const replacedGenerations = Effect.fn(function* (fqn: string) {
+  const row = yield* stateRow(fqn, TYPE);
+  const found: Array<ComposeAttributes> = [];
+  const replacing = (state: unknown) =>
+    isRecord(state) && (state.status === "replacing" || state.status === "replaced");
+  let old: unknown = replacing(row) ? (row as unknown as { old: unknown }).old : undefined;
+  while (isRecord(old)) {
+    const attr = old.attr as Partial<ComposeAttributes> | undefined;
+    if (
+      isRecord(attr) &&
+      typeof attr.composeId === "string" &&
+      typeof attr.appName === "string" &&
+      typeof attr.serverId === "string"
+    ) {
+      found.push(attr as ComposeAttributes);
+    }
+    old = replacing(old) ? old.old : undefined;
+  }
+  return found;
+});
+
+/**
  * Where a Compose this stack recorded on a server is shown gone after its
  * delete: the server and node state records. Nothing is deleted there.
  */
@@ -2150,6 +2178,23 @@ export const ComposeProvider = () =>
               nodeId: intent.nodeId,
               withheld: "create",
             });
+          }
+          // A replacement is made only once each earlier generation's project
+          // is shown gone where state recorded it. The old generation's
+          // delete shows that too, but the engine skips it for a retained
+          // resource, and Dokploy may have dropped the row and left the
+          // project running (`remote/main/compose.delete.ssh-cut.json`).
+          for (const old of yield* replacedGenerations(fqn)) {
+            if (old.nodeId !== undefined && old.nodeId !== intent.nodeId) {
+              return yield* new ComposeNodeChanged({
+                composeId: old.composeId,
+                serverId: intent.serverId,
+                recordedNodeId: old.nodeId,
+                nodeId: intent.nodeId,
+                withheld: "create",
+              });
+            }
+            yield* awaitContainersGone(old, yield* recordedPlacement(old));
           }
           // An earlier attempt whose create found no row made nothing, so
           // its intent gives way to this one, on the machine the server

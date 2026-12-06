@@ -2,6 +2,7 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
+import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import * as State from "alchemy/State";
 import { Cause, ConfigProvider, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
 import { TestClock } from "effect/testing";
@@ -1530,6 +1531,42 @@ describe("Compose on a remote server", () => {
     }),
   );
 
+  test.provider("makes a retained Compose again only once its old project is shown gone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      // The engine skips the old generation's delete for a retained resource.
+      const retained = () => remote({ composeFile: single }).pipe(RemovalPolicy.retain());
+      const first = yield* stack.deploy(retained());
+      fake.rows.delete(first.composeId);
+      const left = fake.project(first).map((container) => container.id);
+      expect(left).toHaveLength(1);
+      const failed = yield* Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(Effect.flip(stack.deploy(retained())));
+        for (let second = 0; second < 60 && fiber.pollUnsafe() === undefined; second++) {
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("1 second");
+        }
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer()));
+      expect(failed).toMatchObject({
+        _tag: "Dokploy.ComposeContainersLeft",
+        composeId: first.composeId,
+        survivors: left,
+        serverId: SERVER,
+        nodeId: NODE,
+      });
+      expect(fake.count("compose.create")).toBe(1);
+      expect(fake.count("compose.deploy")).toBe(1);
+      expect(fake.project(first).map((container) => container.id)).toEqual(left);
+      // Once the old project is gone, the replacement is made.
+      fake.containers.clear();
+      const second = yield* stack.deploy(retained());
+      expect(second.composeId).not.toBe(first.composeId);
+      fake.containers.clear();
+    }),
+  );
+
   test.provider("plans no replacement once the server reports another node", (stack) =>
     Effect.gen(function* () {
       fake.reset();
@@ -1973,6 +2010,43 @@ const readHook = (rows: Record<string, unknown>) =>
   ).pipe(provide(fake, rows));
 
 describe("Compose on a remote server, through the hooks", () => {
+  it.effect("creates no replacement while an earlier generation ran on another node", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const rows: Record<string, any> = engineRow("replacing");
+      // The newest earlier generation's project is gone; the one before
+      // it ran on a node the server no longer reports.
+      rows.Res.old = {
+        status: "replaced",
+        attr: attributes({
+          composeId: "old2",
+          appName: "web-old222",
+          serverId: SERVER,
+          nodeId: NODE,
+        }),
+        old: {
+          status: "created",
+          attr: attributes({
+            composeId: "old1",
+            appName: "web-old111",
+            serverId: SERVER,
+            nodeId: "node-gone",
+          }),
+        },
+      };
+      const error = yield* Effect.flip(reconcileHook(rows));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeNodeChanged",
+        composeId: "old1",
+        recordedNodeId: "node-gone",
+        nodeId: NODE,
+        withheld: "create",
+      });
+      expect(fake.count("compose.create")).toBe(0);
+    }),
+  );
+
   it.effect(
     "finds an interrupted create by its generated name after a rename in the dashboard",
     () =>
