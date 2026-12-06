@@ -49,13 +49,23 @@ import { MARKER_LABEL } from "./WorkloadMarker.ts";
 // marker: the three together. Anything else in the project is foreign, and
 // `--remove-orphans` would act on it. Dokploy answers an empty container
 // list on any Docker error, so an empty list alone never shows the project
-// is empty.
+// is empty. A container belongs to the project by its project label, not by
+// its name: Docker Compose acts on every container with that label
+// (`P/utils/builders/compose.ts:128-146`, Dokploy v0.31.4), whatever it is
+// called.
 
 export const PROJECT_LABEL = "com.docker.compose.project";
 export const SERVICE_LABEL = "com.docker.compose.service";
 export const ONEOFF_LABEL = "com.docker.compose.oneoff";
 
 const short = (containerId: string) => containerId.slice(0, 12);
+
+/**
+ * How many containers one read inspects at once. Each inspection is its own
+ * SSH command on a remote server, and every read of a proof must end within
+ * the node bracket's budget, so they run side by side, a few at a time.
+ */
+export const INSPECT_CONCURRENCY = 8;
 
 export type ComposeFailureReason =
   | "deployment-error"
@@ -193,14 +203,20 @@ export class ComposeDeploymentTimedOut extends Data.TaggedError(
   }
 }
 
-export type ContainersUnverifiableReason = "foreign" | "absence-unproven" | "unreadable";
+export type ContainersUnverifiableReason =
+  | "foreign"
+  | "absence-unproven"
+  | "unreadable"
+  | "server-unproven";
 
 const UNVERIFIABLE_TAILS: Record<ContainersUnverifiableReason, string> = {
   foreign:
     "Containers in the project do not carry this Compose's project, owner and marker labels together, and Docker Compose would stop or remove them.",
   "absence-unproven":
-    "Dokploy listed no container in the project. It answers an empty list on any Docker error, and its listing of every container either lacked Dokploy's own, which shows Docker was read, or held a container named after the project, so the project is not shown to be empty.",
+    "Dokploy answers an empty or partial list of the project on a Docker error, so it is checked against Dokploy's listing of every container, and that listing lacked the container that shows Docker was read: Dokploy's own, or dokploy-traefik on a remote server. So the project's containers are not all shown.",
   unreadable: "Dokploy listed containers it could then not inspect.",
+  "server-unproven":
+    "The reads are not shown to come from the Docker of the Compose's server: its Swarm node was not listed as the recorded one, a ready and active manager, both before and after them within 10 seconds, as when Dokploy cannot reach the server over SSH. Dokploy answers every Docker read of an unreachable server as empty.",
 };
 
 /** The project's containers could not all be shown to be this Compose's, so nothing that acts on them was done. */
@@ -246,7 +262,33 @@ export interface ComposeReads<E = never, R = never> {
     readonly title: string;
     readonly description: string;
   }) => Effect.Effect<"sent" | "unknown", E, R>;
+  /**
+   * Run the Docker reads of one proof or poll so that they are shown to
+   * come from the Compose's server, or answer `undefined`. Given only for
+   * a remote server, where it is {@link DockerApi.bracketed}; on the
+   * Dokploy host the reads run as they are.
+   */
+  readonly bracket?: <A, E2, R2>(
+    reads: Effect.Effect<A, E2, R2>,
+  ) => Effect.Effect<A | undefined, E | E2, R | R2>;
+  /**
+   * Whether a listing of every container shows that Docker was read, as
+   * {@link DockerApi.listingWitnessed} asks. Left out, the Dokploy host's
+   * rule: the listing holds Dokploy's own container.
+   */
+  readonly witnessed?: (listing: ReadonlyArray<ProjectContainer>) => boolean;
 }
+
+/** The Docker reads of `reads` run as {@link ComposeReads.bracket} says, on the host as they are. */
+const bracketOf =
+  <E, R>(reads: ComposeReads<E, R>) =>
+  <A, E2, R2>(effect: Effect.Effect<A, E2, R2>): Effect.Effect<A | undefined, E | E2, R | R2> =>
+    reads.bracket === undefined ? effect : reads.bracket(effect);
+
+const witnessedBy =
+  <E, R>(reads: ComposeReads<E, R>) =>
+  (listing: ReadonlyArray<ProjectContainer>) =>
+    reads.witnessed === undefined ? listing.some(isDokployContainer) : reads.witnessed(listing);
 
 /** The errors {@link dokployComposeReads} fails with. */
 export type ComposeReadError =
@@ -255,20 +297,41 @@ export type ComposeReadError =
   | DockerApi.DockerReadMisplaced
   | RolloutUnverifiable;
 
-/** {@link ComposeReads} through the API layer. */
-export const dokployComposeReads: ComposeReads<ComposeReadError, DokployOpContext> = {
+/**
+ * {@link ComposeReads} through the API layer, with the Docker reads sent to
+ * `placement`: the Docker of the server the Compose runs on. Dokploy runs
+ * a remote Compose's `docker compose` over SSH on that server
+ * (`deployCompose`, `P/services/compose.ts:228-305`, Dokploy v0.31.4),
+ * and its container reads take the same `serverId` (`R/docker.ts:218-261`).
+ * On a server every proof and poll runs inside {@link DockerApi.bracketed},
+ * and a listing of every container counts only when it holds the server's
+ * Traefik container ({@link DockerApi.listingWitnessed}).
+ */
+export const placedComposeReads = (
+  placement: DockerApi.Placement,
+): ComposeReads<ComposeReadError, DokployOpContext> => ({
   rows: DeploymentApi.allByCompose,
   queue: DeploymentApi.queue,
-  containers: (appName) => DockerApi.projectContainers(appName, DockerApi.LOCAL),
-  serverContainers: () => DockerApi.serverContainers(DockerApi.LOCAL),
-  inspect: (containerId, appName) =>
-    DockerApi.projectContainer(containerId, appName, DockerApi.LOCAL),
+  containers: (appName) => DockerApi.projectContainers(appName, placement),
+  serverContainers: () => DockerApi.serverContainers(placement),
+  inspect: (containerId, appName) => DockerApi.projectContainer(containerId, appName, placement),
   send: (input) =>
     ComposeApi.deploy(input).pipe(
       Effect.as("sent" as const),
       Effect.catchIf(outcomeUnknown, () => Effect.succeed("unknown" as const)),
     ),
-};
+  ...(placement._tag === "Server"
+    ? {
+        bracket: <A, E2, R2>(reads: Effect.Effect<A, E2, R2>) =>
+          DockerApi.bracketed(placement, reads),
+        witnessed: (listing: ReadonlyArray<ProjectContainer>) =>
+          DockerApi.listingWitnessed(placement, listing),
+      }
+    : {}),
+});
+
+/** {@link ComposeReads} through the API layer, for a Compose on the Dokploy host. */
+export const dokployComposeReads = placedComposeReads(DockerApi.LOCAL);
 
 const subject = (composeId: string): DeploySubject => ({ field: "composeId", id: composeId });
 
@@ -343,13 +406,31 @@ type Inventory =
   | { readonly _tag: "Empty" }
   | { readonly _tag: "Unreadable"; readonly containerIds: ReadonlyArray<string> };
 
+/** Each listed container inspected, `undefined` when Docker no longer has it, a few at a time. */
+const inspectEach = <E, R>(
+  reads: ComposeReads<E, R>,
+  lines: ReadonlyArray<ProjectContainer>,
+  appName: string,
+) =>
+  Effect.forEach(
+    lines,
+    (line) =>
+      Effect.map(reads.inspect(line.containerId, appName), (container) => ({ line, container })),
+    { concurrency: INSPECT_CONCURRENCY },
+  );
+
+/**
+ * The project's containers by the label filter. Dokploy lists them with
+ * `docker ps -a --filter label=com.docker.compose.project=<appName>` and
+ * answers `[]` when the command writes to stderr (`P/services/docker.ts:105-133`,
+ * Dokploy v0.31.4). A listing that holds a container came from a filter
+ * Docker answered, and Docker answers it whole, so it is the project.
+ */
 const readInventory = <E, R>(reads: ComposeReads<E, R>, appName: string) =>
   Effect.gen(function* () {
     const listed = yield* reads.containers(appName);
     if (listed.length === 0) return { _tag: "Empty" } satisfies Inventory;
-    const inspected = yield* Effect.forEach(listed, (line) =>
-      Effect.map(reads.inspect(line.containerId, appName), (container) => ({ line, container })),
-    );
+    const inspected = yield* inspectEach(reads, listed, appName);
     const missing = inspected.filter((item) => item.container === undefined);
     if (missing.length > 0) {
       return {
@@ -364,14 +445,72 @@ const readInventory = <E, R>(reads: ComposeReads<E, R>, appName: string) =>
   });
 
 /**
+ * The lines of `listed`, the project's listing by its label, then each line
+ * of `everything`, the listing of the whole server, that `listed` does not
+ * hold: every container that could be in the project, each once.
+ */
+const unaccounted = (
+  listed: ReadonlyArray<ProjectContainer>,
+  everything: ReadonlyArray<ProjectContainer>,
+) => {
+  const inProject = new Set(listed.map((line) => line.containerId));
+  return [...listed, ...everything.filter((line) => !inProject.has(line.containerId))];
+};
+
+/**
+ * The project's containers by their labels: each container the project's
+ * listing holds, and each other container of a listing of the whole
+ * server, inspected, and those of the latter whose project label is the
+ * app name kept, whatever their name. A container listed and then not
+ * found makes the read `Unreadable`, since it could have been the
+ * project's.
+ */
+const membersByLabel = <E, R>(
+  reads: ComposeReads<E, R>,
+  listed: ReadonlyArray<ProjectContainer>,
+  everything: ReadonlyArray<ProjectContainer>,
+  appName: string,
+) =>
+  Effect.map(
+    inspectEach(reads, unaccounted(listed, everything), appName),
+    (inspected): Inventory => {
+      const missing = inspected.filter((item) => item.container === undefined);
+      if (missing.length > 0) {
+        return {
+          _tag: "Unreadable",
+          containerIds: missing.map((item) => short(item.line.containerId)),
+        };
+      }
+      const inProject = new Set(listed.map((line) => line.containerId));
+      return {
+        _tag: "Complete",
+        containers: inspected
+          .filter(
+            (item) =>
+              inProject.has(item.line.containerId) ||
+              item.container!.labels[PROJECT_LABEL] === appName,
+          )
+          .map((item) => item.container!),
+      };
+    },
+  );
+
+/**
  * Every container of the project, each shown to be this Compose's, one-off
- * containers included. An empty listing counts as an empty project when
- * `neverDeployed` says the provider created the Compose and never sent it
- * a deploy, or when the listing of every container on the server, read
- * next, holds Dokploy's own container, which shows Docker was read, and
- * none named `<appName>-...`, as Compose names the project's containers.
- * Otherwise it fails with {@link ComposeContainersUnverifiable}, as it
- * does for a foreign container or one listed and then not found.
+ * containers included. An empty listing by the project's label counts as
+ * an empty project when `neverDeployed` says the provider created the
+ * Compose and never sent it a deploy, on the Dokploy host only. Otherwise
+ * the listing of every container on the server is read next, whatever the
+ * project's listing held, since nothing shows that listing whole: it must
+ * show that Docker was read ({@link ComposeReads.witnessed}), and each
+ * container in it that the project's listing left out is inspected, so
+ * that one with the project's label is found whatever its name. Then the
+ * project is the containers its listing held and those with that label.
+ * Otherwise it fails with
+ * {@link ComposeContainersUnverifiable}, as it does for a foreign container
+ * or one listed and then not found. On a remote server the reads run
+ * inside {@link ComposeReads.bracket}, and reads not shown to come from the
+ * server fail with reason `server-unproven`.
  */
 export const projectInventory = <E, R>(
   reads: ComposeReads<E, R>,
@@ -389,27 +528,102 @@ export const projectInventory = <E, R>(
         withheld: input.withheld,
         containerIds,
       });
-    const inventory = yield* readInventory(reads, input.appName);
-    if (inventory._tag === "Empty") {
-      if (input.neverDeployed) return [];
-      const everything = yield* reads.serverContainers();
-      const named = everything.filter((line) => line.name.startsWith(`${input.appName}-`));
-      if (everything.some(isDokployContainer) && named.length === 0) return [];
-      return yield* refuse(
-        "absence-unproven",
-        named.map((line) => short(line.containerId)),
-      );
-    }
-    if (inventory._tag === "Unreadable") return yield* refuse("unreadable", inventory.containerIds);
-    const foreign = inventory.containers.filter((container) => !isOwnContainer(input, container));
+    // Someone else may deploy a Compose on a server, so there an empty
+    // listing always needs the server's own proof.
+    const trustRecord = input.neverDeployed && reads.bracket === undefined;
+    const read = yield* bracketOf(reads)(
+      Effect.gen(function* () {
+        const listed = yield* reads.containers(input.appName);
+        if (listed.length === 0 && trustRecord) {
+          return { found: { _tag: "Empty" } satisfies Inventory };
+        }
+        // An empty answer is also what a failed filter gives, and a partial
+        // one cannot be told from a whole one, so the project is also found
+        // by its label in the listing of every container.
+        const everything = yield* reads.serverContainers();
+        if (!witnessedBy(reads)(everything)) return { found: undefined };
+        return { found: yield* membersByLabel(reads, listed, everything, input.appName) };
+      }),
+    );
+    if (read === undefined) return yield* refuse("server-unproven", []);
+    const { found } = read;
+    if (found === undefined) return yield* refuse("absence-unproven", []);
+    if (found._tag === "Empty") return [];
+    if (found._tag === "Unreadable") return yield* refuse("unreadable", found.containerIds);
+    const foreign = found.containers.filter((container) => !isOwnContainer(input, container));
     if (foreign.length > 0) {
       return yield* refuse(
         "foreign",
         foreign.map((container) => short(container.id)),
       );
     }
-    return inventory.containers;
+    return found.containers;
   });
+
+/** Whether every container of a project is shown gone, and if not, what is left. */
+export type ProjectAbsence =
+  | { readonly _tag: "Gone" }
+  /** The reads are not shown to come from the server's Docker, or Docker is not shown to be read. */
+  | { readonly _tag: "Unproven" }
+  | {
+      readonly _tag: "Left";
+      /**
+       * Full ids of containers shown to be this Compose's: inspected, with
+       * the project's label, Dokploy's owner label naming the Compose and
+       * the provider's marker.
+       */
+      readonly survivors: ReadonlyArray<string>;
+      /**
+       * Short ids of containers that keep the project from being shown gone
+       * but are not shown to be this Compose's: one in the project without
+       * all three labels, one with an id `recorded` names that is no longer
+       * in the project, or one listed and then not found.
+       */
+      readonly ambiguous: ReadonlyArray<string>;
+    };
+
+/**
+ * One read of whether the project of the Compose is gone, all inside one
+ * {@link ComposeReads.bracket} on a remote server: the project's listing,
+ * then the listing of every container, which must show that Docker was
+ * read. The containers the project lists are inspected, and so is every
+ * other container of the full listing, a few at a time, for the project's
+ * label, since a failed filter answers none and nothing shows a listing
+ * that holds some whole. The project is gone when no container carries
+ * that label and none has an id in `recorded`, the full ids state records.
+ */
+export const projectAbsence = <E, R>(
+  reads: ComposeReads<E, R>,
+  input: ComposeIdentity & { readonly recorded: ReadonlyArray<string> },
+): Effect.Effect<ProjectAbsence, E, R> =>
+  Effect.map(
+    bracketOf(reads)(
+      Effect.gen(function* () {
+        const listed = yield* reads.containers(input.appName);
+        const everything = yield* reads.serverContainers();
+        if (!witnessedBy(reads)(everything)) return undefined;
+        return yield* inspectEach(reads, unaccounted(listed, everything), input.appName);
+      }),
+    ),
+    (inspected): ProjectAbsence => {
+      if (inspected === undefined) return { _tag: "Unproven" };
+      const survivors: Array<string> = [];
+      const ambiguous: Array<string> = [];
+      for (const { line, container } of inspected) {
+        if (container === undefined) ambiguous.push(short(line.containerId));
+        else if (isOwnContainer(input, container)) survivors.push(container.id);
+        else if (
+          container.labels[PROJECT_LABEL] === input.appName ||
+          input.recorded.includes(container.id)
+        ) {
+          ambiguous.push(short(container.id));
+        }
+      }
+      return survivors.length + ambiguous.length === 0
+        ? { _tag: "Gone" }
+        : { _tag: "Left", survivors, ambiguous };
+    },
+  );
 
 /** A domain of the Compose as Dokploy writes it into the file at deploy. */
 export interface ComposeRoute {
@@ -836,10 +1050,11 @@ export const rolloutCompose = <E, R, E2 = never, R2 = never>(
       };
       return {
         memory: initialComposeMemory(sent.competitorJobs),
+        // A poll on a server counts only inside the bracket.
         poll: () =>
           Effect.result(
-            Effect.map(readInventory(reads, input.appName), (inventory) =>
-              inventory._tag === "Complete" ? inventory.containers : undefined,
+            Effect.map(bracketOf(reads)(readInventory(reads, input.appName)), (inventory) =>
+              inventory?._tag === "Complete" ? inventory.containers : undefined,
             ),
           ),
         judge: ({ rows, jobs }, read, memory, now) => {

@@ -9,10 +9,21 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { unzipFiles } from "alchemy/Util/zip";
-import { Data, Duration, Effect, Option, Schedule, Schema } from "effect";
+import {
+  Cause,
+  Clock,
+  Data,
+  Duration,
+  Effect,
+  Exit,
+  Option,
+  Redacted,
+  Schedule,
+  Schema,
+} from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as BackupApi from "../../src/api/backup.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
@@ -22,6 +33,18 @@ import * as DockerApi from "../../src/api/docker.ts";
 import { mutation, query, type SdkFailure } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as VolumeBackupApi from "../../src/api/volumeBackup.ts";
+import {
+  checkDependents,
+  checkProjectFiles,
+  ComposeHasDependents,
+  ComposeProjectFilesAtRisk,
+} from "../../src/Compose.ts";
+import {
+  ComposeContainersUnverifiable,
+  placedComposeReads,
+  projectAbsence,
+  projectInventory,
+} from "../../src/internal/ComposeDeploy.ts";
 import { drain } from "../../src/internal/DeployQueue.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { SERVICE_BUNDLE_LABEL } from "../../src/internal/ServiceBundle.ts";
@@ -99,15 +122,6 @@ export interface LedgerDatabase {
   readonly volumeBackupIds?: ReadonlyArray<string>;
 }
 
-/**
- * The Docker volume that the remote test server always holds, made by
- * `infra/remote-witness.sh`. Dokploy answers a volume listing it cannot
- * get from the server with an empty list, so a listing of that server
- * counts as answered only when it shows this volume with its label.
- * Nothing ever removes it.
- */
-export const VOLUME_WITNESS = REMOTE_VOLUME_WITNESS;
-
 /** A Compose recorded before its delete, so that its containers are shown gone even after the row is. */
 export interface LedgerCompose {
   readonly composeId: string;
@@ -115,7 +129,38 @@ export interface LedgerCompose {
   readonly environmentId: string;
   /** The server it runs on; `null` or left out for the Dokploy host. */
   readonly serverId?: string | null;
+  /**
+   * The Swarm node that ran the server when the Compose was recorded. A
+   * Compose on a server is read and removed only while that node runs it,
+   * and not at all without one.
+   */
+  readonly nodeId?: string;
+  /**
+   * The named volumes its file makes, recorded before its first deploy.
+   * Dokploy's delete keeps them. Each is removed once the project is shown
+   * gone, and only while it carries {@link VOLUME_RUN_LABEL} with `run`.
+   */
+  readonly volumes?: ReadonlyArray<string>;
+  /** The value of {@link VOLUME_RUN_LABEL} on each of `volumes`. */
+  readonly run?: string;
 }
+
+/**
+ * A domain a fixture's Compose made, recorded as its create answered. The
+ * cleanup lets a Compose's delete take only the domains recorded this
+ * way, by id.
+ */
+export interface LedgerComposeDomain {
+  readonly composeId: string;
+  readonly domainId: string;
+}
+
+/**
+ * The label a live test's Compose file puts on each named volume, with a
+ * value of the test's run. A volume of that name without it is not the
+ * test's, so it is never removed.
+ */
+export const VOLUME_RUN_LABEL = "alchemy.test.run";
 
 /**
  * The bundle label of an upload and the server it was built on, `null` for
@@ -315,9 +360,16 @@ export class ComposeTypeRefused extends Data.TaggedError("ComposeTypeRefused")<{
 /** What a live fixture builds on one target. It holds no secret. */
 interface Ledger {
   readonly target: LedgerTarget;
+  /**
+   * Set on a ledger the sweep writes from what it found. Such a ledger
+   * never shows what a create made: the sweep takes that only from the
+   * ledgers written as each create answered.
+   */
+  readonly discovery?: true;
   readonly applications: ReadonlyArray<LedgerApplication>;
   readonly databases: ReadonlyArray<LedgerDatabase>;
   readonly composes: ReadonlyArray<LedgerCompose>;
+  readonly composeDomains: ReadonlyArray<LedgerComposeDomain>;
   /** The bundle label of each upload, recorded before it was sent, with where it was built. */
   readonly bundles: ReadonlyArray<LedgerBundle>;
 }
@@ -333,6 +385,7 @@ export interface FixtureLedger {
     readonly applications?: ReadonlyArray<LedgerApplication>;
     readonly databases?: ReadonlyArray<LedgerDatabase>;
     readonly composes?: ReadonlyArray<LedgerCompose>;
+    readonly composeDomains?: ReadonlyArray<LedgerComposeDomain>;
     readonly bundles?: ReadonlyArray<LedgerBundle>;
   }) => void;
   /** The database entry of `databaseId`, if one is listed. */
@@ -353,12 +406,26 @@ const replaceFile = (path: string, text: string) => {
 
 /**
  * Write the ledger `name` in `dir` for `target`, empty, before the
- * fixture builds anything.
+ * fixture builds anything, or before the sweep removes what it found, with
+ * `discovery`.
  */
-export const createLedger = (dir: string, name: string, target: LedgerTarget): FixtureLedger => {
+export const createLedger = (
+  dir: string,
+  name: string,
+  target: LedgerTarget,
+  options: { readonly discovery?: boolean } = {},
+): FixtureLedger => {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, `${name}.json`);
-  let ledger: Ledger = { target, applications: [], databases: [], composes: [], bundles: [] };
+  let ledger: Ledger = {
+    target,
+    ...(options.discovery === true ? { discovery: true as const } : {}),
+    applications: [],
+    databases: [],
+    composes: [],
+    composeDomains: [],
+    bundles: [],
+  };
   let written = JSON.stringify(ledger, null, 2);
   replaceFile(path, written);
   // The images of an application are cleaned up only where its recorded
@@ -408,7 +475,7 @@ export const createLedger = (dir: string, name: string, target: LedgerTarget): F
     add: (entries) => {
       checkBuilds(entries.applications ?? []);
       ledger = {
-        target,
+        ...ledger,
         applications: newOnly(
           ledger.applications,
           entries.applications ?? [],
@@ -416,6 +483,11 @@ export const createLedger = (dir: string, name: string, target: LedgerTarget): F
         ),
         databases: newOnly(ledger.databases, entries.databases ?? [], (entry) => entry.databaseId),
         composes: newOnly(ledger.composes, entries.composes ?? [], (entry) => entry.composeId),
+        composeDomains: newOnly(
+          ledger.composeDomains,
+          entries.composeDomains ?? [],
+          (entry) => entry.domainId,
+        ),
         bundles: newOnly(
           ledger.bundles,
           entries.bundles ?? [],
@@ -451,6 +523,7 @@ const LedgerFile = Schema.Struct({
     organizationId: Schema.String,
     marker: Schema.String,
   }),
+  discovery: Schema.optional(Schema.Literal(true)),
   applications: Schema.Array(
     Schema.Struct({
       applicationId: Schema.String,
@@ -489,8 +562,14 @@ const LedgerFile = Schema.Struct({
         appName: Schema.String,
         environmentId: Schema.String,
         serverId: Schema.optional(Schema.NullOr(Schema.String)),
+        nodeId: Schema.optional(Schema.String),
+        volumes: Schema.optional(Schema.Array(Schema.String)),
+        run: Schema.optional(Schema.String),
       }),
     ),
+  ),
+  composeDomains: Schema.optional(
+    Schema.Array(Schema.Struct({ composeId: Schema.String, domainId: Schema.String })),
   ),
   // A ledger written before bundles carried their server lists bare labels,
   // all built on the Dokploy host.
@@ -521,9 +600,11 @@ const readLedger = (path: string) =>
     Effect.mapError(() => new LedgerUnreadable({ path })),
     Effect.map((file): Ledger => ({
       target: file.target,
+      ...(file.discovery === true ? { discovery: true as const } : {}),
       applications: file.applications,
       databases: file.databases ?? [],
       composes: file.composes ?? [],
+      composeDomains: file.composeDomains ?? [],
       bundles: file.bundles.map((entry) =>
         typeof entry === "string" ? { bundle: entry, serverId: null } : entry,
       ),
@@ -572,6 +653,82 @@ const databaseIdentity = (entry: LedgerDatabase) =>
     entry.volumeBackupIds ?? [],
   ]);
 
+/** The name the sweep gives the ledger it writes, in every revision of it. */
+const SWEEP_LEDGER = /^sweep-\d+-\d+\.json$/;
+
+/**
+ * Whether `ledger`, read at `path`, is one the sweep wrote: one flagged
+ * {@link Ledger.discovery}, or one named as the sweep names its ledgers,
+ * as an earlier revision of the sweep wrote them without the flag.
+ */
+const sweptLedger = (path: string, ledger: Ledger) =>
+  ledger.discovery === true || SWEEP_LEDGER.test(basename(path));
+
+/** What a ledger written as a create answered recorded of a Compose, with the ledger's path. */
+export interface ComposeCreateRecord extends LedgerCompose {
+  readonly path: string;
+}
+
+/**
+ * Why the create records `records` do not show that the Compose `row`,
+ * found on the Swarm node `nodeId` of its server, is the one a fixture
+ * made there, or `undefined` when each matches its app name,
+ * environment, server and node.
+ */
+export const createRecordGap = (
+  row: {
+    readonly appName: string;
+    readonly environmentId: string;
+    readonly serverId: string | null;
+  },
+  nodeId: string,
+  records: ReadonlyArray<ComposeCreateRecord>,
+) => {
+  if (records.length === 0) return "no fixture ledger written as its create answered records";
+  for (const record of records) {
+    const recorded = `its create recorded in ${record.path}`;
+    if (record.appName !== row.appName) {
+      return `has the app name ${row.appName}, not ${record.appName} as ${recorded}`;
+    }
+    if (record.environmentId !== row.environmentId) {
+      return `is in the environment ${row.environmentId}, not ${record.environmentId} as ${recorded}`;
+    }
+    if ((record.serverId ?? null) !== row.serverId) {
+      return `is on server ${row.serverId}, not ${record.serverId ?? "the Dokploy host"} as ${recorded}`;
+    }
+    if (record.nodeId === undefined) return `has no Swarm node in ${recorded}`;
+    if (record.nodeId !== nodeId) {
+      return `now runs the Swarm node ${nodeId}, not the node ${record.nodeId} of ${recorded}`;
+    }
+  }
+  return undefined;
+};
+
+/**
+ * The create records of each Compose in the ledgers of `target` in `dir`
+ * written as a create answered, by its id, and the domains they record
+ * for it. A ledger the sweep wrote ({@link sweptLedger}), flagged or
+ * not, records no create, and a ledger that cannot be read is left to
+ * {@link cleanLedgersIn}, which fails on it.
+ */
+export const composeCreateRecords = (dir: string, target: LedgerTarget) =>
+  Effect.gen(function* () {
+    const records = new Map<string, Array<ComposeCreateRecord>>();
+    const domains = new Map<string, Array<string>>();
+    for (const path of ledgerPaths(dir)) {
+      const ledger = yield* Effect.option(readLedger(path));
+      if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
+      if (sweptLedger(path, ledger.value)) continue;
+      for (const entry of ledger.value.composes) {
+        records.set(entry.composeId, [...(records.get(entry.composeId) ?? []), { ...entry, path }]);
+      }
+      for (const { composeId, domainId } of ledger.value.composeDomains) {
+        domains.set(composeId, [...(domains.get(composeId) ?? []), domainId]);
+      }
+    }
+    return { records, domains };
+  });
+
 /**
  * Where each row that a readable ledger of `target` in `dir` lists was
  * recorded to run, by the row's id, with the ledger's path, and for a
@@ -596,7 +753,7 @@ export const recordedPlacements = (dir: string, target: LedgerTarget) =>
           (entry) => [entry.databaseId, entry.serverId, entry.nodeId, entry] as const,
         ),
         ...composes.map(
-          (entry) => [entry.composeId, entry.serverId, undefined, undefined] as const,
+          (entry) => [entry.composeId, entry.serverId, entry.nodeId, undefined] as const,
         ),
       ]) {
         const row: RecordedRow = {
@@ -1016,19 +1173,32 @@ const stillTheFixturesDatabase = (path: string, entry: LedgerDatabase) =>
     return true;
   });
 
-/** A line of Dokploy's volume listing; `Labels` is Docker's text form, `key=value,key=value`. */
-const VolumeLine = Schema.Struct({ Name: Schema.String, Labels: Schema.optional(Schema.String) });
+/**
+ * A line of `docker volume ls --format '{{json .}}'` as Dokploy answers it,
+ * with the labels in Docker's text form, `key=value,key=value`, not a map
+ * (`getVolumes` in `P/services/docker-volume.ts:8-18,23-37`, Dokploy
+ * v0.31.4), as {@link isRemoteWitness} reads them.
+ */
+const VolumeLine = Schema.Struct({
+  Name: Schema.String,
+  Labels: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+/** How to bring back the witness volume, for a message. */
+const RESTORE_WITNESS = `If the server can be reached, run infra/remote-witness.sh to restore the volume ${REMOTE_VOLUME_WITNESS} there, then run the cleanup again.`;
 
 /**
- * Dokploy listed the Docker volumes of a server without {@link VOLUME_WITNESS}
- * and its label, also when asked again. Dokploy answers an empty list when
- * it cannot reach the server over SSH, so such a listing shows nothing.
+ * Dokploy listed the Docker volumes of a server without
+ * {@link REMOTE_VOLUME_WITNESS} carrying {@link REMOTE_WITNESS_LABEL}, also
+ * each time it was asked again within {@link WITNESS_WITHIN}. Dokploy lists
+ * none when it cannot reach the server over SSH, so nothing can be
+ * concluded from such a listing.
  */
 export class RemoteVolumeListUnwitnessed extends Data.TaggedError("RemoteVolumeListUnwitnessed")<{
   readonly serverId: string;
 }> {
   override get message() {
-    return `Dokploy listed the Docker volumes of server ${this.serverId} without the volume ${VOLUME_WITNESS}, labelled ${REMOTE_WITNESS_LABEL}=true, that the server always holds, each time it was asked. Dokploy answers an empty list when it cannot reach the server over SSH, so the database's volume could not be shown gone. If the server lacks that volume or its label, run infra/remote-witness.sh.`;
+    return `Dokploy listed the Docker volumes of server ${this.serverId} without the volume ${REMOTE_VOLUME_WITNESS}, labelled ${REMOTE_WITNESS_LABEL}=true, that the server always holds, each time it was asked. Dokploy answers an empty list when it cannot reach the server over SSH, so no volume there could be shown gone. ${RESTORE_WITNESS}`;
   }
 }
 
@@ -1045,10 +1215,6 @@ export class RemoteNodeUnverified extends Data.TaggedError("RemoteNodeUnverified
     return `Server ${this.serverId} was not shown running exactly the Swarm node ${this.nodeId} its test row was recorded on, so nothing more was removed there. Another machine may have its address; check the server, and remove what is left by hand.`;
   }
 }
-
-/** How many times in all an empty volume list of a server is read, and how far apart. */
-const VOLUME_LIST_TRIES = 5;
-const VOLUME_LIST_SPACING = "2 seconds";
 
 /**
  * Fail unless `placement`, when it is a server, lists exactly its recorded
@@ -1078,49 +1244,112 @@ const nodeStill = (placement: DockerApi.Placement) =>
       );
 
 /**
- * The volume names on `placement`. Dokploy answers `[]` when Docker fails,
- * so an empty list proves nothing. On a server the list is read between
- * two reads of its node (`DockerApi.bracketed`), and counts as answered
- * only when it shows {@link VOLUME_WITNESS} with its label
- * (`isRemoteWitness`); any other answer, or one not
- * bracketed, is read again, {@link VOLUME_LIST_TRIES} times in all, before
- * it fails.
+ * `reads` on `placement`: on a server between two reads of the recorded
+ * node within {@link DockerApi.BRACKET_BUDGET} ({@link DockerApi.bracketed}),
+ * failing with {@link RemoteNodeUnverified} when the node does not frame
+ * them, since they may then come from another machine or from a server
+ * that dropped in between.
  */
-const volumeNames = (placement: DockerApi.Placement) => {
-  const list = Dokploy.dockerVolume
-    .getDockerVolumes({ ...DockerApi.serverField(placement) })
-    .pipe(query("dockerVolume.getVolumes", Schema.Array(VolumeLine)));
-  const names = (lines: ReadonlyArray<typeof VolumeLine.Type>) =>
-    new Set(lines.map((line) => line.Name));
-  if (placement._tag === "Local") {
-    return list.pipe(
-      Effect.flatMap((lines) =>
-        lines.length > 0 ? Effect.succeed(names(lines)) : Effect.fail("VolumeListEmpty" as const),
-      ),
-    );
-  }
-  return DockerApi.bracketed(placement, list).pipe(
-    Effect.flatMap((lines) =>
-      lines === undefined
-        ? Effect.fail("unbracketed" as const)
-        : !lines.some(isRemoteWitness)
-          ? Effect.fail("unwitnessed" as const)
-          : Effect.succeed(names(lines)),
-    ),
-    Effect.retry({
-      schedule: Schedule.spaced(VOLUME_LIST_SPACING),
-      times: VOLUME_LIST_TRIES - 1,
-      while: (error) => error === "unwitnessed" || error === "unbracketed",
-    }),
-    Effect.mapError((error) =>
-      error === "unwitnessed"
-        ? new RemoteVolumeListUnwitnessed({ serverId: placement.serverId })
-        : error === "unbracketed"
-          ? new RemoteNodeUnverified({ serverId: placement.serverId, nodeId: placement.nodeId })
-          : error,
+const framedVolumeReads = <A, E, R>(
+  placement: DockerApi.Placement,
+  reads: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | RemoteNodeUnverified, R | Dokploy.DokployOpContext> =>
+  placement._tag === "Server"
+    ? Effect.flatMap(DockerApi.bracketed(placement, reads), (outcome) =>
+        outcome === undefined
+          ? Effect.fail(
+              new RemoteNodeUnverified({ serverId: placement.serverId, nodeId: placement.nodeId }),
+            )
+          : Effect.succeed(outcome),
+      )
+    : reads;
+
+/**
+ * The volumes Docker lists where `placement` says, read once. Dokploy
+ * answers `[]` when Docker fails, so an empty list proves nothing, and on
+ * a server only a listing that shows {@link REMOTE_VOLUME_WITNESS} with its
+ * label ({@link isRemoteWitness}) counts: another fails with
+ * {@link RemoteVolumeListUnwitnessed}. Read it inside
+ * {@link framedVolumeReads} and {@link untilWitnessed}.
+ */
+const listVolumes = (placement: DockerApi.Placement) =>
+  Dokploy.dockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }).pipe(
+    query("dockerVolume.getVolumes", Schema.Array(VolumeLine)),
+    Effect.flatMap(
+      (lines): Effect.Effect<Set<string>, RemoteVolumeListUnwitnessed | "VolumeListEmpty"> => {
+        const names = new Set(lines.map((line) => line.Name));
+        if (placement._tag === "Server") {
+          return lines.some(isRemoteWitness)
+            ? Effect.succeed(names)
+            : Effect.fail(new RemoteVolumeListUnwitnessed({ serverId: placement.serverId }));
+        }
+        return names.size > 0 ? Effect.succeed(names) : Effect.fail("VolumeListEmpty" as const);
+      },
     ),
   );
-};
+
+/** How long a cleanup reads a server's volumes again until a listing shows the witness, from its first read. */
+const WITNESS_WITHIN = Duration.seconds(10);
+
+/** How long a cleanup waits between two reads of a server's volumes. */
+const WITNESS_SPACING = Duration.seconds(2);
+
+/**
+ * Run `observe`, a whole observation of a server's volumes with the node
+ * reads around it, again every {@link WITNESS_SPACING} while it fails
+ * with {@link RemoteVolumeListUnwitnessed} or {@link RemoteNodeUnverified},
+ * until {@link WITNESS_WITHIN} has passed on the clock since the first.
+ * The last such failure is the result: a missing witness stays apart from
+ * a node that was not shown.
+ */
+const untilWitnessed = <A, E, R>(observe: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(WITNESS_WITHIN);
+    while (true) {
+      const result = yield* Effect.result(observe);
+      if (result._tag === "Success") return result.success;
+      const error = result.failure;
+      const unanswered =
+        error instanceof RemoteVolumeListUnwitnessed || error instanceof RemoteNodeUnverified;
+      const next = (yield* Clock.currentTimeMillis) + Duration.toMillis(WITNESS_SPACING);
+      if (!unanswered || next > deadline) return yield* Effect.fail(error);
+      yield* Effect.sleep(WITNESS_SPACING);
+    }
+  });
+
+/**
+ * The volume names on `placement`, read as {@link listVolumes} reads them:
+ * on a server between two reads of its node ({@link framedVolumeReads}),
+ * the whole read made again as {@link untilWitnessed} makes it.
+ */
+const volumeNames = (placement: DockerApi.Placement) =>
+  untilWitnessed(framedVolumeReads(placement, listVolumes(placement)));
+
+/**
+ * The remote test server's {@link REMOTE_VOLUME_WITNESS} was about to be
+ * removed for the test row `row`. Nothing was sent.
+ */
+export class WitnessRemoveRefused extends Data.TaggedError("WitnessRemoveRefused")<{
+  readonly row: string;
+}> {
+  override get message() {
+    return `The test row ${this.row} names the volume ${REMOTE_VOLUME_WITNESS}, which the remote test server keeps to show its volume listings answered, so it was not removed.`;
+  }
+}
+
+/**
+ * Remove the volume `volumeName` of the test row `row` where `placement`
+ * says, never {@link REMOTE_VOLUME_WITNESS}: that fails with
+ * {@link WitnessRemoveRefused} and sends nothing.
+ */
+const removeVolume = (volumeName: string, placement: DockerApi.Placement, row: string) =>
+  Effect.gen(function* () {
+    if (volumeName === REMOTE_VOLUME_WITNESS) return yield* new WitnessRemoveRefused({ row });
+    yield* Dokploy.dockerVolume.removeDockerVolume({
+      volumeName,
+      ...DockerApi.serverField(placement),
+    });
+  });
 
 /** Whether `service` mounts the Docker volume `volume`. */
 const mountsVolume = (service: DockerApi.Service, volume: string) =>
@@ -1249,8 +1478,8 @@ const dependentsCleared = (entry: LedgerDatabase) =>
  */
 const removeChecked = (entry: LedgerDatabase, placement: DockerApi.Placement, journal: Journal) =>
   Effect.gen(function* () {
-    if (entry.volume === VOLUME_WITNESS) {
-      return yield* new WitnessRemoveRefused({ databaseId: entry.databaseId });
+    if (entry.volume === REMOTE_VOLUME_WITNESS) {
+      return yield* new WitnessRemoveRefused({ row: entry.databaseId });
     }
     yield* dependentsCleared(entry);
     const service = yield* ownServiceOrNone(entry, placement);
@@ -1343,15 +1572,6 @@ const serviceContainersGone = (appName: string, placement: DockerApi.Placement) 
     : Effect.map(DockerApi.bracketed(placement, reads), (gone) => gone === true);
 };
 
-/** The volume witness of the remote test server was about to be removed. Nothing was sent. */
-export class WitnessRemoveRefused extends Data.TaggedError("WitnessRemoveRefused")<{
-  readonly databaseId: string;
-}> {
-  override get message() {
-    return `The test database ${this.databaseId} names the volume ${VOLUME_WITNESS}, which the remote test server keeps to show its volume listings answered, so it was not removed.`;
-  }
-}
-
 /**
  * Finish a database whose row is gone or was just deleted: read it again
  * to confirm the row is gone, since Dokploy answers a remove whose steps
@@ -1372,13 +1592,14 @@ export class WitnessRemoveRefused extends Data.TaggedError("WitnessRemoveRefused
  * code or the client: after a remove whose answer was lost, a new volume
  * may already have the name. Whatever the answer, a volume list read
  * afterwards decides, and one that still shows it fails with
- * {@link VolumeLeft}. {@link VOLUME_WITNESS} is never removed. Its service and volume are read where `placement` says the
- * database ran, pinned to its recorded node.
+ * {@link VolumeLeft}. {@link REMOTE_VOLUME_WITNESS} is never removed. Its
+ * service and volume are read where `placement` says the database ran,
+ * pinned to its recorded node.
  */
 const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement, journal: Journal) =>
   Effect.gen(function* () {
-    if (entry.volume === VOLUME_WITNESS) {
-      return yield* new WitnessRemoveRefused({ databaseId: entry.databaseId });
+    if (entry.volume === REMOTE_VOLUME_WITNESS) {
+      return yield* new WitnessRemoveRefused({ row: entry.databaseId });
     }
     const left = yield* DatabaseApi.one(entry.engine, entry.databaseId).pipe(
       Effect.as(true),
@@ -1429,9 +1650,13 @@ const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement, jou
     yield* nodeStill(placement);
     yield* journal.consume(entry.databaseId);
     // Sent once: its answer only says whether to look, and the list decides.
-    yield* Dokploy.dockerVolume
-      .removeDockerVolume({ volumeName: entry.volume, ...DockerApi.serverField(placement) })
-      .pipe(Dokploy.Retry.none, Effect.ignore);
+    yield* removeVolume(entry.volume, placement, entry.databaseId).pipe(
+      Dokploy.Retry.none,
+      Effect.catchIf(
+        (error) => !(error instanceof WitnessRemoveRefused),
+        () => Effect.void,
+      ),
+    );
     if ((yield* volumeNames(placement)).has(entry.volume)) {
       return yield* new VolumeLeft({
         databaseId: entry.databaseId,
@@ -1766,24 +1991,38 @@ const deleteCompose = (entry: LedgerCompose, placement: DockerApi.Placement) =>
 const COMPOSE_GONE_TIMEOUT = "1 minute";
 
 /**
- * Wait until the containers of a deleted Compose are shown gone where
- * `placement` says it ran, as {@link DockerApi.projectGone} shows it, or
- * fail with `ComposeContainersLeft`. Dokploy deletes the row first and
- * swallows every error taking the project down (`routers/compose.ts`,
- * v0.31.4), so the delete's answer proves nothing.
+ * Wait until the project of a deleted Compose is shown gone where
+ * `placement` says it ran, as the provider's destroy shows it
+ * ({@link projectAbsence}): no container there carries the project's
+ * label, read between two reads of the recorded node on a server. Then
+ * fail with `ComposeContainersLeft`, or with `ComposeContainersUnproven`
+ * when no read was shown to come from there. Dokploy deletes the row
+ * first and swallows every error taking the project down
+ * (`R/compose.ts:247-277`, Dokploy v0.31.4), so the delete's answer
+ * proves nothing.
  */
-const composeGone = (entry: LedgerCompose, placement: DockerApi.Placement) =>
-  DockerApi.projectGone(entry.appName, placement).pipe(
-    Effect.flatMap((gone) => (gone ? Effect.void : Effect.fail("ComposeContainersLeft" as const))),
+const composeGone = (entry: LedgerCompose, placement: DockerApi.Placement) => {
+  let last: "ComposeContainersLeft" | "ComposeContainersUnproven" = "ComposeContainersUnproven";
+  return projectAbsence(placedComposeReads(placement), {
+    composeId: entry.composeId,
+    appName: entry.appName,
+    // The ledger records no marker, so no container left is shown to be the
+    // Compose's; any of them keeps the project from being shown gone.
+    marker: "",
+    recorded: [],
+  }).pipe(
+    Effect.flatMap((absence) => {
+      if (absence._tag === "Gone") return Effect.void;
+      last = absence._tag === "Left" ? "ComposeContainersLeft" : "ComposeContainersUnproven";
+      return Effect.fail(last);
+    }),
     Effect.retry({
       schedule: Schedule.spaced("2 seconds"),
-      while: (error) => error === "ComposeContainersLeft",
+      while: (error) => error === "ComposeContainersLeft" || error === "ComposeContainersUnproven",
     }),
-    Effect.timeoutOrElse({
-      duration: COMPOSE_GONE_TIMEOUT,
-      orElse: () => Effect.fail("ComposeContainersLeft" as const),
-    }),
+    Effect.timeoutOrElse({ duration: COMPOSE_GONE_TIMEOUT, orElse: () => Effect.fail(last) }),
   );
+};
 
 /**
  * Wait until no deploy of the Compose is queued or running, as the
@@ -1814,17 +2053,6 @@ const drainCompose = (composeId: string) =>
     ),
   );
 
-/** A Compose's place and type, read right before its delete; `undefined` once its row is gone. */
-const composeNow = (composeId: string) =>
-  Dokploy.compose.getCompose({ composeId }).pipe(
-    query(
-      "compose.one",
-      Schema.Struct({ ...IdentityFields, composeType: Schema.String }),
-      ComposeApi.missingCompose(composeId),
-    ),
-    Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.undefined),
-  );
-
 /**
  * Fail unless the Compose read as `live` is a docker-compose project.
  * Dokploy takes a stack down with `docker stack rm` (`services/compose.ts`,
@@ -1840,65 +2068,222 @@ const plainCompose = (
         new ComposeTypeRefused({ composeId, appName: live.appName, composeType: live.composeType }),
       );
 
+/** A Compose's row, read in full; `undefined` once it is gone. */
+const composeRowOf = (composeId: string) =>
+  ComposeApi.one(composeId).pipe(
+    Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.undefined),
+  );
+
 /**
- * Remove a Compose the ledger at `path` lists: while its row exists, only
- * when it is still in the environment it was recorded in, in a test
- * project, on the server it was recorded on. Its deploys are waited for as
- * {@link drainCompose} waits, row or not. Then its row is read once more,
- * with nothing read between that and the delete, and must still be where
- * it was recorded and a docker-compose project (see {@link plainCompose}).
- * Then its containers must be shown gone as {@link composeGone} shows them.
+ * Why a cleanup may not delete the Compose read as `live`, as the
+ * provider's destroy refuses it, or `undefined`. It must carry no marker,
+ * as a create cut short leaves it, or the provider's created marker naming
+ * its own id. On a server it must take its file from its row: one from Git
+ * deploys the file of its checkout (`P/utils/docker/domain.ts:281-291`,
+ * Dokploy v0.31.4), which no check here reads.
  */
-const removeListedCompose = (path: string, entry: LedgerCompose, placement: DockerApi.Placement) =>
+const deleteRefusal = (composeId: string, live: ComposeApi.ComposeDetail) => {
+  if ((live.description ?? "") !== "") {
+    const marker = decodeMarker(live.description!);
+    if (marker?.origin !== "created" || marker.projectId !== composeId) {
+      return "carries another marker than its own";
+    }
+  }
+  if (live.serverId !== null && live.sourceType !== "raw") {
+    return `takes its file from its ${live.sourceType} source rather than its row`;
+  }
+  return undefined;
+};
+
+/** Whether `final` still holds what the checks before a delete read on `checked`. */
+const sameRow = (checked: ComposeApi.ComposeDetail, final: ComposeApi.ComposeDetail) =>
+  final.description === checked.description &&
+  final.environmentId === checked.environmentId &&
+  final.serverId === checked.serverId &&
+  final.appName === checked.appName &&
+  final.composeType === checked.composeType &&
+  final.sourceType === checked.sourceType &&
+  Redacted.value(final.composeFile) === Redacted.value(checked.composeFile) &&
+  final.mountCount === checked.mountCount;
+
+const VolumeInspect = Schema.Struct({
+  Name: Schema.String,
+  Labels: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+});
+
+/**
+ * Remove from `placement` each volume `entry` records, once its project is
+ * shown gone. Each attempt lists the volumes, inspects the volume and
+ * removes it, all between two reads of the recorded node on a server, and
+ * removes it only while it carries {@link VOLUME_RUN_LABEL} with the
+ * recorded run. A volume of that name without it is another's: it stays,
+ * and the cleanup fails keeping the ledger. An attempt whose listing
+ * lacks the witness volume, or that the node does not frame, is made again
+ * whole, node reads included, as {@link untilWitnessed} does, and fails
+ * with the last of those causes. Docker refuses to remove a volume a
+ * container still holds, so an attempt whose removal fails is made again,
+ * with the same checks, for a minute. A listing read afterwards, on the
+ * node and in the same way, must not show it.
+ */
+const removeVolumes = (path: string, entry: LedgerCompose, placement: DockerApi.Placement) =>
+  Effect.forEach(entry.volumes ?? [], (volume) =>
+    Effect.gen(function* () {
+      const field = DockerApi.serverField(placement);
+      const attempt = framedVolumeReads(
+        placement,
+        Effect.gen(function* () {
+          if (!(yield* listVolumes(placement)).has(volume)) return "gone" as const;
+          const inspected = yield* Dokploy.dockerVolume
+            .getDockerVolumeConfig({ volumeName: volume, ...field })
+            .pipe(query("dockerVolume.getVolumeConfig", VolumeInspect));
+          if (
+            entry.run === undefined ||
+            inspected.Name !== volume ||
+            inspected.Labels?.[VOLUME_RUN_LABEL] !== entry.run
+          ) {
+            return "foreign" as const;
+          }
+          yield* removeVolume(volume, placement, entry.composeId);
+          return "removed" as const;
+        }),
+      ).pipe(
+        Effect.flatMap((outcome): Effect.Effect<"gone" | "removed", LedgerCleanupRefused> =>
+          outcome === "foreign"
+            ? Effect.fail(
+                new LedgerCleanupRefused({
+                  path,
+                  composeId: entry.composeId,
+                  reason: `made the volume ${volume}, which now lacks the label ${VOLUME_RUN_LABEL} of its run`,
+                }),
+              )
+            : Effect.succeed(outcome),
+        ),
+        untilWitnessed,
+        Effect.retry({
+          schedule: Schedule.spaced("1 second"),
+          times: 60,
+          while: (error) =>
+            !(
+              error instanceof LedgerCleanupRefused ||
+              error instanceof RemoteVolumeListUnwitnessed ||
+              error instanceof RemoteNodeUnverified ||
+              error instanceof WitnessRemoveRefused
+            ),
+        }),
+      );
+      if ((yield* attempt) === "gone") return;
+      const left = (yield* volumeNames(placement)).has(volume);
+      if (left) return yield* Effect.fail("VolumeLeft" as const);
+    }),
+  );
+
+/** The ids of the domains `domains` records for the Compose `composeId`. */
+const ownedDomains = (domains: ReadonlyArray<LedgerComposeDomain>, composeId: string) =>
+  domains.filter((domain) => domain.composeId === composeId).map((domain) => domain.domainId);
+
+/**
+ * Delete the Compose `entry` as the provider's destroy does, then show its
+ * project gone and remove its recorded volumes. Its deploys are waited for
+ * first, as {@link drainCompose} waits. While its row exists, the row read
+ * then must pass `admit`, be a docker-compose project
+ * ({@link plainCompose}), pass {@link deleteRefusal} and have no row its
+ * delete would take with it but the domains `owned` names, as the
+ * provider's destroy checks (`checkDependents`). Every container
+ * with the project's label is then read on `placement`, between two reads
+ * of the recorded node on a server, and each must carry the Compose's
+ * owner and marker labels ({@link projectInventory}), with no file mounts
+ * and no bind into the project directory ({@link checkProjectFiles}). The
+ * row is read once more right before the delete and must still hold what
+ * was checked, with no dependent but `owned` again. Anything else fails,
+ * deleting nothing. Then its containers
+ * must be shown gone as {@link composeGone} shows them, and its volumes go
+ * as {@link removeVolumes} removes them.
+ */
+const removeCompose = <E, R>(
+  path: string,
+  entry: LedgerCompose,
+  placement: DockerApi.Placement,
+  owned: ReadonlyArray<string>,
+  admit: (live: ComposeApi.ComposeDetail) => Effect.Effect<void, E, R>,
+) =>
   Effect.gen(function* () {
     const refuse = (reason: string) =>
       Effect.fail(new LedgerCleanupRefused({ path, composeId: entry.composeId, reason }));
-    const owned = yield* ComposeApi.one(entry.composeId).pipe(
-      Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.undefined),
-    );
-    if (owned !== undefined) {
-      const reason = changed(entry, owned);
-      if (reason !== undefined) return yield* refuse(reason);
-      const project = (yield* ProjectApi.all()).find(
-        (row) => row.projectId === owned.environment.projectId,
-      );
-      if (project === undefined || !isTestName(project.name)) {
-        return yield* refuse("is no longer in a test project");
-      }
-    }
     yield* drainCompose(entry.composeId);
-    if (owned !== undefined) {
-      const live = yield* composeNow(entry.composeId);
-      if (live !== undefined) {
-        const reason = changed(entry, live);
-        if (reason !== undefined) return yield* refuse(reason);
-        yield* plainCompose(live, entry.composeId);
+    const checked = yield* composeRowOf(entry.composeId);
+    if (checked !== undefined) {
+      yield* admit(checked);
+      yield* plainCompose(checked, entry.composeId);
+      const reason = deleteRefusal(entry.composeId, checked);
+      if (reason !== undefined) return yield* refuse(reason);
+      yield* checkDependents(checked, owned, false);
+      const containers = yield* projectInventory(placedComposeReads(placement), {
+        composeId: entry.composeId,
+        appName: checked.appName,
+        marker: checked.description ?? "",
+        neverDeployed: false,
+        withheld: "delete",
+      });
+      yield* checkProjectFiles(checked, containers, "delete");
+      const final = yield* composeRowOf(entry.composeId);
+      if (final !== undefined) {
+        if (!sameRow(checked, final))
+          return yield* refuse("changed while its containers were read");
+        yield* checkDependents(final, owned, false);
         yield* deleteCompose(entry, placement);
       }
     }
     yield* composeGone(entry, placement);
+    yield* removeVolumes(path, entry, placement);
   });
 
 /**
- * Remove a Compose the sweep found in a test project and recorded in a
- * ledger first. Its deploys are waited for as {@link drainCompose} waits.
- * Then its row is read again right before the delete, and must still be
- * where the sweep planned it (see {@link stillPlanned}) and a
- * docker-compose project (see {@link plainCompose}). Its named volumes are
- * kept. Then its containers must be shown gone as {@link composeGone}
- * shows them.
+ * Remove a Compose the ledger at `path` lists, as {@link removeCompose}
+ * does with the domains `owned` names, only while its row, if it has one,
+ * is still in the environment it was recorded in, in a test project, on
+ * the server it was recorded on. That is checked before its deploys are
+ * waited for and again after.
  */
-export const removeSweptCompose = (entry: LedgerCompose, placement: DockerApi.Placement) =>
+const removeListedCompose = (
+  path: string,
+  entry: LedgerCompose,
+  placement: DockerApi.Placement,
+  owned: ReadonlyArray<string>,
+) =>
   Effect.gen(function* () {
-    yield* drainCompose(entry.composeId);
-    const live = yield* composeNow(entry.composeId);
-    if (live !== undefined) {
-      yield* stillPlanned(entry.composeId, entry, placement, live);
-      yield* plainCompose(live, entry.composeId);
-      yield* deleteCompose(entry, placement);
-    }
-    yield* composeGone(entry, placement);
+    const refuse = (reason: string) =>
+      Effect.fail(new LedgerCleanupRefused({ path, composeId: entry.composeId, reason }));
+    const admit = (live: ComposeApi.ComposeDetail) =>
+      Effect.gen(function* () {
+        const reason = changed(entry, live);
+        if (reason !== undefined) return yield* refuse(reason);
+        const project = (yield* ProjectApi.all()).find(
+          (row) => row.projectId === live.environment.projectId,
+        );
+        if (project === undefined || !isTestName(project.name)) {
+          return yield* refuse("is no longer in a test project");
+        }
+      });
+    const live = yield* composeRowOf(entry.composeId);
+    if (live !== undefined) yield* admit(live);
+    yield* removeCompose(path, entry, placement, owned, admit);
   });
+
+/**
+ * Remove a Compose the sweep found in a test project and recorded in the
+ * ledger at `path` first, as {@link removeCompose} does with the domains
+ * `owned` names, only while its row is still where the sweep planned it
+ * (see {@link stillPlanned}). Its named volumes are kept.
+ */
+export const removeSweptCompose = (
+  path: string,
+  entry: LedgerCompose,
+  placement: DockerApi.Placement,
+  owned: ReadonlyArray<string> = [],
+) =>
+  removeCompose(path, entry, placement, owned, (live) =>
+    stillPlanned(entry.composeId, entry, placement, live),
+  );
 
 const ImageLine = Schema.Struct({
   Repository: Schema.String,
@@ -2030,6 +2415,7 @@ const describeFailure = (error: unknown) =>
   error instanceof RowOnOtherServer ||
   error instanceof RowMoved ||
   error instanceof RemoteVolumeListUnwitnessed ||
+  error instanceof RemoteNodeUnverified ||
   error instanceof RecordsConflict ||
   error instanceof VolumePermissionDuplicated ||
   error instanceof VolumeStillUsed ||
@@ -2040,7 +2426,10 @@ const describeFailure = (error: unknown) =>
   error instanceof ComposeDeleteRefused ||
   error instanceof RowChanged ||
   error instanceof StillDeploying ||
-  error instanceof ComposeTypeRefused
+  error instanceof ComposeTypeRefused ||
+  error instanceof ComposeContainersUnverifiable ||
+  error instanceof ComposeProjectFilesAtRisk ||
+  error instanceof ComposeHasDependents
     ? error.message
     : tagOf(error);
 
@@ -2086,19 +2475,14 @@ export const cleanLedgerFor = (
     // Another entry that could spend one of this ledger's volume
     // permissions keeps them all.
     yield* refuseDuplicatePermissions(dirname(path), target, path);
-    const placed = <A, E, R>(
-      entries: ReadonlyArray<A>,
-      id: (entry: A) => string,
-      serverId: (entry: A) => string | null | undefined,
-      remove: (entry: A, placement: DockerApi.Placement) => Effect.Effect<unknown, E, R>,
-    ) =>
-      Effect.forEach(entries, (entry) =>
-        Effect.result(
-          Effect.flatMap(placementOf(id(entry), serverId(entry), remote), (placement) =>
-            remove(entry, placement),
-          ),
-        ),
-      );
+    // An earlier revision of the sweep wrote its ledger without the
+    // discovery flag, and could record a Compose on a server with the node
+    // it found then, which no create shows ran it. Such a Compose is
+    // removed only as a create record in `dir` shows it.
+    const unproven =
+      ledger.discovery !== true && sweptLedger(path, ledger)
+        ? (yield* composeCreateRecords(dirname(path), target)).records
+        : undefined;
     const results = [
       ...(yield* Effect.forEach(ledger.applications, (entry) =>
         Effect.result(
@@ -2115,12 +2499,44 @@ export const cleanLedgerFor = (
           ),
         ),
       )),
-      ...(yield* placed(
-        ledger.composes,
-        (entry) => entry.composeId,
-        (entry) => entry.serverId,
-        (entry, placement) => removeListedCompose(path, entry, placement),
-      )),
+      ...(yield* Effect.forEach(ledger.composes, (entry) => {
+        const placement: Effect.Effect<
+          DockerApi.Placement,
+          LedgerCleanupRefused | RowOnOtherServer
+        > =
+          entry.serverId != null && entry.nodeId === undefined
+            ? Effect.fail(
+                new LedgerCleanupRefused({
+                  path,
+                  composeId: entry.composeId,
+                  reason: "was recorded on a server with no Swarm node, so it cannot be read there",
+                }),
+              )
+            : placementOf(entry.composeId, entry.serverId, remote, entry.nodeId);
+        const gap =
+          unproven === undefined || entry.serverId == null || entry.nodeId === undefined
+            ? undefined
+            : createRecordGap(
+                { ...entry, serverId: entry.serverId },
+                entry.nodeId,
+                unproven.get(entry.composeId) ?? [],
+              );
+        if (gap !== undefined) {
+          return Effect.result(
+            Effect.fail(
+              new LedgerCleanupRefused({
+                path,
+                composeId: entry.composeId,
+                reason: `a sweep of an earlier revision recorded on a server, and ${gap}`,
+              }),
+            ),
+          );
+        }
+        const owned = ownedDomains(ledger.composeDomains, entry.composeId);
+        return Effect.result(
+          Effect.flatMap(placement, (placed) => removeListedCompose(path, entry, placed, owned)),
+        );
+      })),
     ];
     const failures = results.flatMap((result) =>
       result._tag === "Failure" ? [result.failure] : [],
@@ -2282,6 +2698,75 @@ export const removedDatabase = (
     return undefined;
   }
 };
+/**
+ * Finish a fixture whose body ended as `ran` and whose stack destroy ended
+ * as `destroyed`: clean up its ledger with `clean` only once the destroy
+ * succeeded, then end as the body did. A destroy that failed refused, or
+ * could not prove, a delete, and the ledger's cleanup must not then be
+ * the one to send it: the ledger stays for a later cleanup, which checks
+ * each entry again, and the fixture fails with the body's failure and the
+ * destroy's.
+ */
+export const settleFixture = <A, E, E2, E3, R>(
+  ran: Exit.Exit<A, E>,
+  destroyed: Exit.Exit<unknown, E2>,
+  clean: Effect.Effect<unknown, E3, R>,
+): Effect.Effect<A, E | E2 | E3, R> =>
+  Exit.isFailure(destroyed)
+    ? Effect.failCause(
+        Exit.isFailure(ran) ? Cause.combine(ran.cause, destroyed.cause) : destroyed.cause,
+      )
+    : Effect.flatMap(clean, () => ran);
+
+/**
+ * Record in `open` the Compose a `compose.create` answer made, where its
+ * row says it runs, before the answer reaches the provider and so before
+ * its first deploy: on a server, with the node `nodes` names for it. The
+ * named volumes its file declares by the keys in `volumes` are recorded
+ * as Docker Compose names them, `<appName>_<key>`, with the run their
+ * {@link VOLUME_RUN_LABEL} label carries.
+ */
+export const recordComposeCreate = async (
+  open: FixtureLedger,
+  response: Response,
+  nodes: ReadonlyMap<string, string> = new Map(),
+  volumes?: { readonly keys: ReadonlyArray<string>; readonly run: string },
+) => {
+  if (!response.ok) return;
+  const row = (await response.clone().json()) as Record<string, unknown>;
+  const { composeId, appName, environmentId } = row;
+  if (typeof composeId !== "string" || typeof appName !== "string") return;
+  const serverId = liveServer(composeId, row.serverId ?? null);
+  const nodeId = serverId === null ? undefined : nodes.get(serverId);
+  open.add({
+    composes: [
+      {
+        composeId,
+        appName,
+        environmentId: String(environmentId),
+        serverId,
+        ...(nodeId === undefined ? {} : { nodeId }),
+        ...(volumes === undefined
+          ? {}
+          : { volumes: volumes.keys.map((key) => `${appName}_${key}`), run: volumes.run }),
+      },
+    ],
+  });
+};
+
+/**
+ * Record in `open` the domain a `domain.create` answer made for a Compose,
+ * before the answer reaches the provider, so the cleanup lets that
+ * Compose's delete take it. A domain of an application is not recorded.
+ */
+export const recordComposeDomain = async (open: FixtureLedger, response: Response) => {
+  if (!response.ok) return;
+  const row = (await response.clone().json()) as Record<string, unknown>;
+  const { composeId, domainId } = row;
+  if (typeof composeId !== "string" || typeof domainId !== "string") return;
+  open.add({ composeDomains: [{ composeId, domainId }] });
+};
+
 /**
  * Note in `projects` the default environment of each project a
  * `project.create` answer made, by environment id, so an application

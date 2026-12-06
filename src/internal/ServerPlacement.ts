@@ -36,6 +36,25 @@ export const UNUSABLE: Record<UnusableReason, string> = {
     "its Swarm node is not the one recorded, so its address may now reach another machine",
 };
 
+/**
+ * Fail with {@link WorkloadServerUnusable} unless the API key may see the
+ * server, Dokploy marks it active, it is a deploy server and it has an SSH
+ * key. `server.one` reads only Dokploy's database, so this answers while
+ * Dokploy cannot reach the server.
+ */
+export const checkServerRow = Effect.fn(function* (serverId: string) {
+  const row = yield* ServerApi.one(serverId);
+  const reason =
+    row.serverStatus !== "active"
+      ? ("inactive" as const)
+      : row.serverType !== "deploy"
+        ? ("build" as const)
+        : row.sshKeyId === null
+          ? ("keyless" as const)
+          : undefined;
+  if (reason !== undefined) return yield* new WorkloadServerUnusable({ serverId, reason });
+});
+
 /** A placement on a remote server. */
 export type ServerPlacement = Extract<DockerApi.Placement, { readonly _tag: "Server" }>;
 
@@ -52,16 +71,7 @@ export const serverPlacement = Effect.fn(function* (
   serverId: string,
   recorded: string | undefined,
 ) {
-  const row = yield* ServerApi.one(serverId);
-  const reason =
-    row.serverStatus !== "active"
-      ? ("inactive" as const)
-      : row.serverType !== "deploy"
-        ? ("build" as const)
-        : row.sshKeyId === null
-          ? ("keyless" as const)
-          : undefined;
-  if (reason !== undefined) return yield* new WorkloadServerUnusable({ serverId, reason });
+  yield* checkServerRow(serverId);
   const nodes = yield* ServerApi.nodes(serverId);
   const [node] = nodes;
   if (

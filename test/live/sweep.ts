@@ -10,6 +10,8 @@ import * as ProjectApi from "../../src/api/project.ts";
 import { served } from "../../src/internal/CertificateChain.ts";
 import { servedHosts } from "../../src/internal/CertificateCoverage.ts";
 import {
+  composeCreateRecords,
+  createRecordGap,
   createLedger,
   fileJournal,
   LedgerCleanupFailed,
@@ -67,6 +69,22 @@ export class ProjectKept extends Data.TaggedError("ProjectKept")<{
 }> {
   override get message() {
     return `The test project ${this.projectId}, which ${this.reason}, was kept: removing it would delete every row it holds and leave their services running. Check it, and remove it by hand once it is empty.`;
+  }
+}
+
+/**
+ * A Compose on a server that the sweep would remove does not match what a
+ * fixture ledger recorded as its create answered, or none records it.
+ * Nothing was removed.
+ */
+export class ComposeHistoryUnproven extends Data.TaggedError("ComposeHistoryUnproven")<{
+  readonly composeId: string;
+  readonly serverId: string;
+  /** Why, completing "which ...". */
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The sweep found the Compose ${this.composeId} on server ${this.serverId}, which ${this.reason}, so the sweep removed nothing and kept every fixture ledger. Only the record of its create shows which project and node ran it. Check the Compose, remove it by hand if it is a leftover, then delete its ledger.`;
   }
 }
 
@@ -185,6 +203,8 @@ export interface SweepPlan {
   readonly networks: ReadonlyArray<NetworkApi.NetworkRow>;
   /** The test certificates whose server was checked, by id. */
   readonly certificates: ReadonlySet<string>;
+  /** The domains a create record names for each Compose, by its id: the only ones its delete may take. */
+  readonly composeDomains: ReadonlyMap<string, ReadonlyArray<string>>;
 }
 
 /**
@@ -223,7 +243,9 @@ const testNetworks = (remote: RemoteLookup) =>
  * place each on the Dokploy host or the remote test server as
  * {@link placementOf} decides with `remote`, and fail with {@link RowMoved}
  * on a row a fixture ledger of `target` in `dir` recorded on another
- * server. Then check the server of each test certificate the removal
+ * server. A Compose on a server must match its create record in each such
+ * ledger written as the create answered, or the plan fails with
+ * {@link ComposeHistoryUnproven}. Then check the server of each test certificate the removal
  * would select now, the same way, since its delete removes its files on
  * that server, and list the test networks (see {@link testNetworks}).
  */
@@ -255,6 +277,24 @@ export const planSweep = (
       inventories.flatMap((inventory) => inventory.composes),
       (row) => row.composeId,
     );
+    // A Compose on a server is removed only as its create recorded it: what
+    // the sweep finds there now cannot show which project ran it.
+    const history = yield* composeCreateRecords(ledgers.dir, ledgers.target);
+    for (const { row, placement } of composes) {
+      if (placement._tag !== "Server") continue;
+      const reason = createRecordGap(
+        row,
+        placement.nodeId,
+        history.records.get(row.composeId) ?? [],
+      );
+      if (reason !== undefined) {
+        return yield* new ComposeHistoryUnproven({
+          composeId: row.composeId,
+          serverId: placement.serverId,
+          reason,
+        });
+      }
+    }
     const recorded = yield* recordedPlacements(ledgers.dir, ledgers.target);
     for (const [id, serverId, placement] of [
       ...applications.map(
@@ -327,6 +367,7 @@ export const planSweep = (
       composes,
       networks: yield* testNetworks(remote),
       certificates: new Set(certificates.map((row) => row.certificateId)),
+      composeDomains: history.domains,
     } satisfies SweepPlan;
   });
 
@@ -356,6 +397,7 @@ export const sweepWorkloads = (
         ledgers.dir,
         `sweep-${yield* Clock.currentTimeMillis}-${process.pid}`,
         ledgers.target,
+        { discovery: true },
       );
       // A database a ledger recorded keeps that entry, and that ledger as
       // its journal; only one no ledger recorded is a new entry here.
@@ -380,6 +422,7 @@ export const sweepWorkloads = (
           appName: row.appName,
           environmentId: row.environmentId,
           serverId: row.serverId,
+          ...(placement._tag === "Server" ? { nodeId: placement.nodeId } : {}),
         },
         placement,
       }));
@@ -408,7 +451,12 @@ export const sweepWorkloads = (
         }),
       );
       yield* Effect.forEach(composes, ({ entry, placement }) =>
-        removeSweptCompose(entry, placement),
+        removeSweptCompose(
+          ledger.path,
+          entry,
+          placement,
+          plan.composeDomains.get(entry.composeId) ?? [],
+        ),
       );
       rmSync(ledger.path);
     }

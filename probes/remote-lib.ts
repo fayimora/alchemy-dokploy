@@ -671,7 +671,7 @@ export const writeRefusal = (
  * Why a Compose project must not be deleted, or undefined. Dokploy's delete
  * also runs `rm -rf` on the panel's own Compose directory of that app name
  * (`removeComposeDirectory(appName)` without a server id,
- * apps/dokploy/server/api/routers/compose.ts:269-271 and
+ * apps/dokploy/server/api/routers/compose.ts:272 and
  * packages/server/src/utils/filesystem/directory.ts:66-82), so the app name
  * must be the one Dokploy generated for this run's request: the requested
  * name, a dash and six random letters or digits (`buildAppName`,

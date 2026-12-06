@@ -34,3 +34,28 @@ describe("the package entry", () => {
     expect(declared.filter((name) => typeof entry[name] !== "function")).toEqual([]);
   });
 });
+
+describe("compatibility of shipped error fields", () => {
+  it("keeps containerIds on ComposeContainersLeft as short ids, survivors first", () => {
+    const survivor = "a".repeat(64);
+    const error = new Dokploy.ComposeContainersLeft({
+      composeId: "cmp1",
+      appName: "web-x1y2z3",
+      survivors: [survivor],
+      ambiguous: ["bbbbbbbbbbbb"],
+    });
+    // A consumer that iterated it before survivors existed still can.
+    expect([...error.containerIds]).toEqual(["aaaaaaaaaaaa", "bbbbbbbbbbbb"]);
+    // Only survivors are offered for removal.
+    expect(error.message).toContain(`docker rm -f ${survivor}`);
+    expect(error.message).not.toContain("docker rm -f bbbbbbbbbbbb");
+    expect(
+      new Dokploy.ComposeContainersLeft({
+        composeId: "cmp1",
+        appName: "web-x1y2z3",
+        survivors: [],
+        ambiguous: [],
+      }).containerIds,
+    ).toEqual([]);
+  });
+});

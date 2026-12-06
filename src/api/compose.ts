@@ -90,16 +90,19 @@ export const ComposeDetail = Schema.Struct({
 export type ComposeDetail = typeof ComposeDetail.Type;
 
 /**
- * Create a raw `docker-compose` service with no file and no description.
- * Dokploy appends `-` and six characters to `appName`
- * (`compose/deploy/compose.create.raw.json`); a missing environment is the
- * same 404 as for an application (`findEnvironmentById`). Sent once, never
- * retried.
+ * Create a raw `docker-compose` service with no file and no description,
+ * on the server `serverId` when given. Dokploy appends `-` and six
+ * characters to `appName` (`compose/deploy/compose.create.raw.json`); a
+ * missing environment is the same 404 as for an application
+ * (`findEnvironmentById`). A create on a server only stores the row: it
+ * checks that the key may use the server and reaches nothing over SSH
+ * (`R/compose.ts:92-145`, Dokploy v0.31.4). Sent once, never retried.
  */
 export const create = (input: {
   readonly name: string;
   readonly appName: string;
   readonly environmentId: string;
+  readonly serverId?: string;
 }) =>
   Dokploy.compose
     .createCompose({ ...input, sourceType: "raw", composeType: "docker-compose" })

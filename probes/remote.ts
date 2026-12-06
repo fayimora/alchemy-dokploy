@@ -1428,7 +1428,7 @@ const deployCompose = async (compose: RowEntry) => {
 /**
  * Delete a Compose project and its volumes. Dokploy's delete also runs
  * `rm -rf` on the panel's Compose directory of its app name, without the
- * server id (apps/dokploy/server/api/routers/compose.ts:269-271,
+ * server id (apps/dokploy/server/api/routers/compose.ts:272,
  * packages/server/src/utils/filesystem/directory.ts:66-82), so the app name
  * must be the one Dokploy generated for this run's request.
  */
@@ -2721,7 +2721,7 @@ const deleteGate = async (
     const hostAfter = await hostPresence(hostOf(entry));
     const panelSide =
       kind === "compose"
-        ? `. Dokploy also ran \`removeComposeDirectory\` for this app name on the panel itself (apps/dokploy/server/api/routers/compose.ts:269-271); the app name carried Dokploy's random suffix, checked before the delete`
+        ? `. From Dokploy's source, not observed here: the delete also calls \`removeComposeDirectory\` for this app name on the panel itself (apps/dokploy/server/api/routers/compose.ts:272), and the probe did not read the panel's filesystem; the app name carried Dokploy's random suffix, checked before the delete`
         : "";
     book.find(
       "G4",

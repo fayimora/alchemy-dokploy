@@ -54,7 +54,7 @@ compose.create	POST	createCompose	resource-lifecycle	yes	Create service row. `ap
 compose.one	GET	getCompose	resource-lifecycle	yes	Read configuration and relations. `apps/dokploy/server/api/routers/compose.ts:149`	tested
 compose.update	POST	updateCompose	resource-lifecycle	yes	Patch desired-state fields. `apps/dokploy/server/api/routers/compose.ts:205`	tested
 compose.saveEnvironment	POST	saveComposeEnvironment	resource-lifecycle	yes	Save env blob and env-file flag. `apps/dokploy/server/api/routers/compose.ts:221`	tested
-compose.delete	POST	deleteCompose	resource-lifecycle	yes	Delete stack/project and optionally Compose volumes. `apps/dokploy/server/api/routers/compose.ts:247`	tested
+compose.delete	POST	deleteCompose	resource-lifecycle	yes	Delete stack/project and optionally Compose volumes; for a row on a server it also removes the panel's directory of that app name (`removeComposeDirectory` at `apps/dokploy/server/api/routers/compose.ts:272`). `apps/dokploy/server/api/routers/compose.ts:247`	tested
 compose.cleanQueues	POST	cleanComposeQueues	action	yes	Drop waiting work. `apps/dokploy/server/api/routers/compose.ts:292`	missing
 compose.clearDeployments	POST	clearComposeDeployments	internal	yes	Historical log housekeeping. `apps/dokploy/server/api/routers/compose.ts:301`	missing
 compose.killBuild	POST	killComposeBuild	action	yes	Signal active build. `apps/dokploy/server/api/routers/compose.ts:317`	missing
