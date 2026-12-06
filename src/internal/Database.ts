@@ -558,6 +558,7 @@ const expectedSpec = (
         ? []
         : [{ published: port, target: engine.port, protocol: "tcp", publishMode: "host" }],
     mount: { source: `${live.appName}-data`, target: engine.dataTarget(desired.parsed) },
+    ...(engine.dataInWorkingDir === true ? { workingDir: engine.dataTarget(desired.parsed) } : {}),
     marker,
   };
 };

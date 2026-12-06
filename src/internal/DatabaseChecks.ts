@@ -103,6 +103,12 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   readonly port: number;
   /** Where the image keeps its data, which the data volume must be mounted on. */
   readonly dataTarget: (image: ParsedImage) => string;
+  /**
+   * Whether the engine keeps its data in its working directory, as Redis
+   * writes its snapshot there. A running service may then start in the
+   * image's own directory or the data target only.
+   */
+  readonly dataInWorkingDir?: boolean;
   /** Env keys the engine's image reads to initialize, authenticate or place its data. */
   readonly reservedEnv: RegExp;
   /**
@@ -1256,6 +1262,20 @@ export const checkRow = Effect.fn(function* (
   }
 });
 
+/**
+ * Whether a service may start in `dir`, `undefined` or empty for the
+ * image's own: any directory, unless the engine keeps its data in its
+ * working directory, which must then be the image's or `target`. Dokploy
+ * sets none (`utils/databases/redis.ts:70-95`, v0.31.4), so a deploy would
+ * start such an engine in the image's directory, away from data it saved
+ * in another one.
+ */
+const workingDirAllowed = (
+  engine: Pick<AnyEngine, "dataInWorkingDir">,
+  dir: string | undefined,
+  target: string,
+) => engine.dataInWorkingDir !== true || dir === undefined || dir === "" || dir === target;
+
 /** Whether `period` (nanoseconds, absent for Docker's default) is too short for `engine`. */
 const shortStopGrace = (engine: AnyEngine, period: number | undefined) =>
   engine.minStopGrace !== undefined && (period ?? DOCKER_STOP_GRACE) < engine.minStopGrace;
@@ -1263,10 +1283,12 @@ const shortStopGrace = (engine: AnyEngine, period: number | undefined) =>
 /**
  * What in the running service can move its data off `target`: another
  * entrypoint, arguments other than the ones Dokploy gives the container,
- * or the engine's data env key set elsewhere.
+ * another working directory for an engine that keeps its data there, or
+ * the engine's data env key set elsewhere.
  */
 const dataOverride = (engine: AnyEngine, service: DockerApi.Service, target: string) => {
   if (service.command !== engine.command) return "command";
+  if (!workingDirAllowed(engine, service.workingDir, target)) return "workingDir";
   const args = Redacted.value(service.args);
   if (engine.runningArgs === undefined ? args.length > 0 : !engine.runningArgs(args)) {
     return "args";

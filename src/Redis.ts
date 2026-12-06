@@ -89,6 +89,10 @@ export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   minStopGrace: 10_000_000_000,
   port: 6379,
   dataTarget: () => "/data",
+  // Redis writes its snapshot to the directory it starts in
+  // (`redis.conf:496,519` in redis/redis 7.4.7), the image's `/data`
+  // unless the service sets another.
+  dataInWorkingDir: true,
   // The key Dokploy gives the container the password under.
   reservedEnv: /^REDIS_PASSWORD$/,
   identity: () => ({}),

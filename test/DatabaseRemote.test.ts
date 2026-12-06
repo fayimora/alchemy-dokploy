@@ -269,6 +269,20 @@ const dataSafetyTests = (suite: RemoteHarness) => {
     Object.assign(containerOf(appName).Mounts[0], { VolumeOptions: { Subpath: "database" } });
 
   describe(`${label} on a remote server, its data on its volume`, () => {
+    // Only an engine that keeps its data in its working directory, Redis,
+    // is held to one.
+    if (engine !== "redis") {
+      test.provider("adopts a service that starts in any working directory", (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const row = seed("dbx");
+          Object.assign(containerOf(row.appName), { Dir: "/tmp" });
+          const db = yield* stack.deploy(declare({ [idField]: "dbx" }).pipe(adopt(true)));
+          expect(db).toMatchObject({ claimed: true, adopted: true });
+        }),
+      );
+    }
+
     test.provider(
       "adopts no service that mounts a subdirectory of its data volume, writing nothing",
       (stack) =>
@@ -1143,6 +1157,68 @@ describe("Redis on a remote server, its own rules", () => {
         });
         expect(redis.fake.writes()).toEqual([]);
       }),
+  );
+  // Redis writes its snapshot to the directory it starts in, and Dokploy's
+  // deploy starts it in the image's `/data`, so a service that starts
+  // elsewhere would lose its snapshot to the next deploy.
+  const containerOf = (appName: string) =>
+    redis.fake.services.get(appName)!.inspect.Spec.TaskTemplate.ContainerSpec;
+
+  redis.test.provider(
+    "adopts no Redis that starts in another directory than its data, writing nothing",
+    (stack) =>
+      Effect.gen(function* () {
+        redis.fresh();
+        const row = redis.seed("rdx");
+        Object.assign(containerOf(row.appName), { Dir: "/tmp" });
+        const adopting = redis.declare({ redisId: "rdx" }).pipe(adopt(true));
+        expect(yield* Effect.flip(stack.deploy(adopting))).toMatchObject({
+          _tag: "Dokploy.DatabaseDataOutsideVolume",
+          field: "workingDir",
+        });
+        expect(redis.fake.writes()).toEqual([]);
+        // The image's own directory is the data's.
+        Object.assign(containerOf(row.appName), { Dir: "/data" });
+        expect(yield* stack.deploy(adopting)).toMatchObject({ claimed: true, adopted: true });
+      }),
+  );
+
+  redis.test.provider(
+    "changes no password of a Redis that starts in another directory since, writing nothing",
+    (stack) =>
+      Effect.gen(function* () {
+        redis.fresh();
+        const db = yield* stack.deploy(redis.declare());
+        Object.assign(containerOf(db.appName), { Dir: "/tmp" });
+        const count = redis.fake.writes().length;
+        const error = yield* Effect.flip(
+          timed(stack.deploy(redis.declare({ password: Redacted.make(NEW_PASSWORD) }))),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseDataOutsideVolume",
+          field: "workingDir",
+        });
+        expect(redis.writesSince(count)).toEqual([]);
+      }),
+  );
+
+  redis.test.provider("counts no deploy whose Redis starts in another directory", (stack) =>
+    Effect.gen(function* () {
+      redis.fresh();
+      const db = yield* stack.deploy(redis.declare());
+      redis.once("redis.deploy", (_body, _url, real) => {
+        const answer = real();
+        Object.assign(containerOf(db.appName), { Dir: "/tmp" });
+        return answer;
+      });
+      const error = yield* Effect.flip(
+        timed(stack.deploy(redis.declare({ password: Redacted.make(NEW_PASSWORD) }))),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseDeployFailed",
+        reason: "config-changed",
+      });
+    }),
   );
 });
 

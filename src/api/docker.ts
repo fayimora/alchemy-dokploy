@@ -199,6 +199,7 @@ const ServiceInspect = Schema.Struct({
         Healthcheck: Setting,
         HealthCheck: Schema.optional(Schema.Never),
         StopGracePeriod: Schema.optional(Schema.Number),
+        Dir: Schema.optional(Schema.String),
       }),
       Resources: Schema.optional(Schema.Struct({ Limits: Resources, Reservations: Resources })),
       RestartPolicy: Setting,
@@ -314,6 +315,11 @@ export interface Service {
   /** The container labels, Dokploy's own included. */
   readonly labels: Readonly<Record<string, string>>;
   readonly mounts: ReadonlyArray<ServiceMount>;
+  /**
+   * The working directory the containers start in, `ContainerSpec.Dir`.
+   * Left out, or empty, the image's own.
+   */
+  readonly workingDir?: string;
   readonly settings: ServiceSettings;
 }
 
@@ -375,6 +381,7 @@ const toService = (inspect: typeof ServiceInspect.Type): Service => {
     })),
     networks: (TaskTemplate.Networks ?? []).map((network) => network.Target),
     labels: ContainerSpec.Labels ?? {},
+    ...(ContainerSpec.Dir === undefined ? {} : { workingDir: ContainerSpec.Dir }),
     mounts: (ContainerSpec.Mounts ?? []).map((mount) => ({
       type: mount.Type,
       source: mount.Source,

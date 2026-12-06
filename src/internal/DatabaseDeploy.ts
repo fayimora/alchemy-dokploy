@@ -208,6 +208,12 @@ export interface ExpectedSpec {
   readonly ports: ReadonlyArray<PublishedPort>;
   /** The data volume, mounted whole: a subdirectory of it does not count. */
   readonly mount: { readonly source: string; readonly target: string };
+  /**
+   * For an engine that keeps its data in its working directory, such as
+   * Redis, the only one the service may start in besides the image's own.
+   * Left out, any.
+   */
+  readonly workingDir?: string;
   /** The value of the owner label. */
   readonly marker: string;
 }
@@ -323,7 +329,7 @@ const stopFirst = (config: Readonly<Record<string, unknown>> | undefined) =>
 
 /**
  * Whether the service runs the image, replica count, entrypoint, arguments,
- * env, published ports and data mount of `expected`; the owner label and
+ * env, published ports, data mount and working directory of `expected`; the owner label and
  * the update and rollback orders are not compared. Env and arguments are
  * compared without being read out anywhere else.
  */
@@ -341,7 +347,11 @@ export const runsConfig = (service: Service, expected: Omit<ExpectedSpec, "marke
       mount.source === expected.mount.source &&
       mount.target === expected.mount.target &&
       (mount.subpath === undefined || mount.subpath === ""),
-  );
+  ) &&
+  (expected.workingDir === undefined ||
+    service.workingDir === undefined ||
+    service.workingDir === "" ||
+    service.workingDir === expected.workingDir);
 
 /**
  * Whether the service runs `expected`, and updates and rolls back
