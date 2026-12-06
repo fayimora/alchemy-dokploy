@@ -3,14 +3,21 @@ import { Data, Effect, Redacted, Schema } from "effect";
 import { Present, SwarmColumn, SwarmMode } from "./application.ts";
 import { EnvironmentNotFound, listed } from "./environment.ts";
 import type { ApiError } from "./errors.ts";
-import { mutation, query, whenNotFound, type ErrorRule, type SdkFailure } from "./operation.ts";
+import {
+  Ignored,
+  mutation,
+  query,
+  whenNotFound,
+  type ErrorRule,
+  type SdkFailure,
+} from "./operation.ts";
 
 // Dokploy returns a database's password, MySQL's and MariaDB's root
 // password and the database's `env` in plain text from `create`, `one`,
 // `deploy`, `remove` and `saveExternalPort`, and `one` nests the project and
 // environment `env` too. Only `one` names them, and decodes the database's
 // own straight into `Redacted`; every other answer drops them while
-// decoding. No Dokploy message is ever kept: `changePassword` quotes the
+// decoding, inside the call's span, so no span ends with them. No Dokploy message is ever kept: `changePassword` quotes the
 // failing command's output, and a deploy's quotes Docker's.
 
 /** The database engines this provider manages. */
@@ -478,7 +485,8 @@ const deployStep =
  * Deploy the database: pull its image, then update or create its Swarm
  * service, then wait up to 45 s for a running task. The request lasts the
  * whole deploy and leaves no deployment row (`postgres.deploy.cold.json`).
- * Its answer, the row read before the deploy, is dropped. Sent once.
+ * Its answer, the row read before the deploy with its passwords, is
+ * dropped while decoding. Sent once.
  */
 export const deploy = (engine: Engine, databaseId: string) =>
   PROCEDURES[engine]
@@ -486,7 +494,7 @@ export const deploy = (engine: Engine, databaseId: string) =>
     .pipe(
       mutation(
         `${engine}.deploy`,
-        Schema.Unknown,
+        Ignored,
         missingDatabase(engine, databaseId),
         deployStep(engine, databaseId),
       ),
@@ -497,13 +505,14 @@ export const deploy = (engine: Engine, databaseId: string) =>
  * Write the external port, `null` to close it, then deploy as {@link deploy}
  * does, in the same request (`postgres.saveExternalPort.open.json`). A port
  * another container publishes is refused with 409 before any write
- * (`postgres.saveExternalPort.conflict.json`). Sent once.
+ * (`postgres.saveExternalPort.conflict.json`). Its answer, the row with its
+ * passwords, is dropped while decoding. Sent once.
  */
 export const saveExternalPort = (engine: Engine, databaseId: string, port: number | null) =>
   PROCEDURES[engine].saveExternalPort(databaseId, port).pipe(
     mutation(
       `${engine}.saveExternalPort`,
-      Schema.Unknown,
+      Ignored,
       missingDatabase(engine, databaseId),
       deployStep(engine, databaseId),
       (failure) =>

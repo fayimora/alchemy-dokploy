@@ -2,7 +2,7 @@ import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Option, Redacted, Schema, SchemaGetter } from "effect";
 import { Timestamp } from "./deployment.ts";
 import { UnexpectedResponse } from "./errors.ts";
-import { decodeResponse, query, type ErrorRule } from "./operation.ts";
+import { decodeResponse, query, queryNarrowed, type ErrorRule } from "./operation.ts";
 
 /**
  * The API key may not read Docker state, so a rollout cannot be checked.
@@ -140,7 +140,9 @@ const ForceUpdate = Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed
 // Inspection holds the env, secrets included, under `ContainerSpec.Env`,
 // and Redis's password on its command line under `ContainerSpec.Args`.
 // The service's are decoded straight into `Redacted`; the task schema never
-// names them, so they are dropped while decoding.
+// names them, so they are dropped while decoding. Every inspection is
+// narrowed inside the call's span (`queryNarrowed`), so no span ends with
+// the inspection itself.
 
 // Docker leaves out a limit that is not set.
 const Resources = Schema.optional(
@@ -412,44 +414,48 @@ const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
  */
 const inspect = (containerId: string, placement: Placement) =>
   Dokploy.docker.getDockerConfig({ containerId, ...serverField(placement) }).pipe(
-    query("docker.getConfig", Schema.Unknown, refused),
-    Effect.flatMap((body): Effect.Effect<Inspected, UnexpectedResponse> => {
-      if (!isObject(body) || Object.keys(body).length === 0)
-        return Effect.succeed({ kind: "nothing" });
-      if (isObject(body.Spec) && "TaskTemplate" in body.Spec) {
-        return decodeResponse(
-          "docker.getConfig",
-          ServiceInspect,
-        )(body).pipe(
-          Effect.map((decoded) => ({
-            kind: "service" as const,
-            service: toService(decoded),
-            name: decoded.Spec.Name,
-          })),
+    queryNarrowed(
+      "docker.getConfig",
+      Schema.Unknown,
+      (body): Effect.Effect<Inspected, UnexpectedResponse> => {
+        if (!isObject(body) || Object.keys(body).length === 0)
+          return Effect.succeed({ kind: "nothing" });
+        if (isObject(body.Spec) && "TaskTemplate" in body.Spec) {
+          return decodeResponse(
+            "docker.getConfig",
+            ServiceInspect,
+          )(body).pipe(
+            Effect.map((decoded) => ({
+              kind: "service" as const,
+              service: toService(decoded),
+              name: decoded.Spec.Name,
+            })),
+          );
+        }
+        if ("ServiceID" in body) {
+          return decodeResponse(
+            "docker.getConfig",
+            TaskInspect,
+          )(body).pipe(
+            Effect.map((decoded) => ({
+              kind: "task" as const,
+              spec: {
+                serviceId: decoded.ServiceID,
+                createdAt: decoded.CreatedAt,
+                forceUpdate: decoded.Spec.ForceUpdate,
+                image: decoded.Spec.ContainerSpec.Image,
+              },
+            })),
+          );
+        }
+        return Effect.succeed(
+          Array.isArray(body.RepoTags) && body.RepoTags.includes(`${containerId}:latest`)
+            ? { kind: "image" }
+            : { kind: "other" },
         );
-      }
-      if ("ServiceID" in body) {
-        return decodeResponse(
-          "docker.getConfig",
-          TaskInspect,
-        )(body).pipe(
-          Effect.map((decoded) => ({
-            kind: "task" as const,
-            spec: {
-              serviceId: decoded.ServiceID,
-              createdAt: decoded.CreatedAt,
-              forceUpdate: decoded.Spec.ForceUpdate,
-              image: decoded.Spec.ContainerSpec.Image,
-            },
-          })),
-        );
-      }
-      return Effect.succeed(
-        Array.isArray(body.RepoTags) && body.RepoTags.includes(`${containerId}:latest`)
-          ? { kind: "image" }
-          : { kind: "other" },
-      );
-    }),
+      },
+      refused,
+    ),
   );
 
 /** A port an inspected container or service publishes. */
@@ -775,14 +781,19 @@ const NetworkInspect = Schema.Struct({ Id: Schema.String, Name: Schema.String })
  * Fixture: `databases/docker.getConfig.postgres.json` joins it by id.
  */
 export const defaultNetworkId = (placement: Placement) =>
-  Dokploy.docker.getDockerConfig({ containerId: DEFAULT_NETWORK, ...serverField(placement) }).pipe(
-    query("docker.getConfig", Schema.Unknown, refused),
-    Effect.flatMap((body) =>
-      Schema.is(NetworkInspect)(body) && body.Name === DEFAULT_NETWORK
-        ? Effect.succeed<string | undefined>(body.Id)
-        : Effect.succeed(undefined),
-    ),
-  );
+  Dokploy.docker
+    .getDockerConfig({ containerId: DEFAULT_NETWORK, ...serverField(placement) })
+    .pipe(
+      queryNarrowed(
+        "docker.getConfig",
+        Schema.Unknown,
+        (body) =>
+          Schema.is(NetworkInspect)(body) && body.Name === DEFAULT_NETWORK
+            ? Effect.succeed<string | undefined>(body.Id)
+            : Effect.succeed(undefined),
+        refused,
+      ),
+    );
 
 /** The spec of the task `taskId`, or `undefined` when Docker no longer has it. */
 export const taskSpec = (taskId: string, placement: Placement) =>
@@ -993,37 +1004,41 @@ const ContainerInspect = Schema.Struct({
  */
 export const projectContainer = (containerId: string, appName: string, placement: Placement) =>
   Dokploy.docker.getDockerConfig({ containerId, ...serverField(placement) }).pipe(
-    query("docker.getConfig", Schema.Unknown, refused),
-    Effect.flatMap((body): Effect.Effect<Container | undefined, UnexpectedResponse> => {
-      if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
-        return Effect.undefined;
-      }
-      return Effect.map(
-        decodeResponse("docker.getConfig", ContainerInspect)(body),
-        (inspected): Container | undefined =>
-          inspected.Id.startsWith(containerId)
-            ? {
-                id: inspected.Id,
-                createdAt: inspected.Created,
-                status: inspected.State.Status,
-                exitCode: inspected.State.ExitCode,
-                health: inspected.State.Health?.Status,
-                restartCount: inspected.RestartCount,
-                mounts: inspected.Mounts.map((mount) => ({
-                  type: mount.Type,
-                  source: mount.Source,
-                  name: mount.Name,
-                  destination: mount.Destination,
-                })),
-                labels: Object.fromEntries(
-                  Object.entries(inspected.Config.Labels ?? {}).filter(([key]) =>
-                    isProjectLabel(appName, key),
+    queryNarrowed(
+      "docker.getConfig",
+      Schema.Unknown,
+      (body): Effect.Effect<Container | undefined, UnexpectedResponse> => {
+        if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
+          return Effect.undefined;
+        }
+        return Effect.map(
+          decodeResponse("docker.getConfig", ContainerInspect)(body),
+          (inspected): Container | undefined =>
+            inspected.Id.startsWith(containerId)
+              ? {
+                  id: inspected.Id,
+                  createdAt: inspected.Created,
+                  status: inspected.State.Status,
+                  exitCode: inspected.State.ExitCode,
+                  health: inspected.State.Health?.Status,
+                  restartCount: inspected.RestartCount,
+                  mounts: inspected.Mounts.map((mount) => ({
+                    type: mount.Type,
+                    source: mount.Source,
+                    name: mount.Name,
+                    destination: mount.Destination,
+                  })),
+                  labels: Object.fromEntries(
+                    Object.entries(inspected.Config.Labels ?? {}).filter(([key]) =>
+                      isProjectLabel(appName, key),
+                    ),
                   ),
-                ),
-              }
-            : undefined,
-      );
-    }),
+                }
+              : undefined,
+        );
+      },
+      refused,
+    ),
   );
 
 /** The image label that carries a generated Service's bundle hash. */
@@ -1120,32 +1135,36 @@ const ServiceContainerInspect = Schema.Struct({
  */
 export const inspectServiceContainer = (containerId: string, placement: Placement) =>
   Dokploy.docker.getDockerConfig({ containerId, ...serverField(placement) }).pipe(
-    query("docker.getConfig", Schema.Unknown, refused),
-    Effect.flatMap((body): Effect.Effect<ServiceContainer | undefined, UnexpectedResponse> => {
-      if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
-        return Effect.undefined;
-      }
-      return Effect.map(
-        decodeResponse("docker.getConfig", ServiceContainerInspect)(body),
-        (inspected): ServiceContainer | undefined => {
-          if (containerId.length < 12 || !inspected.Id.startsWith(containerId)) return undefined;
-          const labels = inspected.Config.Labels ?? {};
-          return {
-            id: inspected.Id,
-            image: inspected.Image,
-            status: inspected.State.Status,
-            health: inspected.State.Health?.Status,
-            startedAt: inspected.State.StartedAt,
-            restartCount: inspected.RestartCount,
-            bundle: labels[BUNDLE_LABEL],
-            applicationId: labels[OWNER_LABEL],
-            serviceId: labels["com.docker.swarm.service.id"],
-            serviceName: labels["com.docker.swarm.service.name"],
-            taskId: labels["com.docker.swarm.task.id"],
-          };
-        },
-      );
-    }),
+    queryNarrowed(
+      "docker.getConfig",
+      Schema.Unknown,
+      (body): Effect.Effect<ServiceContainer | undefined, UnexpectedResponse> => {
+        if (!isObject(body) || !isObject(body.State) || !isObject(body.Config)) {
+          return Effect.undefined;
+        }
+        return Effect.map(
+          decodeResponse("docker.getConfig", ServiceContainerInspect)(body),
+          (inspected): ServiceContainer | undefined => {
+            if (containerId.length < 12 || !inspected.Id.startsWith(containerId)) return undefined;
+            const labels = inspected.Config.Labels ?? {};
+            return {
+              id: inspected.Id,
+              image: inspected.Image,
+              status: inspected.State.Status,
+              health: inspected.State.Health?.Status,
+              startedAt: inspected.State.StartedAt,
+              restartCount: inspected.RestartCount,
+              bundle: labels[BUNDLE_LABEL],
+              applicationId: labels[OWNER_LABEL],
+              serviceId: labels["com.docker.swarm.service.id"],
+              serviceName: labels["com.docker.swarm.service.name"],
+              taskId: labels["com.docker.swarm.task.id"],
+            };
+          },
+        );
+      },
+      refused,
+    ),
   );
 
 /**

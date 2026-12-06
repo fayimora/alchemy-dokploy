@@ -185,9 +185,22 @@ const finish =
   <F extends SdkFailure, R>(
     self: Effect.Effect<unknown, F, R>,
   ): Effect.Effect<A, E | ApiError, R | HttpClient.HttpClient> =>
+    finishNarrowed(operation, schema, Effect.succeed<A>, rules)(self);
+
+const finishNarrowed =
+  <A, B, E, E2>(
+    operation: string,
+    schema: Schema.Decoder<A>,
+    narrow: (decoded: A) => Effect.Effect<B, E2>,
+    rules: ReadonlyArray<ErrorRule<E>>,
+  ) =>
+  <F extends SdkFailure, R>(
+    self: Effect.Effect<unknown, F, R>,
+  ): Effect.Effect<B, E | E2 | ApiError, R | HttpClient.HttpClient> =>
     sdkCall(operation, self).pipe(
       Effect.mapError((failure) => classify(operation, failure, rules)),
       Effect.flatMap(decodeResponse(operation, schema)),
+      Effect.flatMap(narrow),
       Effect.withSpan(`Dokploy.${operation}`),
     );
 
@@ -214,6 +227,32 @@ export const mutation =
   ) =>
   <F extends SdkFailure, R>(self: Effect.Effect<unknown, F, R>) =>
     query(operation, schema, ...rules)(self.pipe(Dokploy.Retry.none));
+
+/**
+ * Finish a read as {@link query} does, then pass the decoded answer to
+ * `narrow` inside the operation's span. A span keeps the value it ended
+ * with, so an answer that holds secrets, such as a Docker inspection with
+ * its env, is narrowed here and the span ends with the narrowed value alone.
+ */
+export const queryNarrowed = <A, B, E2, Rules extends ReadonlyArray<ErrorRule<any>>>(
+  operation: string,
+  schema: Schema.Decoder<A>,
+  narrow: (decoded: A) => Effect.Effect<B, E2>,
+  ...rules: Rules
+) => finishNarrowed<A, B, RuleError<Rules>, E2>(operation, schema, narrow, rules);
+
+/**
+ * Any answer, decoded to `undefined`, for a write whose answer the provider
+ * does not read. The span of the call then ends with nothing, not with an
+ * answer that may hold a password, such as the row a database deploy
+ * answers.
+ */
+export const Ignored = Schema.Unknown.pipe(
+  Schema.decodeTo(Schema.Undefined, {
+    decode: SchemaGetter.transform(() => undefined),
+    encode: SchemaGetter.transform(() => undefined),
+  }),
+);
 
 /** `{ success: true }`, returned by removals (`tag.remove.json`). */
 export const Success = Schema.Struct({ success: Schema.Literal(true) });

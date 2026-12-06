@@ -4,7 +4,13 @@ import * as DatabaseApi from "../src/api/database.ts";
 import type { Engine } from "../src/api/database.ts";
 import { isDokployRefusal } from "../src/api/operation.ts";
 import { failAgainst, fakeDokploy, fixtureReply, type ApiCall, type Reply } from "./fakeDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exported,
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // Fixtures are under `probes/fixtures/databases/`. They keep no secret, so
 // each test plants made-up canaries where Dokploy sends secrets: the
@@ -714,6 +720,46 @@ describe("secrets in logs and spans", () => {
         ]),
       );
     }),
+  );
+
+  // A span keeps the value it ended with, and an exporter may send it, so
+  // every answer that holds a password is narrowed inside its span.
+  it.effect.each(DatabaseApi.ENGINES)(
+    "ends no %s deploy, port change or service inspection span with a credential",
+    (engine) =>
+      Effect.gen(function* () {
+        const DockerApi = yield* Effect.promise(() => import("../src/api/docker.ts"));
+        const traced = recordingTracer();
+        const row = detailReply(engine, (body) => {
+          body.serverId = "srv-1";
+          body.env = `APP_SECRET=${CANARY}`;
+        });
+        const inspection = withBody(fixture(`docker.getConfig.${engine}`), (body) => {
+          const container = body.Spec.TaskTemplate.ContainerSpec;
+          container.Env = [`MYSQL_ROOT_PASSWORD=${ROOT_CANARY}`, `APP_SECRET=${CANARY}`];
+          container.Args = ["-c", `redis-server --requirepass ${CANARY}`];
+        });
+        const client = fakeDokploy({
+          [`${engine}.deploy`]: row,
+          [`${engine}.saveExternalPort`]: row,
+          "docker.getConfig": inspection,
+        }).layer;
+        yield* Effect.gen(function* () {
+          yield* DatabaseApi.deploy(engine, ID[engine]);
+          yield* DatabaseApi.saveExternalPort(engine, ID[engine], 33082);
+          yield* DockerApi.taskSpec("task-id", DockerApi.onServer("srv-1", "node-1"));
+        }).pipe(Effect.withTracer(traced.tracer), Effect.provide(client));
+        const names = [`${engine}.deploy`, `${engine}.saveExternalPort`, "docker.getConfig"];
+        expect(traced.spans.map((span) => span.name)).toEqual(
+          expect.arrayContaining(names.map((name) => `Dokploy.${name}`)),
+        );
+        for (const span of traced.spans) {
+          expect(span.status._tag).toBe("Ended");
+          const sent = exportedWithValue(span);
+          expect(sent).not.toContain(CANARY);
+          expect(sent).not.toContain(ROOT_CANARY);
+        }
+      }),
   );
 });
 
