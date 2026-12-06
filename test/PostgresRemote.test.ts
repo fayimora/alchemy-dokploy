@@ -96,6 +96,62 @@ const rewriteRow = (stack: ScratchStack, change: (row: any) => any) =>
   });
 
 describe("Postgres on a remote server", () => {
+  // Dokploy removes the service the row names, and its update accepts a new
+  // name, so a row renamed since the deploy is not the recorded database.
+  test.provider("removes nothing and keeps state for a row renamed before destroy", (stack) =>
+    Effect.gen(function* () {
+      for (const serverId of [SERVER, undefined]) {
+        fresh();
+        const db = yield* stack.deploy(declare({ serverId }));
+        const row = fake.rows.get(db.postgresId)!;
+        row.appName = "now-unused-name";
+        const count = fake.writes().length;
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.DatabaseAppNameChanged",
+          appName: db.appName,
+          live: "now-unused-name",
+          withheld: "remove",
+        });
+        expect(writesSince(count)).toEqual([]);
+        expect(fake.rows.has(db.postgresId)).toBe(true);
+        expect(fake.services.has(db.appName)).toBe(true);
+        expect((yield* recorded(stack))?.attr.appName).toBe(db.appName);
+        row.appName = db.appName;
+        yield* stack.destroy();
+      }
+    }),
+  );
+
+  test.provider("plans and reads nothing for a row renamed since the deploy", (stack) =>
+    Effect.gen(function* () {
+      for (const serverId of [SERVER, undefined]) {
+        fresh();
+        const db = yield* stack.deploy(declare({ serverId }));
+        const row = fake.rows.get(db.postgresId)!;
+        row.appName = "now-unused-name";
+        const renamed = {
+          _tag: "Dokploy.DatabaseAppNameChanged",
+          appName: db.appName,
+          live: "now-unused-name",
+          withheld: "read",
+        };
+        expect(yield* Effect.flip(stack.plan(declare({ serverId })))).toMatchObject(renamed);
+        const read = Effect.flatMap(hooks, (provider) =>
+          provider.read!({
+            id: "Db",
+            fqn: "Db",
+            instanceId: "i",
+            olds: props(),
+            output: db,
+          } as never),
+        ).pipe(provide(fake));
+        expect(yield* Effect.flip(read)).toMatchObject(renamed);
+        row.appName = db.appName;
+        yield* stack.destroy();
+      }
+    }),
+  );
+
   // The diff reads the row and the service, not the number state recorded.
   test.provider(
     "plans an update for a port the dashboard closed while the declaration leaves it alone",

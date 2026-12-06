@@ -628,24 +628,30 @@ export class DatabasePortUnknown extends Data.TaggedError("Dokploy.DatabasePortU
 }
 
 /**
- * The row's `appName` is no longer the one whose Swarm service this run
- * checked. Dokploy's `update` accepts a new one
+ * The row's `appName` is no longer the one state records, or whose Swarm
+ * service this run checked. Dokploy's `update` accepts a new one
  * (`db/schema/postgres.ts:208-214`, `routers/postgres.ts:397-407`,
  * v0.31.4), and its deploy and remove go to the service the row names then
  * (`routers/postgres.ts:305-309,326-337`), so the deploy or the remove was
- * not sent.
+ * not sent, and a read or plan reports nothing for the row.
  */
 export class DatabaseAppNameChanged extends Data.TaggedError("Dokploy.DatabaseAppNameChanged")<{
   readonly engine: Engine;
   readonly databaseId: string;
-  /** The name whose service this run checked. */
+  /** The name state records, whose service this run checks. */
   readonly appName: string;
   /** The name the row holds now. */
   readonly live: string;
-  readonly withheld: "deploy" | "remove";
+  /** `read`: a read or a plan, which sends nothing. */
+  readonly withheld: "deploy" | "remove" | "read";
 }> {
   override get message() {
-    return `The app name of ${this.engine} database ${this.databaseId} is now ${this.live}, not ${this.appName}, whose Swarm service this run checked. Dokploy ${this.withheld === "deploy" ? "deploys" : "removes"} the service the row names, so the ${this.withheld} was not sent. Set the app name back to ${this.appName} in the dashboard, then run again.`;
+    const head = `The app name of ${this.engine} database ${this.databaseId} is now ${this.live}, not ${this.appName}, whose Swarm service state records and this run checks.`;
+    const tail = `Set the app name back to ${this.appName} in the dashboard, then run again.`;
+    if (this.withheld === "read") {
+      return `${head} Dokploy deploys and removes the service the row names, so the row was not read as the recorded database, state keeps it, and nothing was sent. ${tail}`;
+    }
+    return `${head} Dokploy ${this.withheld === "deploy" ? "deploys" : "removes"} the service the row names, so the ${this.withheld} was not sent. ${tail}`;
   }
 }
 

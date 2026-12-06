@@ -363,6 +363,30 @@ const readLive = (engine: AnyEngine, current: DatabaseAttributes, news: object) 
 };
 
 /**
+ * Fail with {@link DatabaseAppNameChanged} unless `live` still names the
+ * service state records: Dokploy deploys and removes the service its row
+ * names, so a row renamed since is neither reported nor removed as the
+ * recorded database.
+ */
+const sameAppName = (
+  engine: Engine,
+  live: Pick<DatabaseDetail, "databaseId" | "appName">,
+  recorded: string,
+  withheld: DatabaseAppNameChanged["withheld"],
+) =>
+  live.appName === recorded
+    ? Effect.void
+    : Effect.fail(
+        new DatabaseAppNameChanged({
+          engine,
+          databaseId: live.databaseId,
+          appName: recorded,
+          live: live.appName,
+          withheld,
+        }),
+      );
+
+/**
  * `live`, or {@link DatabaseNotOnServer} unless it runs where `serverId`
  * says, the Dokploy host for `null`. Dokploy's `move` changes only the
  * environment (`routers/postgres.ts:482-517`, v0.31.4), but every read
@@ -1478,7 +1502,10 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         Effect.flatMap(findDatabase(kind, databaseId), (live) =>
           live === undefined
             ? Effect.succeed(false)
-            : Effect.as(onServer(kind, live, output.serverId ?? null), true),
+            : onServer(kind, live, output.serverId ?? null).pipe(
+                Effect.andThen(sameAppName(kind, live, output.appName, "read")),
+                Effect.as(true),
+              ),
         ),
         Effect.map(environmentDatabases(output.environmentId, kind), (entries) =>
           entries.some((entry) => entry.databaseId === databaseId),
@@ -1529,6 +1556,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       const row = yield* findDatabase(kind, databaseId);
       if (row === undefined) return { action: "update" as const };
       yield* onServer(kind, row, output.serverId ?? null);
+      yield* sameAppName(kind, row, output.appName, "read");
       const published = yield* publishedPort(engine, databaseId, output);
       const changed =
         row.dockerImage !== desired.image ||
@@ -1558,8 +1586,10 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       if (output !== undefined) {
         const live = yield* findDatabase(kind, idOf(engine, output));
         if (live === undefined) return undefined;
-        // A database transferred in the dashboard is not recorded on its new server.
+        // A database transferred in the dashboard is not recorded on its new
+        // server, nor one renamed as the recorded one.
         yield* onServer(kind, live, output.serverId ?? null);
+        yield* sameAppName(kind, live, output.appName, "read");
         // The port reported is the one the service publishes, not the
         // number the row stores.
         return {
@@ -1947,6 +1977,9 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           }
           return;
         }
+        // Dokploy removes the service the row names, so the row must still
+        // name the one state records, whose absence the checks below prove.
+        yield* sameAppName(kind, live, output.appName, "remove");
         // A label goes only from the server and node state records: on a
         // server, the claim recorded its node before writing the label, so
         // one with no node recorded was not written by it.
@@ -2043,7 +2076,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
               : nodeUnverified({
                   engine: kind,
                   databaseId,
-                  appName: live.appName,
+                  appName: output.appName,
                   serverId,
                   ...(output.nodeId === undefined ? {} : { nodeId: output.nodeId }),
                   ...(serviceId === undefined || serviceId === "" ? {} : { serviceId }),
@@ -2061,7 +2094,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           kind,
           {
             applicationId: databaseId,
-            appName: live.appName,
+            appName: output.appName,
             serviceId: output.serviceId,
             neverDeployed: output.neverDeployed === true,
           },
@@ -2078,15 +2111,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         }
         // Dokploy removes the service the row names when the remove runs,
         // so it must still be the one the checks above found or found gone.
-        if (last.appName !== live.appName) {
-          return yield* new DatabaseAppNameChanged({
-            engine: kind,
-            databaseId,
-            appName: live.appName,
-            live: last.appName,
-            withheld: "remove",
-          });
-        }
+        yield* sameAppName(kind, last, output.appName, "remove");
         yield* recheckNode(placement).pipe(unverified(service?.id ?? output.serviceId));
         // Dokploy swallows the errors of every step of a remove, and its
         // answer may be lost, so a fresh read decides.
@@ -2103,12 +2128,12 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         yield* awaitServiceGone(
           kind,
           databaseId,
-          live.appName,
+          output.appName,
           service?.id ?? output.serviceId,
           placement,
         );
         yield* session.note(
-          `Kept the data volume ${live.appName}-data of ${kind} database ${output.name}. Remove it by hand when the data is no longer needed.`,
+          `Kept the data volume ${output.appName}-data of ${kind} database ${output.name}. Remove it by hand when the data is no longer needed.`,
         );
       }).pipe(withDatabaseLock(output.target.origin, kind, databaseId));
     }),
