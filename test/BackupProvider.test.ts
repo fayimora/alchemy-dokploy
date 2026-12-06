@@ -803,6 +803,26 @@ describe("Backup refusals before any write", () => {
     );
   }
 
+  // Each engine Dokploy backs up runs on a remote server too; a backup of
+  // one there is never written.
+  for (const [engine, id, change] of [
+    ["mysql", "my1", { database: { mysqlId: "my1" }, databaseRevision: "r" }],
+  ] as const) {
+    test.provider(`refuses a ${engine} database on a remote server`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addDatabase(engine, id, { serverId: "srv1" });
+        const error = yield* Effect.flip(stack.deploy(declare(change as never)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.BackupUnsupported",
+          reason: "remote-server",
+          id,
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
   for (const [title, setup, expected] of [
     [
       "a dashboard backup of the same database writing to its root",

@@ -8,26 +8,18 @@ import type { DatabaseEngine, DatabaseProps } from "../src/internal/DatabaseChec
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { MariaDB, MARIADB, MariaDBProvider } from "../src/MariaDB.ts";
 import { Mongo, MONGO, MongoProvider } from "../src/Mongo.ts";
-import { MySQL, MYSQL, MySQLProvider } from "../src/MySQL.ts";
 import { Redis, REDIS, RedisProvider } from "../src/Redis.ts";
 import { databaseTest } from "./databaseProvider.ts";
 import { databaseRow } from "./fakeDatabase.ts";
 import { instance, noteTaker, provide, stamp } from "./providerHarness.ts";
 
-// An engine this provider does not run on a remote server yet, every one
-// but Postgres, refuses a
+// An engine this provider does not run on a remote server yet refuses a
 // `serverId` before anything reads it: at declaration, known or still
 // waiting on another resource, and in the plan's read and diff.
 
 const secret = Redacted.make("redactedpassword0123456789");
 
 const engines = [
-  {
-    engine: MYSQL,
-    resource: MySQL,
-    provider: MySQLProvider(),
-    props: { image: "mysql:8.4.3", databaseName: "app", databaseUser: "app", rootPassword: secret },
-  },
   {
     engine: MARIADB,
     resource: MariaDB,

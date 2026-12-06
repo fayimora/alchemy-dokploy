@@ -307,6 +307,62 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
     }),
   );
 
+  // A Service runs on the Dokploy server, which cannot reach a database on
+  // a remote server by its host name.
+  const onServer = {
+    ConnectMySQL: Effect.gen(function* () {
+      yield* MySQL("Db", {
+        environmentId: "e1",
+        serverId: "srv-1",
+        image: "mysql:8.4.3",
+        databaseName: "shop",
+        databaseUser: "shopper",
+        password: secret("mysql"),
+        rootPassword: Redacted.make(ROOT),
+      });
+      return Effect.provide(
+        ConnectMySQL("Db", () => ref<MySQL>("Db")),
+        ConnectMySQLLive,
+      ) as Effect.Effect<unknown>;
+    }),
+  };
+  for (const [name, declaration] of Object.entries(onServer)) {
+    test.provider(`${name} refuses a database on a remote server, before any write`, (stack) =>
+      Effect.gen(function* () {
+        const before = dokploy.sent().length;
+        const exit = yield* Effect.exit(
+          timed(
+            stack.plan(
+              Effect.gen(function* () {
+                const connect = yield* declaration;
+                class Api extends Service<Api>()(
+                  "Api",
+                  { environmentId: "e1", main: MAIN },
+                  Effect.gen(function* () {
+                    yield* connect;
+                    return { fetch: Effect.succeed(HttpServerResponse.text("ok")) };
+                  }),
+                ) {}
+                return yield* Api;
+              }),
+            ),
+          ),
+        );
+        expect(exit._tag === "Failure" ? Cause.squash(exit.cause) : undefined).toMatchObject({
+          _tag: "Dokploy.ConnectionRefused",
+          binding: name,
+          reason: "server",
+        });
+        expect(
+          dokploy
+            .sent()
+            .slice(before)
+            .filter((call) => /\.(create|update|deploy|remove)$/.test(call.procedure)),
+        ).toEqual([]);
+      }),
+    );
+  }
+
   test.provider("refuses a ref to another engine's database", (stack) =>
     Effect.gen(function* () {
       const exit = yield* Effect.exit(

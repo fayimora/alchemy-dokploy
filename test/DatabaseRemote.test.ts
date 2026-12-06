@@ -1,0 +1,825 @@
+import type { ScratchStack } from "@alchemy.run/test/Vitest";
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { describe, expect, it } from "@effect/vitest";
+import { adopt } from "alchemy/AdoptPolicy";
+import * as Output from "alchemy/Output";
+import { ResourceContext } from "alchemy/ResourceContext";
+import * as State from "alchemy/State";
+import { Cause, ConfigProvider, Effect, Fiber, type Layer, Redacted } from "effect";
+import { TestClock } from "effect/testing";
+import type { Engine } from "../src/api/database.ts";
+import { databaseProvider } from "../src/internal/Database.ts";
+import type { DatabaseEngine, DatabaseProps } from "../src/internal/DatabaseChecks.ts";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { MySQL, MYSQL, MySQLProvider } from "../src/MySQL.ts";
+import { appliedThenLost, databaseTest, lostBefore, timed } from "./databaseProvider.ts";
+import { databaseRow } from "./fakeDatabase.ts";
+import { refusal } from "./fakeDokploy.ts";
+import { noteTaker, provide, stamp } from "./providerHarness.ts";
+
+// Each engine on a remote server, against a fake Dokploy that answers each
+// Docker read from the Docker of the server it names, answers every CLI
+// read empty and `cluster.getNodes` with a 500 while the server cannot be
+// reached, and leaves the service on the server when a remove cannot reach
+// it, as Dokploy v0.31.4 does (`probes/fixtures/remote/main/`). Every
+// engine's builder takes the Docker of the row's server
+// (`getRemoteDocker(serverId)` in `utils/databases/<engine>.ts`), its
+// deploy pulls the image there over SSH first (`deploy<Engine>` in
+// `services/<engine>.ts`), and its remove deletes the row even when the
+// service could not be removed (`remove` in `routers/<engine>.ts`).
+
+const SERVER = "srv-1";
+const NODE = "node-remote";
+const PASSWORD = "canarypassword0123456789";
+const NEW_PASSWORD = "rotatedcanary9876543210";
+
+/** What the shared remote tests need to know of one engine. */
+interface RemoteEngine {
+  readonly engine: Engine;
+  /** The engine's definition, such as `MYSQL`, whose hooks drift repair and nuke call. */
+  readonly definition: unknown;
+  /** The resource type, such as `Dokploy.MySQL`. */
+  readonly type: string;
+  /** The prop and attribute naming the database's id, such as `mysqlId`. */
+  readonly idField: string;
+  readonly resource: unknown;
+  readonly provider: Layer.Layer<any, never, any>;
+  /** The props besides the common ones: image and credentials. */
+  readonly props: Readonly<Record<string, unknown>>;
+  /** A later image of the same series and variant. */
+  readonly upgrade: string;
+  /** The port the engine listens on in the container. */
+  readonly port: number;
+  /** Where the engine's data volume is mounted. */
+  readonly dataPath: string;
+  /** The identity attributes state records besides the common ones. */
+  readonly identity: Readonly<Record<string, unknown>>;
+  /** Row columns a database made with {@link props} holds besides the password. */
+  readonly columns: Readonly<Record<string, unknown>>;
+  /** The writes a password change sends, in order. */
+  readonly rotation: ReadonlyArray<string>;
+}
+
+const remoteDatabase = (spec: RemoteEngine) => {
+  const { engine, idField } = spec;
+  const { fake, test, recorded, once } = databaseTest(
+    engine,
+    spec.resource as never,
+    spec.provider as never,
+  );
+  const resource = spec.resource as (id: string, props: unknown) => Effect.Effect<any, any, any>;
+
+  const props = (change: Readonly<Record<string, unknown>> = {}) => ({
+    environmentId: "e1",
+    ...spec.props,
+    password: Redacted.make(PASSWORD),
+    settle: "10 millis",
+    serverId: SERVER,
+    ...change,
+  });
+
+  const declare = (change: Readonly<Record<string, unknown>> = {}) => resource("Db", props(change));
+
+  /** A fresh fake with {@link SERVER} reachable on {@link NODE}. */
+  const fresh = () => {
+    fake.reset();
+    return fake.addServer(SERVER);
+  };
+
+  /** The Docker reads that went anywhere but {@link SERVER}. */
+  const elsewhere = () => fake.asked.filter((call) => call.serverId !== SERVER);
+
+  const writesSince = (count: number) => fake.writes().slice(count);
+
+  /** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
+  const destroyFailure = (stack: ScratchStack) =>
+    Effect.map(
+      Effect.flip(timed(stack.destroy())),
+      (error: any) => Cause.squash(error.failures[0].cause) as any,
+    );
+
+  /** Write the state row of `Db` with `change` applied. */
+  const rewriteRow = (stack: ScratchStack, change: (row: any) => any) =>
+    Effect.gen(function* () {
+      const state = yield* yield* State.State;
+      const row = yield* recorded(stack);
+      yield* state.set({
+        stack: stack.name,
+        stage: stack.stage,
+        fqn: "Db",
+        value: change(row) as never,
+      });
+    });
+
+  /** A row of the engine on {@link SERVER}, deployed there. */
+  const seed = (id: string, change: Record<string, unknown> = {}) => {
+    const row = databaseRow(engine, {
+      [idField]: id,
+      appName: "db-x1y2z3",
+      databasePassword: PASSWORD,
+      serverId: SERVER,
+      ...spec.columns,
+      ...change,
+    } as never);
+    fake.rows.set(id, row);
+    fake.deploy(row);
+    return row;
+  };
+
+  const provider = databaseProvider(
+    spec.definition as DatabaseEngine<any, any, DatabaseProps>,
+  ) as any;
+
+  /** Run `effect` as the engine runs a hook of `Res`. */
+  const asRes = <A, E, R>(effect: Effect.Effect<A, E, R>, instanceId = "instance") =>
+    effect.pipe(
+      Effect.provideService(ResourceContext, {
+        logicalId: "Res",
+        fqn: "Res",
+        instanceId,
+        type: spec.type,
+      }),
+    );
+
+  /** What state records for a database `db1` this stack created on {@link SERVER}. */
+  const attributes = (change: Record<string, unknown> = {}) => ({
+    [idField]: "db1",
+    appName: "db-x1y2z3",
+    name: "db",
+    description: null,
+    environmentId: "e1",
+    projectId: "p1",
+    serverId: SERVER,
+    nodeId: NODE,
+    image: spec.props.image,
+    ...spec.identity,
+    externalPort: null,
+    host: "db-x1y2z3",
+    port: spec.port,
+    dataVolume: "db-x1y2z3-data",
+    markerValue: workloadMarker(
+      { stack: "test-stack", stage: "test", logicalId: "Res" },
+      "created",
+      "db1",
+    ),
+    target: stamp,
+    adopted: false,
+    claimed: true,
+    ...change,
+  });
+
+  /** The engine's state row of `Res` recording `attr`, as drift repair leaves it. */
+  const settled = (attr: Record<string, unknown>) => ({
+    Res: {
+      status: "created",
+      fqn: "Res",
+      logicalId: "Res",
+      instanceId: "instance",
+      namespace: undefined,
+      resourceType: spec.type,
+      props: props(),
+      attr,
+      providerVersion: 0,
+      bindings: [],
+      downstream: [],
+    },
+  });
+
+  const reconcile = (rows: Record<string, unknown>) =>
+    asRes(
+      Effect.suspend(() =>
+        provider.reconcile({
+          id: "Res",
+          fqn: "Res",
+          instanceId: "instance",
+          news: props(),
+          olds: props(),
+          output: undefined,
+          session: noteTaker().session,
+          bindings: [],
+        }),
+      ) as Effect.Effect<unknown, any, any>,
+    ).pipe(provide(fake, rows));
+
+  const destroy = (output: Record<string, unknown>, force = false) =>
+    asRes(
+      Effect.suspend(() =>
+        provider.delete({
+          id: "Res",
+          fqn: "Res",
+          instanceId: force ? "" : "instance",
+          output,
+          session: noteTaker().session,
+          bindings: [],
+          ...(force ? { force: true } : {}),
+        }),
+      ) as Effect.Effect<unknown, any, any>,
+      force ? "" : "instance",
+    ).pipe(provide(fake));
+
+  const label = spec.type.slice("Dokploy.".length);
+
+  describe(`${label} on a remote server`, () => {
+    test.provider(
+      "creates on the server, records its server and node, and reads its Docker only",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const db = yield* stack.deploy(declare());
+          expect(fake.bodies(`${engine}.create`)).toEqual([
+            expect.objectContaining({ serverId: SERVER }),
+          ]);
+          expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+          expect(db.rollout).toMatchObject({ image: spec.props.image });
+          const service = fake.services.get(db.appName)!;
+          expect(service.serverId).toBe(SERVER);
+          // The data volume is mounted where the engine keeps its data.
+          expect(service.inspect.Spec.TaskTemplate.ContainerSpec.Mounts).toEqual([
+            { Type: "volume", Source: `${db.appName}-data`, Target: spec.dataPath },
+          ]);
+          expect(db.dataVolume).toBe(`${db.appName}-data`);
+          expect(fake.volumesAt(SERVER).has(db.dataVolume)).toBe(true);
+          expect(fake.asked.length).toBeGreaterThan(0);
+          expect(elsewhere()).toEqual([]);
+          // Nothing changed, nothing written, still on the server only.
+          const count = fake.writes().length;
+          yield* stack.deploy(declare());
+          expect(writesSince(count)).toEqual([]);
+          expect(elsewhere()).toEqual([]);
+        }),
+    );
+
+    test.provider("records the server and node in state before the create is sent", (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        once(`${engine}.create`, lostBefore);
+        yield* Effect.flip(stack.deploy(declare()));
+        const row = (yield* recorded(stack)) as any;
+        expect(row.createIntent).toEqual({ serverId: SERVER, nodeId: NODE });
+        // That create made nothing, so the next one goes ahead.
+        const db = yield* stack.deploy(declare());
+        expect(fake.rows.size).toBe(1);
+        expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE });
+      }),
+    );
+
+    test.provider("recovers a create whose answer was lost on the server it was sent to", (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        once(`${engine}.create`, appliedThenLost);
+        const db = yield* stack.deploy(declare());
+        expect(fake.count(`${engine}.create`)).toBe(1);
+        expect(fake.rows.size).toBe(1);
+        expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+      }),
+    );
+
+    /** A create that lands while its answer is a refusal, so this run does not look for it. */
+    const createRefused = () =>
+      once(`${engine}.create`, (_body, _url, real) => {
+        real();
+        return refusal(`${engine}.create`, 400, "Bad Request");
+      });
+
+    test.provider(
+      "recovers an interrupted create only with the node state recorded for it",
+      (stack) =>
+        Effect.gen(function* () {
+          const server = fresh();
+          createRefused();
+          yield* Effect.flip(stack.deploy(declare()));
+          expect(fake.rows.size).toBe(1);
+          server.nodes = ["node-other"];
+          const count = fake.writes().length;
+          expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+            _tag: "Dokploy.WorkloadServerUnusable",
+            serverId: SERVER,
+            reason: "node-changed",
+          });
+          expect(writesSince(count)).toEqual([]);
+          server.nodes = [NODE];
+          const db = yield* stack.deploy(declare());
+          expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+          expect(fake.count(`${engine}.create`)).toBe(1);
+        }),
+    );
+
+    test.provider(
+      "manages no interrupted create on the server that state records no intent for",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          createRefused();
+          yield* Effect.flip(stack.deploy(declare()));
+          yield* rewriteRow(stack, ({ createIntent: _, ...row }) => row);
+          const count = fake.writes().length;
+          expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+            _tag: "Dokploy.DatabaseCreateUnrecorded",
+            serverId: SERVER,
+          });
+          expect(writesSince(count)).toEqual([]);
+          expect(fake.rows.size).toBe(1);
+        }),
+    );
+
+    test.provider("refuses a changed serverId as a replacement, writing nothing", (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        fake.addServer("srv-2");
+        const db = yield* stack.deploy(declare());
+        const count = fake.writes().length;
+        const unknown = Effect.flatMap(resource("Up", props()), (up: any) =>
+          resource("Db", {
+            ...props(),
+            serverId: Output.map(up.environmentId, () => SERVER),
+          }),
+        );
+        for (const declaration of [
+          declare({ serverId: "srv-2" }),
+          declare({ serverId: undefined }),
+          unknown,
+        ]) {
+          for (const run of [stack.plan(declaration), stack.deploy(declaration)]) {
+            const error = yield* Effect.flip(run as Effect.Effect<unknown, any>);
+            expect(error).toMatchObject({
+              _tag: "Dokploy.DatabaseReplacementRefused",
+              engine,
+              databaseId: db[idField],
+              reason: "server",
+            });
+          }
+        }
+        expect(writesSince(count)).toEqual([]);
+        expect(fake.rows.size).toBe(1);
+      }),
+    );
+
+    test.provider(
+      "refuses a database that runs on another server since, writing nothing",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          fake.addServer("srv-2");
+          const db = yield* stack.deploy(declare());
+          fake.rows.get(db[idField])!.serverId = "srv-2";
+          const count = fake.writes().length;
+          const error = yield* Effect.flip(
+            stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })),
+          );
+          expect(error).toMatchObject({
+            _tag: "Dokploy.DatabaseNotOnServer",
+            serverId: SERVER,
+            live: "srv-2",
+          });
+          expect(writesSince(count)).toEqual([]);
+          expect(yield* destroyFailure(stack)).toMatchObject({
+            _tag: "Dokploy.DatabaseNotOnServer",
+          });
+          expect(fake.rows.size).toBe(1);
+        }),
+    );
+
+    test.provider(
+      "publishes and closes the engine's port on the server",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          yield* stack.deploy(declare());
+          const published = yield* stack.deploy(declare({ externalPort: 33082 }));
+          expect(fake.bodies(`${engine}.saveExternalPort`)).toEqual([
+            expect.objectContaining({ externalPort: 33082 }),
+          ]);
+          expect(published).toMatchObject({
+            externalPort: 33082,
+            rollout: { externalPort: 33082 },
+          });
+          const ports = fake.services.get(published.appName)!.inspect.Spec.EndpointSpec.Ports;
+          expect(ports).toEqual([
+            expect.objectContaining({ PublishedPort: 33082, TargetPort: spec.port }),
+          ]);
+          // Another target port publishes nothing the engine listens on.
+          ports[0].TargetPort = spec.port + 1;
+          const count = fake.writes().length;
+          expect(
+            yield* Effect.flip(timed(stack.deploy(declare({ externalPort: 33082 })))),
+          ).toMatchObject({ _tag: "Dokploy.DatabasePortUnpublished", port: 33082 });
+          expect(writesSince(count)).toEqual([]);
+          ports[0].TargetPort = spec.port;
+          const closed = yield* stack.deploy(declare({ externalPort: null }));
+          expect(closed).toMatchObject({ externalPort: null, rollout: { externalPort: null } });
+          expect(elsewhere()).toEqual([]);
+        }),
+      30_000,
+    );
+
+    test.provider("changes the password on the server", (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const db = yield* stack.deploy(declare());
+        const count = fake.writes().length;
+        yield* stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) }));
+        expect(writesSince(count)).toEqual(spec.rotation);
+        expect(fake.rows.get(db[idField])!.databasePassword).toBe(NEW_PASSWORD);
+        expect(elsewhere()).toEqual([]);
+      }),
+    );
+
+    // The node is read again right before each write that reaches the
+    // server, so a machine that took the server's address after the first
+    // read gets nothing.
+    test.provider("sends no password change once the node changed since the first read", (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        yield* stack.deploy(declare());
+        const count = fake.writes().length;
+        once("docker.getConfig", (_body, _url, real) => {
+          server.nodes = ["node-other"];
+          return real();
+        });
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })),
+        );
+        expect(error).toMatchObject({ reason: "node-changed" });
+        expect(writesSince(count)).toEqual([]);
+        server.nodes = [NODE];
+      }),
+    );
+
+    test.provider("writes nothing once the server reports another node than recorded", (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        yield* stack.deploy(declare());
+        server.nodes = ["node-other"];
+        const count = fake.writes().length;
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD), externalPort: 33082 })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          serverId: SERVER,
+          reason: "node-changed",
+        });
+        expect(writesSince(count)).toEqual([]);
+        expect(yield* destroyFailure(stack)).toMatchObject({ reason: "node-changed" });
+        expect(fake.rows.size).toBe(1);
+        server.nodes = [NODE];
+      }),
+    );
+
+    test.provider("writes and deletes nothing while the server cannot be reached", (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        const db = yield* stack.deploy(declare());
+        server.up = false;
+        const count = fake.writes().length;
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })).pipe(Dokploy.Retry.none),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+        expect(yield* destroyFailure(stack).pipe(Dokploy.Retry.none)).toMatchObject({
+          _tag: "Dokploy.DatabaseNodeUnverified",
+          databaseId: db[idField],
+          serverId: SERVER,
+          nodeId: NODE,
+          phase: "remove-not-sent",
+        });
+        expect(writesSince(count)).toEqual([]);
+        expect(fake.rows.has(db[idField])).toBe(true);
+        expect((yield* recorded(stack))?.attr).toMatchObject({ [idField]: db[idField] });
+        server.up = true;
+      }),
+    );
+
+    test.provider("counts a deploy only while the node still runs the server after it", (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        yield* stack.deploy(declare());
+        once(`${engine}.deploy`, (_body, _url, real) => {
+          const answer = real();
+          server.nodes = ["node-other"];
+          return answer;
+        });
+        const error = yield* Effect.flip(stack.deploy(declare({ image: spec.upgrade })));
+        expect(error).toMatchObject({ reason: "node-changed" });
+        expect((yield* recorded(stack))!.attr.rolloutPending).toBe(true);
+        server.nodes = [NODE];
+        const db = yield* stack.deploy(declare({ image: spec.upgrade }));
+        expect(db.rollout).toMatchObject({ image: spec.upgrade });
+        expect(fake.services.get(db.appName)!.serverId).toBe(SERVER);
+      }),
+    );
+
+    // Docker creates a missing named volume empty when a new service mounts
+    // it, so the service is made again only on the volume that holds the data.
+    test.provider("deploys a gone service again only while the server lists its volume", (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        const declaration = declare();
+        const db = yield* stack.deploy(declaration);
+        fake.services.delete(db.appName);
+        fake.volumesAt(SERVER).delete(db.dataVolume);
+        const missing = {
+          _tag: "Dokploy.DatabaseVolumeMissing",
+          dataVolume: db.dataVolume,
+          serverId: SERVER,
+          nodeId: NODE,
+        };
+        const count = fake.writes().length;
+        expect(yield* Effect.flip(stack.plan(declaration))).toMatchObject(missing);
+        expect(yield* Effect.flip(timed(stack.deploy(declaration)))).toMatchObject(missing);
+        // The volume on the Dokploy server is not the one on the server.
+        fake.volumesAt(null).add(db.dataVolume);
+        expect(yield* Effect.flip(stack.plan(declaration))).toMatchObject(missing);
+        // A listing between reads that show another node shows nothing.
+        fake.volumesAt(SERVER).add(db.dataVolume);
+        once("dockerVolume.getVolumes", (_body, _url, real) => {
+          server.nodes = ["node-replacement"];
+          return real();
+        });
+        expect(yield* Effect.flip(stack.plan(declaration))).toMatchObject(missing);
+        server.nodes = [NODE];
+        expect(writesSince(count)).toEqual([]);
+        const again = yield* timed(stack.deploy(declaration));
+        expect(fake.services.get(db.appName)!.serverId).toBe(SERVER);
+        expect(again.serviceId).not.toBe(db.serviceId);
+      }),
+    );
+
+    test.provider("makes no database again once the node changed or cannot be read", (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        const db = yield* stack.deploy(declare());
+        fake.rows.delete(db[idField]);
+        fake.services.delete(db.appName);
+        const count = fake.writes().length;
+        server.nodes = ["node-replacement"];
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+          _tag: "Dokploy.DatabaseServiceRemains",
+          dataVolume: db.dataVolume,
+          nodeId: NODE,
+          reason: "node-changed",
+        });
+        server.nodes = [NODE];
+        server.up = false;
+        expect(yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none))).toMatchObject({
+          _tag: "Dokploy.DatabaseServiceRemains",
+          reason: "unverifiable",
+        });
+        expect(writesSince(count)).toEqual([]);
+        server.up = true;
+      }),
+    );
+
+    test.provider(
+      "destroys on the server once its service is shown gone there, keeping the volume",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const db = yield* stack.deploy(declare());
+          yield* stack.destroy();
+          expect(fake.count(`${engine}.remove`)).toBe(1);
+          expect(fake.rows.size).toBe(0);
+          expect(fake.services.has(db.appName)).toBe(false);
+          expect(fake.volumesAt(SERVER).has(db.dataVolume)).toBe(true);
+          expect(yield* recorded(stack)).toBeUndefined();
+          expect(elsewhere()).toEqual([]);
+        }),
+    );
+
+    test.provider("removes nothing once the node changed since the service was found", (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        yield* stack.deploy(declare());
+        once("docker.getConfig", (_body, _url, real) => {
+          server.nodes = ["node-other"];
+          return real();
+        });
+        expect(yield* destroyFailure(stack)).toMatchObject({ reason: "node-changed" });
+        expect(fake.count(`${engine}.remove`)).toBe(0);
+        expect(fake.rows.size).toBe(1);
+        server.nodes = [NODE];
+      }),
+    );
+
+    test.provider("adopts a database on the server it is declared on", (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        seed("dbx", { appName: "legacy-db-abc123" });
+        const db = yield* stack.deploy(declare({ [idField]: "dbx" }).pipe(adopt(true)));
+        expect(db).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true, adopted: true });
+        expect(elsewhere()).toEqual([]);
+        const count = fake.writes().length;
+        yield* stack.destroy();
+        // Only the label goes.
+        expect(writesSince(count)).toEqual([`${engine}.update`]);
+        expect(fake.rows.has("dbx")).toBe(true);
+      }),
+    );
+
+    test.provider("adopts nothing that runs on another place than declared", (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        seed("dbx", { appName: "legacy-db-abc123", serverId: null });
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ [idField]: "dbx" }).pipe(adopt(true))),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseNotOnServer", serverId: SERVER });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  });
+
+  describe(`${label} on a remote server, nuke`, () => {
+    it.effect("lists a database on a server, then leaves it, also once the node changed", () =>
+      Effect.gen(function* () {
+        const server = fresh();
+        const output = attributes();
+        seed("db1", { labelsSwarm: { "run.alchemy.owner": output.markerValue } });
+        const listed = yield* asRes(
+          Effect.suspend(() => provider.list()) as Effect.Effect<Array<any>, any, any>,
+          "",
+        ).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+          ),
+          provide(fake),
+        );
+        expect(listed).toHaveLength(1);
+        for (const nodes of [[NODE], ["node-replacement"]]) {
+          server.nodes = nodes;
+          expect(yield* Effect.flip(destroy(listed[0]!, true))).toMatchObject({
+            _tag: "Dokploy.DatabaseNukeRefused",
+            engine,
+            databaseId: "db1",
+            appName: output.appName,
+            serverId: SERVER,
+            reason: "node-unrecorded",
+          });
+        }
+        expect(fake.writes()).toEqual([]);
+        expect(fake.rows.size).toBe(1);
+      }),
+    );
+  });
+
+  describe(`${label} on a remote server, drift repair`, () => {
+    it.effect("creates nothing once the server reports another node than state records", () =>
+      Effect.gen(function* () {
+        const server = fresh();
+        server.nodes = ["node-other"];
+        expect(yield* Effect.flip(reconcile(settled(attributes())))).toMatchObject({
+          _tag: "Dokploy.DatabaseNodeChanged",
+          databaseId: "db1",
+          serverId: SERVER,
+          recordedNodeId: NODE,
+          nodeId: "node-other",
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+
+    it.effect("creates nothing on the same node, where state cannot record the create first", () =>
+      Effect.gen(function* () {
+        for (const rows of [settled(attributes()), {}]) {
+          fresh();
+          expect(yield* Effect.flip(reconcile(rows))).toMatchObject({
+            _tag: "Dokploy.DatabaseRepairNeedsDeploy",
+            serverId: SERVER,
+          });
+          expect(fake.writes()).toEqual([]);
+        }
+      }),
+    );
+  });
+
+  describe(`${label} on a remote server, destroy`, () => {
+    it.effect("keeps state until the service is shown gone from the recorded node", () =>
+      Effect.gen(function* () {
+        const output = attributes();
+        const server = fresh();
+        const row = seed("db1", { labelsSwarm: { "run.alchemy.owner": output.markerValue } });
+        // The remove cuts SSH first, so Dokploy deletes the row and leaves
+        // the service.
+        once(`${engine}.remove`, (_body, _url, real) => {
+          server.up = false;
+          return real();
+        });
+        const fiber = yield* destroy(output).pipe(Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust("61 seconds");
+        expect(yield* Fiber.join(fiber)).toMatchObject({
+          _tag: "Dokploy.DatabaseServiceRemovalUnconfirmed",
+          databaseId: "db1",
+          appName: output.appName,
+          serverId: SERVER,
+          nodeId: NODE,
+        });
+        expect(fake.rows.size).toBe(0);
+        expect(fake.services.has(row.appName)).toBe(true);
+
+        // With SSH back, the service still runs, so the next destroy fails
+        // again, sending nothing.
+        server.up = true;
+        const count = fake.writes().length;
+        const again = yield* destroy(output).pipe(Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust("61 seconds");
+        expect(yield* Fiber.join(again)).toMatchObject({
+          _tag: "Dokploy.DatabaseServiceRemovalUnconfirmed",
+          nodeId: NODE,
+        });
+        // Removed by hand, it is shown gone, and state lets it go.
+        fake.services.delete(row.appName);
+        yield* destroy(output);
+        expect(writesSince(count)).toEqual([]);
+      }),
+    );
+  });
+
+  return { fake, test, recorded, once, props, declare, fresh, elsewhere, writesSince, seed };
+};
+
+// MySQL: the root password, which Dokploy's password change logs in with
+// and the provider never changes.
+
+const ROOT_PASSWORD = "rootcanary0123456789abc";
+
+const mysql = remoteDatabase({
+  engine: "mysql",
+  definition: MYSQL,
+  type: "Dokploy.MySQL",
+  idField: "mysqlId",
+  resource: MySQL,
+  provider: MySQLProvider(),
+  props: {
+    image: "mysql:8.4.3",
+    databaseName: "app",
+    databaseUser: "app",
+    rootPassword: Redacted.make(ROOT_PASSWORD),
+  },
+  upgrade: "mysql:8.4.7",
+  port: 3306,
+  dataPath: "/var/lib/mysql",
+  identity: { databaseName: "app", databaseUser: "app" },
+  columns: { databaseRootPassword: ROOT_PASSWORD },
+  rotation: ["mysql.changePassword"],
+});
+
+describe("MySQL on a remote server, root password", () => {
+  mysql.test.provider("changes the user's password on the server, never root's", (stack) =>
+    Effect.gen(function* () {
+      mysql.fresh();
+      const db = yield* stack.deploy(mysql.declare());
+      expect(mysql.fake.bodies("mysql.create")).toEqual([
+        expect.objectContaining({
+          serverId: SERVER,
+          databaseName: "app",
+          databaseUser: "app",
+          databaseRootPassword: ROOT_PASSWORD,
+        }),
+      ]);
+      yield* stack.deploy(mysql.declare({ password: Redacted.make(NEW_PASSWORD) }));
+      expect(mysql.fake.bodies("mysql.changePassword")).toEqual([
+        { mysqlId: db.mysqlId, password: NEW_PASSWORD, type: "user" },
+      ]);
+      expect(mysql.fake.rows.get(db.mysqlId)!.databaseRootPassword).toBe(ROOT_PASSWORD);
+    }),
+  );
+
+  mysql.test.provider("refuses a changed root password on the server, writing nothing", (stack) =>
+    Effect.gen(function* () {
+      mysql.fresh();
+      const db = yield* stack.deploy(mysql.declare());
+      const count = mysql.fake.writes().length;
+      const error = yield* Effect.flip(
+        stack.deploy(mysql.declare({ rootPassword: Redacted.make("otherrootcanary0123456") })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseReplacementRefused",
+        databaseId: db.mysqlId,
+        reason: "rootPassword",
+      });
+      expect(mysql.writesSince(count)).toEqual([]);
+    }),
+  );
+
+  mysql.test.provider(
+    "adopts on the server only a database whose root password is declared",
+    (stack) =>
+      Effect.gen(function* () {
+        mysql.fresh();
+        const row = mysql.seed("myx", {
+          appName: "legacy-db-abc123",
+          databaseRootPassword: "dashboardroot0123456789",
+        });
+        const adopting = mysql.declare({ mysqlId: "myx" }).pipe(adopt(true));
+        expect(yield* Effect.flip(stack.deploy(adopting))).toMatchObject({
+          _tag: "Dokploy.DatabaseIdentityMismatch",
+          field: "rootPassword",
+        });
+        expect(mysql.fake.writes()).toEqual([]);
+        row.databaseRootPassword = ROOT_PASSWORD;
+        mysql.fake.deploy(row);
+        expect(yield* stack.deploy(adopting)).toMatchObject({ serverId: SERVER, adopted: true });
+      }),
+  );
+});

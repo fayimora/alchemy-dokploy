@@ -85,6 +85,12 @@ export const MYSQL: DatabaseEngine<"mysql", "mysqlId", MySQLProps> = {
   engine: "mysql",
   type: "Dokploy.MySQL",
   idField: "mysqlId",
+  // On a server Dokploy builds the same service through that server's
+  // Docker (`getRemoteDocker`, `utils/databases/mysql.ts:79`), pulls the
+  // image there first (`services/mysql.ts:147-157`) and changes the user's
+  // password with `docker exec` over SSH, inside the transaction that
+  // writes the row (`routers/mysql.ts:430-467`, v0.31.4).
+  remote: true,
   repository: "mysql",
   versionParts: 3,
   // A release series is its first two numbers, such as 8.0, the 8.4 LTS or
