@@ -14,6 +14,7 @@ import {
 import type { Compose } from "../src/Compose.ts";
 import { gitRollout, liveSource, refsOf, sourceChange } from "../src/internal/Source.ts";
 import { Tag } from "../src/Tag.ts";
+import { OTHER_SOURCE_COLUMNS } from "./fakeDokploy.ts";
 import { instance, provide, providerOf, providersLayer } from "./providerHarness.ts";
 
 // The sources an application builds or pulls from, as props are checked,
@@ -472,6 +473,10 @@ describe("sourceChange", () => {
 });
 
 const supported = {
+  ...OTHER_SOURCE_COLUMNS,
+  customGitBranch: null,
+  customGitBuildPath: null,
+  enableSubmodules: false,
   applicationId: "a1",
   serverId: null,
   sourceType: "docker",

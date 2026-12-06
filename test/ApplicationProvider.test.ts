@@ -3980,6 +3980,49 @@ describe("Application on a remote server", () => {
     }),
   );
 
+  it.effect("claims nothing when the read before the label shows a source it does not manage", () =>
+    Effect.gen(function* () {
+      let reads = 0;
+      const initial = { serverId: SERVER, labelsSwarm: null };
+      const fake = remoteDokploy(detail(initial), remoteDaemon(), {
+        "application.one": () =>
+          ok(
+            detail(
+              reads++ === 0 ? initial : { ...initial, sourceType: "bitbucket", bitbucketId: "bb1" },
+            ),
+          ),
+      });
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...candidate, serverId: SERVER },
+          { ...remoteProps, applicationId: "a1", ports: undefined },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", applicationId: "a1" });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect(
+    "writes nothing when the read before the config write shows an undeclared connection",
+    () =>
+      Effect.gen(function* () {
+        let reads = 0;
+        const fake = remoteDokploy(detail({ serverId: SERVER }), remoteDaemon(), {
+          "application.one": () =>
+            ok(detail({ serverId: SERVER, ...(reads++ < 2 ? {} : { giteaId: "g9" }) })),
+        });
+        const error = yield* Effect.flip(
+          reconcile(remoteOutput, { ...remoteProps, description: "new" }).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationUnsupported",
+          field: "gitConnection",
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
   it.live("builds a Git source on the server, reading only the server's Docker", () =>
     Effect.gen(function* () {
       const fake = gitDokploy({ serverId: SERVER }, sourceRoutes(), undefined, undefined, SERVER);

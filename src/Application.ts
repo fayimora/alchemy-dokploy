@@ -1909,46 +1909,125 @@ const placementOf = Effect.fn(function* (
 const nodeOf = (placement: DockerApi.Placement): Pick<Bookkeeping, "nodeId"> =>
   placement._tag === "Server" ? { nodeId: placement.nodeId } : {};
 
+/** The source columns of an application row that say whether it holds a source yet. */
+type SourceColumns = Pick<
+  ApplicationApi.ApplicationDetail,
+  | "sourceType"
+  | "dockerImage"
+  | "githubId"
+  | "giteaId"
+  | "gitlabId"
+  | "owner"
+  | "repository"
+  | "branch"
+  | "buildPath"
+  | "giteaOwner"
+  | "giteaRepository"
+  | "giteaBranch"
+  | "giteaBuildPath"
+  | "gitlabProjectId"
+  | "gitlabPathNamespace"
+  | "gitlabOwner"
+  | "gitlabRepository"
+  | "gitlabBranch"
+  | "gitlabBuildPath"
+  | "customGitUrl"
+  | "customGitBranch"
+  | "customGitBuildPath"
+  | "customGitSSHKeyId"
+  | "enableSubmodules"
+  | "bitbucketId"
+  | "bitbucketOwner"
+  | "bitbucketRepository"
+  | "bitbucketRepositorySlug"
+  | "bitbucketBranch"
+  | "bitbucketBuildPath"
+  | "dropBuildPath"
+>;
+
+const unset = (value: string | number | null) => value === null || value === "";
+
+/**
+ * Whether `live` holds exactly the source Dokploy gives a new application
+ * and nothing set since: GitHub, with no connection, owner, repository,
+ * branch, custom Git field, submodules, drop build root or Docker image,
+ * and the default build paths. These are the column defaults for every
+ * source in `P/db/schema/application.ts`, Dokploy v0.31.4: GitHub, GitLab
+ * and Gitea at 138-156, Bitbucket at 158-162, Git at 169-178 with
+ * `enableSubmodules` false, the drop build root at 183, and the
+ * connections at 222-233 (`probes/fixtures/application.one.json`). The
+ * registry account is left out: on a row this resource created, writing
+ * the declared one back is the drift a deploy corrects.
+ */
+const blankSource = (live: SourceColumns) =>
+  live.sourceType === "github" &&
+  live.dockerImage === null &&
+  live.customGitUrl === null &&
+  !live.enableSubmodules &&
+  [
+    live.githubId,
+    live.giteaId,
+    live.gitlabId,
+    live.owner,
+    live.repository,
+    live.branch,
+    live.giteaOwner,
+    live.giteaRepository,
+    live.giteaBranch,
+    live.gitlabProjectId,
+    live.gitlabPathNamespace,
+    live.gitlabOwner,
+    live.gitlabRepository,
+    live.gitlabBranch,
+    live.customGitBranch,
+    live.customGitBuildPath,
+    live.customGitSSHKeyId,
+    live.bitbucketId,
+    live.bitbucketOwner,
+    live.bitbucketRepository,
+    live.bitbucketRepositorySlug,
+    live.bitbucketBranch,
+    live.dropBuildPath,
+  ].every(unset) &&
+  [live.buildPath, live.giteaBuildPath, live.gitlabBuildPath, live.bitbucketBuildPath].every(
+    (path) => path === null || path === "/",
+  );
+
 const CONNECTION_IDS = ["giteaId", "gitlabId", "githubId"] as const;
 
 /**
- * Fail unless this provider can manage the live application: on the
- * Dokploy server itself, from a Docker image, a Git URL it accepts or a
- * source `allowed` names, with no SSH key, Git connection, registry or
- * registry credentials but those `allowed` names, no build server, in replicated
+ * Fail unless this provider can manage the live application: from a
+ * Docker image, a Git URL it accepts or a source `allowed` names, with no
+ * SSH key, Git connection, registry or registry credentials but those
+ * `allowed` names, no Bitbucket connection, no build server, in replicated
  * mode derived from `replicas`, and with the port rows in effect.
  * `allowed` holds the refs the props set and those this resource wrote
- * last. `unconfigured` allows the source Dokploy gives a new
- * application, for one this resource created before it set the source.
+ * last. `unconfigured` allows exactly the source Dokploy gives a new
+ * application ({@link blankSource}), for one this resource created before
+ * it set the source.
  */
 export const checkSupported = (
   live: Pick<
     ApplicationApi.ApplicationDetail,
     | "applicationId"
-    | "sourceType"
-    | "dockerImage"
     | "modeSwarm"
     | "hasEndpointSpec"
     | "username"
     | "registryUrl"
     | "hasPassword"
-    | "customGitUrl"
-    | "customGitSSHKeyId"
-    | "giteaId"
-    | "gitlabId"
-    | "githubId"
     | "registryId"
     | "buildRegistryId"
     | "rollbackRegistryId"
     | "buildServerId"
-  >,
+  > &
+    SourceColumns,
   unconfigured: boolean,
   allowed: ReadonlyArray<SourceRefs> = [],
 ): Effect.Effect<void, ApplicationUnsupported | ApplicationLiveSettingOverridesProps> => {
   const { applicationId } = live;
   const unsupported = (field: ApplicationUnsupported["field"]) =>
     Effect.fail(new ApplicationUnsupported({ applicationId, field }));
-  const fresh = unconfigured && live.sourceType === "github" && live.dockerImage === null;
+  const fresh = unconfigured && blankSource(live);
   if (
     live.sourceType !== "docker" &&
     live.sourceType !== "git" &&
@@ -1966,6 +2045,8 @@ export const checkSupported = (
   ) {
     return unsupported("gitConnection");
   }
+  // No source this provider takes sets a Bitbucket connection.
+  if (live.bitbucketId !== null) return unsupported("gitConnection");
   // A URL the provider does not accept may hold a credential: only the
   // field is named, and the text was dropped when the row was read.
   if (
@@ -2127,21 +2208,36 @@ interface Converge {
   readonly session: { readonly note: (note: string) => Effect.Effect<void> };
 }
 
+/** What a read that authorizes a claim or a write checks besides the label and the server. */
+interface Authorizing {
+  /** The refs the row may hold, as {@link checkSupported} takes them. */
+  readonly allowed: ReadonlyArray<SourceRefs>;
+  /** Whether the row may still hold the source Dokploy gives a new application. */
+  readonly unconfigured: boolean;
+}
+
 /**
  * Read the application again and fail, before anything more is sent,
  * unless its label is exactly `witness`, or still absent when that is
- * `undefined`, and it still runs where `serverId` says.
+ * `undefined`, and it still runs where `serverId` says. Before a claim or
+ * a write (`authorizing` given), the row must also hold a source and refs
+ * this provider manages, as {@link checkSupported} checks them: the
+ * dashboard can change them between two reads.
  */
 const guardWitness = Effect.fn(function* (
   applicationId: string,
   witness: string | undefined,
   serverId: string | null,
+  authorizing?: Authorizing,
 ) {
   const live = yield* ApplicationApi.one(applicationId);
   if (markerLabel(live.labelsSwarm) !== witness) {
     return yield* new ApplicationOwnershipChanged({ applicationId });
   }
   yield* onServer(live, serverId);
+  if (authorizing !== undefined) {
+    yield* checkSupported(live, authorizing.unconfigured, authorizing.allowed);
+  }
   return live;
 });
 
@@ -2244,7 +2340,10 @@ const claim = Effect.fn(function* (input: Converge) {
     yield* (yield* Target).assertWritable;
     // Dokploy replaces the whole map, so it is built from the latest read,
     // which must not hold a listed key either.
-    const fresh = yield* guardWitness(live.applicationId, marker, news.serverId ?? null);
+    const fresh = yield* guardWitness(live.applicationId, marker, news.serverId ?? null, {
+      allowed: [refsOf(input.desired)],
+      unconfigured: false,
+    });
     yield* refuseServiceAttempt(fresh);
     yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], fresh.labelsSwarm);
     yield* ApplicationApi.update({
@@ -2323,7 +2422,7 @@ const converge = Effect.fn(function* (input: Converge) {
   // Only an application this resource created and has not deployed yet
   // may still hold the source Dokploy gives a new one, and only until this
   // reconcile writes its own.
-  const unconfigured = !current.adopted && current.rollout === undefined;
+  let unconfigured = !current.adopted && current.rollout === undefined;
   const placement = yield* placementOf(live, news.serverId ?? null, current.nodeId);
   // The row may still hold the refs this resource wrote last, which the
   // source write below clears when the props no longer set them.
@@ -2487,7 +2586,10 @@ const converge = Effect.fn(function* (input: Converge) {
   };
   // Every write and deploy goes out only while the row still carries it.
   let witness = liveMarker;
-  const guard = Effect.suspend(() => guardWitness(applicationId, witness, news.serverId ?? null));
+  const allowed = [ownRefs, ...(current.sourceRefs ?? [])];
+  const guard = Effect.suspend(() =>
+    guardWitness(applicationId, witness, news.serverId ?? null, { allowed, unconfigured }),
+  );
   if (writes || deploying > 0) {
     yield* target.assertWritable;
     // Until this reconcile returns, the state row records the marker, and
@@ -2549,6 +2651,7 @@ const converge = Effect.fn(function* (input: Converge) {
   if (Object.keys(config).length > 0) {
     yield* guard;
     yield* ApplicationApi.update({ applicationId, ...config });
+    if ("sourceType" in config) unconfigured = false;
   }
 
   let ports: ReadonlyArray<ManagedPort> = current.ports;

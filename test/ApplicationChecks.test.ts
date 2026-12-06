@@ -9,6 +9,7 @@ import {
   type RolloutFingerprint,
 } from "../src/Application.ts";
 import { matchesBase } from "../src/internal/WorkloadMarker.ts";
+import { OTHER_SOURCE_COLUMNS } from "./fakeDokploy.ts";
 
 const props: ApplicationProps = {
   environmentId: "e1",
@@ -294,6 +295,10 @@ describe("checkProps", () => {
 });
 
 const supported = {
+  ...OTHER_SOURCE_COLUMNS,
+  customGitBranch: null,
+  customGitBuildPath: null,
+  enableSubmodules: false,
   applicationId: "a1",
   serverId: null,
   sourceType: "docker",
@@ -329,6 +334,20 @@ describe("checkSupported", () => {
   );
 
   it.effect.each([
+    ["an owner", { owner: "someone" }],
+    ["a branch", { branch: "main" }],
+    ["a build path", { buildPath: "/app" }],
+    ["a Git branch", { customGitBranch: "main" }],
+    ["submodules", { enableSubmodules: true }],
+  ] as const)("takes a GitHub row with %s for no new app's source", ([, change]) =>
+    Effect.gen(function* () {
+      const row = { ...supported, sourceType: "github", dockerImage: null, ...change };
+      const error = yield* Effect.flip(checkSupported(row, true));
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", field: "sourceType" });
+    }),
+  );
+
+  it.effect.each([
     ["sourceType", { sourceType: "gitlab" }],
     ["modeSwarm", { modeSwarm: "global" }],
     ["modeSwarm", { modeSwarm: "other" }],
@@ -343,6 +362,7 @@ describe("checkSupported", () => {
     ["customGitUrl", { sourceType: "git", customGitUrl: null }],
     ["customGitSSHKeyId", { customGitSSHKeyId: "k1" }],
     ["buildServerId", { buildServerId: "b1" }],
+    ["gitConnection", { bitbucketId: "bb1" }],
   ] as const)("refuses an app whose %s this provider does not manage", ([field, change]) =>
     Effect.gen(function* () {
       const error = yield* Effect.flip(checkSupported({ ...supported, ...change }, true));
