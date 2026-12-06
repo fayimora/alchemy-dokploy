@@ -146,6 +146,7 @@ export {
   ApplicationOwnedElsewhere,
   ApplicationOwnershipAmbiguous,
   ApplicationOwnershipChanged,
+  ApplicationRemoteCredentialRefused,
   ApplicationRenameUnsupported,
   ApplicationRepairNeedsDeploy,
   ApplicationReplacementRefused,

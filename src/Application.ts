@@ -58,6 +58,7 @@ import {
   type ManagedPort,
 } from "./internal/Ports.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
+import { hostOf, hostRelative } from "./internal/RemoteDestination.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import {
@@ -954,6 +955,47 @@ export class ApplicationConnectionNotConfigured extends Data.TaggedError(
         ? "holds no OAuth tokens yet; complete its OAuth step in the dashboard"
         : "lacks its GitHub App's private key, app id or installation id";
     return `The ${this.provider} connection ${this.id} ${missing}, so nothing was written.`;
+  }
+}
+
+/** Why a credential is not sent from a remote server. */
+export type RemoteCredentialRefusal = "internal-url" | "not-https" | "host-relative";
+
+/**
+ * A Git connection or push registry whose credential Dokploy would send
+ * from a remote server to an address that may reach another listener
+ * there, or in clear. Nothing was written.
+ */
+export class ApplicationRemoteCredentialRefused extends Data.TaggedError(
+  "Dokploy.ApplicationRemoteCredentialRefused",
+)<{
+  /** `undefined` for an application this resource has not created yet. */
+  readonly applicationId: string | undefined;
+  readonly serverId: string;
+  readonly source: "gitea" | "gitlab" | "registry";
+  /** The connection's typed id (`giteaId` or `gitlabId`), or the `registryId`. */
+  readonly id: string;
+  readonly reason: RemoteCredentialRefusal;
+}> {
+  override get message() {
+    const application =
+      this.applicationId === undefined
+        ? "The Dokploy application"
+        : `Dokploy application ${this.applicationId}`;
+    const what =
+      this.source === "registry"
+        ? `push registry ${this.id}`
+        : `${this.source} connection ${this.id}`;
+    const why: Record<RemoteCredentialRefusal, string> = {
+      "internal-url": `the ${what} has an internal URL, which Dokploy clones from on the server too, where it may reach another listener than from the Dokploy server`,
+      "not-https": `the ${what} has a URL that is not https, so the server would send its token unencrypted`,
+      "host-relative": `the ${what} names a host that is loopback, a private or link-local address, a single-label or local name, or no host at all, which may reach another listener from the server than from the Dokploy server`,
+    };
+    const fix =
+      this.source === "registry"
+        ? "Use a registry with a public host name"
+        : "Clear its internal URL and give it an https URL with a public host name";
+    return `${application} on server ${this.serverId} would send a credential from that server, but ${why[this.reason]}. Nothing was written. ${fix}, or leave serverId out.`;
   }
 }
 
@@ -2897,6 +2939,9 @@ const admitSource = Effect.fn(function* (
     if (row === undefined) {
       return yield* new GitProviderApi.GitConnectionNotFound({ provider: repo.type, id });
     }
+    if (serverId !== undefined && serverId !== null && repo.type !== "github") {
+      yield* checkRemoteConnection(applicationId, serverId, repo.type, id);
+    }
     // Dokploy's own readiness flag wants a Gitea refresh token, which a
     // token connection has not, so Gitea is asked to list repositories.
     if (repo.type === "gitea") yield* GitProviderApi.testGitea(id);
@@ -2909,7 +2954,69 @@ const admitSource = Effect.fn(function* (
   if (registry.organizationId !== stamp.organizationId) {
     return yield* new RegistryApi.RegistryNotFound({ registryId: git.registryId });
   }
+  // The server logs in and pushes to the registry's host as it resolves
+  // it there (`getRegistryCommands` in `utils/cluster/upload.ts:117-139`).
+  // An empty URL is Docker Hub.
+  if (serverId !== undefined && serverId !== null && registry.registryUrl !== "") {
+    const host = hostOf(registry.registryUrl);
+    if (host === undefined || hostRelative(host)) {
+      return yield* new ApplicationRemoteCredentialRefused({
+        applicationId,
+        serverId,
+        source: "registry",
+        id: git.registryId,
+        reason: "host-relative",
+      });
+    }
+  }
   return registry;
+});
+
+/**
+ * Fail unless a Gitea or GitLab connection clones from a remote server
+ * where the panel would: Dokploy clones from its internal URL when set,
+ * else its URL, with the token in a header (`cloneGiteaRepository` in
+ * `utils/providers/gitea.ts:172-180`, `getGitlabCloneUrl` in
+ * `utils/providers/gitlab.ts:110-123`), over http unless the URL says
+ * https (Gitea takes a URL with no scheme as https). So the connection
+ * must have no internal URL, and an https URL whose host means the same
+ * machine from anywhere. A GitHub clone always goes to an https URL
+ * (`normalizeGithubUrl` in `utils/providers/github.ts:54-57`).
+ */
+const checkRemoteConnection = Effect.fn(function* (
+  applicationId: string | undefined,
+  serverId: string,
+  source: "gitea" | "gitlab",
+  id: string,
+) {
+  const { url, internalUrl } =
+    source === "gitea"
+      ? yield* Effect.map(GitProviderApi.oneGitea(id), (row) => ({
+          url: row.giteaUrl,
+          internalUrl: row.giteaInternalUrl,
+        }))
+      : yield* Effect.map(GitProviderApi.oneGitLab(id), (row) => ({
+          url: row.gitlabUrl,
+          internalUrl: row.gitlabInternalUrl,
+        }));
+  const host = hostOf(url);
+  const reason: RemoteCredentialRefusal | undefined =
+    (internalUrl ?? "") !== ""
+      ? "internal-url"
+      : (source === "gitea" ? url.startsWith("http://") : !url.startsWith("https://"))
+        ? "not-https"
+        : host === undefined || hostRelative(host)
+          ? "host-relative"
+          : undefined;
+  if (reason !== undefined) {
+    return yield* new ApplicationRemoteCredentialRefused({
+      applicationId,
+      serverId,
+      source,
+      id,
+      reason,
+    });
+  }
 });
 
 /**

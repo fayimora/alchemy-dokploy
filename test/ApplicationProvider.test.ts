@@ -1612,6 +1612,31 @@ const connection = (providerType: string, typed: Record<string, unknown>) => ({
   [providerType]: typed,
 });
 
+/** `gitea.one` for `g1`, with a public https URL and no internal URL, and `change` applied. */
+const giteaOne = (change: Record<string, unknown> = {}) => ({
+  giteaId: "g1",
+  giteaUrl: "https://gitea.invalid",
+  giteaInternalUrl: null,
+  clientId: null,
+  gitProviderId: "gp-gitea",
+  gitProvider: connection("gitea", {}),
+  ...change,
+});
+
+/** `gitlab.one` for `l1`, with a public https URL and no internal URL, and `change` applied. */
+const gitlabOne = (change: Record<string, unknown> = {}) => ({
+  gitlabId: "l1",
+  gitlabUrl: "https://gitlab.invalid",
+  gitlabInternalUrl: null,
+  applicationId: "app",
+  redirectUri: "https://dokploy.invalid/api/providers/gitlab/callback",
+  groupName: null,
+  accessToken: "set",
+  gitProviderId: "gp-gitlab",
+  gitProvider: connection("gitlab", {}),
+  ...change,
+});
+
 /** What the sources' admission reads: one key, one registry and a connection of each type. */
 const sourceRoutes = (change: Record<string, Route> = {}): Record<string, Route> => ({
   "settings.getWebServerSettings": ok({ id: "instance-1", buildsConcurrency: 1 }),
@@ -1634,6 +1659,8 @@ const sourceRoutes = (change: Record<string, Route> = {}): Record<string, Route>
     }),
   ]),
   "gitea.testConnection": ok("Found 1 repositories"),
+  "gitea.one": ok(giteaOne()),
+  "gitlab.one": ok(gitlabOne()),
   "registry.one": ok({
     registryId: "r1",
     registryName: "alchemy-test-r1",
@@ -4096,6 +4123,132 @@ describe("Application on a remote server", () => {
       // Dokploy host's Swarm is never asked.
       expect(fake.misplaced).toEqual([]);
       expect(fake.calls["swarm.getNodes"]).toBeUndefined();
+    }),
+  );
+
+  const giteaSource = {
+    type: "gitea",
+    giteaId: "g1",
+    owner: "alchemy-test",
+    repository: "repo",
+    branch: "main",
+    build: { type: "dockerfile" },
+  } as const;
+  const gitlabSource = {
+    type: "gitlab",
+    gitlabId: "l1",
+    projectId: 7,
+    pathNamespace: "o/r",
+    owner: "o",
+    repository: "r",
+    branch: "main",
+    build: { type: "dockerfile" },
+  } as const;
+  const pushing = {
+    ...gitProps,
+    source: { ...(gitProps.source as ApplicationGitSource), push: { registryId: "r1" } },
+  };
+  const registry = (registryUrl: string) => {
+    const row = sourceRoutes()["registry.one"] as { body: object };
+    return { "registry.one": ok({ ...row.body, registryUrl }) };
+  };
+
+  it.live("builds a Gitea source on the server through a public https connection", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({ serverId: SERVER }, sourceRoutes(), undefined, undefined, SERVER);
+      const result = yield* reconcile(
+        { ...remoteOutput, serviceId: SERVICE_ID },
+        { ...remoteProps, source: giteaSource, ...quickly },
+      ).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+      expect(fake.calls["gitea.one"]).toBe(1);
+      expect(result.source).toMatchObject({ type: "gitea", giteaId: "g1" });
+    }),
+  );
+
+  it.live.each([
+    [
+      "a Gitea connection with an internal URL",
+      giteaSource,
+      { "gitea.one": ok(giteaOne({ giteaInternalUrl: "http://gitea:3000" })) },
+      { source: "gitea", id: "g1", reason: "internal-url" },
+    ],
+    [
+      "a Gitea connection over http",
+      giteaSource,
+      { "gitea.one": ok(giteaOne({ giteaUrl: "http://gitea.invalid" })) },
+      { source: "gitea", id: "g1", reason: "not-https" },
+    ],
+    [
+      "a Gitea connection on a private address",
+      giteaSource,
+      { "gitea.one": ok(giteaOne({ giteaUrl: "https://10.0.0.5:3000" })) },
+      { source: "gitea", id: "g1", reason: "host-relative" },
+    ],
+    [
+      "a GitLab connection with an internal URL",
+      gitlabSource,
+      { "gitlab.one": ok(gitlabOne({ gitlabInternalUrl: "http://127.0.0.1:8929" })) },
+      { source: "gitlab", id: "l1", reason: "internal-url" },
+    ],
+    [
+      "a GitLab connection with no scheme, which Dokploy clones over http",
+      gitlabSource,
+      { "gitlab.one": ok(gitlabOne({ gitlabUrl: "gitlab.invalid" })) },
+      { source: "gitlab", id: "l1", reason: "not-https" },
+    ],
+    [
+      "a push registry on loopback",
+      pushing.source,
+      registry("127.0.0.1:30081"),
+      { source: "registry", id: "r1", reason: "host-relative" },
+    ],
+    [
+      "a push registry with a single-label name",
+      pushing.source,
+      registry("registry:5000"),
+      { source: "registry", id: "r1", reason: "host-relative" },
+    ],
+  ] as const)("refuses %s on the server, writing nothing", ([, source, change, refusal]) =>
+    Effect.gen(function* () {
+      const fake = gitDokploy(
+        { serverId: SERVER },
+        sourceRoutes(change),
+        undefined,
+        undefined,
+        SERVER,
+      );
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...remoteOutput, serviceId: SERVICE_ID },
+          { ...remoteProps, source, ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationRemoteCredentialRefused",
+        applicationId: "a1",
+        serverId: SERVER,
+        ...refusal,
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("creates no app on the server for a push registry on loopback", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ serverId: SERVER }), remoteDaemon(), {
+        ...emptyEnvironment,
+        ...sourceRoutes(),
+      });
+      const error = yield* Effect.flip(
+        reconcile(undefined, { ...pushing, serverId: SERVER }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationRemoteCredentialRefused",
+        applicationId: undefined,
+        source: "registry",
+      });
+      expect(written(fake.calls)).toEqual({});
     }),
   );
 
