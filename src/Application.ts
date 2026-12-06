@@ -2376,6 +2376,9 @@ const claim = Effect.fn(function* (input: Converge) {
   } else if (live.sourceType === "git") {
     yield* checkGitHost(live.applicationId, placement);
   }
+  if (input.desired.git !== undefined && placement._tag === "Server") {
+    yield* checkRemoteDestination(live.applicationId, input.desired.git, placement.serverId);
+  }
   yield* checkMountedPlacement(live, input.desired.swarm.placement, service);
   // Another declaration may have claimed the same application in this
   // deploy since the plan offered it to both.
@@ -2966,23 +2969,61 @@ const admitSource = Effect.fn(function* (
   if (registry.organizationId !== stamp.organizationId) {
     return yield* new RegistryApi.RegistryNotFound({ registryId: git.registryId });
   }
-  // The server logs in and pushes to the registry's host as it resolves
-  // it there (`getRegistryCommands` in `utils/cluster/upload.ts:117-139`).
-  // An empty URL is Docker Hub.
-  if (serverId !== undefined && serverId !== null && registry.registryUrl !== "") {
-    const host = hostOf(registry.registryUrl);
-    if (host === undefined || hostRelative(host)) {
-      return yield* new ApplicationRemoteCredentialRefused({
-        applicationId,
-        serverId,
-        source: "registry",
-        id: git.registryId,
-        reason: "host-relative",
-      });
-    }
+  if (serverId !== undefined && serverId !== null) {
+    yield* checkRemoteRegistry(applicationId, serverId, git.registryId, registry.registryUrl);
   }
   return registry;
 });
+
+/**
+ * Fail unless a Git source's connection and push registry are reached
+ * from `serverId` where the panel would reach them, as
+ * {@link admitSource} checks them before a create or a write. A claim
+ * writes only the label, but a claimed application builds there next.
+ */
+const checkRemoteDestination = Effect.fn(function* (
+  applicationId: string,
+  git: DesiredGit,
+  serverId: string,
+) {
+  const { repo } = git;
+  if (repo.type === "gitea")
+    yield* checkRemoteConnection(applicationId, serverId, "gitea", repo.giteaId);
+  if (repo.type === "gitlab") {
+    yield* checkRemoteConnection(applicationId, serverId, "gitlab", repo.gitlabId);
+  }
+  if (git.registryId !== null) {
+    const registry = yield* RegistryApi.one(git.registryId);
+    yield* checkRemoteRegistry(applicationId, serverId, git.registryId, registry.registryUrl);
+  }
+});
+
+/**
+ * Fail unless the server reaches the push registry at `registryUrl` where
+ * the panel would: the server logs in and pushes to the registry's host
+ * as it resolves it there (`getRegistryCommands` in
+ * `utils/cluster/upload.ts:117-139`). An empty URL is Docker Hub.
+ */
+const checkRemoteRegistry = (
+  applicationId: string | undefined,
+  serverId: string,
+  registryId: string,
+  registryUrl: string,
+) => {
+  if (registryUrl === "") return Effect.void;
+  const host = hostOf(registryUrl);
+  return host === undefined || hostRelative(host)
+    ? Effect.fail(
+        new ApplicationRemoteCredentialRefused({
+          applicationId,
+          serverId,
+          source: "registry",
+          id: registryId,
+          reason: "host-relative",
+        }),
+      )
+    : Effect.void;
+};
 
 /**
  * Fail unless a Gitea or GitLab connection clones from a remote server

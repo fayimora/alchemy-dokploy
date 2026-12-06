@@ -4330,6 +4330,42 @@ describe("Application on a remote server", () => {
     }),
   );
 
+  it.effect.each([
+    [
+      "a Gitea connection with an internal URL",
+      giteaSource,
+      { "gitea.one": ok(giteaOne({ giteaInternalUrl: "https://forge.internal" })) },
+      { source: "gitea", id: "g1", reason: "internal-url" },
+    ],
+    [
+      "a push registry on loopback",
+      pushing.source,
+      {},
+      { source: "registry", id: "r1", reason: "host-relative" },
+    ],
+  ] as const)("claims nothing on the server for %s", ([, source, change, refusal]) =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(
+        detail({ serverId: SERVER, ports: [], labelsSwarm: null }),
+        remoteDaemon(),
+        { "patch.byEntityId": ok([]), ...sourceRoutes(change) },
+      );
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...candidate, serverId: SERVER },
+          { ...remoteProps, ports: undefined, applicationId: "a1", source },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationRemoteCredentialRefused",
+        applicationId: "a1",
+        serverId: SERVER,
+        ...refusal,
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
   it.live("creates a Git app on the server, reading no Docker of the Dokploy host", () =>
     Effect.gen(function* () {
       // The row takes every update.
