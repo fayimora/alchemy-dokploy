@@ -152,11 +152,25 @@ export const rows = () =>
  * or the API key may not see it (`R/server.ts` `one`,
  * `P/services/server.ts` `findServerById`, `server.one.after-remove.json`).
  */
-export const one = (serverId: string) =>
+export const one = (serverId: string) => readServer(serverId, ServerRow);
+
+/**
+ * How many deploys Dokploy's queue runs at once on the server. The queue
+ * keeps one partition per server, sized by this column of its row
+ * (`queues/concurrency.ts:14-27`, Dokploy v0.31.4), and an application's
+ * deploy job goes to the partition of its `serverId`
+ * (`routers/application.ts:472-473`). Fixture: `deps-a/server/server.one.json`.
+ */
+export const buildsConcurrency = (serverId: string) =>
+  readServer(serverId, Schema.Struct({ buildsConcurrency: Schema.Number })).pipe(
+    Effect.map((row) => row.buildsConcurrency),
+  );
+
+const readServer = <A>(serverId: string, schema: Schema.Decoder<A>) =>
   Dokploy.server.getServer({ serverId }).pipe(
     query(
       "server.one",
-      ServerRow,
+      schema,
       whenNotFound(/^Server not found$/, () => new ServerNotFound({ serverId })),
       (failure) =>
         failure._tag === "Unauthorized" &&
