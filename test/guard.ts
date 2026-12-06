@@ -233,6 +233,38 @@ export const assertRemoteRecord = async (input: RemoteCheckInput): Promise<Remot
  * server in the recorded organization at the recorded address, and the
  * server's Swarm must list the recorded node.
  */
+/**
+ * The Docker volume the remote test server always holds, made by
+ * `infra/remote-up.sh` and never removed. Dokploy answers a volume listing
+ * it cannot get from the server with an empty list, so a listing of that
+ * server counts as answered only when it names this volume.
+ */
+export const REMOTE_VOLUME_WITNESS = "alchemy-test-volume-witness";
+
+/**
+ * Check the remote test server as {@link assertRemoteTarget} does, then
+ * that Dokploy's listing of its Docker volumes names
+ * {@link REMOTE_VOLUME_WITNESS}: without it, no cleanup could show a
+ * volume there gone.
+ */
+export const assertRemoteWitness = async (input: RemoteCheckInput): Promise<RegisteredRemote> => {
+  const remote = await assertRemoteTarget(input);
+  const query = `serverId=${encodeURIComponent(remote.serverId)}`;
+  const volumes = await getJson(
+    `${remote.origin}/api/dockerVolume.getVolumes?${query}`,
+    input.apiKey ?? "",
+  );
+  if (
+    !Array.isArray(volumes) ||
+    !volumes.some((volume) => field(volume, "Name") === REMOTE_VOLUME_WITNESS)
+  ) {
+    return refuseRemote(
+      `Dokploy's listing of the server's Docker volumes does not name ${REMOTE_VOLUME_WITNESS}, which the cleanup needs to tell an answered listing from a failed one. Run infra/remote-up.sh to create it.`,
+    );
+  }
+  return remote;
+};
+
 export const assertRemoteTarget = async (input: RemoteCheckInput): Promise<RegisteredRemote> => {
   const remote = await assertRemoteRecord(input);
   const { origin } = remote;

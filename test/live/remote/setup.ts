@@ -1,12 +1,13 @@
-import { assertRemoteTarget, readRemoteRecord, TestTargetRefused } from "../../guard.ts";
+import { assertRemoteWitness, readRemoteRecord, TestTargetRefused } from "../../guard.ts";
 
 /**
  * Runs once before any remote test file. It refuses the run unless the panel
- * passes the live guard and the remote test server is the recorded one, and
- * prints the server's age, since it is billed until it is deleted.
+ * passes the live guard, the remote test server is the recorded one and its
+ * volume listing names the volume witness, and prints the server's age,
+ * since it is billed until it is deleted.
  */
 export default async function setup(): Promise<void> {
-  const remote = await assertRemoteTarget({
+  const remote = await assertRemoteWitness({
     url: process.env.DOKPLOY_URL,
     apiKey: process.env.DOKPLOY_API_KEY,
   });

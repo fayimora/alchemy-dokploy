@@ -4,7 +4,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
-import { assertRemoteTarget, type RemoteRecord } from "./guard.ts";
+import {
+  assertRemoteTarget,
+  assertRemoteWitness,
+  REMOTE_VOLUME_WITNESS,
+  type RemoteRecord,
+} from "./guard.ts";
 
 const FAKE_KEY = "alchemy-test-remote-guard-key";
 const MARKER = "alchemy-dokploy-test-remote-guard";
@@ -79,6 +84,29 @@ afterAll(async () => {
 beforeEach(() => {
   answers = fakePanel();
   asked = [];
+});
+
+describe("assertRemoteWitness", () => {
+  const witnessed = () =>
+    assertRemoteWitness({ url: origin, apiKey: FAKE_KEY, ...paths(remote()) }).then(
+      () => "accepted",
+      (error: unknown) => {
+        expect(error).toMatchObject({ _tag: "TestTargetRefused" });
+        return (error as Error).message;
+      },
+    );
+
+  it("accepts a server whose volume listing names the witness", async () => {
+    answers["dockerVolume.getVolumes"] = [{ Name: "other" }, { Name: REMOTE_VOLUME_WITNESS }];
+    expect(await witnessed()).toBe("accepted");
+  });
+
+  it("refuses a listing without the witness, as Dokploy answers a failed one", async () => {
+    for (const listing of [[], [{ Name: "other" }]]) {
+      answers["dockerVolume.getVolumes"] = listing;
+      expect(await witnessed()).toContain("infra/remote-up.sh");
+    }
+  });
 });
 
 describe("assertRemoteTarget", () => {
