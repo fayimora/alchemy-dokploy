@@ -2001,6 +2001,33 @@ describe("the sweep of a Compose on a server", () => {
     }),
   );
 
+  it.live("removes a Compose its create recorded beside an earlier sweep's record of no node", () =>
+    Effect.gen(function* () {
+      // As an earlier sweep wrote it: unflagged, as its name shows, or
+      // flagged, read before the create's ledger; on its server or another.
+      for (const [name, discovery, serverId] of [
+        ["sweep-1700000000000-1234", false, SERVER],
+        ["0-sweep", true, SERVER],
+        ["sweep-1700000000000-1234", false, null],
+      ] as const) {
+        const fake = fakeInstance();
+        placed(fake);
+        const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+        recordCreated(dir);
+        createLedger(dir, name, target, { discovery }).add({
+          composes: [{ composeId: "c1", appName: COMPOSE_NAME, environmentId: "e1", serverId }],
+        });
+        if (serverId === null) {
+          expect(yield* refused(fake, dir)).toMatchObject({ _tag: "RecordsConflict", row: "c1" });
+          continue;
+        }
+        const plan = yield* run(fake, planSweep([{ projectId: "p1" }], remote, { dir, target }));
+        yield* run(fake, sweepWorkloads(plan, { dir, target }));
+        expect(fake.count("compose.delete")).toBe(1);
+      }
+    }),
+  );
+
   it.live("deletes nothing of a Compose with a dependent but the domains its create recorded", () =>
     Effect.gen(function* () {
       for (const foreign of [true, false]) {

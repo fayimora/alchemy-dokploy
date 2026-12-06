@@ -735,25 +735,39 @@ export const composeCreateRecords = (dir: string, target: LedgerTarget) =>
  * database the whole entry: its node, its own service using its volume
  * and the jobs recorded with it. Two ledgers that record a row on
  * different servers or nodes, or a database with any field different,
- * fail with {@link RecordsConflict}. A ledger that cannot be read is left
- * to {@link cleanLedgersIn}, which fails on it.
+ * fail with {@link RecordsConflict}. A Compose entry with no node in a
+ * ledger the sweep wrote ({@link sweptLedger}), as an earlier revision of
+ * the sweep wrote them, says nothing of its node, so it conflicts with
+ * no record's node, and a record with a node stands for the row. A
+ * ledger that cannot be read is left to {@link cleanLedgersIn}, which
+ * fails on it.
  */
 export const recordedPlacements = (dir: string, target: LedgerTarget) =>
   Effect.gen(function* () {
     const recorded = new Map<string, RecordedRow>();
+    // The rows recorded so far only by a sweep's Compose entry with no node.
+    const nodeUnsaid = new Set<string>();
     for (const path of ledgerPaths(dir)) {
       const ledger = yield* Effect.option(readLedger(path));
       if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
       const { applications, databases, composes } = ledger.value;
-      for (const [id, serverId, nodeId, database] of [
+      const swept = sweptLedger(path, ledger.value);
+      for (const [id, serverId, nodeId, database, silent] of [
         ...applications.map(
-          (entry) => [entry.applicationId, entry.serverId, entry.nodeId, undefined] as const,
+          (entry) => [entry.applicationId, entry.serverId, entry.nodeId, undefined, false] as const,
         ),
         ...databases.map(
-          (entry) => [entry.databaseId, entry.serverId, entry.nodeId, entry] as const,
+          (entry) => [entry.databaseId, entry.serverId, entry.nodeId, entry, false] as const,
         ),
         ...composes.map(
-          (entry) => [entry.composeId, entry.serverId, entry.nodeId, undefined] as const,
+          (entry) =>
+            [
+              entry.composeId,
+              entry.serverId,
+              entry.nodeId,
+              undefined,
+              swept && entry.nodeId === undefined,
+            ] as const,
         ),
       ]) {
         const row: RecordedRow = {
@@ -766,14 +780,17 @@ export const recordedPlacements = (dir: string, target: LedgerTarget) =>
         if (
           known !== undefined &&
           (known.serverId !== row.serverId ||
-            known.nodeId !== row.nodeId ||
+            (known.nodeId !== row.nodeId && !silent && !nodeUnsaid.has(id)) ||
             (known.database === undefined) !== (row.database === undefined) ||
             (known.database !== undefined &&
               databaseIdentity(known.database) !== databaseIdentity(row.database!)))
         ) {
           return yield* new RecordsConflict({ row: id, paths: [known.path, path] });
         }
+        if (known !== undefined && silent) continue;
         recorded.set(id, row);
+        if (silent) nodeUnsaid.add(id);
+        else nodeUnsaid.delete(id);
       }
     }
     yield* refuseDuplicatePermissions(dir, target);
