@@ -626,6 +626,17 @@ export class ComposeContainersLeft extends Data.TaggedError("Dokploy.ComposeCont
   /** The Swarm node of `serverId` state records. */
   readonly nodeId?: string;
 }> {
+  /**
+   * @deprecated Use `survivors`, the only containers the message advises
+   * removing. Short ids of `survivors` then `ambiguous`, every container
+   * that kept the project from being shown gone, for diagnostics only. It
+   * conveys no authority to remove any of them: an ambiguous one may be
+   * another workload's.
+   */
+  get containerIds(): ReadonlyArray<string> {
+    return [...this.survivors.map((id) => id.slice(0, 12)), ...this.ambiguous];
+  }
+
   override get message() {
     const where =
       this.serverId === undefined
