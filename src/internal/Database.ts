@@ -954,7 +954,20 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       { ...rollout, externalPort: current.rollout?.externalPort ?? null },
       current.rollout,
     );
-  const deploying = deploysOther || writesPort || !sameRollout(rollout, current.rollout);
+  // With the port left out, a port changed in the dashboard that the
+  // service already publishes, its update completed and a task of its
+  // current version running, needs no rollout of its own: state records
+  // it as published.
+  const refreshesPort =
+    desired.externalPort === undefined &&
+    !deploysOther &&
+    !writesPort &&
+    service !== undefined &&
+    port !== current.rollout?.externalPort &&
+    publishedTcp(engine, service) === port &&
+    (yield* runsCurrentGeneration(live.appName, service, placement));
+  const deploying =
+    deploysOther || writesPort || (!refreshesPort && !sameRollout(rollout, current.rollout));
   // A service made again publishes the port the row stores, which a plain
   // deploy would publish without checking that it is free. It goes through
   // `saveExternalPort`, which refuses a port another container publishes
@@ -1215,7 +1228,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     passwordRevision: sameSecret(after.databasePassword, desired.password)
       ? passwordRevision
       : undefined,
-    rollout: deployed === undefined ? current.rollout : rollout,
+    rollout: deployed === undefined && !refreshesPort ? current.rollout : rollout,
     rolloutPending: undefined,
   });
   // The port reported is the one the service publishes: the one the

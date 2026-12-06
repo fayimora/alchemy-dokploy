@@ -370,9 +370,27 @@ describe("Postgres on a remote server", () => {
           row.externalPort = null;
           fake.deploy(row);
           expect((yield* stack.plan(declare({ serverId }))).resources.Db?.action).toBe("update");
-          // The port is recorded as the service publishes it, and not opened again.
-          expect((yield* stack.deploy(declare({ serverId }))).externalPort).toBeNull();
+          // The port is recorded as the service publishes it, and not opened
+          // again, with no rollout: the service runs what the row asks for.
+          const count = fake.writes().length;
+          const after = yield* stack.deploy(declare({ serverId }));
+          expect(after.externalPort).toBeNull();
+          expect(after.rollout).toMatchObject({ externalPort: null });
+          expect(writesSince(count)).toEqual([]);
           expect(fake.services.get(db.appName)!.inspect.Spec.EndpointSpec.Ports).toHaveLength(0);
+          expect((yield* stack.plan(declare({ serverId }))).resources.Db?.action).toBe("noop");
+          // A port opened in the dashboard is recorded the same way.
+          row.externalPort = 33083;
+          fake.deploy(row);
+          expect((yield* stack.deploy(declare({ serverId }))).externalPort).toBe(33083);
+          expect(writesSince(count)).toEqual([]);
+          expect((yield* stack.plan(declare({ serverId }))).resources.Db?.action).toBe("noop");
+          // One the service still rolls out is deployed and verified instead.
+          row.externalPort = null;
+          fake.deploy(row);
+          fake.startLater(db.appName);
+          expect((yield* timed(stack.deploy(declare({ serverId })))).externalPort).toBeNull();
+          expect(writesSince(count)).toEqual(["postgres.deploy"]);
           yield* stack.destroy();
         }
       }),
