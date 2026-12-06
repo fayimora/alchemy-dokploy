@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { unzipFiles } from "alchemy/Util/zip";
 import { Data, Duration, Effect, Option, Schedule, Schema } from "effect";
@@ -619,7 +619,52 @@ export const recordedPlacements = (dir: string, target: LedgerTarget) =>
         recorded.set(id, row);
       }
     }
+    yield* refuseDuplicatePermissions(dir, target);
     return recorded;
+  });
+
+/** Whether a database entry still grants its volume's one remove. */
+const grantsVolumeRemove = (entry: LedgerDatabase) =>
+  entry.volumeUser !== undefined && entry.volumeRemoveSent !== true;
+
+/**
+ * Two database entries in the ledgers of `target` in `dir`, in one ledger
+ * or two, identical or not, each grant the one remove of the same volume.
+ * A volume's remove is sent once, and each entry could send it, so none
+ * is used and every entry is kept.
+ */
+export class VolumePermissionDuplicated extends Data.TaggedError("VolumePermissionDuplicated")<{
+  readonly volume: string;
+  readonly serverId: string | null;
+  readonly paths: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `The fixture ledger entries in ${[...new Set(this.paths)].join(" and ")} each grant the one remove of the volume ${this.volume} on ${where(this.serverId)}. A volume's remove is sent once, so nothing was removed and every entry is kept. Check the volume, remove it by hand if it is a leftover, then delete the duplicate entries.`;
+  }
+}
+
+/**
+ * Fail with {@link VolumePermissionDuplicated} when two database entries
+ * in the readable ledgers of `target` in `dir` grant the remove of one
+ * volume on one Docker, or, given `path`, when one of them is in that
+ * ledger.
+ */
+const refuseDuplicatePermissions = (dir: string, target: LedgerTarget, path?: string) =>
+  Effect.gen(function* () {
+    const holders = new Map<string, Array<string>>();
+    for (const at of ledgerPaths(dir)) {
+      const ledger = yield* Effect.option(readLedger(at));
+      if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
+      for (const entry of ledger.value.databases.filter(grantsVolumeRemove)) {
+        const key = JSON.stringify([entry.serverId ?? null, entry.volume]);
+        holders.set(key, [...(holders.get(key) ?? []), at]);
+      }
+    }
+    for (const [key, paths] of holders) {
+      if (paths.length < 2 || (path !== undefined && !paths.includes(path))) continue;
+      const [serverId, volume] = JSON.parse(key) as [string | null, string];
+      return yield* new VolumePermissionDuplicated({ volume, serverId, paths });
+    }
   });
 
 const sameTarget = (a: LedgerTarget, b: LedgerTarget) =>
@@ -1259,6 +1304,45 @@ export class VolumeLeft extends Data.TaggedError("VolumeLeft")<{
   }
 }
 
+/**
+ * No container listing showed every container of a test database's Swarm
+ * service gone within a minute after the service was, and Docker refuses
+ * to remove a volume in use, so the volume's one remove was not sent. Its
+ * record and permission are kept.
+ */
+export class VolumeStillUsed extends Data.TaggedError("VolumeStillUsed")<{
+  readonly databaseId: string;
+  readonly volume: string;
+  readonly appName: string;
+  readonly serverId: string | null;
+}> {
+  override get message() {
+    return `No container listing on ${where(this.serverId)} showed every container of the service ${this.appName} of test database ${this.databaseId} gone within a minute, so the remove of its volume ${this.volume}, which is sent only once, was not sent. Its record is kept; run the cleanup again once the containers are gone.`;
+  }
+}
+
+/** How many times in all the containers of a removed database's service are listed, a second apart. */
+const CONTAINERS_GONE_TRIES = 60;
+
+/**
+ * Whether no container of the Swarm service `appName` is left on
+ * `placement`: the full container listing, which must show that Docker
+ * was read (`DockerApi.listingWitnessed`), holds none named
+ * `<appName>.<slot>.<task id>`. On a server it is read between two reads
+ * of the recorded node.
+ */
+const serviceContainersGone = (appName: string, placement: DockerApi.Placement) => {
+  const reads = Effect.map(
+    DockerApi.serverContainers(placement),
+    (listed) =>
+      DockerApi.listingWitnessed(placement, listed) &&
+      !listed.some((container) => container.name.startsWith(`${appName}.`)),
+  );
+  return placement._tag === "Local"
+    ? reads
+    : Effect.map(DockerApi.bracketed(placement, reads), (gone) => gone === true);
+};
+
 /** The volume witness of the remote test server was about to be removed. Nothing was sent. */
 export class WitnessRemoveRefused extends Data.TaggedError("WitnessRemoveRefused")<{
   readonly databaseId: string;
@@ -1281,11 +1365,14 @@ export class WitnessRemoveRefused extends Data.TaggedError("WitnessRemoveRefused
  * {@link VolumeOwnerUnrecorded}. That permission is used once: `journal`
  * drops it before the remove is sent, so a later cleanup only reads
  * whether the volume is gone and never removes a volume of that name
- * again. Docker refuses the remove until the service's last container is
- * gone, so it is retried for a minute, each try after the recorded node
- * is checked again. A volume list read again afterwards must not show it,
- * or it fails with {@link VolumeLeft}. {@link VOLUME_WITNESS} is never
- * removed. Its service and volume are read where `placement` says the
+ * again. Docker refuses the remove while a container uses the volume, so
+ * it waits up to a minute for the service's last container to be shown
+ * gone ({@link VolumeStillUsed} otherwise, the permission kept), checks
+ * the recorded node, and sends the remove once, with no retry by this
+ * code or the client: after a remove whose answer was lost, a new volume
+ * may already have the name. Whatever the answer, a volume list read
+ * afterwards decides, and one that still shows it fails with
+ * {@link VolumeLeft}. {@link VOLUME_WITNESS} is never removed. Its service and volume are read where `placement` says the
  * database ran, pinned to its recorded node.
  */
 const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement, journal: Journal) =>
@@ -1325,20 +1412,26 @@ const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement, jou
         ...(entry.volumeRemoveSent === true ? { removeSent: true } : {}),
       });
     }
-    yield* journal.consume(entry.databaseId);
-    yield* nodeStill(placement).pipe(
-      Effect.andThen(
-        Dokploy.dockerVolume.removeDockerVolume({
-          volumeName: entry.volume,
-          ...DockerApi.serverField(placement),
-        }),
+    yield* serviceContainersGone(entry.appName, placement).pipe(
+      Effect.flatMap((gone) => (gone ? Effect.void : Effect.fail("used" as const))),
+      Effect.retry({ schedule: Schedule.spaced("1 second"), times: CONTAINERS_GONE_TRIES - 1 }),
+      Effect.mapError((error) =>
+        error === "used"
+          ? new VolumeStillUsed({
+              databaseId: entry.databaseId,
+              volume: entry.volume,
+              appName: entry.appName,
+              serverId: serverOf(placement),
+            })
+          : error,
       ),
-      Effect.retry({
-        schedule: Schedule.spaced("1 second"),
-        times: 60,
-        while: (error) => !(error instanceof RemoteNodeUnverified),
-      }),
     );
+    yield* nodeStill(placement);
+    yield* journal.consume(entry.databaseId);
+    // Sent once: its answer only says whether to look, and the list decides.
+    yield* Dokploy.dockerVolume
+      .removeDockerVolume({ volumeName: entry.volume, ...DockerApi.serverField(placement) })
+      .pipe(Dokploy.Retry.none, Effect.ignore);
     if ((yield* volumeNames(placement)).has(entry.volume)) {
       return yield* new VolumeLeft({
         databaseId: entry.databaseId,
@@ -1938,6 +2031,8 @@ const describeFailure = (error: unknown) =>
   error instanceof RowMoved ||
   error instanceof RemoteVolumeListUnwitnessed ||
   error instanceof RecordsConflict ||
+  error instanceof VolumePermissionDuplicated ||
+  error instanceof VolumeStillUsed ||
   error instanceof DependentsRemain ||
   error instanceof VolumeLeft ||
   error instanceof WitnessRemoveRefused ||
@@ -1988,6 +2083,9 @@ export const cleanLedgerFor = (
     if (!sameTarget(ledger.target, target)) {
       return yield* Effect.fail("AnotherTarget" as const);
     }
+    // Another entry that could spend one of this ledger's volume
+    // permissions keeps them all.
+    yield* refuseDuplicatePermissions(dirname(path), target, path);
     const placed = <A, E, R>(
       entries: ReadonlyArray<A>,
       id: (entry: A) => string,

@@ -239,6 +239,8 @@ const fakeInstance = () => {
     onRead: (_procedure: string) => {},
     /** The volume backups of each database, by its id. */
     volumeBackups: new Map<string, Array<string>>(),
+    /** Run once Docker removed a volume, before Dokploy answers; its reply replaces the answer. */
+    afterVolumeRemove: undefined as ((volume: string) => Reply | undefined) | undefined,
   };
   const volumesOf = (serverId: string | null | undefined) =>
     serverId === null || serverId === undefined
@@ -328,7 +330,7 @@ const fakeInstance = () => {
       const left = volumesOf(body.serverId).filter((volume) => volume.Name !== body.volumeName);
       if (body.serverId === undefined) state.volumes = left;
       else state.serverVolumes.set(body.serverId, left);
-      return ok(null);
+      return state.afterVolumeRemove?.(body.volumeName) ?? ok(null);
     },
     "cluster.getNodes": (_body, url) => {
       const serverId = url.searchParams.get("serverId");
@@ -2026,6 +2028,48 @@ describe("the checks before a test database's remove", () => {
       }),
   );
 
+  it.live("sends a volume remove once, and keeps the record when its answer is lost", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withDatabaseService(fake);
+      // Docker removed the volume, a new owner took the name, and the
+      // answer was lost on the way back.
+      fake.state.afterVolumeRemove = (volume) => {
+        fake.state.afterVolumeRemove = undefined;
+        fake.state.volumes.push({ Name: volume });
+        return { status: 502, body: "lost upstream response" };
+      };
+      const { path } = ledgerOf();
+      const error = yield* Effect.flip(advancing(run(fake, cleanLedgerFor(path, target))));
+      expect(error.message).toContain("still listed after its remove was sent");
+      expect(fake.count("dockerVolume.removeVolume")).toBe(1);
+      expect(fake.state.volumes).toContainEqual({ Name: `${DB_NAME}-data` });
+      const kept = JSON.parse(readFileSync(path, "utf8")).databases[0];
+      expect(kept.volumeRemoveSent).toBe(true);
+      expect(kept.volumeUser).toBeUndefined();
+    }),
+  );
+
+  it.live("sends no volume remove while a container of the service is listed", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withDatabaseService(fake);
+      fake.state.containers.get(null)!.push({
+        containerId: "c1c1c1c1c1c1",
+        name: `${DB_NAME}.1.abcdefghijklmnopqrstuvwxy`,
+        state: "exited",
+      });
+      const { path } = ledgerOf();
+      const error = yield* Effect.flip(advancing(run(fake, cleanLedgerFor(path, target))));
+      expect(error.message).toContain("which is sent only once, was not sent");
+      expect(fake.count("postgres.remove")).toBe(1);
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+      const kept = JSON.parse(readFileSync(path, "utf8")).databases[0];
+      expect(kept.volumeUser).toBe(DB_SERVICE);
+      expect(kept.volumeRemoveSent).toBeUndefined();
+    }),
+  );
+
   it.live("never removes the volume witness", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();
@@ -2082,6 +2126,36 @@ describe("the checks before a test database's remove", () => {
       const entry = JSON.parse(readFileSync(path, "utf8")).databases[0];
       expect(entry.volumeUser).toBeUndefined();
       expect(entry.volumeRemoveSent).toBe(true);
+    }),
+  );
+
+  it.live("uses no volume permission two ledger entries grant, identical or not", () =>
+    Effect.gen(function* () {
+      for (const second of [database, { ...database, backupIds: ["backup-1"] }]) {
+        const fake = fakeInstance();
+        fake.state.rows.clear();
+        withDatabaseService(fake);
+        const dir = sweepDir();
+        const prior = createLedger(dir, "prior", target);
+        prior.add({ databases: [database] });
+        const recovery = createLedger(dir, "recovery", target);
+        recovery.add({ databases: [second] });
+        if (second === database) {
+          const error = yield* Effect.flip(
+            run(fake, planSweep(projects, NO_REMOTE, { dir, target })),
+          );
+          expect(error).toMatchObject({
+            _tag: "VolumePermissionDuplicated",
+            volume: database.volume,
+            paths: [prior.path, recovery.path],
+          });
+        }
+        const error = yield* Effect.flip(run(fake, cleanLedgersIn(dir, target)));
+        expect(error.message).toContain("each grant the one remove of the volume");
+        expect(fake.count("postgres.remove")).toBe(0);
+        expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+        expect(readdirSync(dir)).toHaveLength(2);
+      }
     }),
   );
 

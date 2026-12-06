@@ -402,6 +402,7 @@ export const sweepWorkloads = (
           RemoteVolumeListUnwitnessed: (error) => kept(error.message),
           DependentsRemain: (error) => kept(error.message),
           VolumeLeft: (error) => kept(error.message),
+          VolumeStillUsed: (error) => kept(error.message),
           RemoteNodeUnverified: (error) => kept(error.message),
           VolumeOwnerUnrecorded: (error) => kept(error.message),
         }),
