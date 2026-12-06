@@ -47,8 +47,9 @@ export class DatabaseNotFound extends Data.TaggedError("Dokploy.DatabaseNotFound
 }
 
 /**
- * Something else on the Dokploy server publishes the port, so Dokploy
- * refused to publish it for the database. It refuses before it writes or
+ * Something else publishes the host port on the machine the database runs
+ * on, the Dokploy server or its remote server, so Dokploy refused to
+ * publish it for the database. It refuses before it writes or
  * deploys anything.
  */
 export class DatabaseExternalPortInUse extends Data.TaggedError(
@@ -59,7 +60,7 @@ export class DatabaseExternalPortInUse extends Data.TaggedError(
   readonly port: number;
 }> {
   override get message() {
-    return `Port ${this.port} is already in use on the Dokploy server, so ${this.engine} database ${this.databaseId} cannot publish it. Nothing was written or deployed. Free the port or choose another.`;
+    return `Host port ${this.port} is already in use on the machine ${this.engine} database ${this.databaseId} runs on, the Dokploy server or its remote server, so the database cannot publish it. Nothing was written or deployed. Free the port or choose another.`;
   }
 }
 

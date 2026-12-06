@@ -40,8 +40,10 @@ export interface DatabaseProps {
    */
   password: Redacted.Redacted<string>;
   /**
-   * A port on the Dokploy server to publish the database on; `null` closes
-   * it; omitted leaves the live port alone.
+   * The host port to publish the database on, on the machine it runs on:
+   * the Dokploy server, or the server `serverId` names. It forwards to the
+   * engine's port in the container. `null` closes it; omitted leaves the
+   * live port alone.
    */
   externalPort?: number | null;
   /**
