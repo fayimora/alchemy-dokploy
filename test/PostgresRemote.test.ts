@@ -96,8 +96,9 @@ const rewriteRow = (stack: ScratchStack, change: (row: any) => any) =>
   });
 
 describe("Postgres on a remote server", () => {
-  // Dokploy removes the service the row names, and its update accepts a new
-  // name, so a row renamed since the deploy is not the recorded database.
+  // Dokploy removes the service the row names, so a row renamed since the
+  // deploy, by an edit outside Dokploy's update, which keeps the stored
+  // name, is not the recorded database.
   test.provider("removes nothing and keeps state for a row renamed before destroy", (stack) =>
     Effect.gen(function* () {
       for (const serverId of [SERVER, undefined]) {
@@ -116,6 +117,48 @@ describe("Postgres on a remote server", () => {
         expect(fake.rows.has(db.postgresId)).toBe(true);
         expect(fake.services.has(db.appName)).toBe(true);
         expect((yield* recorded(stack))?.attr.appName).toBe(db.appName);
+        row.appName = db.appName;
+        yield* stack.destroy();
+      }
+    }),
+  );
+
+  test.provider("records no name the row read after a metadata write holds", (stack) =>
+    Effect.gen(function* () {
+      for (const serverId of [SERVER, undefined]) {
+        fresh();
+        const db = yield* stack.deploy(declare({ serverId }));
+        const row = fake.rows.get(db.postgresId)!;
+        once("postgres.update", (_body, _url, real) => {
+          const answer = real();
+          row.appName = "renamed-after-description";
+          return answer;
+        });
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ serverId, description: "metadata only" })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseAppNameChanged",
+          appName: db.appName,
+          live: "renamed-after-description",
+          withheld: "record",
+        });
+        expect(error.message).toContain("Recreate the database, or adopt the row");
+        expect(error.message).toContain(`${db.appName}-data`);
+        expect((yield* recorded(stack))?.attr.appName).toBe(db.appName);
+        // The next deploy refuses the row before it writes anything.
+        const count = fake.writes().length;
+        expect(yield* Effect.flip(stack.deploy(declare({ serverId })))).toMatchObject({
+          _tag: "Dokploy.DatabaseAppNameChanged",
+          withheld: "read",
+        });
+        expect(writesSince(count)).toEqual([]);
+        // Nor does destroy remove the renamed row's service as the recorded one.
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.DatabaseAppNameChanged",
+          withheld: "remove",
+        });
+        expect(fake.rows.has(db.postgresId)).toBe(true);
         row.appName = db.appName;
         yield* stack.destroy();
       }
@@ -688,8 +731,8 @@ describe("Postgres on a remote server", () => {
     }),
   );
 
-  // Dokploy's `update` accepts a new `appName`, and its remove goes to the
-  // service the row names then.
+  // A row renamed outside Dokploy's `update`, which keeps the stored name,
+  // has its remove go to the service it names then.
   test.provider(
     "removes nothing when the row names another service right before the remove",
     (stack) =>

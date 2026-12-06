@@ -662,11 +662,14 @@ export class DatabasePortUnknown extends Data.TaggedError("Dokploy.DatabasePortU
 
 /**
  * The row's `appName` is no longer the one state records, or whose Swarm
- * service this run checked. Dokploy's `update` accepts a new one
- * (`db/schema/postgres.ts:208-214`, `routers/postgres.ts:397-407`,
- * v0.31.4), and its deploy and remove go to the service the row names then
- * (`routers/postgres.ts:305-309,326-337`), so the deploy or the remove was
- * not sent, and a read or plan reports nothing for the row.
+ * service this run checked. Dokploy's `update` route takes the field
+ * (`routers/postgres.ts:397-407`, v0.31.4), but every engine's update
+ * drops it (`services/postgres.ts:126`, `mysql.ts:97`, `mariadb.ts:99`,
+ * `mongo.ts:94`, `redis.ts:82`), so only an edit outside Dokploy's API
+ * renames a row, and Dokploy cannot set it back. Its deploy and remove go
+ * to the service the row names then (`routers/postgres.ts:305-309,326-337`),
+ * so the deploy or the remove was not sent, a read or plan reports nothing
+ * for the row, and state never records the new name.
  */
 export class DatabaseAppNameChanged extends Data.TaggedError("Dokploy.DatabaseAppNameChanged")<{
   readonly engine: Engine;
@@ -675,14 +678,21 @@ export class DatabaseAppNameChanged extends Data.TaggedError("Dokploy.DatabaseAp
   readonly appName: string;
   /** The name the row holds now. */
   readonly live: string;
-  /** `read`: a read or a plan, which sends nothing. */
-  readonly withheld: "deploy" | "remove" | "read";
+  /**
+   * `read`: a read, a plan or a deploy before its first write, which sends
+   * nothing. `record`: the row read after this run's writes, which state
+   * does not record.
+   */
+  readonly withheld: "deploy" | "remove" | "read" | "record";
 }> {
   override get message() {
     const head = `The app name of ${this.engine} database ${this.databaseId} is now ${this.live}, not ${this.appName}, whose Swarm service state records and this run checks.`;
-    const tail = `Set the app name back to ${this.appName} in the dashboard, then run again.`;
+    const tail = `Dokploy cannot set an app name back, since its update keeps the stored one. Recreate the database, or adopt the row by its id in a declaration of its own; the data of the recorded service is in the volume ${this.appName}-data.`;
     if (this.withheld === "read") {
       return `${head} Dokploy deploys and removes the service the row names, so the row was not read as the recorded database, state keeps it, and nothing was sent. ${tail}`;
+    }
+    if (this.withheld === "record") {
+      return `${head} Dokploy deploys and removes the service the row names, so state keeps the recorded name and not what this run read after its writes. ${tail}`;
     }
     return `${head} Dokploy ${this.withheld === "deploy" ? "deploys" : "removes"} the service the row names, so the ${this.withheld} was not sent. ${tail}`;
   }

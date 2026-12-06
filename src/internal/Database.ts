@@ -835,6 +835,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     found === undefined ? readLive(engine, current, news) : Effect.succeed(found),
   );
   yield* checkPlacement(kind, live, news.environmentId, stamp);
+  // Dokploy deploys the service the row names, which must be the one state
+  // records.
+  yield* sameAppName(kind, live, current.appName, "read");
   // Every Docker read goes to the server the database runs on, which must
   // still be the machine recorded.
   const serverId = news.serverId ?? null;
@@ -975,8 +978,20 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   const guard = Effect.suspend(() => guardWitness(kind, databaseId, witness, where)).pipe(
     Effect.tap(() => recheckNode(placement)),
   );
+  // State never takes another name than the one it records.
+  const recordable = (row: DatabaseDetail) => sameAppName(kind, row, current.appName, "record");
   const checkpoint = (row: DatabaseDetail) =>
-    checkpointAttempt(input.fqn, engine.type, input.instanceId, toAttributes(engine, row, book));
+    Effect.andThen(
+      recordable(row),
+      Effect.suspend(() =>
+        checkpointAttempt(
+          input.fqn,
+          engine.type,
+          input.instanceId,
+          toAttributes(engine, row, book),
+        ),
+      ),
+    );
   if (writes || deploying || rotating) {
     yield* target.assertWritable;
     // Until this reconcile returns, the state row records the marker and,
@@ -1017,6 +1032,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     // Right before the rollout, the row must still be one this provider
     // deploys and hold what this run wrote.
     const holdsWrite = Effect.fn(function* (row: DatabaseDetail) {
+      yield* sameAppName(kind, row, current.appName, "deploy");
       yield* checkRow(engine, row, desired, news.env);
       if (
         row.dockerImage !== desired.image ||
@@ -1138,7 +1154,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
 
   const after =
     writes || deploying || rotating
-      ? yield* Effect.tap(DatabaseApi.one(kind, databaseId), (row) => checkWhere(kind, row, where))
+      ? yield* Effect.tap(DatabaseApi.one(kind, databaseId), (row) =>
+          Effect.andThen(checkWhere(kind, row, where), recordable(row)),
+        )
       : live;
   const attributes = toAttributes(engine, after, {
     ...book,
