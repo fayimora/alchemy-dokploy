@@ -957,30 +957,62 @@ const stillTheFixturesDatabase = (path: string, entry: LedgerDatabase) =>
 const VolumeLine = Schema.Struct({ Name: Schema.String });
 
 /**
- * Dokploy listed no Docker volume on a server. That is what a server with
- * no volume left looks like, and also what Dokploy answers when it cannot
- * reach the server over SSH, so nothing can be concluded from it.
+ * The volume `infra/remote-witness.sh` keeps on the remote test server,
+ * labelled `alchemy-dokploy.test-witness=true`. A listing of that
+ * server's volumes counts as answered only when it shows this one, and no
+ * cleanup removes it.
+ */
+export const WITNESS_VOLUME = "alchemy-test-volume-witness";
+
+/**
+ * Dokploy listed the Docker volumes of a server without
+ * {@link WITNESS_VOLUME}, as it lists none when it cannot reach the server
+ * over SSH, so nothing can be concluded from the listing.
  */
 export class RemoteVolumeListEmpty extends Data.TaggedError("RemoteVolumeListEmpty")<{
   readonly serverId: string;
 }> {
   override get message() {
-    return `Dokploy listed no Docker volume on server ${this.serverId}. The server may have no volume left, but Dokploy answers the same empty list when it cannot reach the server over SSH, so the database's volume could not be shown gone`;
+    return `Dokploy listed the Docker volumes on server ${this.serverId} without the witness volume ${WITNESS_VOLUME}, as it does when it cannot reach the server over SSH, so no volume could be shown gone. If the server may have no volume left, run infra/remote-witness.sh to keep the witness volume there`;
   }
 }
 
-/** Dokploy answers `[]` when Docker fails, so an empty list proves nothing. */
+/**
+ * The volumes Docker lists where `placement` says. Dokploy answers `[]`
+ * when Docker fails, so an empty list proves nothing, and on a server
+ * only a listing that shows {@link WITNESS_VOLUME} counts: another is
+ * read again for 10 seconds, then fails with {@link RemoteVolumeListEmpty}.
+ */
 const volumeNames = (placement: DockerApi.Placement) =>
   Dokploy.dockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }).pipe(
     query("dockerVolume.getVolumes", Schema.Array(VolumeLine)),
-    Effect.flatMap((lines): Effect.Effect<Set<string>, RemoteVolumeListEmpty | "VolumeListEmpty"> =>
-      lines.length > 0
-        ? Effect.succeed(new Set(lines.map((line) => line.Name)))
-        : placement._tag === "Server"
-          ? Effect.fail(new RemoteVolumeListEmpty({ serverId: placement.serverId }))
-          : Effect.fail("VolumeListEmpty" as const),
+    Effect.flatMap(
+      (lines): Effect.Effect<Set<string>, RemoteVolumeListEmpty | "VolumeListEmpty"> => {
+        const names = new Set(lines.map((line) => line.Name));
+        if (placement._tag === "Server") {
+          return names.has(WITNESS_VOLUME)
+            ? Effect.succeed(names)
+            : Effect.fail(new RemoteVolumeListEmpty({ serverId: placement.serverId }));
+        }
+        return names.size > 0 ? Effect.succeed(names) : Effect.fail("VolumeListEmpty" as const);
+      },
     ),
+    Effect.retry({
+      schedule: Schedule.spaced("2 seconds"),
+      times: 5,
+      while: (error) => error instanceof RemoteVolumeListEmpty,
+    }),
   );
+
+/** Remove the volume `volumeName` where `placement` says, never {@link WITNESS_VOLUME}. */
+const removeVolume = (volumeName: string, placement: DockerApi.Placement) =>
+  Effect.gen(function* () {
+    if (volumeName === WITNESS_VOLUME) return yield* Effect.fail("WitnessVolume" as const);
+    yield* Dokploy.dockerVolume.removeDockerVolume({
+      volumeName,
+      ...DockerApi.serverField(placement),
+    });
+  });
 
 /**
  * Finish a database whose row is gone or was just deleted: read it again
@@ -1021,9 +1053,13 @@ const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement) =>
       Effect.timeout(SERVICE_GONE_TIMEOUT),
     );
     if ((yield* volumeNames(placement)).has(entry.volume)) {
-      yield* Dokploy.dockerVolume
-        .removeDockerVolume({ volumeName: entry.volume, ...DockerApi.serverField(placement) })
-        .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }));
+      yield* removeVolume(entry.volume, placement).pipe(
+        Effect.retry({
+          schedule: Schedule.spaced("1 second"),
+          times: 60,
+          while: (error) => error !== "WitnessVolume",
+        }),
+      );
     }
     if ((yield* volumeNames(placement)).has(entry.volume)) {
       return yield* Effect.fail("VolumeLeft" as const);
@@ -1334,7 +1370,7 @@ const removeVolumes = (path: string, entry: LedgerCompose, placement: DockerApi.
           ) {
             return "foreign" as const;
           }
-          yield* Dokploy.dockerVolume.removeDockerVolume({ volumeName: volume, ...field });
+          yield* removeVolume(volume, placement);
           return "removed" as const;
         }),
       ).pipe(
@@ -1356,7 +1392,11 @@ const removeVolumes = (path: string, entry: LedgerCompose, placement: DockerApi.
           schedule: Schedule.spaced("1 second"),
           times: 60,
           while: (error) =>
-            !(error instanceof LedgerCleanupRefused || error instanceof RemoteVolumeListEmpty),
+            !(
+              error instanceof LedgerCleanupRefused ||
+              error instanceof RemoteVolumeListEmpty ||
+              error === "WitnessVolume"
+            ),
         }),
       );
       if ((yield* attempt) === "gone") return;

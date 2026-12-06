@@ -31,6 +31,7 @@ import {
   remoteFor,
   settleFixture,
   VOLUME_RUN_LABEL,
+  WITNESS_VOLUME,
   removeApplication,
 } from "./live/ledger.ts";
 import { planSweep, removeSweptProjects, sweepWorkloads } from "./live/sweep.ts";
@@ -127,6 +128,12 @@ const TRAEFIK = { containerId: "e0e0e0e0e0e0", name: "dokploy-traefik", state: "
 
 const COMPOSE_NAME = "alchemy-test-stack-k7q2xz";
 
+/** The volume the remote test server keeps, so that a listing that answered shows one. */
+const WITNESS: Volume = {
+  Name: WITNESS_VOLUME,
+  Labels: { "alchemy-dokploy.test-witness": "true" },
+};
+
 /** A certificate row as `certificates.all` lists it, with no chain to read. */
 const certificate = (
   certificateId: string,
@@ -210,6 +217,8 @@ const fakeInstance = () => {
     onRead: (_procedure: string) => {},
     /** Whether Docker fails the label filter, so Dokploy lists no container of any project. */
     filterFails: false,
+    /** Whether a server's volume listing shows the witness volume, as one that answered does. */
+    witness: true,
     /** The rows a Compose's delete would take with it, by kind and the Compose's id. */
     composeDependents: {
       schedules: new Map<string, Array<string>>(),
@@ -222,6 +231,11 @@ const fakeInstance = () => {
     serverId === null || serverId === undefined
       ? state.volumes
       : (state.serverVolumes.get(serverId) ?? []);
+  /** The volumes Docker has where `serverId` says: a server keeps its witness volume. */
+  const listedVolumes = (serverId: string | null) => [
+    ...(serverId !== null && state.witness ? [WITNESS] : []),
+    ...volumesOf(serverId),
+  ];
   const imagesOf = (serverId: string | null | undefined) =>
     serverId === null || serverId === undefined
       ? state.images
@@ -276,13 +290,15 @@ const fakeInstance = () => {
     },
     "postgres.remove": (body) => state.remove(body.postgresId),
     "dockerVolume.getVolumes": (_body, url) => {
-      state.readServers.push(url.searchParams.get("serverId"));
-      return ok(volumesOf(url.searchParams.get("serverId")));
+      const serverId = url.searchParams.get("serverId");
+      state.readServers.push(serverId);
+      // The remote test server keeps its witness volume.
+      return ok(listedVolumes(serverId));
     },
     "dockerVolume.getVolumeConfig": (_body, url) => {
       const serverId = url.searchParams.get("serverId");
       state.readServers.push(serverId);
-      const volume = volumesOf(serverId).find(
+      const volume = listedVolumes(serverId).find(
         (item) => item.Name === url.searchParams.get("volumeName"),
       );
       return volume === undefined
@@ -507,6 +523,20 @@ const recordCreated = (dir: string, changes: Partial<LedgerCompose> = {}) => {
   });
   return ledger;
 };
+
+/**
+ * Let a forked cleanup run until `started`, then move the test clock
+ * `seconds` on, one second at a time, letting it run after each.
+ */
+const advanceUntil = (started: () => boolean, seconds: number) =>
+  Effect.gen(function* () {
+    const settle = Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+    while (!started()) yield* settle;
+    for (let elapsed = 0; elapsed <= seconds; elapsed++) {
+      yield* TestClock.adjust("1 second");
+      yield* settle;
+    }
+  });
 
 /** A ledger in a fresh folder that lists `app1`, by default `pg1`, and one upload of `BUNDLE`. */
 const ledgerOf = (
@@ -774,18 +804,58 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
     }),
   );
 
-  it.live("names the ledger, and why nothing follows, when the server lists no volume", () =>
+  it.effect(
+    "names the ledger, and why nothing follows, when the server lists no witness volume",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        onServer(fake);
+        // Some volumes, but not the witness: the listing is not taken as an answer.
+        fake.state.witness = false;
+        fake.state.serverVolumes.set(SERVER, [{ Name: "kept" }]);
+        const { path } = ledgerOn(SERVER);
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(run(fake, cleanLedgerFor(path, target, remote))),
+        );
+        yield* advanceUntil(() => fake.count("dockerVolume.getVolumes") > 0, 12);
+        const error = yield* Fiber.join(fiber);
+        expect(error._tag).toBe("LedgerCleanupFailed");
+        expect(error.message).toContain(path);
+        expect(error.message).toContain(WITNESS_VOLUME);
+        expect(error.message).toContain("cannot reach the server over SSH");
+        // Read again before it gives up.
+        expect(fake.count("dockerVolume.getVolumes")).toBe(6);
+        expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+        expect(readFileSync(path, "utf8")).toContain("pg1");
+      }),
+  );
+
+  it.live("never removes the witness volume, even one carrying the run's label", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();
-      onServer(fake);
-      // The database's volume was the server's last, or the server cannot be reached.
-      const { path } = ledgerOn(SERVER);
-      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
-      expect(error._tag).toBe("LedgerCleanupFailed");
-      expect(error.message).toContain(path);
-      expect(error.message).toContain("may have no volume left");
-      expect(error.message).toContain("cannot reach the server over SSH");
-      expect(readFileSync(path, "utf8")).toContain("pg1");
+      fake.state.serverVolumes.set(SERVER, []);
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "compose-1", target);
+      ledger.add({
+        composes: [
+          {
+            composeId: "c1",
+            appName: COMPOSE_NAME,
+            environmentId: "e1",
+            serverId: SERVER,
+            nodeId: "node-1",
+            volumes: [WITNESS_VOLUME],
+            run: "true",
+          },
+        ],
+      });
+      // Labelled as if this run had made it.
+      (WITNESS.Labels as Record<string, string>)[VOLUME_RUN_LABEL] = "true";
+      const exit = yield* Effect.exit(run(fake, cleanLedgerFor(ledger.path, target, remote)));
+      delete (WITNESS.Labels as Record<string, string>)[VOLUME_RUN_LABEL];
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+      expect(readdirSync(dir)).toEqual(["compose-1.json"]);
     }),
   );
 
@@ -2091,20 +2161,25 @@ describe("the writes of the sweep and the ledger cleanup", () => {
     }),
   );
 
-  it.live("names the sweep's record when the server lists no volume", () =>
+  it.effect("names the sweep's record when the server lists no witness volume", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();
       fake.state.rows.clear();
+      fake.state.witness = false;
       fake.state.databases.get("pg1")!.serverId = SERVER;
       fake.state.serverServices.set(SERVER, [{ ID: "mdkuso4hooxv", Name: "alchemy-test-other" }]);
       fake.state.services.set("mdkuso4hooxv", foreignService("alchemy-test-other"));
       const dir = sweepDir();
       const plan = yield* run(fake, planSweep(projects, remote, { dir, target }));
-      const error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(run(fake, sweepWorkloads(plan, { dir, target }))),
+      );
+      yield* advanceUntil(() => fake.count("dockerVolume.getVolumes") > 0, 12);
+      const error = yield* Fiber.join(fiber);
       const [record] = readdirSync(dir);
       expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", path: join(dir, record!) });
       expect(String(error)).toContain(join(dir, record!));
-      expect(String(error)).toContain("may have no volume left");
+      expect(String(error)).toContain(WITNESS_VOLUME);
     }),
   );
 });
