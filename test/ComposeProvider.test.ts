@@ -2010,6 +2010,37 @@ const readHook = (rows: Record<string, unknown>) =>
   ).pipe(provide(fake, rows));
 
 describe("Compose on a remote server, through the hooks", () => {
+  it.effect(
+    "warns that a deploy already running can still start a Compose whose row was gone",
+    () =>
+      Effect.gen(function* () {
+        for (const where of ["remote", "panel"] as const) {
+          fake.reset();
+          fake.addServer(SERVER);
+          const output = attributes(where === "remote" ? { serverId: SERVER, nodeId: NODE } : {});
+          // Deleted in the dashboard while a deploy of it runs. Dokploy lists
+          // no job of a Compose whose row is gone, so destroy cannot see it.
+          fake.queue.push({
+            id: "running-job",
+            composeId: output.composeId,
+            title: "active deploy",
+            description: "",
+            state: "active",
+          });
+          const { logger, logged } = recordingLogger();
+          yield* deleteHook(output).pipe(Effect.provide(Logger.layer([logger])));
+          const warned = logged.filter((line) => line.includes("level=WARN"));
+          expect(warned).toHaveLength(1);
+          expect(warned[0]).toContain(output.composeId);
+          expect(warned[0]).toContain(output.appName);
+          expect(warned[0]).toContain(
+            where === "remote" ? `server ${SERVER}, Swarm node ${NODE}` : "the Dokploy server",
+          );
+          expect(fake.count("compose.delete")).toBe(0);
+        }
+      }),
+  );
+
   it.effect("creates no replacement while an earlier generation ran on another node", () =>
     Effect.gen(function* () {
       fake.reset();

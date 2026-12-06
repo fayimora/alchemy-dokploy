@@ -1606,6 +1606,29 @@ const awaitContainersGone = Effect.fn(function* (
 });
 
 /**
+ * {@link awaitContainersGone} for a Compose whose row was gone before this
+ * destroy could delete it, as after a delete in the dashboard, with a
+ * warning first. A deploy job Dokploy was already running for it can still
+ * start containers once they are shown gone here: deleting a Compose drops
+ * only its waiting jobs (`cleanQueuesByCompose`, `R/compose.ts:265-267` and
+ * `apps/dokploy/server/queues/queueSetup.ts:108-115`, Dokploy v0.31.4), and
+ * the queue lists no job whose Compose is gone (`R/deployment.ts:136-145`),
+ * so nothing shows one still runs.
+ */
+const awaitMissingRowGone = (output: ComposeAttributes, placement: DockerApi.Placement) => {
+  const where =
+    placement._tag === "Server"
+      ? `server ${placement.serverId}, Swarm node ${placement.nodeId}`
+      : "the Dokploy server";
+  return Effect.andThen(
+    Effect.logWarning(
+      `Dokploy Compose ${output.composeId} was gone before destroy deleted it, so its project ${output.appName} is only shown gone on ${where} as it is now. A deploy of it that Dokploy was already running, as one started in the dashboard before the delete there, can still start its containers afterwards: Dokploy v0.31.4 cancels only waiting deploys when it deletes a Compose and lists no deploy of one that is gone. Once such a deploy has ended, check ${where} with docker ps -a --filter label=com.docker.compose.project=${output.appName}.`,
+    ),
+    awaitContainersGone(output, placement),
+  );
+};
+
+/**
  * Fail unless Dokploy's delete of the row takes down the project destroy
  * checks: the row runs where state records it, is a `docker-compose`
  * project, and on a server takes its file from the row and keeps the
@@ -2288,7 +2311,7 @@ export const ComposeProvider = () =>
           // Dokploy deletes the row before it takes the project down, so a
           // delete that stopped part way may have left containers. On a
           // server they are shown gone where state recorded them.
-          return yield* awaitContainersGone(output, yield* recordedPlacement(output));
+          return yield* awaitMissingRowGone(output, yield* recordedPlacement(output));
         }
         if (force === true) {
           // Nuke passes what `list` saw: a created marker naming this id.
@@ -2334,7 +2357,7 @@ export const ComposeProvider = () =>
         // after the delete, so it finishes first.
         yield* drainCompose(dokployComposeReads, { composeId });
         const fresher = yield* findCompose(composeId);
-        if (fresher === undefined) return yield* awaitContainersGone(output, placement);
+        if (fresher === undefined) return yield* awaitMissingRowGone(output, placement);
         if (fresher.description !== live.description) {
           return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
         }
@@ -2362,7 +2385,7 @@ export const ComposeProvider = () =>
         // checked: a transfer or an edit while the containers were read
         // would otherwise have the delete act on a project no check saw.
         const final = yield* findCompose(composeId);
-        if (final === undefined) return yield* awaitContainersGone(output, placement);
+        if (final === undefined) return yield* awaitMissingRowGone(output, placement);
         yield* checkUnchanged(fresher, final, output, serverId);
         // A backup, schedule or other row made while the containers were
         // read would go with the delete, so the final row's are checked too.
