@@ -175,7 +175,8 @@ export interface DatabaseAttributes {
   passwordPending?: true;
   /**
    * Set from the create until the first deploy is sent, and again when
-   * that deploy was refused before Dokploy touched the service.
+   * that deploy was refused before Dokploy touched the service. Cleared
+   * for good once a service of the database is found.
    */
   neverDeployed?: true;
   /** The exact ownership label value. */
@@ -243,10 +244,12 @@ const findService = Effect.fn(function* (
 });
 
 /**
- * Whether the service of a database this stack created and never deployed
- * is shown absent on the Docker of `placement`: on a server, between two
- * reads of the recorded node. A service found, one that cannot be read,
- * or a node that changed or cannot be read, is `false`.
+ * Whether the service of the database is shown absent on the Docker of
+ * `placement`: on a server, between two reads of the recorded node. The
+ * proof is the one any database needs, not the empty reads that suffice
+ * on the Dokploy host for one never deployed: this asks whether a deploy
+ * made the service. A service found, one that cannot be read, or a node
+ * that changed or cannot be read, is `false`.
  */
 const shownAbsent = (
   engine: Engine,
@@ -257,7 +260,7 @@ const shownAbsent = (
   Effect.gen(function* () {
     yield* recheckNode(placement);
     const resolved = yield* DockerApi.resolveService(
-      { applicationId: databaseId, appName, workload: engine, neverDeployed: true },
+      { applicationId: databaseId, appName, workload: engine, neverDeployed: false },
       placement,
     );
     yield* recheckNode(placement);
@@ -1004,12 +1007,49 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     "writes",
     placement,
   );
+  // State records the marker the row carries now; the new one only once
+  // the row is seen to carry it.
+  let book: Bookkeeping = {
+    ...bookkeeping(current),
+    ...nodeOf(placement),
+    markerValue: liveMarker,
+  };
+  let witness = liveMarker;
+  // Right before every write: the row, still where it runs and labelled as
+  // this run left it, and on a server, the recorded node.
+  const guard = Effect.suspend(() => guardWitness(kind, databaseId, witness, where)).pipe(
+    Effect.tap(() => recheckNode(placement)),
+  );
+  // State never takes another name than the one it records.
+  const recordable = (row: DatabaseDetail) => sameAppName(kind, row, current.appName, "record");
+  const checkpoint = (row: DatabaseDetail) =>
+    Effect.andThen(
+      recordable(row),
+      Effect.suspend(() =>
+        checkpointAttempt(
+          input.fqn,
+          engine.type,
+          input.instanceId,
+          toAttributes(engine, row, book),
+        ),
+      ),
+    );
+  // A service found for the database was deployed, by this stack or
+  // another hand, so the database may hold data from now on, whatever
+  // becomes of the service. State records that before anything else.
+  const deployedSeen = (row: DatabaseDetail) =>
+    Effect.gen(function* () {
+      if (book.neverDeployed !== true) return;
+      book = { ...book, neverDeployed: undefined };
+      yield* checkpoint(row);
+    });
+  if (service !== undefined) yield* deployedSeen(live);
   // A database that may hold data and whose service is shown absent runs
   // nothing: a rollout against its row and volume makes the service again,
   // but only while Docker lists that volume, since it would create a
   // missing one empty. Only a database this stack created and never
   // deployed starts on a new volume.
-  const serviceGone = service === undefined && mayHoldData(current);
+  const serviceGone = service === undefined && mayHoldData(book);
   if (serviceGone) yield* volumeShown(kind, databaseId, current, placement);
   // Whether something besides the port needs a deploy.
   const deploysOther =
@@ -1098,33 +1138,6 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       : Effect.void;
   yield* dropsNoKey(live);
 
-  // State records the marker the row carries now; the new one only once
-  // the row is seen to carry it.
-  let book: Bookkeeping = {
-    ...bookkeeping(current),
-    ...nodeOf(placement),
-    markerValue: liveMarker,
-  };
-  let witness = liveMarker;
-  // Right before every write: the row, still where it runs and labelled as
-  // this run left it, and on a server, the recorded node.
-  const guard = Effect.suspend(() => guardWitness(kind, databaseId, witness, where)).pipe(
-    Effect.tap(() => recheckNode(placement)),
-  );
-  // State never takes another name than the one it records.
-  const recordable = (row: DatabaseDetail) => sameAppName(kind, row, current.appName, "record");
-  const checkpoint = (row: DatabaseDetail) =>
-    Effect.andThen(
-      recordable(row),
-      Effect.suspend(() =>
-        checkpointAttempt(
-          input.fqn,
-          engine.type,
-          input.instanceId,
-          toAttributes(engine, row, book),
-        ),
-      ),
-    );
   if (writes || deploying || rotating) {
     yield* target.assertWritable;
     // Until this reconcile returns, the state row records the marker and,
@@ -1209,6 +1222,8 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       }
     });
     const firstDeploy = book.neverDeployed === true;
+    // Whether the read the send is judged against showed the service absent.
+    let admittedAbsent = false;
     // Whether Dokploy refused the send itself at its permission check,
     // which each engine's deploy and `saveExternalPort` run before they
     // write or deploy anything (`routers/postgres.ts:197-229,255-270`,
@@ -1252,6 +1267,8 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       // rollout is judged against.
       admit: (serviceNow) =>
         Effect.gen(function* () {
+          admittedAbsent = serviceNow === undefined;
+          if (serviceNow !== undefined) yield* deployedSeen(fresh);
           yield* checkAdmission(
             engine,
             fresh,
@@ -1261,7 +1278,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
             recordedImage(current),
           );
           if (!sendsPort) yield* checkPublished(port, serviceNow);
-          if (serviceNow === undefined && mayHoldData(current)) {
+          if (serviceNow === undefined && mayHoldData(book)) {
             yield* volumeShown(kind, databaseId, current, placement);
           }
           const last = yield* guard;
@@ -1277,13 +1294,15 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
         Effect.gen(function* () {
           // A first deploy that Dokploy refused before it wrote anything,
           // for its permission or the port, or whose image pull failed,
-          // made no service and no volume while its row reads as no longer
+          // made no service and no volume while its service was shown
+          // absent right before the send, its row reads as no longer
           // deploying and its service is shown absent after, so the
           // database is still one this stack never deployed. Any other
           // failure, a server error or a lost answer among them, may have
           // made both.
           if (
             firstDeploy &&
+            admittedAbsent &&
             (sendDenied ||
               error._tag === "Dokploy.DatabaseExternalPortInUse" ||
               (error instanceof DatabaseDeployFailed && error.reason === "rejected")) &&

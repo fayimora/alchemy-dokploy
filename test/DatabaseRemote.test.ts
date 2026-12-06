@@ -604,6 +604,162 @@ const dataSafetyTests = (suite: RemoteHarness) => {
         }),
     );
 
+    // Once a service of the database was found, it may hold data, whatever
+    // becomes of the service: a restore of the server's Docker data may
+    // remove the service and the volume together.
+    test.provider("treats a database whose service was found as deployed for good", (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const procedure = `${engine}.deploy`;
+        once(procedure, () => forbidden(procedure));
+        yield* Effect.flip(timed(stack.deploy(declare())));
+        expect((yield* recorded(stack))!.attr.neverDeployed).toBe(true);
+        const row = [...fake.rows.values()][0]!;
+        // Someone deploys the database from the dashboard.
+        fake.deploy(row);
+        const volume = `${row.appName}-data`;
+        once(procedure, () => {
+          expect(fake.services.has(row.appName)).toBe(true);
+          fake.services.delete(row.appName);
+          fake.volumesAt(SERVER).delete(volume);
+          return forbidden(procedure);
+        });
+        expect(yield* Effect.flip(timed(stack.deploy(declare())))).toMatchObject({
+          _tag: "Dokploy.RequestFailed",
+          reason: "Forbidden",
+        });
+        expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+        const sends = fake.count(procedure);
+        expect(yield* Effect.flip(timed(stack.deploy(declare())))).toMatchObject({
+          _tag: "Dokploy.DatabaseVolumeMissing",
+        });
+        expect(fake.count(procedure)).toBe(sends);
+        expect(fake.volumesAt(SERVER).has(volume)).toBe(false);
+      }),
+    );
+
+    // The read right before the send finds the service the first reads
+    // did not, whether the send is then refused or never goes out.
+    test.provider(
+      "treats a first deploy as sent once its service is found right before the send",
+      (stack) =>
+        Effect.gen(function* () {
+          for (const refusedAt of ["send", "admission"] as const) {
+            fresh();
+            const procedure = `${engine}.deploy`;
+            // The stop-first rollback order goes out after the first reads.
+            let row: any;
+            fake.intercepts[`${engine}.update`] = (body, _url, real) => {
+              const answer = real();
+              if (body.rollbackConfigSwarm !== undefined) {
+                row = fake.rows.get(body[idField])!;
+                fake.deploy(row);
+                if (refusedAt === "admission") mountSubdirectory(row.appName);
+              }
+              return answer;
+            };
+            once(procedure, () => {
+              fake.services.delete(row.appName);
+              fake.volumesAt(SERVER).delete(`${row.appName}-data`);
+              return forbidden(procedure);
+            });
+            expect(yield* Effect.flip(timed(stack.deploy(declare())))).toMatchObject(
+              refusedAt === "send"
+                ? { _tag: "Dokploy.RequestFailed", reason: "Forbidden" }
+                : { _tag: "Dokploy.DatabaseDataOutsideVolume" },
+            );
+            delete fake.intercepts[`${engine}.update`];
+            delete fake.intercepts[procedure];
+            expect(row).toBeDefined();
+            expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+            fake.services.delete(row.appName);
+            fake.volumesAt(SERVER).delete(`${row.appName}-data`);
+            const sends = fake.count(procedure);
+            expect(yield* Effect.flip(timed(stack.deploy(declare())))).toMatchObject({
+              _tag: "Dokploy.DatabaseVolumeMissing",
+            });
+            expect(fake.count(procedure)).toBe(sends);
+            yield* timed(stack.destroy());
+          }
+        }),
+    );
+
+    // A service found and then gone before the send may have left data on
+    // its volume.
+    test.provider(
+      "deploys a database whose service was found and is gone only on its listed volume",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const procedure = `${engine}.deploy`;
+          once(procedure, () => forbidden(procedure));
+          yield* Effect.flip(timed(stack.deploy(declare())));
+          const row = [...fake.rows.values()][0]!;
+          fake.deploy(row);
+          // The env goes out after the first reads, and the server's Docker
+          // data is restored to before the service.
+          once(`${engine}.update`, (_body, _url, real) => {
+            const answer = real();
+            fake.services.delete(row.appName);
+            fake.volumesAt(SERVER).delete(`${row.appName}-data`);
+            return answer;
+          });
+          const sends = fake.count(procedure);
+          expect(
+            yield* Effect.flip(timed(stack.deploy(declare({ env: { TZ: "UTC" } })))),
+          ).toMatchObject({ _tag: "Dokploy.DatabaseVolumeMissing" });
+          expect(fake.count(procedure)).toBe(sends);
+          expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+        }),
+    );
+
+    // A run that fails after it found the service still records it.
+    test.provider(
+      "records a found service of a database never deployed before any write",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const procedure = `${engine}.deploy`;
+          once(procedure, () => forbidden(procedure));
+          yield* Effect.flip(timed(stack.deploy(declare())));
+          const row = [...fake.rows.values()][0]!;
+          fake.deploy(row);
+          mountSubdirectory(row.appName);
+          const count = fake.writes().length;
+          expect(yield* Effect.flip(timed(stack.deploy(declare())))).toMatchObject({
+            _tag: "Dokploy.DatabaseDataOutsideVolume",
+          });
+          expect(writesSince(count)).toEqual([]);
+          expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+        }),
+    );
+
+    // On the Dokploy host, empty reads by name show no service only for a
+    // database never deployed; whether the refused send made one needs the
+    // listing of every service.
+    test.provider(
+      "proves a refused first deploy on the Dokploy host made no service by the listing",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const procedure = `${engine}.deploy`;
+          once(procedure, () => {
+            // A listing without the panel's own service proves nothing.
+            fake.intercepts["swarm.getNodeApps"] = () => ({ status: 200, body: [] });
+            return forbidden(procedure);
+          });
+          expect(
+            yield* Effect.flip(timed(stack.deploy(declare({ serverId: undefined })))),
+          ).toMatchObject({
+            _tag: "Dokploy.RequestFailed",
+            reason: "Forbidden",
+          });
+          delete fake.intercepts["swarm.getNodeApps"];
+          expect(fake.services.size).toBe(0);
+          expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+        }),
+    );
+
     // A server error or a lost answer may come after Dokploy made the
     // service, and a refusal counts only while the service is shown absent.
     test.provider(
