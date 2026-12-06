@@ -1425,6 +1425,29 @@ export const projectGone = (appName: string, placement: Placement) => {
     : Effect.map(bracketed(placement, reads), (gone) => gone === true);
 };
 
+const VolumeLine = Schema.Struct({ Name: Schema.String });
+
+/**
+ * Whether the Docker of `placement` lists the volume `name`. Dokploy
+ * lists volumes with `docker volume ls` and answers `[]` when that fails
+ * (`services/docker-volume.ts:23-39`, v0.31.4), so only a listing that
+ * names the volume shows it: `false` never proves it absent. On a server
+ * the listing counts only between two reads of its node
+ * ({@link bracketed}). A listing that fails, or is not bracketed, is
+ * `false`.
+ */
+export const volumeListed = (name: string, placement: Placement) => {
+  const listed = Dokploy.dockerVolume.getDockerVolumes({ ...serverField(placement) }).pipe(
+    query("dockerVolume.getVolumes", Schema.Array(VolumeLine)),
+    Effect.map((lines) => lines.some((line) => line.Name === name)),
+  );
+  return (
+    placement._tag === "Local"
+      ? listed
+      : Effect.map(bracketed(placement, listed), (shown) => shown === true)
+  ).pipe(Effect.orElseSucceed(() => false));
+};
+
 /**
  * Find the Swarm service of an application or a database by id, the
  * workload's id standing for the application's throughout, on the Docker

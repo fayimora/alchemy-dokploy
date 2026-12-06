@@ -53,6 +53,7 @@ import {
   DatabaseServicesRemain,
   DatabaseSingleNodeRequired,
   DatabaseTypeChanged,
+  DatabaseVolumeMissing,
   imageChange,
   isStopFirst,
   plain,
@@ -905,8 +906,11 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     placement,
   );
   // A deployed database whose service is shown absent runs nothing: a
-  // rollout against its row and volume makes the service again.
+  // rollout against its row and volume makes the service again, but only
+  // while Docker lists that volume, since it would create a missing one
+  // empty.
   const serviceGone = service === undefined && current.rollout !== undefined;
+  if (serviceGone) yield* volumeShown(kind, databaseId, current, placement);
   // Whether something besides the port needs a deploy.
   const deploysOther =
     current.rolloutPending === true ||
@@ -1105,6 +1109,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
             recordedImage(current),
           );
           if (!writesPort) yield* checkPublished(port, serviceNow);
+          if (serviceNow === undefined && current.rollout !== undefined) {
+            yield* volumeShown(kind, databaseId, current, placement);
+          }
           const last = yield* guard;
           yield* unchanged(last);
           if (serviceNow !== undefined) yield* checkService(engine, last, serviceNow, desired);
@@ -1368,6 +1375,30 @@ const observedService = Effect.fn(function* (
   return resolved.service;
 });
 
+/**
+ * Fail with {@link DatabaseVolumeMissing} unless the Docker the database
+ * ran on lists its data volume: on a server, between two reads of the
+ * recorded node. Run before a deployed database whose service is gone is
+ * deployed again, which would otherwise start it on a new, empty volume.
+ */
+const volumeShown = Effect.fn(function* (
+  engine: Engine,
+  databaseId: string,
+  recorded: Pick<DatabaseAttributes, "appName" | "dataVolume">,
+  placement: DockerApi.Placement,
+) {
+  if (yield* DockerApi.volumeListed(recorded.dataVolume, placement)) return;
+  return yield* new DatabaseVolumeMissing({
+    engine,
+    databaseId,
+    appName: recorded.appName,
+    dataVolume: recorded.dataVolume,
+    ...(placement._tag === "Server"
+      ? { serverId: placement.serverId, nodeId: placement.nodeId }
+      : {}),
+  });
+});
+
 /** How long destroy waits for a running deploy of the database to end, in seconds. */
 const DEPLOY_SETTLES_WITHIN = 120;
 
@@ -1610,8 +1641,15 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       yield* sameAppName(kind, row, output.appName, "read");
       const service = yield* observedService(engine, databaseId, output);
       // A deployed database whose service is shown absent runs nothing; the
-      // update deploys its row again, on its volume.
-      if (service === undefined) return { action: "update" as const };
+      // update deploys its row again, on its volume, which Docker must list.
+      if (service === undefined) {
+        const placement =
+          output.serverId === undefined
+            ? DockerApi.LOCAL
+            : yield* serverPlacement(output.serverId, output.nodeId);
+        yield* volumeShown(kind, databaseId, output, placement);
+        return { action: "update" as const };
+      }
       const published = publishedTcp(engine, service);
       const changed =
         row.dockerImage !== desired.image ||

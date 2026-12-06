@@ -248,6 +248,16 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   const state = { nodes: 1 as number | undefined, ids: 0, tasks: 0, suffix: "x1y2z3" };
   /** Services whose newest task starts after this many more task listings. */
   const starting = new Map<string, number>();
+  /**
+   * The Docker volumes of the Dokploy host (`null`) and of each server. A
+   * deploy creates the named volumes its service mounts, as Docker does.
+   */
+  const volumes = new Map<string | null, Set<string>>();
+  const volumesAt = (serverId: string | null) => {
+    const here = volumes.get(serverId) ?? new Set<string>();
+    volumes.set(serverId, here);
+    return here;
+  };
   /** How many times a service of each name was made, so one made again gets a new id. */
   const made = new Map<string, number>();
   /** Volume backup rows, which name their service by `<engine>Id`. */
@@ -367,6 +377,9 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
       image: row.dockerImage,
       state: "running" as TaskState,
     };
+    for (const mount of row.mounts) {
+      if (mount.type === "volume") volumesAt(row.serverId ?? null).add(mount.volumeName);
+    }
     services.set(row.appName, {
       inspect,
       tasks: [...(existing?.tasks ?? []), task],
@@ -534,6 +547,10 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
         );
       },
     ),
+    // `docker volume ls`, answered `[]` on any failure.
+    "dockerVolume.getVolumes": docker("dockerVolume.getVolumes", ok([]), (serverId) =>
+      ok([...volumesAt(serverId)].map((Name) => ({ Name, Driver: "local", Labels: "" }))),
+    ),
     // Every container, as `docker ps -a` lists it: the panel's own task
     // container on the Dokploy host, Traefik on a server, and a task
     // container of each task that has not shut down.
@@ -673,6 +690,7 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     usedPorts.clear();
     starting.clear();
     made.clear();
+    volumes.clear();
     volumeBackups.length = 0;
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
@@ -689,6 +707,8 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
     rows,
     services,
     servers,
+    volumes,
+    volumesAt,
     addServer,
     asked,
     intercepts,

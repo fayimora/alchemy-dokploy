@@ -842,6 +842,32 @@ export class DatabaseNukeRefused extends Data.TaggedError("Dokploy.DatabaseNukeR
   }
 }
 
+/**
+ * A deployed database's Swarm service is gone, and the Docker it ran on
+ * does not list its data volume, so nothing was deployed: Docker creates a
+ * named volume a new service mounts when it is missing, and the database
+ * would start empty. Dokploy's transfer removes the source service and
+ * volume before its last write, and a failure there restores the row's
+ * source placement (`services/transfer.ts:499-518,545-581`, v0.31.4).
+ */
+export class DatabaseVolumeMissing extends Data.TaggedError("Dokploy.DatabaseVolumeMissing")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly dataVolume: string;
+  /** The server it ran on; absent on the Dokploy server. */
+  readonly serverId?: string;
+  readonly nodeId?: string;
+}> {
+  override get message() {
+    const where =
+      this.serverId === undefined
+        ? "the Dokploy server"
+        : `server ${this.serverId}${this.nodeId === undefined ? "" : ` (Swarm node ${this.nodeId})`}`;
+    return `The Swarm service ${this.appName} of ${this.engine} database ${this.databaseId} is gone, and its data volume ${this.dataVolume} could not be found on ${where}, so nothing was deployed: Docker would create the volume empty, and the database would start with no data. An empty volume listing, or one that could not be read, does not show it. Find where the data is, for example on the server a transfer in the dashboard moved it to, and restore the volume on ${where}, then run again.`;
+  }
+}
+
 /** A deploy of the database is still running, so destroy removed nothing. */
 export class DatabaseStillDeploying extends Data.TaggedError("Dokploy.DatabaseStillDeploying")<{
   readonly engine: Engine;

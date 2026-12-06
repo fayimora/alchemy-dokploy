@@ -377,6 +377,7 @@ export {
   DatabaseStillDeploying,
   DatabaseTypeChanged,
   DatabaseUnsupported,
+  DatabaseVolumeMissing,
 } from "./internal/DatabaseChecks.ts";
 export {
   DatabaseDeployFailed,

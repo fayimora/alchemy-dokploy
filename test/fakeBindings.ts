@@ -83,8 +83,14 @@ export const combinedDokploy = (
           request,
         );
       }
-      if (["project.one", "project.all", "swarm.getNodeApps"].includes(procedure)) {
-        const answers = yield* Effect.forEach([serviceClient, ...clients.values()], (each) =>
+      // Every database fake keeps the volumes of its own services.
+      const listers = procedure === "dockerVolume.getVolumes" ? [] : [serviceClient];
+      if (
+        ["project.one", "project.all", "swarm.getNodeApps", "dockerVolume.getVolumes"].includes(
+          procedure,
+        )
+      ) {
+        const answers = yield* Effect.forEach([...listers, ...clients.values()], (each) =>
           Effect.flatMap(each.execute(request), (response) => response.json),
         );
         return HttpClientResponse.fromWeb(

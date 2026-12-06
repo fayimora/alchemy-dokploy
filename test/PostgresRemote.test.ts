@@ -165,6 +165,110 @@ describe("Postgres on a remote server", () => {
     }),
   );
 
+  // Dokploy's transfer removes the source service and volume before its
+  // last write, and a failure there puts the row back on the source
+  // (`services/transfer.ts:499-518,545-581`, v0.31.4). Docker would create
+  // the missing volume empty for a new service.
+  test.provider(
+    "deploys nothing for a database whose service and data volume are gone",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const spec = declare({ serverId });
+          const db = yield* stack.deploy(spec);
+          fake.services.delete(db.appName);
+          fake.volumesAt(serverId ?? null).delete(db.dataVolume);
+          fake.rows.get(db.postgresId)!.applicationStatus = "error";
+          const count = fake.writes().length;
+          const missing = {
+            _tag: "Dokploy.DatabaseVolumeMissing",
+            engine: "postgres",
+            databaseId: db.postgresId,
+            appName: db.appName,
+            dataVolume: db.dataVolume,
+            ...(serverId === undefined ? {} : { serverId, nodeId: NODE }),
+          };
+          const planned = yield* Effect.flip(stack.plan(spec));
+          expect(planned).toMatchObject(missing);
+          expect(planned.message).toContain(`data volume ${db.dataVolume} could not be found`);
+          expect(planned.message).toContain("nothing was deployed");
+          expect(yield* Effect.flip(stack.deploy(spec))).toMatchObject(missing);
+          // A declared change plans an update without reading Docker, and
+          // the deploy refuses before its first write.
+          expect(
+            yield* Effect.flip(stack.deploy(declare({ serverId, description: "changed" }))),
+          ).toMatchObject(missing);
+          expect(writesSince(count)).toEqual([]);
+          expect(fake.volumesAt(serverId ?? null).has(db.dataVolume)).toBe(false);
+          expect(fake.services.has(db.appName)).toBe(false);
+          // With the volume back, the row is deployed again on it.
+          fake.volumesAt(serverId ?? null).add(db.dataVolume);
+          const again = yield* stack.deploy(spec);
+          expect(again.postgresId).toBe(db.postgresId);
+          expect(again.dataVolume).toBe(db.dataVolume);
+          expect((yield* stack.plan(spec)).resources.Db?.action).toBe("noop");
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
+  test.provider("deploys nothing once the data volume is gone right before the send", (stack) =>
+    Effect.gen(function* () {
+      for (const serverId of [SERVER, undefined]) {
+        fresh();
+        const spec = declare({ serverId });
+        const db = yield* stack.deploy(spec);
+        fake.services.delete(db.appName);
+        // The plan and the reconcile see the volume; the read right before
+        // the send does not.
+        let listings = 0;
+        fake.intercepts["dockerVolume.getVolumes"] = (_body, _url, real) => {
+          const answer = real();
+          if (++listings === 2) fake.volumesAt(serverId ?? null).delete(db.dataVolume);
+          return answer;
+        };
+        const count = fake.writes().length;
+        expect(yield* Effect.flip(timed(stack.deploy(spec)))).toMatchObject({
+          _tag: "Dokploy.DatabaseVolumeMissing",
+          dataVolume: db.dataVolume,
+        });
+        expect(listings).toBe(3);
+        expect(writesSince(count)).toEqual([]);
+        delete fake.intercepts["dockerVolume.getVolumes"];
+        fake.volumesAt(serverId ?? null).add(db.dataVolume);
+        yield* stack.deploy(spec);
+        yield* stack.destroy();
+      }
+    }),
+  );
+
+  test.provider("counts no empty volume listing of a server as showing the volume", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      const spec = declare();
+      const db = yield* stack.deploy(spec);
+      fake.services.delete(db.appName);
+      const missing = { _tag: "Dokploy.DatabaseVolumeMissing", serverId: SERVER, nodeId: NODE };
+      const count = fake.writes().length;
+      // Dokploy answers `[]` when `docker volume ls` fails.
+      fake.intercepts["dockerVolume.getVolumes"] = () => ({ status: 200, body: [] });
+      expect(yield* Effect.flip(stack.plan(spec))).toMatchObject(missing);
+      // A listing between reads that show another node shows nothing.
+      delete fake.intercepts["dockerVolume.getVolumes"];
+      once("dockerVolume.getVolumes", (_body, _url, real) => {
+        server.nodes = ["node-replacement"];
+        return real();
+      });
+      expect(yield* Effect.flip(stack.plan(spec))).toMatchObject(missing);
+      server.nodes = [NODE];
+      expect(writesSince(count)).toEqual([]);
+      yield* stack.deploy(spec);
+      yield* stack.destroy();
+    }),
+  );
+
   test.provider("plans and reads nothing for a row renamed since the deploy", (stack) =>
     Effect.gen(function* () {
       for (const serverId of [SERVER, undefined]) {
