@@ -2214,15 +2214,20 @@ interface Authorizing {
   readonly allowed: ReadonlyArray<SourceRefs>;
   /** Whether the row may still hold the source Dokploy gives a new application. */
   readonly unconfigured: boolean;
+  /** Where the application runs: on a server, its Swarm is read again. */
+  readonly placement: DockerApi.Placement;
 }
 
 /**
  * Read the application again and fail, before anything more is sent,
  * unless its label is exactly `witness`, or still absent when that is
- * `undefined`, and it still runs where `serverId` says. Before a claim or
- * a write (`authorizing` given), the row must also hold a source and refs
- * this provider manages, as {@link checkSupported} checks them: the
- * dashboard can change them between two reads.
+ * `undefined`, and it still runs where `serverId` says. Before a claim, a
+ * write or a deploy (`authorizing` given), the row must also hold a
+ * source and refs this provider manages, as {@link checkSupported} checks
+ * them, since the dashboard can change them between two reads; and on a
+ * server, the server's Swarm must still be the one ready manager node
+ * recorded, since a node that joined it could run the service where the
+ * image was not built or the volumes are not.
  */
 const guardWitness = Effect.fn(function* (
   applicationId: string,
@@ -2237,6 +2242,8 @@ const guardWitness = Effect.fn(function* (
   yield* onServer(live, serverId);
   if (authorizing !== undefined) {
     yield* checkSupported(live, authorizing.unconfigured, authorizing.allowed);
+    const { placement } = authorizing;
+    if (placement._tag === "Server") yield* serverPlacement(placement.serverId, placement.nodeId);
   }
   return live;
 });
@@ -2343,6 +2350,7 @@ const claim = Effect.fn(function* (input: Converge) {
     const fresh = yield* guardWitness(live.applicationId, marker, news.serverId ?? null, {
       allowed: [refsOf(input.desired)],
       unconfigured: false,
+      placement,
     });
     yield* refuseServiceAttempt(fresh);
     yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], fresh.labelsSwarm);
@@ -2588,7 +2596,11 @@ const converge = Effect.fn(function* (input: Converge) {
   let witness = liveMarker;
   const allowed = [ownRefs, ...(current.sourceRefs ?? [])];
   const guard = Effect.suspend(() =>
-    guardWitness(applicationId, witness, news.serverId ?? null, { allowed, unconfigured }),
+    guardWitness(applicationId, witness, news.serverId ?? null, {
+      allowed,
+      unconfigured,
+      placement,
+    }),
   );
   if (writes || deploying > 0) {
     yield* target.assertWritable;

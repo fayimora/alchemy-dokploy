@@ -4023,6 +4023,57 @@ describe("Application on a remote server", () => {
       }),
   );
 
+  it.live.each([
+    ["before the config write", "patch.byEntityId", {}],
+    [
+      "after the config write, before the deploy",
+      "application.update",
+      { "application.update": 1 },
+    ],
+  ] as const)(
+    "writes and deploys nothing more once another node joins the server's Swarm %s",
+    ([, joinsAt, sent]) =>
+      Effect.gen(function* () {
+        let patched = false;
+        const manager = {
+          ID: NODE,
+          Spec: { Role: "manager", Availability: "active" },
+          Status: { State: "ready" },
+        };
+        const fake: ReturnType<typeof gitDokploy> = gitDokploy(
+          { serverId: SERVER },
+          sourceRoutes({
+            "cluster.getNodes": () => {
+              const joined =
+                joinsAt === "patch.byEntityId"
+                  ? patched
+                  : (fake.bodies["application.update"] ?? []).length > 0;
+              return ok(joined ? [manager, { ...manager, ID: "second" }] : [manager]);
+            },
+            "patch.byEntityId": () => {
+              patched = true;
+              return ok([]);
+            },
+          }),
+          undefined,
+          undefined,
+          SERVER,
+        );
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...remoteOutput, serviceId: SERVICE_ID },
+            { ...gitProps, serverId: SERVER, ...quickly },
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          serverId: SERVER,
+          reason: "nodes",
+        });
+        expect(written(fake.calls)).toEqual(sent);
+      }),
+  );
+
   it.live("builds a Git source on the server, reading only the server's Docker", () =>
     Effect.gen(function* () {
       const fake = gitDokploy({ serverId: SERVER }, sourceRoutes(), undefined, undefined, SERVER);
