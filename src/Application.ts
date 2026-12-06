@@ -2769,7 +2769,7 @@ const converge = Effect.fn(function* (input: Converge) {
         ),
       }).pipe(
         Effect.catchTag("Dokploy.DeploymentFailed", (failed) =>
-          desired.git === undefined ? Effect.fail(failed) : buildFailure(failed),
+          desired.git === undefined ? Effect.fail(failed) : buildFailure(failed, placement),
         ),
       );
       yield* Effect.flatMap(guard, (fresh) => checkBuilt(fresh, desired, envFile, "success"));
@@ -3050,16 +3050,44 @@ const checkSingleNode = Effect.fn(function* (
 /** How many lines of a failed build's log are read for {@link killedForMemory}. */
 const BUILD_LOG_TAIL = 200;
 
+/** How long the build log diagnostic may hold up a failure that is already known. */
+const BUILD_LOG_BUDGET = Duration.seconds(10);
+
+/**
+ * Fail unless the application still runs on `placement`: on the same
+ * server, whose Swarm is still the one node recorded. Dokploy reads a
+ * deployment's log on the application's current server
+ * (`routers/deployment.ts:297-319`), since an application's deployment
+ * row keeps no server of its own (`services/deployment.ts:164-176`).
+ */
+const stillPlaced = Effect.fn(function* (applicationId: string, placement: DockerApi.Placement) {
+  const live = yield* ApplicationApi.one(applicationId);
+  yield* onServer(live, placement._tag === "Server" ? placement.serverId : null);
+  if (placement._tag === "Server") yield* serverPlacement(placement.serverId, placement.nodeId);
+});
+
 /**
  * Fail with `failed`, marked `likelyOutOfMemory` when Dokploy marked a
  * Git build's deployment as failed and the end of its log shows a kill in
- * the build step that failed ({@link killedForMemory}). A log that cannot
- * be read leaves it unmarked. The log is only tested, never kept.
+ * the build step that failed ({@link killedForMemory}). The log is read
+ * only between two reads that show the application still on `placement`,
+ * where it was built, and within {@link BUILD_LOG_BUDGET}. A log that
+ * cannot be read in time or there leaves `failed` unmarked. The log is
+ * only tested, never kept.
  */
-const buildFailure = Effect.fn(function* (failed: DeploymentFailed) {
+const buildFailure = Effect.fn(function* (
+  failed: DeploymentFailed,
+  placement: DockerApi.Placement,
+) {
   if (failed.reason !== "deployment-error") return yield* failed;
-  const killed = yield* DeploymentApi.readLogs(failed.deploymentId, BUILD_LOG_TAIL).pipe(
-    Effect.map(killedForMemory),
+  const killed = yield* Effect.gen(function* () {
+    yield* stillPlaced(failed.applicationId, placement);
+    const log = yield* DeploymentApi.readLogs(failed.deploymentId, BUILD_LOG_TAIL);
+    const shown = killedForMemory(log);
+    yield* stillPlaced(failed.applicationId, placement);
+    return shown;
+  }).pipe(
+    Effect.timeout(BUILD_LOG_BUDGET),
     Effect.orElseSucceed(() => false),
   );
   if (!killed) return yield* failed;

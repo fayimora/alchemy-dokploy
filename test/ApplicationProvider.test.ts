@@ -4351,7 +4351,12 @@ describe("Application on a remote server", () => {
    * \`server\`, whose every deploy fails and whose deployment log answers
    * \`log\`; no \`log\` leaves \`deployment.readLogs\` unanswered.
    */
-  const failedBuild = (server: string | undefined, log?: string) => {
+  const failedBuild = (
+    server: string | undefined,
+    log?: string,
+    change: Record<string, Route> = {},
+    onSend?: (row: Record<string, unknown>) => Record<string, unknown>,
+  ) => {
     const time = "2026-11-30T02:46:27.570Z";
     const fake: ReturnType<typeof gitDokploy> = gitDokploy(
       server === undefined ? {} : { serverId: server },
@@ -4373,8 +4378,9 @@ describe("Application on a remote server", () => {
             ),
           ),
         ...(log === undefined ? {} : { "deployment.readLogs": ok(log) }),
+        ...change,
       },
-      undefined,
+      onSend,
       undefined,
       server,
     );
@@ -4448,6 +4454,73 @@ describe("Application on a remote server", () => {
       expect(error.message).not.toContain("memory");
       expect(fake.calls["deployment.readLogs"]).toBe(1);
     }),
+  );
+
+  it.effect(
+    "leaves a failed Git build unmarked when its log does not answer within 10 seconds",
+    () =>
+      Effect.gen(function* () {
+        const fake = failedBuild(SERVER, undefined, {
+          "deployment.readLogs": { status: 200, body: killedLog, stalls: true },
+        });
+        const run = yield* Effect.forkChild(
+          Effect.flip(
+            reconcile(
+              { ...remoteOutput, serviceId: SERVICE_ID },
+              {
+                ...gitProps,
+                serverId: SERVER,
+                rollout: { timeout: "10 minutes", settle: "1 millis" },
+              },
+            ).pipe(provide(fake)),
+          ),
+        );
+        // Well short of the rollout's timeout, and past the log's budget.
+        for (let second = 0; second < 30; second++) yield* TestClock.adjust("1 second");
+        const error = yield* Fiber.join(run);
+        expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", deploymentId: "d2" });
+        expect(error).not.toHaveProperty("likelyOutOfMemory");
+        expect(fake.calls["deployment.readLogs"]).toBe(1);
+      }),
+  );
+
+  it.live("reads no build log once the app runs on another server", () =>
+    Effect.gen(function* () {
+      const fake = failedBuild(SERVER, killedLog, {}, (row) => ({ ...row, serverId: "srv-2" }));
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...remoteOutput, serviceId: SERVICE_ID },
+          { ...gitProps, serverId: SERVER, ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", deploymentId: "d2" });
+      expect(error).not.toHaveProperty("likelyOutOfMemory");
+      expect(fake.calls["deployment.readLogs"]).toBeUndefined();
+    }),
+  );
+
+  it.live(
+    "leaves a failed Git build unmarked when the server's node changes around its log read",
+    () =>
+      Effect.gen(function* () {
+        const manager = {
+          Spec: { Role: "manager", Availability: "active" },
+          Status: { State: "ready" },
+        };
+        const fake: ReturnType<typeof failedBuild> = failedBuild(SERVER, killedLog, {
+          "cluster.getNodes": () =>
+            ok([{ ...manager, ID: fake.calls["deployment.readLogs"] ? "node-other" : NODE }]),
+        });
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...remoteOutput, serviceId: SERVICE_ID },
+            { ...gitProps, serverId: SERVER, ...quickly },
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", deploymentId: "d2" });
+        expect(error).not.toHaveProperty("likelyOutOfMemory");
+        expect(fake.calls["deployment.readLogs"]).toBe(1);
+      }),
   );
 
   it.live("reads no build log for a failed deploy of a Docker image", () =>
