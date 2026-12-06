@@ -6,7 +6,7 @@ import * as DatabaseApi from "../../../src/api/database.ts";
 import * as DockerApi from "../../../src/api/docker.ts";
 import { Mongo, Project, type MongoProps } from "../../../src/index.ts";
 import { clientErrorField, failure, liveTest, TEST_PREFIX } from "../helpers.ts";
-import { guardRemote, withLedger } from "./fixtures.ts";
+import { expectNewTask, guardRemote, runningTask, withLedger } from "./fixtures.ts";
 
 // Dokploy.Mongo on the remote test server. The port it publishes there
 // answers at 127.0.0.1:33082, through the remote tunnel. The remote suite
@@ -115,12 +115,20 @@ test.provider(
           // The published port is the server's.
           yield* use(first, (mongo) => mongo.collection("notes").insertOne({ body: "kept" }));
 
-          // A new env is a new task on the same volume.
+          // A new env is a new task of the same service on the same
+          // volume: the data is read through a task the deploy made.
+          const service = {
+            applicationId: database.mongoId,
+            appName: database.appName,
+            workload: "mongo" as const,
+          };
+          const { task: before } = yield* runningTask(service, placement);
           const redeployed = yield* stack.deploy(
             db(remote.serverId, { password: first, env: { TZ: "UTC" } }),
           );
           expect(redeployed.serviceId).toBe(database.serviceId);
           expect(redeployed.envRevision).not.toBe(database.envRevision);
+          yield* expectNewTask(service, placement, before);
           expect(yield* use(first, notes)).toEqual([{ body: "kept" }]);
 
           // The password changes inside the database on the server.

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
+import { expect } from "@effect/vitest";
 import { Effect, Exit, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as DatabaseApi from "../../../src/api/database.ts";
@@ -27,6 +28,66 @@ export const guardRemote = Effect.gen(function* () {
   });
   return { remote, placement: DockerApi.onServer(remote.serverId, remote.nodeId) };
 });
+
+/** A database's Swarm service, as the provider resolves it. */
+export interface DatabaseService {
+  /** The database's id. */
+  readonly applicationId: string;
+  readonly appName: string;
+  readonly workload: DockerApi.Workload;
+}
+
+/** The running task of a database's service, with the generation it runs. */
+export interface RunningTask {
+  readonly taskId: string;
+  /** The full id of the service the task belongs to. */
+  readonly serviceId: string;
+  /** The service's `ForceUpdate` when Swarm made the task. */
+  readonly forceUpdate: number;
+}
+
+/**
+ * The one running task of the service `appName` on `placement`, read
+ * from Swarm, and the service's `ForceUpdate` now. A deploy sets a new
+ * `ForceUpdate`, so a task made by it runs the service's current one.
+ */
+export const runningTask = (database: DatabaseService, placement: DockerApi.Placement) =>
+  Effect.gen(function* () {
+    const running = (yield* DockerApi.tasks(database.appName, placement)).filter(
+      (task) => task.desired === "running" && task.state === "running",
+    );
+    expect(running).toHaveLength(1);
+    const spec = yield* DockerApi.taskSpec(running[0]!.taskId, placement);
+    expect(spec).toBeDefined();
+    const service = yield* DockerApi.resolveService(
+      { ...database, neverDeployed: false },
+      placement,
+    );
+    expect(service._tag).toBe("Found");
+    return {
+      task: { taskId: spec!.taskId, serviceId: spec!.serviceId, forceUpdate: spec!.forceUpdate },
+      serviceForceUpdate: service._tag === "Found" ? service.service.forceUpdate : undefined,
+    };
+  });
+
+/**
+ * Check that the deploy between `before` and now replaced the running
+ * task of the same service with one of the service's current generation,
+ * so data read next is read through a new task.
+ */
+export const expectNewTask = (
+  database: DatabaseService,
+  placement: DockerApi.Placement,
+  before: RunningTask,
+) =>
+  Effect.gen(function* () {
+    const { task, serviceForceUpdate } = yield* runningTask(database, placement);
+    expect(task.serviceId).toBe(before.serviceId);
+    expect(task.taskId).not.toBe(before.taskId);
+    expect(task.forceUpdate).toBe(serviceForceUpdate);
+    expect(task.forceUpdate).not.toBe(before.forceUpdate);
+    return task;
+  });
 
 const ENGINES: ReadonlyArray<DatabaseApi.Engine> = [
   "postgres",

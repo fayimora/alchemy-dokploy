@@ -6,7 +6,7 @@ import * as DatabaseApi from "../../../src/api/database.ts";
 import * as DockerApi from "../../../src/api/docker.ts";
 import { MySQL, Project, type MySQLProps } from "../../../src/index.ts";
 import { clientErrorField, failure, liveTest, TEST_PREFIX } from "../helpers.ts";
-import { guardRemote, withLedger } from "./fixtures.ts";
+import { expectNewTask, guardRemote, runningTask, withLedger } from "./fixtures.ts";
 
 // Dokploy.MySQL on the remote test server. The port it publishes there
 // answers at 127.0.0.1:33082, through the remote tunnel. The remote suite
@@ -117,12 +117,20 @@ test.provider(
           yield* query(first, "create table notes (body text)");
           yield* query(first, "insert into notes values ('kept')");
 
-          // A new env is a new task on the same volume.
+          // A new env is a new task of the same service on the same
+          // volume: the data is read through a task the deploy made.
+          const service = {
+            applicationId: database.mysqlId,
+            appName: database.appName,
+            workload: "mysql" as const,
+          };
+          const { task: before } = yield* runningTask(service, placement);
           const redeployed = yield* stack.deploy(
             db(remote.serverId, { password: first, rootPassword, env: { TZ: "UTC" } }),
           );
           expect(redeployed.serviceId).toBe(database.serviceId);
           expect(redeployed.envRevision).not.toBe(database.envRevision);
+          yield* expectNewTask(service, placement, before);
           expect(yield* query(first, "select body from notes")).toEqual([{ body: "kept" }]);
           expect(yield* query(rootPassword, "select body from notes", "root")).toEqual([
             { body: "kept" },
