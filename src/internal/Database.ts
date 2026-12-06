@@ -935,21 +935,10 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
 
   let deployed: DatabaseRolloutSucceeded | undefined;
   if (deploying) {
-    // Right before the send, the row and the service must still be ones
-    // this provider deploys, and the row must hold what this run wrote.
+    // Right before the rollout, the row must still be one this provider
+    // deploys and hold what this run wrote.
     const fresh = yield* guard;
-    const serviceNow = yield* findService(
-      kind,
-      {
-        applicationId: databaseId,
-        appName: fresh.appName,
-        serviceId: service?.id ?? current.serviceId,
-        neverDeployed: book.neverDeployed === true,
-      },
-      "deploy",
-      placement,
-    );
-    yield* checkAdmission(engine, fresh, serviceNow, desired, news.env, recordedImage(current));
+    yield* checkRow(engine, fresh, desired, news.env);
     if (
       fresh.dockerImage !== desired.image ||
       (!writesPort && fresh.externalPort !== port) ||
@@ -959,7 +948,6 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     ) {
       return yield* new DatabaseConfigChanged({ engine: kind, databaseId });
     }
-    if (!writesPort) yield* checkPublished(port, serviceNow);
     // Once the deploy is sent, state no longer says there was none.
     const sent =
       book.neverDeployed === true
@@ -972,8 +960,25 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       engine: kind,
       databaseId,
       appName: fresh.appName,
-      serviceId: serviceNow?.id ?? current.serviceId,
+      serviceId: service?.id ?? current.serviceId,
       neverDeployed: book.neverDeployed === true,
+      // The service read last before the send, which the rollout is then
+      // judged against, must be one this provider deploys over. On a
+      // server, the row's placement and the node are read again after
+      // those Docker reads, right before the send.
+      admit: (serviceNow) =>
+        Effect.gen(function* () {
+          yield* checkAdmission(
+            engine,
+            fresh,
+            serviceNow,
+            desired,
+            news.env,
+            recordedImage(current),
+          );
+          if (!writesPort) yield* checkPublished(port, serviceNow);
+          if (placement._tag === "Server") yield* guard;
+        }),
       send: Effect.andThen(
         sent,
         writesPort

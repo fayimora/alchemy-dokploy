@@ -558,6 +558,86 @@ describe("Postgres on a remote server", () => {
     }),
   );
 
+  test.provider("sends no deploy once the node changed during the last reads before it", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      const db = yield* stack.deploy(declare());
+      once("postgres.update", (_body, _url, real) => {
+        // The last task list before the send answers from an empty machine
+        // that took the server's address.
+        once("docker.getServiceContainersByAppName", (_body, _url, tasks) => {
+          server.nodes = ["node-replacement"];
+          fake.services.delete(db.appName);
+          return tasks();
+        });
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.count("postgres.deploy")).toBe(1);
+      expect(fake.services.has(db.appName)).toBe(false);
+      server.nodes = [NODE];
+    }),
+  );
+
+  test.provider(
+    "checks the service read last before the deploy, which the rollout is judged against",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId }));
+          const mounts = () =>
+            fake.services.get(db.appName)!.inspect.Spec.TaskTemplate.ContainerSpec.Mounts;
+          // Count the service's reads between the config write and the send.
+          let reads = 0;
+          let counting = false;
+          let change = (_read: number) => {};
+          fake.intercepts["docker.getConfig"] = (_body, url, real) => {
+            if (counting && url.searchParams.get("containerId") === db.serviceId) change(++reads);
+            return real();
+          };
+          const window = () => {
+            once("postgres.update", (_body, _url, real) => {
+              counting = true;
+              return real();
+            });
+            once("postgres.deploy", (_body, _url, real) => {
+              counting = false;
+              return real();
+            });
+          };
+          window();
+          yield* stack.deploy(declare({ serverId, image: "postgres:17.6-alpine" }));
+          const last = reads;
+          expect(last).toBeGreaterThan(0);
+
+          // The last of them now shows the service on another volume.
+          reads = 0;
+          change = (read) => {
+            if (read === last) mounts()[0].Source = "volume-with-the-data";
+          };
+          window();
+          const count = fake.count("postgres.deploy");
+          const error = yield* Effect.flip(
+            stack.deploy(declare({ serverId, image: "postgres:17.7-alpine" })),
+          );
+          expect(error).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "mounts" });
+          expect(fake.count("postgres.deploy")).toBe(count);
+          expect(mounts()[0].Source).toBe("volume-with-the-data");
+
+          delete fake.intercepts["docker.getConfig"];
+          delete fake.intercepts["postgres.deploy"];
+          mounts()[0].Source = db.dataVolume;
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
   test.provider("counts a deploy only while the node still runs the server after it", (stack) =>
     Effect.gen(function* () {
       const server = fresh();

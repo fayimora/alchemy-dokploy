@@ -213,7 +213,7 @@ export interface ExpectedSpec {
 }
 
 /** One database deploy. */
-export interface DatabaseRolloutInput<E = never, R = never> {
+export interface DatabaseRolloutInput<E = never, R = never, E3 = never, R3 = never> {
   readonly engine: Engine;
   readonly databaseId: string;
   readonly appName: string;
@@ -224,6 +224,12 @@ export interface DatabaseRolloutInput<E = never, R = never> {
    * sent it a deploy, so empty reads may show there is no service yet.
    */
   readonly neverDeployed?: boolean;
+  /**
+   * Runs after the last reads and right before the send, with the service
+   * read last, `undefined` when it is shown absent: the same read the
+   * rollout is then judged against. A failure sends nothing.
+   */
+  readonly admit?: (service: Service | undefined) => Effect.Effect<void, E3, R3>;
   /** The deploy, or `saveExternalPort`, through the API layer. Sent once. */
   readonly send: Effect.Effect<void, E, R>;
   readonly expected: ExpectedSpec;
@@ -521,8 +527,10 @@ export const unsupportedService = (service: Service): UnsupportedServiceReason |
 
 /**
  * Deploy the database once and wait for the verdict. Call it inside
- * {@link withDatabaseLock}, after the config writes. The deploy is sent
- * once and never again: a deadline fails with
+ * {@link withDatabaseLock}, after the config writes. The service and its
+ * tasks are read once before the send, `admit` checks that service right
+ * before the send, and the verdict is judged against it.
+ * The deploy is sent once and never again: a deadline fails with
  * {@link DatabaseDeployTimedOut} and leaves the next run to deploy. A
  * service that can be neither found nor shown absent fails with
  * {@link ServiceUnverifiable}, and a stopped one, or one whose update is
@@ -532,13 +540,20 @@ export const unsupportedService = (service: Service): UnsupportedServiceReason |
  * it is `null`. Dokploy's refusal fails with the send's own
  * error.
  */
-export const databaseRollout = <E, R, E2 extends { readonly _tag: string }, R2>(
+export const databaseRollout = <
+  E,
+  R,
+  E2 extends { readonly _tag: string },
+  R2,
+  E3 = never,
+  R3 = never,
+>(
   reads: DatabaseReads<E, R>,
-  input: DatabaseRolloutInput<E2, R2>,
+  input: DatabaseRolloutInput<E2, R2, E3, R3>,
 ): Effect.Effect<
   DatabaseRolloutSucceeded,
-  E | E2 | DatabaseRolloutFailure | ServiceUnverifiable | DatabaseServiceUnsupported,
-  R | R2
+  E | E2 | E3 | DatabaseRolloutFailure | ServiceUnverifiable | DatabaseServiceUnsupported,
+  R | R2 | R3
 > =>
   Effect.gen(function* () {
     const { engine, databaseId, appName } = input;
@@ -573,6 +588,7 @@ export const databaseRollout = <E, R, E2 extends { readonly _tag: string }, R2>(
       ...(service === undefined ? {} : { serviceId: service.id }),
       taskIds: listed.map((task) => task.taskId),
     };
+    if (input.admit !== undefined) yield* input.admit(service);
 
     const startedAt = yield* Clock.monotonicTimeNanos;
     const classified = yield* input.send.pipe(
