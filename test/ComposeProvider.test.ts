@@ -1442,6 +1442,24 @@ describe("Compose on a remote server", () => {
     }),
   );
 
+  test.provider("sends nothing for a volume whose Docker name only the env would give", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const composeFile = file().replace("data: {}", 'data: {name: "${STORE_VOLUME}"}');
+      const error = yield* Effect.flip(
+        stack.deploy(remote({ composeFile, env: { STORE_VOLUME: "actual-store" } })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeFileInvalid",
+        reason: "volume-name-interpolated",
+      });
+      expect(fake.asked).toEqual([]);
+      expect(fake.writes()).toEqual([]);
+      expect((yield* recorded(stack))?.attr).toBeUndefined();
+    }),
+  );
+
   test.provider("creates no replacement while the old project still runs on the server", (stack) =>
     Effect.gen(function* () {
       fake.reset();

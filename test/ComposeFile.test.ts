@@ -249,6 +249,11 @@ describe("parseComposeFile refuses", () => {
       `${WEB}volumes:\n  data:\n    driver_opts:\n      o: "ro, rbind"\n      device: /srv/data\n`,
       { reason: "volume-bind" },
     ],
+    [
+      "a volume whose name is interpolated",
+      `${WEB}volumes:\n  data:\n    name: "\${STORE_VOLUME}"\n`,
+      { reason: "volume-name-interpolated", line: 8, column: 11 },
+    ],
   ])("%s", ([, text, expected]) =>
     Effect.gen(function* () {
       const error = refusal(text);
@@ -304,7 +309,7 @@ describe("parseComposeFile accepts", () => {
   it.effect("named, anonymous and absolute mounts, other drivers and top-level definitions", () =>
     Effect.sync(() => {
       const model = parsed(
-        `services:\n  web:\n    image: a\n    volumes:\n      - data:/data\n      - /cache\n      - /srv/web:/srv:ro\n      - type: volume\n        source: data\n        target: /more\n      - type: tmpfs\n        target: /tmp\n    labels:\n      com.example.team: web\n      dokploy.note: kept\nvolumes:\n  data: {}\n  nfs:\n    driver: other\n    driver_opts: { o: bind }\n  shared:\n    external: true\nnetworks:\n  shared:\n    external: true\nconfigs:\n  app:\n    file: /srv/app.conf\n`,
+        `services:\n  web:\n    image: a\n    volumes:\n      - data:/data\n      - /cache\n      - /srv/web:/srv:ro\n      - type: volume\n        source: data\n        target: /more\n      - type: tmpfs\n        target: /tmp\n    labels:\n      com.example.team: web\n      dokploy.note: kept\nvolumes:\n  data: {}\n  nfs:\n    driver: other\n    driver_opts: { o: bind }\n  shared:\n    external: true\n    name: \${SHARED_VOLUME}\nnetworks:\n  shared:\n    external: true\nconfigs:\n  app:\n    file: /srv/app.conf\n`,
       );
       expect(model.services).toEqual([{ name: "web", replicas: 1 }]);
     }),

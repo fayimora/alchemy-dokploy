@@ -59,7 +59,8 @@ export type ComposeFileRefusal =
   | "bind-relative"
   | "bind-interpolated"
   | "bind-project"
-  | "volume-bind";
+  | "volume-bind"
+  | "volume-name-interpolated";
 
 const REASONS: Record<ComposeFileRefusal, string> = {
   syntax: "it is not valid YAML",
@@ -90,6 +91,8 @@ const REASONS: Record<ComposeFileRefusal, string> = {
   "bind-interpolated": "a volume or bind mount source must not use $ interpolation",
   "bind-project": `a bind mount must not reach into ${PROJECTS_ROOT}, where Dokploy keeps the projects' files`,
   "volume-bind": "a local volume must not bind a host path through driver_opts",
+  "volume-name-interpolated":
+    "the name of a volume the project makes must not use $ interpolation: state records each volume by its Docker name before the deploy, to keep it and to tell it is there",
 };
 
 /**
@@ -313,6 +316,18 @@ const composeRefusal = (
   if (isRecord(file.volumes)) {
     for (const [key, volume] of Object.entries(file.volumes)) {
       if (isBindVolume(volume)) return refuse("volume-bind", ["volumes", key, "driver_opts"]);
+      // Docker Compose interpolates `name`, so the Docker name of the
+      // volume would be known only to Dokploy's env at deploy. A file the
+      // provider rendered earlier is still read as it was written.
+      if (
+        own === "refuse" &&
+        isRecord(volume) &&
+        volume.external !== true &&
+        typeof volume.name === "string" &&
+        volume.name.includes("$")
+      ) {
+        return refuse("volume-name-interpolated", ["volumes", key, "name"]);
+      }
     }
   }
   return undefined;
