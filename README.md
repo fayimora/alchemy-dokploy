@@ -435,7 +435,7 @@ const db = yield* Dokploy.Mongo("Db", {
 
 ### `Dokploy.Redis`
 
-A Redis database that runs the official `redis` image as a Swarm service, with its data in a Docker volume on `/data`. It works as `Dokploy.Postgres` does, except for what follows.
+A Redis database that runs the official `redis` image as a Swarm service, on the Dokploy server or on a remote server (`serverId`), with its data in a Docker volume on `/data`. It works as `Dokploy.Postgres` does, the remote server included, except for what follows.
 
 ```ts
 const cache = yield* Dokploy.Redis("Cache", {
@@ -451,7 +451,7 @@ const cache = yield* Dokploy.Redis("Cache", {
 - **Command line.** Any stored `command` or `args` on the row, even an empty argument list, replaces Dokploy's command line, and fails with `DatabaseUnsupported` (field `command` or `args`) before anything is written. The running service must run Dokploy's command line exactly, with any password in it, since the next deploy might not: other arguments, such as `--dir` or `--dbfilename`, could keep the data off the volume, and fail with `DatabaseDataOutsideVolume` (field `args`) before anything is written. A password that the row no longer holds is accepted there, so a database whose password changed in the dashboard without a deploy can be adopted, and its next deploy restarts it with the row's password. The running password may be any one word the shell reads as it is: letters, digits and `@ % ^ _ + = : , . -`, with `#` and `~` allowed after the first character and `-` not first. A dashboard password such as `p.ss@word` is adopted this way; a new `password` prop still follows the stricter rule given for Postgres.
 - **Attributes.** As for Postgres, with `redisId`, `port` 6379 and no `databaseName` or `databaseUser`.
 - **Destroy.** It refuses while volume backups still reference the database (`DatabaseHasDependents`). Dokploy keeps no database backups of Redis.
-- **Remote server.** This engine does not run on a remote server yet: a `serverId` fails with `DatabaseServerUnsupported` where the database is declared, even while it waits on another resource, and again in the plan, before anything is sent. Nuke leaves one this provider created that was transferred to a server in the dashboard, failing it with `DatabaseNukeRefused` (reason `engine-unsupported`) and sending nothing, so its environment and project stay too.
+- **Remote server.** `serverId` works as for Postgres. A password change writes the row and deploys on the server, restarting Redis there, with the same checks of the server and its node before each write and deploy; when the deploy does not reach the server, the row holds the new password and the next deploy deploys it. The image, stop grace period and command line rules above hold on a server too, and the port published there is 6379. Not yet tested on a remote server: these checks follow Dokploy v0.31.4's source, and their tests run against a fake.
 ### `Dokploy.Compose`
 
 A raw Docker Compose file that Dokploy runs with `docker compose` on its own server, or on a remote server with `serverId`, with the Traefik domains of its services.

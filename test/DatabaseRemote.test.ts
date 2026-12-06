@@ -14,6 +14,7 @@ import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { MariaDB, MARIADB, MariaDBProvider } from "../src/MariaDB.ts";
 import { Mongo, MONGO, MongoProvider } from "../src/Mongo.ts";
 import { MySQL, MYSQL, MySQLProvider } from "../src/MySQL.ts";
+import { Redis, REDIS, RedisProvider } from "../src/Redis.ts";
 import { appliedThenLost, databaseTest, lostBefore, timed } from "./databaseProvider.ts";
 import { databaseRow } from "./fakeDatabase.ts";
 import { refusal } from "./fakeDokploy.ts";
@@ -923,5 +924,92 @@ describe("Mongo on a remote server, its own rules", () => {
       ).toMatchObject({ _tag: "Dokploy.DatabaseUnsupported", field: "replicaSets" });
       expect(mongo.fake.writes()).toEqual([]);
     }),
+  );
+});
+
+// Redis: no user, and the password on the command line Dokploy gives the
+// container (`utils/databases/redis.ts:83-94`, v0.31.4), so it changes by
+// a deploy, which restarts Redis, and never through `changePassword`.
+
+const redis = remoteDatabase({
+  engine: "redis",
+  definition: REDIS,
+  type: "Dokploy.Redis",
+  idField: "redisId",
+  resource: Redis,
+  provider: RedisProvider(),
+  props: { image: "redis:7.4.2-alpine" },
+  upgrade: "redis:7.4.7-alpine",
+  port: 6379,
+  dataPath: "/data",
+  identity: {},
+  columns: {},
+  rotation: ["redis.update", "redis.deploy"],
+});
+
+describe("Redis on a remote server, its own rules", () => {
+  const argsOf = (appName: string) =>
+    redis.fake.services.get(appName)!.inspect.Spec.TaskTemplate.ContainerSpec.Args;
+
+  redis.test.provider(
+    "changes the password by a deploy on the server, never through changePassword",
+    (stack) =>
+      Effect.gen(function* () {
+        redis.fresh();
+        const db = yield* stack.deploy(redis.declare());
+        expect(redis.fake.bodies("redis.create")[0]).not.toHaveProperty("databaseUser");
+        const rotated = yield* stack.deploy(
+          redis.declare({ password: Redacted.make(NEW_PASSWORD) }),
+        );
+        expect(redis.fake.count("redis.changePassword")).toBe(0);
+        expect(redis.fake.services.get(db.appName)!.serverId).toBe(SERVER);
+        expect(argsOf(db.appName).at(-1)).toContain(NEW_PASSWORD);
+        expect(rotated.passwordRevision).not.toBe(db.passwordRevision);
+        expect(redis.elsewhere()).toEqual([]);
+      }),
+  );
+
+  // The password reaches the row before the deploy, so a deploy that does
+  // not reach the server leaves the row ahead of the running Redis.
+  redis.test.provider("deploys the password the row holds once the server is back", (stack) =>
+    Effect.gen(function* () {
+      const server = redis.fresh();
+      const db = yield* stack.deploy(redis.declare());
+      redis.once("redis.deploy", (_body, _url, real) => {
+        server.up = false;
+        return real();
+      });
+      const rotated = redis.declare({ password: Redacted.make(NEW_PASSWORD) });
+      yield* Effect.flip(stack.deploy(rotated).pipe(Dokploy.Retry.none));
+      expect(redis.fake.rows.get(db.redisId)!.databasePassword).toBe(NEW_PASSWORD);
+      expect(argsOf(db.appName).at(-1)).not.toContain(NEW_PASSWORD);
+      server.up = true;
+      const count = redis.fake.writes().length;
+      yield* stack.deploy(rotated);
+      expect(redis.writesSince(count)).toEqual(["redis.deploy"]);
+      expect(argsOf(db.appName).at(-1)).toContain(NEW_PASSWORD);
+    }),
+  );
+
+  redis.test.provider(
+    "refuses a service on the server that may lose its snapshot or keep data elsewhere",
+    (stack) =>
+      Effect.gen(function* () {
+        redis.fresh();
+        redis.seed("rdx", { appName: "legacy-db-abc123", stopGracePeriodSwarm: 1_000_000_000 });
+        const adopting = redis.declare({ redisId: "rdx" }).pipe(adopt(true));
+        expect(yield* Effect.flip(stack.deploy(adopting))).toMatchObject({
+          _tag: "Dokploy.DatabaseUnsupported",
+          field: "stopGracePeriodSwarm",
+        });
+        redis.fresh();
+        redis.seed("rdx", { appName: "legacy-db-abc123" });
+        argsOf("legacy-db-abc123")[1] = `redis-server --requirepass ${PASSWORD} --dir /srv`;
+        expect(yield* Effect.flip(stack.deploy(adopting))).toMatchObject({
+          _tag: "Dokploy.DatabaseDataOutsideVolume",
+          field: "args",
+        });
+        expect(redis.fake.writes()).toEqual([]);
+      }),
   );
 });

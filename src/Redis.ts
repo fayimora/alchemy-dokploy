@@ -68,6 +68,12 @@ export const REDIS: DatabaseEngine<"redis", "redisId", RedisProps> = {
   engine: "redis",
   type: "Dokploy.Redis",
   idField: "redisId",
+  // On a server Dokploy builds the same service, command line included,
+  // through that server's Docker (`getRemoteDocker`,
+  // `utils/databases/redis.ts:70-94`) and pulls the image there first
+  // (`services/redis.ts:114-124`, v0.31.4). The password changes by a
+  // deploy there too.
+  remote: true,
   repository: "redis",
   versionParts: 3,
   // A later Redis reads the snapshot an earlier one wrote, but not the

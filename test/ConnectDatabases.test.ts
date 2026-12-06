@@ -338,6 +338,18 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
         ConnectMongoLive,
       ) as Effect.Effect<unknown>;
     }),
+    ConnectRedis: Effect.gen(function* () {
+      yield* Redis("Db", {
+        environmentId: "e1",
+        serverId: "srv-1",
+        image: "redis:7.4.2-alpine",
+        password: secret("redis"),
+      });
+      return Effect.provide(
+        ConnectRedis("Db", () => ref<Redis>("Db")),
+        ConnectRedisLive,
+      ) as Effect.Effect<unknown>;
+    }),
   };
   for (const [name, declaration] of Object.entries(onServer)) {
     test.provider(`${name} refuses a database on a remote server, before any write`, (stack) =>
