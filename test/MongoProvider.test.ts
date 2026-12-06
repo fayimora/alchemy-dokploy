@@ -103,7 +103,7 @@ describe("Mongo", () => {
       secretFree(String(lost.message));
 
       // Mongo took the new password, Dokploy did not: the next change logs
-      // in with the old one and fails.
+      // in with the old one and fails, while the earlier one is pending.
       once("mongo.changePassword", () => ({
         status: 500,
         body: {
@@ -114,8 +114,9 @@ describe("Mongo", () => {
       }));
       const before = fake.writes().length;
       const failed = yield* Effect.flip(stack.deploy(rotated));
-      expect(failed).toMatchObject({ _tag: "Dokploy.DatabasePasswordChangeFailed" });
+      expect(failed).toMatchObject({ _tag: "Dokploy.DatabasePasswordUnsettled" });
       expect(failed.message).toContain("logs in with the password Dokploy holds");
+      expect(failed.message).toContain("mongo.update and databasePassword");
       secretFree(String(failed.message));
       expect(fake.writes().slice(before)).toEqual(["mongo.changePassword"]);
       expect(fake.rows.get("mo1")!.databasePassword).toBe(PASSWORD);

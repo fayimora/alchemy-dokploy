@@ -38,6 +38,7 @@ import {
   DatabaseOwnershipAmbiguous,
   DatabaseOwnershipChanged,
   DatabasePasswordUnconfirmed,
+  DatabasePasswordUnsettled,
   DatabasePortStillPublished,
   DatabasePortUnknown,
   DatabasePortUnpublished,
@@ -165,6 +166,13 @@ export interface DatabaseAttributes {
   /** Set while a reconcile that deploys is part way through. */
   rolloutPending?: boolean;
   /**
+   * Set right before a password change is sent, until one is confirmed. The
+   * command runs outside the transaction that writes the row, so a change
+   * whose answer was lost, or that failed, may have reached the database
+   * while the row kept the old password.
+   */
+  passwordPending?: true;
+  /**
    * Set from the create until the first deploy is sent, and again when
    * that deploy was refused before Dokploy touched the service.
    */
@@ -277,6 +285,7 @@ type Bookkeeping = Pick<
   | "rollout"
   | "serviceId"
   | "rolloutPending"
+  | "passwordPending"
   | "neverDeployed"
   | "markerValue"
   | "target"
@@ -291,6 +300,7 @@ const bookkeeping = (attributes: DatabaseAttributes): Bookkeeping => ({
   rollout: attributes.rollout,
   serviceId: attributes.serviceId,
   rolloutPending: attributes.rolloutPending,
+  ...(attributes.passwordPending === true ? { passwordPending: true as const } : {}),
   neverDeployed: attributes.neverDeployed,
   markerValue: attributes.markerValue,
   target: attributes.target,
@@ -997,7 +1007,10 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   // v0.31.4), so its gone service need not publish it.
   const restoresPort = serviceGone && port !== null && !writesPort;
   const sendsPort = writesPort || restoresPort;
-  const rotating = engine.rotation === "changePassword" && passwordDiffers;
+  // A change that may have reached the database without the row is sent
+  // again, even when the row holds the declared password.
+  const rotating =
+    engine.rotation === "changePassword" && (passwordDiffers || current.passwordPending === true);
   const config = {
     ...(live.name === name ? {} : { name }),
     ...(news.description === undefined || news.description === live.description
@@ -1249,7 +1262,27 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     book = { ...book, serviceId: deployed.serviceId };
   }
 
-  if (rotating) yield* rotate(engine, databaseId, desired, guard, news.env);
+  if (rotating) {
+    // State records that the change may be under way before it is sent,
+    // and keeps it so until a change is confirmed.
+    const markPending = (row: DatabaseDetail) =>
+      Effect.gen(function* () {
+        if (book.passwordPending === true) return;
+        book = { ...book, passwordPending: true };
+        if (!(yield* checkpoint(row))) {
+          return yield* new DatabaseRepairNeedsDeploy({
+            engine: kind,
+            action: "repair",
+            databaseId,
+            ...(serverId === null ? {} : { serverId }),
+          });
+        }
+      });
+    yield* rotate(engine, databaseId, desired, guard, news.env, {
+      pending: current.passwordPending === true,
+      markPending,
+    });
+  }
 
   const after =
     writes || deploying || rotating
@@ -1265,6 +1298,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       : undefined,
     rollout: deployed === undefined && !refreshesPort ? current.rollout : rollout,
     rolloutPending: undefined,
+    passwordPending: undefined,
   });
   // The port reported is the one the service publishes: the one the
   // rollout verified, else the settled one read before the writes.
@@ -1319,31 +1353,62 @@ const portReport = (
  * inside the transaction that writes the row, and a failed command rolls
  * the row back (`routers/postgres.ts:440-471`, `mysql.ts:430-467`,
  * `mariadb.ts:412-449`, `mongo.ts:433-467`, `utils/process/execAsync.ts:204-221`,
- * v0.31.4), so the row decides there too.
+ * v0.31.4), so a row that changed decides there too.
+ *
+ * The command takes effect outside that transaction, though: when the
+ * answer is lost after it ran, or the exit status never arrives, the row
+ * is rolled back while the database took the password. So state records
+ * the change as pending before it is sent (`markPending`), and while it
+ * is pending the change is sent again even when the row holds the
+ * declared password, and only an answered change, or a row that took the
+ * declared password from another one, confirms it. Postgres, MySQL and
+ * MariaDB change it as a user the database lets in whatever the password
+ * (`psql` over the container's socket, the root account), so sending the
+ * same change again is safe. Mongo's change logs in with the password the
+ * row holds, so while a change is pending a failed one fails with
+ * {@link DatabasePasswordUnsettled}.
  */
-const rotate = Effect.fn(function* <E, R>(
+const rotate = Effect.fn(function* <E, R, E2, R2>(
   engine: AnyEngine,
   databaseId: string,
   desired: DesiredDatabase,
   guard: Effect.Effect<DatabaseDetail, E, R>,
   env: EnvMap | undefined,
+  pending: {
+    /** Whether an earlier change is still pending. */
+    readonly pending: boolean;
+    /** Record the change as pending, before it is sent. */
+    readonly markPending: (row: DatabaseDetail) => Effect.Effect<void, E2, R2>;
+  },
 ) {
   const kind = engine.engine as Exclude<Engine, "redis">;
   const fresh = yield* guard;
   yield* checkRow(engine, fresh, desired, env);
-  if (sameSecret(fresh.databasePassword, desired.password)) return;
-  const lost = yield* DatabaseApi.changePassword(kind, databaseId, desired.password).pipe(
-    Effect.as(false),
-    Effect.catchTag("Dokploy.RequestFailed", (error) =>
-      REFUSED.has(error.reason) ? Effect.fail(error) : Effect.succeed(true),
-    ),
+  const rowHeld = sameSecret(fresh.databasePassword, desired.password);
+  if (rowHeld && !pending.pending) return;
+  yield* pending.markPending(fresh);
+  const answered = yield* DatabaseApi.changePassword(kind, databaseId, desired.password).pipe(
+    Effect.as(true),
+    Effect.catchTags({
+      "Dokploy.RequestFailed": (error) =>
+        REFUSED.has(error.reason) ? Effect.fail(error) : Effect.succeed(false),
+      "Dokploy.DatabasePasswordChangeFailed": (error) =>
+        Effect.fail(
+          kind === "mongo" && pending.pending
+            ? new DatabasePasswordUnsettled({ engine: kind, databaseId })
+            : error,
+        ),
+    }),
   );
   const after = yield* DatabaseApi.one(kind, databaseId);
-  if (sameSecret(after.databasePassword, desired.password)) return;
+  if (sameSecret(after.databasePassword, desired.password) && (answered || !rowHeld)) return;
   return yield* new DatabasePasswordUnconfirmed({
     engine: kind,
     databaseId,
-    row: lost && sameSecret(after.databasePassword, fresh.databasePassword) ? "unchanged" : "other",
+    row:
+      !answered && sameSecret(after.databasePassword, fresh.databasePassword)
+        ? "unchanged"
+        : "other",
   });
 });
 
@@ -1734,7 +1799,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       }
       // The refusals come first: a pending deploy does not skip them.
       if (!isResolved(news)) {
-        if (output.rolloutPending !== true) return undefined;
+        if (output.rolloutPending !== true && output.passwordPending !== true) return undefined;
         yield* planRecovery(engine, databaseId, output);
         return { action: "update" as const };
       }
@@ -1756,6 +1821,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       const env = yield* envText(news.env);
       const declared =
         output.rolloutPending === true ||
+        output.passwordPending === true ||
         output.rollout === undefined ||
         (news.name !== undefined && news.name !== output.name) ||
         (news.description !== undefined && news.description !== output.description) ||

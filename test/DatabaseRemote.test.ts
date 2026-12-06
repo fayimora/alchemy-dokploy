@@ -253,6 +253,16 @@ const remoteHarness = (spec: RemoteEngine) => {
 
 type RemoteHarness = ReturnType<typeof remoteHarness>;
 
+/** Dokploy's answer to a command in the container that failed, or whose exit status never arrived. */
+const commandFailed = (procedure: string) => ({
+  status: 500,
+  body: {
+    message: "Command failed",
+    code: "INTERNAL_SERVER_ERROR",
+    data: { code: "INTERNAL_SERVER_ERROR", httpStatus: 500, path: procedure },
+  },
+});
+
 /** Dokploy's answer to a deploy whose image pull failed (`postgres.deploy.bad-image.json`). */
 const pullFailed = (engine: Engine) => {
   const reply = fixtureReply("databases/postgres.deploy.bad-image");
@@ -460,6 +470,157 @@ const dataSafetyTests = (suite: RemoteHarness) => {
           });
         }),
     );
+  });
+};
+
+/**
+ * What settles a password change whose result never arrived, for every
+ * engine that changes it in the container.
+ */
+const pendingPasswordTests = (suite: RemoteHarness) => {
+  const { engine, idField, label, fake, test, declare, fresh, once, recorded, rewriteRow } = suite;
+  if (engine === "redis") return;
+
+  describe(`${label} on a remote server, a password change`, () => {
+    // The change runs outside the transaction that writes the row, so a
+    // change whose exit status never arrived may have reached the database
+    // while Dokploy rolled the row back.
+    const failedRotation = (accepts: { password: string }) =>
+      once(`${engine}.changePassword`, (body) => {
+        accepts.password = body.password;
+        return commandFailed(`${engine}.changePassword`);
+      });
+    const follow = (accepts: { password: string }) => {
+      fake.intercepts[`${engine}.changePassword`] = (body, _url, real) => {
+        accepts.password = body.password;
+        return real();
+      };
+    };
+
+    test.provider(
+      "plans a pending password change as an update, with nothing else changed",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          yield* stack.deploy(declare());
+          expect((yield* stack.plan(declare())).resources.Db).toMatchObject({ action: "noop" });
+          yield* rewriteRow(stack, (row) => ({
+            ...row,
+            attr: { ...row.attr, passwordPending: true },
+          }));
+          expect((yield* stack.plan(declare())).resources.Db).toMatchObject({ action: "update" });
+          const count = fake.count(`${engine}.changePassword`);
+          yield* stack.deploy(declare());
+          expect(fake.count(`${engine}.changePassword`)).toBe(count + 1);
+          expect((yield* stack.plan(declare())).resources.Db).toMatchObject({ action: "noop" });
+        }),
+    );
+
+    if (engine !== "mongo") {
+      test.provider(
+        "sends a password change whose result never arrived again, also once reverted",
+        (stack) =>
+          Effect.gen(function* () {
+            fresh();
+            const db = yield* stack.deploy(declare());
+            const accepts = { password: PASSWORD };
+            failedRotation(accepts);
+            expect(
+              yield* Effect.flip(stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) }))),
+            ).toMatchObject({ _tag: "Dokploy.DatabasePasswordChangeFailed" });
+            expect(fake.rows.get(db[idField])!.databasePassword).toBe(PASSWORD);
+            expect(accepts.password).toBe(NEW_PASSWORD);
+            expect((yield* recorded(stack))!.attr.passwordPending).toBe(true);
+            // The props match the row again, and the change is still due.
+            expect((yield* stack.plan(declare())).resources.Db).toMatchObject({
+              action: "update",
+            });
+            follow(accepts);
+            const count = fake.count(`${engine}.changePassword`);
+            yield* stack.deploy(declare());
+            expect(fake.count(`${engine}.changePassword`)).toBe(count + 1);
+            expect(accepts.password).toBe(PASSWORD);
+            expect((yield* recorded(stack))!.attr.passwordPending).toBeUndefined();
+            yield* stack.deploy(declare());
+            expect(fake.count(`${engine}.changePassword`)).toBe(count + 1);
+            delete fake.intercepts[`${engine}.changePassword`];
+          }),
+      );
+
+      test.provider(
+        "keeps a password change pending when the change sent again is not confirmed",
+        (stack) =>
+          Effect.gen(function* () {
+            fresh();
+            yield* stack.deploy(declare());
+            const accepts = { password: PASSWORD };
+            failedRotation(accepts);
+            const rotated = declare({ password: Redacted.make(NEW_PASSWORD) });
+            yield* Effect.flip(stack.deploy(rotated));
+            // The row now holds the declared password, as if changed in
+            // the dashboard; only an answered change confirms it.
+            fake.rows.get([...fake.rows.keys()][0]!)!.databasePassword = NEW_PASSWORD;
+            once(`${engine}.changePassword`, lostBefore);
+            expect(yield* Effect.flip(stack.deploy(rotated))).toMatchObject({
+              _tag: "Dokploy.DatabasePasswordUnconfirmed",
+            });
+            expect((yield* recorded(stack))!.attr.passwordPending).toBe(true);
+            // The props match the row and the last props, and the change
+            // is still due.
+            expect((yield* stack.plan(rotated)).resources.Db).toMatchObject({
+              action: "update",
+            });
+            follow(accepts);
+            yield* stack.deploy(rotated);
+            expect(accepts.password).toBe(NEW_PASSWORD);
+            expect((yield* recorded(stack))!.attr.passwordPending).toBeUndefined();
+            delete fake.intercepts[`${engine}.changePassword`];
+          }),
+      );
+    } else {
+      // Mongo's change logs in with the password the row holds, so it
+      // fails while the database took another one.
+      test.provider(
+        "fails with steps to settle a password change whose result never arrived",
+        (stack) =>
+          Effect.gen(function* () {
+            fresh();
+            const db = yield* stack.deploy(declare());
+            const accepts = { password: PASSWORD };
+            failedRotation(accepts);
+            expect(
+              yield* Effect.flip(stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) }))),
+            ).toMatchObject({ _tag: "Dokploy.DatabasePasswordChangeFailed" });
+            expect((yield* stack.plan(declare())).resources.Db).toMatchObject({
+              action: "update",
+            });
+            fake.intercepts["mongo.changePassword"] = (body, _url, real) => {
+              const row = fake.rows.get(db[idField])!;
+              if (row.databasePassword !== accepts.password) {
+                return commandFailed("mongo.changePassword");
+              }
+              accepts.password = body.password;
+              return real();
+            };
+            const error = yield* Effect.flip(stack.deploy(declare()));
+            expect(error).toMatchObject({
+              _tag: "Dokploy.DatabasePasswordUnsettled",
+              engine,
+              databaseId: db[idField],
+            });
+            expect(error.message).toContain("mongo.update and databasePassword");
+            expect(accepts.password).toBe(NEW_PASSWORD);
+            expect((yield* recorded(stack))!.attr.passwordPending).toBe(true);
+            // Storing the password the database accepts settles it.
+            fake.rows.get(db[idField])!.databasePassword = NEW_PASSWORD;
+            yield* stack.deploy(declare());
+            expect(accepts.password).toBe(PASSWORD);
+            expect(fake.rows.get(db[idField])!.databasePassword).toBe(PASSWORD);
+            expect((yield* recorded(stack))!.attr.passwordPending).toBeUndefined();
+            delete fake.intercepts["mongo.changePassword"];
+          }),
+      );
+    }
   });
 };
 
@@ -1007,6 +1168,7 @@ const remoteDatabase = (spec: RemoteEngine) => {
   });
 
   dataSafetyTests(harness);
+  pendingPasswordTests(harness);
 
   return harness;
 };
@@ -1348,20 +1510,20 @@ describe("Redis on a remote server, its own rules", () => {
 
 // Postgres has its own remote tests (`PostgresRemote.test.ts`); the shared
 // checks that keep a database on its data run for it here too.
-dataSafetyTests(
-  remoteHarness({
-    engine: "postgres",
-    definition: POSTGRES,
-    type: "Dokploy.Postgres",
-    idField: "postgresId",
-    resource: Postgres,
-    provider: PostgresProvider(),
-    props: { image: "postgres:17.5-alpine", databaseName: "app", databaseUser: "app" },
-    upgrade: "postgres:17.6-alpine",
-    port: 5432,
-    dataPath: "/var/lib/postgresql/data",
-    identity: { databaseName: "app", databaseUser: "app" },
-    columns: {},
-    rotation: ["postgres.changePassword"],
-  }),
-);
+const postgresHarness = remoteHarness({
+  engine: "postgres",
+  definition: POSTGRES,
+  type: "Dokploy.Postgres",
+  idField: "postgresId",
+  resource: Postgres,
+  provider: PostgresProvider(),
+  props: { image: "postgres:17.5-alpine", databaseName: "app", databaseUser: "app" },
+  upgrade: "postgres:17.6-alpine",
+  port: 5432,
+  dataPath: "/var/lib/postgresql/data",
+  identity: { databaseName: "app", databaseUser: "app" },
+  columns: {},
+  rotation: ["postgres.changePassword"],
+});
+dataSafetyTests(postgresHarness);
+pendingPasswordTests(postgresHarness);

@@ -749,6 +749,24 @@ export class DatabasePasswordUnconfirmed extends Data.TaggedError(
 }
 
 /**
+ * An earlier password change of a Mongo database may have reached the
+ * database while the row kept the password it held, and the change sent
+ * again failed: Mongo's change logs in with the password the row holds
+ * (`routers/mongo.ts:441-467`, v0.31.4), so the two may disagree. Nothing
+ * more was sent, and the change stays pending.
+ */
+export class DatabasePasswordUnsettled extends Data.TaggedError(
+  "Dokploy.DatabasePasswordUnsettled",
+)<{
+  readonly engine: PasswordEngine;
+  readonly databaseId: string;
+}> {
+  override get message() {
+    return `An earlier password change of ${this.engine} database ${this.databaseId} may have reached the database while Dokploy kept the password it held, so the database's login and the password Dokploy holds may disagree. The change was sent again and failed: it logs in with the password Dokploy holds. Nothing more was sent. Find which password the database accepts, the one Dokploy holds or the one the earlier change sent, store that one in Dokploy with ${this.engine}.update and databasePassword, then run again: the change is sent again, logs in with it, and sets the declared password.`;
+  }
+}
+
+/**
  * Backups or volume backups still reference the database, and Dokploy
  * would delete them with it, leaving a volume backup's job registered.
  * Nothing was deleted.

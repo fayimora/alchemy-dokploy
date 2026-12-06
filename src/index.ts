@@ -362,6 +362,7 @@ export {
   DatabaseOwnershipAmbiguous,
   DatabaseOwnershipChanged,
   DatabasePasswordUnconfirmed,
+  DatabasePasswordUnsettled,
   DatabasePortStillPublished,
   DatabasePortUnknown,
   DatabasePortUnpublished,
