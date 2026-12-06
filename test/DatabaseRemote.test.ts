@@ -11,6 +11,7 @@ import type { Engine } from "../src/api/database.ts";
 import { databaseProvider } from "../src/internal/Database.ts";
 import type { DatabaseEngine, DatabaseProps } from "../src/internal/DatabaseChecks.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
+import { MariaDB, MARIADB, MariaDBProvider } from "../src/MariaDB.ts";
 import { MySQL, MYSQL, MySQLProvider } from "../src/MySQL.ts";
 import { appliedThenLost, databaseTest, lostBefore, timed } from "./databaseProvider.ts";
 import { databaseRow } from "./fakeDatabase.ts";
@@ -735,91 +736,126 @@ const remoteDatabase = (spec: RemoteEngine) => {
     );
   });
 
-  return { fake, test, recorded, once, props, declare, fresh, elsewhere, writesSince, seed };
+  return { label, fake, test, recorded, once, props, declare, fresh, elsewhere, writesSince, seed };
 };
 
-// MySQL: the root password, which Dokploy's password change logs in with
-// and the provider never changes.
+// MySQL and MariaDB: the root password, which Dokploy's password change
+// logs in with (`routers/mysql.ts:430-467`, `routers/mariadb.ts:412-449`,
+// v0.31.4) and the provider never changes.
 
 const ROOT_PASSWORD = "rootcanary0123456789abc";
 
-const mysql = remoteDatabase({
-  engine: "mysql",
-  definition: MYSQL,
-  type: "Dokploy.MySQL",
-  idField: "mysqlId",
-  resource: MySQL,
-  provider: MySQLProvider(),
-  props: {
-    image: "mysql:8.4.3",
-    databaseName: "app",
-    databaseUser: "app",
-    rootPassword: Redacted.make(ROOT_PASSWORD),
-  },
-  upgrade: "mysql:8.4.7",
-  port: 3306,
-  dataPath: "/var/lib/mysql",
-  identity: { databaseName: "app", databaseUser: "app" },
-  columns: { databaseRootPassword: ROOT_PASSWORD },
-  rotation: ["mysql.changePassword"],
-});
-
-describe("MySQL on a remote server, root password", () => {
-  mysql.test.provider("changes the user's password on the server, never root's", (stack) =>
-    Effect.gen(function* () {
-      mysql.fresh();
-      const db = yield* stack.deploy(mysql.declare());
-      expect(mysql.fake.bodies("mysql.create")).toEqual([
-        expect.objectContaining({
-          serverId: SERVER,
-          databaseName: "app",
-          databaseUser: "app",
-          databaseRootPassword: ROOT_PASSWORD,
-        }),
-      ]);
-      yield* stack.deploy(mysql.declare({ password: Redacted.make(NEW_PASSWORD) }));
-      expect(mysql.fake.bodies("mysql.changePassword")).toEqual([
-        { mysqlId: db.mysqlId, password: NEW_PASSWORD, type: "user" },
-      ]);
-      expect(mysql.fake.rows.get(db.mysqlId)!.databaseRootPassword).toBe(ROOT_PASSWORD);
-    }),
-  );
-
-  mysql.test.provider("refuses a changed root password on the server, writing nothing", (stack) =>
-    Effect.gen(function* () {
-      mysql.fresh();
-      const db = yield* stack.deploy(mysql.declare());
-      const count = mysql.fake.writes().length;
-      const error = yield* Effect.flip(
-        stack.deploy(mysql.declare({ rootPassword: Redacted.make("otherrootcanary0123456") })),
-      );
-      expect(error).toMatchObject({
-        _tag: "Dokploy.DatabaseReplacementRefused",
-        databaseId: db.mysqlId,
-        reason: "rootPassword",
-      });
-      expect(mysql.writesSince(count)).toEqual([]);
-    }),
-  );
-
-  mysql.test.provider(
-    "adopts on the server only a database whose root password is declared",
-    (stack) =>
+const rootPasswordTests = (
+  suite: ReturnType<typeof remoteDatabase>,
+  engine: "mysql" | "mariadb",
+  idField: "mysqlId" | "mariadbId",
+) =>
+  describe(`${suite.label} on a remote server, root password`, () => {
+    suite.test.provider("changes the user's password on the server, never root's", (stack) =>
       Effect.gen(function* () {
-        mysql.fresh();
-        const row = mysql.seed("myx", {
-          appName: "legacy-db-abc123",
-          databaseRootPassword: "dashboardroot0123456789",
-        });
-        const adopting = mysql.declare({ mysqlId: "myx" }).pipe(adopt(true));
-        expect(yield* Effect.flip(stack.deploy(adopting))).toMatchObject({
-          _tag: "Dokploy.DatabaseIdentityMismatch",
-          field: "rootPassword",
-        });
-        expect(mysql.fake.writes()).toEqual([]);
-        row.databaseRootPassword = ROOT_PASSWORD;
-        mysql.fake.deploy(row);
-        expect(yield* stack.deploy(adopting)).toMatchObject({ serverId: SERVER, adopted: true });
+        suite.fresh();
+        const db = yield* stack.deploy(suite.declare());
+        expect(suite.fake.bodies(`${engine}.create`)).toEqual([
+          expect.objectContaining({
+            serverId: SERVER,
+            databaseName: "app",
+            databaseUser: "app",
+            databaseRootPassword: ROOT_PASSWORD,
+          }),
+        ]);
+        yield* stack.deploy(suite.declare({ password: Redacted.make(NEW_PASSWORD) }));
+        expect(suite.fake.bodies(`${engine}.changePassword`)).toEqual([
+          { [idField]: db[idField], password: NEW_PASSWORD, type: "user" },
+        ]);
+        expect(suite.fake.rows.get(db[idField])!.databaseRootPassword).toBe(ROOT_PASSWORD);
       }),
-  );
-});
+    );
+
+    suite.test.provider("refuses a changed root password on the server, writing nothing", (stack) =>
+      Effect.gen(function* () {
+        suite.fresh();
+        const db = yield* stack.deploy(suite.declare());
+        const count = suite.fake.writes().length;
+        const error = yield* Effect.flip(
+          stack.deploy(suite.declare({ rootPassword: Redacted.make("otherrootcanary0123456") })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseReplacementRefused",
+          databaseId: db[idField],
+          reason: "rootPassword",
+        });
+        expect(suite.writesSince(count)).toEqual([]);
+      }),
+    );
+
+    suite.test.provider(
+      "adopts on the server only a database whose root password is declared",
+      (stack) =>
+        Effect.gen(function* () {
+          suite.fresh();
+          const row = suite.seed("dbx", {
+            appName: "legacy-db-abc123",
+            databaseRootPassword: "dashboardroot0123456789",
+          });
+          const adopting = suite.declare({ [idField]: "dbx" }).pipe(adopt(true));
+          expect(yield* Effect.flip(stack.deploy(adopting))).toMatchObject({
+            _tag: "Dokploy.DatabaseIdentityMismatch",
+            field: "rootPassword",
+          });
+          expect(suite.fake.writes()).toEqual([]);
+          row.databaseRootPassword = ROOT_PASSWORD;
+          suite.fake.deploy(row);
+          expect(yield* stack.deploy(adopting)).toMatchObject({ serverId: SERVER, adopted: true });
+        }),
+    );
+  });
+
+rootPasswordTests(
+  remoteDatabase({
+    engine: "mysql",
+    definition: MYSQL,
+    type: "Dokploy.MySQL",
+    idField: "mysqlId",
+    resource: MySQL,
+    provider: MySQLProvider(),
+    props: {
+      image: "mysql:8.4.3",
+      databaseName: "app",
+      databaseUser: "app",
+      rootPassword: Redacted.make(ROOT_PASSWORD),
+    },
+    upgrade: "mysql:8.4.7",
+    port: 3306,
+    dataPath: "/var/lib/mysql",
+    identity: { databaseName: "app", databaseUser: "app" },
+    columns: { databaseRootPassword: ROOT_PASSWORD },
+    rotation: ["mysql.changePassword"],
+  }),
+  "mysql",
+  "mysqlId",
+);
+
+rootPasswordTests(
+  remoteDatabase({
+    engine: "mariadb",
+    definition: MARIADB,
+    type: "Dokploy.MariaDB",
+    idField: "mariadbId",
+    resource: MariaDB,
+    provider: MariaDBProvider(),
+    props: {
+      image: "mariadb:11.4.5",
+      databaseName: "app",
+      databaseUser: "app",
+      rootPassword: Redacted.make(ROOT_PASSWORD),
+    },
+    upgrade: "mariadb:11.4.7",
+    port: 3306,
+    dataPath: "/var/lib/mysql",
+    identity: { databaseName: "app", databaseUser: "app" },
+    columns: { databaseRootPassword: ROOT_PASSWORD },
+    rotation: ["mariadb.changePassword"],
+  }),
+  "mariadb",
+  "mariadbId",
+);

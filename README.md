@@ -393,7 +393,7 @@ const db = yield* Dokploy.MySQL("Db", {
 
 ### `Dokploy.MariaDB`
 
-A MariaDB database that runs the official `mariadb` image, with its data in a Docker volume on `/var/lib/mysql`. It works as `Dokploy.MySQL` does, `rootPassword` and the password change included, except for what follows.
+A MariaDB database that runs the official `mariadb` image, on the Dokploy server or on a remote server (`serverId`), with its data in a Docker volume on `/var/lib/mysql`. It works as `Dokploy.MySQL` does, `rootPassword`, the password change and the remote server included, except for what follows.
 
 ```ts
 const db = yield* Dokploy.MariaDB("Db", {
@@ -410,7 +410,7 @@ const db = yield* Dokploy.MariaDB("Db", {
 - **Image changes.** A release series is the first two numbers of the version, such as `10.11` or `11.4`. The image moves only up within its series and variant; `mariadb:11.8.2` over `mariadb:11.4.5` fails with `DatabaseImageChangeRefused` (reason `series`). A later series upgrades the data directory, which MariaDB cannot take back.
 - **Attributes.** As for Postgres, with `mariadbId` and `port` 3306.
 - **Destroy.** As for Postgres, it refuses while backups or volume backups still reference the database (`DatabaseHasDependents`).
-- **Remote server.** This engine does not run on a remote server yet: a `serverId` fails with `DatabaseServerUnsupported` where the database is declared, even while it waits on another resource, and again in the plan, before anything is sent. Nuke leaves one this provider created that was transferred to a server in the dashboard, failing it with `DatabaseNukeRefused` (reason `engine-unsupported`) and sending nothing, so its environment and project stay too.
+- **Remote server.** `serverId` works as for MySQL: Dokploy changes the user's password with the `mariadb` client in the container on the server, logged in as root, and the port published there is 3306. Not yet tested on a remote server: these checks follow Dokploy v0.31.4's source, and their tests run against a fake.
 
 ### `Dokploy.Mongo`
 

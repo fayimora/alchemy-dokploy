@@ -6,7 +6,6 @@ import { Cause, ConfigProvider, Effect, Exit, Redacted } from "effect";
 import { databaseProvider } from "../src/internal/Database.ts";
 import type { DatabaseEngine, DatabaseProps } from "../src/internal/DatabaseChecks.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
-import { MariaDB, MARIADB, MariaDBProvider } from "../src/MariaDB.ts";
 import { Mongo, MONGO, MongoProvider } from "../src/Mongo.ts";
 import { Redis, REDIS, RedisProvider } from "../src/Redis.ts";
 import { databaseTest } from "./databaseProvider.ts";
@@ -20,17 +19,6 @@ import { instance, noteTaker, provide, stamp } from "./providerHarness.ts";
 const secret = Redacted.make("redactedpassword0123456789");
 
 const engines = [
-  {
-    engine: MARIADB,
-    resource: MariaDB,
-    provider: MariaDBProvider(),
-    props: {
-      image: "mariadb:11.4.5",
-      databaseName: "app",
-      databaseUser: "app",
-      rootPassword: secret,
-    },
-  },
   {
     engine: MONGO,
     resource: Mongo,
