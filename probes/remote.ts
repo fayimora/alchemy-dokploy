@@ -2721,7 +2721,7 @@ const deleteGate = async (
     const hostAfter = await hostPresence(hostOf(entry));
     const panelSide =
       kind === "compose"
-        ? `. Dokploy also ran \`removeComposeDirectory\` for this app name on the panel itself (apps/dokploy/server/api/routers/compose.ts:269-271); the app name carried Dokploy's random suffix, checked before the delete`
+        ? `. From Dokploy's source, not observed here: the delete also calls \`removeComposeDirectory\` for this app name on the panel itself (apps/dokploy/server/api/routers/compose.ts:269-271), and the probe did not read the panel's filesystem; the app name carried Dokploy's random suffix, checked before the delete`
         : "";
     book.find(
       "G4",
