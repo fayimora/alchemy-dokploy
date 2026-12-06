@@ -1359,19 +1359,26 @@ const converge = Effect.fn(function* (input: Converge) {
     yield* checkpoint(book);
   }
 
-  // Every write goes out only while the row still holds the witness.
+  // Every write goes out only on a row read right before it that passes
+  // every check the first read passed: the witness, the environment and
+  // organization, the server, a row this provider supports and, on a
+  // server, the recorded node. Dokploy moves a Compose to another
+  // environment under the same id (`R/compose.ts:791-808`, Dokploy
+  // v0.31.4), and an env written there would land in that project.
   let witness = live.description ?? "";
-  const guard = Effect.suspend(() =>
-    Effect.flatMap(
-      readLive(composeId),
-      (
-        row,
-      ): Effect.Effect<ComposeApi.ComposeDetail, ComposeOwnershipChanged | ComposeNotOnServer> =>
-        (row.description ?? "") === witness
-          ? onServer(row, serverId)
-          : Effect.fail(new ComposeOwnershipChanged({ composeId, reason: "description" })),
-    ),
-  );
+  const guard = Effect.gen(function* () {
+    const row = yield* readLive(composeId);
+    if ((row.description ?? "") !== witness) {
+      return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
+    }
+    yield* checkPlacement(row, news.environmentId, stamp);
+    yield* onServer(row, serverId);
+    yield* checkRow(row, desired.env !== undefined);
+    if (placement._tag === "Server") {
+      yield* serverPlacement(placement.serverId, placement.nodeId);
+    }
+    return row;
+  });
   if (Object.keys(update).length > 0) {
     yield* guard;
     yield* ComposeApi.update({ composeId, ...update });

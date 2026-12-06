@@ -2119,6 +2119,92 @@ describe("Compose on a remote server, through the hooks", () => {
     }),
   );
 
+  it.live("writes no env once the Compose moved to another environment after a write", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const output = attributes({ serverId: SERVER, nodeId: NODE, rolloutPending: true });
+      const row = composeRow({
+        composeId: output.composeId,
+        appName: output.appName,
+        description: output.markerValue!,
+        serverId: SERVER,
+      });
+      fake.rows.set(row.composeId, row);
+      once("compose.update", (_body, _url, real) => {
+        const answer = real();
+        row.environmentId = "e2";
+        return answer;
+      });
+      const error = yield* Effect.flip(
+        reconcileHook({}, output, { ...remoteProps, env: { COLOR: "blue" } }),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeOwnershipChanged",
+        reason: "environment",
+      });
+      expect(fake.count("compose.saveEnvironment")).toBe(0);
+      expect(row.env ?? "").not.toContain("blue");
+    }),
+  );
+
+  it.live("writes nothing more once the server reports another node after a write", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const output = attributes({ serverId: SERVER, nodeId: NODE, rolloutPending: true });
+      const row = composeRow({
+        composeId: output.composeId,
+        appName: output.appName,
+        description: output.markerValue!,
+        serverId: SERVER,
+      });
+      fake.rows.set(row.composeId, row);
+      once("compose.update", (_body, _url, real) => {
+        const answer = real();
+        server.nodes = ["new-node"];
+        return answer;
+      });
+      const error = yield* Effect.flip(
+        reconcileHook({}, output, { ...remoteProps, env: { COLOR: "blue" } }),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.count("compose.saveEnvironment")).toBe(0);
+      expect(fake.count("compose.deploy")).toBe(0);
+    }),
+  );
+
+  it.live("writes no domain once the row stops being one this provider supports", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const output = attributes({ serverId: SERVER, nodeId: NODE, rolloutPending: true });
+      const row = composeRow({
+        composeId: output.composeId,
+        appName: output.appName,
+        description: output.markerValue!,
+        serverId: SERVER,
+      });
+      fake.rows.set(row.composeId, row);
+      once("compose.update", (_body, _url, real) => {
+        const answer = real();
+        row.command = "up -d --build";
+        return answer;
+      });
+      const error = yield* Effect.flip(
+        reconcileHook({}, output, {
+          ...remoteProps,
+          domains: { main: { service: "web", host: "web.example.com", port: 80 } },
+        }),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ComposeUnsupported", field: "command" });
+      expect(fake.count("domain.create")).toBe(0);
+    }),
+  );
+
   it.effect("refuses to delete a Compose on a server that takes its file from Git", () =>
     Effect.gen(function* () {
       fake.reset();
