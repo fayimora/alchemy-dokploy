@@ -1011,6 +1011,72 @@ describe("Backup refusals before any write", () => {
   );
 });
 
+describe("Backup of a database transferred to a remote server", () => {
+  const act = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(layer()));
+  /** Move `pg1` to server `srv1`, as a transfer in the dashboard does. */
+  const transfer = () => {
+    fake.pg.rows.get("pg1")!.serverId = "srv1";
+  };
+  const remote = { _tag: "Dokploy.BackupUnsupported", reason: "remote-server", id: "pg1" };
+
+  test.provider(
+    "refuses a noop plan, a manual run and a file listing, and sends nothing",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare());
+        transfer();
+        const before = fake.writes();
+        expect(yield* Effect.flip(stack.plan(declare()))).toMatchObject(remote);
+        expect(yield* Effect.flip(act(runBackup(backup)))).toMatchObject(remote);
+        expect(yield* Effect.flip(act(listBackupFiles(backup)))).toMatchObject(remote);
+        expect(fake.writes()).toEqual(before);
+        expect(fake.files.size).toBe(0);
+      }),
+  );
+
+  test.provider("still disables and destroys an existing backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      transfer();
+      yield* stack.deploy(declare({ enabled: false }));
+      expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject(remote);
+      expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider("refuses a create of a disabled backup", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      transfer();
+      expect(yield* Effect.flip(stack.deploy(declare({ enabled: false })))).toMatchObject(remote);
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses to enable the job when the backup row shows the transfer", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare({ enabled: false }));
+      transfer();
+      // The database row read at admission still shows the Dokploy server.
+      fake.intercepts["postgres.one"] = (_body, _url, real) => {
+        const reply = real();
+        return { ...reply, body: { ...(reply.body as object), serverId: null } };
+      };
+      const before = fake.writes();
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject(remote);
+      delete fake.intercepts["postgres.one"];
+      expect(fake.writes()).toEqual(before);
+      expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+    }),
+  );
+});
+
 describe("Backup destroy", () => {
   test.provider("deletes nothing whose customName is not this resource's marker", (stack) =>
     Effect.gen(function* () {

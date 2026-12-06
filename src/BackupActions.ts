@@ -6,6 +6,7 @@ import {
   BackupFolderAtRisk,
   BackupOwnershipChanged,
   BackupUnsupported,
+  checkOnPanel,
   databaseOf,
   type BackupAttributes,
 } from "./Backup.ts";
@@ -40,7 +41,8 @@ export interface BackupRun {
 
 /**
  * Fail unless the live row is the one `backup` describes: it holds the
- * exact marker, dumps the same database, by server and by name, to the
+ * exact marker, dumps the same database, by server and by name, on the
+ * Dokploy server rather than a remote one, to the
  * same destination and folder, and keeps every file. Its destination must
  * pass `checkDestination`, and no other backup may write to a folder that
  * overlaps its own.
@@ -60,6 +62,7 @@ const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
   ) {
     return yield* new BackupOwnershipChanged({ backupId, reason: "database" });
   }
+  yield* checkOnPanel(live, backup.database);
   if (live.destinationId !== backup.destinationId) {
     return yield* new BackupOwnershipChanged({ backupId, reason: "destination" });
   }

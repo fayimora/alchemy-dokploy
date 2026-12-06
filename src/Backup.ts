@@ -185,7 +185,8 @@ export class BackupInvalidProps extends Data.TaggedError("Dokploy.BackupInvalidP
  *
  * - `adoption`: a `backupId` prop; existing backups cannot be adopted.
  * - `cloud`: the target is Dokploy Cloud.
- * - `remote-server`: the database runs on a remote server.
+ * - `remote-server`: the database runs on a remote server. A backup
+ *   already there can still be disabled or destroyed.
  * - `unmanaged`: the database holds no Alchemy ownership marker for its own id.
  * - `destination-flags`: the destination appends extra rclone flags, such
  *   as `--dry-run`, which could make every upload report success and write
@@ -225,7 +226,7 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
       case "cloud":
         return "Dokploy Cloud schedules backups another way, which this provider does not support, so nothing was written.";
       case "remote-server":
-        return `Dokploy database ${id} runs on a remote server, which this provider does not support, so no backup was written for it.`;
+        return `Dokploy database ${id} runs on a remote server, which this provider does not support, so nothing was written or run for its backup. A backup already there can still be disabled or destroyed.`;
       case "unmanaged":
         return `Dokploy database ${id} holds no ownership marker of an Alchemy stack, so no backup was written for it. A backup dumps only a database an Alchemy stack manages.`;
       case "destination-flags":
@@ -559,17 +560,31 @@ interface Admitted {
 }
 
 /**
+ * Fail when the backup row shows its database on a remote server, such as
+ * one transferred there in the dashboard: a job there would dump a
+ * database this provider does not check.
+ */
+export const checkOnPanel = (row: BackupApi.BackupRow, database: BackupDatabase) => {
+  const { engine, id } = databaseOf(database);
+  const serverId = row[engine]?.serverId;
+  return serverId === null || serverId === undefined
+    ? Effect.void
+    : Effect.fail(new BackupUnsupported({ reason: "remote-server", id }));
+};
+
+/**
  * Fail unless the target is self-hosted, the database runs on the Dokploy
  * server itself and holds the ownership marker of an Alchemy stack, any
  * stack, for its own id, and the destination passes {@link checkDestination}.
+ * `disabling` an existing backup admits a database on a remote server.
  */
-const admit = Effect.fn(function* (desired: DesiredBackup, stamp: TargetStamp) {
+const admit = Effect.fn(function* (desired: DesiredBackup, stamp: TargetStamp, disabling: boolean) {
   if (stamp.instanceId === undefined) {
     return yield* new BackupUnsupported({ reason: "cloud", id: undefined });
   }
   const { engine, id } = databaseOf(desired.database);
   const row = yield* DatabaseApi.backupsOf(engine, id);
-  if (row.serverId !== null) {
+  if (row.serverId !== null && !disabling) {
     return yield* new BackupUnsupported({ reason: "remote-server", id });
   }
   const label = markerLabel(row.labelsSwarm);
@@ -671,6 +686,9 @@ const converge = Effect.fn(function* (input: {
   if (changed !== undefined)
     return yield* new BackupOwnershipChanged({ backupId, reason: changed });
   const write = writeOf(desired, admitted.databaseName, current.prefix, expected);
+  // The row the write enables the job on, read after the database was
+  // admitted, must still show the database on the Dokploy server.
+  if (write.enabled) yield* checkOnPanel(live, current.database);
   // Read again right before the write that enables the job: a backup made
   // since the last read could share the folder.
   yield* checkFolder(
@@ -759,8 +777,11 @@ const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
 });
 
 /** Whether the live row differs from what the props would write. */
-const drifted = Effect.fn(function* (output: BackupAttributes, desired: DesiredBackup) {
-  const live = yield* findBackup(output.backupId);
+const drifted = (
+  output: BackupAttributes,
+  desired: DesiredBackup,
+  live: BackupApi.BackupRow | undefined,
+) => {
   if (live === undefined || output.markerValue === undefined) return true;
   const write = writeOf(
     desired,
@@ -769,7 +790,7 @@ const drifted = Effect.fn(function* (output: BackupAttributes, desired: DesiredB
     output.markerValue,
   );
   return targetChange(live, output) !== undefined || unapplied(live, write).length > 0;
-});
+};
 
 export const BackupProvider = () =>
   Provider.succeed(Backup, {
@@ -808,10 +829,14 @@ export const BackupProvider = () =>
       if (!(yield* backupExists(recorded))) return replace;
       if (!isResolved(news)) return undefined;
       const desired = yield* checkProps(news as BackupProps);
-      if (yield* drifted(recorded, desired)) return { action: "update" as const };
+      const live = yield* findBackup(recorded.backupId);
+      if (drifted(recorded, desired, live)) return { action: "update" as const };
       if ((yield* strays(recorded, recorded.backupId)).length > 0) {
         return { action: "update" as const };
       }
+      // A job left enabled on a database moved to a remote server would go
+      // on dumping it.
+      if (desired.enabled && live !== undefined) yield* checkOnPanel(live, recorded.database);
       // Nothing to write, but the destination may have changed since the
       // last deploy, and a backup made since then could share the folder.
       const destination = yield* DestinationApi.one(desired.destinationId);
@@ -906,7 +931,8 @@ export const BackupProvider = () =>
       if (retained !== undefined) {
         return yield* new BackupUnsupported({ reason: "retained", id: retained });
       }
-      const admitted = yield* admit(desired, stamp);
+      const disabling = !desired.enabled && recorded?.backupId !== undefined;
+      const admitted = yield* admit(desired, stamp, disabling);
       const attributesOf = (backupId: string, appName: string, prefix: string, attempt?: string) =>
         ({
           backupId,
