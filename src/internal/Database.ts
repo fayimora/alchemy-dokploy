@@ -42,6 +42,7 @@ import {
   DatabaseReplacementRefused,
   DatabaseNodeUnverified,
   DatabaseServiceLeft,
+  DatabaseServiceRemains,
   DatabaseStillDeploying,
   DatabaseServiceRemovalUnconfirmed,
   DatabaseServicesRemain,
@@ -1138,6 +1139,63 @@ const checkDependents = Effect.fn(function* (kind: Engine, databaseId: string) {
   }
 });
 
+/**
+ * Fail with {@link DatabaseServiceRemains} unless the service of a
+ * database whose row is gone is shown absent where state records it: on
+ * the recorded node of its server, or on the Dokploy server. Dokploy
+ * deletes the row even when it could not remove the service, so a
+ * replacement made meanwhile would start empty beside the old one.
+ */
+const oldServiceGone = Effect.fn(function* (
+  engine: Engine,
+  databaseId: string,
+  output: DatabaseAttributes,
+) {
+  const remains = (
+    reason: DatabaseServiceRemains["reason"],
+    serviceId: string | undefined = output.serviceId,
+  ) =>
+    new DatabaseServiceRemains({
+      engine,
+      databaseId,
+      appName: output.appName,
+      dataVolume: output.dataVolume,
+      ...(output.serverId === undefined ? {} : { serverId: output.serverId }),
+      ...(output.nodeId === undefined ? {} : { nodeId: output.nodeId }),
+      ...(serviceId === undefined || serviceId === "" ? {} : { serviceId }),
+      reason,
+    });
+  let placement: DockerApi.Placement = DockerApi.LOCAL;
+  if (output.serverId !== undefined) {
+    if (output.nodeId === undefined) return yield* remains("node-unknown");
+    placement = yield* serverPlacement(output.serverId, output.nodeId).pipe(
+      Effect.mapError((error) =>
+        remains(
+          error instanceof WorkloadServerUnusable && error.reason === "node-changed"
+            ? "node-changed"
+            : "unverifiable",
+        ),
+      ),
+    );
+  }
+  const resolved = yield* DockerApi.resolveService(
+    {
+      applicationId: databaseId,
+      appName: output.appName,
+      workload: engine,
+      serviceId: output.serviceId,
+      neverDeployed: output.neverDeployed === true,
+    },
+    placement,
+  ).pipe(
+    Effect.mapError((error) =>
+      remains(error._tag === "Dokploy.ServiceOwnershipUnclear" ? "foreign" : "unverifiable"),
+    ),
+  );
+  if (resolved._tag === "Found") return yield* remains("found", resolved.service.id);
+  if (resolved._tag === "Unverifiable") return yield* remains("unverifiable");
+});
+
 /** How long destroy waits for a running deploy of the database to end, in seconds. */
 const DEPLOY_SETTLES_WITHIN = 120;
 
@@ -1331,6 +1389,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       );
       if (!exists) {
         if (output.adopted || id !== undefined) return yield* refuse("gone");
+        yield* oldServiceGone(kind, databaseId, output);
         return { action: "replace" as const };
       }
       // The refusals come first: a pending deploy does not skip them.

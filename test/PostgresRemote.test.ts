@@ -436,6 +436,74 @@ describe("Postgres on a remote server", () => {
     }),
   );
 
+  // Dokploy deletes the row even when it could not remove the service
+  // (probe G4), so a replacement would start empty beside the old one.
+  test.provider(
+    "makes a database whose row is gone again only once its service is gone",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId }));
+          fake.rows.delete(db.postgresId);
+          const count = fake.writes().length;
+          for (const run of [
+            stack.plan(declare({ serverId })),
+            stack.deploy(declare({ serverId })),
+          ]) {
+            const error = yield* Effect.flip(run as Effect.Effect<unknown, any>);
+            expect(error).toMatchObject({
+              _tag: "Dokploy.DatabaseServiceRemains",
+              databaseId: db.postgresId,
+              appName: db.appName,
+              dataVolume: db.dataVolume,
+              serviceId: db.serviceId,
+              reason: "found",
+              ...(serverId === undefined ? {} : { serverId, nodeId: NODE }),
+            });
+            expect(error.message).toContain(db.dataVolume);
+          }
+          expect(writesSince(count)).toEqual([]);
+          expect(fake.services.size).toBe(1);
+
+          // Removed by hand, it is made again, under Dokploy's next random
+          // suffix and on a volume of its own.
+          fake.services.delete(db.appName);
+          fake.state.suffix = "a7b8c9";
+          const again = yield* stack.deploy(declare({ serverId }));
+          expect(again.postgresId).not.toBe(db.postgresId);
+          expect(again.dataVolume).not.toBe(db.dataVolume);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
+  test.provider("makes no database again once the node changed or cannot be read", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      const db = yield* stack.deploy(declare());
+      fake.rows.delete(db.postgresId);
+      fake.services.delete(db.appName);
+      const count = fake.writes().length;
+      server.nodes = ["node-replacement"];
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.DatabaseServiceRemains",
+        dataVolume: db.dataVolume,
+        nodeId: NODE,
+        reason: "node-changed",
+      });
+      server.nodes = [NODE];
+      server.up = false;
+      expect(yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none))).toMatchObject({
+        _tag: "Dokploy.DatabaseServiceRemains",
+        reason: "unverifiable",
+      });
+      expect(writesSince(count)).toEqual([]);
+      server.up = true;
+    }),
+  );
+
   test.provider("writes nothing once the server reports another node than recorded", (stack) =>
     Effect.gen(function* () {
       const server = fresh();

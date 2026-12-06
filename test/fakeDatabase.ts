@@ -265,10 +265,17 @@ export const fakeDatabase = (engine: Engine, routes: Record<string, Route> = {})
   const servicesAt = (serverId: string | null) =>
     [...services.values()].filter((service) => (service.serverId ?? null) === serverId);
 
-  const serviceOf = (id: string, serverId: string | null = null) =>
-    servicesAt(serverId).find(
+  // Docker inspects a service by its name, its id, or a prefix of the id
+  // that only it has, as `docker service ls` lists it.
+  const serviceOf = (id: string, serverId: string | null = null) => {
+    const here = servicesAt(serverId);
+    const exact = here.find(
       (service) => service.inspect.ID === id || service.inspect.Spec.Name === id,
     );
+    if (exact !== undefined || id.length < 12) return exact;
+    const prefixed = here.filter((service) => service.inspect.ID.startsWith(id));
+    return prefixed.length === 1 ? prefixed[0] : undefined;
+  };
 
   /**
    * Answer a Docker read through `answer` for the Docker it asks, empty

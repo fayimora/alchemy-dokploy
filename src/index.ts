@@ -366,6 +366,7 @@ export {
   DatabaseReplacementRefused,
   DatabaseServerUnsupported,
   DatabaseServiceLeft,
+  DatabaseServiceRemains,
   DatabaseServiceRemovalUnconfirmed,
   DatabaseServicesRemain,
   DatabaseSingleNodeRequired,

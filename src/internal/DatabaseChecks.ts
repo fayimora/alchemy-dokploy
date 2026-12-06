@@ -680,6 +680,45 @@ export class DatabaseDeleteUnconfirmed extends Data.TaggedError(
   }
 }
 
+/**
+ * The database's row is gone, but its old service was not shown gone where
+ * state records it: it still runs (`found`), a service of its name does
+ * not carry its id (`foreign`), the server reports another Swarm node
+ * (`node-changed`) or none is recorded (`node-unknown`), or the reads
+ * could not tell (`unverifiable`). A replacement would start empty beside
+ * it, so none was made. Nothing was changed.
+ */
+export class DatabaseServiceRemains extends Data.TaggedError("Dokploy.DatabaseServiceRemains")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  /** The old data volume, which holds the data. */
+  readonly dataVolume: string;
+  /** The server state records, or none for the Dokploy server. */
+  readonly serverId?: string;
+  /** The Swarm node state records on that server. */
+  readonly nodeId?: string;
+  /** The old service's id, when known. */
+  readonly serviceId?: string;
+  readonly reason: "found" | "foreign" | "node-changed" | "node-unknown" | "unverifiable";
+}> {
+  override get message() {
+    const where =
+      this.serverId === undefined
+        ? "on the Dokploy server"
+        : `on server ${this.serverId}${this.nodeId === undefined ? "" : ` (Swarm node ${this.nodeId})`}`;
+    const id = this.serviceId === undefined ? "" : ` (${this.serviceId})`;
+    const why = {
+      found: `its Swarm service ${this.appName}${id} still runs ${where}`,
+      foreign: `a Swarm service named ${this.appName} ${where} does not carry its id, so the old service cannot be shown gone`,
+      "node-changed": `server ${this.serverId} now reports another Swarm node than the one state records, so its old service cannot be shown gone there`,
+      "node-unknown": `state records no Swarm node of server ${this.serverId} to show its old service gone on`,
+      unverifiable: `its old Swarm service ${this.appName}${id} could not be shown gone ${where}`,
+    }[this.reason];
+    return `The ${this.engine} database ${this.databaseId} no longer exists in Dokploy, but ${why}. A database made again would start empty beside it, so none was made and nothing was changed. Its data is in the volume ${this.dataVolume} ${where}. Once the data is safe, remove the old service by hand, keeping the volume, then deploy again.`;
+  }
+}
+
 /** A deploy of the database is still running, so destroy removed nothing. */
 export class DatabaseStillDeploying extends Data.TaggedError("Dokploy.DatabaseStillDeploying")<{
   readonly engine: Engine;
