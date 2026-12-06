@@ -1185,11 +1185,14 @@ describe("Compose on a remote server", () => {
       yield* stack.deploy(remote());
       server.nodes = ["node-other"];
       const before = fake.writes().length;
+      // The plan reads the node before the deploy would.
       const error = yield* Effect.flip(stack.deploy(remote({ composeFile: file("b") })));
       expect(error).toMatchObject({
-        _tag: "Dokploy.WorkloadServerUnusable",
+        _tag: "Dokploy.ComposeNodeChanged",
         serverId: SERVER,
-        reason: "node-changed",
+        recordedNodeId: NODE,
+        nodeId: "node-other",
+        withheld: "plan",
       });
       const kept = yield* destroyFailure(stack);
       expect(kept).toMatchObject({
@@ -1340,6 +1343,103 @@ describe("Compose on a remote server", () => {
       });
       expect(fake.writes().slice(before)).toEqual([]);
       fake.containers.clear();
+    }),
+  );
+
+  test.provider("refuses an unchanged plan once the server reports another node", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      yield* stack.deploy(remote());
+      server.nodes = ["new-node"];
+      const reads = fake.count("cluster.getNodes");
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(stack.deploy(remote()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeNodeChanged",
+        recordedNodeId: NODE,
+        nodeId: "new-node",
+        withheld: "plan",
+      });
+      expect(fake.count("cluster.getNodes")).toBeGreaterThan(reads);
+      expect(fake.writes().slice(before)).toEqual([]);
+      server.nodes = [NODE];
+      fake.containers.clear();
+    }),
+  );
+
+  const single = "services:\n  web:\n    image: traefik/whoami:v1.11\n";
+
+  test.provider("makes a gone Compose again only once its project is shown gone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const first = yield* stack.deploy(remote({ composeFile: single }));
+      // The row is gone, and so is its project.
+      fake.rows.delete(first.composeId);
+      fake.containers.clear();
+      // Which project each listing asks for, and how many creates came before it.
+      const listings: Array<{ appName: string | null; creates: number }> = [];
+      fake.intercepts["docker.getContainersByAppNameMatch"] = (_body, url, real) => {
+        listings.push({
+          appName: url.searchParams.get("appName"),
+          creates: fake.count("compose.create"),
+        });
+        return real();
+      };
+      const second = yield* stack.deploy(remote({ composeFile: single }));
+      expect(second.composeId).not.toBe(first.composeId);
+      // The old project is shown gone on the recorded node before the create.
+      expect(listings).toContainEqual({ appName: first.appName, creates: 1 });
+      expect(fake.asked.every((call) => call.serverId === SERVER)).toBe(true);
+      fake.containers.clear();
+    }),
+  );
+
+  test.provider("creates no replacement while the old project still runs on the server", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const first = yield* stack.deploy(remote({ composeFile: single }));
+      // Dokploy removed the row but could not take the project down.
+      fake.rows.delete(first.composeId);
+      const left = fake.project(first).map((container) => container.id);
+      const failed = yield* Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(stack.deploy(remote({ composeFile: single }))),
+        );
+        for (let second = 0; second < 60 && fiber.pollUnsafe() === undefined; second++) {
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("1 second");
+        }
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer()));
+      expect(failed).toMatchObject({
+        _tag: "Dokploy.ComposeContainersLeft",
+        survivors: left,
+      });
+      expect(fake.count("compose.create")).toBe(1);
+      expect(fake.count("compose.deploy")).toBe(1);
+      expect(fake.project(first).map((container) => container.id)).toEqual(left);
+      fake.containers.clear();
+    }),
+  );
+
+  test.provider("plans no replacement once the server reports another node", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const first = yield* stack.deploy(remote({ composeFile: single }));
+      fake.rows.delete(first.composeId);
+      fake.containers.clear();
+      server.nodes = ["new-node"];
+      const error = yield* Effect.flip(stack.deploy(remote({ composeFile: single })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeNodeChanged",
+        withheld: "plan",
+      });
+      expect(fake.count("compose.create")).toBe(1);
+      server.nodes = [NODE];
     }),
   );
 });
@@ -1764,6 +1864,43 @@ const readHook = (rows: Record<string, unknown>) =>
   ).pipe(provide(fake, rows));
 
 describe("Compose on a remote server, through the hooks", () => {
+  it.effect(
+    "reads the recorded node for drift on a server, and nothing of Docker on the panel",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const server = fake.addServer(SERVER);
+        const read = (output: ComposeAttributes) =>
+          Effect.flatMap(hooks, (provider) =>
+            provider.read!({
+              id: "Res",
+              fqn: "Res",
+              instanceId: "instance",
+              olds: remoteProps,
+              output,
+            } as never),
+          ).pipe(provide(fake));
+        const output = attributes({ serverId: SERVER, nodeId: NODE });
+        fake.rows.set(
+          "cmp1",
+          composeRow({ composeId: "cmp1", appName: output.appName, serverId: SERVER }),
+        );
+        expect(yield* read(output)).toMatchObject({ composeId: "cmp1", nodeId: NODE });
+        server.nodes = ["new-node"];
+        expect(yield* Effect.flip(read(output))).toMatchObject({
+          _tag: "Dokploy.ComposeNodeChanged",
+          withheld: "plan",
+        });
+        // A Compose on the Dokploy server reads no node and no Docker.
+        fake.rows.set("cmp1", composeRow({ composeId: "cmp1", appName: output.appName }));
+        fake.asked.length = 0;
+        const serverReads = fake.count("server.one");
+        expect(yield* read(attributes())).toMatchObject({ composeId: "cmp1" });
+        expect(fake.asked).toEqual([]);
+        expect(fake.count("server.one")).toBe(serverReads);
+      }),
+  );
+
   it.live("recovers a create whose answer was lost, on the server and node it recorded first", () =>
     Effect.gen(function* () {
       fake.reset();

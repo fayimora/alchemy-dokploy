@@ -379,17 +379,25 @@ export class ComposeRepairNeedsDeploy extends Data.TaggedError("Dokploy.ComposeR
 
 /**
  * State records the Compose on the server with another Swarm node than the
- * server reports now, so it was not created again: the old machine may
- * still run it. Nothing was created.
+ * server reports now: the server's address may reach another machine,
+ * while the old one may still run the project. It was not created again
+ * (`create`), or the plan stopped before taking it as unchanged or making
+ * it again (`plan`). Nothing was changed.
  */
 export class ComposeNodeChanged extends Data.TaggedError("Dokploy.ComposeNodeChanged")<{
   readonly composeId: string;
   readonly serverId: string;
   readonly recordedNodeId: string;
   readonly nodeId: string;
+  /** What was held back. */
+  readonly withheld: "create" | "plan";
 }> {
   override get message() {
-    return `State records Dokploy Compose ${this.composeId} on server ${this.serverId} with Swarm node ${this.recordedNodeId}, but the server now reports node ${this.nodeId}, so the Compose was not created again: the server's address may now reach another machine, and the old one may still run its containers. Nothing was created. Check the machine that ran node ${this.recordedNodeId} and remove the project there if it still runs, then run an ordinary deploy, not a drift repair.`;
+    const found = `State records Dokploy Compose ${this.composeId} on server ${this.serverId} with Swarm node ${this.recordedNodeId}, but the server now reports node ${this.nodeId}`;
+    if (this.withheld === "plan") {
+      return `${found}, so the plan stopped: the server's address may now reach another machine, and the old one may still run its containers. Nothing was changed. Point the server's address back at the machine that ran node ${this.recordedNodeId}. A Compose never moves to another machine: once that one is gone for good, remove the Compose from state and from Dokploy by hand.`;
+    }
+    return `${found}, so the Compose was not created again: the server's address may now reach another machine, and the old one may still run its containers. Nothing was created. Check the machine that ran node ${this.recordedNodeId} and remove the project there if it still runs, then run an ordinary deploy, not a drift repair.`;
   }
 }
 
@@ -1757,6 +1765,28 @@ const checkReplaceable = Effect.fn(function* (output: ComposeAttributes, props: 
   if (volumeNames(model, output.appName).length > 0) return yield* refuse("gone-with-volumes");
 });
 
+/**
+ * Fail with {@link ComposeNodeChanged} unless the server of a Compose that
+ * state records on one still reports the recorded Swarm node. A plan that
+ * finds nothing to change, or a Compose to make again, would otherwise
+ * read only Dokploy's rows, which say nothing of the machine. A Compose on
+ * the Dokploy server reads nothing here.
+ */
+const checkRecordedNode = Effect.fn(function* (output: ComposeAttributes) {
+  const { serverId, nodeId } = output;
+  if (serverId === undefined || nodeId === undefined) return;
+  const placement = yield* serverPlacement(serverId, undefined);
+  if (placement.nodeId !== nodeId) {
+    return yield* new ComposeNodeChanged({
+      composeId: output.composeId,
+      serverId,
+      recordedNodeId: nodeId,
+      nodeId: placement.nodeId,
+      withheld: "plan",
+    });
+  }
+});
+
 /** Whether the live row and domains differ from what the props would write. */
 const drifted = Effect.fn(function* (
   output: ComposeAttributes,
@@ -1831,9 +1861,17 @@ export const ComposeProvider = () =>
         output.environmentId,
         output.serverId ?? null,
       );
+      yield* checkRecordedNode(output);
       if (!exists) {
         yield* checkReplaceable(output, news);
-        return { action: "replace" as const };
+        // Dokploy's delete of a Compose on a server can drop the row and
+        // leave the project running when it cannot reach the server
+        // (`remote/main/compose.delete.ssh-cut.json`). So a new one is made
+        // only after the old generation's delete shows the old project gone
+        // on the recorded node, never beside it.
+        return output.serverId === undefined
+          ? { action: "replace" as const }
+          : { action: "replace" as const, deleteFirst: true };
       }
       // A rollout the volume backups refuse fails here, before the engine
       // records the Compose as updating, and again right before the write.
@@ -1868,6 +1906,7 @@ export const ComposeProvider = () =>
           output.environmentId,
           output.serverId ?? null,
         );
+        yield* checkRecordedNode(output);
         if (!exists) {
           yield* checkReplaceable(output, olds);
           return undefined;
@@ -2039,6 +2078,7 @@ export const ComposeProvider = () =>
               serverId: intent.serverId,
               recordedNodeId: recorded.nodeId,
               nodeId: intent.nodeId,
+              withheld: "create",
             });
           }
           // An earlier attempt whose create found no row made nothing, so
