@@ -462,18 +462,28 @@ export const update = (engine: Engine, databaseId: string, fields: UpdateFields)
 
 // The router wraps the failure of any deploy step as "Error on deploy
 // <engine>" and the step's error (`services/postgres.ts`, `deployPostgres`).
-// The image pull runs the Docker CLI, whose failures start "Error response
-// from daemon" (`postgres.deploy.bad-image.json`); the service update and
-// create go through the Docker API, whose failures do not. The convergence
-// wait runs last, after the service was updated (`utils/docker/utils.ts`,
-// `waitForSwarmServiceConvergence`).
+// On the Dokploy host the image pull runs the Docker CLI, whose failures
+// start "Error response from daemon" (`postgres.deploy.bad-image.json`).
+// On a remote server it runs `docker pull` over SSH, the only command the
+// deploy runs there, and a non-zero exit fails as "ExecError: Remote
+// command failed with exit code <n>" (`services/postgres.ts:160-169,185`,
+// `mysql.ts:147-157`, `mariadb.ts:149-159`, `mongo.ts:164-174`,
+// `redis.ts:114-124`, `utils/process/execAsync.ts:204-221`, v0.31.4). The
+// service update and create go through the Docker API, whose failures
+// start with neither. The convergence wait runs last, after the service
+// was updated (`utils/docker/utils.ts`, `waitForSwarmServiceConvergence`).
 const deployStep =
   (engine: Engine, databaseId: string): ErrorRule<DatabaseDeployStepFailed> =>
   (failure) => {
     if (failure._tag !== "InternalServerError") return undefined;
-    const prefix = `Error on deploy ${engine}Error: `;
+    const prefix = `Error on deploy ${engine}`;
     if (!failure.message.startsWith(prefix)) return undefined;
-    const cause = failure.message.slice(prefix.length);
+    const thrown = failure.message.slice(prefix.length);
+    if (/^ExecError: Remote command failed with exit code \d+$/.test(thrown)) {
+      return new DatabaseDeployStepFailed({ engine, databaseId, step: "pull" });
+    }
+    if (!thrown.startsWith("Error: ")) return undefined;
+    const cause = thrown.slice("Error: ".length);
     if (cause.startsWith("Error response from daemon: ")) {
       return new DatabaseDeployStepFailed({ engine, databaseId, step: "pull" });
     }

@@ -263,14 +263,30 @@ const commandFailed = (procedure: string) => ({
   },
 });
 
-/** Dokploy's answer to a deploy whose image pull failed (`postgres.deploy.bad-image.json`). */
+/**
+ * Dokploy's answer to a deploy on a remote server whose image pull failed:
+ * the pull is `docker pull` over SSH, whose non-zero exit fails as its
+ * ExecError (`services/postgres.ts:160-169,185`,
+ * `utils/process/execAsync.ts:204-221`, v0.31.4), in the body of
+ * `postgres.deploy.bad-image.json`.
+ */
 const pullFailed = (engine: Engine) => {
   const reply = fixtureReply("databases/postgres.deploy.bad-image");
   const body = structuredClone(reply.body) as any;
-  body.message = `Error on deploy ${engine}Error: Error response from daemon: manifest unknown`;
+  body.message = `Error on deploy ${engine}ExecError: Remote command failed with exit code 1`;
   body.data.path = `${engine}.deploy`;
   return { ...reply, body };
 };
+
+/** Dokploy's refusal at its permission check, which each procedure runs first. */
+const forbidden = (procedure: string) => ({
+  status: 403,
+  body: {
+    message: "Forbidden",
+    code: "FORBIDDEN",
+    data: { code: "FORBIDDEN", httpStatus: 403, path: procedure },
+  },
+});
 
 /**
  * What keeps a database on the data its volume holds, for every engine,
@@ -401,6 +417,47 @@ const dataSafetyTests = (suite: RemoteHarness) => {
         expect(db.rollout).toMatchObject({ image: spec.props.image });
         expect(fake.volumesAt(SERVER).has(db.dataVolume)).toBe(true);
       }),
+    );
+
+    // Dokploy checks the permission before it deploys anything.
+    test.provider(
+      "deploys a new database on a new volume after its first deploy was forbidden",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          once(`${engine}.deploy`, () => forbidden(`${engine}.deploy`));
+          expect(yield* Effect.flip(timed(stack.deploy(declare())))).toMatchObject({
+            _tag: "Dokploy.RequestFailed",
+            reason: "Forbidden",
+          });
+          expect(fake.services.size).toBe(0);
+          expect((yield* recorded(stack))!.attr.neverDeployed).toBe(true);
+          const count = fake.count(`${engine}.deploy`);
+          const db = yield* timed(stack.deploy(declare()));
+          expect(fake.count(`${engine}.deploy`)).toBe(count + 1);
+          expect(db.rollout).toMatchObject({ image: spec.props.image });
+        }),
+    );
+
+    // A server error or a lost answer may come after Dokploy made the
+    // service, and a refusal counts only while the service is shown absent.
+    test.provider(
+      "treats a first deploy as sent after any other failure, or once its service is found",
+      (stack) =>
+        Effect.gen(function* () {
+          for (const failure of ["server error", "lost answer", "forbidden after"] as const) {
+            fresh();
+            once(`${engine}.deploy`, (body, url, real) => {
+              if (failure === "server error") return commandFailed(`${engine}.deploy`);
+              if (failure === "lost answer") return lostBefore(body, url, real);
+              real();
+              return forbidden(`${engine}.deploy`);
+            });
+            yield* Effect.flip(timed(stack.deploy(declare())));
+            expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+            yield* stack.destroy();
+          }
+        }),
     );
 
     // Only an engine that keeps its data in its working directory, Redis,

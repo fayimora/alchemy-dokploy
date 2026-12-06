@@ -242,6 +242,28 @@ const findService = Effect.fn(function* (
 });
 
 /**
+ * Whether the service of a database this stack created and never deployed
+ * is shown absent on the Docker of `placement`: on a server, between two
+ * reads of the recorded node. A service found, one that cannot be read,
+ * or a node that changed or cannot be read, is `false`.
+ */
+const shownAbsent = (
+  engine: Engine,
+  databaseId: string,
+  appName: string,
+  placement: DockerApi.Placement,
+) =>
+  Effect.gen(function* () {
+    yield* recheckNode(placement);
+    const resolved = yield* DockerApi.resolveService(
+      { applicationId: databaseId, appName, workload: engine, neverDeployed: true },
+      placement,
+    );
+    yield* recheckNode(placement);
+    return resolved._tag === "Absent";
+  }).pipe(Effect.orElseSucceed(() => false));
+
+/**
  * Whether the database may hold data from before: anything but a row this
  * stack created and has never sent a deploy. An adopted row, or one with
  * no verified deploy of this stack, may have run before, and a transfer in
@@ -1172,6 +1194,22 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       }
     });
     const firstDeploy = book.neverDeployed === true;
+    // Whether Dokploy refused the send itself at its permission check,
+    // which each engine's deploy and `saveExternalPort` run before they
+    // write or deploy anything (`routers/postgres.ts:197-229,255-270`,
+    // v0.31.4, and each engine's router).
+    let sendForbidden = false;
+    const sending = (
+      sendsPort
+        ? DatabaseApi.saveExternalPort(kind, databaseId, port)
+        : DatabaseApi.deploy(kind, databaseId)
+    ).pipe(
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          sendForbidden = error._tag === "Dokploy.RequestFailed" && error.reason === "Forbidden";
+        }),
+      ),
+    );
     // Once the deploy is sent, state no longer says there was none.
     const sent =
       book.neverDeployed === true
@@ -1209,26 +1247,25 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
           yield* unchanged(last);
           if (serviceNow !== undefined) yield* checkService(engine, last, serviceNow, desired);
         }),
-      send: Effect.andThen(
-        sent,
-        sendsPort
-          ? DatabaseApi.saveExternalPort(kind, databaseId, port)
-          : DatabaseApi.deploy(kind, databaseId),
-      ),
+      send: Effect.andThen(sent, sending),
       expected: expectedSpec(engine, fresh, desired, port, expected),
       timeout: desired.timeout,
       settle: desired.settle,
     }).pipe(
       Effect.tapError((error) =>
         Effect.gen(function* () {
-          // A first deploy that Dokploy refused before it wrote the port,
-          // or whose image pull failed while the service stayed absent,
-          // made no service and no volume, so the database is still one
-          // this stack never deployed.
+          // A first deploy that Dokploy refused before it wrote anything,
+          // for its permission or the port, or whose image pull failed,
+          // made no service and no volume while its service is shown
+          // absent after, so the database is still one this stack never
+          // deployed. Any other failure, a server error or a lost answer
+          // among them, may have made both.
           if (
             firstDeploy &&
-            (error._tag === "Dokploy.DatabaseExternalPortInUse" ||
-              (error instanceof DatabaseDeployFailed && error.reason === "rejected"))
+            (sendForbidden ||
+              error._tag === "Dokploy.DatabaseExternalPortInUse" ||
+              (error instanceof DatabaseDeployFailed && error.reason === "rejected")) &&
+            (yield* shownAbsent(kind, databaseId, fresh.appName, placement))
           ) {
             book = { ...book, neverDeployed: true };
             yield* checkpoint(fresh);

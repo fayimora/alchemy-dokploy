@@ -460,6 +460,39 @@ describe("deploy", () => {
     }),
   );
 
+  // On a remote server the pull is `docker pull` over SSH, whose non-zero
+  // exit Dokploy reports as its ExecError (`services/postgres.ts:160-169,185`,
+  // `utils/process/execAsync.ts:204-221`, v0.31.4).
+  it.effect.each(DatabaseApi.ENGINES)(
+    "reads a failed %s pull on a remote server as that step",
+    (engine) =>
+      Effect.gen(function* () {
+        const reply = withBody(fixture("postgres.deploy.bad-image"), (body) => {
+          body.message = `Error on deploy ${engine}ExecError: Remote command failed with exit code 1`;
+          body.data.path = `${engine}.deploy`;
+        });
+        const error = yield* failAgainst(
+          `${engine}.deploy`,
+          reply,
+          DatabaseApi.deploy(engine, "d"),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseDeployStepFailed", step: "pull" });
+        // An SSH connection that failed is not a pull that failed.
+        const unreached = withBody(reply, (body) => {
+          body.message = `Error on deploy ${engine}ExecError: SSH connection error: ${CANARY}`;
+        });
+        const other = yield* failAgainst(
+          `${engine}.deploy`,
+          unreached,
+          DatabaseApi.deploy(engine, "d"),
+        );
+        expect(other).toMatchObject({
+          _tag: "Dokploy.RequestFailed",
+          reason: "InternalServerError",
+        });
+      }),
+  );
+
   it.effect("reads the convergence wait running out as that step", () =>
     Effect.gen(function* () {
       const reply = withBody(fixture("postgres.deploy.bad-image"), (body) => {
