@@ -1588,6 +1588,49 @@ describe("the sweep of a Compose on a server", () => {
     }),
   );
 
+  it.live("takes no create record from a ledger an earlier sweep wrote without its flag", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      placed(fake);
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const path = join(dir, "sweep-1700000000000-1234.json");
+      // The fields an earlier revision of the sweep wrote, with no discovery flag.
+      writeFileSync(
+        path,
+        JSON.stringify({
+          target,
+          applications: [],
+          databases: [],
+          bundles: [],
+          composes: [
+            {
+              composeId: "c1",
+              appName: COMPOSE_NAME,
+              environmentId: "e1",
+              serverId: SERVER,
+              nodeId: "node-1",
+            },
+          ],
+        }),
+      );
+      expect(yield* refused(fake, dir)).toMatchObject({
+        _tag: "ComposeHistoryUnproven",
+        reason: "no fixture ledger written as its create answered records",
+      });
+      // Its own cleanup keeps it for a check by hand, deleting nothing.
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", composeId: "c1" });
+      expect(error.message).toContain("no fixture ledger written as its create answered");
+      expect(fake.count("compose.delete")).toBe(0);
+      expect(readdirSync(dir)).toEqual([basename(path)]);
+      // With the record of its create, the cleanup removes it.
+      recordCreated(dir);
+      yield* run(fake, cleanLedgerFor(path, target, remote));
+      expect(fake.count("compose.delete")).toBe(1);
+      expect(readdirSync(dir)).not.toContain(basename(path));
+    }),
+  );
+
   it.live("takes no create record from a ledger the sweep wrote", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();

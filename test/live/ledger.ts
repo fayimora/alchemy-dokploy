@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { unzipFiles } from "alchemy/Util/zip";
 import { Cause, Data, Duration, Effect, Exit, Redacted, Schedule, Schema } from "effect";
@@ -543,16 +543,62 @@ const ledgerPaths = (dir: string) =>
         .map((file) => join(dir, file))
     : [];
 
+/** The name the sweep gives the ledger it writes, in every revision of it. */
+const SWEEP_LEDGER = /^sweep-\d+-\d+\.json$/;
+
+/**
+ * Whether `ledger`, read at `path`, is one the sweep wrote: one flagged
+ * {@link Ledger.discovery}, or one named as the sweep names its ledgers,
+ * as an earlier revision of the sweep wrote them without the flag.
+ */
+const sweptLedger = (path: string, ledger: Ledger) =>
+  ledger.discovery === true || SWEEP_LEDGER.test(basename(path));
+
 /** What a ledger written as a create answered recorded of a Compose, with the ledger's path. */
 export interface ComposeCreateRecord extends LedgerCompose {
   readonly path: string;
 }
 
 /**
+ * Why the create records `records` do not show that the Compose `row`,
+ * found on the Swarm node `nodeId` of its server, is the one a fixture
+ * made there, or `undefined` when each matches its app name,
+ * environment, server and node.
+ */
+export const createRecordGap = (
+  row: {
+    readonly appName: string;
+    readonly environmentId: string;
+    readonly serverId: string | null;
+  },
+  nodeId: string,
+  records: ReadonlyArray<ComposeCreateRecord>,
+) => {
+  if (records.length === 0) return "no fixture ledger written as its create answered records";
+  for (const record of records) {
+    const recorded = `its create recorded in ${record.path}`;
+    if (record.appName !== row.appName) {
+      return `has the app name ${row.appName}, not ${record.appName} as ${recorded}`;
+    }
+    if (record.environmentId !== row.environmentId) {
+      return `is in the environment ${row.environmentId}, not ${record.environmentId} as ${recorded}`;
+    }
+    if ((record.serverId ?? null) !== row.serverId) {
+      return `is on server ${row.serverId}, not ${record.serverId ?? "the Dokploy host"} as ${recorded}`;
+    }
+    if (record.nodeId === undefined) return `has no Swarm node in ${recorded}`;
+    if (record.nodeId !== nodeId) {
+      return `now runs the Swarm node ${nodeId}, not the node ${record.nodeId} of ${recorded}`;
+    }
+  }
+  return undefined;
+};
+
+/**
  * The create records of each Compose in the ledgers of `target` in `dir`
  * written as a create answered, by its id, and the domains they record
- * for it. A ledger the sweep wrote ({@link Ledger.discovery}) records no
- * create, and a ledger that cannot be read is left to
+ * for it. A ledger the sweep wrote ({@link sweptLedger}), flagged or
+ * not, records no create, and a ledger that cannot be read is left to
  * {@link cleanLedgersIn}, which fails on it.
  */
 export const composeCreateRecords = (dir: string, target: LedgerTarget) =>
@@ -562,7 +608,7 @@ export const composeCreateRecords = (dir: string, target: LedgerTarget) =>
     for (const path of ledgerPaths(dir)) {
       const ledger = yield* Effect.option(readLedger(path));
       if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
-      if (ledger.value.discovery === true) continue;
+      if (sweptLedger(path, ledger.value)) continue;
       for (const entry of ledger.value.composes) {
         records.set(entry.composeId, [...(records.get(entry.composeId) ?? []), { ...entry, path }]);
       }
@@ -1677,6 +1723,14 @@ export const cleanLedgerFor = (
     if (!sameTarget(ledger.target, target)) {
       return yield* Effect.fail("AnotherTarget" as const);
     }
+    // An earlier revision of the sweep wrote its ledger without the
+    // discovery flag, and could record a Compose on a server with the node
+    // it found then, which no create shows ran it. Such a Compose is
+    // removed only as a create record in `dir` shows it.
+    const unproven =
+      ledger.discovery !== true && sweptLedger(path, ledger)
+        ? (yield* composeCreateRecords(dirname(path), target)).records
+        : undefined;
     const placed = <A, E, R>(
       entries: ReadonlyArray<A>,
       id: (entry: A) => string,
@@ -1719,6 +1773,25 @@ export const cleanLedgerFor = (
                 }),
               )
             : placementOf(entry.composeId, entry.serverId, remote, entry.nodeId);
+        const gap =
+          unproven === undefined || entry.serverId == null || entry.nodeId === undefined
+            ? undefined
+            : createRecordGap(
+                { ...entry, serverId: entry.serverId },
+                entry.nodeId,
+                unproven.get(entry.composeId) ?? [],
+              );
+        if (gap !== undefined) {
+          return Effect.result(
+            Effect.fail(
+              new LedgerCleanupRefused({
+                path,
+                composeId: entry.composeId,
+                reason: `a sweep of an earlier revision recorded on a server, and ${gap}`,
+              }),
+            ),
+          );
+        }
         const owned = ownedDomains(ledger.composeDomains, entry.composeId);
         return Effect.result(
           Effect.flatMap(placement, (placed) => removeListedCompose(path, entry, placed, owned)),

@@ -11,12 +11,12 @@ import { served } from "../../src/internal/CertificateChain.ts";
 import { servedHosts } from "../../src/internal/CertificateCoverage.ts";
 import {
   composeCreateRecords,
+  createRecordGap,
   createLedger,
   LedgerCleanupFailed,
   type LedgerTarget,
   placementOf,
   recordedPlacements,
-  type ComposeCreateRecord,
   removeApplication,
   removeSweptCompose,
   removeSweptDatabase,
@@ -83,36 +83,6 @@ export class ComposeHistoryUnproven extends Data.TaggedError("ComposeHistoryUnpr
     return `The sweep found the Compose ${this.composeId} on server ${this.serverId}, which ${this.reason}, so the sweep removed nothing and kept every fixture ledger. Only the record of its create shows which project and node ran it. Check the Compose, remove it by hand if it is a leftover, then delete its ledger.`;
   }
 }
-
-/**
- * Why the create records `records` do not show that the Compose `row`,
- * placed on a server at `placement`, is the one a fixture made there, or
- * `undefined` when each matches its app name, environment, server and node.
- */
-const historyGap = (
-  row: Inventory["composes"][number],
-  placement: Extract<DockerApi.Placement, { _tag: "Server" }>,
-  records: ReadonlyArray<ComposeCreateRecord>,
-) => {
-  if (records.length === 0) return "no fixture ledger written as its create answered records";
-  for (const record of records) {
-    const recorded = `its create recorded in ${record.path}`;
-    if (record.appName !== row.appName) {
-      return `has the app name ${row.appName}, not ${record.appName} as ${recorded}`;
-    }
-    if (record.environmentId !== row.environmentId) {
-      return `is in the environment ${row.environmentId}, not ${record.environmentId} as ${recorded}`;
-    }
-    if ((record.serverId ?? null) !== row.serverId) {
-      return `is on server ${row.serverId}, not ${record.serverId ?? "the Dokploy host"} as ${recorded}`;
-    }
-    if (record.nodeId === undefined) return `has no Swarm node in ${recorded}`;
-    if (record.nodeId !== placement.nodeId) {
-      return `now runs the Swarm node ${placement.nodeId}, not the node ${record.nodeId} of ${recorded}`;
-    }
-  }
-  return undefined;
-};
 
 /** The server a row runs on, as `project.one` lists it (`serviceColumns`, v0.31.4). */
 const ServerColumn = { appName: Schema.String, serverId: Schema.NullOr(Schema.String) };
@@ -303,7 +273,11 @@ export const planSweep = (
     const history = yield* composeCreateRecords(ledgers.dir, ledgers.target);
     for (const { row, placement } of composes) {
       if (placement._tag !== "Server") continue;
-      const reason = historyGap(row, placement, history.records.get(row.composeId) ?? []);
+      const reason = createRecordGap(
+        row,
+        placement.nodeId,
+        history.records.get(row.composeId) ?? [],
+      );
       if (reason !== undefined) {
         return yield* new ComposeHistoryUnproven({
           composeId: row.composeId,
