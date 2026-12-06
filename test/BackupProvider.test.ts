@@ -1049,6 +1049,44 @@ describe("Backup of a database transferred to a remote server", () => {
     }),
   );
 
+  test.provider(
+    "refuses a manual run, a noop plan and an enabling write when the backup row lacks its database",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare());
+        transfer();
+        // An incomplete answer with the database id but not the database.
+        fake.intercepts["backup.one"] = (_body, _url, real) => {
+          const reply = real();
+          return { ...reply, body: { ...(reply.body as object), postgres: null } };
+        };
+        // The database row read at admission still shows the Dokploy server.
+        fake.intercepts["postgres.one"] = (_body, _url, real) => {
+          const reply = real();
+          return { ...reply, body: { ...(reply.body as object), serverId: null } };
+        };
+        const unknown = { _tag: "Dokploy.BackupUnsupported", reason: "placement-unknown" };
+        const before = fake.writes();
+        const count = fake.count("backup.manualBackupPostgres");
+        expect(yield* Effect.flip(act(runBackup(backup)))).toMatchObject(unknown);
+        expect(fake.count("backup.manualBackupPostgres")).toBe(count);
+        expect(yield* Effect.flip(stack.plan(declare()))).toMatchObject(unknown);
+        expect(fake.writes()).toEqual(before);
+        // Turning it off stays possible, and turning it on again is refused.
+        yield* stack.deploy(declare({ enabled: false }));
+        expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+        const disabled = fake.writes();
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject(unknown);
+        expect(fake.writes()).toEqual(disabled);
+        expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+        yield* stack.destroy();
+        expect(fake.backups.size).toBe(0);
+        delete fake.intercepts["backup.one"];
+        delete fake.intercepts["postgres.one"];
+      }),
+  );
+
   test.provider("refuses a create of a disabled backup", (stack) =>
     Effect.gen(function* () {
       reset();

@@ -206,6 +206,7 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
     | "adoption"
     | "cloud"
     | "remote-server"
+    | "placement-unknown"
     | "unmanaged"
     | "destination-flags"
     | "destination-endpoint"
@@ -227,6 +228,8 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
         return "Dokploy Cloud schedules backups another way, which this provider does not support, so nothing was written.";
       case "remote-server":
         return `Dokploy database ${id} runs on a remote server, which this provider does not support, so nothing was written or run for its backup. A backup already there can still be disabled or destroyed.`;
+      case "placement-unknown":
+        return `Dokploy answered the backup of database ${id} without the database it dumps, so where that database runs could not be checked, and nothing was written or run. A backup already there can still be disabled or destroyed. Run again.`;
       case "unmanaged":
         return `Dokploy database ${id} holds no ownership marker of an Alchemy stack, so no backup was written for it. A backup dumps only a database an Alchemy stack manages.`;
       case "destination-flags":
@@ -560,14 +563,21 @@ interface Admitted {
 }
 
 /**
- * Fail when the backup row shows its database on a remote server, such as
- * one transferred there in the dashboard: a job there would dump a
- * database this provider does not check.
+ * Fail unless the backup row shows its database on the Dokploy server: the
+ * nested database, present, with a server of `null`. One on a remote
+ * server, such as one transferred there in the dashboard, fails with
+ * `remote-server`: a job there would dump a database this provider does
+ * not check. A row without the nested database fails with
+ * `placement-unknown`: Dokploy joins it (`services/backup.ts:28-41`,
+ * v0.31.4), so its absence shows nothing about where the database runs.
  */
 export const checkOnPanel = (row: BackupApi.BackupRow, database: BackupDatabase) => {
   const { engine, id } = databaseOf(database);
-  const serverId = row[engine]?.serverId;
-  return serverId === null || serverId === undefined
+  const nested = row[engine];
+  if (nested === null || nested === undefined) {
+    return Effect.fail(new BackupUnsupported({ reason: "placement-unknown", id }));
+  }
+  return nested.serverId === null
     ? Effect.void
     : Effect.fail(new BackupUnsupported({ reason: "remote-server", id }));
 };
