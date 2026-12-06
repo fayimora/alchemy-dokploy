@@ -785,7 +785,13 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   const databaseId = idOf(engine, current);
   const kind = engine.engine;
   const target = yield* Target;
-  const live = yield* readLive(engine, current, news);
+  // A deploy still running, such as one whose answer an earlier run lost,
+  // builds the service from the row it read when it began and may finish
+  // after anything this run sends, so nothing is written or deployed until
+  // it ends.
+  const live = yield* Effect.flatMap(settledDatabase(kind, databaseId), (found) =>
+    found === undefined ? readLive(engine, current, news) : Effect.succeed(found),
+  );
   yield* checkPlacement(kind, live, news.environmentId, stamp);
   // Every Docker read goes to the server the database runs on, which must
   // still be the machine recorded.
@@ -983,6 +989,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
         });
       }
       yield* holdsWrite(row);
+      if (row.applicationStatus === "running") {
+        return yield* new DatabaseStillDeploying({ engine: kind, databaseId });
+      }
       if (
         row.externalPort !== fresh.externalPort ||
         (row.env === null ? "" : Redacted.value(row.env)) !==

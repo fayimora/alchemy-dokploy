@@ -482,6 +482,67 @@ describe("Postgres on a remote server", () => {
     }),
   );
 
+  // Dokploy keeps one status per row, so a retry's deploy that ends first
+  // would hide the earlier one from destroy.
+  test.provider(
+    "waits for a deploy whose answer was lost before it writes or deploys again",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        let finishPull: () => void;
+        once("postgres.deploy", (body, url, real) => {
+          const row = [...fake.rows.values()][0]!;
+          row.applicationStatus = "running";
+          const snapshot = structuredClone(row);
+          finishPull = () => {
+            fake.deploy(snapshot);
+            row.applicationStatus = "done";
+          };
+          return connectionEnded(body, url, real);
+        });
+        yield* Effect.flip(timed(stack.deploy(declare())));
+        const row = [...fake.rows.values()][0]!;
+        expect(row.applicationStatus).toBe("running");
+        const count = fake.writes().length;
+        const error = yield* Effect.flip(
+          timed(stack.deploy(declare({ image: "postgres:17.6-alpine" }))),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.DatabaseStillDeploying" });
+        expect(writesSince(count)).toEqual([]);
+        expect(fake.count("postgres.deploy")).toBe(1);
+        finishPull!();
+        yield* timed(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+        expect(fake.count("postgres.deploy")).toBe(2);
+        yield* timed(stack.destroy());
+        expect(fake.rows.size).toBe(0);
+        expect(fake.services.size).toBe(0);
+      }),
+    30_000,
+  );
+
+  test.provider("deploys nothing when a deploy starts right before the send", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const db = yield* stack.deploy(declare());
+      const row = fake.rows.get(db.postgresId)!;
+      once("postgres.update", (_body, _url, real) => {
+        once("docker.getServiceContainersByAppName", (_task, _u, tasks) => {
+          row.applicationStatus = "running";
+          return tasks();
+        });
+        return real();
+      });
+      const count = fake.count("postgres.deploy");
+      const error = yield* Effect.flip(
+        timed(stack.deploy(declare({ image: "postgres:17.6-alpine" }))),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseStillDeploying" });
+      expect(fake.count("postgres.deploy")).toBe(count);
+      row.applicationStatus = "done";
+      yield* stack.destroy();
+    }),
+  );
+
   test.provider("removes nothing when a deploy starts right before the remove", (stack) =>
     Effect.gen(function* () {
       fresh();
