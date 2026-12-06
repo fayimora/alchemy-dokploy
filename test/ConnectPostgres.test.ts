@@ -786,7 +786,6 @@ describe("ConnectPostgres with the engine", () => {
   const changedSince: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
     ["relabeled", { labelsSwarm: { "alchemy.owner": "someone-else" } }, "owner"],
     ["published a port", { externalPort: 15432 }, "published"],
-    ["moved to another server", { serverId: "s1" }, "placement"],
     ["detached from the default network", { detachDokployNetwork: true }, "placement"],
     ["moved to another environment", { environmentId: "e2" }, "moved"],
     ["given another password", { databasePassword: "dashboardpassword0123" }, "password"],
@@ -818,6 +817,20 @@ describe("ConnectPostgres with the engine", () => {
       }),
     );
   }
+
+  // A transfer to a server keeps the row's id, and the database's own plan
+  // refuses it first.
+  test.provider("refuses a database moved to another server since, before any write", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf({}, [])));
+      [...postgres.rows.values()][0]!.serverId = "s1";
+      const count = service.writes().length;
+      const error = yield* failureOf(timed(stack.deploy(stackOf())));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseNotOnServer", live: "s1" });
+      expect(writesSince(count)).toEqual([]);
+    }),
+  );
 
   // Changed in what runs while the row reads as before, as after a deploy
   // that failed once Dokploy had written the row.

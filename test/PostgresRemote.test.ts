@@ -251,6 +251,45 @@ describe("Postgres on a remote server", () => {
     }),
   );
 
+  test.provider(
+    "refuses an unchanged declaration of a database transferred to another place",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        fake.addServer("srv-2");
+        // A transfer in the dashboard keeps the row's id and moves its
+        // service: off the server, to another one, or from the Dokploy host
+        // to the server.
+        const moves = [
+          [SERVER, "srv-2"],
+          [SERVER, null],
+          [undefined, SERVER],
+        ] as const;
+        for (const [declared, moved] of moves) {
+          const declaration = () => declare({ serverId: declared });
+          const db = yield* stack.deploy(declaration());
+          const row = fake.rows.get(db.postgresId)!;
+          row.serverId = moved;
+          fake.deploy(row);
+          const count = fake.writes().length;
+          for (const run of [stack.plan(declaration()), stack.deploy(declaration())]) {
+            const error = yield* Effect.flip(run as Effect.Effect<unknown, any>);
+            expect(error).toMatchObject({
+              _tag: "Dokploy.DatabaseNotOnServer",
+              databaseId: db.postgresId,
+              serverId: declared ?? null,
+              live: moved,
+            });
+          }
+          expect(writesSince(count)).toEqual([]);
+          row.serverId = declared ?? null;
+          fake.deploy(row);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
   test.provider("writes nothing once the server reports another node than recorded", (stack) =>
     Effect.gen(function* () {
       const server = fresh();
@@ -592,6 +631,41 @@ describe("Postgres on a remote server, reconcile", () => {
         });
       }
       expect(fake.writes()).toEqual([]);
+    }),
+  );
+});
+
+describe("Postgres on a remote server, read", () => {
+  it.effect("refuses to read a database transferred to another server as the recorded one", () =>
+    Effect.gen(function* () {
+      fresh();
+      fake.addServer("srv-2");
+      const output = attributes();
+      fake.rows.set(
+        "pg1",
+        pgRow({
+          postgresId: "pg1",
+          appName: output.appName,
+          databasePassword: PASSWORD,
+          serverId: "srv-2",
+        }),
+      );
+      const error = yield* Effect.flip(
+        Effect.flatMap(hooks, (provider) =>
+          provider.read!({
+            id: "Res",
+            fqn: "Res",
+            instanceId: "instance",
+            olds: props(),
+            output,
+          } as never),
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseNotOnServer",
+        serverId: SERVER,
+        live: "srv-2",
+      });
     }),
   );
 });

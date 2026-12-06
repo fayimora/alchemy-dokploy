@@ -1206,11 +1206,18 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         }
         return yield* refuse("server");
       }
+      // One that exists must run where state records it: a transfer in the
+      // dashboard keeps the row's id and switches its server
+      // (`services/transfer.ts:545-551`, v0.31.4).
       const exists = yield* confirmedExists(
         kind,
         output.target,
         databaseId,
-        Effect.map(findDatabase(kind, databaseId), (live) => live !== undefined),
+        Effect.flatMap(findDatabase(kind, databaseId), (live) =>
+          live === undefined
+            ? Effect.succeed(false)
+            : Effect.as(onServer(kind, live, output.serverId ?? null), true),
+        ),
         Effect.map(environmentDatabases(output.environmentId, kind), (entries) =>
           entries.some((entry) => entry.databaseId === databaseId),
         ),
@@ -1272,7 +1279,10 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       const stamp = yield* target.bind(output?.target);
       if (output !== undefined) {
         const live = yield* findDatabase(kind, idOf(engine, output));
-        return live === undefined ? undefined : toAttributes(engine, live, bookkeeping(output));
+        if (live === undefined) return undefined;
+        // A database transferred in the dashboard is not recorded on its new server.
+        yield* onServer(kind, live, output.serverId ?? null);
+        return toAttributes(engine, live, bookkeeping(output));
       }
       if (olds === undefined) return undefined;
       const owner = yield* currentOwner(fqn);
