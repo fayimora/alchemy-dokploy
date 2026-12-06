@@ -150,6 +150,7 @@ describe("nuke", () => {
   const output = {
     postgresId: "pg1",
     appName: "db-x1y2z3",
+    environmentId: "e1",
     markerValue: workloadMarker(
       { stack: "test-stack", stage: "test", logicalId: "Res" },
       "created",

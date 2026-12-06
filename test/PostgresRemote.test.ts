@@ -290,6 +290,58 @@ describe("Postgres on a remote server", () => {
     30_000,
   );
 
+  test.provider(
+    "releases a database moved to another environment or organization on destroy, sending nothing",
+    (stack) =>
+      Effect.gen(function* () {
+        const moves: ReadonlyArray<(row: any) => void> = [
+          (row) => void (row.environmentId = "other-environment"),
+          (row) => void (row.environment.project.organizationId = "org-2"),
+        ];
+        for (const serverId of [SERVER, undefined]) {
+          for (const move of moves) {
+            fresh();
+            const db = yield* stack.deploy(declare({ serverId }));
+            move(fake.rows.get(db.postgresId)!);
+            const count = fake.writes().length;
+            yield* stack.destroy();
+            expect(writesSince(count)).toEqual([]);
+            expect(fake.rows.has(db.postgresId)).toBe(true);
+            expect(fake.services.has(db.appName)).toBe(true);
+            expect(yield* recorded(stack)).toBeUndefined();
+          }
+        }
+      }),
+    30_000,
+  );
+
+  test.provider(
+    "sends no deploy to a database moved to another environment since its write",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId }));
+          const row = fake.rows.get(db.postgresId)!;
+          once("postgres.update", (_body, _url, real) => {
+            const answer = real();
+            row.environmentId = "other-environment";
+            return answer;
+          });
+          const error = yield* Effect.flip(
+            stack.deploy(declare({ serverId, image: "postgres:17.6-alpine" })),
+          );
+          expect(error).toMatchObject({
+            _tag: "Dokploy.DatabaseNotInEnvironment",
+            databaseId: db.postgresId,
+          });
+          expect(fake.count("postgres.deploy")).toBe(1);
+          row.environmentId = "e1";
+          yield* stack.destroy();
+        }
+      }),
+  );
+
   test.provider("writes nothing once the server reports another node than recorded", (stack) =>
     Effect.gen(function* () {
       const server = fresh();
@@ -479,6 +531,27 @@ describe("Postgres on a remote server", () => {
     fake.deploy(row);
     return row;
   };
+
+  test.provider(
+    "labels no adopted database moved to another environment since the first read",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const row = seedOnServer();
+        once("docker.getConfig", (_body, _url, real) => {
+          row.environmentId = "other-environment";
+          return real();
+        });
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ postgresId: "pgx" }).pipe(adopt(true))),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseNotInEnvironment",
+          databaseId: "pgx",
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
 
   test.provider("labels no adopted database once the node changed since the first read", (stack) =>
     Effect.gen(function* () {

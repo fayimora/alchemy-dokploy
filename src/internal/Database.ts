@@ -403,24 +403,50 @@ const recheckNode = (placement: DockerApi.Placement) =>
     ? Effect.asVoid(serverPlacement(placement.serverId, placement.nodeId))
     : Effect.void;
 
+/** Where a database must be: its server, `null` for the Dokploy host, environment and organization. */
+interface Where {
+  readonly serverId: string | null;
+  readonly environmentId: string;
+  readonly stamp: TargetStamp;
+}
+
 /**
  * Read the database again and fail, before anything more is sent, unless
- * it still runs where `serverId` says and its label is exactly
- * `witness`, or still absent when that is `undefined`.
+ * it is still where `where` says, its environment and organization
+ * included, and its label is exactly `witness`, or still absent when
+ * that is `undefined`. Dokploy's `move` keeps the row's id and label
+ * (`routers/postgres.ts:482-517`, v0.31.4).
  */
 const guardWitness = Effect.fn(function* (
   engine: Engine,
   databaseId: string,
   witness: string | undefined,
-  serverId: string | null,
+  where: Where,
 ) {
   const live = yield* DatabaseApi.one(engine, databaseId);
-  yield* onServer(engine, live, serverId);
+  yield* checkWhere(engine, live, where);
   if (markerLabel(live.labelsSwarm) !== witness) {
     return yield* new DatabaseOwnershipChanged({ engine, databaseId });
   }
   return live;
 });
+
+/** Fail unless `live` is where `where` says. */
+const checkWhere = Effect.fn(function* (engine: Engine, live: DatabaseDetail, where: Where) {
+  yield* onServer(engine, live, where.serverId);
+  yield* checkPlacement(engine, live, where.environmentId, where.stamp);
+});
+
+/**
+ * Where `live` is now, for a message, when it left the organization or the
+ * environment `recorded` names, or `undefined`.
+ */
+const movedFrom = (live: DatabaseDetail, recorded: DatabaseAttributes) =>
+  live.environment.project.organizationId !== recorded.target.organizationId
+    ? `organization ${live.environment.project.organizationId}`
+    : live.environmentId !== recorded.environmentId
+      ? `environment ${live.environmentId} of project ${live.environment.projectId}`
+      : undefined;
 
 /** Fail unless the organization and environment are the target's and the declared one. */
 const checkPlacement = (
@@ -624,6 +650,7 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   // declared and take workloads.
   const serverId = news.serverId ?? null;
   const placement = yield* placementOf(engine.engine, live, serverId, current.nodeId);
+  const where: Where = { serverId, environmentId: news.environmentId, stamp };
   const reading = readMarker(markerLabel(live.labelsSwarm), databaseId, owner);
   if (reading.kind === "foreign") {
     return yield* new DatabaseOwnedElsewhere({
@@ -662,13 +689,13 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   if (marker !== value) {
     yield* (yield* Target).assertWritable;
     // Dokploy replaces the whole map, so it is built from the latest read.
-    const fresh = yield* guardWitness(engine.engine, databaseId, marker, serverId);
+    const fresh = yield* guardWitness(engine.engine, databaseId, marker, where);
     yield* recheckNode(placement);
     yield* DatabaseApi.update(engine.engine, databaseId, {
       labelsSwarm: withMarker(fresh.labelsSwarm, value),
     });
     // The claim is complete only once a read shows the marker.
-    row = yield* guardWitness(engine.engine, databaseId, value, serverId);
+    row = yield* guardWitness(engine.engine, databaseId, value, where);
   }
   // The claim deploys nothing and changes no password. A revision stands
   // for a value only when the row holds it; what runs counts as deployed
@@ -719,6 +746,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   // still be the machine recorded.
   const serverId = news.serverId ?? null;
   const placement = yield* placementOf(kind, live, serverId, current.nodeId);
+  const where: Where = { serverId, environmentId: news.environmentId, stamp };
 
   // The label is the ownership witness, checked again on every write.
   const liveMarker = markerLabel(live.labelsSwarm);
@@ -835,7 +863,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   let witness = liveMarker;
   // Right before every write: the row, still where it runs and labelled as
   // this run left it, and on a server, the recorded node.
-  const guard = Effect.suspend(() => guardWitness(kind, databaseId, witness, serverId)).pipe(
+  const guard = Effect.suspend(() => guardWitness(kind, databaseId, witness, where)).pipe(
     Effect.tap(() => recheckNode(placement)),
   );
   const checkpoint = (row: DatabaseDetail) =>
@@ -938,9 +966,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
 
   const after =
     writes || deploying || rotating
-      ? yield* Effect.flatMap(DatabaseApi.one(kind, databaseId), (row) =>
-          onServer(kind, row, serverId),
-        )
+      ? yield* Effect.tap(DatabaseApi.one(kind, databaseId), (row) => checkWhere(kind, row, where))
       : live;
   return toAttributes(engine, after, {
     ...book,
@@ -1603,6 +1629,16 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       const kept = keptOnDestroy(output);
       yield* Effect.gen(function* () {
         const live = yield* findDatabase(kind, databaseId);
+        // A database moved to another environment or organization is no
+        // longer this stack's to remove or relabel. Dokploy's `move` keeps
+        // its id and label (`routers/postgres.ts:482-517`, v0.31.4).
+        const movedTo = live === undefined ? undefined : movedFrom(live, output);
+        if (movedTo !== undefined) {
+          yield* session.note(
+            `Kept ${kind} database ${output.name} (${databaseId}) and its label: it is now in ${movedTo}, not in the environment ${output.environmentId} state records. Nothing was sent.`,
+          );
+          return;
+        }
         if (live === undefined) {
           // A delete that removed the row may have left the service, which
           // only its stored name and id still lead to, on the server and
@@ -1706,7 +1742,11 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           "delete",
           placement,
         );
-        yield* guardWitness(kind, databaseId, witness, serverId);
+        yield* guardWitness(kind, databaseId, witness, {
+          serverId,
+          environmentId: output.environmentId,
+          stamp: output.target,
+        });
         yield* recheckNode(placement);
         // Dokploy swallows the errors of every step of a remove, and its
         // answer may be lost, so a fresh read decides.
