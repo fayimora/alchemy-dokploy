@@ -41,6 +41,7 @@ import {
   DatabaseRepairNeedsDeploy,
   DatabaseReplacementRefused,
   DatabaseServiceLeft,
+  DatabaseStillDeploying,
   DatabaseServiceRemovalUnconfirmed,
   DatabaseServicesRemain,
   DatabaseSingleNodeRequired,
@@ -1080,6 +1081,29 @@ const checkDependents = Effect.fn(function* (kind: Engine, databaseId: string) {
   }
 });
 
+/** How long destroy waits for a running deploy of the database to end, in seconds. */
+const DEPLOY_SETTLES_WITHIN = 120;
+
+/**
+ * The database, read once no deploy of it runs, or `undefined` once its row
+ * is gone. A deploy sets the row's `applicationStatus` to `running` until
+ * it ends and builds the service from the row it read when it began, so a
+ * remove meanwhile leaves a service the deploy may still create
+ * (`deployPostgres` in `services/postgres.ts`, and each engine's own,
+ * v0.31.4). The row is read every two seconds; one still running after
+ * {@link DEPLOY_SETTLES_WITHIN} fails with {@link DatabaseStillDeploying}.
+ */
+const settledDatabase = Effect.fn(function* (engine: Engine, databaseId: string) {
+  for (let waited = 0; ; waited += 2) {
+    const live = yield* findDatabase(engine, databaseId);
+    if (live?.applicationStatus !== "running") return live;
+    if (waited >= DEPLOY_SETTLES_WITHIN) {
+      return yield* new DatabaseStillDeploying({ engine, databaseId });
+    }
+    yield* Effect.sleep(Duration.seconds(2));
+  }
+});
+
 /** How long destroy waits for a removed database's service to be shown gone. */
 const SERVICE_GONE_WITHIN = 60;
 
@@ -1628,7 +1652,8 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       yield* releaseClaim(engine.type, fqn, output.target, databaseId);
       const kept = keptOnDestroy(output);
       yield* Effect.gen(function* () {
-        const live = yield* findDatabase(kind, databaseId);
+        // Every check below reads this row, read once no deploy runs.
+        const live = yield* settledDatabase(kind, databaseId);
         // A database moved to another environment or organization is no
         // longer this stack's to remove or relabel. Dokploy's `move` keeps
         // its id and label (`routers/postgres.ts:482-517`, v0.31.4).
@@ -1742,11 +1767,14 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           "delete",
           placement,
         );
-        yield* guardWitness(kind, databaseId, witness, {
+        const last = yield* guardWitness(kind, databaseId, witness, {
           serverId,
           environmentId: output.environmentId,
           stamp: output.target,
         });
+        if (last.applicationStatus === "running") {
+          return yield* new DatabaseStillDeploying({ engine: kind, databaseId });
+        }
         yield* recheckNode(placement);
         // Dokploy swallows the errors of every step of a remove, and its
         // answer may be lost, so a fresh read decides.

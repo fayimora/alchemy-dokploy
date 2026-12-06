@@ -368,6 +368,7 @@ export {
   DatabaseServiceRemovalUnconfirmed,
   DatabaseServicesRemain,
   DatabaseSingleNodeRequired,
+  DatabaseStillDeploying,
   DatabaseTypeChanged,
   DatabaseUnsupported,
 } from "./internal/DatabaseChecks.ts";

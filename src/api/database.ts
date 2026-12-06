@@ -159,6 +159,12 @@ export interface DatabaseDetail extends DatabaseRow {
   readonly networkIds: ReadonlyArray<string> | null;
   readonly detachDokployNetwork: boolean;
   readonly serverId: string | null;
+  /**
+   * `running` from the start of a deploy until it ends: `idle`, `done` or
+   * `error` otherwise (`deployPostgres` in `services/postgres.ts`, and each
+   * engine's own, v0.31.4).
+   */
+  readonly applicationStatus: string;
   readonly updateConfigSwarm: typeof SwarmColumn.Type;
   readonly rollbackConfigSwarm: typeof SwarmColumn.Type;
   readonly placementSwarm: typeof SwarmColumn.Type;
@@ -206,6 +212,7 @@ const Detail = <const F extends Schema.Struct.Fields>(engine: Engine, extra: F) 
     networkIds: Schema.NullOr(Schema.Array(Schema.String)),
     detachDokployNetwork: Schema.Boolean,
     serverId: Schema.NullOr(Schema.String),
+    applicationStatus: Schema.String,
     updateConfigSwarm: SwarmColumn,
     rollbackConfigSwarm: SwarmColumn,
     placementSwarm: SwarmColumn,

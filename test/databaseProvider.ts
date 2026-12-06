@@ -2,7 +2,8 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Provider from "alchemy/Provider";
 import * as State from "alchemy/State";
-import { Effect, Layer } from "effect";
+import { Clock, Effect, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import type { Engine } from "../src/api/database.ts";
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
@@ -20,6 +21,28 @@ export const appliedThenLost: Intercept = (_body, _url, real) => {
 
 /** The request was lost before Dokploy saw it. */
 export const lostBefore: Intercept = () => lost;
+
+/** The 500 Dokploy answers when the connection ends before the procedure does. */
+export const connectionEnded: Intercept = () => ({
+  status: 500,
+  body: { message: "connection ended", code: "INTERNAL_SERVER_ERROR" },
+});
+
+/** The test clock's time when the last `timed` effect ended, so time only moves forward. */
+let clockAt = 0;
+
+/** Run `effect` under a test clock that moves one second per turn of the event loop. */
+export const timed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(clockAt);
+    const fiber = yield* Effect.forkChild(Effect.exit(effect));
+    while (fiber.pollUnsafe() === undefined) {
+      yield* TestClock.adjust("1 second");
+      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+    }
+    clockAt = yield* Clock.currentTimeMillis;
+    return yield* Effect.flatten(Fiber.join(fiber));
+  }).pipe(Effect.provide(TestClock.layer()));
 
 export const databaseTest = <ROut, RIn>(
   engine: Engine,

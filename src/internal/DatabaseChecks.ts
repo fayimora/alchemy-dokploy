@@ -643,6 +643,16 @@ export class DatabaseDeleteUnconfirmed extends Data.TaggedError(
   }
 }
 
+/** A deploy of the database is still running, so destroy removed nothing. */
+export class DatabaseStillDeploying extends Data.TaggedError("Dokploy.DatabaseStillDeploying")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+}> {
+  override get message() {
+    return `A deploy of ${this.engine} database ${this.databaseId} is still running in Dokploy, and it may create the database's service after the database is removed. Nothing was removed and state was kept. Wait for the deploy to end, then run the destroy again.`;
+  }
+}
+
 /** The database row is gone, but its Swarm service is still there or cannot be shown gone. */
 export class DatabaseServiceLeft extends Data.TaggedError("Dokploy.DatabaseServiceLeft")<{
   readonly engine: Engine;

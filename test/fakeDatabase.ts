@@ -171,6 +171,7 @@ export const databaseRow = (
     labelsSwarm: null,
     environmentId: ENVIRONMENT_ID,
     serverId: null,
+    applicationStatus: "idle",
     healthCheckSwarm: null,
     restartPolicySwarm: null,
     placementSwarm: null,

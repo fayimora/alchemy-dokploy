@@ -13,7 +13,13 @@ import {
   type PostgresAttributes,
   type PostgresProps,
 } from "../src/Postgres.ts";
-import { appliedThenLost, databaseTest, lostBefore } from "./databaseProvider.ts";
+import {
+  appliedThenLost,
+  connectionEnded,
+  databaseTest,
+  lostBefore,
+  timed,
+} from "./databaseProvider.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { pgRow } from "./fakePostgres.ts";
 import { noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
@@ -62,7 +68,7 @@ const writesSince = (count: number) => fake.writes().slice(count);
 /** The error the delete of `Db` failed with, out of the engine's `DestroyError`. */
 const destroyFailure = (stack: ScratchStack) =>
   Effect.map(
-    Effect.flip(stack.destroy()),
+    Effect.flip(timed(stack.destroy())),
     (error: any) => Cause.squash(error.failures[0].cause) as any,
   );
 
@@ -340,6 +346,91 @@ describe("Postgres on a remote server", () => {
           yield* stack.destroy();
         }
       }),
+  );
+
+  // Dokploy marks the row running, then builds the service from its own copy
+  // of the row (`services/postgres.ts:151-174`, v0.31.4).
+  test.provider(
+    "waits for a deploy still building from its copy of the row before removing the database",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          let finishPull: (() => void) | undefined;
+          once("postgres.deploy", (body, url, real) => {
+            const row = [...fake.rows.values()][0]!;
+            row.applicationStatus = "running";
+            const snapshot = structuredClone(row);
+            finishPull = () => {
+              fake.deploy(snapshot);
+              row.applicationStatus = "done";
+            };
+            // The call ends, and Dokploy has not built the service yet.
+            return connectionEnded(body, url, real);
+          });
+          yield* Effect.flip(timed(stack.deploy(declare({ serverId }))));
+          const count = fake.writes().length;
+          const error = yield* destroyFailure(stack);
+          expect(error).toMatchObject({ _tag: "Dokploy.DatabaseStillDeploying" });
+          expect(writesSince(count)).toEqual([]);
+          expect(fake.rows.size).toBe(1);
+          expect(yield* recorded(stack)).toBeDefined();
+
+          finishPull!();
+          expect(fake.services.size).toBe(1);
+          yield* timed(stack.destroy());
+          expect(fake.rows.size).toBe(0);
+          expect(fake.services.size).toBe(0);
+          expect(yield* recorded(stack)).toBeUndefined();
+        }
+      }),
+    30_000,
+  );
+
+  test.provider("removes the database once the deploy it waited for has ended", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const db = yield* stack.deploy(declare());
+      const row = fake.rows.get(db.postgresId)!;
+      row.applicationStatus = "running";
+      // The deploy ends after the third read of the row has answered.
+      let reads = 0;
+      fake.intercepts["postgres.one"] = (_body, _url, real) => {
+        const answer = real();
+        if (++reads === 3) {
+          delete fake.intercepts["postgres.one"];
+          fake.deploy(row);
+          row.applicationStatus = "done";
+        }
+        return answer;
+      };
+      yield* timed(stack.destroy());
+      expect(reads).toBe(3);
+      expect(fake.rows.size).toBe(0);
+      expect(fake.services.size).toBe(0);
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider("removes nothing when a deploy starts right before the remove", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const db = yield* stack.deploy(declare());
+      const row = fake.rows.get(db.postgresId)!;
+      // A deploy starts once the service was read, so the read of the row
+      // right before the remove shows it running.
+      once("docker.getConfig", (_body, _url, real) => {
+        row.applicationStatus = "running";
+        return real();
+      });
+      const count = fake.writes().length;
+      const error = yield* destroyFailure(stack);
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabaseStillDeploying" });
+      expect(writesSince(count)).toEqual([]);
+      row.applicationStatus = "done";
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+    }),
   );
 
   test.provider("writes nothing once the server reports another node than recorded", (stack) =>
