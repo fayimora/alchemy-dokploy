@@ -2,10 +2,15 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
+import * as Drift from "alchemy/Drift";
 import * as Output from "alchemy/Output";
+import * as Provider from "alchemy/Provider";
+import { Stack } from "alchemy/Stack";
+import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, Effect, Fiber, Redacted } from "effect";
+import { Cause, Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
+import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import {
   Postgres,
@@ -13,6 +18,7 @@ import {
   type PostgresAttributes,
   type PostgresProps,
 } from "../src/Postgres.ts";
+import { Providers } from "../src/Providers.ts";
 import {
   appliedThenLost,
   connectionEnded,
@@ -22,7 +28,7 @@ import {
 } from "./databaseProvider.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { pgRow } from "./fakePostgres.ts";
-import { noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, noteTaker, provide, providerOf, stamp } from "./providerHarness.ts";
 
 // Postgres on a remote server, against a fake Dokploy that answers each
 // Docker read from the Docker of the server it names, answers every CLI
@@ -1149,6 +1155,89 @@ describe("Postgres on a remote server, read", () => {
         live: "srv-2",
       });
     }),
+  );
+});
+
+describe("Postgres on a remote server, drift repair by the engine", () => {
+  /** The engine's drift repair of `stack`, with the providers its deploys use. */
+  const repair = (stack: ScratchStack) =>
+    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(
+        Layer.effect(Providers, Provider.collection([Postgres as never])).pipe(
+          Layer.provide(PostgresProvider() as never),
+          Layer.provideMerge(Target.layer),
+          Layer.provideMerge(fake.layer),
+        ) as never,
+      ),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    ) as Effect.Effect<unknown, any>;
+
+  // Dokploy stores the port before it deploys it (`routers/postgres.ts:210-215`,
+  // v0.31.4), and drift repair cannot record first that a deploy is due.
+  test.provider(
+    "repairs no port the dashboard closed, and a deploy publishes it again",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const published = declare({ serverId, externalPort: 33082 });
+          const db = yield* stack.deploy(published);
+          const row = fake.rows.get(db.postgresId)!;
+          const ports = () => fake.services.get(db.appName)!.inspect.Spec.EndpointSpec.Ports;
+          // The dashboard closed the port, in the row and the service.
+          row.externalPort = null;
+          fake.deploy(row);
+          expect(ports()).toHaveLength(0);
+          const count = fake.writes().length;
+          const error = yield* Effect.flip(repair(stack));
+          expect(error._tag).toBe("DriftResourceError");
+          expect(error.cause).toMatchObject({
+            _tag: "Dokploy.DatabaseRepairNeedsDeploy",
+            action: "repair",
+            databaseId: db.postgresId,
+            ...(serverId === undefined ? {} : { serverId }),
+          });
+          expect(writesSince(count)).toEqual([]);
+          expect(row.externalPort).toBeNull();
+
+          expect((yield* stack.plan(published)).resources.Db?.action).toBe("update");
+          const deployed = yield* stack.deploy(published);
+          expect(deployed.externalPort).toBe(33082);
+          expect(ports()).toEqual([expect.objectContaining({ PublishedPort: 33082 })]);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
+  test.provider(
+    "reports no port published that the service does not publish",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const published = declare({ serverId, externalPort: 33082 });
+          const db = yield* stack.deploy(published);
+          // A save of the port cut short after Dokploy stored it.
+          const row = fake.rows.get(db.postgresId)!;
+          row.externalPort = null;
+          fake.deploy(row);
+          row.externalPort = 33082;
+          expect((yield* stack.plan(published)).resources.Db?.action).toBe("update");
+          const count = fake.writes().length;
+          expect(yield* Effect.flip(stack.deploy(published))).toMatchObject({
+            _tag: "Dokploy.DatabasePortUnpublished",
+            port: 33082,
+          });
+          expect(writesSince(count)).toEqual([]);
+          fake.deploy(row);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
   );
 });
 

@@ -268,21 +268,27 @@ export class DatabaseCreateUnrecorded extends Data.TaggedError("Dokploy.Database
  * A write state cannot record first, as in drift repair, whose row is not
  * in flight: a create on a remote server (`create`) or an adoption label
  * on one (`adopt`), before state records the server and the Swarm node
- * checked for it. Nothing was written.
+ * checked for it, or a change to what a database runs (`repair`), before
+ * state records that a deploy is due. Nothing was written.
  */
 export class DatabaseRepairNeedsDeploy extends Data.TaggedError(
   "Dokploy.DatabaseRepairNeedsDeploy",
 )<{
   readonly engine: Engine;
-  readonly action: "create" | "adopt";
-  readonly serverId: string;
+  readonly action: "create" | "adopt" | "repair";
+  /** The server, when the database runs on one. */
+  readonly serverId?: string;
   /** The database, when it exists. */
   readonly databaseId?: string;
 }> {
   override get message() {
-    return this.action === "create"
-      ? `Drift repair does not create a ${this.engine} database on server ${this.serverId}: state cannot record the server and its Swarm node before the create is sent. Nothing was created. Run a deploy, which records them first.`
-      : `The ${this.engine} database ${this.databaseId} on server ${this.serverId} was not adopted: state could not record the server and its Swarm node before the label is written. Nothing was written. Run a deploy, which records them first.`;
+    if (this.action === "create") {
+      return `Drift repair does not create a ${this.engine} database on server ${this.serverId}: state cannot record the server and its Swarm node before the create is sent. Nothing was created. Run a deploy, which records them first.`;
+    }
+    if (this.action === "adopt") {
+      return `The ${this.engine} database ${this.databaseId} on server ${this.serverId} was not adopted: state could not record the server and its Swarm node before the label is written. Nothing was written. Run a deploy, which records them first.`;
+    }
+    return `Drift repair does not change the image, env, password or external port of ${this.engine} database ${this.databaseId}: Dokploy stores such a change before it deploys it, and state cannot record first that a deploy is due, so a repair cut short would leave the change stored but not running. Nothing was sent. Run a deploy, which repairs and verifies it.`;
   }
 }
 

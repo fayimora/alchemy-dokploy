@@ -862,7 +862,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   // The service is found, or shown absent, before anything is written: it
   // must be the database's own, and one this provider deploys over.
   const service =
-    writes || deploying || rotating
+    writes || deploying || rotating || live.externalPort !== null
       ? yield* findService(
           kind,
           {
@@ -884,7 +884,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     (found?.ports.find((item) => item.target === engine.port)?.published ?? null) !== stored
       ? Effect.fail(new DatabasePortUnpublished({ engine: kind, databaseId, port: stored }))
       : Effect.void;
-  if (deploying && !writesPort) yield* checkPublished(live.externalPort, service);
+  // Nor is a stored port reported published while the service does not
+  // publish it.
+  if (!writesPort) yield* checkPublished(live.externalPort, service);
   // An adopted env is written whole, so a key added in Dokploy after the
   // claim, which neither these props nor the last ones name, is not
   // dropped. Checked here, before anything is written, and again on the
@@ -916,7 +918,18 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     // when it deploys, that a deploy is due, so a run that stops part way
     // deploys again next time.
     if (deploying) book = { ...book, rolloutPending: true };
-    yield* checkpoint(live);
+    const recorded = yield* checkpoint(live);
+    // Dokploy stores the image, env, password and port before it deploys
+    // them, so a change to them goes out only once state records that a
+    // deploy is due. Drift repair's row is not in flight and cannot.
+    if (!recorded && (Object.keys(inputs).length > 0 || writesPort || rotating)) {
+      return yield* new DatabaseRepairNeedsDeploy({
+        engine: kind,
+        action: "repair",
+        databaseId,
+        ...(serverId === null ? {} : { serverId }),
+      });
+    }
   }
   if (relabel) {
     // Dokploy replaces the whole map, so it is built from the latest read.
@@ -1196,6 +1209,36 @@ const oldServiceGone = Effect.fn(function* (
   if (resolved._tag === "Unverifiable") return yield* remains("unverifiable");
 });
 
+/**
+ * The port the database's service publishes now, read on the Docker state
+ * records, between two reads of the recorded node on a server: `null` when
+ * it publishes none, and `undefined` when the service cannot be read.
+ */
+const publishedPort = Effect.fn(function* (
+  engine: AnyEngine,
+  databaseId: string,
+  output: DatabaseAttributes,
+) {
+  const placement =
+    output.serverId === undefined
+      ? DockerApi.LOCAL
+      : yield* serverPlacement(output.serverId, output.nodeId);
+  const resolved = yield* DockerApi.resolveService(
+    {
+      applicationId: databaseId,
+      appName: output.appName,
+      workload: engine.engine,
+      serviceId: output.serviceId,
+      neverDeployed: false,
+    },
+    placement,
+  ).pipe(Effect.orElseSucceed(() => undefined));
+  yield* recheckNode(placement);
+  if (resolved?._tag === "Absent") return null;
+  if (resolved?._tag !== "Found") return undefined;
+  return resolved.service.ports.find((item) => item.target === engine.port)?.published ?? null;
+});
+
 /** How long destroy waits for a running deploy of the database to end, in seconds. */
 const DEPLOY_SETTLES_WITHIN = 120;
 
@@ -1374,15 +1417,17 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       // One that exists must run where state records it: a transfer in the
       // dashboard keeps the row's id and switches its server
       // (`services/transfer.ts:545-551`, v0.31.4).
+      let row: DatabaseDetail | undefined;
       const exists = yield* confirmedExists(
         kind,
         output.target,
         databaseId,
-        Effect.flatMap(findDatabase(kind, databaseId), (live) =>
-          live === undefined
+        Effect.flatMap(findDatabase(kind, databaseId), (live) => {
+          row = live;
+          return live === undefined
             ? Effect.succeed(false)
-            : Effect.as(onServer(kind, live, output.serverId ?? null), true),
-        ),
+            : Effect.as(onServer(kind, live, output.serverId ?? null), true);
+        }),
         Effect.map(environmentDatabases(output.environmentId, kind), (entries) =>
           entries.some((entry) => entry.databaseId === databaseId),
         ),
@@ -1423,7 +1468,12 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
           (output.envRevision === undefined || env !== (yield* envText(olds?.env)))) ||
         output.passwordRevision === undefined ||
         plain(desired.password) !== passwordText(olds) ||
-        (desired.externalPort !== undefined && desired.externalPort !== output.externalPort);
+        (desired.externalPort !== undefined && desired.externalPort !== output.externalPort) ||
+        // The port as the dashboard left it, and as the service publishes it.
+        (desired.externalPort !== undefined && row?.externalPort !== desired.externalPort) ||
+        (row !== undefined &&
+          row.externalPort !== null &&
+          (yield* publishedPort(engine, databaseId, output)) !== row.externalPort);
       return changed ? { action: "update" as const } : undefined;
     }),
 
