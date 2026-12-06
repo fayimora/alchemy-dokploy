@@ -2,10 +2,14 @@ import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { credentials } from "@distilled.cloud/dokploy/Credentials";
 import { describe, expect, it } from "@effect/vitest";
 import { zipFiles } from "alchemy/Util/zip";
-import { Effect, Exit, Fiber } from "effect";
+import { Effect, Exit, Fiber, Layer, Redacted } from "effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { TestClock } from "effect/testing";
+import { vi } from "vitest";
 import { OWNER_LABEL } from "../src/api/docker.ts";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { PROJECT_LABEL } from "../src/internal/ComposeDeploy.ts";
@@ -37,6 +41,7 @@ import {
   VOLUME_RUN_LABEL,
   removeApplication,
 } from "./live/ledger.ts";
+import { recording, tracked } from "./live/serviceFixtures.ts";
 import { planSweep, removeSweptProjects, sweepWorkloads } from "./live/sweep.ts";
 import { selfSigned } from "./live/tls.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
@@ -2615,6 +2620,49 @@ describe("the checks before a test database's remove", () => {
         yield* run(fake, withheldRemove(ledger, "postgres.remove", removeBody, remote)),
       ).toBeUndefined();
       expect(ledger.database("pg1")?.volumeUser).toBe(DB_SERVICE);
+    }),
+  );
+
+  it.live("records its own service using its volume before a stack's remove inside tracked", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withDatabaseService(fake);
+      const ledger = ledgerOf("hook", target, [unused]);
+      // What the ledger records of pg1 as each remove leaves the process.
+      const atSend: Array<string | undefined> = [];
+      const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        atSend.push(ledger.database("pg1")?.volumeUser);
+        return new Response("{}", { headers: { "content-type": "application/json" } });
+      });
+      // The remove as a stack's destroy sends it, through the fetch client.
+      const destroy = Dokploy.postgres
+        .deletePostgres({ postgresId: "pg1" })
+        .pipe(
+          Dokploy.Retry.none,
+          Effect.provide(
+            Layer.mergeAll(
+              FetchHttpClient.layer,
+              credentials({ url: "https://dokploy.test", apiKey: Redacted.make("fake-key") }),
+            ),
+          ),
+          Effect.ignore,
+        );
+      recording.ledger = ledger;
+      yield* Effect.gen(function* () {
+        // Outside tracked, nothing records it.
+        yield* run(fake, destroy);
+        expect(atSend).toEqual([undefined]);
+        yield* run(fake, tracked(destroy));
+        expect(atSend).toEqual([undefined, DB_SERVICE]);
+        expect(ledger.database("pg1")?.volumeUser).toBe(DB_SERVICE);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            recording.ledger = undefined;
+            send.mockRestore();
+          }),
+        ),
+      );
     }),
   );
 

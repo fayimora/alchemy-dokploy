@@ -134,7 +134,7 @@ test.provider(
         yield* Effect.logInfo(`logins after the password changes: ${seconds(started)} s`);
 
         started = Date.now();
-        yield* stack.destroy();
+        yield* tracked(stack.destroy());
         yield* Effect.logInfo(`destroy: ${seconds(started)} s`);
         yield* waitFor(host, undefined);
         expect(yield* gone(appName)).toEqual([]);

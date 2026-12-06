@@ -45,7 +45,9 @@ const CREATES = new Map<string, DatabaseApi.Engine>(
  * Run `effect`, recording each database it creates before the create's
  * answer reaches the provider, and its own service using its data volume
  * before its remove is sent, and count the requests it sends that upload
- * code or start a plain deploy.
+ * code or start a plain deploy. While a test keeps a ledger, its stack's
+ * destroy runs inside this too: the ledger's cleanup removes a database's
+ * volume only once that record shows its own service using it.
  */
 export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
