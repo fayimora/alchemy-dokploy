@@ -901,9 +901,13 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     "writes",
     placement,
   );
+  // A deployed database whose service is shown absent runs nothing: a
+  // rollout against its row and volume makes the service again.
+  const serviceGone = service === undefined && current.rollout !== undefined;
   // Whether something besides the port needs a deploy.
   const deploysOther =
     current.rolloutPending === true ||
+    serviceGone ||
     Object.keys(inputs).length > 0 ||
     !sameRollout(
       { ...rollout, externalPort: current.rollout?.externalPort ?? null },
@@ -1587,6 +1591,9 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       yield* onServer(kind, row, output.serverId ?? null);
       yield* sameAppName(kind, row, output.appName, "read");
       const service = yield* observedService(engine, databaseId, output);
+      // A deployed database whose service is shown absent runs nothing; the
+      // update deploys its row again, on its volume.
+      if (service === undefined) return { action: "update" as const };
       const published = publishedTcp(engine, service);
       const changed =
         row.dockerImage !== desired.image ||
@@ -1622,9 +1629,15 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         yield* sameAppName(kind, live, output.appName, "read");
         const service = yield* observedService(engine, idOf(engine, output), output);
         // The port reported is the one the service publishes, not the
-        // number the row stores.
+        // number the row stores, and a service shown absent is not
+        // reported as the one the last deploy ran.
+        const book = bookkeeping(output);
         return {
-          ...toAttributes(engine, live, bookkeeping(output)),
+          ...toAttributes(
+            engine,
+            live,
+            service === undefined ? { ...book, serviceId: undefined } : book,
+          ),
           externalPort: publishedTcp(engine, service),
         };
       }

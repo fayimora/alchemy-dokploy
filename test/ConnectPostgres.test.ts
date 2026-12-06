@@ -888,19 +888,16 @@ describe("ConnectPostgres with the engine", () => {
     );
   }
 
-  test.provider("refuses a database whose service is gone, before any application write", (stack) =>
+  // The database's own update deploys its row again before the binding reads it.
+  test.provider("binds a database whose service was gone once its deploy made it again", (stack) =>
     Effect.gen(function* () {
       fresh();
       yield* timed(stack.deploy(stackOf({}, [])));
       postgres.services.clear();
-      const count = service.writes().length;
-      const error = yield* failureOf(timed(stack.deploy(stackOf())));
-      expect(error).toMatchObject({
-        _tag: "Dokploy.ServiceBindingRefused",
-        key: KEY,
-        reason: "placement",
-      });
-      expect(writesSince(count)).toEqual([]);
+      const deploys = postgres.count("postgres.deploy");
+      yield* timed(stack.deploy(stackOf()));
+      expect(postgres.count("postgres.deploy")).toBe(deploys + 1);
+      expect(postgres.services.size).toBe(1);
     }),
   );
 

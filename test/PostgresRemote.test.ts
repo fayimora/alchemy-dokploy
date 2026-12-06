@@ -1463,6 +1463,24 @@ describe("Postgres on a remote server, read", () => {
     30_000,
   );
 
+  test.provider(
+    "reports no service id for a service shown absent",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId }));
+          expect(db.serviceId).toBeDefined();
+          fake.services.delete(db.appName);
+          const live = (yield* read(db)) as PostgresAttributes;
+          expect(live.serviceId).toBeUndefined();
+          expect(live.externalPort).toBeNull();
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
   it.effect("refuses to read a database transferred to another server as the recorded one", () =>
     Effect.gen(function* () {
       fresh();
@@ -1688,6 +1706,35 @@ describe("Postgres on a remote server, drift repair by the engine", () => {
           expect(writesSince(count)).toEqual([]);
           expect(ports[0].PublishedPort).toBe(33082);
           expect(fake.count("postgres.deploy")).toBe(1);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
+  test.provider(
+    "deploys the row of a database whose service is gone again, on the same volume",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const spec = declare({ serverId });
+          const db = yield* stack.deploy(spec);
+          fake.services.delete(db.appName);
+          expect((yield* stack.plan(spec)).resources.Db?.action).toBe("update");
+          const again = yield* stack.deploy(spec);
+          expect(again.postgresId).toBe(db.postgresId);
+          expect(again.dataVolume).toBe(db.dataVolume);
+          expect(fake.count("postgres.deploy")).toBe(2);
+          expect(fake.services.has(db.appName)).toBe(true);
+          // Drift repair deploys it again too, and records the service it made.
+          fake.services.delete(db.appName);
+          yield* repair(stack);
+          expect(fake.count("postgres.deploy")).toBe(3);
+          expect((yield* recorded(stack))?.attr.serviceId).toBe(
+            fake.services.get(db.appName)!.inspect.ID,
+          );
+          expect(fake.rows.size).toBe(1);
           yield* stack.destroy();
         }
       }),
