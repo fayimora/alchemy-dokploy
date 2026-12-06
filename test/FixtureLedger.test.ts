@@ -5,7 +5,9 @@ import { describe, expect, it } from "@effect/vitest";
 import { zipFiles } from "alchemy/Util/zip";
 import { Effect, Exit, Fiber } from "effect";
 import { TestClock } from "effect/testing";
+import { OWNER_LABEL } from "../src/api/docker.ts";
 import { WORKLOAD_LISTS } from "../src/api/environment.ts";
+import { PROJECT_LABEL } from "../src/internal/ComposeDeploy.ts";
 import { MARKER_LABEL, serviceMarker, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { composeRow } from "./fakeCompose.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
@@ -23,8 +25,11 @@ import {
   NO_REMOTE,
   recordApplicationCreate,
   recordCreate,
+  recordComposeCreate,
   recordUpload,
   remoteFor,
+  settleFixture,
+  VOLUME_RUN_LABEL,
   removeApplication,
 } from "./live/ledger.ts";
 import { planSweep, removeSweptProjects, sweepWorkloads } from "./live/sweep.ts";
@@ -98,6 +103,20 @@ const startingImages = (): Array<Image> => [
   { Repository: "dokploy/dokploy", Tag: "latest", ID: "sha256:ddd" },
 ];
 
+/** A line of `docker ps -a`, with the labels `docker inspect` shows. */
+interface ListedContainer {
+  readonly containerId: string;
+  readonly name: string;
+  readonly state: string;
+  readonly labels?: Readonly<Record<string, string>>;
+}
+
+/** A Docker volume, as `docker volume ls` lists it and `docker volume inspect` labels it. */
+interface Volume {
+  readonly Name: string;
+  readonly Labels?: Readonly<Record<string, string>>;
+}
+
 const PANEL_CONTAINER = {
   containerId: "d0d0d0d0d0d0",
   name: "dokploy.1.abcdefghijklmnopqrstuvwxy",
@@ -153,9 +172,7 @@ const fakeInstance = () => {
         }),
       ],
     ]),
-    volumes: [{ Name: `${DB_NAME}-data` }, { Name: "dokploy-postgres" }] as Array<{
-      Name: string;
-    }>,
+    volumes: [{ Name: `${DB_NAME}-data` }, { Name: "dokploy-postgres" }] as Array<Volume>,
     queue: (): Reply | Effect.Effect<Reply> => ok([]),
     remove: (postgresId: string): Reply => {
       const row = state.databases.get(postgresId)!;
@@ -169,15 +186,13 @@ const fakeInstance = () => {
     readServers: [] as Array<string | null>,
     images: startingImages(),
     /** Each server's volumes and images, by server id; the fields above are the Dokploy host's. */
-    serverVolumes: new Map<string, Array<{ Name: string }>>(),
+    serverVolumes: new Map<string, Array<Volume>>(),
     serverImages: new Map<string, Array<Image>>(),
     /** `docker ps -a` of each Docker, `null` for the Dokploy host. */
-    containers: new Map<string | null, Array<{ containerId: string; name: string; state: string }>>(
-      [
-        [null, [PANEL_CONTAINER]],
-        [SERVER, [TRAEFIK]],
-      ],
-    ),
+    containers: new Map<string | null, Array<ListedContainer>>([
+      [null, [PANEL_CONTAINER]],
+      [SERVER, [TRAEFIK]],
+    ]),
     /** The Swarm node each server's `cluster.getNodes` lists. */
     nodes: new Map<string, string>([[SERVER, "node-1"]]),
     composes: new Map<string, Record<string, unknown>>(),
@@ -192,6 +207,8 @@ const fakeInstance = () => {
     composeDeployments: new Map<string, Array<Record<string, unknown>>>(),
     /** Called on each read of the project list or of Docker, before it answers. */
     onRead: (_procedure: string) => {},
+    /** Whether Docker fails the label filter, so Dokploy lists no container of any project. */
+    filterFails: false,
   };
   const volumesOf = (serverId: string | null | undefined) =>
     serverId === null || serverId === undefined
@@ -254,6 +271,16 @@ const fakeInstance = () => {
       state.readServers.push(url.searchParams.get("serverId"));
       return ok(volumesOf(url.searchParams.get("serverId")));
     },
+    "dockerVolume.getVolumeConfig": (_body, url) => {
+      const serverId = url.searchParams.get("serverId");
+      state.readServers.push(serverId);
+      const volume = volumesOf(serverId).find(
+        (item) => item.Name === url.searchParams.get("volumeName"),
+      );
+      return volume === undefined
+        ? { status: 500, body: { message: "no such volume", code: "INTERNAL_SERVER_ERROR" } }
+        : ok({ Name: volume.Name, Labels: volume.Labels ?? null });
+    },
     "dockerVolume.removeVolume": (body) => {
       const left = volumesOf(body.serverId).filter((volume) => volume.Name !== body.volumeName);
       if (body.serverId === undefined) state.volumes = left;
@@ -279,10 +306,13 @@ const fakeInstance = () => {
       state.readServers.push(serverId);
       const appName = url.searchParams.get("appName") ?? "";
       const listed = state.containers.get(serverId) ?? [];
+      // Dokploy lists a Compose project by its label
+      // (`docker ps -a --filter label=com.docker.compose.project=<appName>`).
       return ok(
-        url.searchParams.get("appType") === "docker-compose"
-          ? listed.filter((line) => line.name.startsWith(`${appName}-`))
-          : listed.filter((line) => new RegExp(appName).test(line.name)),
+        (url.searchParams.get("appType") === "docker-compose"
+          ? listed.filter((line) => !state.filterFails && line.labels?.[PROJECT_LABEL] === appName)
+          : listed.filter((line) => new RegExp(appName).test(line.name))
+        ).map(({ containerId, name, state }) => ({ containerId, name, state })),
       );
     },
     "compose.one": (_body, url) => {
@@ -343,8 +373,23 @@ const fakeInstance = () => {
     "deployment.queueList": () => state.queue(),
     "docker.getConfig": (_body, url) => {
       state.onRead("docker.getConfig");
-      state.readServers.push(url.searchParams.get("serverId"));
-      return state.services.get(url.searchParams.get("containerId") ?? "") ?? ok({});
+      const serverId = url.searchParams.get("serverId");
+      state.readServers.push(serverId);
+      const asked = url.searchParams.get("containerId") ?? "";
+      const container = (state.containers.get(serverId) ?? []).find(
+        (line) => asked !== "" && line.containerId.startsWith(asked),
+      );
+      if (container !== undefined) {
+        return ok({
+          Id: container.containerId.padEnd(64, "0"),
+          Created: "2026-11-30T09:00:00.000Z",
+          State: { Status: container.state, ExitCode: 0 },
+          RestartCount: 0,
+          Mounts: [],
+          Config: { Labels: container.labels ?? {} },
+        });
+      }
+      return state.services.get(asked) ?? ok({});
     },
     "docker.getServiceContainersByAppName": (_body, url) => {
       state.readServers.push(url.searchParams.get("serverId"));
@@ -970,6 +1015,7 @@ describe("the cleanup of a recorded Compose", () => {
     appName,
     environmentId: "e1",
     serverId,
+    ...(serverId === null ? {} : { nodeId: "node-1" }),
   });
   const ledgerWith = (compose: LedgerCompose) => {
     const dir = mkdtempSync(join(tmpdir(), "ledger-"));
@@ -981,6 +1027,7 @@ describe("the cleanup of a recorded Compose", () => {
     containerId: "f1f1f1f1f1f1",
     name: `${COMPOSE_NAME}-web-1`,
     state: "running",
+    labels: { [PROJECT_LABEL]: COMPOSE_NAME },
   };
 
   it.effect("keeps the record of a deleted Compose until its containers are shown gone", () =>
@@ -1022,13 +1069,253 @@ describe("the cleanup of a recorded Compose", () => {
         expect(fake.count("compose.delete")).toBe(deleted ? 1 : 0);
         if (deleted) {
           expect(Exit.isSuccess(exit)).toBe(true);
-          // Its containers were shown gone on the server, between reads of its node.
-          expect(fake.count("cluster.getNodes")).toBe(2);
+          // Its project was read on the server between two reads of its node
+          // before the delete, and shown gone the same way after it.
+          const order = fake.sent.map((call) => call.procedure);
+          expect(order.indexOf("cluster.getNodes")).toBeLessThan(order.indexOf("compose.delete"));
+          expect(fake.count("cluster.getNodes")).toBe(4);
           expect(new Set(fake.state.readServers)).toEqual(new Set([SERVER]));
         } else {
           expect(String(exit)).toContain("lacks the suffix Dokploy generates");
         }
       }
+    }),
+  );
+
+  it.live("records a Compose's node at create, and removes nothing once another node runs it", () =>
+    Effect.gen(function* () {
+      // The lookup of the remote test server either names the new node, or
+      // still names the recorded one while the server's Docker answers from
+      // the new one.
+      for (const lookup of ["node-2", "node-1"]) {
+        const fake = fakeInstance();
+        const row = composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER });
+        fake.state.composes.set("c1", row);
+        const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+        const ledger = createLedger(dir, "service-1", target);
+        yield* Effect.promise(() =>
+          recordComposeCreate(ledger, Response.json(row), new Map([[SERVER, "node-1"]])),
+        );
+        expect(JSON.parse(readFileSync(ledger.path, "utf8")).composes).toEqual([
+          { ...entry(SERVER), nodeId: "node-1" },
+        ]);
+        fake.state.nodes.set(SERVER, "node-2");
+        const exit = yield* Effect.exit(
+          run(
+            fake,
+            cleanLedgerFor(
+              ledger.path,
+              target,
+              Effect.succeed({ serverId: SERVER, nodeId: lookup }),
+            ),
+          ),
+        );
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(readdirSync(dir)).toEqual(["service-1.json"]);
+      }
+    }),
+  );
+
+  it.live("removes nothing of a Compose recorded on a server with no node", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.composes.set(
+        "c1",
+        composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER }),
+      );
+      const { nodeId: _, ...unplaced } = entry(SERVER);
+      const { dir, path } = ledgerWith(unplaced);
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", composeId: "c1" });
+      expect(fake.sent).toHaveLength(0);
+      expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+    }),
+  );
+
+  it.live(
+    "deletes nothing while a failed filter leaves out a foreign container of the project",
+    () =>
+      Effect.gen(function* () {
+        for (const source of ["sweep", "ledger"] as const) {
+          const fake = fakeInstance();
+          fake.state.rows.clear();
+          fake.state.databases.clear();
+          fake.state.composes.set("c1", composeRow({ composeId: "c1", appName: COMPOSE_NAME }));
+          fake.state.filterFails = true;
+          // Another Compose's container in the project, under a name of its own.
+          fake.state.containers.set(null, [
+            PANEL_CONTAINER,
+            {
+              containerId: "a1a1a1a1a1a1",
+              name: "custom-debug",
+              state: "running",
+              labels: { [PROJECT_LABEL]: COMPOSE_NAME, [OWNER_LABEL]: "c9" },
+            },
+          ]);
+          const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+          let error: unknown;
+          if (source === "sweep") {
+            const plan = yield* run(
+              fake,
+              planSweep([{ projectId: "p1" }], NO_REMOTE, { dir, target }),
+            );
+            error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
+          } else {
+            const ledger = createLedger(dir, "service-1", target);
+            ledger.add({ composes: [entry(null)] });
+            error = yield* Effect.flip(run(fake, cleanLedgerFor(ledger.path, target)));
+          }
+          expect(String((error as Error).message)).toContain("a1a1a1a1a1a1");
+          expect(fake.count("compose.delete")).toBe(0);
+          expect(readdirSync(dir)).toHaveLength(1);
+        }
+      }),
+  );
+
+  it.live("deletes nothing of a row the provider's destroy would refuse", () =>
+    Effect.gen(function* () {
+      const foreign = workloadMarker({ ...owner, logicalId: "Web" }, "created", "c9");
+      for (const change of [
+        { description: foreign },
+        { serverId: SERVER, sourceType: "git" },
+        { mounts: [{ mountId: "m1" }] },
+      ] as const) {
+        const fake = fakeInstance();
+        fake.state.composes.set(
+          "c1",
+          composeRow({ composeId: "c1", appName: COMPOSE_NAME, ...change } as never),
+        );
+        const { dir, path } = ledgerWith(entry("serverId" in change ? SERVER : null));
+        const exit = yield* Effect.exit(run(fake, cleanLedgerFor(path, target, remote)));
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+      }
+    }),
+  );
+
+  it.live("deletes nothing of a row that changed while its containers were read", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.composes.set("c1", composeRow({ composeId: "c1", appName: COMPOSE_NAME }));
+      fake.state.onRead = (procedure) => {
+        if (procedure === "docker.getConfig") {
+          fake.state.composes.get("c1")!.composeFile = "services:\n  web:\n    image: nginx\n";
+        }
+      };
+      const { dir, path } = ledgerWith(entry(null));
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error).toMatchObject({
+        _tag: "LedgerCleanupRefused",
+        reason: "changed while its containers were read",
+      });
+      expect(fake.count("compose.delete")).toBe(0);
+      expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+    }),
+  );
+
+  it.live("removes a recorded volume once the project is gone, only while it carries its run", () =>
+    Effect.gen(function* () {
+      const volume = `${COMPOSE_NAME}_data`;
+      for (const [run_, removed] of [
+        ["run-1", true],
+        ["run-2", false],
+      ] as const) {
+        const fake = fakeInstance();
+        fake.state.composes.set(
+          "c1",
+          composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER }),
+        );
+        fake.state.serverVolumes.set(SERVER, [
+          { Name: volume, Labels: { [VOLUME_RUN_LABEL]: run_ } },
+          { Name: "kept" },
+        ]);
+        const { dir, path } = ledgerWith({ ...entry(SERVER), volumes: [volume], run: "run-1" });
+        const exit = yield* Effect.exit(run(fake, cleanLedgerFor(path, target, remote)));
+        expect(fake.count("compose.delete")).toBe(1);
+        const order = fake.sent.map((call) => call.procedure);
+        if (removed) {
+          expect(Exit.isSuccess(exit)).toBe(true);
+          expect(fake.state.serverVolumes.get(SERVER)).toEqual([{ Name: "kept" }]);
+          // The volume went after the delete, read on the node.
+          expect(order.indexOf("dockerVolume.removeVolume")).toBeGreaterThan(
+            order.indexOf("compose.delete"),
+          );
+          expect(order.lastIndexOf("cluster.getNodes")).toBeGreaterThan(
+            order.indexOf("dockerVolume.removeVolume"),
+          );
+          expect(readdirSync(dir)).toEqual([]);
+        } else {
+          expect(String(exit)).toContain(VOLUME_RUN_LABEL);
+          expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+          expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+        }
+      }
+    }),
+  );
+});
+
+describe("the sweep of a Compose on a server", () => {
+  it.live("records the node it plans the Compose on before anything is deleted", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      fake.state.databases.clear();
+      fake.state.composes.set(
+        "c1",
+        composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER }),
+      );
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      let recorded: unknown;
+      fake.state.onRead = (procedure) => {
+        if (procedure === "docker.getConfig" && recorded === undefined) {
+          recorded = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]!), "utf8")).composes;
+        }
+      };
+      const plan = yield* run(fake, planSweep([{ projectId: "p1" }], remote, { dir, target }));
+      yield* run(fake, sweepWorkloads(plan, { dir, target }));
+      expect(recorded).toEqual([
+        {
+          composeId: "c1",
+          appName: COMPOSE_NAME,
+          environmentId: "e1",
+          serverId: SERVER,
+          nodeId: "node-1",
+        },
+      ]);
+      expect(fake.count("compose.delete")).toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+});
+
+describe("the end of a fixture", () => {
+  const clean = (cleaned: Array<string>) => Effect.sync(() => cleaned.push("clean"));
+
+  it.effect("cleans up its ledger only once the destroy succeeded", () =>
+    Effect.gen(function* () {
+      const cleaned: Array<string> = [];
+      expect(yield* settleFixture(Exit.succeed(1), Exit.succeed(undefined), clean(cleaned))).toBe(
+        1,
+      );
+      expect(cleaned).toEqual(["clean"]);
+    }),
+  );
+
+  it.effect("keeps its ledger and fails with the destroy's refusal when the destroy failed", () =>
+    Effect.gen(function* () {
+      const cleaned: Array<string> = [];
+      const refused = yield* Effect.flip(
+        settleFixture(Exit.succeed(1), Exit.fail("refused"), clean(cleaned)),
+      );
+      expect(refused).toBe("refused");
+      const both = yield* Effect.exit(
+        settleFixture(Exit.fail("body"), Exit.fail("refused"), clean(cleaned)),
+      );
+      expect(String(both)).toContain("body");
+      expect(String(both)).toContain("refused");
+      expect(cleaned).toEqual([]);
     }),
   );
 });

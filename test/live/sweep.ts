@@ -338,6 +338,7 @@ export const sweepWorkloads = (
           appName: row.appName,
           environmentId: row.environmentId,
           serverId: row.serverId,
+          ...(placement._tag === "Server" ? { nodeId: placement.nodeId } : {}),
         },
         placement,
       }));
@@ -353,7 +354,7 @@ export const sweepWorkloads = (
         ),
       );
       yield* Effect.forEach(composes, ({ entry, placement }) =>
-        removeSweptCompose(entry, placement),
+        removeSweptCompose(ledger.path, entry, placement),
       );
       rmSync(ledger.path);
     }

@@ -1697,7 +1697,7 @@ const overlaps = (source: string, root: string) => {
  * (or empty, before the first write), the row must have no file mounts,
  * and no container may bind a path in the directory.
  */
-const checkProjectFiles = Effect.fn(function* (
+export const checkProjectFiles = Effect.fn(function* (
   live: ComposeApi.ComposeDetail,
   containers: ReadonlyArray<DockerApi.Container>,
   withheld: ComposeProjectFilesAtRisk["withheld"],

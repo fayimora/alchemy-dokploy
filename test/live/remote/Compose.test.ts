@@ -4,15 +4,20 @@ import { request } from "node:http";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { expect } from "@effect/vitest";
-import { Effect, Exit, Redacted, Schedule } from "effect";
+import { Effect, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ComposeApi from "../../../src/api/compose.ts";
 import * as DockerApi from "../../../src/api/docker.ts";
 import { Compose, type ComposeAttributes, type ComposeProps } from "../../../src/Compose.ts";
 import { Project } from "../../../src/Project.ts";
 import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
-import { cleanLedger, failure, failureTag, liveTest, openLedger, TEST_PREFIX } from "../helpers.ts";
-import { recordComposeCreate } from "../ledger.ts";
+import { cleanLedger, failure, liveTest, openLedger, TEST_PREFIX } from "../helpers.ts";
+import {
+  recordComposeCreate,
+  type RemoteServer,
+  settleFixture,
+  VOLUME_RUN_LABEL,
+} from "../ledger.ts";
 import { whileSshBlocked } from "./sshBlock.ts";
 
 // Dokploy.Compose with a raw file on the remote test server. The server's
@@ -29,6 +34,13 @@ const LIVE_TIMEOUT = { timeout: 900_000 };
 const REMOTE_TRAEFIK = 33080;
 /** The panel's Traefik, through the panel's tunnel. */
 const PANEL_TRAEFIK = 13080;
+
+/**
+ * The value of {@link VOLUME_RUN_LABEL} on the named volume of each
+ * Compose this file makes. Its ledger removes the volume only while it
+ * carries it.
+ */
+const RUN = randomUUID();
 
 /** Writes a file to its volume, then sleeps and stops at once on SIGTERM. */
 const BOX = `["sh", "-c", "echo kept > /data/kept; trap 'exit 0' TERM; sleep 86400 & wait"]`;
@@ -48,7 +60,9 @@ const file = (webName: string, boxCommand = BOX) =>
     "    volumes:",
     "      - data:/data",
     "volumes:",
-    "  data: {}",
+    "  data:",
+    "    labels:",
+    `      ${VOLUME_RUN_LABEL}: ${RUN}`,
     "",
   ].join("\n");
 
@@ -68,34 +82,37 @@ const guardRemote = Effect.gen(function* () {
 /**
  * Run `body` with each Compose it creates recorded in a fixture ledger as
  * its create answers, before its first deploy, with the server its row
- * names. Then destroy the stack, whatever `body` did, and clean up the
- * ledger, which reads each Compose's containers on the remote test server
- * and goes only once they are shown gone there. A ledger that is not
+ * names, that server's node, and its named volume `data` with {@link RUN}.
+ * Then destroy the stack, whatever `body` did. Only once the destroy
+ * succeeded is the ledger cleaned up: that reads each Compose's containers
+ * on the recorded node, goes only once they are shown gone there, and then
+ * removes the volume while it carries its run label. A ledger that is not
  * cleaned up stays for the next sweep.
  */
 const withLedger = <A, E, R, R2>(
   name: string,
+  remote: RemoteServer,
   destroy: Effect.Effect<unknown, unknown, R2>,
   body: Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* () {
     const open = yield* openLedger(`${name}-${randomUUID().slice(0, 8)}`);
+    const nodes = new Map([[remote.serverId, remote.nodeId]]);
     const recording = <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) =>
       effect.pipe(
         Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
           const url = input instanceof Request ? input.url : String(input);
           const procedure = new URL(url).pathname.split("/").at(-1) ?? "";
           const response = await globalThis.fetch(input, init);
-          if (procedure === "compose.create") await recordComposeCreate(open, response);
+          if (procedure === "compose.create") {
+            await recordComposeCreate(open, response, nodes, { keys: ["data"], run: RUN });
+          }
           return response;
         }),
       );
     const ran = yield* Effect.exit(recording(body));
     const destroyed = yield* Effect.exit(recording(destroy));
-    yield* cleanLedger(open.path);
-    if (Exit.isFailure(ran)) return yield* ran;
-    if (Exit.isFailure(destroyed)) return yield* destroyed;
-    return ran.value;
+    return yield* settleFixture(ran, destroyed, cleanLedger(open.path));
   });
 
 /** A made-up host that resolves nowhere, inside the test prefix. */
@@ -184,25 +201,18 @@ const volumeNames = (placement: DockerApi.Placement) =>
       ),
   );
 
-/** Remove the named volume Dokploy keeps on `placement`, retried while a container still holds it. */
-const removeVolume = (volumeName: string, placement: DockerApi.Placement) =>
-  Dokploy.dockerVolume
-    .removeDockerVolume({ volumeName, ...DockerApi.serverField(placement) })
-    .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 }), Effect.orDie);
-
 test.provider(
   "deploys, updates and routes a raw project on the server, fails a crashed service, refuses a move and keeps the volume on destroy",
   (stack) =>
     Effect.gen(function* () {
       const { remote, placement } = yield* guardRemote;
-      let appName: string | undefined;
       yield* withLedger(
         "remote-compose-serve",
+        remote,
         stack.destroy(),
         Effect.gen(function* () {
           const host = testHost();
           const created = yield* stack.deploy(site(remote.serverId, host));
-          appName = created.appName;
           expect(created).toMatchObject({
             serverId: remote.serverId,
             nodeId: remote.nodeId,
@@ -258,7 +268,7 @@ test.provider(
           yield* waitFor(REMOTE_TRAEFIK, host, serves("third"));
 
           // Destroy proves the project gone from the server and keeps the
-          // named volume there.
+          // named volume there, which the ledger's cleanup then removes.
           yield* stack.destroy();
           expect(yield* failure(ComposeApi.one(created.composeId))).toMatchObject({
             _tag: "Dokploy.ComposeNotFound",
@@ -267,12 +277,6 @@ test.provider(
           yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
           expect((yield* volumeNames(placement)).has(`${created.appName}_data`)).toBe(true);
         }),
-      ).pipe(
-        Effect.ensuring(
-          Effect.suspend(() =>
-            appName === undefined ? Effect.void : removeVolume(`${appName}_data`, placement),
-          ),
-        ),
       );
     }),
   LIVE_TIMEOUT,
@@ -283,23 +287,26 @@ test.provider.skipIf(!DISRUPTIVE)(
   (stack) =>
     Effect.gen(function* () {
       const { remote, placement } = yield* guardRemote;
-      let appName: string | undefined;
       yield* withLedger(
         "remote-compose-cut",
+        remote,
         stack.destroy(),
         Effect.gen(function* () {
           const host = testHost();
           const created = yield* stack.deploy(site(remote.serverId, host));
-          appName = created.appName;
           yield* waitFor(REMOTE_TRAEFIK, host, serves("first"));
           const blockScript = new URL("../../../infra/remote-block.sh", import.meta.url).pathname;
           // The project is read inside a check of the server's Swarm node
           // before the delete, so a cut found there deletes nothing.
           const cut = yield* whileSshBlocked(
             (action) => execFileSync(blockScript, [action], { stdio: "inherit" }),
-            failureTag(stack.destroy()),
+            failure(stack.destroy()),
           );
-          expect(["Dokploy.ComposeContainersUnverifiable", "Dokploy.RequestFailed"]).toContain(cut);
+          expect(cut).toMatchObject({
+            _tag: "Dokploy.ComposeContainersUnverifiable",
+            reason: "server-unproven",
+            withheld: "delete",
+          });
           // Nothing was deleted: the row is there and its project still runs.
           expect(yield* ComposeApi.one(created.composeId)).toMatchObject({
             composeId: created.composeId,
@@ -311,12 +318,6 @@ test.provider.skipIf(!DISRUPTIVE)(
           expect(yield* DockerApi.projectGone(created.appName, placement)).toBe(true);
           yield* waitFor(REMOTE_TRAEFIK, host, unrouted);
         }),
-      ).pipe(
-        Effect.ensuring(
-          Effect.suspend(() =>
-            appName === undefined ? Effect.void : removeVolume(`${appName}_data`, placement),
-          ),
-        ),
       );
     }),
   LIVE_TIMEOUT,
