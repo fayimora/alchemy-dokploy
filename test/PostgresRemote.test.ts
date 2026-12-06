@@ -214,6 +214,43 @@ describe("Postgres on a remote server", () => {
     30_000,
   );
 
+  // A plain deploy would publish the stored port unchecked.
+  test.provider(
+    "makes a gone service again with its stored port through Dokploy's port check",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const spec = declare({ serverId, externalPort: 33082 });
+          const db = yield* stack.deploy(spec);
+          fake.services.delete(db.appName);
+          // Another container took the port meanwhile.
+          fake.usedPorts.add(33082);
+          const deploys = fake.count("postgres.deploy");
+          expect((yield* stack.plan(spec)).resources.Db?.action).toBe("update");
+          expect(yield* Effect.flip(timed(stack.deploy(spec)))).toMatchObject({
+            _tag: "Dokploy.DatabaseExternalPortInUse",
+          });
+          expect(fake.services.has(db.appName)).toBe(false);
+          // Free again, the service is made with it.
+          fake.usedPorts.delete(33082);
+          const again = yield* timed(stack.deploy(spec));
+          expect(again.externalPort).toBe(33082);
+          expect(fake.bodies("postgres.saveExternalPort").at(-1)).toMatchObject({
+            postgresId: db.postgresId,
+            externalPort: 33082,
+          });
+          expect(fake.count("postgres.deploy")).toBe(deploys);
+          expect(
+            fake.services.get(db.appName)!.inspect.Spec.EndpointSpec.Ports[0].PublishedPort,
+          ).toBe(33082);
+          expect((yield* stack.plan(spec)).resources.Db?.action).toBe("noop");
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
   test.provider("deploys nothing once the data volume is gone right before the send", (stack) =>
     Effect.gen(function* () {
       for (const serverId of [SERVER, undefined]) {

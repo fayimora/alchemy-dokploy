@@ -921,6 +921,13 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       current.rollout,
     );
   const deploying = deploysOther || writesPort || !sameRollout(rollout, current.rollout);
+  // A service made again publishes the port the row stores, which a plain
+  // deploy would publish without checking that it is free. It goes through
+  // `saveExternalPort`, which refuses a port another container publishes
+  // (`routers/postgres.ts:197-229`, `services/settings.ts:455-495`,
+  // v0.31.4), so its gone service need not publish it.
+  const restoresPort = serviceGone && port !== null && !writesPort;
+  const sendsPort = writesPort || restoresPort;
   const rotating = engine.rotation === "changePassword" && passwordDiffers;
   const config = {
     ...(live.name === name ? {} : { name }),
@@ -945,7 +952,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       : Effect.void;
   // Nor is a stored port reported published while the service does not
   // publish it.
-  if (!writesPort) yield* checkPublished(live.externalPort, service);
+  if (!sendsPort) yield* checkPublished(live.externalPort, service);
   // Nor a port declared closed reported closed while the service still
   // publishes one. Only a deploy, which publishes what the row stores,
   // would close it, and none is due.
@@ -1108,7 +1115,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
             news.env,
             recordedImage(current),
           );
-          if (!writesPort) yield* checkPublished(port, serviceNow);
+          if (!sendsPort) yield* checkPublished(port, serviceNow);
           if (serviceNow === undefined && current.rollout !== undefined) {
             yield* volumeShown(kind, databaseId, current, placement);
           }
@@ -1118,7 +1125,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
         }),
       send: Effect.andThen(
         sent,
-        writesPort
+        sendsPort
           ? DatabaseApi.saveExternalPort(kind, databaseId, port)
           : DatabaseApi.deploy(kind, databaseId),
       ),
@@ -1133,7 +1140,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
           if (error._tag === "Dokploy.DatabaseExternalPortInUse" && !deploysOther) {
             book = { ...book, rolloutPending: current.rolloutPending };
             yield* checkpoint(fresh);
-          } else if (writesPort) {
+          } else if (sendsPort) {
             yield* portReport(engine, databaseId, fresh.appName, port, session, placement);
           }
         }),
