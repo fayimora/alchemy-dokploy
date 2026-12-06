@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { DokployOpContext } from "@distilled.cloud/dokploy";
 import { credentials } from "@distilled.cloud/dokploy/Credentials";
-import { Effect, Layer, Redacted } from "effect";
+import { Duration, Effect, Layer, Redacted } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -18,6 +18,8 @@ export interface Reply {
   readonly unreachable?: unknown;
   /** Never answer, as a read that stalls. */
   readonly stalls?: boolean;
+  /** Answer only after this long on the clock, as a slow read. */
+  readonly delay?: Duration.Input;
 }
 
 /** How a fake procedure answers: always the same, or by the request URL. */
@@ -97,12 +99,13 @@ export const fakeDokploy = (routes: Record<string, Route>) => {
       const text = typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
       const contentType =
         reply.contentType ?? (typeof reply.body === "string" ? "text/html" : "application/json");
-      return Effect.succeed(
+      const response = Effect.succeed(
         HttpClientResponse.fromWeb(
           request,
           new Response(text, { status: reply.status, headers: { "content-type": contentType } }),
         ),
       );
+      return reply.delay === undefined ? response : Effect.delay(response, reply.delay);
     }),
   );
   const layer = Layer.mergeAll(

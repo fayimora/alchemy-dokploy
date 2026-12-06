@@ -1580,23 +1580,108 @@ describe("Compose hooks", () => {
         return ok(row);
       });
       const short = container!.id.slice(0, 12);
-      expect(yield* failed).toMatchObject({
+      const left = yield* failed;
+      expect(left).toMatchObject({
         _tag: "Dokploy.ComposeContainersLeft",
         appName: marked.appName,
-        containerIds: [short],
+        survivors: [container!.id],
+        ambiguous: [],
       });
-      // The row is gone; a survivor out of the project is still found by its recorded id.
+      // Only a container shown to be this Compose's is to be removed.
+      expect(left.message).toContain(`docker rm -f ${container!.id}`);
+      // The row is gone; a container out of the project is still found by
+      // its recorded id, but it is not shown to be this Compose's.
       container!.name = "renamed";
       container!.labels["com.docker.compose.project"] = "other";
-      expect(yield* failed).toMatchObject({ containerIds: [short] });
+      const moved = yield* failed;
+      expect(moved).toMatchObject({ survivors: [], ambiguous: [short] });
+      expect(moved.message).not.toContain("docker rm");
+      expect(moved.message).toContain("do not remove them");
       fake.containers.clear();
       fake.state.dockerFails = true;
       expect(yield* failed).toMatchObject({
         _tag: "Dokploy.ComposeContainersLeft",
-        containerIds: [],
+        survivors: [],
+        ambiguous: [],
       });
       fake.state.dockerFails = false;
       yield* destroy;
+    }),
+  );
+
+  it.effect(
+    "gives up on a deleted Compose's containers 30 seconds on, however slow each read",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const output = attributes();
+        const row = composeRow({
+          composeId: output.composeId,
+          appName: output.appName,
+          description: output.markerValue!,
+          composeFile: `services:\n  web:\n    image: traefik/whoami:v1.11\n    labels:\n      run.alchemy.owner: "${output.markerValue}"\n`,
+        });
+        fake.rows.set(output.composeId, row);
+        fake.up(row, "t");
+        const [container] = fake.project(row);
+        // Dokploy deletes the row and leaves the project up.
+        once("compose.delete", () => {
+          fake.rows.delete(output.composeId);
+          return ok(row);
+        });
+        // Every container listing takes 12 seconds.
+        let listings = 0;
+        fake.intercepts["docker.getContainersByAppNameMatch"] = (_body, _url, real) => {
+          listings++;
+          return { ...real(), delay: "12 seconds" };
+        };
+        const fiber = yield* Effect.forkChild(Effect.flip(deleteHook(output)));
+        // The inventory before the delete reads the project's listing once.
+        yield* TestClock.adjust("12 seconds");
+        expect(listings).toBe(2);
+        yield* TestClock.adjust("30 seconds");
+        expect(fiber.pollUnsafe()).toBeDefined();
+        expect(yield* Fiber.join(fiber)).toMatchObject({
+          _tag: "Dokploy.ComposeContainersLeft",
+          survivors: [container!.id],
+        });
+        // After the delete: one read of both listings, then one of the project's cut short.
+        expect(listings).toBe(4);
+      }),
+  );
+
+  it.effect("finds a container left by a delete by its project label when the filter fails", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const output = attributes({ serverId: SERVER, nodeId: NODE });
+      const row = composeRow({
+        composeId: output.composeId,
+        appName: output.appName,
+        description: output.markerValue!,
+        serverId: SERVER,
+        composeFile: `services:\n  web:\n    image: traefik/whoami:v1.11\n    labels:\n      run.alchemy.owner: "${output.markerValue}"\n`,
+      });
+      fake.rows.set(output.composeId, row);
+      fake.up(row, "t");
+      const [container] = fake.project(row);
+      // A container of the project with a name of its own, which state does not record.
+      container!.name = "debug";
+      // Dokploy deletes the row and leaves the project up; from then on
+      // the project's filter fails, and Dokploy answers no container.
+      once("compose.delete", () => {
+        fake.rows.delete(output.composeId);
+        fake.intercepts["docker.getContainersByAppNameMatch"] = (_body, url, real) =>
+          url.searchParams.get("appName") === "." ? real() : ok([]);
+        return ok(row);
+      });
+      const fiber = yield* Effect.forkChild(Effect.flip(deleteHook(output)));
+      yield* TestClock.adjust("31 seconds");
+      expect(yield* Fiber.join(fiber)).toMatchObject({
+        _tag: "Dokploy.ComposeContainersLeft",
+        survivors: [container!.id],
+        ambiguous: [],
+      });
     }),
   );
 
@@ -1805,7 +1890,8 @@ describe("Compose on a remote server, through the hooks", () => {
         const unproven = yield* failed;
         expect(unproven).toMatchObject({
           _tag: "Dokploy.ComposeContainersLeft",
-          containerIds: [],
+          survivors: [],
+          ambiguous: [],
           serverId: SERVER,
           nodeId: NODE,
         });
@@ -1815,11 +1901,11 @@ describe("Compose on a remote server, through the hooks", () => {
         expect(notes.join("\n")).toContain(`on server ${SERVER}: web-x1y2z3_data`);
         // Once the row is gone, the next destroy reads the recorded node.
         server.up = true;
-        expect(yield* failed).toMatchObject({ containerIds: [container!.id.slice(0, 12)] });
+        expect(yield* failed).toMatchObject({ survivors: [container!.id], ambiguous: [] });
         fake.containers.clear();
         // An empty listing from another machine at the address shows nothing.
         server.nodes = ["node-other"];
-        expect(yield* failed).toMatchObject({ containerIds: [], serverId: SERVER });
+        expect(yield* failed).toMatchObject({ survivors: [], ambiguous: [], serverId: SERVER });
         server.nodes = [NODE];
         yield* destroy;
         expect(fake.writes().filter((call) => call === "compose.delete")).toHaveLength(1);
@@ -1923,10 +2009,10 @@ describe("Compose on a remote server, through the hooks", () => {
     }),
   );
 
-  it.effect("lists and looks up a Compose with its server, and nuke deletes it there", () =>
+  it.effect("lists and looks up a Compose with its server, and nuke leaves it there", () =>
     Effect.gen(function* () {
       fake.reset();
-      fake.addServer(SERVER);
+      const server = fake.addServer(SERVER);
       const created = attributes();
       fake.rows.set(
         "cmp1",
@@ -1950,19 +2036,110 @@ describe("Compose on a remote server, through the hooks", () => {
         provider.lookup!({ composeId: "cmp1" }),
       ).pipe(provide(fake));
       expect(found).toMatchObject({ composeId: "cmp1", serverId: SERVER });
-      yield* Effect.flatMap(hooks, (provider) =>
-        provider.delete({
-          id: "Res",
-          fqn: "Res",
-          instanceId: "instance",
-          output: listed,
-          session: noteTaker().session,
-          force: true,
-          bindings: [],
-        } as never),
-      ).pipe(provide(fake));
-      expect(fake.rows.size).toBe(0);
-      expect(elsewhere()).toEqual([]);
+      // Nuke has no node recorded for it, and the delete would also remove
+      // the directory of its name on the Dokploy server.
+      const error = yield* Effect.flip(deleteHook(listed, { force: true }));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeNukeRemoteRefused",
+        composeId: "cmp1",
+        serverId: SERVER,
+        appName: created.appName,
+      });
+      expect(error.message).toContain(`/etc/dokploy/compose/${created.appName}`);
+      expect(fake.writes()).toEqual([]);
+      expect(fake.rows.size).toBe(1);
+      // Also once the server reports another node than when nuke listed it.
+      server.nodes = ["node-other"];
+      expect(yield* Effect.flip(deleteHook(listed, { force: true }))).toMatchObject({
+        _tag: "Dokploy.ComposeNukeRemoteRefused",
+      });
+      expect(fake.count("compose.delete")).toBe(0);
+    }),
+  );
+
+  it.effect(
+    "sends no delete for a Compose transferred to another server while destroy read it",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        fake.addServer("srv-2");
+        const output = attributes({ serverId: SERVER, nodeId: NODE });
+        const row = composeRow({
+          composeId: output.composeId,
+          appName: output.appName,
+          description: output.markerValue!,
+          serverId: SERVER,
+          composeFile: "services:\n  web:\n    image: nginx\n",
+        });
+        fake.rows.set(output.composeId, row);
+        fake.up(row, "before");
+        // The transfer completes after the dependents are read and before the
+        // containers are: they are gone from the recorded server.
+        once("schedule.list", (_body, _url, real) => {
+          fake.containers.clear();
+          row.serverId = "srv-2";
+          fake.up(row, "transfer");
+          return real();
+        });
+        const error = yield* Effect.flip(deleteHook(output));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ComposeNotOnServer",
+          serverId: SERVER,
+          live: "srv-2",
+        });
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(fake.containers.size).toBe(1);
+      }),
+  );
+
+  it.effect("sends no delete once the file changes while destroy reads the containers", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const output = attributes({ serverId: SERVER, nodeId: NODE });
+      const row = composeRow({
+        composeId: output.composeId,
+        appName: output.appName,
+        description: output.markerValue!,
+        serverId: SERVER,
+        composeFile: "services:\n  web:\n    image: nginx\n",
+      });
+      fake.rows.set(output.composeId, row);
+      once("docker.getContainersByAppNameMatch", (_body, _url, real) => {
+        row.composeFile = "services:\n  web:\n    image: nginx\n    volumes:\n      - /srv:/srv\n";
+        return real();
+      });
+      expect(yield* Effect.flip(deleteHook(output))).toMatchObject({
+        _tag: "Dokploy.ComposeProjectFilesAtRisk",
+        reason: "changed",
+        withheld: "delete",
+      });
+      expect(fake.count("compose.delete")).toBe(0);
+    }),
+  );
+
+  it.effect("refuses to delete a Compose on a server that takes its file from Git", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const output = attributes({ serverId: SERVER, nodeId: NODE });
+      fake.rows.set(
+        output.composeId,
+        composeRow({
+          composeId: output.composeId,
+          appName: output.appName,
+          description: output.markerValue!,
+          serverId: SERVER,
+          sourceType: "git",
+          composeFile: "services:\n  web:\n    image: nginx\n",
+        }),
+      );
+      expect(yield* Effect.flip(deleteHook(output))).toMatchObject({
+        _tag: "Dokploy.ComposeUnsupported",
+        field: "sourceType",
+      });
+      expect(fake.count("compose.delete")).toBe(0);
     }),
   );
 });

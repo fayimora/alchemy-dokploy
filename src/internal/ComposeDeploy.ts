@@ -540,33 +540,33 @@ export type ProjectAbsence =
       readonly _tag: "Left";
       /**
        * Full ids of containers shown to be this Compose's: inspected, with
-       * the project's label and Dokploy's owner label naming the Compose.
+       * the project's label, Dokploy's owner label naming the Compose and
+       * the provider's marker.
        */
       readonly survivors: ReadonlyArray<string>;
       /**
        * Short ids of containers that keep the project from being shown gone
-       * but are not shown to be this Compose's: one in the project with
-       * another owner, one with an id `recorded` names that is no longer in
-       * the project, or one listed and then not found.
+       * but are not shown to be this Compose's: one in the project without
+       * all three labels, one with an id `recorded` names that is no longer
+       * in the project, or one listed and then not found.
        */
       readonly ambiguous: ReadonlyArray<string>;
     };
 
 /**
- * One read of whether the project `appName` of the Compose is gone: the
- * project's listing and the listing of every container, which must show
- * that Docker was read, then each container of both inspected, a few at a
- * time, all inside one {@link ComposeReads.bracket} on a remote server.
- * The project is gone when no container carries its label and none has an
- * id in `recorded`, the full ids state records.
+ * One read of whether the project of the Compose is gone, all inside one
+ * {@link ComposeReads.bracket} on a remote server: the project's listing,
+ * then the listing of every container, which must show that Docker was
+ * read. The containers the project lists are inspected, with those of the
+ * full listing whose id is in `recorded`, the full ids state records. When
+ * the project lists none, as a failed filter also answers, every container
+ * of the full listing is inspected, a few at a time, for the project's
+ * label. The project is gone when no container carries that label and none
+ * has a recorded id.
  */
 export const projectAbsence = <E, R>(
   reads: ComposeReads<E, R>,
-  input: {
-    readonly composeId: string;
-    readonly appName: string;
-    readonly recorded: ReadonlyArray<string>;
-  },
+  input: ComposeIdentity & { readonly recorded: ReadonlyArray<string> },
 ): Effect.Effect<ProjectAbsence, E, R> =>
   Effect.map(
     bracketOf(reads)(
@@ -574,8 +574,18 @@ export const projectAbsence = <E, R>(
         const listed = yield* reads.containers(input.appName);
         const everything = yield* reads.serverContainers();
         if (!witnessedBy(reads)(everything)) return undefined;
-        const seen = new Set(everything.map((line) => line.containerId));
-        const lines = [...everything, ...listed.filter((line) => !seen.has(line.containerId))];
+        const inProject = new Set(listed.map((line) => line.containerId));
+        const lines =
+          listed.length === 0
+            ? everything
+            : [
+                ...listed,
+                ...everything.filter(
+                  (line) =>
+                    !inProject.has(line.containerId) &&
+                    input.recorded.some((id) => id.startsWith(line.containerId)),
+                ),
+              ];
         return yield* inspectEach(reads, lines, input.appName);
       }),
     ),
@@ -584,14 +594,12 @@ export const projectAbsence = <E, R>(
       const survivors: Array<string> = [];
       const ambiguous: Array<string> = [];
       for (const { line, container } of inspected) {
-        if (container === undefined) {
-          ambiguous.push(short(line.containerId));
-          continue;
-        }
-        const member = container.labels[PROJECT_LABEL] === input.appName;
-        if (member && container.labels[OWNER_LABEL] === input.composeId) {
-          survivors.push(container.id);
-        } else if (member || input.recorded.includes(container.id)) {
+        if (container === undefined) ambiguous.push(short(line.containerId));
+        else if (isOwnContainer(input, container)) survivors.push(container.id);
+        else if (
+          container.labels[PROJECT_LABEL] === input.appName ||
+          input.recorded.includes(container.id)
+        ) {
           ambiguous.push(short(container.id));
         }
       }

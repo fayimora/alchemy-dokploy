@@ -387,6 +387,7 @@ export {
   ComposeInvalidProps,
   ComposeNodeChanged,
   ComposeNotOnServer,
+  ComposeNukeRemoteRefused,
   ComposeOwnershipAmbiguous,
   ComposePanelContainerMissing,
   ComposeOwnershipChanged,

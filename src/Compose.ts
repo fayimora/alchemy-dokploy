@@ -5,7 +5,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Data, Duration, Effect, Redacted } from "effect";
+import { Data, Duration, Effect, Option, Redacted } from "effect";
 import * as ComposeApi from "./api/compose.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as DomainApi from "./api/domain.ts";
@@ -17,10 +17,12 @@ import {
   dokployComposeReads,
   drainCompose,
   placedComposeReads,
+  projectAbsence,
   projectInventory,
   rolloutCompose,
   withComposeLock,
   type ComposeRoute,
+  type ProjectAbsence,
 } from "./internal/ComposeDeploy.ts";
 import {
   nextRevisions,
@@ -550,9 +552,10 @@ export class ComposeProjectFilesAtRisk extends Data.TaggedError(
   /**
    * `file`: the live file is not one this provider writes, so its mounts
    * cannot be worked out. `mounts`: the row has file mounts. `bind`: a
-   * container binds a path in the project directory.
+   * container binds a path in the project directory. `changed`: the file
+   * or file mounts changed while destroy checked them.
    */
-  readonly reason: "file" | "mounts" | "bind";
+  readonly reason: "file" | "mounts" | "bind" | "changed";
   /** Short ids of the containers that bind a path there. */
   readonly containerIds: ReadonlyArray<string>;
 }> {
@@ -561,6 +564,7 @@ export class ComposeProjectFilesAtRisk extends Data.TaggedError(
       file: "its file was changed outside this provider, so what it mounts cannot be worked out",
       mounts: "it has file mounts, which Dokploy keeps there",
       bind: `containers bind paths there: ${this.containerIds.join(", ")}`,
+      changed: "its file or file mounts changed while destroy checked them",
     }[this.reason];
     return this.withheld === "deploy"
       ? `A deploy of Dokploy Compose ${this.composeId} empties its project directory under ${PROJECTS_ROOT}, and ${what}. Nothing was written. Move the data out, remove the mount from the file in the dashboard and deploy it there, then deploy again.`
@@ -585,8 +589,20 @@ export class ComposeDeleteUnconfirmed extends Data.TaggedError("Dokploy.ComposeD
 export class ComposeContainersLeft extends Data.TaggedError("Dokploy.ComposeContainersLeft")<{
   readonly composeId: string;
   readonly appName: string;
-  /** Short ids of the containers still listed; empty when Docker could not be shown read. */
-  readonly containerIds: ReadonlyArray<string>;
+  /**
+   * Full ids of containers still there that are shown to be this
+   * Compose's: they carry its project label, Dokploy's owner label with
+   * its id and the provider's marker.
+   */
+  readonly survivors: ReadonlyArray<string>;
+  /**
+   * Short ids of containers that keep the project from being shown gone but
+   * are not shown to be this Compose's: one with the project label but not
+   * the other two, one with an id state recorded that left the project, or
+   * one listed and then not found. Both lists are empty when Docker could
+   * not be shown read.
+   */
+  readonly ambiguous: ReadonlyArray<string>;
   /** The remote server the Compose ran on, absent for the Dokploy server. */
   readonly serverId?: string;
   /** The Swarm node of `serverId` state records. */
@@ -597,11 +613,40 @@ export class ComposeContainersLeft extends Data.TaggedError("Dokploy.ComposeCont
       this.serverId === undefined
         ? "on the Dokploy server"
         : `on server ${this.serverId}, once docker info --format '{{.Swarm.NodeID}}' there prints ${this.nodeId ?? "the node state records"},`;
-    const found =
-      this.containerIds.length === 0
-        ? `its containers cannot be shown gone: Dokploy's listing of every container could not be shown complete${this.serverId === undefined ? "" : ", or read from the recorded node of the server, as when Dokploy cannot reach it"}. Check ${where} with docker ps -a --filter label=com.docker.compose.project=${this.appName}`
-        : `its containers ${this.containerIds.join(", ")} are still there. Remove them ${where} with docker rm -f ${this.containerIds.join(" ")}`;
-    return `Dokploy Compose ${this.composeId} was removed from Dokploy, but ${found}, then destroy again. Nuke cannot find them, since the row is gone.`;
+    const removed = `Dokploy Compose ${this.composeId} was removed from Dokploy, but`;
+    const again = "then destroy again. Nuke cannot find them, since the row is gone.";
+    if (this.survivors.length + this.ambiguous.length === 0) {
+      return `${removed} its containers cannot be shown gone: Dokploy's listing of every container could not be shown complete${this.serverId === undefined ? "" : ", or read from the recorded node of the server, as when Dokploy cannot reach it"}. Check ${where} with docker ps -a --filter label=com.docker.compose.project=${this.appName}, ${again}`;
+    }
+    const parts: Array<string> = [];
+    if (this.survivors.length > 0) {
+      parts.push(
+        `its containers ${this.survivors.map((id) => id.slice(0, 12)).join(", ")} are still there, with its project, owner and marker labels. Remove them ${where} with docker rm -f ${this.survivors.join(" ")}`,
+      );
+    }
+    if (this.ambiguous.length > 0) {
+      parts.push(
+        `containers ${this.ambiguous.join(", ")} keep its project from being shown gone, but are not shown to be its own: they carry its project label without its owner and marker labels, have an id state recorded for it, or were listed and then not found. Another workload may use them, so do not remove them for this destroy. Check them ${where} with docker inspect, and settle the conflict by hand`,
+      );
+    }
+    return `${removed} ${parts.join("; ")}, ${again}`;
+  }
+}
+
+/**
+ * Nuke found a Compose this provider created on a remote server, and
+ * leaves it: state records no Swarm node for it, so the provider cannot
+ * show its containers gone on the machine that ran them, and Dokploy's
+ * delete of a Compose on a server also removes the project directory of
+ * that name on the Dokploy server. Nothing was deleted.
+ */
+export class ComposeNukeRemoteRefused extends Data.TaggedError("Dokploy.ComposeNukeRemoteRefused")<{
+  readonly composeId: string;
+  readonly appName: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Nuke leaves Dokploy Compose ${this.composeId} on server ${this.serverId}, and deleted nothing: nuke has no record of the Swarm node that ran it, so it cannot show its containers gone on that machine, and Dokploy's delete of a Compose on a server also removes /etc/dokploy/compose/${this.appName} on the Dokploy server. Destroy it from the stack that created it, or check the server and the Dokploy server by hand and delete it in the dashboard.`;
   }
 }
 
@@ -1435,16 +1480,18 @@ const converge = Effect.fn(function* (input: Converge) {
   } satisfies ComposeAttributes;
 });
 
-/** How many seconds destroy waits for a deleted Compose's containers to be shown gone. */
-const CONTAINERS_GONE_WITHIN = 30;
+/** How long destroy waits for a deleted Compose's containers to be shown gone, reads included. */
+const CONTAINERS_GONE_WITHIN = Duration.seconds(30);
 
 /**
  * Wait until the containers of a deleted Compose are shown gone, or fail
- * with {@link ComposeContainersLeft}. Gone needs the proof a deploy needs
- * of an empty project: the project lists no container, and the listing of
- * every container shows Docker was read ({@link DockerApi.listingWitnessed})
- * and holds none named `<appName>-...` or with an id state records. On a
- * server both reads run between two reads of the recorded Swarm node
+ * with {@link ComposeContainersLeft} once {@link CONTAINERS_GONE_WITHIN}
+ * has passed on the clock, however long each read takes. Gone needs
+ * {@link projectAbsence}: no container carries the project's label, found
+ * by inspecting every container when the project's listing is empty, and
+ * none has an id state records, from a listing of every container that
+ * shows Docker was read ({@link DockerApi.listingWitnessed}). On a server
+ * each read runs between two reads of the recorded Swarm node
  * ({@link DockerApi.bracketed}): Dokploy answers every Docker read of a
  * server it cannot reach as empty, and its delete answers even then
  * (`remote/main/compose.delete.ssh-cut.json`), so a read not shown to come
@@ -1455,35 +1502,105 @@ const awaitContainersGone = Effect.fn(function* (
   placement: DockerApi.Placement,
 ) {
   const { composeId, appName } = output;
-  const recorded = Object.values(output.containers ?? {}).flat();
-  const reads = Effect.all([
-    DockerApi.projectContainers(appName, placement),
-    DockerApi.serverContainers(placement),
-  ]);
-  let left: ReadonlyArray<string> = [];
-  for (let second = 0; second < CONTAINERS_GONE_WITHIN; second++) {
-    if (second > 0) yield* Effect.sleep(Duration.seconds(1));
-    const read =
-      placement._tag === "Local" ? yield* reads : yield* DockerApi.bracketed(placement, reads);
-    if (read === undefined) {
-      left = [];
-      continue;
+  const input = {
+    composeId,
+    appName,
+    marker: output.markerValue ?? "",
+    recorded: Object.values(output.containers ?? {}).flat(),
+  };
+  const reads = placedComposeReads(placement);
+  let last: ProjectAbsence = { _tag: "Unproven" };
+  const poll = Effect.gen(function* () {
+    while (true) {
+      last = yield* projectAbsence(reads, input);
+      if (last._tag === "Gone") return;
+      yield* Effect.sleep(Duration.seconds(1));
     }
-    const [listed, everything] = read;
-    const named = everything.filter(
-      (line) =>
-        line.name.startsWith(`${appName}-`) ||
-        recorded.some((id) => id.startsWith(line.containerId)),
-    );
-    left = [...new Set([...listed, ...named].map((line) => line.containerId.slice(0, 12)))];
-    if (left.length === 0 && DockerApi.listingWitnessed(placement, everything)) return;
-  }
+  });
+  if (Option.isSome(yield* Effect.timeoutOption(poll, CONTAINERS_GONE_WITHIN))) return;
+  const left = last as ProjectAbsence;
   return yield* new ComposeContainersLeft({
     composeId,
     appName,
-    containerIds: left,
+    survivors: left._tag === "Left" ? left.survivors : [],
+    ambiguous: left._tag === "Left" ? left.ambiguous : [],
     ...placed(placement),
   });
+});
+
+/**
+ * Fail unless Dokploy's delete of the row takes down the project destroy
+ * checks: the row runs where state records it, is a `docker-compose`
+ * project, and on a server takes its file from the row and keeps the
+ * project name state recorded.
+ */
+const checkDeletable = Effect.fn(function* (
+  live: ComposeApi.ComposeDetail,
+  output: ComposeAttributes,
+  serverId: string | null,
+) {
+  const { composeId } = live;
+  yield* onServer(live, serverId);
+  if (live.composeType !== "docker-compose") {
+    return yield* new ComposeUnsupported({ composeId, field: "composeType" });
+  }
+  if (serverId === null) return;
+  // A Compose on a server deploys its file from the row only when its
+  // source is `raw`: one from Git deploys the file of its checkout
+  // (`P/utils/docker/domain.ts:281-291`, Dokploy v0.31.4), which the
+  // checks of the row's file say nothing about.
+  if (live.sourceType !== "raw") {
+    return yield* new ComposeUnsupported({ composeId, field: "sourceType" });
+  }
+  // Dokploy's delete of a Compose on a server also runs
+  // `rm -rf /etc/dokploy/compose/<appName>` on the Dokploy server
+  // itself: `R/compose.ts:272` calls `removeComposeDirectory`
+  // (`P/utils/filesystem/directory.ts:66-80`) without the server's id,
+  // Dokploy v0.31.4. The provider relies on neither that removal nor
+  // the one on the server (`P/services/compose.ts:442-470`). Dokploy's
+  // create paths give every name a random suffix and `updateCompose`
+  // never writes it (`P/services/compose.ts:216`), but the table keeps
+  // it neither unique nor clear of `..` (`P/db/schema/compose.ts:51-53`,
+  // `APP_NAME_REGEX` in `P/db/schema/utils.ts:39`). So the delete goes
+  // out only while the row holds the project name state recorded, with
+  // that suffix, and a row made any other way is never sent.
+  if (live.appName !== output.appName || !GENERATED_SUFFIX.test(live.appName)) {
+    return yield* new ComposeOwnershipChanged({ composeId, reason: "appName" });
+  }
+});
+
+/**
+ * Fail unless `final`, the row read right before the delete, still holds
+ * what destroy checked on `checked`: the marker, the environment and
+ * organization, the server, the project name and type, and the file and
+ * file mounts whose safety was shown.
+ */
+const checkUnchanged = Effect.fn(function* (
+  checked: ComposeApi.ComposeDetail,
+  final: ComposeApi.ComposeDetail,
+  output: ComposeAttributes,
+  serverId: string | null,
+) {
+  const { composeId } = final;
+  if (final.description !== checked.description) {
+    return yield* new ComposeOwnershipChanged({ composeId, reason: "description" });
+  }
+  yield* checkPlacement(final, output.environmentId, output.target);
+  yield* checkDeletable(final, output, serverId);
+  if (final.appName !== checked.appName) {
+    return yield* new ComposeOwnershipChanged({ composeId, reason: "appName" });
+  }
+  if (
+    !sameText(final.composeFile, checked.composeFile) ||
+    final.mountCount !== checked.mountCount
+  ) {
+    return yield* new ComposeProjectFilesAtRisk({
+      composeId,
+      withheld: "delete",
+      reason: "changed",
+      containerIds: [],
+    });
+  }
 });
 
 /**
@@ -1992,6 +2109,17 @@ export const ComposeProvider = () =>
       const target = yield* Target;
       yield* target.bind(output.target);
       const { composeId } = output;
+      if (force === true && output.serverId !== undefined) {
+        // Nuke reads where a Compose runs from the row, with no node state
+        // recorded, so it cannot show the project gone on the machine that
+        // ran it; and Dokploy's delete of a Compose on a server also removes
+        // the project directory of that name on the Dokploy server.
+        return yield* new ComposeNukeRemoteRefused({
+          composeId,
+          appName: output.appName,
+          serverId: output.serverId,
+        });
+      }
       yield* Effect.gen(function* () {
         const live = yield* findCompose(composeId);
         if (live === undefined) {
@@ -2051,28 +2179,7 @@ export const ComposeProvider = () =>
         // Dokploy takes down what the row describes: a stack, or a project
         // on another server, is not the one whose containers are read here.
         yield* checkPlacement(fresher, output.environmentId, output.target);
-        yield* onServer(fresher, serverId);
-        if (fresher.composeType !== "docker-compose") {
-          return yield* new ComposeUnsupported({ composeId, field: "composeType" });
-        }
-        // Dokploy's delete of a Compose on a server also runs
-        // `rm -rf /etc/dokploy/compose/<appName>` on the Dokploy server
-        // itself: `R/compose.ts:272` calls `removeComposeDirectory`
-        // (`P/utils/filesystem/directory.ts:66-80`) without the server's id,
-        // Dokploy v0.31.4. The provider relies on neither that removal nor
-        // the one on the server (`P/services/compose.ts:442-470`). Dokploy's
-        // create paths give every name a random suffix and `updateCompose`
-        // never writes it (`P/services/compose.ts:216`), but the table keeps
-        // it neither unique nor clear of `..` (`P/db/schema/compose.ts:51-53`,
-        // `APP_NAME_REGEX` in `P/db/schema/utils.ts:39`). So the delete goes
-        // out only while the row holds the project name state recorded, with
-        // that suffix, and a row made any other way is never sent.
-        if (
-          serverId !== null &&
-          (fresher.appName !== output.appName || !GENERATED_SUFFIX.test(fresher.appName))
-        ) {
-          return yield* new ComposeOwnershipChanged({ composeId, reason: "appName" });
-        }
+        yield* checkDeletable(fresher, output, serverId);
         yield* checkDependents(fresher, output.domains, force === true);
         // `docker compose down` acts on every container in the project, so
         // each must be this Compose's, or the project shown empty. On a
@@ -2086,6 +2193,14 @@ export const ComposeProvider = () =>
           withheld: "delete",
         });
         yield* checkProjectFiles(fresher, containers, "delete");
+        // Dokploy's delete takes down what the row holds when it runs
+        // (`R/compose.ts:247-277`, Dokploy v0.31.4), so the row is read
+        // once more after every check and must still hold what they
+        // checked: a transfer or an edit while the containers were read
+        // would otherwise have the delete act on a project no check saw.
+        const final = yield* findCompose(composeId);
+        if (final === undefined) return yield* awaitContainersGone(output, placement);
+        yield* checkUnchanged(fresher, final, output, serverId);
         yield* ComposeApi.remove(composeId).pipe(
           Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.void),
         );

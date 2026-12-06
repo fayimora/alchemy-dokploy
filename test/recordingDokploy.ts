@@ -50,6 +50,7 @@ export const recordingDokploy = (routes: Record<string, Route>) => {
             ? route(body, url)
             : route;
       const reply = Effect.isEffect(answer) ? yield* answer : answer;
+      if (reply.delay !== undefined) yield* Effect.sleep(reply.delay);
       const text = typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
       const contentType =
         reply.contentType ?? (typeof reply.body === "string" ? "text/html" : "application/json");
