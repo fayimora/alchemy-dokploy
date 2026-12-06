@@ -96,6 +96,54 @@ const rewriteRow = (stack: ScratchStack, change: (row: any) => any) =>
   });
 
 describe("Postgres on a remote server", () => {
+  // The diff reads the row and the service, not the number state recorded.
+  test.provider(
+    "plans an update for a port the dashboard closed while the declaration leaves it alone",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          yield* stack.deploy(declare({ serverId, externalPort: 33082 }));
+          const db = yield* stack.deploy(declare({ serverId }));
+          const row = fake.rows.get(db.postgresId)!;
+          expect(row.externalPort).toBe(33082);
+          row.externalPort = null;
+          fake.deploy(row);
+          expect((yield* stack.plan(declare({ serverId }))).resources.Db?.action).toBe("update");
+          // The port is recorded as the service publishes it, and not opened again.
+          expect((yield* stack.deploy(declare({ serverId }))).externalPort).toBeNull();
+          expect(fake.services.get(db.appName)!.inspect.Spec.EndpointSpec.Ports).toHaveLength(0);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
+  test.provider("gives the same answer to two diffs of one plan", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const news = props({ externalPort: 33082 });
+      const db = yield* stack.deploy(declare({ externalPort: 33082 }));
+      const two = yield* Effect.flatMap(hooks, (provider) =>
+        Effect.gen(function* () {
+          const diff = () =>
+            provider.diff!({
+              id: "Db",
+              fqn: "Db",
+              instanceId: "i",
+              news,
+              olds: news,
+              output: db,
+              bindings: [],
+            } as never);
+          return [yield* diff(), yield* diff()];
+        }),
+      ).pipe(provide(fake));
+      expect(two).toEqual([undefined, undefined]);
+      yield* stack.destroy();
+    }),
+  );
+
   // Dokploy builds the service from the row it reads when the deploy starts.
   test.provider(
     "deploys nothing when the row read right before the send names another image",
@@ -1283,6 +1331,48 @@ describe("Postgres on a remote server, reconcile", () => {
 });
 
 describe("Postgres on a remote server, read", () => {
+  const read = (output: PostgresAttributes) =>
+    Effect.flatMap(hooks, (provider) =>
+      provider.read!({
+        id: "Res",
+        fqn: "Res",
+        instanceId: "instance",
+        olds: props(),
+        output,
+      } as never),
+    ).pipe(provide(fake), Dokploy.Retry.none);
+
+  test.provider(
+    "reports the port the service publishes, and none when the service cannot be read",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId, externalPort: 33082 }));
+          expect(((yield* read(db)) as PostgresAttributes).externalPort).toBe(33082);
+          // A save of the port cut short: stored, but not published.
+          const row = fake.rows.get(db.postgresId)!;
+          row.externalPort = null;
+          fake.deploy(row);
+          row.externalPort = 33082;
+          expect(((yield* read(db)) as PostgresAttributes).externalPort).toBeNull();
+          fake.intercepts["docker.getConfig"] = () => ({
+            status: 500,
+            body: { message: "docker unavailable", code: "INTERNAL_SERVER_ERROR" },
+          });
+          expect(yield* Effect.flip(read(db))).toMatchObject({
+            _tag: "Dokploy.DatabasePortUnknown",
+            appName: db.appName,
+            ...(serverId === undefined ? {} : { serverId }),
+          });
+          delete fake.intercepts["docker.getConfig"];
+          fake.deploy(row);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
   it.effect("refuses to read a database transferred to another server as the recorded one", () =>
     Effect.gen(function* () {
       fresh();
@@ -1463,6 +1553,58 @@ describe("Postgres on a remote server, drift repair by the engine", () => {
           fake.services.delete(db.appName);
           const made = yield* stack.deploy(declare({ serverId }));
           expect(made.dataVolume).not.toBe(db.dataVolume);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
+  test.provider(
+    "refuses to repair a port stored but not published, and reports no change",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId, externalPort: 33082 }));
+          const row = fake.rows.get(db.postgresId)!;
+          row.externalPort = null;
+          fake.deploy(row);
+          row.externalPort = 33082;
+          const count = fake.writes().length;
+          const error = yield* Effect.flip(repair(stack));
+          expect(error._tag).toBe("DriftResourceError");
+          expect(error.cause).toMatchObject({
+            _tag: "Dokploy.DatabasePortUnpublished",
+            port: 33082,
+          });
+          expect(writesSince(count)).toEqual([]);
+          expect(fake.services.get(db.appName)!.inspect.Spec.EndpointSpec.Ports).toHaveLength(0);
+          fake.deploy(row);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
+  test.provider(
+    "plans an update for an image the dashboard changed, which a deploy repairs",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId }));
+          const row = fake.rows.get(db.postgresId)!;
+          row.dockerImage = "postgres:17.4-alpine";
+          fake.deploy(row);
+          const error = yield* Effect.flip(repair(stack));
+          expect(error.cause).toMatchObject({ _tag: "Dokploy.DatabaseRepairNeedsDeploy" });
+          expect((yield* stack.plan(declare({ serverId }))).resources.Db?.action).toBe("update");
+          const deployed = yield* stack.deploy(declare({ serverId }));
+          expect(deployed.image).toBe(db.image);
+          expect(row.dockerImage).toBe(db.image);
+          expect(
+            fake.services.get(db.appName)!.inspect.Spec.TaskTemplate.ContainerSpec.Image,
+          ).toContain(db.image);
           yield* stack.destroy();
         }
       }),

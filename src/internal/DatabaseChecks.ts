@@ -612,6 +612,22 @@ export class DatabasePortUnpublished extends Data.TaggedError("Dokploy.DatabaseP
 }
 
 /**
+ * The database's Swarm service could not be read, or is not the
+ * database's own, so the port it publishes is unknown and none is reported.
+ */
+export class DatabasePortUnknown extends Data.TaggedError("Dokploy.DatabasePortUnknown")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly serverId?: string;
+}> {
+  override get message() {
+    const where = this.serverId === undefined ? "" : ` on server ${this.serverId}`;
+    return `The Swarm service ${this.appName} of ${this.engine} database ${this.databaseId}${where} could not be read, or is not the database's own, so the port it publishes is unknown and none was reported. Nothing was changed. Run again; a service of that name that is not the database's must be removed first.`;
+  }
+}
+
+/**
  * The row's `appName` is no longer the one whose Swarm service this run
  * checked. Dokploy's `update` accepts a new one
  * (`db/schema/postgres.ts:208-214`, `routers/postgres.ts:397-407`,

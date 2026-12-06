@@ -785,7 +785,6 @@ describe("ConnectPostgres with the engine", () => {
   // own plan does not see while its declaration is unchanged.
   const changedSince: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
     ["relabeled", { labelsSwarm: { "alchemy.owner": "someone-else" } }, "owner"],
-    ["published a port", { externalPort: 15432 }, "published"],
     ["detached from the default network", { detachDokployNetwork: true }, "placement"],
     ["moved to another environment", { environmentId: "e2" }, "moved"],
     ["given another password", { databasePassword: "dashboardpassword0123" }, "password"],
@@ -817,6 +816,22 @@ describe("ConnectPostgres with the engine", () => {
       }),
     );
   }
+
+  // The database's own plan reads the row afresh and sees a port its service
+  // does not publish, so its deploy refuses before the binding is checked.
+  test.provider("refuses a database published a port since, before any write", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(stackOf({}, [])));
+      [...postgres.rows.values()][0]!.externalPort = 15432;
+      const count = service.writes().length;
+      const writes = postgres.writes().length;
+      const error = yield* failureOf(timed(stack.deploy(stackOf())));
+      expect(error).toMatchObject({ _tag: "Dokploy.DatabasePortUnpublished", port: 15432 });
+      expect(writesSince(count)).toEqual([]);
+      expect(postgres.writes().length).toBe(writes);
+    }),
+  );
 
   // A transfer to a server keeps the row's id, and the database's own plan
   // refuses it first.
