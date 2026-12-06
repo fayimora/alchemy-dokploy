@@ -20,7 +20,12 @@ import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DockerApi from "../../src/api/docker.ts";
 import { mutation, query, type SdkFailure } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
-import { checkProjectFiles, ComposeProjectFilesAtRisk } from "../../src/Compose.ts";
+import {
+  checkDependents,
+  checkProjectFiles,
+  ComposeHasDependents,
+  ComposeProjectFilesAtRisk,
+} from "../../src/Compose.ts";
 import {
   ComposeContainersUnverifiable,
   placedComposeReads,
@@ -102,6 +107,16 @@ export interface LedgerCompose {
   readonly volumes?: ReadonlyArray<string>;
   /** The value of {@link VOLUME_RUN_LABEL} on each of `volumes`. */
   readonly run?: string;
+}
+
+/**
+ * A domain a fixture's Compose made, recorded as its create answered. The
+ * cleanup lets a Compose's delete take only the domains recorded this
+ * way, by id.
+ */
+export interface LedgerComposeDomain {
+  readonly composeId: string;
+  readonly domainId: string;
 }
 
 /**
@@ -309,9 +324,16 @@ export class ComposeTypeRefused extends Data.TaggedError("ComposeTypeRefused")<{
 /** What a live fixture builds on one target. It holds no secret. */
 interface Ledger {
   readonly target: LedgerTarget;
+  /**
+   * Set on a ledger the sweep writes from what it found. Such a ledger
+   * never shows what a create made: the sweep takes that only from the
+   * ledgers written as each create answered.
+   */
+  readonly discovery?: true;
   readonly applications: ReadonlyArray<LedgerApplication>;
   readonly databases: ReadonlyArray<LedgerDatabase>;
   readonly composes: ReadonlyArray<LedgerCompose>;
+  readonly composeDomains: ReadonlyArray<LedgerComposeDomain>;
   /** The bundle label of each upload, recorded before it was sent, with where it was built. */
   readonly bundles: ReadonlyArray<LedgerBundle>;
 }
@@ -327,6 +349,7 @@ export interface FixtureLedger {
     readonly applications?: ReadonlyArray<LedgerApplication>;
     readonly databases?: ReadonlyArray<LedgerDatabase>;
     readonly composes?: ReadonlyArray<LedgerCompose>;
+    readonly composeDomains?: ReadonlyArray<LedgerComposeDomain>;
     readonly bundles?: ReadonlyArray<LedgerBundle>;
   }) => void;
 }
@@ -341,12 +364,26 @@ const replaceFile = (path: string, text: string) => {
 
 /**
  * Write the ledger `name` in `dir` for `target`, empty, before the
- * fixture builds anything.
+ * fixture builds anything, or before the sweep removes what it found, with
+ * `discovery`.
  */
-export const createLedger = (dir: string, name: string, target: LedgerTarget): FixtureLedger => {
+export const createLedger = (
+  dir: string,
+  name: string,
+  target: LedgerTarget,
+  options: { readonly discovery?: boolean } = {},
+): FixtureLedger => {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, `${name}.json`);
-  let ledger: Ledger = { target, applications: [], databases: [], composes: [], bundles: [] };
+  let ledger: Ledger = {
+    target,
+    ...(options.discovery === true ? { discovery: true as const } : {}),
+    applications: [],
+    databases: [],
+    composes: [],
+    composeDomains: [],
+    bundles: [],
+  };
   let written = JSON.stringify(ledger, null, 2);
   replaceFile(path, written);
   // The images of an application are cleaned up only where its recorded
@@ -381,7 +418,7 @@ export const createLedger = (dir: string, name: string, target: LedgerTarget): F
     add: (entries) => {
       checkBuilds(entries.applications ?? []);
       ledger = {
-        target,
+        ...ledger,
         applications: newOnly(
           ledger.applications,
           entries.applications ?? [],
@@ -389,6 +426,11 @@ export const createLedger = (dir: string, name: string, target: LedgerTarget): F
         ),
         databases: newOnly(ledger.databases, entries.databases ?? [], (entry) => entry.databaseId),
         composes: newOnly(ledger.composes, entries.composes ?? [], (entry) => entry.composeId),
+        composeDomains: newOnly(
+          ledger.composeDomains,
+          entries.composeDomains ?? [],
+          (entry) => entry.domainId,
+        ),
         bundles: newOnly(
           ledger.bundles,
           entries.bundles ?? [],
@@ -409,6 +451,7 @@ const LedgerFile = Schema.Struct({
     organizationId: Schema.String,
     marker: Schema.String,
   }),
+  discovery: Schema.optional(Schema.Literal(true)),
   applications: Schema.Array(
     Schema.Struct({
       applicationId: Schema.String,
@@ -448,6 +491,9 @@ const LedgerFile = Schema.Struct({
       }),
     ),
   ),
+  composeDomains: Schema.optional(
+    Schema.Array(Schema.Struct({ composeId: Schema.String, domainId: Schema.String })),
+  ),
   // A ledger written before bundles carried their server lists bare labels,
   // all built on the Dokploy host.
   bundles: Schema.Array(
@@ -477,9 +523,11 @@ const readLedger = (path: string) =>
     Effect.mapError(() => new LedgerUnreadable({ path })),
     Effect.map((file): Ledger => ({
       target: file.target,
+      ...(file.discovery === true ? { discovery: true as const } : {}),
       applications: file.applications,
       databases: file.databases ?? [],
       composes: file.composes ?? [],
+      composeDomains: file.composeDomains ?? [],
       bundles: file.bundles.map((entry) =>
         typeof entry === "string" ? { bundle: entry, serverId: null } : entry,
       ),
@@ -494,6 +542,36 @@ const ledgerPaths = (dir: string) =>
         .toSorted()
         .map((file) => join(dir, file))
     : [];
+
+/** What a ledger written as a create answered recorded of a Compose, with the ledger's path. */
+export interface ComposeCreateRecord extends LedgerCompose {
+  readonly path: string;
+}
+
+/**
+ * The create records of each Compose in the ledgers of `target` in `dir`
+ * written as a create answered, by its id, and the domains they record
+ * for it. A ledger the sweep wrote ({@link Ledger.discovery}) records no
+ * create, and a ledger that cannot be read is left to
+ * {@link cleanLedgersIn}, which fails on it.
+ */
+export const composeCreateRecords = (dir: string, target: LedgerTarget) =>
+  Effect.gen(function* () {
+    const records = new Map<string, Array<ComposeCreateRecord>>();
+    const domains = new Map<string, Array<string>>();
+    for (const path of ledgerPaths(dir)) {
+      const ledger = yield* Effect.option(readLedger(path));
+      if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
+      if (ledger.value.discovery === true) continue;
+      for (const entry of ledger.value.composes) {
+        records.set(entry.composeId, [...(records.get(entry.composeId) ?? []), { ...entry, path }]);
+      }
+      for (const { composeId, domainId } of ledger.value.composeDomains) {
+        domains.set(composeId, [...(domains.get(composeId) ?? []), domainId]);
+      }
+    }
+    return { records, domains };
+  });
 
 /**
  * Where each row that a readable ledger of `target` in `dir` lists was
@@ -1290,18 +1368,25 @@ const removeVolumes = (path: string, entry: LedgerCompose, placement: DockerApi.
     }),
   );
 
+/** The ids of the domains `domains` records for the Compose `composeId`. */
+const ownedDomains = (domains: ReadonlyArray<LedgerComposeDomain>, composeId: string) =>
+  domains.filter((domain) => domain.composeId === composeId).map((domain) => domain.domainId);
+
 /**
  * Delete the Compose `entry` as the provider's destroy does, then show its
  * project gone and remove its recorded volumes. Its deploys are waited for
  * first, as {@link drainCompose} waits. While its row exists, the row read
  * then must pass `admit`, be a docker-compose project
- * ({@link plainCompose}) and pass {@link deleteRefusal}. Every container
+ * ({@link plainCompose}), pass {@link deleteRefusal} and have no row its
+ * delete would take with it but the domains `owned` names, as the
+ * provider's destroy checks (`checkDependents`). Every container
  * with the project's label is then read on `placement`, between two reads
  * of the recorded node on a server, and each must carry the Compose's
  * owner and marker labels ({@link projectInventory}), with no file mounts
  * and no bind into the project directory ({@link checkProjectFiles}). The
  * row is read once more right before the delete and must still hold what
- * was checked. Anything else fails, deleting nothing. Then its containers
+ * was checked, with no dependent but `owned` again. Anything else fails,
+ * deleting nothing. Then its containers
  * must be shown gone as {@link composeGone} shows them, and its volumes go
  * as {@link removeVolumes} removes them.
  */
@@ -1309,6 +1394,7 @@ const removeCompose = <E, R>(
   path: string,
   entry: LedgerCompose,
   placement: DockerApi.Placement,
+  owned: ReadonlyArray<string>,
   admit: (live: ComposeApi.ComposeDetail) => Effect.Effect<void, E, R>,
 ) =>
   Effect.gen(function* () {
@@ -1321,6 +1407,7 @@ const removeCompose = <E, R>(
       yield* plainCompose(checked, entry.composeId);
       const reason = deleteRefusal(entry.composeId, checked);
       if (reason !== undefined) return yield* refuse(reason);
+      yield* checkDependents(checked, owned, false);
       const containers = yield* projectInventory(placedComposeReads(placement), {
         composeId: entry.composeId,
         appName: checked.appName,
@@ -1333,6 +1420,7 @@ const removeCompose = <E, R>(
       if (final !== undefined) {
         if (!sameRow(checked, final))
           return yield* refuse("changed while its containers were read");
+        yield* checkDependents(final, owned, false);
         yield* deleteCompose(entry, placement);
       }
     }
@@ -1342,11 +1430,17 @@ const removeCompose = <E, R>(
 
 /**
  * Remove a Compose the ledger at `path` lists, as {@link removeCompose}
- * does, only while its row, if it has one, is still in the environment it
- * was recorded in, in a test project, on the server it was recorded on.
- * That is checked before its deploys are waited for and again after.
+ * does with the domains `owned` names, only while its row, if it has one,
+ * is still in the environment it was recorded in, in a test project, on
+ * the server it was recorded on. That is checked before its deploys are
+ * waited for and again after.
  */
-const removeListedCompose = (path: string, entry: LedgerCompose, placement: DockerApi.Placement) =>
+const removeListedCompose = (
+  path: string,
+  entry: LedgerCompose,
+  placement: DockerApi.Placement,
+  owned: ReadonlyArray<string>,
+) =>
   Effect.gen(function* () {
     const refuse = (reason: string) =>
       Effect.fail(new LedgerCleanupRefused({ path, composeId: entry.composeId, reason }));
@@ -1361,23 +1455,24 @@ const removeListedCompose = (path: string, entry: LedgerCompose, placement: Dock
           return yield* refuse("is no longer in a test project");
         }
       });
-    const owned = yield* composeRowOf(entry.composeId);
-    if (owned !== undefined) yield* admit(owned);
-    yield* removeCompose(path, entry, placement, admit);
+    const live = yield* composeRowOf(entry.composeId);
+    if (live !== undefined) yield* admit(live);
+    yield* removeCompose(path, entry, placement, owned, admit);
   });
 
 /**
  * Remove a Compose the sweep found in a test project and recorded in the
- * ledger at `path` first, as {@link removeCompose} does, only while its row
- * is still where the sweep planned it (see {@link stillPlanned}). Its
- * named volumes are kept.
+ * ledger at `path` first, as {@link removeCompose} does with the domains
+ * `owned` names, only while its row is still where the sweep planned it
+ * (see {@link stillPlanned}). Its named volumes are kept.
  */
 export const removeSweptCompose = (
   path: string,
   entry: LedgerCompose,
   placement: DockerApi.Placement,
+  owned: ReadonlyArray<string> = [],
 ) =>
-  removeCompose(path, entry, placement, (live) =>
+  removeCompose(path, entry, placement, owned, (live) =>
     stillPlanned(entry.composeId, entry, placement, live),
   );
 
@@ -1516,7 +1611,8 @@ const describeFailure = (error: unknown) =>
   error instanceof StillDeploying ||
   error instanceof ComposeTypeRefused ||
   error instanceof ComposeContainersUnverifiable ||
-  error instanceof ComposeProjectFilesAtRisk
+  error instanceof ComposeProjectFilesAtRisk ||
+  error instanceof ComposeHasDependents
     ? error.message
     : tagOf(error);
 
@@ -1583,8 +1679,9 @@ export const cleanLedgerFor = (
                 }),
               )
             : placementOf(entry.composeId, entry.serverId, remote, entry.nodeId);
+        const owned = ownedDomains(ledger.composeDomains, entry.composeId);
         return Effect.result(
-          Effect.flatMap(placement, (placed) => removeListedCompose(path, entry, placed)),
+          Effect.flatMap(placement, (placed) => removeListedCompose(path, entry, placed, owned)),
         );
       })),
     ];
@@ -1771,6 +1868,19 @@ export const recordComposeCreate = async (
       },
     ],
   });
+};
+
+/**
+ * Record in `open` the domain a `domain.create` answer made for a Compose,
+ * before the answer reaches the provider, so the cleanup lets that
+ * Compose's delete take it. A domain of an application is not recorded.
+ */
+export const recordComposeDomain = async (open: FixtureLedger, response: Response) => {
+  if (!response.ok) return;
+  const row = (await response.clone().json()) as Record<string, unknown>;
+  const { composeId, domainId } = row;
+  if (typeof composeId !== "string" || typeof domainId !== "string") return;
+  open.add({ composeDomains: [{ composeId, domainId }] });
 };
 
 /**

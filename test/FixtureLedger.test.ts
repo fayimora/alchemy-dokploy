@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { zipFiles } from "alchemy/Util/zip";
 import { Effect, Exit, Fiber } from "effect";
@@ -209,6 +210,13 @@ const fakeInstance = () => {
     onRead: (_procedure: string) => {},
     /** Whether Docker fails the label filter, so Dokploy lists no container of any project. */
     filterFails: false,
+    /** The rows a Compose's delete would take with it, by kind and the Compose's id. */
+    composeDependents: {
+      schedules: new Map<string, Array<string>>(),
+      volumeBackups: new Map<string, Array<string>>(),
+      patches: new Map<string, Array<string>>(),
+      domains: new Map<string, Array<string>>(),
+    },
   };
   const volumesOf = (serverId: string | null | undefined) =>
     serverId === null || serverId === undefined
@@ -326,8 +334,46 @@ const fakeInstance = () => {
               projectId: "p1",
               project: { projectId: "p1", organizationId: "org-1" },
             },
-            domains: [],
+            backups: (row.backups as Array<string>).map((backupId) => ({ backupId })),
+            domains: (state.composeDependents.domains.get(String(row.composeId)) ?? []).map(
+              (domainId) => ({ domainId }),
+            ),
           });
+    },
+    "schedule.list": (_body, url) =>
+      ok(
+        (state.composeDependents.schedules.get(url.searchParams.get("id") ?? "") ?? []).map(
+          (scheduleId) => ({ scheduleId }),
+        ),
+      ),
+    "volumeBackups.list": (_body, url) =>
+      ok(
+        (state.composeDependents.volumeBackups.get(url.searchParams.get("id") ?? "") ?? []).map(
+          (volumeBackupId) => ({ volumeBackupId }),
+        ),
+      ),
+    "patch.byEntityId": (_body, url) =>
+      ok(
+        (state.composeDependents.patches.get(url.searchParams.get("id") ?? "") ?? []).map(
+          (patchId) => ({ patchId }),
+        ),
+      ),
+    "domain.byComposeId": (_body, url) => {
+      const composeId = url.searchParams.get("composeId") ?? "";
+      return ok(
+        (state.composeDependents.domains.get(composeId) ?? []).map((domainId) => ({
+          domainId,
+          composeId,
+          serviceName: "web",
+          host: `${domainId}.invalid`,
+          path: "/",
+          port: 80,
+          https: false,
+          certificateType: "none",
+          uniqueConfigKey: 1,
+          enabled: true,
+        })),
+      );
     },
     "compose.delete": (body) => {
       const row = state.composes.get(body.composeId);
@@ -440,6 +486,28 @@ const fakeInstance = () => {
   return { ...http, state };
 };
 
+/**
+ * A ledger written as the create of the Compose `c1` answered, in `dir`:
+ * `COMPOSE_NAME` in `e1` on `SERVER`, run by `node-1`, unless `changes`
+ * says otherwise.
+ */
+const recordCreated = (dir: string, changes: Partial<LedgerCompose> = {}) => {
+  const ledger = createLedger(dir, `create-${randomUUID().slice(0, 8)}`, target);
+  ledger.add({
+    composes: [
+      {
+        composeId: "c1",
+        appName: COMPOSE_NAME,
+        environmentId: "e1",
+        serverId: SERVER,
+        nodeId: "node-1",
+        ...changes,
+      },
+    ],
+  });
+  return ledger;
+};
+
 /** A ledger in a fresh folder that lists `app1`, by default `pg1`, and one upload of `BUNDLE`. */
 const ledgerOf = (
   name = "service-1",
@@ -482,6 +550,7 @@ describe("a fixture ledger", () => {
       applications: [listed],
       databases: [database],
       composes: [],
+      composeDomains: [],
       bundles: [{ bundle: BUNDLE, serverId: null }],
     });
     // A change replaces the file rather than rewriting it in place.
@@ -1215,6 +1284,77 @@ describe("the cleanup of a recorded Compose", () => {
     }),
   );
 
+  it.live(
+    "deletes nothing of a row with a dependent its delete would take but no recorded domain",
+    () =>
+      Effect.gen(function* () {
+        for (const kind of ["backup", "schedule", "volumeBackup", "patch", "domain"] as const) {
+          const fake = fakeInstance();
+          const row = composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER });
+          fake.state.composes.set("c1", row);
+          const dependents = fake.state.composeDependents;
+          // Another resource's, made in the dashboard: Dokploy's delete would take it too.
+          if (kind === "backup") row.backups = ["foreign"];
+          if (kind === "schedule") dependents.schedules.set("c1", ["foreign"]);
+          if (kind === "volumeBackup") dependents.volumeBackups.set("c1", ["foreign"]);
+          if (kind === "patch") dependents.patches.set("c1", ["foreign"]);
+          if (kind === "domain") dependents.domains.set("c1", ["fixture-domain", "foreign"]);
+          const { dir, path } = ledgerWith(entry(SERVER));
+          // The fixture's own domain, by its id, is no dependent.
+          createLedger(dir, "sweep-1", target).add({
+            composes: [entry(SERVER)],
+            composeDomains: [{ composeId: "c1", domainId: "fixture-domain" }],
+          });
+          const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+          expect(error).toMatchObject({ _tag: "LedgerCleanupFailed" });
+          expect(String((error as Error).message)).toContain("foreign");
+          expect(String((error as Error).message)).not.toContain("fixture-domain");
+          expect(fake.count("compose.delete")).toBe(0);
+          expect(fake.state.composes.has("c1")).toBe(true);
+          expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+        }
+      }),
+  );
+
+  it.live("deletes a row whose only dependent is a domain it recorded", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.composes.set(
+        "c1",
+        composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER }),
+      );
+      fake.state.composeDependents.domains.set("c1", ["fixture-domain"]);
+      const { dir, path } = ledgerWith(entry(SERVER));
+      createLedger(dir, "sweep-1", target).add({
+        composes: [entry(SERVER)],
+        composeDomains: [{ composeId: "c1", domainId: "fixture-domain" }],
+      });
+      yield* run(fake, cleanLedgerFor(path, target, remote));
+      expect(fake.count("compose.delete")).toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("deletes nothing of a row that gained a dependent while its containers were read", () =>
+    Effect.gen(function* () {
+      for (const kind of ["backup", "schedule"] as const) {
+        const fake = fakeInstance();
+        const row = composeRow({ composeId: "c1", appName: COMPOSE_NAME });
+        fake.state.composes.set("c1", row);
+        fake.state.onRead = (procedure) => {
+          if (procedure !== "docker.getConfig") return;
+          if (kind === "backup") row.backups = ["late"];
+          else fake.state.composeDependents.schedules.set("c1", ["late"]);
+        };
+        const { dir, path } = ledgerWith(entry(null));
+        const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+        expect(String((error as Error).message)).toContain("late");
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+      }
+    }),
+  );
+
   it.live("removes a recorded volume once the project is gone, only while it carries its run", () =>
     Effect.gen(function* () {
       const volume = `${COMPOSE_NAME}_data`;
@@ -1267,25 +1407,161 @@ describe("the sweep of a Compose on a server", () => {
         composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER }),
       );
       const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const created = recordCreated(dir);
       let recorded: unknown;
       fake.state.onRead = (procedure) => {
-        if (procedure === "docker.getConfig" && recorded === undefined) {
-          recorded = JSON.parse(readFileSync(join(dir, readdirSync(dir)[0]!), "utf8")).composes;
+        const swept = readdirSync(dir).find((file) => file.startsWith("sweep-"));
+        if (procedure === "docker.getConfig" && recorded === undefined && swept !== undefined) {
+          recorded = JSON.parse(readFileSync(join(dir, swept), "utf8"));
         }
       };
       const plan = yield* run(fake, planSweep([{ projectId: "p1" }], remote, { dir, target }));
       yield* run(fake, sweepWorkloads(plan, { dir, target }));
-      expect(recorded).toEqual([
-        {
-          composeId: "c1",
-          appName: COMPOSE_NAME,
-          environmentId: "e1",
-          serverId: SERVER,
-          nodeId: "node-1",
-        },
-      ]);
+      expect(recorded).toMatchObject({
+        discovery: true,
+        composes: [
+          {
+            composeId: "c1",
+            appName: COMPOSE_NAME,
+            environmentId: "e1",
+            serverId: SERVER,
+            nodeId: "node-1",
+          },
+        ],
+      });
       expect(fake.count("compose.delete")).toBe(1);
-      expect(readdirSync(dir)).toEqual([]);
+      // The create's own ledger stays, for its cleanup to finish.
+      expect(readdirSync(dir)).toEqual([basename(created.path)]);
+    }),
+  );
+
+  /** A Compose on `SERVER` in the test project, with each of `changes`. */
+  const placed = (fake: ReturnType<typeof fakeInstance>, changes: Record<string, unknown> = {}) => {
+    fake.state.rows.clear();
+    fake.state.databases.clear();
+    fake.state.composes.set(
+      "c1",
+      composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER, ...changes }),
+    );
+  };
+  /** Plan and run the sweep; it must fail before any write. */
+  const refused = (fake: ReturnType<typeof fakeInstance>, dir: string) =>
+    Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        run(
+          fake,
+          Effect.flatMap(planSweep([{ projectId: "p1" }], remote, { dir, target }), (plan) =>
+            sweepWorkloads(plan, { dir, target }),
+          ),
+        ),
+      );
+      expect(fake.count("compose.delete")).toBe(0);
+      expect(fake.state.composes.has("c1")).toBe(true);
+      return error;
+    });
+
+  it.live(
+    "removes nothing of a Compose whose create recorded no node, as the cleanup refuses",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        placed(fake);
+        const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+        const { path } = recordCreated(dir, { nodeId: undefined });
+        expect(yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)))).toMatchObject({
+          _tag: "LedgerCleanupRefused",
+        });
+        expect(yield* refused(fake, dir)).toMatchObject({
+          _tag: "ComposeHistoryUnproven",
+          composeId: "c1",
+          serverId: SERVER,
+        });
+        expect(readdirSync(dir)).toEqual([basename(path)]);
+      }),
+  );
+
+  it.live("removes nothing of a Compose moved from the environment its create recorded", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      // The row was moved into e1 in the test project; the create recorded e2.
+      placed(fake);
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const { path } = recordCreated(dir, { environmentId: "e2" });
+      expect(yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)))).toMatchObject({
+        _tag: "LedgerCleanupRefused",
+      });
+      const error = yield* refused(fake, dir);
+      expect(error).toMatchObject({ _tag: "ComposeHistoryUnproven", composeId: "c1" });
+      expect(String((error as Error).message)).toContain("environment e1, not e2");
+      expect(readdirSync(dir)).toEqual([basename(path)]);
+    }),
+  );
+
+  it.live("removes nothing of a Compose its create recorded otherwise, or not at all", () =>
+    Effect.gen(function* () {
+      for (const [history, reason] of [
+        [[], "no fixture ledger written as its create answered"],
+        [[{ appName: `${COMPOSE_NAME}x` }], "app name"],
+        [[{ serverId: null, nodeId: undefined }], "is on server"],
+        [[{ nodeId: "node-0" }], "not the node node-0"],
+        [[{}, { nodeId: "node-0" }], "not the node node-0"],
+      ] as const) {
+        const fake = fakeInstance();
+        placed(fake);
+        const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+        for (const changes of history) recordCreated(dir, changes);
+        const error = yield* refused(fake, dir);
+        expect(error).toMatchObject({ _tag: "ComposeHistoryUnproven", composeId: "c1" });
+        expect(String((error as Error).message)).toContain(reason);
+        expect(readdirSync(dir)).toHaveLength(history.length);
+      }
+    }),
+  );
+
+  it.live("takes no create record from a ledger the sweep wrote", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      placed(fake);
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const discovered = createLedger(dir, "sweep-1", target, { discovery: true });
+      discovered.add({
+        composes: [
+          {
+            composeId: "c1",
+            appName: COMPOSE_NAME,
+            environmentId: "e1",
+            serverId: SERVER,
+            nodeId: "node-1",
+          },
+        ],
+      });
+      expect(yield* refused(fake, dir)).toMatchObject({
+        _tag: "ComposeHistoryUnproven",
+        reason: "no fixture ledger written as its create answered records",
+      });
+      expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+    }),
+  );
+
+  it.live("deletes nothing of a Compose with a dependent but the domains its create recorded", () =>
+    Effect.gen(function* () {
+      for (const foreign of [true, false]) {
+        const fake = fakeInstance();
+        placed(fake);
+        fake.state.composeDependents.domains.set(
+          "c1",
+          foreign ? ["fixture-domain", "foreign"] : ["fixture-domain"],
+        );
+        const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+        const created = recordCreated(dir);
+        created.add({ composeDomains: [{ composeId: "c1", domainId: "fixture-domain" }] });
+        const plan = yield* run(fake, planSweep([{ projectId: "p1" }], remote, { dir, target }));
+        const swept = yield* Effect.exit(run(fake, sweepWorkloads(plan, { dir, target })));
+        expect(Exit.isFailure(swept)).toBe(foreign);
+        expect(fake.count("compose.delete")).toBe(foreign ? 0 : 1);
+        // A refused delete keeps the sweep's own record too.
+        expect(readdirSync(dir)).toHaveLength(foreign ? 2 : 1);
+      }
     }),
   );
 });
@@ -1511,11 +1787,12 @@ describe("the sweep of the test projects", () => {
         composeRow({ composeId: "c1", appName: "alchemy-test-stack", serverId: SERVER }),
       );
       const dir = sweepDir();
+      recordCreated(dir, { appName: "alchemy-test-stack" });
       const plan = yield* run(fake, planSweep(projects, remote, { dir, target }));
       const error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
       expect(error).toMatchObject({ _tag: "ComposeDeleteRefused", composeId: "c1" });
       expect(fake.count("compose.delete")).toBe(0);
-      expect(readdirSync(dir)).toHaveLength(1);
+      expect(readdirSync(dir)).toHaveLength(2);
     }),
   );
 

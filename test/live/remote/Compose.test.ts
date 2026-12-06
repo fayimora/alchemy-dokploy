@@ -14,6 +14,7 @@ import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
 import { cleanLedger, failure, liveTest, openLedger, TEST_PREFIX } from "../helpers.ts";
 import {
   recordComposeCreate,
+  recordComposeDomain,
   type RemoteServer,
   settleFixture,
   VOLUME_RUN_LABEL,
@@ -107,6 +108,7 @@ const withLedger = <A, E, R, R2>(
           if (procedure === "compose.create") {
             await recordComposeCreate(open, response, nodes, { keys: ["data"], run: RUN });
           }
+          if (procedure === "domain.create") await recordComposeDomain(open, response);
           return response;
         }),
       );
