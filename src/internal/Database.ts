@@ -1022,12 +1022,15 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     (yield* runsCurrentGeneration(live.appName, service, placement));
   const deploying =
     deploysOther || writesPort || (!refreshesPort && !sameRollout(rollout, current.rollout));
-  // A service made again publishes the port the row stores, which a plain
-  // deploy would publish without checking that it is free. It goes through
-  // `saveExternalPort`, which refuses a port another container publishes
-  // (`routers/postgres.ts:197-229`, `services/settings.ts:455-495`,
-  // v0.31.4), so its gone service need not publish it.
-  const restoresPort = serviceGone && port !== null && !writesPort;
+  // A service made, or made again, publishes the port the row stores,
+  // which a plain deploy would publish without checking that it is free.
+  // It goes through `saveExternalPort`, which refuses a port another
+  // container publishes (`routers/postgres.ts:197-229`,
+  // `services/settings.ts:455-495`, v0.31.4), so a service shown absent
+  // need not publish it. That includes a first deploy: Dokploy stores the
+  // port before it deploys, so one whose pull failed leaves it stored.
+  // Whether the volume must be listed is decided above, apart from this.
+  const restoresPort = service === undefined && port !== null && !writesPort;
   const sendsPort = writesPort || restoresPort;
   // A change that may have reached the database without the row is sent
   // again, even when the row holds the declared password.

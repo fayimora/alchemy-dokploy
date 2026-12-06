@@ -419,6 +419,43 @@ const dataSafetyTests = (suite: RemoteHarness) => {
       }),
     );
 
+    // Dokploy stores the port before it deploys, so a first deploy whose
+    // pull failed leaves it stored with no service publishing it.
+    test.provider(
+      "publishes a port stored by a first deploy whose pull failed through the port check",
+      (stack) =>
+        Effect.gen(function* () {
+          for (const serverId of [SERVER, undefined]) {
+            fresh();
+            const declaration = declare({ serverId, externalPort: 33082 });
+            const procedure = `${engine}.saveExternalPort`;
+            once(procedure, (body) => {
+              const row = fake.rows.get(body[idField])!;
+              row.externalPort = body.externalPort;
+              row.applicationStatus = "error";
+              const answer = pullFailed(engine);
+              answer.body.data.path = procedure;
+              if (serverId === undefined) {
+                answer.body.message = `Error on deploy ${engine}Error: Error response from daemon: manifest unknown`;
+              }
+              return answer;
+            });
+            expect(yield* Effect.flip(timed(stack.deploy(declaration)))).toMatchObject({
+              _tag: "Dokploy.DatabaseDeployFailed",
+              reason: "rejected",
+            });
+            expect(fake.services.size).toBe(0);
+            const ports = fake.count(procedure);
+            const deploys = fake.count(`${engine}.deploy`);
+            const db = yield* timed(stack.deploy(declaration));
+            expect(fake.count(procedure)).toBe(ports + 1);
+            expect(fake.count(`${engine}.deploy`)).toBe(deploys);
+            expect(db).toMatchObject({ externalPort: 33082, rollout: { externalPort: 33082 } });
+            yield* stack.destroy();
+          }
+        }),
+    );
+
     // Dokploy checks the permission before it deploys anything.
     test.provider(
       "deploys a new database on a new volume after its first deploy was forbidden",
