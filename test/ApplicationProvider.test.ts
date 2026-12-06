@@ -4144,6 +4144,84 @@ describe("Application on a remote server", () => {
     branch: "main",
     build: { type: "dockerfile" },
   } as const;
+  const githubSource = {
+    type: "github",
+    githubId: "h1",
+    owner: "o",
+    repository: "r",
+    branch: "main",
+    build: { type: "dockerfile" },
+  } as const;
+  /** A GitHub row whose connection was removed: Dokploy sets the id to null and keeps the rest. */
+  const detached = {
+    serverId: SERVER,
+    sourceType: "github",
+    dockerImage: null,
+    owner: "o",
+    repository: "r",
+    branch: "main",
+    githubId: null,
+  };
+
+  it.effect("claims nothing when the read before the label shows the connection removed", () =>
+    Effect.gen(function* () {
+      const start = { ...detached, labelsSwarm: null, ports: [], githubId: "h1" };
+      let reads = 0;
+      const fake = remoteDokploy(detail(start), remoteDaemon(), {
+        ...sourceRoutes(),
+        "patch.byEntityId": ok([]),
+        "application.one": () => ok(detail(reads++ === 0 ? start : { ...start, githubId: null })),
+      });
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...candidate, serverId: SERVER },
+          { ...remoteProps, ports: undefined, applicationId: "a1", source: githubSource },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationUnsupported",
+        applicationId: "a1",
+        field: "gitConnection",
+      });
+      expect(reads).toBeGreaterThan(1);
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each([
+    [
+      "claims nothing",
+      { ...candidate, serverId: SERVER },
+      { applicationId: "a1", ports: undefined },
+      { labelsSwarm: null },
+    ],
+    [
+      "writes nothing to its own new app",
+      { ...remoteOutput, rollout: undefined, deploymentId: undefined },
+      {},
+      {},
+    ],
+  ] as const)(
+    "%s whose GitHub source lost its connection, though the props name GitHub",
+    ([, current, change, label]) =>
+      Effect.gen(function* () {
+        const fake = remoteDokploy(detail({ ...detached, ...label, ports: [] }), remoteDaemon(), {
+          ...sourceRoutes(),
+          "patch.byEntityId": ok([]),
+        });
+        const error = yield* Effect.flip(
+          reconcile(current, { ...remoteProps, ...change, source: githubSource, ...quickly }).pipe(
+            provide(fake),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationUnsupported",
+          field: "gitConnection",
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
   const pushing = {
     ...gitProps,
     source: { ...(gitProps.source as ApplicationGitSource), push: { registryId: "r1" } },

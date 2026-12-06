@@ -2017,6 +2017,26 @@ const blankSource = (live: SourceColumns) =>
 
 const CONNECTION_IDS = ["giteaId", "gitlabId", "githubId"] as const;
 
+/** The connection id column of each source that clones through a connection. */
+const CONNECTION_OF: Readonly<Record<string, (typeof CONNECTION_IDS)[number]>> = {
+  gitea: "giteaId",
+  gitlab: "gitlabId",
+  github: "githubId",
+};
+
+/**
+ * Which live row a write may start from. `created`: one this resource
+ * created and has not configured yet, which may still hold exactly the
+ * source Dokploy gives a new application ({@link blankSource}). `claimed`:
+ * one this resource is about to claim. `owned`: one this resource
+ * manages. A created or claimed row with any other Gitea, GitLab or GitHub
+ * source must hold a connection id `allowed` names for it: Dokploy
+ * leaves the source with no connection when the connection is removed
+ * (`P/db/schema/application.ts:222-230`, Dokploy v0.31.4), and such a
+ * row is neither the blank one nor one this provider can build.
+ */
+export type Admission = "created" | "claimed" | "owned";
+
 /**
  * Fail unless this provider can manage the live application: from a
  * Docker image, a Git URL it accepts or a source `allowed` names, with no
@@ -2024,9 +2044,7 @@ const CONNECTION_IDS = ["giteaId", "gitlabId", "githubId"] as const;
  * `allowed` names, no Bitbucket connection, no build server, in replicated
  * mode derived from `replicas`, and with the port rows in effect.
  * `allowed` holds the refs the props set and those this resource wrote
- * last. `unconfigured` allows exactly the source Dokploy gives a new
- * application ({@link blankSource}), for one this resource created before
- * it set the source.
+ * last. `admission` says which row a write may start from.
  */
 export const checkSupported = (
   live: Pick<
@@ -2043,13 +2061,13 @@ export const checkSupported = (
     | "buildServerId"
   > &
     SourceColumns,
-  unconfigured: boolean,
+  admission: Admission,
   allowed: ReadonlyArray<SourceRefs> = [],
 ): Effect.Effect<void, ApplicationUnsupported | ApplicationLiveSettingOverridesProps> => {
   const { applicationId } = live;
   const unsupported = (field: ApplicationUnsupported["field"]) =>
     Effect.fail(new ApplicationUnsupported({ applicationId, field }));
-  const fresh = unconfigured && blankSource(live);
+  const fresh = admission === "created" && blankSource(live);
   if (
     live.sourceType !== "docker" &&
     live.sourceType !== "git" &&
@@ -2064,6 +2082,18 @@ export const checkSupported = (
     CONNECTION_IDS.some(
       (key) => live[key] !== null && !allowed.some((refs) => refs[key] === live[key]),
     )
+  ) {
+    return unsupported("gitConnection");
+  }
+  const connection = CONNECTION_OF[live.sourceType];
+  if (
+    admission !== "owned" &&
+    !fresh &&
+    connection !== undefined &&
+    (live[connection] === null ||
+      !allowed.some(
+        (refs) => refs.sourceType === live.sourceType && refs[connection] === live[connection],
+      ))
   ) {
     return unsupported("gitConnection");
   }
@@ -2234,8 +2264,8 @@ interface Converge {
 interface Authorizing {
   /** The refs the row may hold, as {@link checkSupported} takes them. */
   readonly allowed: ReadonlyArray<SourceRefs>;
-  /** Whether the row may still hold the source Dokploy gives a new application. */
-  readonly unconfigured: boolean;
+  /** Which row the write may start from, as {@link checkSupported} takes it. */
+  readonly admission: Admission;
   /** Where the application runs: on a server, its Swarm is read again. */
   readonly placement: DockerApi.Placement;
 }
@@ -2263,7 +2293,7 @@ const guardWitness = Effect.fn(function* (
   }
   yield* onServer(live, serverId);
   if (authorizing !== undefined) {
-    yield* checkSupported(live, authorizing.unconfigured, authorizing.allowed);
+    yield* checkSupported(live, authorizing.admission, authorizing.allowed);
     const { placement } = authorizing;
     if (placement._tag === "Server") yield* serverPlacement(placement.serverId, placement.nodeId);
   }
@@ -2303,7 +2333,7 @@ const claim = Effect.fn(function* (input: Converge) {
   const { current, news, owner, stamp } = input;
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
-  yield* checkSupported(live, false, [refsOf(input.desired)]);
+  yield* checkSupported(live, "claimed", [refsOf(input.desired)]);
   const placement = yield* placementOf(live, news.serverId ?? null, undefined);
   const reading = readMarker(markerLabel(live.labelsSwarm), live.applicationId, owner);
   if (reading.kind === "foreign") {
@@ -2371,7 +2401,7 @@ const claim = Effect.fn(function* (input: Converge) {
     // which must not hold a listed key either.
     const fresh = yield* guardWitness(live.applicationId, marker, news.serverId ?? null, {
       allowed: [refsOf(input.desired)],
-      unconfigured: false,
+      admission: "claimed",
       placement,
     });
     yield* refuseServiceAttempt(fresh);
@@ -2451,13 +2481,15 @@ const converge = Effect.fn(function* (input: Converge) {
   yield* checkPlacement(live, news.environmentId, stamp);
   // Only an application this resource created and has not deployed yet
   // may still hold the source Dokploy gives a new one, and only until this
-  // reconcile writes its own.
-  let unconfigured = !current.adopted && current.rollout === undefined;
+  // reconcile writes its own. Until then any other connection source it
+  // holds must name the connection the props or this resource set.
+  let admission: Admission =
+    !current.adopted && current.rollout === undefined ? "created" : "owned";
   const placement = yield* placementOf(live, news.serverId ?? null, current.nodeId);
   // The row may still hold the refs this resource wrote last, which the
   // source write below clears when the props no longer set them.
   const ownRefs = refsOf(desired);
-  yield* checkSupported(live, unconfigured, [ownRefs, ...(current.sourceRefs ?? [])]);
+  yield* checkSupported(live, admission, [ownRefs, ...(current.sourceRefs ?? [])]);
   const envFile = desired.envFile ?? (current.adopted ? live.createEnvFile : false);
   if (desired.git !== undefined) {
     yield* checkGitTarget(applicationId, desired.git, envFile, placement);
@@ -2620,7 +2652,7 @@ const converge = Effect.fn(function* (input: Converge) {
   const guard = Effect.suspend(() =>
     guardWitness(applicationId, witness, news.serverId ?? null, {
       allowed,
-      unconfigured,
+      admission,
       placement,
     }),
   );
@@ -2685,7 +2717,7 @@ const converge = Effect.fn(function* (input: Converge) {
   if (Object.keys(config).length > 0) {
     yield* guard;
     yield* ApplicationApi.update({ applicationId, ...config });
-    if ("sourceType" in config) unconfigured = false;
+    if ("sourceType" in config) admission = "owned";
   }
 
   let ports: ReadonlyArray<ManagedPort> = current.ports;
@@ -3115,7 +3147,7 @@ const checkBuilt = Effect.fn(function* (
   at: ApplicationSourceChanged["at"],
 ) {
   const refused =
-    (yield* Effect.result(checkSupported(live, false, [refsOf(desired)])))._tag === "Failure";
+    (yield* Effect.result(checkSupported(live, "owned", [refsOf(desired)])))._tag === "Failure";
   const changed =
     refused ||
     Object.keys(sourceChange(live, desired, envFile)).length > 0 ||
@@ -3440,7 +3472,11 @@ export const ApplicationProvider = () =>
         // it. Reconcile refuses another organization, environment or owner
         // before it writes anything.
         const declared = yield* Effect.option(checkProps(olds));
-        yield* checkSupported(live, false, Option.isSome(declared) ? [refsOf(declared.value)] : []);
+        yield* checkSupported(
+          live,
+          "claimed",
+          Option.isSome(declared) ? [refsOf(declared.value)] : [],
+        );
         yield* refuseServiceAttempt(live);
         return Unowned(toAttributes(live, unmanaged(stamp, true)));
       }
