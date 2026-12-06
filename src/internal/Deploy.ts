@@ -104,10 +104,20 @@ export class DeploymentFailed extends Data.TaggedError("Dokploy.DeploymentFailed
   readonly failures?: number;
   /** The exit code of a failed task, when Docker reported one. */
   readonly exitCode?: number;
+  /**
+   * Set when the log of a failed Git build shows a kill that is often the
+   * kernel's for lack of memory, in the build step that failed. A hint, not
+   * a diagnosis: nothing of the log is carried.
+   */
+  readonly likelyOutOfMemory?: true;
 }> {
   override get message() {
     const exit = this.exitCode === undefined ? "" : ` The last exit code was ${this.exitCode}.`;
-    return `Deployment ${this.deploymentId} of Dokploy application ${this.applicationId} failed. ${FAILURE_TAILS[this.reason](this.failures ?? 0)}${exit}`;
+    const memory =
+      this.likelyOutOfMemory === true
+        ? " The build log suggests it ran out of memory where it was built; the deployment's log in the dashboard shows the step."
+        : "";
+    return `Deployment ${this.deploymentId} of Dokploy application ${this.applicationId} failed. ${FAILURE_TAILS[this.reason](this.failures ?? 0)}${exit}${memory}`;
   }
 }
 

@@ -34,7 +34,7 @@ import {
   placedReads,
   rollout,
   withApplicationLock,
-  type DeploymentFailed,
+  DeploymentFailed,
   type RolloutSucceeded,
 } from "./internal/Deploy.ts";
 import { outcomeUnknown } from "./internal/DeployQueue.ts";
@@ -1040,26 +1040,6 @@ export class ApplicationSourceChanged extends Data.TaggedError("Dokploy.Applicat
         ? "so the deploy was not sent"
         : "while the deploy ran, so what runs may be built from something else";
     return `The source, build settings, env-file setting or patches of Dokploy application ${this.applicationId} changed after this deploy wrote them, ${tail}. The next deploy writes them again and deploys.`;
-  }
-}
-
-/**
- * Dokploy marked a Git build's deployment as failed, and its log shows the
- * build was killed for lack of memory where it ran. Nothing of the log is
- * carried. The service runs what it ran before, and the next deploy builds
- * again.
- */
-export class ApplicationBuildOutOfMemory extends Data.TaggedError(
-  "Dokploy.ApplicationBuildOutOfMemory",
-)<{
-  readonly applicationId: string;
-  readonly deploymentId: string;
-  /** The remote server the build ran on; absent for the Dokploy host. */
-  readonly serverId?: string;
-}> {
-  override get message() {
-    const where = this.serverId === undefined ? "the Dokploy server" : `server ${this.serverId}`;
-    return `Deployment ${this.deploymentId} of Dokploy application ${this.applicationId} failed: its build ran out of memory on ${where}, which killed it. Free memory there, give the server more, or make the build use less, then deploy again; the deployment's log in the dashboard shows the step.`;
   }
 }
 
@@ -2789,7 +2769,7 @@ const converge = Effect.fn(function* (input: Converge) {
         ),
       }).pipe(
         Effect.catchTag("Dokploy.DeploymentFailed", (failed) =>
-          desired.git === undefined ? Effect.fail(failed) : buildFailure(failed, live.serverId),
+          desired.git === undefined ? Effect.fail(failed) : buildFailure(failed),
         ),
       );
       yield* Effect.flatMap(guard, (fresh) => checkBuilt(fresh, desired, envFile, "success"));
@@ -3071,22 +3051,26 @@ const checkSingleNode = Effect.fn(function* (
 const BUILD_LOG_TAIL = 200;
 
 /**
- * Fail with {@link ApplicationBuildOutOfMemory} when Dokploy marked a Git
- * build's deployment as failed and the end of its log shows the build was
- * killed for lack of memory, and with `failed` otherwise, also when the
- * log cannot be read. The log is only tested, never kept.
+ * Fail with `failed`, marked `likelyOutOfMemory` when Dokploy marked a
+ * Git build's deployment as failed and the end of its log shows a kill in
+ * the build step that failed ({@link killedForMemory}). A log that cannot
+ * be read leaves it unmarked. The log is only tested, never kept.
  */
-const buildFailure = Effect.fn(function* (failed: DeploymentFailed, serverId: string | null) {
+const buildFailure = Effect.fn(function* (failed: DeploymentFailed) {
   if (failed.reason !== "deployment-error") return yield* failed;
   const killed = yield* DeploymentApi.readLogs(failed.deploymentId, BUILD_LOG_TAIL).pipe(
     Effect.map(killedForMemory),
     Effect.orElseSucceed(() => false),
   );
   if (!killed) return yield* failed;
-  return yield* new ApplicationBuildOutOfMemory({
+  return yield* new DeploymentFailed({
     applicationId: failed.applicationId,
     deploymentId: failed.deploymentId,
-    ...(serverId === null ? {} : { serverId }),
+    status: failed.status,
+    reason: failed.reason,
+    ...(failed.failures === undefined ? {} : { failures: failed.failures }),
+    ...(failed.exitCode === undefined ? {} : { exitCode: failed.exitCode }),
+    likelyOutOfMemory: true,
   });
 });
 

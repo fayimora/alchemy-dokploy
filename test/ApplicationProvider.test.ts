@@ -4393,7 +4393,7 @@ describe("Application on a remote server", () => {
     ["on the server", SERVER],
     ["on the Dokploy host", undefined],
   ] as const)(
-    "fails a Git build killed for lack of memory %s with ApplicationBuildOutOfMemory, without its log",
+    "marks a failed Git build whose log shows a memory kill %s as likely out of memory, without its log",
     ([, server]) =>
       Effect.gen(function* () {
         const fake = failedBuild(server, killedLog);
@@ -4405,12 +4405,13 @@ describe("Application on a remote server", () => {
           ).pipe(provide(fake)),
         );
         expect(error).toMatchObject({
-          _tag: "Dokploy.ApplicationBuildOutOfMemory",
+          _tag: "Dokploy.DeploymentFailed",
           applicationId: "a1",
           deploymentId: "d2",
-          ...(server === undefined ? {} : { serverId: server }),
+          reason: "deployment-error",
+          likelyOutOfMemory: true,
         });
-        expect(error.message).toContain(server === undefined ? "the Dokploy server" : SERVER);
+        expect(error.message).toContain("The build log suggests it ran out of memory");
         for (const text of [JSON.stringify(error), error.message, String(error)]) {
           expect(text).not.toContain(CANARY);
           expect(text).not.toContain("npm");
@@ -4422,6 +4423,12 @@ describe("Application on a remote server", () => {
 
   it.live.each([
     ["shows no memory kill", "#9 ERROR: failed to solve: failed to read dockerfile"],
+    [
+      "shows a kill only before a later stage failed",
+      ["PASS: handles out of memory", "✅ Docker build completed.", "❌ Error pushing image"].join(
+        "\n",
+      ),
+    ],
     ["cannot be read", undefined],
   ] as const)("fails a Git build whose log %s with DeploymentFailed", ([, log]) =>
     Effect.gen(function* () {
@@ -4437,6 +4444,8 @@ describe("Application on a remote server", () => {
         reason: "deployment-error",
         deploymentId: "d2",
       });
+      expect(error).not.toHaveProperty("likelyOutOfMemory");
+      expect(error.message).not.toContain("memory");
       expect(fake.calls["deployment.readLogs"]).toBe(1);
     }),
   );
