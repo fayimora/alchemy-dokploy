@@ -1467,6 +1467,48 @@ describe("Postgres on a remote server, nuke", () => {
     }),
   );
 
+  it.effect("leaves a database on a server that moved to another environment since the list", () =>
+    Effect.gen(function* () {
+      const { output } = seed();
+      const listed = yield* Effect.flatMap(hooks, (provider) => provider.list!()).pipe(
+        nukeEnabled,
+        provide(fake),
+      );
+      fake.rows.get(output.postgresId)!.environmentId = "e2";
+      expect(yield* Effect.flip(forceDelete(listed[0]!))).toMatchObject({
+        _tag: "Dokploy.DatabaseNukeRefused",
+        databaseId: output.postgresId,
+        serverId: SERVER,
+        reason: "node-unrecorded",
+      });
+      expect(fake.rows.has(output.postgresId)).toBe(true);
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "leaves a database listed on the Dokploy server that moved to a server and environment since",
+    () =>
+      Effect.gen(function* () {
+        const { output } = seed();
+        const row = fake.rows.get(output.postgresId)!;
+        row.serverId = null;
+        const listed = yield* Effect.flatMap(hooks, (provider) => provider.list!()).pipe(
+          nukeEnabled,
+          provide(fake),
+        );
+        expect(listed[0]!.serverId).toBeUndefined();
+        row.serverId = SERVER;
+        row.environmentId = "e2";
+        expect(yield* Effect.flip(forceDelete(listed[0]!))).toMatchObject({
+          _tag: "Dokploy.DatabaseNukeRefused",
+          serverId: SERVER,
+        });
+        expect(fake.rows.has(output.postgresId)).toBe(true);
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
   it.effect("holds back the environment and project of a database it left", () =>
     Effect.gen(function* () {
       const { output } = seed();

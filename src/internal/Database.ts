@@ -1906,6 +1906,22 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       yield* Effect.gen(function* () {
         // Every check below reads this row, read once no deploy runs.
         const live = yield* settledDatabase(kind, databaseId);
+        if (force === true) {
+          // Nuke reads no state, so it has no node to show a service on a
+          // server gone on. It leaves such a database, where it was listed
+          // or where it is now, failing, so the environment and project
+          // that hold it stay too, even once it moved or its row is gone.
+          const remote = live?.serverId ?? output.serverId;
+          if (remote !== null && remote !== undefined) {
+            return yield* new DatabaseNukeRefused({
+              engine: kind,
+              databaseId,
+              appName: live?.appName ?? output.appName,
+              serverId: remote,
+              reason: engine.remote === true ? "node-unrecorded" : "engine-unsupported",
+            });
+          }
+        }
         // A database moved to another environment or organization is no
         // longer this stack's to remove or relabel. Dokploy's `move` keeps
         // its id and label (`routers/postgres.ts:482-517`, v0.31.4).
@@ -1976,19 +1992,6 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         // a create interrupted before its label.
         let witness: string | undefined;
         if (force === true) {
-          // Nuke reads no state, so it has no node to show a service on a
-          // server gone on. It leaves such a database, failing, so the
-          // environment and project that hold it stay too.
-          const remote = live.serverId ?? output.serverId;
-          if (remote !== null && remote !== undefined) {
-            return yield* new DatabaseNukeRefused({
-              engine: kind,
-              databaseId,
-              appName: live.appName,
-              serverId: remote,
-              reason: engine.remote === true ? "node-unrecorded" : "engine-unsupported",
-            });
-          }
           // Nuke passes what `list` saw: a created marker naming this id.
           const listed =
             output.markerValue === undefined ? undefined : decodeMarker(output.markerValue);
