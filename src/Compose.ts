@@ -1739,22 +1739,29 @@ export const checkProjectFiles = Effect.fn(function* (
 
 /**
  * Fail with {@link ComposeHasDependents} when the Compose has rows that go
- * with its delete and this resource does not manage: schedules, backups,
- * volume backups, patches, or domains state does not record.
+ * with its delete and are not `owned`, the ids of domains made with it:
+ * schedules, volume backups and patches, read now, and the backups and
+ * domains `live`, the row read last, holds, with the domains listed now.
+ * Dokploy deletes them with the row without stopping their jobs (the
+ * `onDelete: "cascade"` of `P/db/schema/backups.ts:57-62`, Dokploy
+ * v0.31.4). A destroy checks before the containers are read and again on
+ * the row read right before the delete; a test fixture's cleanup does the
+ * same.
  */
-const checkDependents = Effect.fn(function* (
+export const checkDependents = Effect.fn(function* (
   live: ComposeApi.ComposeDetail,
-  recorded: Readonly<Record<string, ComposeDomain>>,
+  owned: ReadonlyArray<string>,
   nuke: boolean,
 ) {
   const { composeId } = live;
-  const owned = new Set(Object.values(recorded).map((domain) => domain.domainId));
+  const mine = new Set(owned);
   const scheduleIds = yield* ComposeApi.scheduleIds(composeId);
   const volumeBackupIds = yield* ComposeApi.volumeBackupIds(composeId);
   const patchIds = yield* ComposeApi.patchIds(composeId);
-  const domainIds = (yield* DomainApi.byComposeId(composeId))
-    .map((row) => row.domainId)
-    .filter((domainId) => !owned.has(domainId));
+  const listed = (yield* DomainApi.byComposeId(composeId)).map((row) => row.domainId);
+  const domainIds = [...new Set([...live.domainIds, ...listed])].filter(
+    (domainId) => !mine.has(domainId),
+  );
   const dependents = {
     scheduleIds,
     backupIds: live.backupIds,
@@ -2290,7 +2297,8 @@ export const ComposeProvider = () =>
         // on another server, is not the one whose containers are read here.
         yield* checkPlacement(fresher, output.environmentId, output.target);
         yield* checkDeletable(fresher, output, serverId);
-        yield* checkDependents(fresher, output.domains, force === true);
+        const owned = Object.values(output.domains).map((domain) => domain.domainId);
+        yield* checkDependents(fresher, owned, force === true);
         // `docker compose down` acts on every container in the project, so
         // each must be this Compose's, or the project shown empty. On a
         // server this is the last read before the delete, run between two
@@ -2311,6 +2319,9 @@ export const ComposeProvider = () =>
         const final = yield* findCompose(composeId);
         if (final === undefined) return yield* awaitContainersGone(output, placement);
         yield* checkUnchanged(fresher, final, output, serverId);
+        // A backup, schedule or other row made while the containers were
+        // read would go with the delete, so the final row's are checked too.
+        yield* checkDependents(final, owned, force === true);
         yield* ComposeApi.remove(composeId).pipe(
           Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.void),
         );

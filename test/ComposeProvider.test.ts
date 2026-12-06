@@ -2371,6 +2371,44 @@ describe("Compose on a remote server, through the hooks", () => {
       }),
   );
 
+  for (const where of ["the Dokploy server", "a remote server"] as const) {
+    it.effect(
+      `sends no delete once a dependent appears while destroy reads the containers, on ${where}`,
+      () =>
+        Effect.gen(function* () {
+          const placed = where === "a remote server" ? { serverId: SERVER } : {};
+          for (const appear of ["backup", "schedule"] as const) {
+            fake.reset();
+            fake.addServer(SERVER);
+            const output = attributes(
+              where === "a remote server" ? { serverId: SERVER, nodeId: NODE } : {},
+            );
+            const row = composeRow({
+              composeId: output.composeId,
+              appName: output.appName,
+              description: output.markerValue!,
+              ...placed,
+            });
+            fake.rows.set(row.composeId, row);
+            // Made in the dashboard while the containers are read.
+            once("docker.getContainersByAppNameMatch", (_body, _url, real) => {
+              if (appear === "backup") row.backups.push("new-backup");
+              else fake.dependents.schedules.set(row.composeId, ["new-schedule"]);
+              return real();
+            });
+            const error = yield* Effect.flip(deleteHook(output));
+            expect(error).toMatchObject(
+              appear === "backup"
+                ? { _tag: "Dokploy.ComposeHasDependents", backupIds: ["new-backup"] }
+                : { _tag: "Dokploy.ComposeHasDependents", scheduleIds: ["new-schedule"] },
+            );
+            expect(fake.count("compose.delete")).toBe(0);
+            expect(fake.rows.has(row.composeId)).toBe(true);
+          }
+        }),
+    );
+  }
+
   it.effect("sends no delete once the file changes while destroy reads the containers", () =>
     Effect.gen(function* () {
       fake.reset();
