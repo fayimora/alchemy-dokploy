@@ -725,6 +725,28 @@ export class DatabaseServiceRemains extends Data.TaggedError("Dokploy.DatabaseSe
   }
 }
 
+/**
+ * Nuke found a database this provider created on a remote server and left
+ * it: the provider does not run the engine on a server
+ * (`engine-unsupported`), or no state records the server's Swarm node, on
+ * which alone the service could be shown gone (`node-unrecorded`).
+ */
+export class DatabaseNukeRefused extends Data.TaggedError("Dokploy.DatabaseNukeRefused")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly serverId: string;
+  readonly reason: "engine-unsupported" | "node-unrecorded";
+}> {
+  override get message() {
+    const why =
+      this.reason === "engine-unsupported"
+        ? `this provider does not run ${this.engine} databases on a remote server, so it cannot check a remove there`
+        : "no state records the server's Swarm node, and only on that node could its service be shown gone, not on another machine that took the server's address";
+    return `Nuke left ${this.engine} database ${this.databaseId} (service ${this.appName}) on server ${this.serverId}: ${why}. Nothing was sent, and its environment and project were left too. Destroy it from the stack that created it, or remove it in Dokploy by hand.`;
+  }
+}
+
 /** A deploy of the database is still running, so destroy removed nothing. */
 export class DatabaseStillDeploying extends Data.TaggedError("Dokploy.DatabaseStillDeploying")<{
   readonly engine: Engine;

@@ -41,6 +41,7 @@ import {
   DatabaseRepairNeedsDeploy,
   DatabaseReplacementRefused,
   DatabaseNodeUnverified,
+  DatabaseNukeRefused,
   DatabaseServiceLeft,
   DatabaseServiceRemains,
   DatabaseStillDeploying,
@@ -1891,6 +1892,19 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         // a create interrupted before its label.
         let witness: string | undefined;
         if (force === true) {
+          // Nuke reads no state, so it has no node to show a service on a
+          // server gone on. It leaves such a database, failing, so the
+          // environment and project that hold it stay too.
+          const remote = live.serverId ?? output.serverId;
+          if (remote !== null && remote !== undefined) {
+            return yield* new DatabaseNukeRefused({
+              engine: kind,
+              databaseId,
+              appName: live.appName,
+              serverId: remote,
+              reason: engine.remote === true ? "node-unrecorded" : "engine-unsupported",
+            });
+          }
           // Nuke passes what `list` saw: a created marker naming this id.
           const listed =
             output.markerValue === undefined ? undefined : decodeMarker(output.markerValue);

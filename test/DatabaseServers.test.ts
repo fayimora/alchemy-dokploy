@@ -2,15 +2,17 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Output from "alchemy/Output";
 import { ResourceContext } from "alchemy/ResourceContext";
 import * as State from "alchemy/State";
-import { Cause, Effect, Exit, Redacted } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Redacted } from "effect";
 import { databaseProvider } from "../src/internal/Database.ts";
 import type { DatabaseEngine, DatabaseProps } from "../src/internal/DatabaseChecks.ts";
+import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { MariaDB, MARIADB, MariaDBProvider } from "../src/MariaDB.ts";
 import { Mongo, MONGO, MongoProvider } from "../src/Mongo.ts";
 import { MySQL, MYSQL, MySQLProvider } from "../src/MySQL.ts";
 import { Redis, REDIS, RedisProvider } from "../src/Redis.ts";
 import { databaseTest } from "./databaseProvider.ts";
-import { instance, provide } from "./providerHarness.ts";
+import { databaseRow } from "./fakeDatabase.ts";
+import { instance, noteTaker, provide, stamp } from "./providerHarness.ts";
 
 // An engine this provider does not run on a remote server yet, every one
 // but Postgres, refuses a
@@ -91,6 +93,71 @@ for (const { engine, resource, provider, props } of engines) {
         }),
       );
     }
+
+    // A transfer in the dashboard moves a database this provider made on
+    // the Dokploy server to a server, under the same id and label.
+    it.effect("lists one transferred to a server, then nuke leaves it and sends nothing", () =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer("srv-1");
+        const hooks = databaseProvider(
+          engine as unknown as DatabaseEngine<any, any, DatabaseProps>,
+        );
+        const row = databaseRow(engine.engine, {
+          [engine.idField]: "db1",
+          serverId: "srv-1",
+          appName: "db-managed-abcdef",
+          labelsSwarm: {
+            "run.alchemy.owner": workloadMarker(
+              { stack: "s", stage: "t", logicalId: "Db" },
+              "created",
+              "db1",
+            ),
+          },
+        });
+        fake.rows.set("db1", row);
+        fake.deploy(row);
+        const listed = yield* hooks
+          .list()
+          .pipe(
+            Effect.provideService(
+              ConfigProvider.ConfigProvider,
+              ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+            ),
+            provide(fake),
+          );
+        expect(listed).toHaveLength(1);
+        const error = yield* Effect.flip(
+          hooks
+            .delete({
+              id: "Res",
+              fqn: "Res",
+              instanceId: "",
+              output: listed[0]!,
+              session: noteTaker().session,
+              force: true,
+            })
+            .pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseNukeRefused",
+          engine: engine.engine,
+          databaseId: "db1",
+          appName: "db-managed-abcdef",
+          serverId: "srv-1",
+          reason: "engine-unsupported",
+        });
+        expect(fake.writes()).toEqual([]);
+        expect(fake.rows.size).toBe(1);
+      }).pipe(
+        Effect.provideService(ResourceContext, {
+          logicalId: "Res",
+          fqn: "Res",
+          instanceId: "",
+          type: engine.type,
+        }),
+      ),
+    );
 
     it.effect("refuses a serverId in the fresh read and the diff", () =>
       Effect.gen(function* () {

@@ -3,12 +3,13 @@ import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as Drift from "alchemy/Drift";
+import * as Nuke from "alchemy/Nuke";
 import * as Output from "alchemy/Output";
 import * as Provider from "alchemy/Provider";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, Effect, Fiber, Layer, Redacted } from "effect";
+import { Cause, ConfigProvider, Context, Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -1154,6 +1155,101 @@ describe("Postgres on a remote server, read", () => {
         serverId: SERVER,
         live: "srv-2",
       });
+    }),
+  );
+});
+
+describe("Postgres on a remote server, nuke", () => {
+  const nukeEnabled = Effect.provideService(
+    ConfigProvider.ConfigProvider,
+    ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+  );
+  /** The database of {@link attributes} on {@link SERVER}, created by a stack and deployed. */
+  const seed = () => {
+    const server = fresh();
+    const output = attributes();
+    const row = pgRow({
+      postgresId: output.postgresId,
+      appName: output.appName,
+      databasePassword: PASSWORD,
+      serverId: SERVER,
+      labelsSwarm: { "run.alchemy.owner": output.markerValue! },
+    });
+    fake.rows.set(output.postgresId, row);
+    fake.deploy(row);
+    return { server, output };
+  };
+  const forceDelete = (output: PostgresAttributes) =>
+    Effect.flatMap(hooks, (provider) =>
+      provider.delete({
+        id: "Res",
+        fqn: "Res",
+        instanceId: "",
+        output,
+        session: noteTaker().session,
+        bindings: [],
+        force: true,
+      } as never),
+    ).pipe(provide(fake));
+
+  it.effect("lists a database on a server, then leaves it, also once the node changed", () =>
+    Effect.gen(function* () {
+      const { server, output } = seed();
+      const listed = yield* Effect.flatMap(hooks, (provider) => provider.list!()).pipe(
+        nukeEnabled,
+        provide(fake),
+      );
+      expect(listed).toHaveLength(1);
+      expect(listed[0]!.nodeId).toBeUndefined();
+      for (const nodes of [[NODE], ["node-replacement"]]) {
+        server.nodes = nodes;
+        const error = yield* Effect.flip(forceDelete(listed[0]!));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseNukeRefused",
+          databaseId: output.postgresId,
+          appName: output.appName,
+          serverId: SERVER,
+          reason: "node-unrecorded",
+        });
+        expect(error.message).toContain(output.appName);
+      }
+      expect(fake.writes()).toEqual([]);
+      expect(fake.rows.size).toBe(1);
+      expect(fake.services.has(output.appName)).toBe(true);
+    }),
+  );
+
+  it.effect("holds back the environment and project of a database it left", () =>
+    Effect.gen(function* () {
+      const { output } = seed();
+      const nuke = yield* Effect.map(hooks, (provider: any) => provider.nuke).pipe(provide(fake));
+      const parents: Array<string> = [];
+      const target = (providerId: string, provider: object) => ({
+        key: providerId,
+        providerId,
+        displayName: providerId,
+        attributes: output as never,
+        provider: provider as never,
+      });
+      const result = yield* Nuke.destroy({
+        targets: [
+          target("Dokploy.Postgres", {
+            nuke,
+            delete: (input: { readonly output: PostgresAttributes }) => forceDelete(input.output),
+          }),
+          ...["Dokploy.Environment", "Dokploy.Project"].map((type) =>
+            target(type, { delete: () => Effect.sync(() => void parents.push(type)) }),
+          ),
+        ],
+        context: Context.empty() as Context.Context<never>,
+        strategy: { type: "coordinated" },
+      });
+      expect(result.failed.map(({ resource }) => resource.providerId)).toEqual([
+        "Dokploy.Postgres",
+      ]);
+      expect(result.held).toHaveLength(2);
+      expect(parents).toEqual([]);
+      expect(fake.rows.size).toBe(1);
     }),
   );
 });
