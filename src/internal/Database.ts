@@ -1281,7 +1281,9 @@ const portReport = (
  * the account the row names. The row, which Dokploy writes in the same
  * request, decides the outcome, also when the answer is lost. On a remote
  * server Dokploy finds the container and runs the change there over SSH,
- * inside the transaction that writes the row (`routers/postgres.ts:440-471`,
+ * inside the transaction that writes the row, and a failed command rolls
+ * the row back (`routers/postgres.ts:440-471`, `mysql.ts:430-467`,
+ * `mariadb.ts:412-449`, `mongo.ts:433-467`, `utils/process/execAsync.ts:204-221`,
  * v0.31.4), so the row decides there too.
  */
 const rotate = Effect.fn(function* <E, R>(
@@ -1486,8 +1488,10 @@ const SERVICE_GONE_WITHIN = 60;
  * Wait until the service of a removed database on a remote server is shown
  * gone, or fail with {@link DatabaseServiceRemovalUnconfirmed} naming the
  * server, its node and the service. Dokploy removes it over SSH, swallows
- * the failure and deletes the row anyway (`routers/postgres.ts:326-337`,
- * v0.31.4; `remote/main/postgres.remove.ssh-cut.json`), and an empty
+ * the failure and deletes the row anyway, for every engine
+ * (`routers/postgres.ts:326-337`, `mysql.ts:350-360`, `mariadb.ts:300-310`,
+ * `mongo.ts:354-364`, `redis.ts:342-351`, v0.31.4;
+ * `remote/main/postgres.remove.ssh-cut.json`), and an empty
  * answer from a server proves nothing, so only the absence proof between
  * two reads of the recorded node counts. A service found, or one neither
  * found nor shown absent, keeps the wait going; one with the name that is
