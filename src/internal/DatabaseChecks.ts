@@ -5,6 +5,7 @@ import { DatabaseServiceUnsupported, unsupportedService } from "./DatabaseDeploy
 import { DEFAULT_SETTLE, DEFAULT_TIMEOUT, MAX_SETTLE, MAX_TIMEOUT } from "./Deploy.ts";
 import { envKeys, prepareEnv, type EnvMap } from "./Env.ts";
 import { renameUnsupportedMessage } from "./Rename.ts";
+import { UNUSABLE, type UnusableReason } from "./ServerPlacement.ts";
 import { typeChangedMessage } from "./StateRow.ts";
 import { DOCKER_STOP_GRACE, SWARM } from "./Swarm.ts";
 
@@ -308,6 +309,36 @@ export class DatabaseNodeChanged extends Data.TaggedError("Dokploy.DatabaseNodeC
  * service over SSH. State keeps the database, and the next destroy checks
  * again. The data volume is kept either way.
  */
+/**
+ * The server of a database could not be shown to still run the Swarm node
+ * state records: right before a remove, which was then not sent
+ * (`remove-not-sent`), or after a deploy that was sent and verified
+ * (`deploy-sent`). `reason` is why the server cannot take the database,
+ * or `unread` when its row or its Swarm could not be read.
+ */
+export class DatabaseNodeUnverified extends Data.TaggedError("Dokploy.DatabaseNodeUnverified")<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly serverId: string;
+  /** The node state records, when it records one. */
+  readonly nodeId?: string;
+  /** The service's id, when known. */
+  readonly serviceId?: string;
+  readonly phase: "remove-not-sent" | "deploy-sent";
+  readonly reason: UnusableReason | "unread";
+}> {
+  override get message() {
+    const why =
+      this.reason === "unread" ? "its row or its Swarm could not be read" : UNUSABLE[this.reason];
+    const node = this.nodeId === undefined ? "" : `, on the Swarm node ${this.nodeId},`;
+    const service = `service ${this.appName}${this.serviceId === undefined ? "" : ` (${this.serviceId})`}`;
+    return this.phase === "remove-not-sent"
+      ? `Destroy could not check server ${this.serverId}${node} before removing ${this.engine} database ${this.databaseId} (${service}): ${why}. The remove was not sent, and state keeps the database. Check that Dokploy can reach the server, then run the destroy again.`
+      : `The deploy of ${this.engine} database ${this.databaseId} (${service}) was sent and verified, but server ${this.serverId}${node} could not be checked again afterwards: ${why}. The Docker reads that verified the deploy may have come from another machine, so state keeps the deploy as due, and the next deploy checks again.`;
+  }
+}
+
 export class DatabaseServiceRemovalUnconfirmed extends Data.TaggedError(
   "Dokploy.DatabaseServiceRemovalUnconfirmed",
 )<{

@@ -352,6 +352,7 @@ export {
   DatabaseInvalidProps,
   DatabaseManagedElsewhere,
   DatabaseNodeChanged,
+  DatabaseNodeUnverified,
   DatabaseNotInEnvironment,
   DatabaseNotInOrganization,
   DatabaseNotOnServer,

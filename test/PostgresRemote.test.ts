@@ -467,7 +467,17 @@ describe("Postgres on a remote server", () => {
       );
       expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed" });
       const destroyed = yield* destroyFailure(stack).pipe(Dokploy.Retry.none);
-      expect(destroyed).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+      expect(destroyed).toMatchObject({
+        _tag: "Dokploy.DatabaseNodeUnverified",
+        databaseId: db.postgresId,
+        appName: db.appName,
+        serverId: SERVER,
+        nodeId: NODE,
+        serviceId: db.serviceId,
+        phase: "remove-not-sent",
+        reason: "unread",
+      });
+      expect(destroyed.message).toContain("The remove was not sent");
       expect(writesSince(count)).toEqual([]);
       expect(fake.rows.has(db.postgresId)).toBe(true);
       expect((yield* recorded(stack))?.attr).toMatchObject({ postgresId: db.postgresId });
@@ -588,6 +598,57 @@ describe("Postgres on a remote server", () => {
       expect(error).toMatchObject({ reason: "node-changed" });
       expect(fake.count("postgres.remove")).toBe(0);
       expect(fake.rows.size).toBe(1);
+      server.nodes = [NODE];
+    }),
+  );
+
+  test.provider(
+    "names the service when the server cannot be read right before the remove",
+    (stack) =>
+      Effect.gen(function* () {
+        const server = fresh();
+        const db = yield* stack.deploy(declare());
+        once("docker.getConfig", (_body, _url, real) => {
+          const answer = real();
+          server.up = false;
+          return answer;
+        });
+        const count = fake.writes().length;
+        const error = yield* destroyFailure(stack).pipe(Dokploy.Retry.none);
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseNodeUnverified",
+          appName: db.appName,
+          serverId: SERVER,
+          nodeId: NODE,
+          serviceId: db.serviceId,
+          phase: "remove-not-sent",
+          reason: "unread",
+        });
+        expect(writesSince(count)).toEqual([]);
+        expect(fake.rows.has(db.postgresId)).toBe(true);
+        server.up = true;
+      }),
+  );
+
+  test.provider("tells a deploy sent from one whose node could not be read after it", (stack) =>
+    Effect.gen(function* () {
+      const server = fresh();
+      yield* stack.deploy(declare());
+      once("postgres.deploy", (_body, _url, real) => {
+        const answer = real();
+        server.nodes = ["node-other"];
+        return answer;
+      });
+      const error = yield* Effect.flip(stack.deploy(declare({ image: "postgres:17.6-alpine" })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DatabaseNodeUnverified",
+        serverId: SERVER,
+        nodeId: NODE,
+        phase: "deploy-sent",
+        reason: "node-changed",
+      });
+      expect(error.message).toContain("was sent and verified");
+      expect(error.message).not.toContain("Nothing was written");
       server.nodes = [NODE];
     }),
   );

@@ -16,20 +16,25 @@ import * as ServerApi from "../api/server.ts";
  */
 export class WorkloadServerUnusable extends Data.TaggedError("Dokploy.WorkloadServerUnusable")<{
   readonly serverId: string;
-  readonly reason: "inactive" | "build" | "keyless" | "nodes" | "node-changed";
+  readonly reason: UnusableReason;
 }> {
   override get message() {
-    const why = {
-      inactive: "Dokploy marks it inactive",
-      build: "it is a build server, and this provider deploys only to deploy servers",
-      keyless: "it has no SSH key, so Dokploy cannot reach it",
-      nodes: "its Swarm is not exactly one ready and active manager node",
-      "node-changed":
-        "its Swarm node is not the one recorded, so its address may now reach another machine",
-    }[this.reason];
-    return `Dokploy server ${this.serverId} cannot run this workload: ${why}. Nothing was written.`;
+    return `Dokploy server ${this.serverId} cannot run this workload: ${UNUSABLE[this.reason]}. Nothing was written.`;
   }
 }
+
+/** Why a server cannot take a workload. */
+export type UnusableReason = "inactive" | "build" | "keyless" | "nodes" | "node-changed";
+
+/** Why a server cannot take a workload, as a clause. */
+export const UNUSABLE: Record<UnusableReason, string> = {
+  inactive: "Dokploy marks it inactive",
+  build: "it is a build server, and this provider deploys only to deploy servers",
+  keyless: "it has no SSH key, so Dokploy cannot reach it",
+  nodes: "its Swarm is not exactly one ready and active manager node",
+  "node-changed":
+    "its Swarm node is not the one recorded, so its address may now reach another machine",
+};
 
 /** A placement on a remote server. */
 export type ServerPlacement = Extract<DockerApi.Placement, { readonly _tag: "Server" }>;

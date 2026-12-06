@@ -40,6 +40,7 @@ import {
   DatabaseRenameUnsupported,
   DatabaseRepairNeedsDeploy,
   DatabaseReplacementRefused,
+  DatabaseNodeUnverified,
   DatabaseServiceLeft,
   DatabaseStillDeploying,
   DatabaseServiceRemovalUnconfirmed,
@@ -72,7 +73,11 @@ import { checkNukeOrigin } from "./NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./ProjectMarker.ts";
 import { requireFullView } from "./References.ts";
 import { refuseRename } from "./Rename.ts";
-import { serverPlacement, type ServerPlacement } from "./ServerPlacement.ts";
+import {
+  serverPlacement,
+  WorkloadServerUnusable,
+  type ServerPlacement,
+} from "./ServerPlacement.ts";
 import { managedServices } from "./ServiceApplication.ts";
 import {
   beginReconcile,
@@ -403,6 +408,22 @@ const recheckNode = (placement: DockerApi.Placement) =>
   placement._tag === "Server"
     ? Effect.asVoid(serverPlacement(placement.serverId, placement.nodeId))
     : Effect.void;
+
+/**
+ * Fail as {@link DatabaseNodeUnverified} when `check`, a read of the
+ * database's server, fails: before a remove, or after a deploy was sent.
+ */
+const nodeUnverified =
+  (fields: Omit<ConstructorParameters<typeof DatabaseNodeUnverified>[0], "reason">) =>
+  <A, E, R>(check: Effect.Effect<A, E, R>) =>
+    Effect.mapError(
+      check,
+      (error: E) =>
+        new DatabaseNodeUnverified({
+          ...fields,
+          reason: error instanceof WorkloadServerUnusable ? error.reason : ("unread" as const),
+        }),
+    );
 
 /** Where a database must be: its server, `null` for the Dokploy host, environment and organization. */
 interface Where {
@@ -959,7 +980,19 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     );
     // On a server the node read before the send and again here brackets
     // every Docker read that verified the deploy.
-    yield* recheckNode(placement);
+    if (placement._tag === "Server") {
+      yield* recheckNode(placement).pipe(
+        nodeUnverified({
+          engine: kind,
+          databaseId,
+          appName: fresh.appName,
+          serverId: placement.serverId,
+          nodeId: placement.nodeId,
+          ...(deployed.serviceId === undefined ? {} : { serviceId: deployed.serviceId }),
+          phase: "deploy-sent",
+        }),
+      );
+    }
     book = { ...book, serviceId: deployed.serviceId };
   }
 
@@ -1751,7 +1784,28 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         // Its Docker reads go to the server it runs on, which must still be
         // the machine recorded.
         const serverId = output.serverId ?? null;
-        const placement = yield* placementOf(kind, live, serverId, output.nodeId);
+        // A server that cannot be checked fails the destroy naming what it
+        // was about to remove.
+        const unverified =
+          (serviceId: string | undefined) =>
+          <A, E, R>(
+            check: Effect.Effect<A, E, R>,
+          ): Effect.Effect<A, E | DatabaseNodeUnverified, R> =>
+            serverId === null
+              ? check
+              : nodeUnverified({
+                  engine: kind,
+                  databaseId,
+                  appName: live.appName,
+                  serverId,
+                  ...(output.nodeId === undefined ? {} : { nodeId: output.nodeId }),
+                  ...(serviceId === undefined || serviceId === "" ? {} : { serviceId }),
+                  phase: "remove-not-sent",
+                })(check);
+        yield* onServer(kind, live, serverId);
+        const placement = yield* placementOf(kind, live, serverId, output.nodeId).pipe(
+          unverified(output.serviceId),
+        );
         yield* checkDependents(kind, databaseId);
         yield* target.assertDeletable;
         // Dokploy removes the service by name, so the delete goes ahead only
@@ -1775,7 +1829,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         if (last.applicationStatus === "running") {
           return yield* new DatabaseStillDeploying({ engine: kind, databaseId });
         }
-        yield* recheckNode(placement);
+        yield* recheckNode(placement).pipe(unverified(service?.id ?? output.serviceId));
         // Dokploy swallows the errors of every step of a remove, and its
         // answer may be lost, so a fresh read decides.
         yield* DatabaseApi.remove(kind, databaseId).pipe(
