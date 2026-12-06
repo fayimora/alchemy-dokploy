@@ -292,8 +292,17 @@ const fakeInstance = () => {
     "dockerVolume.getVolumes": (_body, url) => {
       const serverId = url.searchParams.get("serverId");
       state.readServers.push(serverId);
-      // The remote test server keeps its witness volume.
-      return ok(listedVolumes(serverId));
+      state.onRead("dockerVolume.getVolumes");
+      // The remote test server keeps its witness volume. Dokploy passes on
+      // `docker volume ls --format '{{json .}}'`, whose labels are text.
+      return ok(
+        listedVolumes(serverId).map((volume) => ({
+          Name: volume.Name,
+          Labels: Object.entries(volume.Labels ?? {})
+            .map(([key, value]) => `${key}=${value}`)
+            .join(","),
+        })),
+      );
     },
     "dockerVolume.getVolumeConfig": (_body, url) => {
       const serverId = url.searchParams.get("serverId");
@@ -1422,6 +1431,54 @@ describe("the cleanup of a recorded Compose", () => {
         expect(fake.count("compose.delete")).toBe(0);
         expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
       }
+    }),
+  );
+
+  it.effect("names the missing witness volume when a Compose's volume listing lacks it", () =>
+    Effect.gen(function* () {
+      for (const namesake of [false, true]) {
+        const fake = fakeInstance();
+        fake.state.witness = false;
+        // A volume of the witness's name without its label is not the witness.
+        fake.state.serverVolumes.set(
+          SERVER,
+          namesake ? [{ Name: WITNESS_VOLUME }] : [{ Name: "other" }],
+        );
+        const { dir, path } = ledgerWith({ ...entry(SERVER), volumes: ["data"], run: "run-1" });
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(run(fake, cleanLedgerFor(path, target, remote))),
+        );
+        yield* advanceUntil(() => fake.count("dockerVolume.getVolumes") > 0, 12);
+        const error = yield* Fiber.join(fiber);
+        expect(error._tag).toBe("LedgerCleanupFailed");
+        expect(error.message).toContain(WITNESS_VOLUME);
+        expect(error.message).toContain("infra/remote-witness.sh");
+        // Read again, each time between two reads of the node, within one deadline.
+        expect(fake.count("dockerVolume.getVolumes")).toBe(6);
+        expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+        expect(readdirSync(dir)).toHaveLength(1);
+      }
+    }),
+  );
+
+  it.effect("names the node, not the witness, when it does not frame a volume listing", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      // Another node answers once the volumes are first listed.
+      fake.state.onRead = (procedure) => {
+        if (procedure === "dockerVolume.getVolumes") fake.state.nodes.set(SERVER, "node-2");
+      };
+      const { dir, path } = ledgerWith({ ...entry(SERVER), volumes: ["data"], run: "run-1" });
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(run(fake, cleanLedgerFor(path, target, remote))),
+      );
+      yield* advanceUntil(() => fake.count("dockerVolume.getVolumes") > 0, 12);
+      const error = yield* Fiber.join(fiber);
+      expect(error._tag).toBe("LedgerCleanupFailed");
+      expect(error.message).toContain("Swarm node node-1");
+      expect(error.message).not.toContain(WITNESS_VOLUME);
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+      expect(readdirSync(dir)).toHaveLength(1);
     }),
   );
 

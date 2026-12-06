@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { unzipFiles } from "alchemy/Util/zip";
-import { Cause, Data, Duration, Effect, Exit, Redacted, Schedule, Schema } from "effect";
+import { Cause, Clock, Data, Duration, Effect, Exit, Redacted, Schedule, Schema } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
@@ -1000,34 +1000,82 @@ const stillTheFixturesDatabase = (path: string, entry: LedgerDatabase) =>
     return true;
   });
 
-const VolumeLine = Schema.Struct({ Name: Schema.String });
+/**
+ * A line of `docker volume ls --format '{{json .}}'` as Dokploy answers it,
+ * with the labels in Docker's text form, `key=value,key=value`, not a map
+ * (`getVolumes` in `P/services/docker-volume.ts:8-18,23-37`, Dokploy
+ * v0.31.4).
+ */
+const VolumeLine = Schema.Struct({
+  Name: Schema.String,
+  Labels: Schema.optional(Schema.NullOr(Schema.String)),
+});
 
 /**
  * The volume `infra/remote-witness.sh` keeps on the remote test server,
- * labelled `alchemy-dokploy.test-witness=true`. A listing of that
- * server's volumes counts as answered only when it shows this one, and no
- * cleanup removes it.
+ * labelled {@link WITNESS_LABEL}`=true`. A listing of that server's
+ * volumes counts as answered only when it shows this one with that label,
+ * and no cleanup removes a volume of this name.
  */
 export const WITNESS_VOLUME = "alchemy-test-volume-witness";
 
+/** The label `infra/remote-witness.sh` gives {@link WITNESS_VOLUME}, with the value `true`. */
+export const WITNESS_LABEL = "alchemy-dokploy.test-witness";
+
+/** The labels of a volume listing's line, from Docker's text form `key=value,key=value`. */
+const listedLabels = (text: string | null | undefined) =>
+  new Map(
+    (text ?? "")
+      .split(",")
+      .filter((pair) => pair !== "")
+      .map((pair) => {
+        const at = pair.indexOf("=");
+        return at < 0 ? ([pair, ""] as const) : ([pair.slice(0, at), pair.slice(at + 1)] as const);
+      }),
+  );
+
+/** Whether a volume listing's line is {@link WITNESS_VOLUME} with its label. */
+const isWitness = (line: typeof VolumeLine.Type) =>
+  line.Name === WITNESS_VOLUME && listedLabels(line.Labels).get(WITNESS_LABEL) === "true";
+
+/** How to bring back the witness volume, for a message. */
+const RESTORE_WITNESS = `If the server can be reached, run infra/remote-witness.sh to restore the witness volume ${WITNESS_VOLUME} there, then run the cleanup again.`;
+
 /**
  * Dokploy listed the Docker volumes of a server without
- * {@link WITNESS_VOLUME}, as it lists none when it cannot reach the server
- * over SSH, so nothing can be concluded from the listing.
+ * {@link WITNESS_VOLUME} carrying {@link WITNESS_LABEL}, as it lists none
+ * when it cannot reach the server over SSH, so nothing can be concluded
+ * from the listing.
  */
 export class RemoteVolumeListEmpty extends Data.TaggedError("RemoteVolumeListEmpty")<{
   readonly serverId: string;
 }> {
   override get message() {
-    return `Dokploy listed the Docker volumes on server ${this.serverId} without the witness volume ${WITNESS_VOLUME}, as it does when it cannot reach the server over SSH, so no volume could be shown gone. If the server may have no volume left, run infra/remote-witness.sh to keep the witness volume there`;
+    return `Dokploy listed the Docker volumes on server ${this.serverId} without the witness volume ${WITNESS_VOLUME} labelled ${WITNESS_LABEL}=true, as it does when it cannot reach the server over SSH, so no volume could be shown gone. ${RESTORE_WITNESS}`;
   }
 }
 
 /**
- * The volumes Docker lists where `placement` says. Dokploy answers `[]`
- * when Docker fails, so an empty list proves nothing, and on a server
- * only a listing that shows {@link WITNESS_VOLUME} counts: another is
- * read again for 10 seconds, then fails with {@link RemoteVolumeListEmpty}.
+ * A listing of a server's volumes did not run between two reads of its
+ * recorded Swarm node within {@link DockerApi.BRACKET_BUDGET}
+ * ({@link DockerApi.bracketed}), so it may come from another machine or
+ * from a server that dropped in between, and nothing can be concluded.
+ */
+export class RemoteVolumeUnproven extends Data.TaggedError("RemoteVolumeUnproven")<{
+  readonly serverId: string;
+  readonly nodeId: string;
+}> {
+  override get message() {
+    return `The volumes on server ${this.serverId} could not be read between two reads of its Swarm node ${this.nodeId}: the server did not answer, or reports another node, so no volume could be shown gone.`;
+  }
+}
+
+/**
+ * The volumes Docker lists where `placement` says, read once. Dokploy
+ * answers `[]` when Docker fails, so an empty list proves nothing, and on
+ * a server only a listing that shows {@link WITNESS_VOLUME} with its label
+ * counts: another fails with {@link RemoteVolumeListEmpty}. Read it again
+ * with {@link untilWitnessed}.
  */
 const volumeNames = (placement: DockerApi.Placement) =>
   Dokploy.dockerVolume.getDockerVolumes({ ...DockerApi.serverField(placement) }).pipe(
@@ -1036,19 +1084,43 @@ const volumeNames = (placement: DockerApi.Placement) =>
       (lines): Effect.Effect<Set<string>, RemoteVolumeListEmpty | "VolumeListEmpty"> => {
         const names = new Set(lines.map((line) => line.Name));
         if (placement._tag === "Server") {
-          return names.has(WITNESS_VOLUME)
+          return lines.some(isWitness)
             ? Effect.succeed(names)
             : Effect.fail(new RemoteVolumeListEmpty({ serverId: placement.serverId }));
         }
         return names.size > 0 ? Effect.succeed(names) : Effect.fail("VolumeListEmpty" as const);
       },
     ),
-    Effect.retry({
-      schedule: Schedule.spaced("2 seconds"),
-      times: 5,
-      while: (error) => error instanceof RemoteVolumeListEmpty,
-    }),
   );
+
+/** How long a cleanup reads a server's volumes again until a listing shows the witness, from its first read. */
+const WITNESS_WITHIN = Duration.seconds(10);
+
+/** How long a cleanup waits between two reads of a server's volumes. */
+const WITNESS_SPACING = Duration.seconds(2);
+
+/**
+ * Run `observe`, a whole observation of a server's volumes with the node
+ * reads around it, again every {@link WITNESS_SPACING} while it fails
+ * with {@link RemoteVolumeListEmpty} or {@link RemoteVolumeUnproven}, until
+ * {@link WITNESS_WITHIN} has passed on the clock since the first. The
+ * last such failure is the result: a missing witness stays apart from a
+ * node that was not shown.
+ */
+const untilWitnessed = <A, E, R>(observe: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(WITNESS_WITHIN);
+    while (true) {
+      const result = yield* Effect.result(observe);
+      if (result._tag === "Success") return result.success;
+      const error = result.failure;
+      const unanswered =
+        error instanceof RemoteVolumeListEmpty || error instanceof RemoteVolumeUnproven;
+      const next = (yield* Clock.currentTimeMillis) + Duration.toMillis(WITNESS_SPACING);
+      if (!unanswered || next > deadline) return yield* Effect.fail(error);
+      yield* Effect.sleep(WITNESS_SPACING);
+    }
+  });
 
 /** Remove the volume `volumeName` where `placement` says, never {@link WITNESS_VOLUME}. */
 const removeVolume = (volumeName: string, placement: DockerApi.Placement) =>
@@ -1098,7 +1170,7 @@ const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement) =>
       }),
       Effect.timeout(SERVICE_GONE_TIMEOUT),
     );
-    if ((yield* volumeNames(placement)).has(entry.volume)) {
+    if ((yield* untilWitnessed(volumeNames(placement))).has(entry.volume)) {
       yield* removeVolume(entry.volume, placement).pipe(
         Effect.retry({
           schedule: Schedule.spaced("1 second"),
@@ -1107,7 +1179,7 @@ const databaseGone = (entry: LedgerDatabase, placement: DockerApi.Placement) =>
         }),
       );
     }
-    if ((yield* volumeNames(placement)).has(entry.volume)) {
+    if ((yield* untilWitnessed(volumeNames(placement))).has(entry.volume)) {
       return yield* Effect.fail("VolumeLeft" as const);
     }
   });
@@ -1376,11 +1448,24 @@ const sameRow = (checked: ComposeApi.ComposeDetail, final: ComposeApi.ComposeDet
   Redacted.value(final.composeFile) === Redacted.value(checked.composeFile) &&
   final.mountCount === checked.mountCount;
 
-/** `reads` on `placement`: between two reads of the recorded node on a server ({@link DockerApi.bracketed}). */
-const onPlacement = <A, E, R>(placement: DockerApi.Placement, reads: Effect.Effect<A, E, R>) =>
+/**
+ * `reads` on `placement`: on a server between two reads of the recorded
+ * node ({@link DockerApi.bracketed}), failing with
+ * {@link RemoteVolumeUnproven} when the node does not frame them.
+ */
+const framedVolumeReads = <A, E, R>(
+  placement: DockerApi.Placement,
+  reads: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | RemoteVolumeUnproven, R | Dokploy.DokployOpContext> =>
   placement._tag === "Server"
-    ? DockerApi.bracketed(placement, reads)
-    : Effect.map(reads, (value): A | undefined => value);
+    ? Effect.flatMap(DockerApi.bracketed(placement, reads), (outcome) =>
+        outcome === undefined
+          ? Effect.fail(
+              new RemoteVolumeUnproven({ serverId: placement.serverId, nodeId: placement.nodeId }),
+            )
+          : Effect.succeed(outcome),
+      )
+    : reads;
 
 const VolumeInspect = Schema.Struct({
   Name: Schema.String,
@@ -1393,16 +1478,19 @@ const VolumeInspect = Schema.Struct({
  * removes it, all between two reads of the recorded node on a server, and
  * removes it only while it carries {@link VOLUME_RUN_LABEL} with the
  * recorded run. A volume of that name without it is another's: it stays,
- * and the cleanup fails keeping the ledger. Docker refuses to remove a
- * volume a container still holds, so an attempt that fails is made again,
+ * and the cleanup fails keeping the ledger. An attempt whose listing
+ * lacks the witness volume, or that the node does not frame, is made again
+ * whole, node reads included, as {@link untilWitnessed} does, and fails
+ * with the last of those causes. Docker refuses to remove a volume a
+ * container still holds, so an attempt whose removal fails is made again,
  * with the same checks, for a minute. A listing read afterwards, on the
- * node, must not show it.
+ * node and in the same way, must not show it.
  */
 const removeVolumes = (path: string, entry: LedgerCompose, placement: DockerApi.Placement) =>
   Effect.forEach(entry.volumes ?? [], (volume) =>
     Effect.gen(function* () {
       const field = DockerApi.serverField(placement);
-      const attempt = onPlacement(
+      const attempt = framedVolumeReads(
         placement,
         Effect.gen(function* () {
           if (!(yield* volumeNames(placement)).has(volume)) return "gone" as const;
@@ -1420,20 +1508,18 @@ const removeVolumes = (path: string, entry: LedgerCompose, placement: DockerApi.
           return "removed" as const;
         }),
       ).pipe(
-        Effect.flatMap(
-          (outcome): Effect.Effect<"gone" | "removed", "VolumeUnproven" | LedgerCleanupRefused> =>
-            outcome === undefined
-              ? Effect.fail("VolumeUnproven" as const)
-              : outcome === "foreign"
-                ? Effect.fail(
-                    new LedgerCleanupRefused({
-                      path,
-                      composeId: entry.composeId,
-                      reason: `made the volume ${volume}, which now lacks the label ${VOLUME_RUN_LABEL} of its run`,
-                    }),
-                  )
-                : Effect.succeed(outcome),
+        Effect.flatMap((outcome): Effect.Effect<"gone" | "removed", LedgerCleanupRefused> =>
+          outcome === "foreign"
+            ? Effect.fail(
+                new LedgerCleanupRefused({
+                  path,
+                  composeId: entry.composeId,
+                  reason: `made the volume ${volume}, which now lacks the label ${VOLUME_RUN_LABEL} of its run`,
+                }),
+              )
+            : Effect.succeed(outcome),
         ),
+        untilWitnessed,
         Effect.retry({
           schedule: Schedule.spaced("1 second"),
           times: 60,
@@ -1441,16 +1527,19 @@ const removeVolumes = (path: string, entry: LedgerCompose, placement: DockerApi.
             !(
               error instanceof LedgerCleanupRefused ||
               error instanceof RemoteVolumeListEmpty ||
+              error instanceof RemoteVolumeUnproven ||
               error === "WitnessVolume"
             ),
         }),
       );
       if ((yield* attempt) === "gone") return;
-      const left = yield* onPlacement(
-        placement,
-        Effect.map(volumeNames(placement), (names) => names.has(volume)),
+      const left = yield* untilWitnessed(
+        framedVolumeReads(
+          placement,
+          volumeNames(placement).pipe(Effect.map((names) => names.has(volume))),
+        ),
       );
-      if (left !== false) return yield* Effect.fail("VolumeLeft" as const);
+      if (left) return yield* Effect.fail("VolumeLeft" as const);
     }),
   );
 
@@ -1692,6 +1781,7 @@ const describeFailure = (error: unknown) =>
   error instanceof RowOnOtherServer ||
   error instanceof RowMoved ||
   error instanceof RemoteVolumeListEmpty ||
+  error instanceof RemoteVolumeUnproven ||
   error instanceof ComposeDeleteRefused ||
   error instanceof RowChanged ||
   error instanceof StillDeploying ||
