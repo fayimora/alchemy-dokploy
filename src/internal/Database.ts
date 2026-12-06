@@ -66,6 +66,7 @@ import {
   type ReplacementReason,
 } from "./DatabaseChecks.ts";
 import {
+  DatabaseDeployFailed,
   databaseRollout,
   placedDatabaseReads,
   runsConfig,
@@ -163,7 +164,10 @@ export interface DatabaseAttributes {
   serviceId?: string;
   /** Set while a reconcile that deploys is part way through. */
   rolloutPending?: boolean;
-  /** Set from the create until the first deploy is sent. */
+  /**
+   * Set from the create until the first deploy is sent, and again when
+   * that deploy was refused before Dokploy touched the service.
+   */
   neverDeployed?: true;
   /** The exact ownership label value. */
   markerValue?: string;
@@ -228,6 +232,19 @@ const findService = Effect.fn(function* (
   }
   return resolved._tag === "Found" ? resolved.service : undefined;
 });
+
+/**
+ * Whether the database may hold data from before: anything but a row this
+ * stack created and has never sent a deploy. An adopted row, or one with
+ * no verified deploy of this stack, may have run before, and a transfer in
+ * the dashboard that fails after it removed the source service and volume
+ * puts the row back on the source (`services/transfer.ts:499-518,545-581`,
+ * v0.31.4). Its gone service is made again only while Docker lists its
+ * data volume, as for one this stack deployed: Docker would create the
+ * volume empty.
+ */
+const mayHoldData = (current: Pick<DatabaseAttributes, "adopted" | "neverDeployed">) =>
+  current.adopted || current.neverDeployed !== true;
 
 /**
  * The image a declared one is compared with when no service runs: what
@@ -641,6 +658,9 @@ const findInterrupted = Effect.fn(function* <Id extends string>(
   }
   return toAttributes(engine, live, {
     ...(intent === undefined ? {} : { nodeId: intent.nodeId }),
+    // The label goes on before any deploy this resource sends, so a row
+    // without it never had one.
+    ...(markerLabel(live.labelsSwarm) === undefined ? { neverDeployed: true as const } : {}),
     markerValue: markerLabel(live.labelsSwarm),
     target: input.stamp,
     adopted: false,
@@ -940,11 +960,12 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     "writes",
     placement,
   );
-  // A deployed database whose service is shown absent runs nothing: a
-  // rollout against its row and volume makes the service again, but only
-  // while Docker lists that volume, since it would create a missing one
-  // empty.
-  const serviceGone = service === undefined && current.rollout !== undefined;
+  // A database that may hold data and whose service is shown absent runs
+  // nothing: a rollout against its row and volume makes the service again,
+  // but only while Docker lists that volume, since it would create a
+  // missing one empty. Only a database this stack created and never
+  // deployed starts on a new volume.
+  const serviceGone = service === undefined && mayHoldData(current);
   if (serviceGone) yield* volumeShown(kind, databaseId, current, placement);
   // Whether something besides the port needs a deploy.
   const deploysOther =
@@ -1137,6 +1158,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
         return yield* new DatabaseConfigChanged({ engine: kind, databaseId });
       }
     });
+    const firstDeploy = book.neverDeployed === true;
     // Once the deploy is sent, state no longer says there was none.
     const sent =
       book.neverDeployed === true
@@ -1167,7 +1189,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
             recordedImage(current),
           );
           if (!sendsPort) yield* checkPublished(port, serviceNow);
-          if (serviceNow === undefined && current.rollout !== undefined) {
+          if (serviceNow === undefined && mayHoldData(current)) {
             yield* volumeShown(kind, databaseId, current, placement);
           }
           const last = yield* guard;
@@ -1186,6 +1208,18 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     }).pipe(
       Effect.tapError((error) =>
         Effect.gen(function* () {
+          // A first deploy that Dokploy refused before it wrote the port,
+          // or whose image pull failed while the service stayed absent,
+          // made no service and no volume, so the database is still one
+          // this stack never deployed.
+          if (
+            firstDeploy &&
+            (error._tag === "Dokploy.DatabaseExternalPortInUse" ||
+              (error instanceof DatabaseDeployFailed && error.reason === "rejected"))
+          ) {
+            book = { ...book, neverDeployed: true };
+            yield* checkpoint(fresh);
+          }
           // A refusal before Dokploy wrote the port leaves nothing to
           // deploy when the port was all that changed.
           if (error._tag === "Dokploy.DatabaseExternalPortInUse" && !deploysOther) {
@@ -1459,6 +1493,44 @@ const volumeShown = Effect.fn(function* (
   });
 });
 
+/**
+ * Before an update is planned for a claimed database that may hold data
+ * (`mayHoldData`), fail with {@link DatabaseVolumeMissing} when its
+ * service is shown absent and the Docker it ran on does not list its data
+ * volume: the deploy would make the service again on an empty one. A
+ * deploy of it that still runs may yet make the service, and a service
+ * that cannot be read, or a server that cannot be checked, cannot tell, so
+ * these leave the decision to the deploy, which waits for a running deploy
+ * and checks again before its first write and right before the send.
+ */
+const planRecovery = Effect.fn(function* (
+  engine: AnyEngine,
+  databaseId: string,
+  output: DatabaseAttributes,
+) {
+  if (output.claimed !== true || !mayHoldData(output)) return;
+  const absentOn = yield* Effect.gen(function* () {
+    const row = yield* findDatabase(engine.engine, databaseId);
+    if (row === undefined || row.applicationStatus === "running") return undefined;
+    const placement =
+      output.serverId === undefined
+        ? DockerApi.LOCAL
+        : yield* serverPlacement(output.serverId, output.nodeId);
+    const resolved = yield* DockerApi.resolveService(
+      {
+        applicationId: databaseId,
+        appName: output.appName,
+        workload: engine.engine,
+        serviceId: output.serviceId,
+        neverDeployed: false,
+      },
+      placement,
+    );
+    return resolved._tag === "Absent" ? placement : undefined;
+  }).pipe(Effect.orElseSucceed(() => undefined));
+  if (absentOn !== undefined) yield* volumeShown(engine.engine, databaseId, output, absentOn);
+});
+
 /** How long destroy waits for a running deploy of the database to end, in seconds. */
 const DEPLOY_SETTLES_WITHIN = 120;
 
@@ -1662,7 +1734,9 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       }
       // The refusals come first: a pending deploy does not skip them.
       if (!isResolved(news)) {
-        return output.rolloutPending === true ? { action: "update" as const } : undefined;
+        if (output.rolloutPending !== true) return undefined;
+        yield* planRecovery(engine, databaseId, output);
+        return { action: "update" as const };
       }
       const desired = yield* checkProps(engine, news);
       if (output.claimed === true) {
@@ -1692,7 +1766,10 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         output.passwordRevision === undefined ||
         plain(desired.password) !== passwordText(olds) ||
         (desired.externalPort !== undefined && desired.externalPort !== output.externalPort);
-      if (declared) return { action: "update" as const };
+      if (declared) {
+        yield* planRecovery(engine, databaseId, output);
+        return { action: "update" as const };
+      }
       // The row and the service as they are now, read here rather than kept
       // from the existence check, which the engine caches across diffs. The
       // env and the password are not compared: a change of them in the

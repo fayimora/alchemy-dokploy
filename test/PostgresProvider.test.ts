@@ -371,8 +371,16 @@ describe("Postgres refusals", () => {
       fake.reset();
       once("postgres.deploy", lostBefore);
       yield* Effect.flip(stack.deploy(declare({ timeout: "1 second" })));
-      expect((yield* recorded(stack))!.attr.rollout).toBeUndefined();
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr.rollout).toBeUndefined();
       const before = fake.writes().length;
+      // A deploy was sent, so the database may hold data: its service is
+      // made only on a volume Docker lists.
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.DatabaseVolumeMissing",
+        dataVolume: attr.dataVolume,
+      });
+      fake.volumesAt(null).add(attr.dataVolume);
       for (const [image, reason] of [
         ["postgres:18.1-alpine", "series"],
         ["postgres:17.4-alpine", "downgrade"],

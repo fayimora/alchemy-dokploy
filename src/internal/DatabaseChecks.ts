@@ -856,10 +856,12 @@ export class DatabaseNukeRefused extends Data.TaggedError("Dokploy.DatabaseNukeR
 }
 
 /**
- * A deployed database's Swarm service is gone, and the Docker it ran on
- * does not list its data volume, so nothing was deployed: Docker creates a
- * named volume a new service mounts when it is missing, and the database
- * would start empty. Dokploy's transfer removes the source service and
+ * The Swarm service of a database that may hold data is gone, and the
+ * Docker it ran on does not list its data volume, so nothing was deployed:
+ * Docker creates a named volume a new service mounts when it is missing,
+ * and the database would start empty. Only a database this stack created
+ * and never sent a deploy may start on a new volume; an adopted one, or
+ * one with no deploy this stack verified, may have run before. Dokploy's transfer removes the source service and
  * volume before its last write, and a failure there restores the row's
  * source placement (`services/transfer.ts:499-518,545-581`, v0.31.4).
  */
@@ -877,7 +879,7 @@ export class DatabaseVolumeMissing extends Data.TaggedError("Dokploy.DatabaseVol
       this.serverId === undefined
         ? "the Dokploy server"
         : `server ${this.serverId}${this.nodeId === undefined ? "" : ` (Swarm node ${this.nodeId})`}`;
-    return `The Swarm service ${this.appName} of ${this.engine} database ${this.databaseId} is gone, and its data volume ${this.dataVolume} could not be found on ${where}, so nothing was deployed: Docker would create the volume empty, and the database would start with no data. An empty volume listing, or one that could not be read, does not show it. Find where the data is, for example on the server a transfer in the dashboard moved it to, and restore the volume on ${where}, then run again.`;
+    return `The Swarm service ${this.appName} of ${this.engine} database ${this.databaseId} is gone, and its data volume ${this.dataVolume} could not be found on ${where}, so nothing was deployed: Docker would create the volume empty, and the database would start with no data. An empty volume listing, or one that could not be read, does not show it. Find where the data is, for example on the server a transfer in the dashboard moved it to, and restore the volume on ${where}, then run again. Only if the database never held data, as after a first deploy that never ran, create the volume empty there by hand with \`docker volume create ${this.dataVolume}\`, then run again.`;
   }
 }
 

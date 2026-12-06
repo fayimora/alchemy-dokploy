@@ -18,7 +18,7 @@ import { Postgres, POSTGRES, PostgresProvider } from "../src/Postgres.ts";
 import { Redis, REDIS, RedisProvider } from "../src/Redis.ts";
 import { appliedThenLost, databaseTest, lostBefore, timed } from "./databaseProvider.ts";
 import { databaseRow } from "./fakeDatabase.ts";
-import { refusal } from "./fakeDokploy.ts";
+import { fixtureReply, refusal } from "./fakeDokploy.ts";
 import { noteTaker, provide, stamp } from "./providerHarness.ts";
 
 // Each engine on a remote server, against a fake Dokploy that answers each
@@ -253,13 +253,34 @@ const remoteHarness = (spec: RemoteEngine) => {
 
 type RemoteHarness = ReturnType<typeof remoteHarness>;
 
+/** Dokploy's answer to a deploy whose image pull failed (`postgres.deploy.bad-image.json`). */
+const pullFailed = (engine: Engine) => {
+  const reply = fixtureReply("databases/postgres.deploy.bad-image");
+  const body = structuredClone(reply.body) as any;
+  body.message = `Error on deploy ${engine}Error: Error response from daemon: manifest unknown`;
+  body.data.path = `${engine}.deploy`;
+  return { ...reply, body };
+};
+
 /**
  * What keeps a database on the data its volume holds, for every engine,
  * Postgres included: the shared code runs the same checks for each.
  */
 const dataSafetyTests = (suite: RemoteHarness) => {
-  const { engine, idField, label, fake, test, declare, fresh, writesSince, seed, once, spec } =
-    suite;
+  const {
+    engine,
+    idField,
+    label,
+    fake,
+    test,
+    declare,
+    fresh,
+    writesSince,
+    seed,
+    once,
+    recorded,
+    spec,
+  } = suite;
   const containerOf = (appName: string) =>
     fake.services.get(appName)!.inspect.Spec.TaskTemplate.ContainerSpec;
   // Docker keeps a volume mount's subdirectory in the service spec, and
@@ -269,6 +290,109 @@ const dataSafetyTests = (suite: RemoteHarness) => {
     Object.assign(containerOf(appName).Mounts[0], { VolumeOptions: { Subpath: "database" } });
 
   describe(`${label} on a remote server, its data on its volume`, () => {
+    const missingOn = (dataVolume: string) => ({
+      _tag: "Dokploy.DatabaseVolumeMissing",
+      engine,
+      dataVolume,
+      serverId: SERVER,
+      nodeId: NODE,
+    });
+
+    // An adopted database may have run before, as after a transfer in the
+    // dashboard that removed the source service and volume and then put
+    // the row back, so its service is made again only on a listed volume.
+    test.provider(
+      "deploys an adopted database whose service is gone only while the server lists its volume",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const row = seed("dbx");
+          fake.services.delete(row.appName);
+          fake.volumesAt(SERVER).delete(`${row.appName}-data`);
+          const declaration = declare({ [idField]: "dbx" }).pipe(adopt(true));
+          const claimed = yield* stack.deploy(declaration);
+          expect(claimed.rollout).toBeUndefined();
+          const count = fake.writes().length;
+          const missing = missingOn(claimed.dataVolume);
+          expect(yield* Effect.flip(stack.plan(declaration))).toMatchObject(missing);
+          expect(yield* Effect.flip(timed(stack.deploy(declaration)))).toMatchObject(missing);
+          expect(writesSince(count)).toEqual([]);
+          fake.volumesAt(SERVER).add(claimed.dataVolume);
+          const db = yield* timed(stack.deploy(declaration));
+          expect(db.rollout).toMatchObject({ image: spec.props.image });
+          expect(fake.services.get(db.appName)!.serverId).toBe(SERVER);
+        }),
+    );
+
+    // The reconcile and the read right before the send each check again.
+    test.provider(
+      "deploys an adopted database nothing once its volume is gone before the send",
+      (stack) =>
+        Effect.gen(function* () {
+          for (const [gone, checked] of [
+            [1, 2],
+            [2, 3],
+          ] as const) {
+            fresh();
+            const row = seed("dbx");
+            fake.services.delete(row.appName);
+            const declaration = declare({ [idField]: "dbx" }).pipe(adopt(true));
+            const claimed = yield* stack.deploy(declaration);
+            // The plan sees the volume, then the reconcile, unless it is
+            // gone after the listing numbered `gone`.
+            let listings = 0;
+            fake.intercepts["dockerVolume.getVolumes"] = (_body, _url, real) => {
+              const answer = real();
+              if (++listings === gone) fake.volumesAt(SERVER).delete(claimed.dataVolume);
+              return answer;
+            };
+            const count = fake.writes().length;
+            expect(yield* Effect.flip(timed(stack.deploy(declaration)))).toMatchObject(
+              missingOn(claimed.dataVolume),
+            );
+            expect(listings).toBe(checked);
+            // At most the stop-first rollback order went out; nothing was deployed.
+            expect(writesSince(count).filter((write) => write !== `${engine}.update`)).toEqual([]);
+            delete fake.intercepts["dockerVolume.getVolumes"];
+            yield* stack.destroy();
+          }
+        }),
+    );
+
+    test.provider(
+      "plans no change of a deployed database whose service and volume are gone",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          const db = yield* stack.deploy(declare());
+          fake.services.delete(db.appName);
+          fake.volumesAt(SERVER).delete(db.dataVolume);
+          const declaration = declare({ image: spec.upgrade });
+          const missing = missingOn(db.dataVolume);
+          expect(yield* Effect.flip(stack.plan(declaration))).toMatchObject(missing);
+          const count = fake.writes().length;
+          expect(yield* Effect.flip(timed(stack.deploy(declaration)))).toMatchObject(missing);
+          expect(writesSince(count)).toEqual([]);
+        }),
+    );
+
+    // A pull that failed left no service and no volume, so a database this
+    // stack created is still one it never deployed.
+    test.provider("deploys a new database on a new volume after its first pull failed", (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        once(`${engine}.deploy`, () => pullFailed(engine));
+        expect(yield* Effect.flip(timed(stack.deploy(declare())))).toMatchObject({
+          _tag: "Dokploy.DatabaseDeployFailed",
+          reason: "rejected",
+        });
+        expect((yield* recorded(stack))!.attr.neverDeployed).toBe(true);
+        const db = yield* timed(stack.deploy(declare()));
+        expect(db.rollout).toMatchObject({ image: spec.props.image });
+        expect(fake.volumesAt(SERVER).has(db.dataVolume)).toBe(true);
+      }),
+    );
+
     // Only an engine that keeps its data in its working directory, Redis,
     // is held to one.
     if (engine !== "redis") {
