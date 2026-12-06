@@ -141,8 +141,9 @@ const ForceUpdate = Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed
 // and Redis's password on its command line under `ContainerSpec.Args`.
 // The service's are decoded straight into `Redacted`; the task schema never
 // names them, so they are dropped while decoding. Every inspection is
-// narrowed inside the call's span (`queryNarrowed`), so no span ends with
-// the inspection itself.
+// narrowed inside the call's span (`queryNarrowed`), which ends with the
+// narrowed value redacted, so no span ends with any part of the inspection:
+// a health check command, labels and settings are free text too.
 
 // Docker leaves out a limit that is not set.
 const Resources = Schema.optional(

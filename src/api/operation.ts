@@ -1,5 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Effect, LogLevel, References, Schema, SchemaGetter, SchemaIssue } from "effect";
+import { Effect, LogLevel, Redacted, References, Schema, SchemaGetter, SchemaIssue } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -231,15 +231,28 @@ export const mutation =
 /**
  * Finish a read as {@link query} does, then pass the decoded answer to
  * `narrow` inside the operation's span. A span keeps the value it ended
- * with, so an answer that holds secrets, such as a Docker inspection with
- * its env, is narrowed here and the span ends with the narrowed value alone.
+ * with, and an exporter may send it, so the span ends with the narrowed
+ * value wrapped in `Redacted`, and the caller receives it unwrapped once
+ * the span has ended. Even narrowed, an answer such as a Docker service
+ * inspection keeps free text that may hold secrets: a health check
+ * command, labels, settings.
  */
-export const queryNarrowed = <A, B, E2, Rules extends ReadonlyArray<ErrorRule<any>>>(
-  operation: string,
-  schema: Schema.Decoder<A>,
-  narrow: (decoded: A) => Effect.Effect<B, E2>,
-  ...rules: Rules
-) => finishNarrowed<A, B, RuleError<Rules>, E2>(operation, schema, narrow, rules);
+export const queryNarrowed =
+  <A, B, E2, Rules extends ReadonlyArray<ErrorRule<any>>>(
+    operation: string,
+    schema: Schema.Decoder<A>,
+    narrow: (decoded: A) => Effect.Effect<B, E2>,
+    ...rules: Rules
+  ) =>
+  <F extends SdkFailure, R>(
+    self: Effect.Effect<unknown, F, R>,
+  ): Effect.Effect<B, RuleError<Rules> | E2 | ApiError, R | HttpClient.HttpClient> =>
+    finishNarrowed<A, Redacted.Redacted<B>, RuleError<Rules>, E2>(
+      operation,
+      schema,
+      (decoded) => Effect.map(narrow(decoded), (value) => Redacted.make(value)),
+      rules,
+    )(self).pipe(Effect.map(Redacted.value));
 
 /**
  * Any answer, decoded to `undefined`, for a write whose answer the provider

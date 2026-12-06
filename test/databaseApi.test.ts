@@ -763,6 +763,40 @@ describe("secrets in logs and spans", () => {
   );
 });
 
+describe("secrets in Docker inspection spans", () => {
+  // A health check that logs in carries the password on its command line,
+  // which no decoding can tell from any other word of it.
+  it.effect.each(DatabaseApi.ENGINES)(
+    "ends no %s service inspection span with an authenticated health check",
+    (engine) =>
+      Effect.gen(function* () {
+        const DockerApi = yield* Effect.promise(() => import("../src/api/docker.ts"));
+        const traced = recordingTracer();
+        const inspection = withBody(fixture(`docker.getConfig.${engine}`), (body) => {
+          body.Spec.Name = "db-name";
+          const container = body.Spec.TaskTemplate.ContainerSpec;
+          container.Labels = { [DockerApi.OWNER_LABEL]: "db-id" };
+          container.Healthcheck = { Test: ["CMD", "ping", `--password=${CANARY}`] };
+        });
+        const resolved = yield* DockerApi.resolveService(
+          { applicationId: "db-id", appName: "db-name", workload: engine, neverDeployed: false },
+          DockerApi.onServer("srv-1", "node-1"),
+        ).pipe(
+          Effect.withTracer(traced.tracer),
+          Effect.provide(fakeDokploy({ "docker.getConfig": inspection }).layer),
+        );
+        // The caller still reads the whole service.
+        expect(resolved._tag === "Found" && resolved.service.settings.healthCheck).toEqual({
+          Test: ["CMD", "ping", `--password=${CANARY}`],
+        });
+        const ended = traced.spans.filter((span) => span.name === "Dokploy.docker.getConfig");
+        expect(ended).toHaveLength(1);
+        expect(ended[0]!.status._tag).toBe("Ended");
+        expect(exportedWithValue(ended[0]!)).not.toContain(CANARY);
+      }),
+  );
+});
+
 describe("recorded refusals", () => {
   it.effect.each([
     "postgres.one.not-found",
