@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Clock, Duration, Effect, Exit, Fiber } from "effect";
+import { Clock, Duration, Effect, Exit, Fiber, Option } from "effect";
 import { TestClock } from "effect/testing";
 import type { DeploymentRow, QueueJob } from "../src/api/deployment.ts";
 import * as DockerApi from "../src/api/docker.ts";
@@ -608,7 +608,24 @@ interface Frame {
   readonly containers?: ReadonlyArray<Container | { readonly id: string; readonly missing: true }>;
   /** Every container on the server. */
   readonly server?: ReadonlyArray<ProjectContainer>;
+  /**
+   * How containers of `server` that `containers` does not hold inspect;
+   * any other one of `server` inspects with no label.
+   */
+  readonly others?: ReadonlyArray<Container | { readonly id: string; readonly missing: true }>;
 }
+
+/** A container with no label, as another workload's inspects. */
+const stranger = (containerId: string): Container => ({
+  id: containerId.padEnd(64, "0"),
+  createdAt: STARTED,
+  status: "running",
+  exitCode: 0,
+  health: undefined,
+  restartCount: 0,
+  mounts: [],
+  labels: {},
+});
 
 const line = (id: string): ProjectContainer => ({
   containerId: id.slice(0, 12),
@@ -639,8 +656,12 @@ const scripted = (world: (title: string | undefined, sentAt: number | undefined)
     serverContainers: () => Effect.map(frame("server"), (f) => f.server ?? []),
     inspect: (containerId) =>
       Effect.map(frame("inspect"), (f) => {
-        const found = (f.containers ?? []).find((item) => item.id.startsWith(containerId));
-        return found === undefined || "missing" in found ? undefined : found;
+        const found = [...(f.containers ?? []), ...(f.others ?? [])].find((item) =>
+          item.id.startsWith(containerId),
+        );
+        if (found !== undefined) return "missing" in found ? undefined : found;
+        const listed = (f.server ?? []).some((item) => item.containerId === containerId);
+        return listed ? stranger(containerId) : undefined;
       }),
     send: (input) =>
       Effect.map(now, (at) => {
@@ -739,26 +760,39 @@ describe("projectInventory", () => {
       }),
   );
 
-  it.effect("refuses an empty project listing when a container is named after the project", () =>
-    Effect.gen(function* () {
-      // The listing after the probe's corrected deploy holds its project's web container.
-      const after = yield* against(
-        "docker.getContainersByAppNameMatch",
-        fixtureReply("compose/absence/docker.getContainersByAppNameMatch.all-absence-retry"),
-        DockerApi.serverContainers(DockerApi.LOCAL),
-      );
-      const server = [...(yield* serverAfterFailure), ...after];
-      const error = yield* Effect.flip(
-        projectInventory(scripted(() => ({ server })).reads, {
-          composeId: "compose-1",
-          appName: "alchemy-test-compose-absence-wajnpx",
-          marker: MARKER,
-          neverDeployed: false,
-          withheld: "deploy",
-        }),
-      );
-      expect(error).toMatchObject({ reason: "absence-unproven", containerIds: ["d7d06147e93a"] });
-    }),
+  it.effect(
+    "finds the project by its label in the listing of every container, whatever the names",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* serverAfterFailure;
+        const input = { ...identity(MAIN), neverDeployed: false, withheld: "delete" as const };
+        // The filter answered no container, as a failed one does. A container
+        // with a name of its own carries the project's label.
+        const id = "c0ffee000001".padEnd(64, "1");
+        const listed = [
+          ...server,
+          { containerId: id.slice(0, 12), name: "debug", state: "running" },
+        ];
+        const inventory = (others: Frame["others"]) =>
+          projectInventory(scripted(() => ({ server: listed, others })).reads, input);
+        const foreign = yield* web({ labels: { "run.alchemy.owner": "other" }, body: { Id: id } });
+        expect(yield* Effect.flip(inventory([foreign]))).toMatchObject({
+          reason: "foreign",
+          containerIds: [id.slice(0, 12)],
+        });
+        const own = yield* web({ body: { Id: id } });
+        expect(yield* inventory([own])).toEqual([own]);
+        expect(yield* Effect.flip(inventory([{ id, missing: true }]))).toMatchObject({
+          reason: "unreadable",
+          containerIds: [id.slice(0, 12)],
+        });
+        // One with another project's label is not in it.
+        const other = yield* web({
+          labels: { "com.docker.compose.project": "another-project" },
+          body: { Id: id },
+        });
+        expect(yield* inventory([other])).toEqual([]);
+      }),
   );
 
   it.effect(
@@ -779,7 +813,7 @@ describe("projectInventory", () => {
         const script = scripted(() => ({ server: traefik }));
         expect(yield* projectInventory(onServer(script), input)).toEqual([]);
         // A Compose never deployed by this resource is still read there.
-        expect(script.calls).toEqual(["containers", "server"]);
+        expect(script.calls).toEqual(["containers", "server", "inspect"]);
         proven = false;
         const unproven = yield* Effect.flip(projectInventory(onServer(script), input));
         expect(unproven).toMatchObject({
@@ -797,6 +831,32 @@ describe("projectInventory", () => {
         );
         expect(error).toMatchObject({ reason: "absence-unproven" });
       }),
+  );
+
+  it.effect("inspects a server's containers a few at a time within its node's bracket", () =>
+    Effect.gen(function* () {
+      const traefik = { containerId: "7a7a7a7a7a7a", name: "dokploy-traefik", state: "running" };
+      const server = [
+        traefik,
+        ...Array.from({ length: 20 }, (_, index) => line(`${index}`.padStart(12, "0"))),
+      ];
+      const script = scripted(() => ({ server }));
+      // Each inspection takes a second, and the bracket ends after ten.
+      const reads: ComposeReads = {
+        ...script.reads,
+        inspect: (containerId, appName) =>
+          Effect.andThen(Effect.sleep("1 second"), script.reads.inspect(containerId, appName)),
+        bracket: (effect) =>
+          Effect.map(Effect.timeoutOption(effect, "10 seconds"), Option.getOrUndefined),
+        witnessed: (listing) => listing.some((item) => item.name === "dokploy-traefik"),
+      };
+      const fiber = yield* Effect.forkChild(
+        projectInventory(reads, { ...identity(MAIN), neverDeployed: false, withheld: "delete" }),
+      );
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Fiber.join(fiber)).toEqual([]);
+      expect(script.calls.filter((call) => call === "inspect")).toHaveLength(server.length);
+    }),
   );
 
   it.effect("refuses a container listed and then not found", () =>
@@ -876,7 +936,9 @@ describe("rolloutCompose", () => {
       const exit = yield* run(retry.reads, { neverDeployed: false });
       expect(exit).toMatchObject({ _tag: "Success", value: { deploymentId: "d1" } });
       expect(retry.sends).toHaveLength(1);
-      expect(retry.calls.slice(0, 7)).toEqual([
+      // Each container of the server is inspected for the project's label before the send.
+      const calls = retry.calls.slice(0, retry.calls.indexOf("send") + 1);
+      expect(calls.filter((call) => call !== "inspect")).toEqual([
         "rows",
         "queue",
         "rows",
@@ -885,6 +947,7 @@ describe("rolloutCompose", () => {
         "server",
         "send",
       ]);
+      expect(calls.filter((call) => call === "inspect")).toHaveLength(server.length);
     }),
   );
 

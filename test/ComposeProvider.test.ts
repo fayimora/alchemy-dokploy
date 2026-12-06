@@ -1283,12 +1283,85 @@ describe("Compose on a remote server", () => {
       yield* stack.destroy();
     }),
   );
+
+  it.effect(
+    "deletes nothing while a failed filter leaves out a foreign container of the project",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        const output = attributes({ serverId: SERVER, nodeId: NODE });
+        const row = composeRow({
+          composeId: "cmp1",
+          appName: output.appName,
+          description: output.markerValue!,
+          serverId: SERVER,
+          composeFile: "services:\n  web:\n    image: traefik/whoami:v1.11\n",
+        });
+        fake.rows.set("cmp1", row);
+        fake.up(row, "earlier");
+        // Someone else's container in the project, with a name of its own.
+        const [foreign] = fake.project(row);
+        foreign!.name = "debug";
+        foreign!.labels["run.alchemy.owner"] = "someone-else";
+        // The project's filter fails, and Dokploy answers no container.
+        once("docker.getContainersByAppNameMatch", () => ok([]));
+        const error = yield* Effect.flip(deleteHook(output));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ComposeContainersUnverifiable",
+          reason: "foreign",
+          withheld: "delete",
+          containerIds: [foreign!.id.slice(0, 12)],
+        });
+        expect(fake.writes()).toEqual([]);
+        expect(fake.containers.has(foreign!.id)).toBe(true);
+      }),
+  );
+
+  test.provider("deploys nothing while a failed filter leaves out a foreign container", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const single = "services:\n  web:\n    image: traefik/whoami:v1.11\n";
+      yield* stack.deploy(remote({ composeFile: single }));
+      const foreign = containerOf("web");
+      foreign.name = "debug";
+      foreign.labels["run.alchemy.owner"] = "someone-else";
+      once("docker.getContainersByAppNameMatch", () => ok([]));
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(
+        stack.deploy(remote({ composeFile: single.replace("v1.11", "v1.10") })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ComposeContainersUnverifiable",
+        reason: "foreign",
+        withheld: "deploy",
+        containerIds: [foreign.id.slice(0, 12)],
+      });
+      expect(fake.writes().slice(before)).toEqual([]);
+      fake.containers.clear();
+    }),
+  );
 });
 
 // Hooks called directly, for what the engine's own runs cannot show in a
 // unit test: the nuke listing and lookup.
 
 const hooks = providerOf<Compose>("Dokploy.Compose");
+
+/** The delete hook of a managed destroy of `output`, with `change` applied to its arguments. */
+const deleteHook = (output: ComposeAttributes, change: Record<string, unknown> = {}) =>
+  Effect.flatMap(hooks, (provider) =>
+    provider.delete({
+      id: "Res",
+      fqn: "Res",
+      instanceId: "instance",
+      output,
+      session: noteTaker().session,
+      bindings: [],
+      ...change,
+    } as never),
+  ).pipe(provide(fake));
 
 const attributes = (change: Partial<ComposeAttributes> = {}): ComposeAttributes => ({
   composeId: "cmp1",

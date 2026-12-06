@@ -592,7 +592,24 @@ export const fakeCompose = (routes: Record<string, Route> = {}) => {
         (item) => item.id.startsWith(asked) && item.serverId === serverId,
       );
       if (!reachable(serverId)) return EMPTY;
-      if (container === undefined || state.dockerFails) return ok({});
+      if (state.dockerFails) return ok({});
+      // Dokploy's own containers, which every listing of the whole server holds.
+      const own = serverId === null ? DOKPLOY_CONTAINER : TRAEFIK_CONTAINER;
+      if (
+        container === undefined &&
+        own.containerId.startsWith(asked) &&
+        (serverId === null || servers.get(serverId)!.traefik)
+      ) {
+        return ok({
+          Id: own.containerId.padEnd(64, "0"),
+          Created: TIME,
+          State: { Status: "running", ExitCode: 0 },
+          RestartCount: 0,
+          Mounts: [],
+          Config: { Labels: {} },
+        });
+      }
+      if (container === undefined) return ok({});
       return ok({
         Id: container.id,
         Created: TIME,
