@@ -1567,6 +1567,43 @@ describe("Compose on a remote server", () => {
     }),
   );
 
+  test.provider("makes a refused remote replacement on no other server or the panel", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      fake.addServer("srv-other");
+      const retained = (change: Partial<ComposeProps>) =>
+        declare({ composeFile: single, ...change }).pipe(RemovalPolicy.retain());
+      const first = yield* stack.deploy(retained({ serverId: SERVER }));
+      fake.rows.delete(first.composeId);
+      const left = fake.project(first).map((container) => container.id);
+      const refused = yield* Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(stack.deploy(retained({ serverId: SERVER }))),
+        );
+        for (let second = 0; second < 60 && fiber.pollUnsafe() === undefined; second++) {
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("1 second");
+        }
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(TestClock.layer()));
+      expect(refused).toMatchObject({ _tag: "Dokploy.ComposeContainersLeft" });
+      // The retry resumes the replacement with its own props.
+      for (const serverId of [undefined, "srv-other"]) {
+        const error = yield* Effect.flip(stack.deploy(retained({ serverId })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ComposeReplacementRefused",
+          composeId: first.composeId,
+          reason: "server",
+        });
+      }
+      expect(fake.count("compose.create")).toBe(1);
+      expect(fake.count("compose.deploy")).toBe(1);
+      expect(fake.project(first).map((container) => container.id)).toEqual(left);
+      fake.containers.clear();
+    }),
+  );
+
   test.provider("plans no replacement once the server reports another node", (stack) =>
     Effect.gen(function* () {
       fake.reset();

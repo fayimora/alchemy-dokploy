@@ -2167,6 +2167,20 @@ export const ComposeProvider = () =>
           intent: yield* recordedIntent(fqn, instanceId),
         }));
       if (current === undefined) {
+        // An earlier generation that ran on a server is replaced only on
+        // that server. The engine resumes a replacement with the props of
+        // the retry, so one declared without `serverId`, or with another,
+        // after a refusal below would otherwise be made elsewhere while the
+        // old project may still run (`remote/main/compose.delete.ssh-cut.json`).
+        const generations = yield* replacedGenerations(fqn);
+        for (const old of generations) {
+          if (news.serverId !== old.serverId) {
+            return yield* new ComposeReplacementRefused({
+              composeId: old.composeId,
+              reason: "server",
+            });
+          }
+        }
         const placement =
           news.serverId === undefined
             ? DockerApi.LOCAL
@@ -2202,23 +2216,29 @@ export const ComposeProvider = () =>
               withheld: "create",
             });
           }
-          // A replacement is made only once each earlier generation's project
-          // is shown gone where state recorded it. The old generation's
-          // delete shows that too, but the engine skips it for a retained
-          // resource, and Dokploy may have dropped the row and left the
-          // project running (`remote/main/compose.delete.ssh-cut.json`).
-          for (const old of yield* replacedGenerations(fqn)) {
-            if (old.nodeId !== undefined && old.nodeId !== intent.nodeId) {
-              return yield* new ComposeNodeChanged({
-                composeId: old.composeId,
-                serverId: intent.serverId,
-                recordedNodeId: old.nodeId,
-                nodeId: intent.nodeId,
-                withheld: "create",
-              });
-            }
-            yield* awaitContainersGone(old, yield* recordedPlacement(old));
+        }
+        // A replacement is made only once each earlier generation's project
+        // is shown gone where state recorded it. The old generation's
+        // delete shows that too, but the engine skips it for a retained
+        // resource, and Dokploy may have dropped the row and left the
+        // project running (`remote/main/compose.delete.ssh-cut.json`).
+        for (const old of generations) {
+          if (
+            placement._tag === "Server" &&
+            old.nodeId !== undefined &&
+            old.nodeId !== placement.nodeId
+          ) {
+            return yield* new ComposeNodeChanged({
+              composeId: old.composeId,
+              serverId: placement.serverId,
+              recordedNodeId: old.nodeId,
+              nodeId: placement.nodeId,
+              withheld: "create",
+            });
           }
+          yield* awaitContainersGone(old, yield* recordedPlacement(old));
+        }
+        if (intent !== undefined) {
           // An earlier attempt whose create found no row made nothing, so
           // its intent gives way to this one, on the machine the server
           // names now.
