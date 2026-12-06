@@ -1976,6 +1976,13 @@ export const ComposeProvider = () =>
           reason: "server",
         });
       }
+      // A file Dokploy would deploy otherwise than written fails before any
+      // read of the Compose or its server.
+      const desired = isResolved(news) ? yield* checkProps(news) : undefined;
+      const file = (news as Partial<ComposeProps>).composeFile;
+      const model =
+        desired?.model ??
+        (file !== undefined && isResolved(file) ? yield* parseComposeFile(file) : undefined);
       const exists = yield* composeExists(
         output.target,
         output.composeId,
@@ -1996,17 +2003,15 @@ export const ComposeProvider = () =>
       }
       // A rollout the volume backups refuse fails here, before the engine
       // records the Compose as updating, and again right before the write.
-      if (isResolved(news)) {
-        const desired = yield* checkProps(news);
+      if (desired !== undefined && isResolved(news)) {
         if (output.rolloutPending !== true && !(yield* drifted(output, olds, news, desired))) {
           return undefined;
         }
         yield* checkVolumeBackups(output.composeId, output.appName, desired.model);
         return { action: "update" as const };
       }
-      const file = (news as Partial<ComposeProps>).composeFile;
-      if (file !== undefined && isResolved(file)) {
-        yield* checkVolumeBackups(output.composeId, output.appName, yield* parseComposeFile(file));
+      if (model !== undefined) {
+        yield* checkVolumeBackups(output.composeId, output.appName, model);
       }
       return output.rolloutPending === true ? { action: "update" as const } : undefined;
     }),

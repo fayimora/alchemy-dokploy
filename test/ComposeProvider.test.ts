@@ -1484,6 +1484,28 @@ describe("Compose on a remote server", () => {
     }),
   );
 
+  test.provider(
+    "refuses a file it cannot deploy as written before reading an existing row",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        yield* stack.deploy(remote({ composeFile: single }));
+        const composeFile = file().replace("data: {}", 'data: {name: "${STORE_VOLUME}"}');
+        const nodes = fake.count("cluster.getNodes");
+        const rows = fake.count("compose.one");
+        const writes = fake.writes().length;
+        expect(yield* Effect.flip(stack.deploy(remote({ composeFile })))).toMatchObject({
+          _tag: "Dokploy.ComposeFileInvalid",
+          reason: "volume-name-interpolated",
+        });
+        expect(fake.count("cluster.getNodes")).toBe(nodes);
+        expect(fake.count("compose.one")).toBe(rows);
+        expect(fake.writes().length).toBe(writes);
+        fake.containers.clear();
+      }),
+  );
+
   test.provider("sends nothing for a volume whose Docker name only the env would give", (stack) =>
     Effect.gen(function* () {
       fake.reset();
