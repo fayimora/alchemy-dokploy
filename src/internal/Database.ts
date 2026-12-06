@@ -1212,10 +1212,12 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     // Whether Dokploy refused the send itself at its permission check,
     // which each engine's deploy and `saveExternalPort` run before they
     // write or deploy anything (`routers/postgres.ts:197-229,255-270`,
-    // v0.31.4, and each engine's router). Only its own JSON error of the
-    // procedure reads as one; a gateway's page fails as an answer that
-    // never arrived (`onlyDokployDenials`).
-    let sendForbidden = false;
+    // v0.31.4, and each engine's router). Its permission and access checks
+    // refuse with 401 (`services/permission.ts:115-137,349-365`), and a 403
+    // is read the same way. Only its own JSON error of the procedure reads
+    // as either; a gateway's page fails as an answer that never arrived
+    // (`onlyDokployDenials`).
+    let sendDenied = false;
     const sending = (
       sendsPort
         ? DatabaseApi.saveExternalPort(kind, databaseId, port)
@@ -1223,7 +1225,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     ).pipe(
       Effect.tapError((error) =>
         Effect.sync(() => {
-          sendForbidden = error._tag === "Dokploy.RequestFailed" && error.reason === "Forbidden";
+          sendDenied =
+            error._tag === "Dokploy.RequestFailed" &&
+            (error.reason === "Forbidden" || error.reason === "Unauthorized");
         }),
       ),
     );
@@ -1280,7 +1284,7 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
           // made both.
           if (
             firstDeploy &&
-            (sendForbidden ||
+            (sendDenied ||
               error._tag === "Dokploy.DatabaseExternalPortInUse" ||
               (error instanceof DatabaseDeployFailed && error.reason === "rejected")) &&
             (yield* notDeploying(kind, databaseId)) &&

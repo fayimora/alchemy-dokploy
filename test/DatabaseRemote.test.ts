@@ -278,6 +278,19 @@ const pullFailed = (engine: Engine) => {
   return { ...reply, body };
 };
 
+/**
+ * Dokploy's refusal of a member whose role lacks the permission, at the
+ * check each procedure runs first (`services/permission.ts:115-137`, v0.31.4).
+ */
+const unauthorized = (procedure: string) => ({
+  status: 401,
+  body: {
+    message: "Permission denied",
+    code: "UNAUTHORIZED",
+    data: { code: "UNAUTHORIZED", httpStatus: 401, path: procedure },
+  },
+});
+
 /** Dokploy's refusal at its permission check, which each procedure runs first. */
 const forbidden = (procedure: string) => ({
   status: 403,
@@ -509,6 +522,32 @@ const dataSafetyTests = (suite: RemoteHarness) => {
           const db = yield* timed(stack.deploy(declare()));
           expect(fake.count(`${engine}.deploy`)).toBe(count + 1);
           expect(db.rollout).toMatchObject({ image: spec.props.image });
+        }),
+    );
+
+    // A member may create and change the database, and still lack the
+    // permission to deploy it.
+    test.provider(
+      "deploys a new database on a new volume after its first deploy was not permitted",
+      (stack) =>
+        Effect.gen(function* () {
+          for (const serverId of [SERVER, undefined]) {
+            fresh();
+            const declaration = declare({ serverId });
+            const procedure = `${engine}.deploy`;
+            once(procedure, () => unauthorized(procedure));
+            expect(yield* Effect.flip(timed(stack.deploy(declaration)))).toMatchObject({
+              _tag: "Dokploy.RequestFailed",
+              reason: "Unauthorized",
+            });
+            expect(fake.services.size).toBe(0);
+            expect((yield* recorded(stack))!.attr.neverDeployed).toBe(true);
+            const sends = fake.count(procedure);
+            const db = yield* timed(stack.deploy(declaration));
+            expect(fake.count(procedure)).toBe(sends + 1);
+            expect(db.rollout).toMatchObject({ image: spec.props.image });
+            yield* timed(stack.destroy());
+          }
         }),
     );
 
