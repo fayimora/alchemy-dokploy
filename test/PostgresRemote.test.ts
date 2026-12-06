@@ -1437,6 +1437,50 @@ describe("Postgres on a remote server", () => {
       }),
   );
 
+  // Dokploy answers a dashboard change once the service is updated, while
+  // a task of the version before may still publish the old port.
+  test.provider("adopts nothing while the service still rolls out", (stack) =>
+    Effect.gen(function* () {
+      for (const serverId of [SERVER, undefined]) {
+        fresh();
+        const row = pgRow({
+          postgresId: "pgx",
+          appName: "lagging-db",
+          databasePassword: PASSWORD,
+          serverId: serverId ?? null,
+          externalPort: 33082,
+        });
+        fake.rows.set("pgx", row);
+        fake.deploy(row);
+        row.externalPort = null;
+        fake.deploy(row);
+        const updating = fake.services.get(row.appName)!;
+        updating.inspect.UpdateStatus = { State: "updating" };
+        updating.tasks[0]!.state = "stopping";
+        updating.tasks[1]!.state = "preparing";
+        const spec = declare({ postgresId: "pgx", serverId, externalPort: null }).pipe(adopt(true));
+        const error = yield* Effect.flip(stack.deploy(spec));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DatabaseServiceRollingOut",
+          databaseId: "pgx",
+          appName: "lagging-db",
+          ...(serverId === undefined ? {} : { serverId }),
+        });
+        expect(error.message).toContain("Run again once the service settles");
+        expect(fake.writes()).toEqual([]);
+        expect(markerOf(row)).toBeUndefined();
+        // Settled, it is adopted with the port the spec publishes.
+        updating.inspect.UpdateStatus = { State: "completed" };
+        updating.tasks[0]!.state = "shutdown";
+        updating.tasks[1]!.state = "running";
+        const db = yield* stack.deploy(spec);
+        expect(db.externalPort).toBeNull();
+        expect(db.rollout).toMatchObject({ externalPort: null });
+        yield* stack.destroy();
+      }
+    }),
+  );
+
   test.provider("adopts a database on the server it is declared on", (stack) =>
     Effect.gen(function* () {
       fresh();
@@ -1659,6 +1703,28 @@ describe("Postgres on a remote server, read", () => {
           const live = (yield* read(db)) as PostgresAttributes;
           expect(live.serviceId).toBeUndefined();
           expect(live.externalPort).toBeNull();
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
+  // Dokploy answers once the service is updated, not once its tasks are.
+  test.provider(
+    "keeps the last verified port while the service still rolls out a dashboard change",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const db = yield* stack.deploy(declare({ serverId, externalPort: 33082 }));
+          const row = fake.rows.get(db.postgresId)!;
+          row.externalPort = null;
+          fake.deploy(row);
+          fake.startLater(db.appName);
+          expect(((yield* read(db)) as PostgresAttributes).externalPort).toBe(33082);
+          // Settled, the spec shows what runs.
+          fake.deploy(row);
+          expect(((yield* read(db)) as PostgresAttributes).externalPort).toBeNull();
           yield* stack.destroy();
         }
       }),
@@ -1918,6 +1984,36 @@ describe("Postgres on a remote server, drift repair by the engine", () => {
           expect(writesSince(count)).toEqual([]);
           expect(ports[0].PublishedPort).toBe(33082);
           expect(fake.count("postgres.deploy")).toBe(1);
+          yield* stack.destroy();
+        }
+      }),
+    30_000,
+  );
+
+  test.provider(
+    "records the last verified port while the service rolls out another, with no rollout",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const spec = declare({ serverId });
+          const db = yield* stack.deploy(spec);
+          const service = fake.services.get(db.appName)!.inspect;
+          service.Spec.EndpointSpec.Ports.push({
+            Protocol: "tcp",
+            TargetPort: 5432,
+            PublishedPort: 33082,
+            PublishMode: "host",
+          });
+          service.UpdateStatus = { State: "updating" };
+          const count = fake.writes().length;
+          expect((yield* stack.deploy(spec)).externalPort).toBeNull();
+          yield* repair(stack);
+          expect((yield* recorded(stack))?.attr.externalPort).toBeNull();
+          // Settled, the port is refreshed from the service.
+          service.UpdateStatus = { State: "completed" };
+          expect((yield* stack.deploy(spec)).externalPort).toBe(33082);
+          expect(writesSince(count)).toEqual([]);
           yield* stack.destroy();
         }
       }),

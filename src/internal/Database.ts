@@ -50,6 +50,7 @@ import {
   DatabaseServiceRemains,
   DatabaseStillDeploying,
   DatabaseServiceRemovalUnconfirmed,
+  DatabaseServiceRollingOut,
   DatabaseServicesRemain,
   DatabaseSingleNodeRequired,
   DatabaseTypeChanged,
@@ -705,6 +706,30 @@ const runsCurrentGeneration = Effect.fn(function* (
   return false;
 });
 
+/**
+ * Whether the service's rollout settled: it was never updated, or its last
+ * update, or the rollback of one, completed. Only then does its spec say
+ * which port its tasks publish. Dokploy publishes in host mode and answers
+ * once the service is updated, not once its tasks are
+ * (`utils/databases/postgres.ts:112-147`, v0.31.4), so while an update
+ * runs or is paused a task of the version before may still publish
+ * another port. A rollback puts the spec before the update back.
+ */
+const rolloutSettled = (service: DockerApi.Service) =>
+  service.updateState === undefined ||
+  service.updateState === "completed" ||
+  service.updateState === "rollback_completed";
+
+/**
+ * The port to report for `service`: the one its spec publishes once its
+ * rollout settled, else `verified`, the last port verified.
+ */
+const settledPort = (
+  engine: { readonly port: number },
+  service: DockerApi.Service | undefined,
+  verified: number | null,
+) => (service === undefined || rolloutSettled(service) ? publishedTcp(engine, service) : verified);
+
 /** The first reconcile of an adoption: checks, then the label and nothing else. */
 const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
   input: Converge<Id, P>,
@@ -737,6 +762,15 @@ const claim = Effect.fn(function* <Id extends string, P extends DatabaseProps>(
     placement,
   );
   yield* checkAdmission(engine, live, service, desired, news.env, live.dockerImage);
+  // Its spec shows what publishes the port only once its rollout settled.
+  if (service !== undefined && !rolloutSettled(service)) {
+    return yield* new DatabaseServiceRollingOut({
+      engine: engine.engine,
+      databaseId,
+      appName: live.appName,
+      ...(serverId === null ? {} : { serverId }),
+    });
+  }
   // Another declaration may have claimed the same database in this deploy
   // since the plan offered it to both.
   const holder = yield* finalClaim<AttributesOf<Id>>(
@@ -966,6 +1000,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       ...(serverId === null ? {} : { serverId }),
     });
   }
+  // Without a deploy, the port reported is the one the service publishes
+  // once its rollout settled, else the last one verified.
+  const reported = deploying ? port : settledPort(engine, service, current.externalPort);
   // An adopted env is written whole, so a key added in Dokploy after the
   // claim, which neither these props nor the last ones name, is not
   // dropped. Checked here, before anything is written, and again on the
@@ -1182,8 +1219,8 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
     rolloutPending: undefined,
   });
   // The port reported is the one the service publishes: the one the
-  // rollout verified, else the one read before the writes.
-  return { ...attributes, externalPort: deployed === undefined ? observed : port };
+  // rollout verified, else the settled one read before the writes.
+  return { ...attributes, externalPort: deployed === undefined ? reported : port };
 });
 
 /** Note where a port that failed to deploy stands: stored on the row, published by the service, or unknown. */
@@ -1346,9 +1383,9 @@ const oldServiceGone = Effect.fn(function* (
 /**
  * The database's service now, read on the Docker state records, between
  * two reads of the recorded node on a server, or `undefined` when it is
- * shown absent. A service that cannot be read, or is not the database's
- * own, fails with {@link DatabasePortUnknown}: the port it publishes is
- * unknown.
+ * shown absent, and the port to report for it (`settledPort`). A service
+ * that cannot be read, or is not the database's own, fails with
+ * {@link DatabasePortUnknown}: the port it publishes is unknown.
  */
 const observedService = Effect.fn(function* (
   engine: AnyEngine,
@@ -1369,9 +1406,7 @@ const observedService = Effect.fn(function* (
     },
     placement,
   ).pipe(Effect.orElseSucceed(() => undefined));
-  yield* recheckNode(placement);
-  if (resolved?._tag === "Absent") return undefined;
-  if (resolved?._tag !== "Found") {
+  if (resolved?._tag !== "Found" && resolved?._tag !== "Absent") {
     return yield* new DatabasePortUnknown({
       engine: engine.engine,
       databaseId,
@@ -1379,7 +1414,9 @@ const observedService = Effect.fn(function* (
       ...(output.serverId === undefined ? {} : { serverId: output.serverId }),
     });
   }
-  return resolved.service;
+  const service = resolved._tag === "Found" ? resolved.service : undefined;
+  yield* recheckNode(placement);
+  return { service, port: settledPort(engine, service, output.externalPort) };
 });
 
 /**
@@ -1646,7 +1683,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
       if (row === undefined) return { action: "update" as const };
       yield* onServer(kind, row, output.serverId ?? null);
       yield* sameAppName(kind, row, output.appName, "read");
-      const service = yield* observedService(engine, databaseId, output);
+      const { service } = yield* observedService(engine, databaseId, output);
       // A deployed database whose service is shown absent runs nothing; the
       // update deploys its row again, on its volume, which Docker must list.
       if (service === undefined) {
@@ -1690,15 +1727,16 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         // server, nor one renamed as the recorded one.
         yield* onServer(kind, live, output.serverId ?? null);
         yield* sameAppName(kind, live, output.appName, "read");
-        const service = yield* observedService(engine, idOf(engine, output), output);
-        // The port reported is the one the service publishes, not the
-        // number the row stores. The service id is the one Docker reports
+        const { service, port } = yield* observedService(engine, idOf(engine, output), output);
+        // The port reported is the one the service publishes once its
+        // rollout settled, else the last one verified, not the number the
+        // row stores. The service id is the one Docker reports
         // now: none for a service shown absent, and the new one for a
         // service made again, as by a deploy whose answer was lost. A
         // deploy still due stays due.
         return {
           ...toAttributes(engine, live, { ...bookkeeping(output), serviceId: service?.id }),
-          externalPort: publishedTcp(engine, service),
+          externalPort: port,
         };
       }
       if (olds === undefined) return undefined;

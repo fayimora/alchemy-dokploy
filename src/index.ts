@@ -372,6 +372,7 @@ export {
   DatabaseServiceLeft,
   DatabaseServiceRemains,
   DatabaseServiceRemovalUnconfirmed,
+  DatabaseServiceRollingOut,
   DatabaseServicesRemain,
   DatabaseSingleNodeRequired,
   DatabaseStillDeploying,

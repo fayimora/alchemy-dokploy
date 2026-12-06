@@ -972,11 +972,28 @@ describe("Postgres adoption", () => {
     }),
   );
 
+  // A task of the version before a paused update may still publish
+  // another port than the spec.
+  test.provider("adopts nothing while an update of the service is paused", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const row = seed();
+      const service = fake.services.get(row.appName)!;
+      service.inspect.UpdateStatus = { State: "paused" };
+      expect(yield* Effect.flip(stack.deploy(adopting()))).toMatchObject({
+        _tag: "Dokploy.DatabaseServiceRollingOut",
+        databaseId: "pgx",
+      });
+      expect(fake.writes()).toEqual([]);
+      // Rolled back, the spec is what runs again.
+      service.inspect.UpdateStatus = { State: "rollback_completed" };
+      const db = yield* stack.deploy(adopting());
+      expect(db.claimed).toBe(true);
+      expect(db.rollout).toBeUndefined();
+    }),
+  );
+
   for (const [title, unsettle] of [
-    [
-      "a paused update",
-      (service: { inspect: any }) => (service.inspect.UpdateStatus = { State: "paused" }),
-    ],
     [
       "no running task",
       (service: { tasks: Array<{ state: string }> }) => {

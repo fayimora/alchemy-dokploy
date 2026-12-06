@@ -661,6 +661,28 @@ export class DatabasePortUnknown extends Data.TaggedError("Dokploy.DatabasePortU
 }
 
 /**
+ * The database's Swarm service is still rolling out: an update of it runs
+ * or is paused, and neither it nor its rollback completed. Dokploy publishes
+ * the port in host mode and answers once the service is updated, not once
+ * its tasks are (`utils/databases/postgres.ts:112-147`, v0.31.4), so a task
+ * of the version before may still publish another port than the spec asks
+ * for. The adoption wrote nothing and may be run again.
+ */
+export class DatabaseServiceRollingOut extends Data.TaggedError(
+  "Dokploy.DatabaseServiceRollingOut",
+)<{
+  readonly engine: Engine;
+  readonly databaseId: string;
+  readonly appName: string;
+  readonly serverId?: string;
+}> {
+  override get message() {
+    const where = this.serverId === undefined ? "" : ` on server ${this.serverId}`;
+    return `The Swarm service ${this.appName} of ${this.engine} database ${this.databaseId}${where} is still rolling out: an update of it runs or is paused, so a task of the version before may still publish another port than its spec, and the port it publishes is not known yet. Nothing was written. Run again once the service settles.`;
+  }
+}
+
+/**
  * The row's `appName` is no longer the one state records, or whose Swarm
  * service this run checked. Dokploy's `update` route takes the field
  * (`routers/postgres.ts:397-407`, v0.31.4), but every engine's update
