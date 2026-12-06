@@ -2123,7 +2123,7 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
               databaseId,
               appName: live?.appName ?? output.appName,
               serverId: remote,
-              reason: engine.remote === true ? "node-unrecorded" : "engine-unsupported",
+              reason: "node-unrecorded",
             });
           }
         }

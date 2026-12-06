@@ -90,7 +90,6 @@ export const MARIADB: DatabaseEngine<"mariadb", "mariadbId", MariaDBProps> = {
   // image there first (`services/mariadb.ts:149-159`) and changes the
   // user's password with `docker exec` over SSH, inside the transaction
   // that writes the row (`routers/mariadb.ts:412-449`, v0.31.4).
-  remote: true,
   repository: "mariadb",
   versionParts: 3,
   // A release series is its first two numbers, such as 10.11 or 11.4. A

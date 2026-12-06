@@ -20,7 +20,7 @@ export interface DatabaseProps {
   /**
    * The remote server of `Dokploy.Server` the database runs on, such as
    * `server.serverId`; left out, it runs on the Dokploy server. It cannot
-   * change. Only an engine whose resource says so runs on a server.
+   * change.
    */
   serverId?: string;
   /** Display name. Defaults to the generated `appName` base. */
@@ -152,8 +152,6 @@ export interface DatabaseEngine<E extends Engine, Id extends string, P extends D
   readonly minStopGrace?: number;
   /** A live column of the engine this provider does not support, or `undefined`. */
   readonly unsupported?: (row: DatabaseDetail) => string | undefined;
-  /** Whether this provider runs the engine on a remote server. */
-  readonly remote?: boolean;
 }
 
 export type AnyEngine = DatabaseEngine<Engine, string, DatabaseProps>;
@@ -392,20 +390,6 @@ export class DatabaseServiceRemovalUnconfirmed extends Data.TaggedError(
         : `runs a Swarm service ${this.foreignServiceId} named ${this.appName} that does not carry the database's id`;
     const id = this.serviceId === undefined ? "" : `the id ${this.serviceId}, `;
     return `The ${this.engine} database ${this.databaseId} is deleted, but server ${this.serverId} ${foreign}. Dokploy removes the service over SSH and answers the delete even when that failed. Check that Dokploy can reach the server. Remove a service on the server by hand only when all of these hold: \`docker info --format '{{.Swarm.NodeID}}'\` prints ${this.nodeId}, and \`docker service inspect\` of ${this.appName} shows ${id}the name ${this.appName} and ${this.databaseId} in its \`dokploy.application.id\` label. Never remove a service by its name alone, and keep the data volume ${this.appName}-data. Then run the destroy again: it checks again and sends nothing more.`;
-  }
-}
-
-/**
- * The declaration gives a `serverId` for an engine this provider does not
- * run on a remote server yet. Nothing was sent.
- */
-export class DatabaseServerUnsupported extends Data.TaggedError(
-  "Dokploy.DatabaseServerUnsupported",
-)<{
-  readonly engine: Engine;
-}> {
-  override get message() {
-    return `This provider does not run ${this.engine} databases on a remote server yet, so nothing was sent to Dokploy. Leave serverId out to run the database on the Dokploy server.`;
   }
 }
 
@@ -844,23 +828,18 @@ export class DatabaseServiceRemains extends Data.TaggedError("Dokploy.DatabaseSe
 
 /**
  * Nuke found a database this provider created on a remote server and left
- * it: the provider does not run the engine on a server
- * (`engine-unsupported`), or no state records the server's Swarm node, on
- * which alone the service could be shown gone (`node-unrecorded`).
+ * it: no state records the server's Swarm node, on which alone the service
+ * could be shown gone (`node-unrecorded`).
  */
 export class DatabaseNukeRefused extends Data.TaggedError("Dokploy.DatabaseNukeRefused")<{
   readonly engine: Engine;
   readonly databaseId: string;
   readonly appName: string;
   readonly serverId: string;
-  readonly reason: "engine-unsupported" | "node-unrecorded";
+  readonly reason: "node-unrecorded";
 }> {
   override get message() {
-    const why =
-      this.reason === "engine-unsupported"
-        ? `this provider does not run ${this.engine} databases on a remote server, so it cannot check a remove there`
-        : "no state records the server's Swarm node, and only on that node could its service be shown gone, not on another machine that took the server's address";
-    return `Nuke left ${this.engine} database ${this.databaseId} (service ${this.appName}) on server ${this.serverId}: ${why}. Nothing was sent, and its environment and project were left too. Destroy it from the stack that created it, or remove it in Dokploy by hand.`;
+    return `Nuke left ${this.engine} database ${this.databaseId} (service ${this.appName}) on server ${this.serverId}: no state records the server's Swarm node, and only on that node could its service be shown gone, not on another machine that took the server's address. Nothing was sent, and its environment and project were left too. Destroy it from the stack that created it, or remove it in Dokploy by hand.`;
   }
 }
 
@@ -1037,27 +1016,13 @@ export const checkSecrets = <E extends Engine, Id extends string, P extends Data
 };
 
 /**
- * Fails with {@link DatabaseServerUnsupported} when `props` give a
- * `serverId`, known or still waiting on another resource, for an engine
- * this provider does not run on a remote server.
- */
-const checkServer = (engine: AnyEngine, props: unknown) =>
-  engine.remote !== true &&
-  typeof props === "object" &&
-  props !== null &&
-  (props as { readonly serverId?: unknown }).serverId !== undefined
-    ? Effect.fail(new DatabaseServerUnsupported({ engine: engine.engine }))
-    : Effect.void;
-
-/**
  * The checks a declaration gets while some of its props wait on another
- * resource, and the plan before it checks the rest: {@link checkSecrets},
- * then a `serverId` the engine does not run on.
+ * resource, and the plan before it checks the rest: {@link checkSecrets}.
  */
 export const checkDeclared = <E extends Engine, Id extends string, P extends DatabaseProps>(
   engine: DatabaseEngine<E, Id, P>,
   props: unknown,
-) => Effect.andThen(checkSecrets(engine, props), checkServer(engine as AnyEngine, props));
+) => checkSecrets(engine, props);
 
 /** Check the props without any request. Fails with {@link DatabaseInvalidProps} naming the field. */
 export const checkProps = Effect.fn(function* <
@@ -1187,8 +1152,8 @@ export const isStopFirst = (column: Readonly<Record<string, unknown>> | null) =>
   column?.Order === "stop-first";
 
 /**
- * Fail unless this provider supports the live row: on the Dokploy server
- * itself, unless the engine runs on a remote server, one replica in the mode Dokploy derives, no endpoint, network,
+ * Fail unless this provider supports the live row: one replica in the
+ * mode Dokploy derives, no endpoint, network,
  * entrypoint or argument override, stop-first update and rollback order
  * where set, and nothing the engine refuses. For an engine whose container
  * Dokploy gives arguments of its own, any stored arguments, even none,
@@ -1196,31 +1161,28 @@ export const isStopFirst = (column: Readonly<Record<string, unknown>> | null) =>
  */
 export const checkSupport = (engine: AnyEngine, live: DatabaseDetail) => {
   const field =
-    live.serverId !== null && engine.remote !== true
-      ? "serverId"
-      : live.modeSwarm !== null
-        ? "modeSwarm"
-        : live.replicas !== 1
-          ? "replicas"
-          : live.hasEndpointSpec
-            ? "endpointSpecSwarm"
-            : live.hasNetworkSwarm
-              ? "networkSwarm"
-              : (live.networkIds?.length ?? 0) > 0
-                ? "networkIds"
-                : live.detachDokployNetwork
-                  ? "detachDokployNetwork"
-                  : (live.command ?? "") !== ""
-                    ? "command"
-                    : live.args !== null &&
-                        (Redacted.value(live.args).length > 0 || engine.args(live).length > 0)
-                      ? "args"
-                      : live.updateConfigSwarm !== null && !isStopFirst(live.updateConfigSwarm)
-                        ? "updateConfigSwarm"
-                        : live.rollbackConfigSwarm !== null &&
-                            !isStopFirst(live.rollbackConfigSwarm)
-                          ? "rollbackConfigSwarm"
-                          : engine.unsupported?.(live);
+    live.modeSwarm !== null
+      ? "modeSwarm"
+      : live.replicas !== 1
+        ? "replicas"
+        : live.hasEndpointSpec
+          ? "endpointSpecSwarm"
+          : live.hasNetworkSwarm
+            ? "networkSwarm"
+            : (live.networkIds?.length ?? 0) > 0
+              ? "networkIds"
+              : live.detachDokployNetwork
+                ? "detachDokployNetwork"
+                : (live.command ?? "") !== ""
+                  ? "command"
+                  : live.args !== null &&
+                      (Redacted.value(live.args).length > 0 || engine.args(live).length > 0)
+                    ? "args"
+                    : live.updateConfigSwarm !== null && !isStopFirst(live.updateConfigSwarm)
+                      ? "updateConfigSwarm"
+                      : live.rollbackConfigSwarm !== null && !isStopFirst(live.rollbackConfigSwarm)
+                        ? "rollbackConfigSwarm"
+                        : engine.unsupported?.(live);
   return field === undefined
     ? Effect.void
     : Effect.fail(

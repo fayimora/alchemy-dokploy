@@ -368,7 +368,6 @@ export {
   DatabaseRenameUnsupported,
   DatabaseRepairNeedsDeploy,
   DatabaseReplacementRefused,
-  DatabaseServerUnsupported,
   DatabaseServiceLeft,
   DatabaseServiceRemains,
   DatabaseServiceRemovalUnconfirmed,
