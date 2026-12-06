@@ -5,7 +5,7 @@ import postgres from "postgres";
 import * as DatabaseApi from "../../../src/api/database.ts";
 import * as DockerApi from "../../../src/api/docker.ts";
 import { Postgres, Project, type PostgresProps } from "../../../src/index.ts";
-import { failure, liveTest, TEST_PREFIX } from "../helpers.ts";
+import { clientErrorField, failure, liveTest, TEST_PREFIX } from "../helpers.ts";
 import { guardRemote, withLedger } from "./fixtures.ts";
 
 // Dokploy.Postgres on the remote test server. The port it publishes there
@@ -133,7 +133,15 @@ test.provider(
           expect(yield* query(second, (sql) => sql`select body from notes`)).toEqual([
             { body: "kept" },
           ]);
-          expect(yield* failure(queryOnce(first, (sql) => sql`select 1`))).toBeDefined();
+          // The database itself refuses the old password (SQLSTATE 28P01,
+          // invalid_password), and the new one connects again.
+          expect(
+            yield* clientErrorField(
+              queryOnce(first, (sql) => sql`select 1`),
+              "code",
+            ),
+          ).toBe("28P01");
+          expect(yield* queryOnce(second, (sql) => sql`select 1 as one`)).toEqual([{ one: 1 }]);
 
           // A second deploy sends nothing, and a changed serverId fails the plan.
           expect((yield* stack.plan(rotated())).resources.Db?.action).toBe("noop");
