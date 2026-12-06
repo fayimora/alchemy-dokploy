@@ -130,6 +130,7 @@ export {
 export {
   ApplicationAdoptionWithdrawn,
   ApplicationAdoptionWouldDropEnvKeys,
+  ApplicationBuildOutOfMemory,
   ApplicationConnectionNotConfigured,
   ApplicationCreateUnrecorded,
   ApplicationDeleteUnconfirmed,

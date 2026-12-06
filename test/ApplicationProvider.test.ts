@@ -4099,6 +4099,115 @@ describe("Application on a remote server", () => {
       }),
   );
 
+  /**
+   * {@link gitDokploy} on {@link SERVER}, or the Dokploy host without
+   * \`server\`, whose every deploy fails and whose deployment log answers
+   * \`log\`; no \`log\` leaves \`deployment.readLogs\` unanswered.
+   */
+  const failedBuild = (server: string | undefined, log?: string) => {
+    const time = "2026-11-30T02:46:27.570Z";
+    const fake: ReturnType<typeof gitDokploy> = gitDokploy(
+      server === undefined ? {} : { serverId: server },
+      {
+        ...sourceRoutes(),
+        "deployment.all": () =>
+          ok(
+            ((fake.bodies["application.deploy"] ?? []) as ReadonlyArray<{ title: string }>).map(
+              ({ title }, index) => ({
+                deploymentId: `d${index + 2}`,
+                title,
+                description: null,
+                status: "error",
+                errorMessage: "set",
+                createdAt: time,
+                startedAt: time,
+                finishedAt: time,
+              }),
+            ),
+          ),
+        ...(log === undefined ? {} : { "deployment.readLogs": ok(log) }),
+      },
+      undefined,
+      undefined,
+      server,
+    );
+    return fake;
+  };
+
+  /** The end of a build log BuildKit leaves when the kernel kills a step for memory. */
+  const killedLog = [
+    "#9 [build 4/5] RUN npm run build",
+    `#9 12.3 TOKEN=${CANARY}`,
+    '#9 ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 137',
+    "❌ Docker build failed",
+  ].join("\n");
+
+  it.live.each([
+    ["on the server", SERVER],
+    ["on the Dokploy host", undefined],
+  ] as const)(
+    "fails a Git build killed for lack of memory %s with ApplicationBuildOutOfMemory, without its log",
+    ([, server]) =>
+      Effect.gen(function* () {
+        const fake = failedBuild(server, killedLog);
+        const current = server === undefined ? output : remoteOutput;
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...current, serviceId: SERVICE_ID },
+            { ...gitProps, ...(server === undefined ? {} : { serverId: server }), ...quickly },
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationBuildOutOfMemory",
+          applicationId: "a1",
+          deploymentId: "d2",
+          ...(server === undefined ? {} : { serverId: server }),
+        });
+        expect(error.message).toContain(server === undefined ? "the Dokploy server" : SERVER);
+        for (const text of [JSON.stringify(error), error.message, String(error)]) {
+          expect(text).not.toContain(CANARY);
+          expect(text).not.toContain("npm");
+        }
+        expect(fake.calls["deployment.readLogs"]).toBe(1);
+        expect(fake.misplaced).toEqual([]);
+      }),
+  );
+
+  it.live.each([
+    ["shows no memory kill", "#9 ERROR: failed to solve: failed to read dockerfile"],
+    ["cannot be read", undefined],
+  ] as const)("fails a Git build whose log %s with DeploymentFailed", ([, log]) =>
+    Effect.gen(function* () {
+      const fake = failedBuild(SERVER, log);
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...remoteOutput, serviceId: SERVICE_ID },
+          { ...gitProps, serverId: SERVER, ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DeploymentFailed",
+        reason: "deployment-error",
+        deploymentId: "d2",
+      });
+      expect(fake.calls["deployment.readLogs"]).toBe(1);
+    }),
+  );
+
+  it.live("reads no build log for a failed deploy of a Docker image", () =>
+    Effect.gen(function* () {
+      const fake = failedBuild(SERVER, killedLog);
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...remoteOutput, serviceId: SERVICE_ID },
+          { ...remoteProps, replicas: 2, ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", reason: "deployment-error" });
+      expect(fake.calls["deployment.readLogs"]).toBeUndefined();
+    }),
+  );
+
   it.effect("writes nothing when the server's Swarm node is not the one recorded", () =>
     Effect.gen(function* () {
       const fake = remoteDokploy();
