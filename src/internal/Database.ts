@@ -6,6 +6,7 @@ import { Duration, Effect, Option, Redacted, Schedule } from "effect";
 import * as DatabaseApi from "../api/database.ts";
 import type { DatabaseDetail, Engine } from "../api/database.ts";
 import * as DockerApi from "../api/docker.ts";
+import { RequestFailed } from "../api/errors.ts";
 import * as ProjectApi from "../api/project.ts";
 import * as VolumeBackupApi from "../api/volumeBackup.ts";
 import { appNameBase } from "../Application.ts";
@@ -1305,10 +1306,12 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   if (rotating) {
     // State records that the change may be under way before it is sent,
     // and keeps it so until a change is confirmed.
+    let marked = false;
     const markPending = (row: DatabaseDetail) =>
       Effect.gen(function* () {
         if (book.passwordPending === true) return;
         book = { ...book, passwordPending: true };
+        marked = true;
         if (!(yield* checkpoint(row))) {
           return yield* new DatabaseRepairNeedsDeploy({
             engine: kind,
@@ -1318,9 +1321,19 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
           });
         }
       });
+    // A change Dokploy refused before it ran the command reached nothing,
+    // so the mark this run set goes; an earlier one stays.
+    const withdrawPending = (row: DatabaseDetail) =>
+      Effect.gen(function* () {
+        if (!marked) return;
+        book = { ...book, passwordPending: undefined };
+        marked = false;
+        yield* checkpoint(row);
+      });
     yield* rotate(engine, databaseId, desired, guard, news.env, {
       pending: current.passwordPending === true,
       markPending,
+      withdrawPending,
     });
   }
 
@@ -1406,7 +1419,10 @@ const portReport = (
  * (`psql` over the container's socket, the root account), so sending the
  * same change again is safe. Mongo's change logs in with the password the
  * row holds, so while a change is pending a failed one fails with
- * {@link DatabasePasswordUnsettled}.
+ * {@link DatabasePasswordUnsettled}. A change Dokploy refused before it
+ * ran the command, at its permission check, input validation or
+ * container lookup, reached nothing, so a mark this run set is withdrawn
+ * (`withdrawPending`); a mark from an earlier run stays.
  */
 const rotate = Effect.fn(function* <E, R, E2, R2>(
   engine: AnyEngine,
@@ -1419,6 +1435,8 @@ const rotate = Effect.fn(function* <E, R, E2, R2>(
     readonly pending: boolean;
     /** Record the change as pending, before it is sent. */
     readonly markPending: (row: DatabaseDetail) => Effect.Effect<void, E2, R2>;
+    /** Record the change as not pending again, unless it was before this run. */
+    readonly withdrawPending: (row: DatabaseDetail) => Effect.Effect<void, E2, R2>;
   },
 ) {
   const kind = engine.engine as Exclude<Engine, "redis">;
@@ -1439,6 +1457,9 @@ const rotate = Effect.fn(function* <E, R, E2, R2>(
             : error,
         ),
     }),
+    Effect.tapError((error) =>
+      refusedBeforeCommand(error) ? pending.withdrawPending(fresh) : Effect.void,
+    ),
   );
   const after = yield* DatabaseApi.one(kind, databaseId);
   if (sameSecret(after.databasePassword, desired.password) && (answered || !rowHeld)) return;
@@ -1451,6 +1472,16 @@ const rotate = Effect.fn(function* <E, R, E2, R2>(
         : "other",
   });
 });
+
+// Failures of a password change that Dokploy answers before it runs the
+// command: its permission check, input validation, and the running
+// container it looks up (`routers/postgres.ts:424-448`, v0.31.4, and each
+// engine's router).
+const NOT_RUN = new Set(["BadRequest", "Unauthorized", "Forbidden"]);
+
+const refusedBeforeCommand = (error: { readonly _tag: string }) =>
+  error._tag === "Dokploy.DatabaseNotRunning" ||
+  (error instanceof RequestFailed && NOT_RUN.has(error.reason));
 
 /** Fail unless `labels` still carry exactly `value`. */
 const checkWitness = (engine: Engine, live: DatabaseDetail, value: string | undefined) =>

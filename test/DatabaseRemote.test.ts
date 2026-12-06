@@ -591,6 +591,53 @@ const pendingPasswordTests = (suite: RemoteHarness) => {
       };
     };
 
+    // Dokploy checks the permission and the input, and finds the running
+    // container, before it runs the change, so such a refusal reached
+    // nothing.
+    test.provider("withdraws a password change Dokploy refused before it ran", (stack) =>
+      Effect.gen(function* () {
+        const procedure = `${engine}.changePassword`;
+        for (const refused of [
+          forbidden(procedure),
+          refusal(procedure, 400, "Invalid password"),
+          refusal(procedure, 400, "No running container found for db-x1y2z3"),
+        ]) {
+          fresh();
+          yield* stack.deploy(declare());
+          fake.intercepts[procedure] = () => refused;
+          yield* Effect.flip(stack.deploy(declare({ password: Redacted.make(NEW_PASSWORD) })));
+          expect((yield* recorded(stack))!.attr.passwordPending).toBeUndefined();
+          const count = fake.count(procedure);
+          yield* stack.deploy(declare());
+          expect(fake.count(procedure)).toBe(count);
+          delete fake.intercepts[procedure];
+          yield* stack.destroy();
+        }
+      }),
+    );
+
+    // A refused change sent again proves nothing of the one sent before.
+    test.provider(
+      "keeps an earlier password change pending when the one sent again is refused",
+      (stack) =>
+        Effect.gen(function* () {
+          fresh();
+          yield* stack.deploy(declare());
+          const procedure = `${engine}.changePassword`;
+          failedRotation({ password: PASSWORD });
+          const rotated = declare({ password: Redacted.make(NEW_PASSWORD) });
+          yield* Effect.flip(stack.deploy(rotated));
+          expect((yield* recorded(stack))!.attr.passwordPending).toBe(true);
+          fake.intercepts[procedure] = () => forbidden(procedure);
+          expect(yield* Effect.flip(stack.deploy(rotated))).toMatchObject({
+            _tag: "Dokploy.RequestFailed",
+            reason: "Forbidden",
+          });
+          expect((yield* recorded(stack))!.attr.passwordPending).toBe(true);
+          delete fake.intercepts[procedure];
+        }),
+    );
+
     test.provider(
       "plans a pending password change as an update, with nothing else changed",
       (stack) =>
