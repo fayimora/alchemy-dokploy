@@ -11,7 +11,10 @@ import { served } from "../../src/internal/CertificateChain.ts";
 import { servedHosts } from "../../src/internal/CertificateCoverage.ts";
 import {
   createLedger,
+  fileJournal,
   LedgerCleanupFailed,
+  ledgerJournal,
+  type LedgerDatabase,
   type LedgerTarget,
   placementOf,
   recordedPlacements,
@@ -19,6 +22,7 @@ import {
   removeSweptCompose,
   removeSweptDatabase,
   type RemoteLookup,
+  RowChanged,
   RowMoved,
   RowOnOtherServer,
 } from "./ledger.ts";
@@ -167,10 +171,15 @@ export interface Placed<A> {
   readonly placement: DockerApi.Placement;
 }
 
+/** A database with the Docker it runs on, and the entry and path of a ledger that recorded it, if one did. */
+export interface PlacedDatabase extends Placed<Inventory["databases"][number]> {
+  readonly recorded?: { readonly path: string; readonly entry: LedgerDatabase };
+}
+
 /** What the sweep removes, each where it runs, checked before anything is written. */
 export interface SweepPlan {
   readonly applications: ReadonlyArray<Placed<Inventory["applications"][number]>>;
-  readonly databases: ReadonlyArray<Placed<Inventory["databases"][number]>>;
+  readonly databases: ReadonlyArray<PlacedDatabase>;
   readonly composes: ReadonlyArray<Placed<Inventory["composes"][number]>>;
   /** The test networks on the Dokploy host, and on the remote test server when one is recorded. */
   readonly networks: ReadonlyArray<NetworkApi.NetworkRow>;
@@ -238,7 +247,7 @@ export const planSweep = (
       inventories.flatMap((inventory) => inventory.applications),
       (row) => row.applicationId,
     );
-    const databases = yield* place(
+    const placedDatabases = yield* place(
       inventories.flatMap((inventory) => inventory.databases),
       (row) => row.databaseId,
     );
@@ -251,7 +260,9 @@ export const planSweep = (
       ...applications.map(
         ({ row, placement }) => [row.applicationId, row.serverId, placement] as const,
       ),
-      ...databases.map(({ row, placement }) => [row.databaseId, row.serverId, placement] as const),
+      ...placedDatabases.map(
+        ({ row, placement }) => [row.databaseId, row.serverId, placement] as const,
+      ),
       ...composes.map(({ row, placement }) => [row.composeId, row.serverId, placement] as const),
     ]) {
       const entry = recorded.get(id);
@@ -276,6 +287,31 @@ export const planSweep = (
           reason: `now runs the Swarm node ${placement.nodeId}, not the node ${entry.nodeId} the fixture ledger ${entry.path} recorded`,
         });
       }
+    }
+    // A database a ledger recorded is removed with that whole entry: its
+    // node, its own service using its volume and the jobs recorded with
+    // it. One recorded on a server with no node, or under another name or
+    // engine than it has now, cannot be tied to what the ledger saw.
+    const databases: Array<PlacedDatabase> = [];
+    for (const placed of placedDatabases) {
+      const { row, placement } = placed;
+      const known = recorded.get(row.databaseId);
+      const entry = known?.database;
+      if (known === undefined || entry === undefined) {
+        databases.push(placed);
+        continue;
+      }
+      if (placement._tag === "Server" && entry.nodeId === undefined) {
+        return yield* new RowOnOtherServer({
+          row: row.databaseId,
+          serverId: placement.serverId,
+          reason: `the fixture ledger ${known.path} recorded with no Swarm node, so no read there can be tied to the machine the row ran on`,
+        });
+      }
+      if (entry.appName !== row.appName || entry.engine !== row.engine) {
+        return yield* new RowChanged({ row: row.databaseId });
+      }
+      databases.push({ ...placed, recorded: { path: known.path, entry } });
     }
     // Only what the removal would select now, with the same routed hosts
     // excluded. A certificate that becomes free once the test projects'
@@ -321,16 +357,21 @@ export const sweepWorkloads = (
         `sweep-${yield* Clock.currentTimeMillis}-${process.pid}`,
         ledgers.target,
       );
-      const databases = plan.databases.map(({ row, placement }) => ({
-        entry: {
-          engine: row.engine,
-          databaseId: row.databaseId,
-          appName: row.appName,
-          environmentId: row.environmentId,
-          volume: `${row.appName}-data`,
-          serverId: row.serverId,
-          ...(placement._tag === "Server" ? { nodeId: placement.nodeId } : {}),
-        },
+      // A database a ledger recorded keeps that entry, and that ledger as
+      // its journal; only one no ledger recorded is a new entry here.
+      const databases = plan.databases.map(({ row, placement, recorded }) => ({
+        entry:
+          recorded?.entry ??
+          ({
+            engine: row.engine,
+            databaseId: row.databaseId,
+            appName: row.appName,
+            environmentId: row.environmentId,
+            volume: `${row.appName}-data`,
+            serverId: row.serverId,
+            ...(placement._tag === "Server" ? { nodeId: placement.nodeId } : {}),
+          } satisfies LedgerDatabase),
+        recordedAt: recorded?.path,
         placement,
       }));
       const composes = plan.composes.map(({ row, placement }) => ({
@@ -345,14 +386,22 @@ export const sweepWorkloads = (
       const kept = (cause: string) =>
         Effect.fail(new LedgerCleanupFailed({ path: ledger.path, cause }));
       ledger.add({
-        databases: databases.map(({ entry }) => entry),
+        databases: databases.flatMap(({ entry, recordedAt }) =>
+          recordedAt === undefined ? [entry] : [],
+        ),
         composes: composes.map(({ entry }) => entry),
       });
-      yield* Effect.forEach(databases, ({ entry, placement }) =>
-        removeSweptDatabase(ledger, entry, placement),
+      yield* Effect.forEach(databases, ({ entry, recordedAt, placement }) =>
+        removeSweptDatabase(
+          recordedAt === undefined ? ledgerJournal(ledger) : fileJournal(recordedAt),
+          entry,
+          placement,
+        ),
       ).pipe(
         Effect.catchTags({
-          RemoteVolumeListEmpty: (error) => kept(error.message),
+          RemoteVolumeListUnwitnessed: (error) => kept(error.message),
+          DependentsRemain: (error) => kept(error.message),
+          VolumeLeft: (error) => kept(error.message),
           RemoteNodeUnverified: (error) => kept(error.message),
           VolumeOwnerUnrecorded: (error) => kept(error.message),
         }),

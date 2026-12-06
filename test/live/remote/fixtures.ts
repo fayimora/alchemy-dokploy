@@ -11,9 +11,8 @@ import {
   noteProjectCreate,
   recordApplicationCreate,
   recordCreate,
-  recordRemove,
-  removedDatabase,
   type RemoteServer,
+  withheldRemove,
 } from "../ledger.ts";
 
 /** The remote test server, checked against the panel and its Swarm, as a placement. */
@@ -66,12 +65,11 @@ export const withLedger = <A, E, R, E2, R2>(
         Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
           const url = input instanceof Request ? input.url : String(input);
           const procedure = new URL(url).pathname.split("/").at(-1) ?? "";
-          const removed = removedDatabase(procedure, init);
-          if (removed !== undefined) {
-            await Effect.runPromiseWith(context)(
-              recordRemove(open, removed.databaseId, Effect.succeed(remote)),
-            );
-          }
+          // A remove whose check fails is answered with a refusal, not sent.
+          const withheld = await Effect.runPromiseWith(context)(
+            withheldRemove(open, procedure, init, Effect.succeed(remote)),
+          );
+          if (withheld !== undefined) return withheld;
           const response = await globalThis.fetch(input, init);
           if (procedure === "project.create") await noteProjectCreate(projects, response);
           if (procedure === "application.create") {

@@ -69,7 +69,9 @@ test.provider(
       const rootPassword = Redacted.make(password());
       const first = Redacted.make(password());
       const second = Redacted.make(password());
-      let created: { readonly mysqlId: string; readonly appName: string } | undefined;
+      let created:
+        | { readonly mysqlId: string; readonly appName: string; readonly serviceId?: string }
+        | undefined;
       yield* Effect.gen(function* () {
         const database = yield* stack.deploy(db({ password: first, rootPassword }));
         created = database;
@@ -101,7 +103,12 @@ test.provider(
           Effect.gen(function* () {
             yield* stack.destroy().pipe(Effect.ignore);
             if (created !== undefined) {
-              yield* removeDatabase("mysql", created.mysqlId, created.appName).pipe(Effect.orDie);
+              yield* removeDatabase(
+                "mysql",
+                created.mysqlId,
+                created.appName,
+                created.serviceId,
+              ).pipe(Effect.orDie);
             }
           }),
         ),

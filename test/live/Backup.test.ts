@@ -60,6 +60,10 @@ interface Leftovers {
     engine: "postgres" | "mysql" | "mariadb" | "mongo";
     id: string;
     appName: string;
+    /** The service the stack recorded, which lets the volume go once the stack deleted the row. */
+    serviceId?: string;
+    /** The test's backups of it, which go before it. */
+    backupIds?: Array<string>;
   }>;
 }
 
@@ -69,7 +73,9 @@ const removeLeft = (left: Leftovers) =>
       yield* DestinationApi.remove(left.destinationId).pipe(Effect.ignore);
     }
     for (const database of left.databases) {
-      yield* removeDatabase(database.engine, database.id, database.appName).pipe(Effect.ignore);
+      yield* removeDatabase(database.engine, database.id, database.appName, database.serviceId, {
+        backupIds: database.backupIds ?? [],
+      }).pipe(Effect.ignore);
     }
     if (left.minio !== undefined) {
       yield* Dokploy.dockerVolume
@@ -158,13 +164,25 @@ test.provider(
         const made = yield* stack.deploy(services);
         left.minio = made.minio.appName;
         left.databases.push(
-          { engine: "postgres", id: made.pg.postgresId, appName: made.pg.appName },
-          { engine: "mysql", id: made.my.mysqlId, appName: made.my.appName },
+          {
+            engine: "postgres",
+            id: made.pg.postgresId,
+            appName: made.pg.appName,
+            serviceId: made.pg.serviceId,
+          },
+          {
+            engine: "mysql",
+            id: made.my.mysqlId,
+            appName: made.my.appName,
+            serviceId: made.my.serviceId,
+          },
         );
         const destinationId = yield* createDestination(keys);
         left.destinationId = destinationId;
         // The Postgres job starts disabled, so no scheduled run adds a dump.
         const { pg, pgBackup, myBackup } = yield* stack.deploy(withBackups(destinationId, false));
+        left.databases[0]!.backupIds = [pgBackup.backupId];
+        left.databases[1]!.backupIds = [myBackup.backupId];
         expect(yield* BackupApi.one(pgBackup.backupId)).toMatchObject({
           customName: pgBackup.markerValue,
           enabled: false,
@@ -300,12 +318,24 @@ test.provider(
         const made = yield* stack.deploy(services(first));
         left.minio = made.minio.appName;
         left.databases.push(
-          { engine: "mariadb", id: made.ma.mariadbId, appName: made.ma.appName },
-          { engine: "mongo", id: made.mo.mongoId, appName: made.mo.appName },
+          {
+            engine: "mariadb",
+            id: made.ma.mariadbId,
+            appName: made.ma.appName,
+            serviceId: made.ma.serviceId,
+          },
+          {
+            engine: "mongo",
+            id: made.mo.mongoId,
+            appName: made.mo.appName,
+            serviceId: made.mo.serviceId,
+          },
         );
         const destinationId = yield* createDestination(keys);
         left.destinationId = destinationId;
         const { maBackup, moBackup, mo } = yield* stack.deploy(withBackups(destinationId, first));
+        left.databases[0]!.backupIds = [maBackup.backupId];
+        left.databases[1]!.backupIds = [moBackup.backupId];
 
         // The Mongo archive holds the declared database and its collection.
         yield* Effect.acquireUseRelease(

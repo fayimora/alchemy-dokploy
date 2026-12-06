@@ -6,7 +6,14 @@ import * as DatabaseApi from "../../src/api/database.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as VaultApi from "../../src/api/vaultProvider.ts";
 import { VaultProvider, type VaultAssignment } from "../../src/VaultProvider.ts";
-import { failure, failureTag, guardResolvedCredentials, liveTest, TEST_PREFIX } from "./helpers.ts";
+import {
+  failure,
+  failureTag,
+  guardResolvedCredentials,
+  liveTest,
+  removeDatabase,
+  TEST_PREFIX,
+} from "./helpers.ts";
 import { secondOrganization } from "./orgFixtures.ts";
 
 const { test } = liveTest();
@@ -46,7 +53,7 @@ test.provider(
     const made: {
       projectIds: Array<string>;
       applicationId?: string;
-      postgresId?: string;
+      postgres?: { readonly id: string; readonly appName: string };
       vaultIds: Array<string>;
     } = { projectIds: [], vaultIds: [] };
     return Effect.gen(function* () {
@@ -140,7 +147,7 @@ test.provider(
         databaseName: "alchemy_test",
         databaseUser: "alchemy_test",
       });
-      made.postgresId = database.databaseId;
+      made.postgres = { id: database.databaseId, appName: database.appName };
       yield* DatabaseApi.update("postgres", database.databaseId, {
         env: Redacted.make(refersTo(name)),
       });
@@ -159,8 +166,10 @@ test.provider(
           if (made.applicationId !== undefined) {
             yield* ApplicationApi.remove(made.applicationId).pipe(Effect.ignore);
           }
-          if (made.postgresId !== undefined) {
-            yield* DatabaseApi.remove("postgres", made.postgresId).pipe(Effect.ignore);
+          if (made.postgres !== undefined) {
+            yield* removeDatabase("postgres", made.postgres.id, made.postgres.appName).pipe(
+              Effect.ignore,
+            );
           }
           for (const vaultProviderId of made.vaultIds) {
             yield* VaultApi.remove(vaultProviderId).pipe(Effect.ignore);

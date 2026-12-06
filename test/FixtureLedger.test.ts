@@ -21,10 +21,13 @@ import {
   type LedgerCompose,
   type LedgerDatabase,
   NO_REMOTE,
+  VOLUME_WITNESS,
   recordApplicationCreate,
   recordCreate,
   recordRemove,
   recordUpload,
+  removeTestDatabase,
+  withheldRemove,
   removedDatabase,
   remoteFor,
   removeApplication,
@@ -231,6 +234,8 @@ const fakeInstance = () => {
     composeDeployments: new Map<string, Array<Record<string, unknown>>>(),
     /** Called on each read of the project list or of Docker, before it answers. */
     onRead: (_procedure: string) => {},
+    /** The volume backups of each database, by its id. */
+    volumeBackups: new Map<string, Array<string>>(),
   };
   const volumesOf = (serverId: string | null | undefined) =>
     serverId === null || serverId === undefined
@@ -289,6 +294,29 @@ const fakeInstance = () => {
         : ok(structuredClone(row));
     },
     "postgres.remove": (body) => state.remove(body.postgresId),
+    "volumeBackups.list": (_body, url) =>
+      ok(
+        (state.volumeBackups.get(url.searchParams.get("id") ?? "") ?? []).map((volumeBackupId) => ({
+          volumeBackupId,
+        })),
+      ),
+    "volumeBackups.delete": (body) => {
+      for (const [id, list] of state.volumeBackups) {
+        state.volumeBackups.set(
+          id,
+          list.filter((item) => item !== body.volumeBackupId),
+        );
+      }
+      return ok({});
+    },
+    "backup.remove": (body) => {
+      for (const row of state.databases.values()) {
+        row.backups = (row.backups as Array<{ backupId: string }>).filter(
+          (item) => item.backupId !== body.backupId,
+        );
+      }
+      return ok({ backupId: body.backupId });
+    },
     "dockerVolume.getVolumes": (_body, url) => {
       state.readServers.push(url.searchParams.get("serverId"));
       return ok(volumesOf(url.searchParams.get("serverId")));
@@ -718,7 +746,7 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
       const fake = fakeInstance();
       onServer(fake);
       const { path, dir } = ledgerOn(SERVER);
-      fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "kept" }]);
+      fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: VOLUME_WITNESS }]);
       fake.state.serverImages.set(SERVER, startingImages());
       expect(yield* run(fake, cleanLedgerFor(path, target, remote))).toBe(2);
       expect(fake.state.rows.size).toBe(0);
@@ -741,19 +769,27 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
     }),
   );
 
-  it.live("names the ledger, and why nothing follows, when the server lists no volume", () =>
-    Effect.gen(function* () {
-      const fake = fakeInstance();
-      onServer(fake);
-      // The database's volume was the server's last, or the server cannot be reached.
-      const { path } = ledgerOn(SERVER);
-      const error = yield* Effect.flip(advancing(run(fake, cleanLedgerFor(path, target, remote))));
-      expect(error._tag).toBe("LedgerCleanupFailed");
-      expect(error.message).toContain(path);
-      expect(error.message).toContain("may have no volume left");
-      expect(error.message).toContain("cannot reach the server over SSH");
-      expect(readFileSync(path, "utf8")).toContain("pg1");
-    }),
+  it.live(
+    "names the ledger, and why nothing follows, when the server lists no volume witness",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        onServer(fake);
+        // The server cannot be reached, or lacks the witness: a listing of
+        // its other volumes cannot tell the two apart.
+        const { path } = ledgerOn(SERVER);
+        fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }]);
+        const error = yield* Effect.flip(
+          advancing(run(fake, cleanLedgerFor(path, target, remote))),
+        );
+        expect(error._tag).toBe("LedgerCleanupFailed");
+        expect(error.message).toContain(path);
+        expect(error.message).toContain(`without the volume ${VOLUME_WITNESS}`);
+        expect(error.message).toContain("cannot reach the server over SSH");
+        expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+        expect(fake.state.serverVolumes.get(SERVER)).toEqual([{ Name: `${DB_NAME}-data` }]);
+        expect(readFileSync(path, "utf8")).toContain("pg1");
+      }),
   );
 
   it.live("refuses a database whose service name another workload holds, sending no remove", () =>
@@ -769,7 +805,7 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
         fake.state.services.delete(DB_NAME);
         return remove(id);
       };
-      fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "keep" }]);
+      fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: VOLUME_WITNESS }]);
       const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
       expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", path, databaseId: "pg1" });
       expect(error.message).toContain("another workload owns");
@@ -807,7 +843,10 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
         const { path } = ledgerOf("service-1", target, [entry], listed);
         // A newer remote record names a replacement node under the same registration.
         fake.state.nodes.set(SERVER, "new-manager");
-        fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "keep" }]);
+        fake.state.serverVolumes.set(SERVER, [
+          { Name: `${DB_NAME}-data` },
+          { Name: VOLUME_WITNESS },
+        ]);
         const replaced = Effect.succeed({ serverId: SERVER, nodeId: "new-manager" });
         const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, replaced)));
         expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", path });
@@ -817,7 +856,7 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
         expect(fake.bodies("dockerVolume.removeVolume")).toEqual([]);
         expect(fake.state.serverVolumes.get(SERVER)).toEqual([
           { Name: `${DB_NAME}-data` },
-          { Name: "keep" },
+          { Name: VOLUME_WITNESS },
         ]);
         expect(readFileSync(path, "utf8")).toContain("pg1");
       }
@@ -834,12 +873,15 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
         fake.state.serverImages.set(SERVER, startingImages());
         // The first two lists answer empty, as Dokploy answers an SSH failure.
         let empties = 2;
-        fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "kept" }]);
+        fake.state.serverVolumes.set(SERVER, [
+          { Name: `${DB_NAME}-data` },
+          { Name: VOLUME_WITNESS },
+        ]);
         const listed = fake.state.serverVolumes;
         const get = listed.get.bind(listed);
         listed.get = (serverId) => (empties-- > 0 ? [] : get(serverId));
         yield* run(fake, cleanLedgerFor(path, target, remote));
-        expect(get(SERVER)).toEqual([{ Name: "kept" }]);
+        expect(get(SERVER)).toEqual([{ Name: VOLUME_WITNESS }]);
         // Three lists before the remove, one after.
         expect(fake.count("dockerVolume.getVolumes")).toBe(4);
         const reads = fake.sent
@@ -1085,10 +1127,13 @@ describe("the writers of a fixture ledger", () => {
         fake.state.services.delete(DB_NAME);
         fake.state.rows.clear();
         fake.state.databases.clear();
-        fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "kept" }]);
+        fake.state.serverVolumes.set(SERVER, [
+          { Name: `${DB_NAME}-data` },
+          { Name: VOLUME_WITNESS },
+        ]);
         fake.state.serverImages.set(SERVER, startingImages());
         yield* run(fake, cleanLedgerFor(ledger.path, target, remote));
-        expect(fake.state.serverVolumes.get(SERVER)).toEqual([{ Name: "kept" }]);
+        expect(fake.state.serverVolumes.get(SERVER)).toEqual([{ Name: VOLUME_WITNESS }]);
         expect(fake.state.volumes).toContainEqual({ Name: `${DB_NAME}-data` });
         expect(names(fake.state.serverImages.get(SERVER)!)).toEqual([
           "registry.invalid/copy:sha256:aaa",
@@ -1358,7 +1403,7 @@ describe("the sweep of the test projects", () => {
       const fake = fakeInstance();
       fake.state.rows.clear();
       fake.state.databases.get("pg1")!.serverId = SERVER;
-      fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "kept" }]);
+      fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: VOLUME_WITNESS }]);
       // Dokploy deleted the row, but the service, scaled to zero, is still there.
       fake.state.services.set(DB_NAME, databaseService());
       const dir = sweepDir();
@@ -1385,7 +1430,7 @@ describe("the sweep of the test projects", () => {
       fake.state.serverServices.set(SERVER, [{ ID: "mdkuso4hooxv", Name: "alchemy-test-other" }]);
       fake.state.services.set("mdkuso4hooxv", foreignService("alchemy-test-other"));
       yield* run(fake, cleanLedgersIn(dir, target, remote));
-      expect(fake.state.serverVolumes.get(SERVER)).toEqual([{ Name: "kept" }]);
+      expect(fake.state.serverVolumes.get(SERVER)).toEqual([{ Name: VOLUME_WITNESS }]);
       expect(readdirSync(dir)).toEqual([]);
     }),
   );
@@ -1395,7 +1440,10 @@ describe("the sweep of the test projects", () => {
       for (const moved of ["database", "compose"] as const) {
         const fake = fakeInstance();
         fake.state.rows.clear();
-        fake.state.serverVolumes.set(SERVER, [{ Name: `${DB_NAME}-data` }, { Name: "kept" }]);
+        fake.state.serverVolumes.set(SERVER, [
+          { Name: `${DB_NAME}-data` },
+          { Name: VOLUME_WITNESS },
+        ]);
         fake.state.composes.set("c1", composeRow({ composeId: "c1", appName: COMPOSE_NAME }));
         if (moved === "compose") fake.state.databases.clear();
         const dir = sweepDir();
@@ -1765,7 +1813,7 @@ describe("the writes of the sweep and the ledger cleanup", () => {
     }),
   );
 
-  it.live("names the sweep's record when the server lists no volume", () =>
+  it.live("names the sweep's record when the server lists no volume witness", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();
       fake.state.rows.clear();
@@ -1778,7 +1826,281 @@ describe("the writes of the sweep and the ledger cleanup", () => {
       const [record] = readdirSync(dir);
       expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", path: join(dir, record!) });
       expect(String(error)).toContain(join(dir, record!));
-      expect(String(error)).toContain("may have no volume left");
+      expect(String(error)).toContain(`without the volume ${VOLUME_WITNESS}`);
+    }),
+  );
+});
+
+describe("the checks before a test database's remove", () => {
+  const projects = [{ projectId: "p1" }];
+  const sweepDir = () => mkdtempSync(join(tmpdir(), "ledger-"));
+  const { volumeUser: _, ...unused } = database;
+  /** `pg1` on the remote test server, whose Swarm lists another service. */
+  const onServer = (fake: ReturnType<typeof fakeInstance>) => {
+    fake.state.databases.get("pg1")!.serverId = SERVER;
+    fake.state.serverServices.set(SERVER, [{ ID: "mdkuso4hooxv", Name: "alchemy-test-other" }]);
+    fake.state.services.set("mdkuso4hooxv", foreignService("alchemy-test-other"));
+  };
+  /** A backup row as `postgres.one` nests it. */
+  const backup = (backupId: string) => ({
+    backupId,
+    customName: null,
+    prefix: "/",
+    enabled: true,
+    keepLatestCount: null,
+    destinationId: "dest-1",
+    serviceName: null,
+  });
+  const removeBody = { body: JSON.stringify({ postgresId: "pg1" }) };
+
+  it.live("withholds a fixture's remove whose service another workload holds", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      onServer(fake);
+      const ledger = ledgerOf("hook", target, [{ ...unused, serverId: SERVER, nodeId: "node-1" }]);
+      fake.state.services.set(DB_NAME, foreignService(DB_NAME));
+      expect(yield* Effect.flip(run(fake, recordRemove(ledger, "pg1", remote)))).toMatchObject({
+        _tag: "RemoveWithheld",
+        databaseId: "pg1",
+      });
+      // The fetch answers the request with a refusal instead of sending it.
+      const answer = yield* run(
+        fake,
+        withheldRemove(ledger, "postgres.remove", removeBody, remote),
+      );
+      expect(answer?.status).toBe(403);
+      expect(yield* Effect.promise(() => answer!.json())).toMatchObject({
+        message: expect.stringContaining("another workload's"),
+      });
+      expect(ledger.database("pg1")?.volumeUser).toBeUndefined();
+      // Its own service lets the request go, and records it using the volume.
+      fake.state.services.set(DB_NAME, databaseService());
+      expect(
+        yield* run(fake, withheldRemove(ledger, "postgres.remove", removeBody, remote)),
+      ).toBeUndefined();
+      expect(ledger.database("pg1")?.volumeUser).toBe(DB_SERVICE);
+    }),
+  );
+
+  it.live("withholds a fixture's remove of a database on a server recorded with no node", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      onServer(fake);
+      fake.state.services.set(DB_NAME, databaseService());
+      const ledger = ledgerOf("hook", target, [{ ...unused, serverId: SERVER }]);
+      const answer = yield* run(
+        fake,
+        withheldRemove(ledger, "postgres.remove", removeBody, remote),
+      );
+      expect(answer?.status).toBe(403);
+      expect(ledger.database("pg1")?.volumeUser).toBeUndefined();
+    }),
+  );
+
+  it.live("removes nothing from a test's finalizer while another workload holds the service", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.services.set(DB_NAME, foreignService(DB_NAME));
+      const error = yield* Effect.flip(run(fake, removeTestDatabase("postgres", "pg1", DB_NAME)));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceOwnershipUnclear" });
+      expect(fake.count("postgres.remove")).toBe(0);
+      expect(fake.state.services.has(DB_NAME)).toBe(true);
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+    }),
+  );
+
+  it.live(
+    "removes the row and the volume from a test's finalizer once its own service mounts it",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        withDatabaseService(fake);
+        yield* run(fake, removeTestDatabase("postgres", "pg1", DB_NAME));
+        expect(fake.state.databases.has("pg1")).toBe(false);
+        expect(fake.state.volumes).toEqual([{ Name: "dokploy-postgres" }]);
+      }),
+  );
+
+  it.live("removes the backups a test made of its database first, and refuses any other", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withDatabaseService(fake);
+      fake.state.databases.get("pg1")!.backups = [backup("own-backup"), backup("other")];
+      const error = yield* Effect.flip(
+        run(
+          fake,
+          removeTestDatabase("postgres", "pg1", DB_NAME, undefined, { backupIds: ["own-backup"] }),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "DependentsRemain", backupIds: ["other"] });
+      expect(fake.count("postgres.remove")).toBe(0);
+      fake.state.databases.get("pg1")!.backups = [backup("own-backup")];
+      yield* run(
+        fake,
+        removeTestDatabase("postgres", "pg1", DB_NAME, undefined, { backupIds: ["own-backup"] }),
+      );
+      expect(fake.state.databases.has("pg1")).toBe(false);
+    }),
+  );
+
+  it.live("leaves the volume of a row already gone unless the stack recorded its service", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.databases.clear();
+      const error = yield* Effect.flip(run(fake, removeTestDatabase("postgres", "pg1", DB_NAME)));
+      expect(error).toMatchObject({ _tag: "VolumeOwnerUnrecorded" });
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+      yield* run(fake, removeTestDatabase("postgres", "pg1", DB_NAME, DB_SERVICE));
+      expect(fake.state.volumes).toEqual([{ Name: "dokploy-postgres" }]);
+    }),
+  );
+
+  it.live("refuses a database with a backup its ledger does not record, sending no remove", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      // Dokploy deletes the database's backups with it.
+      fake.state.databases.get("pg1")!.backups = [backup("someone-elses-schedule")];
+      const { path } = ledgerOf();
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", databaseId: "pg1" });
+      expect(error.message).toContain("someone-elses-schedule");
+      expect(fake.count("postgres.remove")).toBe(0);
+      expect(readFileSync(path, "utf8")).toContain("pg1");
+      // So does a volume backup.
+      fake.state.databases.get("pg1")!.backups = [];
+      fake.state.volumeBackups.set("pg1", ["someone-elses-volume-backup"]);
+      const again = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(again.message).toContain("someone-elses-volume-backup");
+      expect(fake.count("postgres.remove")).toBe(0);
+    }),
+  );
+
+  it.live("removes the backups its ledger records first, then the database", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withDatabaseService(fake);
+      fake.state.databases.get("pg1")!.backups = [backup("own-backup")];
+      fake.state.volumeBackups.set("pg1", ["own-volume-backup"]);
+      const { path, dir } = ledgerOf("service-1", target, [
+        { ...database, backupIds: ["own-backup"], volumeBackupIds: ["own-volume-backup"] },
+      ]);
+      yield* run(fake, cleanLedgerFor(path, target));
+      expect(fake.bodies("backup.remove")).toEqual([{ backupId: "own-backup" }]);
+      expect(fake.bodies("volumeBackups.delete")).toEqual([
+        { volumeBackupId: "own-volume-backup" },
+      ]);
+      expect(fake.count("postgres.remove")).toBe(1);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live(
+    "removes a volume once, and leaves one made again under its name to be checked by hand",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        onServer(fake);
+        fake.state.rows.get("app1")!.serverId = SERVER;
+        const { path } = ledgerOf(
+          "service-1",
+          target,
+          [{ ...database, serverId: SERVER, nodeId: "node-1" }],
+          { ...listed, serverId: SERVER },
+        );
+        fake.state.serverVolumes.set(SERVER, [
+          { Name: `${DB_NAME}-data` },
+          { Name: VOLUME_WITNESS },
+        ]);
+        // The images cannot be listed, so the ledger is kept once the volume is gone.
+        yield* Effect.flip(advancing(run(fake, cleanLedgerFor(path, target, remote))));
+        expect(fake.count("dockerVolume.removeVolume")).toBe(1);
+        expect(fake.state.serverVolumes.get(SERVER)).toEqual([{ Name: VOLUME_WITNESS }]);
+        const kept = JSON.parse(readFileSync(path, "utf8")).databases[0];
+        expect(kept.volumeUser).toBeUndefined();
+        expect(kept.volumeRemoveSent).toBe(true);
+        // Another owner makes a volume of the now free name.
+        fake.state.serverVolumes.set(SERVER, [
+          { Name: `${DB_NAME}-data` },
+          { Name: VOLUME_WITNESS },
+        ]);
+        fake.state.serverImages.set(SERVER, startingImages());
+        const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+        expect(error.message).toContain("already sent once");
+        expect(fake.count("dockerVolume.removeVolume")).toBe(1);
+        expect(fake.state.serverVolumes.get(SERVER)).toContainEqual({ Name: `${DB_NAME}-data` });
+        expect(readFileSync(path, "utf8")).toContain("pg1");
+      }),
+  );
+
+  it.live("never removes the volume witness", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withDatabaseService(fake);
+      const { path } = ledgerOf("service-1", target, [{ ...database, volume: VOLUME_WITNESS }]);
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error.message).toContain(VOLUME_WITNESS);
+      expect(fake.count("postgres.remove")).toBe(0);
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+    }),
+  );
+
+  it.live("refuses a swept database a ledger recorded on a server with no node", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      onServer(fake);
+      const dir = sweepDir();
+      createLedger(dir, "prior", target).add({ databases: [{ ...unused, serverId: SERVER }] });
+      fake.state.nodes.set(SERVER, "replacement");
+      fake.state.serverVolumes.set(SERVER, [{ Name: VOLUME_WITNESS }]);
+      const now = Effect.succeed({ serverId: SERVER, nodeId: "replacement" });
+      const error = yield* Effect.flip(run(fake, planSweep(projects, now, { dir, target })));
+      expect(error).toMatchObject({ _tag: "RowOnOtherServer", row: "pg1" });
+      expect(error.message).toContain("no Swarm node");
+      expect(fake.count("postgres.remove")).toBe(0);
+      expect(fake.state.databases.has("pg1")).toBe(true);
+    }),
+  );
+
+  it.live("sweeps a recorded database with its recorded service, and refuses one made again", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      withDatabaseService(fake);
+      const { dir, path } = ledgerOf();
+      const remade = databaseService();
+      (remade.body as any).ID = "replacementservice00000000";
+      fake.state.services.set(DB_NAME, remade);
+      const plan = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+      const error = yield* Effect.flip(run(fake, sweepWorkloads(plan, { dir, target })));
+      expect(error).toMatchObject({ _tag: "ServiceUnverified", row: "pg1" });
+      expect(fake.count("postgres.remove")).toBe(0);
+      expect(fake.count("dockerVolume.removeVolume")).toBe(0);
+      expect(readFileSync(path, "utf8")).toContain(DB_SERVICE);
+
+      // The recorded service: the sweep removes it, and uses the volume's
+      // permission in the ledger that recorded it.
+      fake.state.services.set(DB_NAME, databaseService());
+      const again = yield* run(fake, planSweep(projects, NO_REMOTE, { dir, target }));
+      yield* run(fake, sweepWorkloads(again, { dir, target }));
+      expect(fake.state.databases.has("pg1")).toBe(false);
+      expect(fake.state.volumes).toEqual([{ Name: "dokploy-postgres" }]);
+      const entry = JSON.parse(readFileSync(path, "utf8")).databases[0];
+      expect(entry.volumeUser).toBeUndefined();
+      expect(entry.volumeRemoveSent).toBe(true);
+    }),
+  );
+
+  it.live("refuses a database two ledgers record differently, before any write", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.rows.clear();
+      const dir = sweepDir();
+      createLedger(dir, "a", target).add({ databases: [database] });
+      createLedger(dir, "b", target).add({ databases: [unused] });
+      const error = yield* Effect.flip(run(fake, planSweep(projects, NO_REMOTE, { dir, target })));
+      expect(error).toMatchObject({ _tag: "RecordsConflict", row: "pg1" });
+      expect(fake.count("postgres.remove")).toBe(0);
     }),
   );
 });

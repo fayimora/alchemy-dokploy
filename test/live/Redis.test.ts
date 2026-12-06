@@ -72,7 +72,9 @@ test.provider(
       yield* guardResolvedCredentials;
       const first = Redacted.make(password());
       const second = Redacted.make(password());
-      let created: { readonly redisId: string; readonly appName: string } | undefined;
+      let created:
+        | { readonly redisId: string; readonly appName: string; readonly serviceId?: string }
+        | undefined;
       yield* Effect.gen(function* () {
         const database = yield* stack.deploy(db({ password: first }));
         created = database;
@@ -108,7 +110,12 @@ test.provider(
           Effect.gen(function* () {
             yield* stack.destroy().pipe(Effect.ignore);
             if (created !== undefined) {
-              yield* removeDatabase("redis", created.redisId, created.appName).pipe(Effect.orDie);
+              yield* removeDatabase(
+                "redis",
+                created.redisId,
+                created.appName,
+                created.serviceId,
+              ).pipe(Effect.orDie);
             }
           }),
         ),

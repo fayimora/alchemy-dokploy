@@ -6,7 +6,7 @@ import { serviceReads } from "../../src/internal/ServiceDeploy.ts";
 import { providers } from "../../src/Providers.ts";
 import { ServiceRolloutReads } from "../../src/ServiceProvider.ts";
 import { cleanLedger, type FixtureLedger, liveTest } from "./helpers.ts";
-import { NO_REMOTE, recordCreate, recordRemove, recordUpload, removedDatabase } from "./ledger.ts";
+import { NO_REMOTE, recordCreate, recordUpload, withheldRemove } from "./ledger.ts";
 
 // What the live Service tests record of their fixtures, before each is
 // built: every upload's application and bundle, and every database as its
@@ -56,11 +56,12 @@ export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
         const url = input instanceof Request ? input.url : String(input);
         const procedure = new URL(url).pathname.split("/").at(-1) ?? "";
-        const removed = removedDatabase(procedure, init);
-        if (removed !== undefined && recording.ledger !== undefined) {
-          await Effect.runPromiseWith(context)(
-            recordRemove(recording.ledger, removed.databaseId, NO_REMOTE),
+        // A remove whose check fails is answered with a refusal, not sent.
+        if (recording.ledger !== undefined) {
+          const withheld = await Effect.runPromiseWith(context)(
+            withheldRemove(recording.ledger, procedure, init, NO_REMOTE),
           );
+          if (withheld !== undefined) return withheld;
         }
         if (procedure === "application.dropDeployment") sent.uploads += 1;
         if (procedure === "application.deploy" || procedure === "application.redeploy") {

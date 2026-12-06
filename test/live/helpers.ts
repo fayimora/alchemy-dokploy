@@ -7,7 +7,6 @@ import * as State from "alchemy/State";
 import { Cause, Effect, Exit, Redacted, Schedule, Schema } from "effect";
 import * as AiApi from "../../src/api/ai.ts";
 import * as CertificateApi from "../../src/api/certificate.ts";
-import * as DatabaseApi from "../../src/api/database.ts";
 import * as DestinationApi from "../../src/api/destination.ts";
 import * as DnsApi from "../../src/api/dnsProvider.ts";
 import * as GitProviderApi from "../../src/api/gitProvider.ts";
@@ -42,6 +41,7 @@ import {
   type LedgerTarget,
   type RemoteLookup,
   remoteFor,
+  removeTestDatabase,
 } from "./ledger.ts";
 import { refuseOutstandingJournal } from "./maintenanceSettings.ts";
 import { deleteOrganization, fixturesInUse } from "./organizations.ts";
@@ -87,19 +87,14 @@ export const guardResolvedCredentials = Effect.gen(function* () {
 });
 
 /**
- * Remove a test database and then its data volume, which Dokploy keeps.
- * Docker refuses to remove the volume until the service's last container
- * is gone, so that is retried for a minute.
+ * Remove a test database and then its data volume, which Dokploy keeps,
+ * with the checks of the ledger's cleanup (`removeTestDatabase` in
+ * `ledger.ts`): nothing is removed while the row is elsewhere, has
+ * backups, or names a service that is not its own. `serviceId` is the
+ * service the stack recorded, which lets the volume go once the stack
+ * already deleted the row.
  */
-export const removeDatabase = (engine: DatabaseApi.Engine, databaseId: string, appName: string) =>
-  DatabaseApi.remove(engine, databaseId).pipe(
-    Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.void),
-    Effect.andThen(
-      Dokploy.dockerVolume
-        .removeDockerVolume({ volumeName: `${appName}-data` })
-        .pipe(Effect.retry({ schedule: Schedule.spaced("1 second"), times: 60 })),
-    ),
-  );
+export const removeDatabase = removeTestDatabase;
 
 /**
  * The remote test server as {@link assertRemoteTarget} checks it with the
