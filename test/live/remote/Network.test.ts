@@ -75,8 +75,12 @@ interface Declared {
   readonly stray?: boolean;
 }
 
-/** The networks named `name` on the host and the server, and what uses them. */
-const program = (serverId: string, name: string, declared: Declared) =>
+/**
+ * The networks named `name` on the host and the server, and what uses them.
+ * The host-only network is named `hostOnly`, so a run killed before its
+ * destroy leaves a network the sweep removes.
+ */
+const program = (serverId: string, name: string, hostOnly: string, declared: Declared) =>
   Effect.gen(function* () {
     const project = yield* Project("NetworkProject", {
       name: `${TEST_PREFIX}remote-network-project`,
@@ -96,11 +100,11 @@ const program = (serverId: string, name: string, declared: Declared) =>
             rollout,
           });
     if (declared.stray === true) {
-      const hostOnly = yield* Network("HostOnly", {});
+      const hostNetwork = yield* Network("HostOnly", { name: hostOnly });
       yield* Compose("Stray", {
         environmentId: project.defaultEnvironmentId,
         serverId,
-        composeFile: Output.map(hostOnly.name, file),
+        composeFile: Output.map(hostNetwork.name, file),
         rollout,
       });
     }
@@ -117,8 +121,11 @@ test.provider(
     Effect.gen(function* () {
       const { remote } = yield* guardRemote;
       const { serverId, nodeId } = remote;
-      const name = `${TEST_PREFIX}net-${randomUUID().slice(0, 8)}`;
-      const deploy = (declared: Declared) => stack.deploy(program(serverId, name, declared));
+      const run = randomUUID().slice(0, 8);
+      const name = `${TEST_PREFIX}net-${run}`;
+      const hostOnly = `${TEST_PREFIX}net-host-${run}`;
+      const deploy = (declared: Declared) =>
+        stack.deploy(program(serverId, name, hostOnly, declared));
       yield* withLedger("remote-network", remote, stack.destroy(), (composeCreates) =>
         Effect.gen(function* () {
           // The same name on both hosts makes two networks.
@@ -141,7 +148,11 @@ test.provider(
           const localDocker = yield* NetworkApi.inspect(local.networkId);
           expect(remoteDocker.Id).toBe(onServer.dockerId);
           expect(localDocker.Id).toBe(local.dockerId);
-          expect(Object.keys(remoteDocker.Containers ?? {})).toHaveLength(1);
+          const webContainers = both.web!.containers?.web ?? [];
+          expect(webContainers).toHaveLength(1);
+          expect(Object.keys(remoteDocker.Containers ?? {}).toSorted()).toEqual(
+            webContainers.toSorted(),
+          );
           expect(Object.keys(localDocker.Containers ?? {})).toHaveLength(0);
           expect(composeCreates()).toBe(1);
 
