@@ -45,7 +45,7 @@ import {
 } from "../src/ServiceProvider.ts";
 import { lost, type Intercept } from "./fakeDatabase.ts";
 import { refusal } from "./fakeDokploy.ts";
-import { blankRow, fakeService } from "./fakeService.ts";
+import { blankRow, fakeService, NODE, SERVER } from "./fakeService.ts";
 import { provide, providerOf, stamp } from "./providerHarness.ts";
 
 // The Service provider driven by the Alchemy engine, against a fake
@@ -66,7 +66,7 @@ const providers = Layer.fresh(
     Layer.merge(ServicePlanBuildLive),
     Layer.provideMerge(Target.layer),
     Layer.provideMerge(fake.layer),
-    Layer.provideMerge(Layer.succeed(ServiceRolloutReads, fake.reads)),
+    Layer.provideMerge(Layer.succeed(ServiceRolloutReads, fake.readsOn)),
     Layer.provide(NodeServices.layer),
   ),
 );
@@ -861,6 +861,380 @@ describe("a moved Service", () => {
         expect(writesSince(before)).toEqual([]);
         expect(fake.rows.has("app1")).toBe(true);
       }),
+  );
+});
+
+describe("a Service on a remote server", () => {
+  const remote = (props: Partial<ServiceProps> = {}) => declare({ serverId: SERVER, ...props });
+
+  /** Make `ids` the server's Swarm nodes. */
+  const setNodes = (...ids: Array<string>) => fake.remote.nodes.splice(0, Infinity, ...ids);
+
+  /** The placements the rollout reads were asked for since `count` of them, by server. */
+  const placedOn = (count = 0) =>
+    fake.placements
+      .slice(count)
+      .map((placement) =>
+        placement._tag === "Local" ? "host" : `${placement.serverId}/${placement.nodeId}`,
+      );
+
+  test.provider(
+    "creates the application on the server, reads it there and deletes it there",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const api = yield* deploy(stack, remote());
+        expect(fake.rows.get("app1")!.serverId).toBe(SERVER);
+        expect(fake.writes()).toEqual([
+          "application.create",
+          "application.update",
+          "application.update",
+          "upload",
+        ]);
+        expect(api).toMatchObject({ applicationId: "app1", serverId: SERVER, nodeId: NODE });
+        expect((yield* recorded(stack))!.attr).toMatchObject({ serverId: SERVER, nodeId: NODE });
+        // Every rollout read went to the server's node, none to the host.
+        expect(new Set(placedOn())).toEqual(new Set([`${SERVER}/${NODE}`]));
+        // The host's Swarm is never asked how many nodes it has.
+        expect(fake.asked.every((call) => call.serverId === SERVER)).toBe(true);
+        const before = fake.writes().length;
+        yield* timed(stack.destroy());
+        expect(writesSince(before)).toEqual(["application.delete"]);
+        expect(fake.rows.size).toBe(0);
+      }),
+  );
+
+  test.provider("refuses an empty server id before anything is planned", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const error = yield* Effect.flip(timed(stack.plan(remote({ serverId: "" }))));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceInvalidProps", field: "serverId" });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("fails the plan of a changed server, or of one added or left out", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, remote());
+      const before = fake.writes().length;
+      for (const changed of [remote({ serverId: "srv-2" }), declare()]) {
+        expect(yield* Effect.flip(timed(stack.plan(changed)))).toMatchObject({
+          _tag: "Dokploy.ServiceReplacementRefused",
+          applicationId: "app1",
+          reason: "server",
+        });
+      }
+      expect(writesSince(before)).toEqual([]);
+    }),
+  );
+
+  test.provider("resumes no interrupted create on another server, or on the host", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* Effect.flip(createLost(deploy(stack, remote())));
+      expect(fake.writes()).toEqual(["application.create"]);
+      for (const moved of [remote({ serverId: "srv-2" }), declare()]) {
+        expect(yield* Effect.flip(deploy(stack, moved))).toMatchObject({
+          _tag: "Dokploy.ServiceReplacementRefused",
+          reason: "server",
+        });
+      }
+      expect(fake.writes()).toEqual(["application.create"]);
+    }),
+  );
+
+  test.provider(
+    "resumes no generation on another server, as the engine resumes one without a plan",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* deploy(stack, remote());
+        const row = (yield* recorded(stack))! as Row & { readonly instanceId: string };
+        const before = fake.writes().length;
+        const provider = yield* providerOf("Dokploy.Service");
+        const error = yield* Effect.flip(
+          timed(
+            provider.reconcile({
+              id: "Api",
+              fqn: "Api",
+              instanceId: row.instanceId,
+              news: { ...row.props, serverId: "srv-2" },
+              olds: undefined,
+              output: row.attr,
+              session: { note: () => Effect.void },
+              bindings: [],
+            } as never),
+          ).pipe(
+            Effect.provide(providers),
+            Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+            Effect.provideService(Stage, stack.stage),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceReplacementRefused",
+          reason: "server",
+        });
+        expect(writesSince(before)).toEqual([]);
+      }),
+  );
+
+  test.provider("fails the plan of a server added to a Service on the host", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, declare());
+      expect(yield* Effect.flip(timed(stack.plan(remote())))).toMatchObject({
+        _tag: "Dokploy.ServiceReplacementRefused",
+        reason: "server",
+      });
+    }),
+  );
+
+  test.provider("fails the plan of a server output not yet known for a created Service", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, remote());
+      const before = fake.writes().length;
+      // An output the deploy makes first is not known at plan time.
+      const error = yield* Effect.flip(
+        deploy(
+          stack,
+          Effect.gen(function* () {
+            const env = yield* Environment("Env", { projectId: "p1", name: "staging" });
+            return yield* remote({ serverId: env.environmentId as never });
+          }),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceReplacementRefused", reason: "server" });
+      expect(writesSince(before)).toEqual([]);
+    }),
+  );
+
+  test.provider("creates nothing on an inactive, build or keyless server", (stack) =>
+    Effect.gen(function* () {
+      for (const [reason, change] of [
+        ["inactive", { serverStatus: "inactive" }],
+        ["build", { serverType: "build" }],
+        ["keyless", { sshKeyId: null }],
+      ] as const) {
+        fresh();
+        fake.state.server = change;
+        const error = yield* Effect.flip(deploy(stack, remote()));
+        expect(error).toMatchObject({ _tag: "Dokploy.WorkloadServerUnusable", reason });
+        expect(fake.writes()).toEqual([]);
+      }
+    }),
+  );
+
+  test.provider(
+    "creates nothing on a server the key may not see, or Dokploy cannot reach",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        fake.state.server = undefined;
+        expect(yield* Effect.flip(deploy(stack, remote()))).toMatchObject({
+          _tag: "Dokploy.ServerNotFound",
+        });
+        fake.state.server = {};
+        fake.remote.up = false;
+        expect(yield* Effect.flip(deploy(stack, remote()))).toMatchObject({
+          _tag: "Dokploy.RequestFailed",
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
+  test.provider("creates nothing on a server whose Swarm is not one node", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      setNodes(NODE, "node-other");
+      expect(yield* Effect.flip(deploy(stack, remote()))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "nodes",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("writes and uploads nothing once the server's node is another", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, remote());
+      setVersion("b");
+      setNodes("node-other");
+      const before = fake.writes().length;
+      expect(yield* Effect.flip(deploy(stack, remote()))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(writesSince(before)).toEqual([]);
+      // Nor does a destroy delete anything by name there.
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.rows.has("app1")).toBe(true);
+    }),
+  );
+
+  /** Mark the server inactive from its `nth` check on, counted from now. */
+  const inactiveFrom = (nth: number) => {
+    let checks = 0;
+    fake.intercepts["server.one"] = (_body, _url, real) => {
+      checks += 1;
+      if (checks >= nth) fake.state.server = { serverStatus: "inactive" };
+      return real();
+    };
+  };
+  const unintercept = Effect.sync(() => void delete fake.intercepts["server.one"]);
+
+  /** Forget `Api`, as a fresh stack would not know it. */
+  const forget = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      const state = yield* yield* State.State;
+      yield* state.delete({ stack: stack.name, stage: stack.stage, fqn: "Api" });
+    });
+
+  test.provider(
+    "checks the server again right before each write, the upload and the proof",
+    (stack) =>
+      Effect.gen(function* () {
+        // The first check chooses the node; each later one guards the next step.
+        for (const [nth, written] of [
+          [2, []],
+          [3, ["application.create"]],
+          [4, ["application.create", "application.update"]],
+          [5, ["application.create", "application.update", "application.update"]],
+          [6, ["application.create", "application.update", "application.update", "upload"]],
+        ] as const) {
+          fresh();
+          inactiveFrom(nth);
+          const error = yield* Effect.flip(deploy(stack, remote())).pipe(
+            Effect.ensuring(unintercept),
+          );
+          expect(error).toMatchObject({
+            _tag: "Dokploy.WorkloadServerUnusable",
+            reason: "inactive",
+          });
+          expect(fake.writes()).toEqual(written);
+          expect((yield* recorded(stack))?.attr?.proof).toBeUndefined();
+          yield* forget(stack);
+        }
+      }),
+  );
+
+  test.provider("checks the node again right before the create and the marker write", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      // The node changes after the first check, before the create.
+      once("environment.one", (_body, _url, real) => {
+        setNodes("node-other");
+        return real();
+      });
+      expect(yield* Effect.flip(deploy(stack, remote()))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual([]);
+      yield* forget(stack);
+      fresh();
+      // It changes once the row is created, before it is marked.
+      once("application.create", (_body, _url, real) => {
+        const reply = real();
+        setNodes("node-other");
+        return reply;
+      });
+      expect(yield* Effect.flip(deploy(stack, remote()))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual(["application.create"]);
+    }),
+  );
+
+  test.provider("deletes nothing once the server fails its check before the delete", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, remote());
+      const before = fake.writes().length;
+      inactiveFrom(2);
+      const error = yield* destroyFailure(stack).pipe(Effect.ensuring(unintercept));
+      expect(error).toMatchObject({ _tag: "Dokploy.WorkloadServerUnusable", reason: "inactive" });
+      expect(writesSince(before)).toEqual([]);
+      expect(fake.rows.has("app1")).toBe(true);
+    }),
+  );
+
+  test.provider("proves no rollout while the server cannot be read", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      // The server is cut once the build starts: no reading of it is absence.
+      fake.state.beforeJob = () => {
+        fake.remote.up = false;
+      };
+      const error = yield* Effect.flip(deploy(stack, remote()));
+      expect(error._tag).not.toBe(undefined);
+      expect((yield* recorded(stack))?.attr?.proof).toBeUndefined();
+      expect(fake.uploads).toHaveLength(1);
+    }),
+  );
+
+  test.provider(
+    "takes a row already gone as deleted only once its service is shown gone there",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* deploy(stack, remote());
+        fake.rows.delete("app1");
+        // The server cannot be read: that is no proof the service is gone.
+        fake.remote.up = false;
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed",
+          serverId: SERVER,
+          nodeId: NODE,
+        });
+        fake.remote.up = true;
+        yield* timed(stack.destroy());
+        expect(yield* recorded(stack)).toBeUndefined();
+      }),
+  );
+
+  test.provider("proves the service gone on the server after the delete", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, remote());
+      once("application.delete", (_body, _url, real) => {
+        const reply = real();
+        fake.remote.up = false;
+        return reply;
+      });
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed",
+        serverId: SERVER,
+      });
+      expect(fake.rows.has("app1")).toBe(false);
+    }),
+  );
+
+  test.provider("changes nothing in an application moved to another server", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, remote({ env: { TOKEN: "a" } }));
+      const row = fake.rows.get("app1")!;
+      row.serverId = "srv-2";
+      const before = fake.writes().length;
+      expect(yield* Effect.flip(deploy(stack, remote({ env: { TOKEN: "b" } })))).toMatchObject({
+        _tag: "Dokploy.ServiceMoved",
+        applicationId: "app1",
+        part: "server",
+      });
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.ServiceMoved",
+        part: "server",
+      });
+      expect(writesSince(before)).toEqual([]);
+      expect(fake.rows.has("app1")).toBe(true);
+    }),
   );
 });
 

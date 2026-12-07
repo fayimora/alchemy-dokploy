@@ -199,7 +199,7 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
     Layer.merge(ServicePlanBuildLive),
     Layer.provideMerge(Target.layer),
     Layer.provideMerge(dokploy.layer),
-    Layer.provideMerge(Layer.succeed(ServiceRolloutReads, service.reads)),
+    Layer.provideMerge(Layer.succeed(ServiceRolloutReads, service.readsOn)),
     Layer.provide(NodeServices.layer),
   );
   const { test } = Test.make({ providers: providers as never });
@@ -387,6 +387,47 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
       }),
     );
   }
+
+  test.provider("refuses a binding of a Service on a remote server, before it writes", (stack) =>
+    Effect.gen(function* () {
+      const before = dokploy.sent().length;
+      const exit = yield* Effect.exit(
+        timed(
+          stack.deploy(
+            Effect.gen(function* () {
+              yield* Redis("Rd", {
+                environmentId: "e1",
+                image: "redis:7.4.2-alpine",
+                password: secret("redis"),
+                settle: "10 millis",
+              });
+              class Api extends Service<Api>()(
+                "Api",
+                { environmentId: "e1", main: MAIN, serverId: "srv-1" },
+                Effect.gen(function* () {
+                  yield* ConnectRedis("Cache", () => ref<Redis>("Rd"));
+                  return { fetch: Effect.succeed(HttpServerResponse.text("ok")) };
+                }).pipe(Effect.provide(ConnectRedisLive)),
+              ) {}
+              return yield* Api;
+            }),
+          ),
+        ),
+      );
+      expect(exit._tag === "Failure" ? Cause.squash(exit.cause) : undefined).toMatchObject({
+        _tag: "Dokploy.ServiceServerBindingUnsupported",
+        serverId: "srv-1",
+        keys: ["DOKPLOY_REDIS_CACHE_URL"],
+      });
+      expect(
+        dokploy
+          .sent()
+          .slice(before)
+          .filter((call) => /^application\./.test(call.procedure)),
+      ).toEqual([]);
+      yield* timed(stack.destroy());
+    }),
+  );
 
   test.provider("refuses a ref to another engine's database", (stack) =>
     Effect.gen(function* () {

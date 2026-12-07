@@ -215,6 +215,8 @@ const scripted = (
     readonly answer?: "sent" | "unknown";
     readonly refuseContainers?: boolean;
     readonly unverifiable?: boolean;
+    /** Whether a reading of the containers fails to count, given the seconds since the upload. */
+    readonly unobserved?: (since: number | undefined) => boolean;
     /** Whether a queue read fails, given the seconds since the upload. */
     readonly failQueue?: (since: number | undefined) => boolean;
     /** Whether a read, or the upload once recorded, never answers, given the seconds since the upload. */
@@ -273,6 +275,13 @@ const scripted = (
             ]),
           ),
     inspect: (id) => Effect.map(frame, (f) => f.containers.find((item) => item.taskId === id)),
+    observe: (observed) =>
+      Effect.flatMap(now, (at) => {
+        const sent = uploads[0];
+        return options.unobserved?.(sent === undefined ? undefined : at - sent) === true
+          ? Effect.succeed(undefined)
+          : observed;
+      }),
     upload: () =>
       Effect.flatMap(now, (at) => {
         uploads.push(at);
@@ -751,6 +760,20 @@ describe("uploadRollout", () => {
       });
       expect(at - script.uploads[0]!).toBeGreaterThanOrEqual(120);
       expect(at - script.uploads[0]!).toBeLessThanOrEqual(122);
+      expect(script.uploads).toHaveLength(1);
+      expect(journal).not.toContain("beforeSuccess");
+    }),
+  );
+
+  it.effect("proves nothing from container readings the server's node does not bracket", () =>
+    Effect.gen(function* () {
+      // The containers carry the new bundle, but no reading of them counts.
+      const script = scripted(uploadWorld(), { unobserved: (since) => since !== undefined });
+      const { exit, journal } = yield* runToEnd(script, { timeout: "2 minutes" });
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "Dokploy.DeploymentTimedOut",
+        phase: "verifying",
+      });
       expect(script.uploads).toHaveLength(1);
       expect(journal).not.toContain("beforeSuccess");
     }),

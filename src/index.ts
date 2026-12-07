@@ -166,6 +166,7 @@ export {
   ServiceRenameUnsupported,
   ServiceRepairNeedsDeploy,
   ServiceReplacementRefused,
+  ServiceServerBindingUnsupported,
   ServiceSingleNodeRequired,
   ServiceTypeChanged,
 } from "./ServiceProvider.ts";

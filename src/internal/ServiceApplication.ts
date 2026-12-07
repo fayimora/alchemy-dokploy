@@ -3,16 +3,19 @@ import { Data, Effect, Redacted } from "effect";
 import * as ApplicationApi from "../api/application.ts";
 import type { ServiceDetail } from "../api/application.ts";
 import { BUNDLE_LABEL } from "../api/docker.ts";
+import * as DockerApi from "../api/docker.ts";
 import * as PatchApi from "../api/patch.ts";
 import * as ProjectApi from "../api/project.ts";
 import {
   appNameBase,
+  awaitServiceGone,
   awaitTasksGone,
   environmentApplications,
   findService,
 } from "../Application.ts";
 import { dokployReads, drain, withApplicationLock } from "./Deploy.ts";
 import type { Owner } from "./ProjectMarker.ts";
+import { serverPlacement, type ServerPlacement } from "./ServerPlacement.ts";
 import { Target, type TargetStamp } from "./Target.ts";
 import {
   decodeServiceMarker,
@@ -53,22 +56,31 @@ export class ServiceOwnedElsewhere extends Data.TaggedError("Dokploy.ServiceOwne
 
 /**
  * Where a Service's application must stay: the environment the Service
- * created it in, in the organization of the recorded target. Dokploy
- * never moves an environment to another project, so the environment
- * also fixes the project.
+ * created it in, in the organization of the recorded target, on the
+ * server it was created on. Dokploy never moves an environment to another
+ * project, so the environment also fixes the project.
  */
 export interface ServiceParent {
   readonly environmentId: string;
   readonly organizationId: string;
+  /** The remote server, or `null` for the Dokploy host. */
+  readonly serverId: string | null;
 }
 
-/** The application was moved out of the environment or organization the Service created it in. */
+/**
+ * The application was moved out of the environment or organization the
+ * Service created it in, or to another server than the one it was created on.
+ */
 export class ServiceMoved extends Data.TaggedError("Dokploy.ServiceMoved")<{
   readonly applicationId: string;
-  readonly part: "environment" | "organization";
+  readonly part: "environment" | "organization" | "server";
 }> {
   override get message() {
-    return `Dokploy application ${this.applicationId} is now in another ${this.part} than the one this Service created it in, so nothing was changed. A Service never follows a moved application: move it back in the dashboard, then deploy or destroy again.`;
+    const where =
+      this.part === "server"
+        ? "now runs on another server than the one this Service created it on"
+        : `is now in another ${this.part} than the one this Service created it in`;
+    return `Dokploy application ${this.applicationId} ${where}, so nothing was changed. A Service never follows a moved application: move it back in the dashboard, then deploy or destroy again.`;
   }
 }
 
@@ -173,6 +185,10 @@ export interface ServiceCreateIntent {
   /** The `appName` sent; Dokploy appends `-` and six characters. */
   readonly base: string;
   readonly target: TargetStamp;
+  /** The remote server the create is sent for; absent for the Dokploy host. */
+  readonly serverId?: string;
+  /** The Swarm node checked for that server before the create. */
+  readonly nodeId?: string;
 }
 
 /** A fresh intent for the generation `instanceId` of the Service `id`. */
@@ -181,12 +197,17 @@ export const newCreateIntent = Effect.fn(function* (input: {
   readonly instanceId: string;
   readonly environmentId: string;
   readonly target: TargetStamp;
+  /** The server and its node, for a create on a remote server. */
+  readonly server?: { readonly serverId: string; readonly nodeId: string };
 }) {
   return {
     token: randomUUID().replaceAll("-", ""),
     environmentId: input.environmentId,
     base: yield* appNameBase(input.id, input.instanceId),
     target: input.target,
+    ...(input.server === undefined
+      ? {}
+      : { serverId: input.server.serverId, nodeId: input.server.nodeId }),
   } satisfies ServiceCreateIntent;
 });
 
@@ -278,6 +299,7 @@ export const createApplication = Effect.fn(function* (intent: ServiceCreateInten
     name,
     appName: intent.base,
     environmentId: intent.environmentId,
+    ...(intent.serverId === undefined ? {} : { serverId: intent.serverId }),
   }).pipe(
     Effect.catch(
       Effect.fnUntraced(function* (error) {
@@ -298,6 +320,10 @@ const checkParent = (detail: ServiceDetail, parent: ServiceParent) => {
   }
   if (detail.environment.project.organizationId !== parent.organizationId) {
     return Effect.fail(new ServiceMoved({ applicationId, part: "organization" }));
+  }
+  // Dokploy's transfer changes the server column in place.
+  if (detail.serverId !== parent.serverId) {
+    return Effect.fail(new ServiceMoved({ applicationId, part: "server" }));
   }
   return Effect.void;
 };
@@ -338,8 +364,9 @@ export const readOwned = (applicationId: string, owner: Owner, parent: ServicePa
 
 /**
  * The first setting of `detail` that a Service may not run with, or
- * `undefined`. A Service builds the uploaded archive's root on the
- * Dokploy server, with no registry, build arguments or secrets, no command
+ * `undefined`. A Service builds the uploaded archive's root on the server
+ * it runs on, which {@link checkOwned} checks, with no separate build
+ * server, no registry, build arguments or secrets, no command
  * of its own, no published port, mount, extra network or Swarm override,
  * and no preview or rollback deploys. Its source is the blank one a new row
  * has, or the upload it sent. Only the bundle label is refused among the
@@ -347,7 +374,6 @@ export const readOwned = (applicationId: string, owner: Owner, parent: ServicePa
  * (see {@link configure}) are not checked here.
  */
 export const refusedField = (detail: ServiceDetail): ServiceRefusedField | undefined => {
-  if (detail.serverId !== null) return "serverId";
   if (detail.buildServerId !== null) return "buildServerId";
   if (detail.sourceType !== "drop" && detail.sourceType !== "github") return "sourceType";
   if (detail.dropBuildPath !== null && detail.dropBuildPath !== "") return "dropBuildPath";
@@ -497,14 +523,16 @@ export const checkConfigured = (
 /**
  * Put this Service's marker on the row a create of `intent` made, keeping
  * its other labels, once the row is shown to be that create's: in the
- * intent's environment and organization, with the intent's name, an
- * `appName` of its base, the blank source of a new row and no marker. A
- * row that already carries this Service's marker is returned as it is.
+ * intent's environment and organization, on its server, with the intent's
+ * name, an `appName` of its base, the blank source of a new row and no
+ * marker. `guard` runs right before the write. A row that already carries
+ * this Service's marker is returned as it is.
  */
-export const markCreated = Effect.fn(function* (
+export const markCreated = Effect.fn(function* <E, R>(
   row: { readonly applicationId: string; readonly appName: string },
   intent: ServiceCreateIntent,
   owner: Owner,
+  guard: Effect.Effect<void, E, R>,
 ) {
   const { applicationId } = row;
   const detail = yield* ApplicationApi.serviceDetail(applicationId);
@@ -518,12 +546,14 @@ export const markCreated = Effect.fn(function* (
   if (detail.environment.project.organizationId !== intent.target.organizationId) {
     return yield* refuse("organizationId");
   }
+  if (detail.serverId !== (intent.serverId ?? null)) return yield* refuse("serverId");
   if (detail.name !== intentName(intent)) return yield* refuse("name");
   if (detail.appName !== row.appName || !matchesBase(detail.appName, intent.base)) {
     return yield* refuse("appName");
   }
   if (detail.sourceType !== "github") return yield* refuse("sourceType");
   yield* admit(detail);
+  yield* guard;
   yield* ApplicationApi.update({
     applicationId,
     labelsSwarm: withMarker(detail.labelsSwarm, expected),
@@ -531,6 +561,7 @@ export const markCreated = Effect.fn(function* (
   return yield* readOwned(applicationId, owner, {
     environmentId: intent.environmentId,
     organizationId: intent.target.organizationId,
+    serverId: intent.serverId ?? null,
   });
 });
 
@@ -538,29 +569,62 @@ export const markCreated = Effect.fn(function* (
  * Delete the Service's application, under its deploy lock. It goes only
  * while it carries this Service's marker, or, for a create interrupted
  * before its marker, no label and the name of `intent`, and while it is
- * still in the environment and organization it was created in. A deploy still
- * queued or running finishes first, the marker is read again, no domain
- * may remain, since Dokploy deletes them with the application, and the
- * Swarm service must be the application's own or absent. The application
- * is removed once, must then read as gone, and its tasks are waited for.
+ * still in the environment and organization it was created in, on the
+ * server it was created on. A deploy still queued or running finishes
+ * first, the marker is read again, no domain may remain, since Dokploy
+ * deletes them with the application, and the Swarm service must be the
+ * application's own or absent. The application is removed once, must then
+ * read as gone, and its tasks are waited for. On a remote server every
+ * Docker read goes there, the server must still run the recorded Swarm
+ * node right before the delete, and the service must then be shown gone
+ * on that node, since Dokploy removes it over SSH and answers even when
+ * that failed. A row already gone is shown gone there the same way.
  * Images, build cache and files Dokploy keeps are left alone.
  */
 export const deleteApplication = Effect.fn(function* (input: {
   readonly applicationId: string;
+  /** The generated name, when state recorded it. */
+  readonly appName?: string;
   readonly owner: Owner;
   readonly target: TargetStamp;
   /** The environment the application was created in. */
   readonly environmentId: string;
+  /** The remote server it was created on; absent for the Dokploy host. */
+  readonly serverId?: string;
+  /** The Swarm node of that server when state recorded one. */
+  readonly nodeId?: string;
   readonly intent?: ServiceCreateIntent;
   readonly serviceId?: string;
   readonly neverDeployed?: boolean;
   readonly session: { readonly note: (note: string) => Effect.Effect<void> };
 }) {
-  const { applicationId, owner, intent } = input;
-  const parent = {
+  const { applicationId, owner, intent, serverId } = input;
+  const parent: ServiceParent = {
     environmentId: input.environmentId,
     organizationId: input.target.organizationId,
+    serverId: serverId ?? null,
   };
+  // The server's placement: its recorded node, or, for a row `list`
+  // found, the node it runs now. Read again right before the delete.
+  let recorded = input.nodeId;
+  const placed = Effect.suspend(() =>
+    serverId === undefined
+      ? Effect.succeed(DockerApi.LOCAL)
+      : Effect.tap(serverPlacement(serverId, recorded), (placement) =>
+          Effect.sync(() => {
+            recorded = (placement as ServerPlacement).nodeId;
+          }),
+        ),
+  );
+  // Shown gone where it ran, for a row that is gone. Nothing is deleted.
+  const goneThere = (appName: string | undefined) =>
+    Effect.gen(function* () {
+      if (serverId === undefined || appName === undefined || input.neverDeployed === true) return;
+      const placement = (
+        recorded === undefined ? yield* placed : DockerApi.onServer(serverId, recorded)
+      ) as ServerPlacement;
+      yield* awaitServiceGone({ applicationId, appName, serviceId: input.serviceId }, placement);
+    });
   const witnessed = (detail: ServiceDetail) => {
     const value = markerLabel(detail.labelsSwarm);
     if (value === undefined && intent !== undefined) {
@@ -572,14 +636,15 @@ export const deleteApplication = Effect.fn(function* (input: {
   };
   yield* Effect.gen(function* () {
     const live = yield* findDetail(applicationId);
-    if (live === undefined) return;
+    if (live === undefined) return yield* goneThere(input.appName);
     yield* witnessed(live);
+    const placement = yield* placed;
     yield* (yield* Target).assertDeletable;
     // A deploy still queued or running would recreate the service after
     // the delete, so it finishes first.
     yield* drain(dokployReads, { applicationId });
     const drained = yield* findDetail(applicationId);
-    if (drained === undefined) return;
+    if (drained === undefined) return yield* goneThere(live.appName);
     yield* witnessed(drained);
     // Dokploy deletes the application's domains with it, also those another
     // stack or an operator manages, so it goes only once none remains.
@@ -600,13 +665,24 @@ export const deleteApplication = Effect.fn(function* (input: {
         neverDeployed: input.neverDeployed === true,
       },
       "delete",
+      placement,
     );
+    // Dokploy removes the service by name on the server the row names, so
+    // that server must still run the recorded node.
+    yield* placed;
     yield* ApplicationApi.remove(applicationId).pipe(
       Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.void),
     );
     if ((yield* findDetail(applicationId)) !== undefined) {
       return yield* new ServiceDeleteUnconfirmed({ applicationId });
     }
-    yield* awaitTasksGone(drained.appName, input.session);
+    if (placement._tag === "Server") {
+      yield* awaitServiceGone(
+        { applicationId, appName: drained.appName, serviceId: input.serviceId },
+        placement,
+      );
+    } else {
+      yield* awaitTasksGone(drained.appName, input.session);
+    }
   }).pipe(withApplicationLock(input.target.origin, applicationId));
 });

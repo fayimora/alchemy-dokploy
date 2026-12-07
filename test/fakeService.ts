@@ -2,7 +2,9 @@ import { unzipFiles } from "alchemy/Util/zip";
 import { Clock, Effect, Redacted } from "effect";
 import type { DeploymentRow } from "../src/api/deployment.ts";
 import {
+  LOCAL,
   RolloutUnverifiable,
+  type Placement,
   type Service,
   type ServiceContainer,
   type Task,
@@ -12,6 +14,14 @@ import { WORKLOAD_LISTS } from "../src/api/environment.ts";
 import { swarmEnv } from "../src/internal/Env.ts";
 import { ServiceUploadRefused, type ServiceReads } from "../src/internal/ServiceDeploy.ts";
 import type { Intercept } from "./fakeDatabase.ts";
+import {
+  type Asked,
+  type Daemon,
+  dockerRoutes,
+  HOST,
+  hostDaemon,
+  serverDaemon,
+} from "./fakeDocker.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
 
@@ -28,6 +38,37 @@ import { ok, recordingDokploy } from "./recordingDokploy.ts";
 const UPLOAD_TITLE = "Manual deployment";
 
 export const ENVIRONMENT_ID = "e1";
+
+/** The remote server a test may put a Service on, and its Swarm node. */
+export const SERVER = "srv-1";
+export const NODE = "node-remote";
+
+/** `server.one` for {@link SERVER}: a deploy server with a key, marked active. */
+const serverRow = () => ({
+  serverId: SERVER,
+  name: "alchemy-test-server",
+  description: null,
+  ipAddress: "192.0.2.10",
+  port: 22,
+  username: "root",
+  sshKeyId: "k1",
+  serverType: "deploy",
+  serverStatus: "active",
+  enableDockerCleanup: false,
+  command: "",
+  buildsConcurrency: 1,
+});
+
+/** The procedures a Docker read of a server goes through. */
+const DOCKER_READS = [
+  "docker.getConfig",
+  "docker.getServiceContainersByAppName",
+  "docker.getContainersByAppNameMatch",
+  "docker.getContainersByAppLabel",
+  "swarm.getNodeApps",
+  "swarm.getNodes",
+  "cluster.getNodes",
+];
 
 const missing = (procedure: string, message: string) => refusal(procedure, 404, message);
 
@@ -159,7 +200,18 @@ export const fakeService = () => {
       Status: string;
       Availability: string;
     }>,
+    /** What `server.one` answers for {@link SERVER} besides its row, or `undefined` when the key may not see it. */
+    server: {} as Record<string, unknown> | undefined,
+    /** Runs inside each reading of the containers, between its two node reads. */
+    duringObserve: undefined as (() => void) | undefined,
   };
+  /** The Docker of {@link SERVER}: Dokploy's Traefik on node {@link NODE}. Tests cut it with `up`. */
+  const remote: Daemon = serverDaemon({ nodes: [NODE] });
+  /** The Docker reads sent with a `serverId`, over HTTP. */
+  const asked: Array<Asked> = [];
+  /** Where each set of rollout reads was asked for, in order. */
+  const placements: Array<Placement> = [];
+  const serverRoutes = dockerRoutes({ [HOST]: hostDaemon(), [SERVER]: remote }, asked);
   /** Answers that replace the real one for requests to a procedure, until removed. */
   const intercepts: Record<string, Intercept> = {};
 
@@ -178,6 +230,7 @@ export const fakeService = () => {
         name: body.name,
         appName: `${body.appName}-${state.suffix}`,
         environmentId: body.environmentId,
+        serverId: body.serverId ?? null,
       }) as unknown as Row;
       rows.set(applicationId, row);
       return ok({
@@ -261,6 +314,10 @@ export const fakeService = () => {
           enabled,
         })),
       ),
+    "server.one": (_body, url) =>
+      url.searchParams.get("serverId") === SERVER && state.server !== undefined
+        ? ok({ ...serverRow(), ...state.server })
+        : missing("server.one", "Server not found"),
     "user.get": () => ok({ organizationId: state.organizationId, role: "owner" }),
     "settings.getDokployVersion": () => ok(state.version),
     "swarm.getNodes": () => ok(state.nodes.map((node, index) => ({ ID: `node${index}`, ...node }))),
@@ -310,6 +367,14 @@ export const fakeService = () => {
       return ok({ ...domain, domainType: "application", enabled: true });
     },
   };
+
+  // A Docker read with a `serverId` goes to that server's Docker.
+  for (const procedure of DOCKER_READS) {
+    const local = real[procedure];
+    const onServer = serverRoutes[procedure] as (url: URL) => Reply;
+    real[procedure] = (body, url) =>
+      url.searchParams.has("serverId") || local === undefined ? onServer(url) : local(body, url);
+  }
 
   const log: Array<string> = [];
   const WRITE = /^(application|domain)\.(create|update|delete)$/;
@@ -413,86 +478,122 @@ export const fakeService = () => {
     });
   };
 
-  const reads: ServiceReads<RolloutUnverifiable> = {
-    rows: (applicationId) =>
-      Effect.sync(() => {
-        state.onRows?.();
-        return [...(deployments.get(applicationId) ?? [])];
-      }),
-    queue: () => Effect.succeed([]),
-    service: ({ applicationId }) =>
-      Effect.sync(() => {
-        const row = rows.get(applicationId);
-        const run = running.get(applicationId);
-        return row === undefined || run === undefined
-          ? ({ _tag: "Absent" } as const)
-          : ({ _tag: "Found", service: serviceOf(row, run) } as const);
-      }),
-    tasks: (appName) =>
-      Effect.sync(() => {
-        const row = appOf(appName);
-        const run = row === undefined ? undefined : running.get(row.applicationId);
-        return run === undefined
-          ? []
-          : [{ taskId: run.task, desired: "running", state: "running", hasError: false } as Task];
-      }),
-    taskSpec: (taskId) =>
-      Effect.sync(() => {
-        const run = [...running.values()].find((item) => item.task === taskId);
-        return run === undefined
-          ? undefined
-          : ({
-              taskId,
-              serviceId: run.serviceId,
-              createdAt: run.createdAt,
-              forceUpdate: run.forceUpdate,
-              image: `${[...rows.values()].find((row) => running.get(row.applicationId) === run)!.appName}:latest`,
-            } as TaskSpec);
-      }),
-    containers: (appName) =>
-      state.refuseContainers
-        ? Effect.fail(new RolloutUnverifiable({ operation: "docker.getContainersByAppLabel" }))
-        : Effect.sync(() => {
-            if (state.hiddenContainers > 0) {
-              state.hiddenContainers -= 1;
-              return [];
-            }
-            const row = appOf(appName);
-            const run = row === undefined ? undefined : running.get(row.applicationId);
-            return run === undefined ? [] : [run.task];
-          }),
-    inspect: (containerId) =>
-      Effect.sync(() => {
-        for (const row of rows.values()) {
-          const run = running.get(row.applicationId);
-          if (run?.task === containerId) return containerOf(row, run);
-        }
-        return undefined;
-      }),
-    upload: ({ applicationId, zip }) =>
-      Effect.gen(function* () {
-        const bundle = yield* bundleOf(zip).pipe(Effect.orDie);
-        const at = yield* Clock.currentTimeMillis;
-        uploads.push({ applicationId, bundle, archive: zip });
-        log.push("upload");
-        const outcome = state.next;
-        state.next = "sent";
-        if (outcome === "refused") {
-          // Dokploy sets the drop source and empties the code folder before
-          // it opens the archive, so a refused one leaves no code stored.
+  /**
+   * The rollout reads of a Service, with the Docker reads sent to
+   * `placement`: an application is seen only on the Docker it runs on, and
+   * {@link SERVER}'s Docker answers nothing while it is cut, as Dokploy
+   * answers a failed SSH read. A reading of the containers there counts
+   * only while the server lists {@link NODE} before and after it.
+   */
+  const readsOn = (placement: Placement): ServiceReads<RolloutUnverifiable> => {
+    placements.push(placement);
+    const here = placement._tag === "Local" ? null : placement.serverId;
+    const cut = () => placement._tag === "Server" && !remote.up;
+    const visible = (row: Row | undefined): row is Row =>
+      row !== undefined && (row.serverId ?? null) === here && !cut();
+    const nodeListed = () =>
+      placement._tag === "Server" &&
+      remote.up &&
+      remote.nodes.length === 1 &&
+      remote.nodes[0] === placement.nodeId;
+    return {
+      rows: (applicationId) =>
+        Effect.sync(() => {
+          state.onRows?.();
+          return [...(deployments.get(applicationId) ?? [])];
+        }),
+      queue: () => Effect.succeed([]),
+      service: ({ applicationId }) =>
+        Effect.sync(() => {
+          if (cut()) return { _tag: "Unverifiable", reason: "absence-unproven" } as const;
+          const row = rows.get(applicationId);
+          const run = running.get(applicationId);
+          return !visible(row) || run === undefined
+            ? ({ _tag: "Absent" } as const)
+            : ({ _tag: "Found", service: serviceOf(row, run) } as const);
+        }),
+      tasks: (appName) =>
+        Effect.sync(() => {
+          const row = appOf(appName);
+          const run = visible(row) ? running.get(row.applicationId) : undefined;
+          return run === undefined
+            ? []
+            : [{ taskId: run.task, desired: "running", state: "running", hasError: false } as Task];
+        }),
+      taskSpec: (taskId) =>
+        Effect.sync(() => {
+          const row = [...rows.values()].find(
+            (item) => running.get(item.applicationId)?.task === taskId,
+          );
+          const run = visible(row) ? running.get(row.applicationId) : undefined;
+          return run === undefined
+            ? undefined
+            : ({
+                taskId,
+                serviceId: run.serviceId,
+                createdAt: run.createdAt,
+                forceUpdate: run.forceUpdate,
+                image: `${row!.appName}:latest`,
+              } as TaskSpec);
+        }),
+      containers: (appName) =>
+        state.refuseContainers
+          ? Effect.fail(new RolloutUnverifiable({ operation: "docker.getContainersByAppLabel" }))
+          : Effect.sync(() => {
+              if (state.hiddenContainers > 0) {
+                state.hiddenContainers -= 1;
+                return [];
+              }
+              const row = appOf(appName);
+              const run = visible(row) ? running.get(row.applicationId) : undefined;
+              return run === undefined ? [] : [run.task];
+            }),
+      inspect: (containerId) =>
+        Effect.sync(() => {
+          for (const row of rows.values()) {
+            const run = running.get(row.applicationId);
+            if (visible(row) && run?.task === containerId) return containerOf(row, run);
+          }
+          return undefined;
+        }),
+      observe: (observed) =>
+        placement._tag === "Local"
+          ? observed
+          : Effect.gen(function* () {
+              if (!nodeListed()) return undefined;
+              state.duringObserve?.();
+              const result = yield* observed;
+              return nodeListed() ? result : undefined;
+            }),
+      upload: ({ applicationId, zip }) =>
+        Effect.gen(function* () {
+          const bundle = yield* bundleOf(zip).pipe(Effect.orDie);
+          const at = yield* Clock.currentTimeMillis;
+          uploads.push({ applicationId, bundle, archive: zip });
+          log.push("upload");
+          const outcome = state.next;
+          state.next = "sent";
+          if (outcome === "refused") {
+            // Dokploy sets the drop source and empties the code folder before
+            // it opens the archive, so a refused one leaves no code stored.
+            const row = rows.get(applicationId)!;
+            row.sourceType = "drop";
+            row.dropBuildPath = "";
+            stored.delete(applicationId);
+            return yield* new ServiceUploadRefused({ applicationId, reason: "extraction failed" });
+          }
+          stored.set(applicationId, bundle);
+          state.beforeJob?.(applicationId);
           const row = rows.get(applicationId)!;
-          row.sourceType = "drop";
-          row.dropBuildPath = "";
-          stored.delete(applicationId);
-          return yield* new ServiceUploadRefused({ applicationId, reason: "extraction failed" });
-        }
-        stored.set(applicationId, bundle);
-        state.beforeJob?.(applicationId);
-        const row = rows.get(applicationId)!;
-        deploy(row, undefined, at, outcome === "build-fails" ? "error" : "done");
-        return outcome === "unknown" ? ("unknown" as const) : ("sent" as const);
-      }),
+          deploy(row, undefined, at, outcome === "build-fails" ? "error" : "done");
+          return outcome === "unknown" ? ("unknown" as const) : ("sent" as const);
+        }),
+    };
   };
+
+  /** The rollout reads of an application on the Dokploy host. */
+  const reads = readsOn(LOCAL);
+  placements.length = 0;
 
   /** Requests that changed something in Dokploy, uploads included, in order. */
   const writes = () => [...log];
@@ -506,6 +607,9 @@ export const fakeService = () => {
     stored.clear();
     uploads.length = 0;
     log.length = 0;
+    asked.length = 0;
+    placements.length = 0;
+    Object.assign(remote, serverDaemon({ nodes: [NODE] }));
     http.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     Object.assign(state, {
@@ -519,6 +623,8 @@ export const fakeService = () => {
       organizationId: "org-1",
       version: "v0.31.4",
       nodes: [{ Status: "Ready", Availability: "Active" }],
+      server: {},
+      duringObserve: undefined,
     });
   };
 
@@ -534,6 +640,10 @@ export const fakeService = () => {
     intercepts,
     state,
     reads,
+    readsOn,
+    placements,
+    remote,
+    asked,
     writes,
     reset,
     deploy,

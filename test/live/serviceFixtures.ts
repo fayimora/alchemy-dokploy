@@ -2,7 +2,7 @@ import type * as Dokploy from "@distilled.cloud/dokploy";
 import { Cause, Effect, Exit, Layer } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as DatabaseApi from "../../src/api/database.ts";
-import { serviceReads } from "../../src/internal/ServiceDeploy.ts";
+import { serviceReadsOn } from "../../src/internal/ServiceDeploy.ts";
 import { providers } from "../../src/Providers.ts";
 import { ServiceRolloutReads } from "../../src/ServiceProvider.ts";
 import { cleanLedger, type FixtureLedger, liveTest } from "./helpers.ts";
@@ -21,17 +21,20 @@ export const recordingLiveTest = () =>
   liveTest({
     providers: providers().pipe(
       Layer.provideMerge(
-        Layer.succeed(ServiceRolloutReads, {
-          ...serviceReads,
-          upload: (input) =>
-            Effect.suspend(() =>
-              recording.ledger === undefined
-                ? serviceReads.upload(input)
-                : Effect.andThen(
-                    recordUpload(recording.ledger, input.applicationId, input.zip),
-                    serviceReads.upload(input),
-                  ),
-            ),
+        Layer.succeed(ServiceRolloutReads, (placement) => {
+          const reads = serviceReadsOn(placement);
+          return {
+            ...reads,
+            upload: (input) =>
+              Effect.suspend(() =>
+                recording.ledger === undefined
+                  ? reads.upload(input)
+                  : Effect.andThen(
+                      recordUpload(recording.ledger, input.applicationId, input.zip),
+                      reads.upload(input),
+                    ),
+              ),
+          };
         }),
       ),
     ),

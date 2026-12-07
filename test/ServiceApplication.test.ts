@@ -29,7 +29,7 @@ const APP_ID = "a1";
 const OWNER = { stack: "test-stack", stage: "test", logicalId: "Api" };
 const MARKER = serviceMarker(OWNER, APP_ID);
 const ENV = Redacted.make("PORT=3000\nTOKEN=secret-canary");
-const PARENT = { environmentId: "e1", organizationId: "org-1" };
+const PARENT = { environmentId: "e1", organizationId: "org-1", serverId: null };
 
 const ok = (body: unknown): Reply => ({ status: 200, body });
 
@@ -238,11 +238,11 @@ describe("Service create", () => {
           expect(fake.bodies["application.create"]).toEqual([
             { name: intentName(intent), appName: intent.base, environmentId: "e1" },
           ]);
-          const marked = yield* markCreated(made, intent, OWNER).pipe(provide(fake));
+          const marked = yield* markCreated(made, intent, OWNER, Effect.void).pipe(provide(fake));
           expect(marked.labelsSwarm).toEqual({ team: "web", [MARKER_LABEL]: MARKER });
           expect(written(fake.calls)).toEqual({ "application.create": 1, "application.update": 1 });
           // Marking again writes nothing.
-          yield* markCreated(made, intent, OWNER).pipe(provide(fake));
+          yield* markCreated(made, intent, OWNER, Effect.void).pipe(provide(fake));
           expect(written(fake.calls)).toEqual({ "application.create": 1, "application.update": 1 });
         }),
       ),
@@ -374,6 +374,7 @@ describe("Service create", () => {
       { environment: { projectId: "p1", project: { organizationId: "org-2" } } },
       "organizationId",
     ],
+    ["another server", { serverId: "s1" }, "serverId"],
     ["another name", { name: "api" }, "name"],
     ["a source", { sourceType: "drop" }, "sourceType"],
     ["a mount", { mounts: [{ mountId: "m1" }] }, "mounts"],
@@ -382,9 +383,12 @@ describe("Service create", () => {
       Effect.gen(function* () {
         const fake = stateful({ ...row, ...change });
         const error = yield* Effect.flip(
-          markCreated({ applicationId: APP_ID, appName: row.appName }, intent, OWNER).pipe(
-            provide(fake),
-          ),
+          markCreated(
+            { applicationId: APP_ID, appName: row.appName },
+            intent,
+            OWNER,
+            Effect.void,
+          ).pipe(provide(fake)),
         );
         expect(error).toMatchObject({ _tag: "Dokploy.ServiceUnsupported", field });
         expect(written(fake.calls)).toEqual({});
@@ -398,9 +402,12 @@ describe("Service create", () => {
         for (const value of [workloadMarker(OWNER, "created", APP_ID), "something"]) {
           const fake = stateful({ ...row, labelsSwarm: { [MARKER_LABEL]: value } });
           const error = yield* Effect.flip(
-            markCreated({ applicationId: APP_ID, appName: row.appName }, intent, OWNER).pipe(
-              provide(fake),
-            ),
+            markCreated(
+              { applicationId: APP_ID, appName: row.appName },
+              intent,
+              OWNER,
+              Effect.void,
+            ).pipe(provide(fake)),
           );
           expect(error).toMatchObject({ _tag: "Dokploy.ServiceOwnershipChanged" });
           expect(written(fake.calls)).toEqual({});
@@ -431,6 +438,26 @@ describe("Service ownership", () => {
       }
     }),
   );
+
+  it.effect("owns a row only on the server it was created on", () =>
+    Effect.gen(function* () {
+      const onServer = { ...PARENT, serverId: "s1" };
+      yield* checkOwned(yield* decode(configured({ serverId: "s1" })), OWNER, onServer);
+      // Moved off the server, onto it, or to another one, as a transfer does.
+      for (const [serverId, parent] of [
+        [null, onServer],
+        ["s1", PARENT],
+        ["s2", onServer],
+      ] as const) {
+        const detail = yield* decode(configured({ serverId }));
+        expect(yield* Effect.flip(checkOwned(detail, OWNER, parent))).toMatchObject({
+          _tag: "Dokploy.ServiceMoved",
+          applicationId: APP_ID,
+          part: "server",
+        });
+      }
+    }),
+  );
 });
 
 describe("Service admission", () => {
@@ -455,7 +482,6 @@ describe("Service admission", () => {
   );
 
   it.effect.each([
-    ["serverId", { serverId: "s1" }],
     ["buildServerId", { buildServerId: "s1" }],
     ["sourceType", { sourceType: "docker" }],
     ["dropBuildPath", { dropBuildPath: "bundle" }],

@@ -11,7 +11,7 @@ import {
   DeploymentAmbiguous,
   DeploymentFailed,
   DeploymentTimedOut,
-  dokployReads,
+  placedReads,
   drain,
   elapsed,
   rollout,
@@ -144,6 +144,15 @@ export interface ServiceReads<E = never, R = never> extends Omit<DeployReads<E, 
   /** One container inspected, or `undefined` when it is gone. */
   readonly inspect: (containerId: string) => Effect.Effect<ServiceContainer | undefined, E, R>;
   /**
+   * Run one reading of the containers so that it counts as a whole: as it
+   * is on the Dokploy host, and on a remote server between two reads of
+   * the recorded Swarm node ({@link DockerApi.bracketed}), `undefined`
+   * when the node was not shown both times or the reads ran too long.
+   */
+  readonly observe: <A, E2, R2>(
+    reads: Effect.Effect<A, E2, R2>,
+  ) => Effect.Effect<A | undefined, E2, R | R2>;
+  /**
    * Send the archive once. `unknown` means the request may have reached
    * Dokploy. A refusal fails with {@link ServiceUploadRefused}.
    */
@@ -153,50 +162,85 @@ export interface ServiceReads<E = never, R = never> extends Omit<DeployReads<E, 
   }) => Effect.Effect<"sent" | "unknown", E | ServiceUploadRefused, R>;
 }
 
-/** {@link ServiceReads} through the API layer. */
-export const serviceReads: ServiceReads<DokployReadError, DokployOpContext> = {
-  rows: dokployReads.rows,
-  queue: dokployReads.queue,
-  service: dokployReads.service,
-  tasks: dokployReads.tasks,
-  taskSpec: dokployReads.taskSpec,
-  containers: (appName) =>
-    DockerApi.listRunningSwarmContainers(appName, DockerApi.LOCAL).pipe(
-      Effect.map((lines) => lines.map((line) => line.containerId)),
-    ),
-  inspect: (containerId) => DockerApi.inspectServiceContainer(containerId, DockerApi.LOCAL),
-  upload: (input) =>
-    ApplicationApi.dropDeployment(input).pipe(
-      Effect.as("sent" as const),
-      Effect.catchTags({
-        "Dokploy.RequestFailed": (error: RequestFailed) => {
-          const { reason } = error;
-          return outcomeUnknown(error)
-            ? Effect.succeed("unknown" as const)
-            : Effect.fail(new ServiceUploadRefused({ applicationId: input.applicationId, reason }));
-        },
-        // A success that is not exactly `true` says nothing about what Dokploy did.
-        "Dokploy.UnexpectedResponse": () => Effect.succeed("unknown" as const),
-      }),
-    ),
+/**
+ * {@link ServiceReads} through the API layer, with the Docker reads sent to
+ * `placement`, where the application runs. Dokploy builds an uploaded
+ * archive on `buildServerId || serverId` and runs its service there
+ * (`deployApplication` in `packages/server/src/services/application.ts`,
+ * `mechanizeDockerContainer` in `packages/server/src/utils/builders/index.ts`,
+ * v0.31.4), so the bundle label is read on that server's containers. A
+ * server answers a container listing with nothing when Dokploy cannot
+ * reach it, so each reading there runs between two reads of its node, and
+ * an empty one is never taken for a container that is not running: the
+ * rollout waits on it and the drift check reads it again.
+ */
+export const serviceReadsOn = (
+  placement: DockerApi.Placement,
+): ServiceReads<DokployReadError, DokployOpContext> => {
+  const reads = placedReads(placement);
+  return {
+    rows: reads.rows,
+    queue: reads.queue,
+    service: reads.service,
+    tasks: reads.tasks,
+    taskSpec: reads.taskSpec,
+    containers: (appName) =>
+      DockerApi.listRunningSwarmContainers(appName, placement).pipe(
+        Effect.map((lines) => lines.map((line) => line.containerId)),
+      ),
+    inspect: (containerId) => DockerApi.inspectServiceContainer(containerId, placement),
+    observe: (observed) =>
+      placement._tag === "Local" ? observed : DockerApi.bracketed(placement, observed),
+    upload: uploadArchive,
+  };
 };
 
 /**
+ * Send the archive once. On a remote server Dokploy sets the drop source,
+ * empties the code folder there over SSH, ignoring a failure, and copies
+ * each file over SFTP, failing the request when a copy fails (`dropDeployment`
+ * in `apps/dokploy/server/api/routers/application.ts`, `unzipDrop` in
+ * `packages/server/src/utils/builders/drop.ts`, v0.31.4). A folder left
+ * with older files builds the same image: the Dockerfile copies only the
+ * files the archive names.
+ */
+const uploadArchive: ServiceReads<DokployReadError, DokployOpContext>["upload"] = (input) =>
+  ApplicationApi.dropDeployment(input).pipe(
+    Effect.as("sent" as const),
+    Effect.catchTags({
+      "Dokploy.RequestFailed": (error: RequestFailed) => {
+        const { reason } = error;
+        return outcomeUnknown(error)
+          ? Effect.succeed("unknown" as const)
+          : Effect.fail(new ServiceUploadRefused({ applicationId: input.applicationId, reason }));
+      },
+      // A success that is not exactly `true` says nothing about what Dokploy did.
+      "Dokploy.UnexpectedResponse": () => Effect.succeed("unknown" as const),
+    }),
+  );
+
+/** {@link ServiceReads} through the API layer, for an application on the Dokploy host. */
+export const serviceReads = serviceReadsOn(DockerApi.LOCAL);
+
+/**
  * Every running container of `appName`, inspected, or `undefined` when
- * one went away between the listing and its inspection: the whole set is
- * then read again, never one item dropped.
+ * one went away between the listing and its inspection, or the reading
+ * did not count as a whole ({@link ServiceReads.observe}): the whole set
+ * is then read again, never one item dropped.
  */
 export const runningContainers = <E, R>(reads: ServiceReads<E, R>, appName: string) =>
-  Effect.gen(function* () {
-    const ids = yield* reads.containers(appName);
-    const inspected: Array<ServiceContainer> = [];
-    for (const id of ids) {
-      const container = yield* reads.inspect(id);
-      if (container === undefined) return undefined;
-      inspected.push(container);
-    }
-    return inspected as ReadonlyArray<ServiceContainer>;
-  });
+  reads.observe(
+    Effect.gen(function* () {
+      const ids = yield* reads.containers(appName);
+      const inspected: Array<ServiceContainer> = [];
+      for (const id of ids) {
+        const container = yield* reads.inspect(id);
+        if (container === undefined) return undefined;
+        inspected.push(container);
+      }
+      return inspected as ReadonlyArray<ServiceContainer>;
+    }),
+  );
 
 /** What a verified upload proves, as of its last read. */
 export interface ServiceProof {
@@ -371,6 +415,7 @@ export const uploadRollout = <E, R, E2, R2>(
       taskSpec: (taskId) => bounded(reads.taskSpec(taskId)),
       containers: (name) => bounded(reads.containers(name)),
       inspect: (containerId) => bounded(reads.inspect(containerId)),
+      observe: reads.observe,
       upload: (upload) =>
         Effect.suspend(() => {
           sending = true;
