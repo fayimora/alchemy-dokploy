@@ -1200,6 +1200,84 @@ describe("Certificate on a remote server", () => {
   );
 
   test.provider(
+    "deletes nothing while its own chain file cannot be read, and counts it missing only from a listing",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        yield* stack.deploy(remote());
+        fake.addApplication("a1", { serverId: SERVER, domains: [domainRow("d1", HOST)] });
+        // `cat` exits 1 for a file it cannot read as for one that is gone.
+        fake.intercepts["settings.readTraefikFile"] = () => ({
+          status: 500,
+          body: {
+            message: "Remote command failed with exit code 1",
+            code: "INTERNAL_SERVER_ERROR",
+          },
+        });
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateCoverageUnknown",
+          action: "delete",
+          reason: "files",
+        });
+        // A folder listed with nothing in it proves nothing either.
+        const paths = certificateFiles("certificate-cert1");
+        server.files.delete(paths.chain);
+        server.files.delete(paths.key);
+        server.files.delete(paths.config);
+        expect(yield* destroyFailure(stack)).toMatchObject({ reason: "files" });
+        expect(fake.writes()).toEqual(["certificates.create", "certificates.update"]);
+        // Listed beside the key and the Traefik file, a chain file that is
+        // gone serves nothing, so the host has nothing to lose.
+        server.files.set(paths.key, first.privateKey);
+        server.files.set(paths.config, "tls: {}\n");
+        yield* stack.destroy();
+        expect(fake.certificates.size).toBe(0);
+      }),
+  );
+
+  test.provider(
+    "checks the hosts of the chain file a write replaces when the row already holds the declared chain",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        yield* stack.deploy(remote());
+        fake.addApplication("a1", { serverId: SERVER, domains: [domainRow("d1", HOST)] });
+        // A rotation in the dashboard saved the row and wrote no file, so
+        // the chain file still holds the first chain, which serves HOST.
+        Object.assign(fake.certificates.get("cert1")!, {
+          certificateData: elsewhere.certificate,
+          privateKey: elsewhere.privateKey,
+        });
+        fake.sent.length = 0;
+        expect(yield* Effect.flip(stack.deploy(remote(elsewhere)))).toMatchObject({
+          _tag: "Dokploy.CertificateInUse",
+          action: "rotate",
+          domains: [{ domainId: "d1", host: HOST }],
+        });
+        expect(fake.writes()).toEqual([]);
+        expect(chainOf()).toBe(first.certificate);
+        // A chain file that cannot be read keeps the files too.
+        once("settings.readTraefikFile", () => ({
+          status: 500,
+          body: { message: "SSH connection error", code: "INTERNAL_SERVER_ERROR" },
+        }));
+        expect(
+          yield* Effect.flip(stack.deploy(remote(elsewhere)).pipe(Dokploy.Retry.none)),
+        ).toMatchObject({ _tag: "Dokploy.CertificateCoverageUnknown", reason: "files" });
+        expect(fake.writes()).toEqual([]);
+        // Once the host is served elsewhere, the write goes ahead.
+        fake.applications.clear();
+        yield* stack.deploy(remote(elsewhere));
+        expect(fake.writes()).toEqual(["certificates.update"]);
+        expect(server.files.get(certificateFiles("certificate-cert1").chain)).toBe(
+          elsewhere.certificate,
+        );
+      }),
+  );
+
+  test.provider(
     "keeps state for a certificate whose row went with its server's registration",
     (stack) =>
       Effect.gen(function* () {

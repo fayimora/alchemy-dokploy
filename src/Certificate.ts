@@ -753,8 +753,9 @@ const chainFile = (certificatePath: string) => `dynamic/certificates/${certifica
 /**
  * The SHA-256 of the chain file of the certificate at `certificatePath` on
  * the server `placement` names, read by server and path between two reads
- * of the server's node: `null` when `cat` fails, which reads as no file,
- * or the file is empty, and `undefined` when the read proves nothing. The
+ * of the server's node: `null` when `cat` fails or the file is empty,
+ * neither of which shows the file holds a chain, and `undefined` when the
+ * read proves nothing. {@link chainOnDisk} tells a missing file apart. The
  * text is hashed inside the read's span, so no span holds what the file
  * holds.
  */
@@ -767,6 +768,56 @@ const chainFileSha256 = (placement: ServerPlacement, certificatePath: string) =>
       Effect.orElseSucceed(() => undefined),
     ),
   );
+
+/**
+ * What the chain file of a certificate on a remote server holds, read on
+ * the recorded node: its SHA-256 and the DNS names of its leaf, or
+ * `undefined` names for a chain that does not parse (`held`); no chain
+ * file (`missing`); or nothing shown (`unknown`).
+ */
+type ChainOnDisk =
+  | {
+      readonly _tag: "held";
+      readonly sha256: string;
+      readonly names: ReadonlyArray<string> | undefined;
+    }
+  | { readonly _tag: "missing" }
+  | { readonly _tag: "unknown" };
+
+const UNKNOWN_CHAIN: ChainOnDisk = { _tag: "unknown" };
+
+/**
+ * {@link ChainOnDisk} for the certificate at `certificatePath` on the
+ * server `placement` names, read between two reads of its node. The text
+ * is reduced to its SHA-256 and its leaf's names inside the read's span.
+ * `cat` exits 1 for a file that is missing and for one it cannot read,
+ * and an empty file reads as `null`, so either is `missing` only while a
+ * listing of the server's Traefik directory, in the same bracket, shows
+ * the certificate's folder read without a chain file, or the folder gone
+ * with the folder that would hold it read ({@link SettingsApi.certificateListing}).
+ */
+const chainOnDisk = (placement: ServerPlacement, certificatePath: string) =>
+  DockerApi.bracketed(
+    placement,
+    Effect.gen(function* () {
+      const read = yield* SettingsApi.traefikFileNarrowed(
+        placement.serverId,
+        chainFile(certificatePath),
+        (text): ChainOnDisk | null => {
+          if (text === null) return null;
+          const leaf = parseChain(text)?.[0];
+          return {
+            _tag: "held",
+            sha256: CertificateApi.certificateDataSha256(text),
+            names: leaf === undefined ? undefined : leafOf(leaf).names,
+          };
+        },
+      ).pipe(Effect.catchTag("Dokploy.TraefikFileNotRead", () => Effect.succeed(null)));
+      if (read !== null) return read;
+      const listing = yield* SettingsApi.certificateListing(placement.serverId, certificatePath);
+      return listing.chain === "absent" ? ({ _tag: "missing" } as const) : UNKNOWN_CHAIN;
+    }).pipe(Effect.orElseSucceed(() => UNKNOWN_CHAIN)),
+  ).pipe(Effect.map((found) => found ?? UNKNOWN_CHAIN));
 
 /**
  * Fail with {@link CertificateFilesNotWritten} unless the chain file of the
@@ -964,22 +1015,34 @@ const whereOf = (recorded: Recorded): Where => ({
  * shows. A node read that fails fails the check. The leaves come from
  * Dokploy's rows, which it saves before it writes the files, so the
  * certificate's own chain file must hold its row's chain on the recorded
- * node, or be missing, when it serves nothing; and a fallback counts only
- * while its chain file there holds its row's chain.
+ * node, or be shown missing, when it serves nothing
+ * ({@link chainOnDisk}); and a fallback counts only while its chain file
+ * there holds its row's chain.
+ *
+ * With `writing`, the SHA-256 of a chain about to be written over a
+ * certificate on a remote server whose row already holds it, the hosts
+ * judged are those of the chain the file holds now, which the write
+ * replaces, and nothing is checked when the file already holds that
+ * chain or is shown missing.
  *
  * Fails with {@link CertificateCoverageUnknown} when the user belongs to
  * several organizations, whose domains this key cannot read, when the
  * live leaf is unknown, when a preview deployment on the same Traefik
  * links no domain, or when the certificate's own chain file on its server
- * holds another chain or cannot be read.
+ * holds another chain than the row, cannot be read, or does not parse.
  */
 const checkCoverage = Effect.fn(function* (
   certificateId: string,
   where: Where,
   kept: ReadonlyArray<string>,
   action: CertificateInUse["action"],
-  stays?: string,
+  options: {
+    /** A certificate that counts as cover whatever its name; see {@link fallback}. */
+    readonly stays?: string;
+    readonly writing?: string;
+  } = {},
 ) {
+  const { stays, writing } = options;
   if ((yield* organizationCount()) > 1) {
     return yield* new CertificateCoverageUnknown({
       certificateId,
@@ -989,26 +1052,35 @@ const checkCoverage = Effect.fn(function* (
   }
   const rows = yield* served();
   const ownRow = rows.find((row) => row.certificateId === certificateId);
-  const own = ownRow?.leaf;
-  if (ownRow === undefined || own === undefined) {
+  if (ownRow === undefined || (writing === undefined && ownRow.leaf === undefined)) {
     return yield* new CertificateCoverageUnknown({ certificateId, action, reason: "leaf" });
   }
   const { serverId } = where;
+  if (writing !== undefined && serverId === null) return;
   const routed = yield* routedHosts(serverId !== null);
   // Nothing routed where the certificate may serve leaves nothing to lose.
   if (routed.hosts.length === 0 && routed.unlinked.length === 0) return;
   const placement = serverId === null ? undefined : yield* serverPlacement(serverId, where.nodeId);
+  let names = ownRow.leaf?.names ?? [];
   if (placement !== undefined) {
     // The row's leaf is what Traefik serves only while the chain file
-    // holds the row's chain; one that is gone serves nothing.
-    const found = yield* chainFileSha256(placement, ownRow.certificatePath);
-    if (found === null) return;
-    if (found !== ownRow.certificateDataSha256) {
-      return yield* new CertificateCoverageUnknown({ certificateId, action, reason: "files" });
+    // holds the row's chain; one shown gone serves nothing, and one that
+    // cannot be read may serve anything.
+    const disk = yield* chainOnDisk(placement, ownRow.certificatePath);
+    if (disk._tag === "missing") return;
+    const unknown = new CertificateCoverageUnknown({ certificateId, action, reason: "files" });
+    if (disk._tag === "unknown") return yield* unknown;
+    if (writing === undefined) {
+      if (disk.sha256 !== ownRow.certificateDataSha256) return yield* unknown;
+    } else {
+      // The write leaves a file that already holds its chain as it is.
+      if (disk.sha256 === writing) return;
+      if (disk.names === undefined) return yield* unknown;
+      names = disk.names;
     }
   }
   const candidates = routed.hosts.filter(
-    (domain) => covers(own.names, domain.host) && !covers(kept, domain.host),
+    (domain) => covers(names, domain.host) && !covers(kept, domain.host),
   );
   // The registrations that share the certificate's Traefik.
   const servers = new Set<string | null>([serverId]);
@@ -1109,7 +1181,7 @@ const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
   const stays = ownCounts(recorded) ? own : undefined;
   for (const row of rows) {
     yield* refuseElsewhere(row, serverId);
-    yield* checkCoverage(row.certificateId, whereOf(recorded), [], "delete", stays);
+    yield* checkCoverage(row.certificateId, whereOf(recorded), [], "delete", { stays });
     yield* reread(row);
     yield* recheck(serverId, recorded.nodeId);
     yield* removeCertificate(row.certificateId);
@@ -1172,6 +1244,14 @@ const converge = Effect.fn(function* (input: {
   if (needed || stale) {
     if (rotating) {
       yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate");
+    } else if (serverId !== null && (chainChanged || current.filesUnverified === true || stale)) {
+      // The row already holds the declared chain, but the chain file on
+      // the server may hold another, as after a write that failed part
+      // way or a dashboard rotation whose files were never written. The
+      // write replaces what the file holds, so its hosts are checked.
+      yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate", {
+        writing: desired.chainSha256,
+      });
     }
     yield* target.assertWritable;
     // A remote write is sent only once state records that its files are

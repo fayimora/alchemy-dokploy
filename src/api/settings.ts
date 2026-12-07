@@ -137,24 +137,38 @@ export const readTraefikFile = (serverId: string, path: string) =>
     .pipe(query("settings.readTraefikFile", TraefikText, catFailed(serverId, path)));
 
 /**
- * The hex SHA-256 of a file in the Traefik directory of the remote server
- * `serverId`, read as {@link readTraefikFile} reads it, or `null` for an
- * empty one. The text is hashed inside the operation's span, so the span
- * never ends with what the file holds, whatever that is: a certificate's
- * chain file may hold a private key.
+ * What `narrow` makes of a file in the Traefik directory of the remote
+ * server `serverId`, read as {@link readTraefikFile} reads it, `null` for
+ * an empty one. `narrow` runs inside the operation's span, which ends with
+ * its result in `Redacted`, so the span never ends with what the file
+ * holds, whatever that is: a certificate's chain file may hold a private
+ * key.
  */
-export const traefikFileSha256 = (serverId: string, path: string) =>
+export const traefikFileNarrowed = <B>(
+  serverId: string,
+  path: string,
+  narrow: (text: string | null) => B,
+) =>
   Dokploy.settings
     .readSettingsTraefikFile({ serverId, path })
     .pipe(
       queryNarrowed(
         "settings.readTraefikFile",
         TraefikText,
-        (text) =>
-          Effect.succeed(text === null ? null : createHash("sha256").update(text).digest("hex")),
+        (text) => Effect.succeed(narrow(text)),
         catFailed(serverId, path),
       ),
     );
+
+/**
+ * The hex SHA-256 of a file in the Traefik directory of the remote server
+ * `serverId`, or `null` for an empty one, hashed inside the read's span
+ * ({@link traefikFileNarrowed}).
+ */
+export const traefikFileSha256 = (serverId: string, path: string) =>
+  traefikFileNarrowed(serverId, path, (text) =>
+    text === null ? null : createHash("sha256").update(text).digest("hex"),
+  );
 
 /**
  * An entry of the tree `settings.readDirectories` answers: a file, or a
