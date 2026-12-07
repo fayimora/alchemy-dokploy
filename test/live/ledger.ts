@@ -172,6 +172,8 @@ export const VOLUME_RUN_LABEL = "alchemy.test.run";
 export interface LedgerBundle {
   readonly bundle: string;
   readonly serverId: string | null;
+  /** The Swarm node of that server when the upload was recorded; images there are removed only while it runs. */
+  readonly nodeId?: string;
 }
 
 /** Where an application's images are built: `buildServerId || serverId`, `null` for the Dokploy host. */
@@ -576,7 +578,11 @@ const LedgerFile = Schema.Struct({
   bundles: Schema.Array(
     Schema.Union([
       Schema.String,
-      Schema.Struct({ bundle: Schema.String, serverId: Schema.NullOr(Schema.String) }),
+      Schema.Struct({
+        bundle: Schema.String,
+        serverId: Schema.NullOr(Schema.String),
+        nodeId: Schema.optional(Schema.String),
+      }),
     ]),
   ),
 });
@@ -2346,10 +2352,36 @@ const inventory = (placement: DockerApi.Placement) =>
   );
 
 /**
+ * The images on `placement`, as {@link inventory} reads them. Dokploy
+ * answers an image listing it could not make over SSH with nothing, as it
+ * does a volume listing, so on a server the listing counts only between
+ * two volume listings that each show {@link REMOTE_VOLUME_WITNESS} with
+ * its label, all between two reads of the recorded node
+ * ({@link observeVolumes}), the whole read made again as
+ * {@link untilWitnessed} makes it.
+ */
+const imageLines = (placement: DockerApi.Placement) =>
+  placement._tag === "Local"
+    ? inventory(placement)
+    : untilWitnessed(
+        observeVolumes(placement, () =>
+          Effect.gen(function* () {
+            const lines = yield* inventory(placement);
+            if (!(yield* listVolumes(placement)).some(isRemoteWitness)) {
+              return yield* new RemoteVolumeListUnwitnessed({ serverId: placement.serverId });
+            }
+            return lines;
+          }),
+        ),
+      );
+
+/**
  * Remove, on `placement`, the tags of each repository in `names` and each
  * untagged image whose bundle label is in `bundles`. A tag of another
- * repository stays, even on the same image. A list read again afterwards
- * must show none of them.
+ * repository stays, even on the same image. On a server, each listing is
+ * read as {@link imageLines} reads it, and each remove is sent only right
+ * after the server lists its recorded node ({@link nodeStill}). A list
+ * read again afterwards must show none of them.
  */
 const removeImagesOn = (
   placement: DockerApi.Placement,
@@ -2365,7 +2397,7 @@ const removeImagesOn = (
               bundle === undefined ? false : bundles.includes(bundle),
             )
           : Effect.succeed(false);
-    const ours = yield* Effect.filter(yield* inventory(placement), isOurs);
+    const ours = yield* Effect.filter(yield* imageLines(placement), isOurs);
     yield* Effect.forEach(ours, (line) =>
       Dokploy.dockerImage
         .removeDockerImage({
@@ -2376,11 +2408,16 @@ const removeImagesOn = (
         })
         .pipe(
           mutation("dockerImage.removeImage", Schema.Unknown),
-          Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 30 }),
+          (remove) => Effect.andThen(nodeStill(placement), remove),
+          Effect.retry({
+            while: (error) => !(error instanceof RemoteNodeUnverified),
+            schedule: Schedule.spaced("2 seconds"),
+            times: 30,
+          }),
         ),
     );
     const removed = new Set(ours.map((line) => line.ID));
-    const left = (yield* inventory(placement)).filter(
+    const left = (yield* imageLines(placement)).filter(
       (line) =>
         names.has(line.Repository) || (line.Repository === DANGLING && removed.has(line.ID)),
     );
@@ -2394,8 +2431,9 @@ const removeImagesOn = (
  * each application built there and the untagged images whose bundle label
  * the ledger recorded for that server, as {@link removeImagesOn} does. A
  * server that is not the remote test server fails as {@link placementOf}
- * decides. Each server is cleaned whatever became of the others, and the
- * cleanup fails unless every one is clean.
+ * decides, and so does one whose bundles do not all name the node it now
+ * runs ({@link bundlePlacement}). Each server is cleaned whatever became
+ * of the others, and the cleanup fails unless every one is clean.
  */
 const removeImages = (
   applications: ReadonlyArray<LedgerApplication>,
@@ -2406,7 +2444,7 @@ const removeImages = (
     const servers = [...new Set(bundles.map((entry) => entry.serverId))];
     const results = yield* Effect.forEach(servers, (serverId) =>
       Effect.result(
-        Effect.flatMap(placementOf("of the bundle images", serverId, remote), (placement) =>
+        Effect.flatMap(bundlePlacement(bundles, serverId, remote), (placement) =>
           removeImagesOn(
             placement,
             new Set(
@@ -2429,6 +2467,34 @@ const removeImages = (
       0,
     );
   });
+
+/**
+ * Where the images of the bundles built on `serverId` are, as
+ * {@link placementOf} decides with the node recorded with them. On a
+ * server, a bundle recorded with no node, or with another node than the
+ * others, fails naming the server: no read there could be tied to the
+ * machine the images were built on.
+ */
+const bundlePlacement = (
+  bundles: ReadonlyArray<LedgerBundle>,
+  serverId: string | null,
+  remote: RemoteLookup,
+) => {
+  const nodes = new Set(
+    bundles.filter((entry) => entry.serverId === serverId).map((entry) => entry.nodeId),
+  );
+  const [nodeId] = nodes;
+  return serverId !== null && (nodes.size !== 1 || nodeId === undefined)
+    ? Effect.fail(
+        new RowOnOtherServer({
+          row: "of the bundle images",
+          serverId,
+          reason:
+            "the ledger recorded with no single Swarm node, so no read there can be tied to the machine the images were built on",
+        }),
+      )
+    : placementOf("of the bundle images", serverId, remote, nodeId);
+};
 
 /** What a cleanup step failed with: a refusal or a placement failure as it is, anything else by its tag. */
 const describeFailure = (error: unknown) =>
@@ -2638,13 +2704,24 @@ const uploadBundle = (zip: Uint8Array) =>
  * Record in `open` the application an upload goes to, where it runs and
  * builds and what it is marked with, as its live row says, and the
  * upload's bundle with the server it is built on, before the upload is
- * sent.
+ * sent. On a server, the node `nodes` names for it is recorded with
+ * both; one `nodes` does not know is recorded with no node, which the
+ * cleanup refuses.
  */
-export const recordUpload = (open: FixtureLedger, applicationId: string, zip: Uint8Array) =>
+export const recordUpload = (
+  open: FixtureLedger,
+  applicationId: string,
+  zip: Uint8Array,
+  nodes: ReadonlyMap<string, string> = new Map(),
+) =>
   Effect.gen(function* () {
     const live = yield* ApplicationApi.serviceDetail(applicationId);
     const serverId = liveServer(applicationId, live.serverId);
     const buildServerId = liveServer(applicationId, live.buildServerId);
+    const builtOn = buildServerId || serverId;
+    const nodeOf = (server: string | null) => (server === null ? undefined : nodes.get(server));
+    const nodeId = nodeOf(serverId);
+    const builtNode = nodeOf(builtOn);
     open.add({
       applications: [
         {
@@ -2655,9 +2732,16 @@ export const recordUpload = (open: FixtureLedger, applicationId: string, zip: Ui
           marker: markerLabel(live.labelsSwarm) ?? "",
           serverId,
           buildServerId,
+          ...(nodeId === undefined ? {} : { nodeId }),
         },
       ],
-      bundles: [{ bundle: yield* uploadBundle(zip), serverId: buildServerId || serverId }],
+      bundles: [
+        {
+          bundle: yield* uploadBundle(zip),
+          serverId: builtOn,
+          ...(builtNode === undefined ? {} : { nodeId: builtNode }),
+        },
+      ],
     });
   }).pipe(Effect.orDie);
 

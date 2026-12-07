@@ -6,15 +6,33 @@ import { serviceReadsOn } from "../../src/internal/ServiceDeploy.ts";
 import { providers } from "../../src/Providers.ts";
 import { ServiceRolloutReads } from "../../src/ServiceProvider.ts";
 import { cleanLedger, type FixtureLedger, liveTest } from "./helpers.ts";
-import { NO_REMOTE, recordCreate, recordUpload, withheldRemove } from "./ledger.ts";
+import {
+  NO_REMOTE,
+  recordCreate,
+  recordUpload,
+  type RemoteServer,
+  withheldRemove,
+} from "./ledger.ts";
 
 // What the live Service tests record of their fixtures, before each is
 // built: every upload's application and bundle, and every database as its
 // create answers, before its deploy. And the requests each apply sends
 // that upload code or start a deploy.
 
-/** The ledger of the running test, if it keeps one. */
-export const recording: { ledger: FixtureLedger | undefined } = { ledger: undefined };
+/**
+ * The ledger of the running test, if it keeps one, and the remote test
+ * server it may build on, as its guard checked it: an upload to that
+ * server is recorded with its node, and a remove there is checked on it.
+ */
+export const recording: { ledger: FixtureLedger | undefined; remote?: RemoteServer | undefined } = {
+  ledger: undefined,
+};
+
+/** The nodes of the servers the running test may build on, by server id. */
+const recordedNodes = () =>
+  new Map(
+    recording.remote === undefined ? [] : [[recording.remote.serverId, recording.remote.nodeId]],
+  );
 
 /** `liveTest` with each upload recorded in {@link recording}'s ledger before it is sent. */
 export const recordingLiveTest = () =>
@@ -30,7 +48,12 @@ export const recordingLiveTest = () =>
                 recording.ledger === undefined
                   ? reads.upload(input)
                   : Effect.andThen(
-                      recordUpload(recording.ledger, input.applicationId, input.zip),
+                      recordUpload(
+                        recording.ledger,
+                        input.applicationId,
+                        input.zip,
+                        recordedNodes(),
+                      ),
                       reads.upload(input),
                     ),
               ),
@@ -64,7 +87,12 @@ export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         // A remove whose check fails is answered with a refusal, not sent.
         if (recording.ledger !== undefined) {
           const withheld = await Effect.runPromiseWith(context)(
-            withheldRemove(recording.ledger, procedure, init, NO_REMOTE),
+            withheldRemove(
+              recording.ledger,
+              procedure,
+              init,
+              recording.remote === undefined ? NO_REMOTE : Effect.succeed(recording.remote),
+            ),
           );
           if (withheld !== undefined) return withheld;
         }
@@ -107,6 +135,7 @@ export const cleanUp = <R>(destroy: Effect.Effect<unknown, never, R>, path: stri
     Effect.ensuring(
       Effect.sync(() => {
         recording.ledger = undefined;
+        recording.remote = undefined;
       }),
     ),
   );

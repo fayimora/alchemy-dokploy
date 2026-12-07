@@ -25,6 +25,7 @@ import {
   createLedger,
   DRAIN_TIMEOUT,
   type LedgerApplication,
+  type LedgerBundle,
   type LedgerCompose,
   type LedgerDatabase,
   NO_REMOTE,
@@ -556,6 +557,7 @@ const fakeInstance = () => {
         })),
       ),
     "dockerImage.getImageConfig": (_body, url) => {
+      state.onRead("dockerImage.getImageConfig");
       const image = imagesOf(url.searchParams.get("serverId")).find(
         (item) => item.ID === url.searchParams.get("imageRef"),
       );
@@ -630,7 +632,13 @@ const ledgerOf = (
   ledger.add({
     applications: [application],
     databases,
-    bundles: [{ bundle: BUNDLE, serverId: application.serverId ?? null }],
+    bundles: [
+      {
+        bundle: BUNDLE,
+        serverId: application.serverId ?? null,
+        ...(application.serverId ? { nodeId: "node-1" } : {}),
+      },
+    ],
   });
   return { dir, ...ledger };
 };
@@ -1118,11 +1126,14 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
         listed.get = (serverId) => (empties-- > 0 ? [] : get(serverId));
         yield* run(fake, cleanLedgerFor(path, target, remote));
         expect(get(SERVER)).toEqual([WITNESS]);
-        // Three lists before the remove, one after.
-        expect(fake.count("dockerVolume.getVolumes")).toBe(4);
-        const reads = fake.sent
-          .map((call) => call.procedure)
-          .filter((procedure) => /getVolumes|getNodes/.test(procedure));
+        // Three lists before the remove, one after, then those of the images.
+        const procedures = fake.sent.map((call) => call.procedure);
+        // The image listing's own node and witness reads come right before it.
+        const volumeReads = procedures.slice(0, procedures.indexOf("dockerImage.getImages") - 2);
+        expect(
+          volumeReads.filter((procedure) => procedure === "dockerVolume.getVolumes"),
+        ).toHaveLength(4);
+        const reads = volumeReads.filter((procedure) => /getVolumes|getNodes/.test(procedure));
         expect(reads.slice(-3)).toEqual([
           "cluster.getNodes",
           "dockerVolume.getVolumes",
@@ -1332,7 +1343,10 @@ describe("the writers of a fixture ledger", () => {
         fake.state.rows.get("app1")!.serverId = SERVER;
         const dir = mkdtempSync(join(tmpdir(), "ledger-"));
         const ledger = createLedger(dir, "service-1", target);
-        yield* run(fake, recordUpload(ledger, "app1", yield* upload(BUNDLE)));
+        yield* run(
+          fake,
+          recordUpload(ledger, "app1", yield* upload(BUNDLE), new Map([[SERVER, "node-1"]])),
+        );
         yield* Effect.promise(() =>
           recordCreate(
             ledger,
@@ -1347,9 +1361,11 @@ describe("the writers of a fixture ledger", () => {
           ),
         );
         expect(JSON.parse(readFileSync(ledger.path, "utf8"))).toMatchObject({
-          applications: [{ applicationId: "app1", serverId: SERVER, buildServerId: null }],
+          applications: [
+            { applicationId: "app1", serverId: SERVER, buildServerId: null, nodeId: "node-1" },
+          ],
           databases: [{ databaseId: "pg1", serverId: SERVER, nodeId: "node-1" }],
-          bundles: [{ bundle: BUNDLE, serverId: SERVER }],
+          bundles: [{ bundle: BUNDLE, serverId: SERVER, nodeId: "node-1" }],
         });
         // Before the destroy's remove is sent, its own service is recorded
         // using its volume.
@@ -1420,7 +1436,7 @@ describe("the images of a fixture ledger", () => {
     Effect.gen(function* () {
       const fake = fakeInstance();
       const { path, dir, add } = ledgerOf("service-1", target, []);
-      add({ bundles: [{ bundle: BUNDLE, serverId: SERVER }] });
+      add({ bundles: [{ bundle: BUNDLE, serverId: SERVER, nodeId: "node-1" }] });
       // The server's image list answers empty, as Dokploy answers an SSH failure.
       const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
       expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", cause: "ImageListEmpty" });
@@ -1441,6 +1457,90 @@ describe("the images of a fixture ledger", () => {
         "dokploy/dokploy:sha256:ddd",
       ]);
       expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  /** A ledger of one bundle built on the server, with `change` over its record. */
+  const serverBundle = (change: Partial<LedgerBundle> = {}) => {
+    const fake = fakeInstance();
+    const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+    const { path, add } = createLedger(dir, "service-1", target);
+    add({ bundles: [{ bundle: BUNDLE, serverId: SERVER, nodeId: "node-1", ...change }] });
+    fake.state.serverImages.set(SERVER, startingImages());
+    return { fake, path, dir };
+  };
+
+  it.live("lists a server's images only between two listings that show the witness", () =>
+    Effect.gen(function* () {
+      const { fake, path } = serverBundle();
+      yield* run(fake, cleanLedgerFor(path, target, remote));
+      expect(names(fake.state.serverImages.get(SERVER)!)).not.toContain("<none>:sha256:bbb");
+      const order = fake.sent.map((call) => call.procedure);
+      // Each image listing on the server: the node, the witness, the
+      // images, the witness again, the node.
+      order.forEach((procedure, index) => {
+        if (procedure !== "dockerImage.getImages") return;
+        expect(order.slice(index - 2, index + 3)).toEqual([
+          "cluster.getNodes",
+          "dockerVolume.getVolumes",
+          "dockerImage.getImages",
+          "dockerVolume.getVolumes",
+          "cluster.getNodes",
+        ]);
+      });
+      // Each remove right after the node was shown.
+      order.forEach((procedure, index) => {
+        if (procedure !== "dockerImage.removeImage") return;
+        expect(order[index - 1]).toBe("cluster.getNodes");
+      });
+    }),
+  );
+
+  it.effect("removes no image of a server whose listings lack the witness", () =>
+    Effect.gen(function* () {
+      const { fake, path, dir } = serverBundle();
+      fake.state.witness = false;
+      const fiber = yield* Effect.forkChild(
+        Effect.flip(run(fake, cleanLedgerFor(path, target, remote))),
+      );
+      yield* advanceUntil(() => fake.count("dockerVolume.getVolumes") > 0, 12);
+      const error = yield* Fiber.join(fiber);
+      expect(error.message).toContain(`without the volume ${REMOTE_VOLUME_WITNESS}`);
+      expect(fake.count("dockerImage.getImages")).toBe(0);
+      expect(fake.count("dockerImage.removeImage")).toBe(0);
+      expect(names(fake.state.serverImages.get(SERVER)!)).toEqual(names(startingImages()));
+      expect(readdirSync(dir)).toEqual(["service-1.json"]);
+    }),
+  );
+
+  it.live("removes no image once the server runs another node", () =>
+    Effect.gen(function* () {
+      // Recorded on another node than the server runs now.
+      const recorded = serverBundle({ nodeId: "node-0" });
+      const error = yield* Effect.flip(
+        run(recorded.fake, cleanLedgerFor(recorded.path, target, remote)),
+      );
+      expect(error.message).toContain("not the node node-0");
+      expect(recorded.fake.count("dockerImage.getImages")).toBe(0);
+      // Recorded with no node.
+      const noNode = fakeInstance();
+      const unrecorded = createLedger(mkdtempSync(join(tmpdir(), "ledger-")), "service-1", target);
+      unrecorded.add({ bundles: [{ bundle: BUNDLE, serverId: SERVER }] });
+      noNode.state.serverImages.set(SERVER, startingImages());
+      const missing = yield* Effect.flip(
+        run(noNode, cleanLedgerFor(unrecorded.path, target, remote)),
+      );
+      expect(missing.message).toContain("no single Swarm node");
+      expect(noNode.count("dockerImage.getImages")).toBe(0);
+      // The node changes between the listing and the removes.
+      const { fake, path } = serverBundle();
+      fake.state.onRead = (procedure) => {
+        if (procedure === "dockerImage.getImageConfig") fake.state.nodes.set(SERVER, "node-2");
+      };
+      const changed = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(changed.message).toContain("Swarm node node-1");
+      expect(fake.count("dockerImage.removeImage")).toBe(0);
+      expect(names(fake.state.serverImages.get(SERVER)!)).toEqual(names(startingImages()));
     }),
   );
 });
