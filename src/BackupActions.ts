@@ -1,8 +1,9 @@
-import { Data, Effect, Result } from "effect";
+import { Clock, Data, Duration, Effect, Result } from "effect";
 import * as BackupApi from "./api/backup.ts";
+import { BackupRunFailed } from "./api/backup.ts";
 import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
-import type { ApiError } from "./api/errors.ts";
+import { RequestFailed, type ApiError } from "./api/errors.ts";
 import {
   BackupFolderAtRisk,
   BackupOwnershipChanged,
@@ -14,6 +15,7 @@ import {
 } from "./Backup.ts";
 import { checkDestination, checkFolder } from "./internal/BackupChecks.ts";
 import { storageOf } from "./internal/BackupFolder.ts";
+import { runsBetween } from "./internal/Cron.ts";
 import { Target } from "./internal/Target.ts";
 import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
 
@@ -40,8 +42,10 @@ import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
 
 /**
  * A manual run was sent, but whether it uploaded a dump is not shown: its
- * answer was lost, or the run rows do not show exactly one new run that
- * ended as the answer says. It is not retried: a retry dumps again.
+ * answer was lost and no new run row that can be tied to it ended in
+ * `error`, the run rows do not show exactly one new run that ended as the
+ * answer says, or the run outlasted the action's ten minutes. It is not
+ * retried: a retry dumps again.
  */
 export class BackupRunUnconfirmed extends Data.TaggedError("Dokploy.BackupRunUnconfirmed")<{
   readonly backupId: string;
@@ -102,7 +106,7 @@ const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
     backup.backupId,
     BackupFolderAtRisk,
   );
-  return engine;
+  return { engine, live };
 });
 
 /**
@@ -141,20 +145,88 @@ const checkRow = Effect.fn(function* (live: BackupApi.BackupRow, backup: BackupA
  * database runs, once every other read is done: the server's node, then
  * the backup row read again and held to {@link checkRow}. The folder
  * check reads the database again but not where it runs, so a transfer
- * during it shows only here.
+ * during it shows only here. Answers the backup row it read.
  */
 const authorize = Effect.fn(function* (backup: BackupAttributes) {
   yield* checkNode(backup);
-  yield* checkRow(yield* BackupApi.one(backup.backupId), backup);
+  const live = yield* BackupApi.one(backup.backupId);
+  yield* checkRow(live, backup);
+  return live;
 });
 
 /**
- * Dump the backup's database and upload it now, once. Succeeds only when
- * Dokploy answers that the run finished and the backup has exactly one new
- * run row, finished `done`. Fails with `BackupRunFailed` only when Dokploy
- * refused the run and the one new run row ended in `error`: Dokploy
- * answers a step that fails after a finished upload with the same refusal.
- * Anything else fails with {@link BackupRunUnconfirmed}. Never retried.
+ * How long a manual run may take, all of it: the checks, the request, and
+ * after a request that failed, the reads of its run row. Once it is over,
+ * a run that was sent is reported unconfirmed.
+ */
+const RUN_WITHIN = Duration.minutes(10);
+
+/** How often the run rows are read while a run's row is not final. */
+const RUN_POLL = Duration.seconds(3);
+
+/**
+ * How long before the run rows are first read a tick of the job counts as
+ * able to leave a new row: the time Dokploy's scheduler takes to insert
+ * the row, and a difference between this machine's clock and Dokploy's.
+ */
+const TICK_SLACK = Duration.minutes(1);
+
+/**
+ * After a run request that failed, the new run row that shows the run,
+ * once it is no longer `running`; `undefined` when no row can be tied to
+ * it. `fresh` reads the rows the first read did not show, every
+ * {@link RUN_POLL} until the action's deadline ends it; a read that fails
+ * is read again. The first row seen alone is the only one this follows,
+ * and it is never traded for another. It is no one's once another new row
+ * shows beside it, once it is gone, or when it shows while a tick of the
+ * job could have made it (`scheduled`, given when it was seen), since a
+ * scheduled run leaves a row just like it.
+ */
+const followRun = Effect.fn(function* <E, R>(
+  fresh: Effect.Effect<ReadonlyArray<DeploymentApi.DeploymentRow>, E, R>,
+  scheduled: (seenAt: number) => boolean,
+) {
+  let pinned: string | undefined;
+  for (;;) {
+    const rows = yield* fresh.pipe(Effect.orElseSucceed(() => undefined));
+    if (rows !== undefined) {
+      if (pinned === undefined && rows.length > 0) {
+        if (rows.length > 1 || scheduled(yield* Clock.currentTimeMillis)) return undefined;
+        pinned = rows[0]!.deploymentId;
+      }
+      if (pinned !== undefined) {
+        const row = rows.find((item) => item.deploymentId === pinned);
+        if (row === undefined || rows.length > 1) return undefined;
+        if (row.status !== "running") return row;
+      }
+    }
+    yield* Effect.sleep(RUN_POLL);
+  }
+});
+
+/**
+ * Dump the backup's database and upload it now, once. Every run, manual or
+ * scheduled, inserts one run row, `running`, through the same routine and
+ * with the same title, and sets it `done` or `error` when it ends; a run
+ * that cannot start on the server inserts one in `error`
+ * (`createDeploymentBackup` and `updateDeploymentStatus` in
+ * `services/deployment.ts:368-446`, `utils/backups/postgres.ts:31-80`,
+ * `utils/backups/utils.ts:16-54`, Dokploy v0.31.4). Dokploy answers the
+ * request once the run is over: `true`, or a 400 for any failure, an
+ * upload that finished and a later step that failed included
+ * (`routers/backup.ts:326-464`). So after an answer the run rows are read
+ * once: exactly one new row, final, ending as the answer says, is the
+ * run's. `true` and `done` succeed; a 400 and `error`, as when the
+ * server cannot reach the destination, fail with `BackupRunFailed`.
+ * Nothing waits for a later run to stand in for a missing row. The request
+ * can fail while the run goes on, as when it outlasts the client's
+ * timeout; then the rows are read until one new row is final
+ * ({@link followRun}), and only an `error` row that can be tied to the
+ * run fails with `BackupRunFailed`: a failed request never succeeds.
+ * Anything else fails with {@link BackupRunUnconfirmed}. The whole action,
+ * checks and request included, ends within ten minutes: one still going
+ * then fails with {@link BackupRunUnconfirmed} once the run was sent, and
+ * with `RequestFailed` (reason `Timeout`) before. Never retried.
  *
  * @example
  * ```typescript
@@ -162,26 +234,59 @@ const authorize = Effect.fn(function* (backup: BackupAttributes) {
  * ```
  */
 export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: BackupAttributes) {
-  const engine = yield* checkBackup(backup);
+  const { backupId } = backup;
+  let sent = false;
+  return yield* runOnce(backup, () => {
+    sent = true;
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: RUN_WITHIN,
+      orElse: () =>
+        Effect.fail<BackupRunUnconfirmed | RequestFailed>(
+          sent
+            ? new BackupRunUnconfirmed({ backupId })
+            : new RequestFailed({
+                operation: "runBackup",
+                reason: "Timeout",
+                description: "its checks did not finish within ten minutes, so no run was sent",
+              }),
+        ),
+    }),
+  );
+});
+
+/** {@link runBackup} without its deadline; `sending` is called right before the run is sent. */
+const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => void) {
+  const { engine, live: first } = yield* checkBackup(backup);
   const { backupId } = backup;
   const runs = DeploymentApi.allByType("backup", backupId);
+  const from = yield* Clock.currentTimeMillis;
   const before = new Set((yield* runs).map((row) => row.deploymentId));
-  yield* authorize(backup);
+  const fresh = Effect.map(runs, (rows) => rows.filter((row) => !before.has(row.deploymentId)));
+  const last = yield* authorize(backup);
+  // The schedules of the job as each read showed it, while it was on.
+  const ticks = [first, last].filter((row) => row.enabled === true).map((row) => row.schedule);
+  const unconfirmed = new BackupRunUnconfirmed({ backupId });
+  sending();
   const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
   const refused = Result.isFailure(sent) ? sent.failure : undefined;
-  if (refused !== undefined && refused._tag !== "Dokploy.BackupRunFailed") {
-    return yield* new BackupRunUnconfirmed({ backupId });
+  if (refused === undefined || refused._tag === "Dokploy.BackupRunFailed") {
+    // Dokploy answered, so the run is over and its row final.
+    const after = yield* Effect.result(fresh);
+    const rows = Result.isSuccess(after) ? after.success : undefined;
+    const [run] = rows ?? [];
+    if (rows?.length !== 1 || run === undefined) return yield* unconfirmed;
+    if (refused !== undefined) return yield* run.status === "error" ? refused : unconfirmed;
+    if (run.status !== "done") return yield* unconfirmed;
+    return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies BackupRun;
   }
-  const after = yield* Effect.result(runs);
-  const fresh = Result.isSuccess(after)
-    ? after.success.filter((row) => !before.has(row.deploymentId))
-    : [];
-  const [run] = fresh;
-  if (fresh.length !== 1 || run?.status !== (refused === undefined ? "done" : "error")) {
-    return yield* new BackupRunUnconfirmed({ backupId });
-  }
-  if (refused !== undefined) return yield* refused;
-  return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies BackupRun;
+  // The request failed, and the run may go on. A row seen while a tick of
+  // the enabled job could have made it may be the scheduled run's.
+  const run = yield* followRun(fresh, (seenAt) =>
+    ticks.some((schedule) => runsBetween(schedule, from - Duration.toMillis(TICK_SLACK), seenAt)),
+  );
+  if (run?.status === "error") return yield* new BackupRunFailed({ backupId });
+  return yield* unconfirmed;
 });
 
 /**

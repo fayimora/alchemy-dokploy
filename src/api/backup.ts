@@ -34,8 +34,10 @@ export class BackupInputRefused extends Data.TaggedError("Dokploy.BackupInputRef
 
 /**
  * Dokploy answered a manual backup with a refusal: the dump, the upload or
- * a step after them failed. The backup's run rows say whether a dump was
- * written. Dokploy's message is not kept: it can quote the dump's output.
+ * a step after them failed. `runBackup` also fails with it when the
+ * request failed but the one run row tied to the run ended in `error`.
+ * The backup's run rows say whether a dump was written. Dokploy's message
+ * is not kept: it can quote the dump's output.
  */
 export class BackupRunFailed extends Data.TaggedError("Dokploy.BackupRunFailed")<{
   readonly backupId: string;

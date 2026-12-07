@@ -9,7 +9,8 @@ import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } from "effect";
+import { Cause, ConfigProvider, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
+import { TestClock } from "effect/testing";
 import {
   Backup,
   BackupProvider,
@@ -2144,6 +2145,245 @@ describe("Backup actions", () => {
       });
       const error = yield* Effect.flip(act(runBackup(backup)));
       expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed" });
+    }),
+  );
+
+  /**
+   * `effect` on a test clock that moves three seconds at a time, so the
+   * reads of a run row and the action's deadline pass at once.
+   */
+  const advance = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(Effect.exit(effect));
+      for (let step = 0; fiber.pollUnsafe() === undefined && step < 280; step++) {
+        yield* TestClock.adjust("3 seconds");
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      expect(fiber.pollUnsafe()).toBeDefined();
+      return yield* Effect.flatten(Fiber.join(fiber));
+    }).pipe(Effect.provide(TestClock.layer()));
+  const sentTo = (procedure: string) =>
+    fake.sent.filter((call) => call.procedure === procedure).length;
+  const listings = () => sentTo("deployment.allByType");
+  const manualRuns = () => sentTo("backup.manualBackupPostgres");
+  /** Set the run rows of `bk1`. */
+  const setRuns = (rows: ReadonlyArray<{ deploymentId: string; status: string }>) =>
+    fake.runs.set(
+      "bk1",
+      rows.map((row) => ({
+        ...row,
+        createdAt: "2026-12-01T06:00:00.000Z",
+        finishedAt: "2026-12-01T06:00:00.000Z",
+      })) as never,
+    );
+  /** Mark the newest run row of `bk1` with `status`. */
+  const markRun = (status: string) => {
+    (fake.runs.get("bk1")![0] as { status: string }).status = status;
+  };
+
+  test.provider("reads the run rows once after Dokploy answers, and takes no later run", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack, { enabled: false });
+      fake.backupState.runOutcome = "error";
+      let after = 0;
+      once("backup.manualBackupPostgres", (_body, _url, real) => {
+        const answer = real();
+        // The run's error row is removed before it is read, and a scheduled
+        // run's row would show on a later read.
+        fake.runs.set("bk1", []);
+        after = listings();
+        fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+          if (listings() === after + 2) setRuns([{ deploymentId: "cron-next", status: "done" }]);
+          return list();
+        };
+        return answer;
+      });
+      const error = yield* advance(Effect.flip(act(runBackup(backup))));
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed", backupId: "bk1" });
+      expect(listings()).toBe(after + 1);
+      expect(manualRuns()).toBe(1);
+    }),
+  );
+
+  test.provider("reports an answered run whose one new row still runs as unconfirmed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      once("backup.manualBackupPostgres", (_body, _url, real) => {
+        const answer = real();
+        markRun("running");
+        return answer;
+      });
+      expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.BackupRunUnconfirmed",
+      });
+      expect(manualRuns()).toBe(1);
+    }),
+  );
+
+  for (const [title, change] of [
+    ["a disabled job", { enabled: false }],
+    ["a job whose schedule has no run in the window", { schedule: "0 3 * * *" }],
+  ] as const) {
+    test.provider(
+      `reports a failed send whose row then ends in error as failed, for ${title}`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* deployed(stack, change);
+          fake.backupState.runOutcome = "error";
+          let sent = -1;
+          once("backup.manualBackupPostgres", (_body, _url, real) => {
+            real();
+            markRun("running");
+            sent = listings();
+            fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+              if (listings() === sent + 3) markRun("error");
+              return list();
+            };
+            return lost;
+          });
+          expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+            _tag: "Dokploy.BackupRunFailed",
+            backupId: "bk1",
+          });
+          expect(listings()).toBeGreaterThanOrEqual(sent + 3);
+          expect(manualRuns()).toBe(1);
+        }),
+    );
+  }
+
+  test.provider("never reports a failed send whose row ended done as a success", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack, { enabled: false });
+      once("backup.manualBackupPostgres", (_body, _url, real) => {
+        real();
+        markRun("running");
+        const sent = listings();
+        fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+          if (listings() === sent + 2) markRun("done");
+          return list();
+        };
+        return lost;
+      });
+      expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.BackupRunUnconfirmed",
+      });
+    }),
+  );
+
+  for (const when of ["before", "after"] as const) {
+    test.provider(
+      `never takes a row a tick could have made ${when} a run that failed to send`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* deployed(stack, { schedule: "* * * * *" });
+          const base = listings();
+          fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+            const answer = list();
+            if (listings() === base + (when === "before" ? 1 : 2)) {
+              setRuns([{ deploymentId: "cron-error", status: "error" }]);
+            }
+            return answer;
+          };
+          once("backup.manualBackupPostgres", () => lost);
+          const error = yield* advance(Effect.flip(act(runBackup(backup))));
+          expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed" });
+          expect(manualRuns()).toBe(1);
+        }),
+    );
+  }
+
+  for (const [title, next] of [
+    ["is replaced by another", [{ deploymentId: "other", status: "error" }]],
+    [
+      "has a scheduled run's row beside it",
+      [
+        { deploymentId: "run1", status: "error" },
+        { deploymentId: "other", status: "error" },
+      ],
+    ],
+  ] as const) {
+    test.provider(`never reports the run once the row it follows ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* deployed(stack, { enabled: false });
+        fake.backupState.runOutcome = "error";
+        once("backup.manualBackupPostgres", (_body, _url, real) => {
+          real();
+          markRun("running");
+          const sent = listings();
+          fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+            if (listings() === sent + 2) setRuns(next);
+            return list();
+          };
+          return lost;
+        });
+        expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.BackupRunUnconfirmed",
+        });
+        expect(manualRuns()).toBe(1);
+      }),
+    );
+  }
+
+  test.provider(
+    "reports a failed send that leaves no new row as unconfirmed within ten minutes",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* deployed(stack);
+        // A row from before the run that ends in error is never the run's.
+        setRuns([{ deploymentId: "already-there", status: "running" }]);
+        const base = listings();
+        once("backup.manualBackupPostgres", () => {
+          markRun("error");
+          return lost;
+        });
+        const error = yield* advance(Effect.flip(act(runBackup(backup))));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed", backupId: "bk1" });
+        expect(listings() - base).toBeGreaterThan(100);
+        expect(listings() - base).toBeLessThanOrEqual(202);
+        expect(manualRuns()).toBe(1);
+      }),
+  );
+
+  test.provider("sends no run once its checks took ten minutes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      once(
+        "backup.one",
+        (_body, _url, real) => ({ ...(real() as object), delay: "11 minutes" }) as never,
+      );
+      expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        operation: "runBackup",
+        reason: "Timeout",
+      });
+      expect(manualRuns()).toBe(0);
+    }),
+  );
+
+  test.provider("reports a run whose request outlasts ten minutes as unconfirmed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      once(
+        "backup.manualBackupPostgres",
+        (_body, _url, real) =>
+          ({
+            ...(real() as object),
+            delay: "11 minutes",
+          }) as never,
+      );
+      expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.BackupRunUnconfirmed",
+      });
+      expect(manualRuns()).toBe(1);
     }),
   );
 
