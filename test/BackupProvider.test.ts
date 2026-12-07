@@ -13,6 +13,7 @@ import { Cause, ConfigProvider, Effect, Layer, Logger, Redacted, References } fr
 import {
   Backup,
   BackupProvider,
+  BackupUnsupported,
   checkProps,
   type BackupAttributes,
   type BackupProps,
@@ -1004,6 +1005,34 @@ describe("Backup refusals before any write", () => {
       }
     }),
   );
+
+  it("still lets a consumer's switch name the remote-server reason it used to handle", () => {
+    // A consumer written against the earlier reasons, ending in an exhaustive check.
+    const handled = (error: BackupUnsupported) => {
+      switch (error.reason) {
+        case "remote-server":
+          return "remote";
+        case "adoption":
+        case "cloud":
+        case "placement-unknown":
+        case "unmanaged":
+        case "destination-flags":
+        case "destination-endpoint":
+        case "destination-bucket":
+        case "retention":
+        case "move":
+        case "retained":
+          return "other";
+        default: {
+          const never: never = error.reason;
+          return never;
+        }
+      }
+    };
+    const old = new BackupUnsupported({ reason: "remote-server", id: "pg1" });
+    expect(handled(old)).toBe("remote");
+    expect(old.message).toContain("pg1");
+  });
 });
 
 describe("Backup of a database transferred to a remote server", () => {

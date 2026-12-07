@@ -199,6 +199,8 @@ export class BackupInvalidProps extends Data.TaggedError("Dokploy.BackupInvalidP
  *
  * - `adoption`: a `backupId` prop; existing backups cannot be adopted.
  * - `cloud`: the target is Dokploy Cloud.
+ * - `remote-server`: deprecated, never sent. Earlier versions refused a
+ *   database on a remote server with it; such backups are now made.
  * - `placement-unknown`: the backup row does not name its database, so
  *   where that database runs could not be checked. A backup already there
  *   can still be disabled or destroyed.
@@ -220,6 +222,8 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
   readonly reason:
     | "adoption"
     | "cloud"
+    /** @deprecated Never sent: a database on a remote server is backed up. */
+    | "remote-server"
     | "placement-unknown"
     | "unmanaged"
     | "destination-flags"
@@ -240,6 +244,8 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
         return `Adopting an existing Dokploy backup${id === "" ? "" : ` (${id})`} is not supported, so nothing was written. Remove backupId to create a new one.`;
       case "cloud":
         return "Dokploy Cloud schedules backups another way, which this provider does not support, so nothing was written.";
+      case "remote-server":
+        return `Dokploy database ${id} runs on a remote server, which this provider does not support, so nothing was written or run for its backup. A backup already there can still be disabled or destroyed.`;
       case "placement-unknown":
         return `Dokploy answered the backup of database ${id} without the database it dumps, so where that database runs could not be checked, and nothing was written or run. A backup already there can still be disabled or destroyed. Run again.`;
       case "unmanaged":
