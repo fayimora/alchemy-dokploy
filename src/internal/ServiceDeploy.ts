@@ -265,22 +265,25 @@ export const runningContainers = <E, R>(reads: ServiceReads<E, R>, appName: stri
 
 /**
  * {@link runningContainers}, read again whole every two seconds while a
- * reading does not count, until {@link SERVICE_SETTLE} has passed, then
- * {@link ServiceContainersUnverified}. A reading that counts and lists no
- * container is an answer, as before a first rollout.
+ * reading does not count, then {@link ServiceContainersUnverified} once
+ * {@link SERVICE_SETTLE} has passed. The deadline covers the whole loop,
+ * a reading still in flight included, so a reading that first counts
+ * after it is never used. A reading that counts and lists no container is
+ * an answer, as before a first rollout.
  */
 const wholeContainers = <E, R>(reads: ServiceReads<E, R>, applicationId: string, appName: string) =>
   Effect.gen(function* () {
-    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(SERVICE_SETTLE);
     while (true) {
       const seen = yield* runningContainers(reads, appName);
       if (seen !== undefined) return seen;
-      if ((yield* Clock.currentTimeMillis) >= deadline) {
-        return yield* new ServiceContainersUnverified({ applicationId });
-      }
       yield* Effect.sleep("2 seconds");
     }
-  });
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: SERVICE_SETTLE,
+      orElse: () => Effect.fail(new ServiceContainersUnverified({ applicationId })),
+    }),
+  );
 
 /** What a verified upload proves, as of its last read. */
 export interface ServiceProof {

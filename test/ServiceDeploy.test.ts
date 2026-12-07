@@ -807,6 +807,53 @@ describe("uploadRollout", () => {
     }),
   );
 
+  it.effect(
+    "refuses a whole container reading first made after the 30 seconds before any write",
+    () =>
+      Effect.gen(function* () {
+        // Each reading before the upload takes nine seconds, and only the
+        // third, ending 31 seconds on, counts.
+        const script = scripted(uploadWorld());
+        let tries = 0;
+        const observe: typeof script.reads.observe = (reading) =>
+          Effect.suspend(() => {
+            if (script.uploads.length > 0) return reading;
+            tries += 1;
+            return Effect.andThen(
+              Effect.sleep("9 seconds"),
+              tries < 3 ? Effect.undefined : reading,
+            );
+          });
+        const { exit, journal, at } = yield* runToEnd(
+          { ...script, reads: { ...script.reads, observe } },
+          {},
+        );
+        expect(failureOf(exit)).toMatchObject({ _tag: "Dokploy.ServiceContainersUnverified" });
+        expect(at).toBe(SETTLE);
+        expect(tries).toBe(3);
+        expect(script.uploads).toHaveLength(0);
+        expect(journal).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "cuts a container reading before any write off at 30 seconds, not the queue deadline",
+    () =>
+      Effect.gen(function* () {
+        const script = scripted(uploadWorld());
+        const observe: typeof script.reads.observe = (reading) =>
+          script.uploads.length > 0 ? reading : Effect.never;
+        const { exit, journal, at } = yield* runToEnd(
+          { ...script, reads: { ...script.reads, observe } },
+          {},
+        );
+        expect(failureOf(exit)).toMatchObject({ _tag: "Dokploy.ServiceContainersUnverified" });
+        expect(at).toBe(SETTLE);
+        expect(script.uploads).toHaveLength(0);
+        expect(journal).toEqual([]);
+      }),
+  );
+
   it.effect("cuts a read before the upload off at the queue deadline, and uploads nothing", () =>
     Effect.gen(function* () {
       const script = scripted(uploadWorld(), {
