@@ -1999,6 +1999,29 @@ describe("Certificate secrets", () => {
       expect(traced.spans.length).toBeGreaterThan(0);
     }),
   );
+
+  test.provider(
+    "ends no inventory read with a row's chain text, though another row holds a key there",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        // A row made in the dashboard with the key pasted after the chain.
+        fake.addCertificate("pasted", {
+          certificateData: elsewhere.certificate + elsewhere.privateKey,
+        });
+        const traced = recordingTracer();
+        yield* stack.destroy().pipe(Effect.withTracer(traced.tracer));
+        const reads = traced.spans.filter((span) => span.name === "Dokploy.certificates.all");
+        expect(reads.length).toBeGreaterThan(0);
+        for (const span of reads) {
+          const text = exportedWithValue(span);
+          expect(text).not.toContain(keyLine(elsewhere));
+          expect(text).not.toContain(elsewhere.certificate.split("\n")[1]!);
+          expect(text).not.toContain(first.certificate.split("\n")[1]!);
+        }
+      }),
+  );
 });
 
 // Hooks called directly, for what the engine's own runs cannot show in a

@@ -2,7 +2,7 @@ import { X509Certificate } from "node:crypto";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Effect, Schema } from "effect";
 import { certificateDataSha256 } from "../api/certificate.ts";
-import { query } from "../api/operation.ts";
+import { queryNarrowed } from "../api/operation.ts";
 
 // What a certificate chain says, read with `node:crypto`, and the
 // certificate rows with the names their leaf serves. The chain is public;
@@ -89,18 +89,22 @@ export interface ServedRow {
 /**
  * Every certificate of the caller's organization with the leaf of the
  * chain it holds now (`certificates.all`, `deps-a/certificate/certificates.all.json`).
+ * The chain is reduced to its SHA-256 and its leaf inside the read's span,
+ * so the span never ends with a row's chain text: a row made outside this
+ * provider may hold a private key there.
  */
 export const served = () =>
   Dokploy.certificates.listCertificates({}).pipe(
-    query("certificates.all", Schema.Array(LiveRow)),
-    Effect.map((rows) =>
-      rows.map(({ certificateData, ...row }): ServedRow => {
-        const leaf = parseChain(certificateData)?.[0];
-        return {
-          ...row,
-          certificateDataSha256: certificateDataSha256(certificateData),
-          leaf: leaf === undefined ? undefined : leafOf(leaf),
-        };
-      }),
+    queryNarrowed("certificates.all", Schema.Array(LiveRow), (rows) =>
+      Effect.succeed(
+        rows.map(({ certificateData, ...row }): ServedRow => {
+          const leaf = parseChain(certificateData)?.[0];
+          return {
+            ...row,
+            certificateDataSha256: certificateDataSha256(certificateData),
+            leaf: leaf === undefined ? undefined : leafOf(leaf),
+          };
+        }),
+      ),
     ),
   );
