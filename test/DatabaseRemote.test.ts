@@ -7,6 +7,7 @@ import { ResourceContext } from "alchemy/ResourceContext";
 import * as State from "alchemy/State";
 import { Cause, ConfigProvider, Effect, Fiber, type Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
+import { vi } from "vitest";
 import type { Engine } from "../src/api/database.ts";
 import { databaseProvider } from "../src/internal/Database.ts";
 import type { DatabaseEngine, DatabaseProps } from "../src/internal/DatabaseChecks.ts";
@@ -31,6 +32,11 @@ import { noteTaker, provide, stamp } from "./providerHarness.ts";
 // deploy pulls the image there over SSH first (`deploy<Engine>` in
 // `services/<engine>.ts`), and its remove deletes the row even when the
 // service could not be removed (`remove` in `routers/<engine>.ts`).
+
+// A deploy that times out here steps through its ten minutes on the test
+// clock one second at a time, which takes several real seconds on a busy
+// machine.
+vi.setConfig({ testTimeout: 60_000 });
 
 const SERVER = "srv-1";
 const NODE = "node-remote";
