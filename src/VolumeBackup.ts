@@ -26,6 +26,7 @@ import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { serverPlacement } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
   destroyUnfinishedAdvice,
@@ -41,7 +42,10 @@ import type { Providers } from "./Providers.ts";
 const TYPE = "Dokploy.VolumeBackup";
 
 export interface VolumeBackupProps {
-  /** A Compose an Alchemy stack manages, on the Dokploy server itself. */
+  /**
+   * A Compose an Alchemy stack manages, on the Dokploy server or on a
+   * remote server. The volume backup runs where the Compose runs.
+   */
   composeId: string;
   /** The service of the Compose file that mounts the volume. */
   service: string;
@@ -98,6 +102,13 @@ export interface VolumeBackupAttributes {
   /** The Dokploy instance and organization the volume backup lives in. */
   target: TargetStamp;
   /**
+   * The remote server the Compose runs on, which runs the tar and the
+   * upload; left out for the Dokploy server.
+   */
+  serverId?: string;
+  /** The Swarm node of `serverId` checked when the volume backup was made. */
+  nodeId?: string;
+  /**
    * The exact ownership marker the row's `name` holds. Destroy and every
    * write go ahead only while it still does.
    */
@@ -124,6 +135,9 @@ interface VolumeBackupAttempt {
   readonly volume: string;
   readonly volumeName: string;
   readonly prefix: string;
+  /** The server the Compose ran on, and its node, when the create was sent. */
+  readonly serverId?: string;
+  readonly nodeId?: string;
   readonly volumeBackupId?: undefined;
   readonly markerValue?: undefined;
 }
@@ -143,7 +157,9 @@ export type VolumeBackup = Resource<
  * S3 destination by Dokploy's own volume backup job. The service keeps
  * running while the tar is taken, so a file written during a run may be
  * inconsistent in the tar. Retention is never set, so Dokploy deletes no
- * file; the tars stay in the bucket after destroy.
+ * file; the tars stay in the bucket after destroy. Dokploy takes the tar
+ * and uploads it on the server the Compose runs on, so the destination
+ * must answer from there.
  *
  * Ownership is the row's `name`, which holds the marker. Each generation
  * writes to its own folder. A change of Compose, service or volume
@@ -184,7 +200,6 @@ export class VolumeBackupInvalidProps extends Data.TaggedError("Dokploy.VolumeBa
  * - `adoption`: a `volumeBackupId` prop; existing volume backups cannot be
  *   adopted.
  * - `cloud`: the target is Dokploy Cloud.
- * - `remote-server`: the Compose runs on a remote server.
  * - `compose-type`: the Compose is a stack, not a `docker-compose` file.
  * - `compose-source`: the Compose takes its file from elsewhere than its
  *   row, so the file Dokploy holds may not be the one it runs.
@@ -205,7 +220,6 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
   readonly reason:
     | "adoption"
     | "cloud"
-    | "remote-server"
     | "compose-type"
     | "compose-source"
     | "unmanaged"
@@ -226,8 +240,6 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
         return `Adopting an existing Dokploy volume backup${id === "" ? "" : ` (${id})`} is not supported, so nothing was written. Remove volumeBackupId to create a new one.`;
       case "cloud":
         return "Dokploy Cloud schedules volume backups another way, which this provider does not support, so nothing was written.";
-      case "remote-server":
-        return `Dokploy Compose ${id} runs on a remote server, which this provider does not support, so no volume backup was written for it.`;
       case "compose-type":
         return `Dokploy Compose ${id} is not a docker-compose file, so no volume backup was written for it.`;
       case "compose-source":
@@ -300,6 +312,50 @@ export class VolumeBackupNotMounted extends Data.TaggedError("Dokploy.VolumeBack
 }> {
   override get message() {
     return `No running container of service ${this.service} of Dokploy Compose ${this.composeId} mounts Docker volume ${this.volumeName}, so nothing was written: a run would tar a volume the service does not use. Remove the volume backup or set enabled: false, which this check does not block, or deploy the Compose so that the service mounts the volume again.`;
+  }
+}
+
+/**
+ * The containers of the service could not be read from the remote server
+ * the Compose runs on between two reads of its Swarm node, as when Dokploy
+ * cannot reach the server: Dokploy answers a Docker read it cannot make
+ * with nothing, which reads the same as no container. Nothing was written.
+ */
+export class VolumeBackupMountUnverifiable extends Data.TaggedError(
+  "Dokploy.VolumeBackupMountUnverifiable",
+)<{
+  readonly composeId: string;
+  readonly service: string;
+  readonly volumeName: string;
+  readonly serverId: string;
+  readonly nodeId: string;
+}> {
+  override get message() {
+    return `The containers of service ${this.service} of Dokploy Compose ${this.composeId} could not be read from server ${this.serverId} between two reads of its Swarm node ${this.nodeId}, as when Dokploy cannot reach the server, so whether they mount Docker volume ${this.volumeName} is not shown and nothing was written. Check that Dokploy reaches the server, then deploy again. Setting enabled: false or removing the volume backup does not need this check.`;
+  }
+}
+
+/**
+ * The Compose runs on another server, or moved to or from the Dokploy
+ * server, since the volume backup was made for it: Dokploy moves a Compose
+ * to another server under the same id. Nothing was written. A volume
+ * backup never follows its Compose to another server, but it can still be
+ * disabled and destroyed.
+ */
+export class VolumeBackupServerChanged extends Data.TaggedError(
+  "Dokploy.VolumeBackupServerChanged",
+)<{
+  readonly volumeBackupId: string | undefined;
+  readonly composeId: string;
+  /** The server state records, `null` for the Dokploy server. */
+  readonly recorded: string | null;
+  /** The server the Compose's row names now, `null` for the Dokploy server. */
+  readonly live: string | null;
+}> {
+  override get message() {
+    const place = (serverId: string | null) =>
+      serverId === null ? "the Dokploy server" : `server ${serverId}`;
+    return `Dokploy Compose ${this.composeId} now runs on ${place(this.live)}, and its volume backup${this.volumeBackupId === undefined ? "" : ` ${this.volumeBackupId}`} was made for it on ${place(this.recorded)}, so nothing was written. A volume backup never follows its Compose to another server: set enabled: false, or remove it and declare a new one under another logical id.`;
   }
 }
 
@@ -768,18 +824,38 @@ export const mountedVolumeNames = (
  * each of `mountPoints`, the paths the file mounts it at, and every such
  * container does. The project's containers are listed with
  * `docker.getContainersByAppNameMatch` and each is read with
- * `docker.getConfig`, Docker's inspection of it.
+ * `docker.getConfig`, Docker's inspection of it, both on the Docker of
+ * `placement`, where the Compose runs and where Dokploy takes the tar. A
+ * container of the Dokploy server never counts for a Compose on a remote
+ * server, whatever volume it mounts. On a server the reads count only
+ * between two reads of its recorded Swarm node ({@link DockerApi.bracketed}),
+ * since Dokploy answers them with nothing when it cannot reach the server;
+ * otherwise the check fails with {@link VolumeBackupMountUnverifiable}.
  */
 const checkMount = Effect.fn(function* (
   identity: ComposeIdentity,
   service: string,
   volumeName: string,
   mountPoints: ReadonlyArray<string>,
+  placement: DockerApi.Placement,
 ) {
-  const listed = yield* DockerApi.projectContainers(identity.appName, DockerApi.LOCAL);
-  const inspected = yield* Effect.forEach(listed, (line) =>
-    DockerApi.projectContainer(line.containerId, identity.appName, DockerApi.LOCAL),
-  );
+  const reads = Effect.gen(function* () {
+    const listed = yield* DockerApi.projectContainers(identity.appName, placement);
+    return yield* Effect.forEach(listed, (line) =>
+      DockerApi.projectContainer(line.containerId, identity.appName, placement),
+    );
+  });
+  const inspected =
+    placement._tag === "Local" ? yield* reads : yield* DockerApi.bracketed(placement, reads);
+  if (inspected === undefined) {
+    return yield* new VolumeBackupMountUnverifiable({
+      composeId: identity.composeId,
+      service,
+      volumeName,
+      serverId: placement._tag === "Server" ? placement.serverId : "",
+      nodeId: placement._tag === "Server" ? placement.nodeId : "",
+    });
+  }
   const serving = inspected.filter(
     (container): container is DockerApi.Container =>
       container !== undefined &&
@@ -819,19 +895,49 @@ interface Admitted {
   readonly composeAppName: string;
   readonly volumeName: string;
   readonly storage: Storage;
+  /**
+   * The remote server the volume backup runs on, with the Swarm node
+   * checked for it; `undefined` for the Dokploy server.
+   */
+  readonly server: ServerRef | undefined;
 }
+
+/** A remote server and the Swarm node checked for it. */
+interface ServerRef {
+  readonly serverId: string;
+  readonly nodeId: string;
+}
+
+/** The server state records, with its node: `undefined` for the Dokploy server. */
+const recordedServer = (recorded: Recorded): ServerRef | undefined =>
+  recorded.serverId === undefined || recorded.nodeId === undefined
+    ? undefined
+    : { serverId: recorded.serverId, nodeId: recorded.nodeId };
+
+/** The `serverId` and `nodeId` attributes of a server. */
+const placed = (server: ServerRef | undefined): Pick<Recorded, "serverId" | "nodeId"> =>
+  server === undefined ? {} : { serverId: server.serverId, nodeId: server.nodeId };
 
 /**
  * Fail unless the target is self-hosted, the Compose is a `docker-compose`
- * file on the Dokploy server itself that holds the ownership marker of an
- * Alchemy stack, any stack, for its own id, and the destination passes
- * {@link checkDestination}. To enable the volume backup, or to make it, the
- * Compose must take its file from its row, the file must declare the
- * volume and the service mount it, under the Docker name state records, if
- * any ({@link VolumeBackupVolumeRenamed}), and the service's running
- * containers must mount that Docker volume
- * where the file says ({@link checkMount}). A recorded volume backup can be
- * disabled whatever the Compose now holds.
+ * file that holds the ownership marker of an Alchemy stack, any stack, for
+ * its own id, and the destination passes {@link checkDestination}. The
+ * Compose must run where state records it, on the Dokploy server when
+ * state records no server (`VolumeBackupServerChanged`): Dokploy takes the
+ * tar and uploads it on the Compose's server (`backupVolume` in
+ * `utils/volume-backups/backup.ts:74-76` and `runVolumeBackup` in
+ * `utils/volume-backups/utils.ts:109-132`, Dokploy v0.31.4). On a remote
+ * server, before a create and before each deploy that enables the volume
+ * backup, the server must take workloads and its Swarm must be one ready
+ * manager node, the one state records if any ({@link serverPlacement}). To
+ * enable the volume backup, or to make it, the Compose must take its file
+ * from its row, the file must declare the volume and the service mount it,
+ * under the Docker name state records, if any
+ * ({@link VolumeBackupVolumeRenamed}), and the service's running containers
+ * must mount that Docker volume where the file says, on the Compose's
+ * server ({@link checkMount}). A recorded volume backup can be disabled
+ * whatever the Compose now holds and wherever it now runs, with the server
+ * unreachable too.
  */
 const admit = Effect.fn(function* (
   desired: DesiredVolumeBackup,
@@ -843,8 +949,18 @@ const admit = Effect.fn(function* (
   }
   const { composeId } = desired;
   const compose = yield* ComposeApi.one(composeId);
-  if (compose.serverId !== null) {
-    return yield* new VolumeBackupUnsupported({ reason: "remote-server", id: composeId });
+  const creates = recorded?.volumeBackupId === undefined;
+  // State without a server counts as the Dokploy server only while the
+  // Compose's row says so too.
+  const recordedOn = recorded === undefined ? undefined : (recorded.serverId ?? null);
+  const moved = recordedOn !== undefined && compose.serverId !== recordedOn;
+  if (moved && (desired.enabled || creates)) {
+    return yield* new VolumeBackupServerChanged({
+      volumeBackupId: recorded?.volumeBackupId,
+      composeId,
+      recorded: recordedOn,
+      live: compose.serverId,
+    });
   }
   if (compose.composeType !== "docker-compose") {
     return yield* new VolumeBackupUnsupported({ reason: "compose-type", id: composeId });
@@ -852,6 +968,15 @@ const admit = Effect.fn(function* (
   const marker = compose.description === null ? undefined : decodeMarker(compose.description);
   if (marker?.projectId !== composeId) {
     return yield* new VolumeBackupUnsupported({ reason: "unmanaged", id: composeId });
+  }
+  // A disable of a volume backup already made reads no server: it stops a
+  // job, which Dokploy runs from its own process.
+  const recordedNode = recorded === undefined ? undefined : recordedServer(recorded);
+  let placement: DockerApi.Placement = DockerApi.LOCAL;
+  let server = compose.serverId === null && !moved ? undefined : recordedNode;
+  if (!moved && compose.serverId !== null && (desired.enabled || creates || server === undefined)) {
+    placement = yield* serverPlacement(compose.serverId, recorded?.nodeId);
+    server = { serverId: placement.serverId, nodeId: placement.nodeId };
   }
   let volumeName = recorded?.volumeName;
   if (desired.enabled || volumeName === undefined) {
@@ -888,6 +1013,7 @@ const admit = Effect.fn(function* (
         desired.service,
         volumeName,
         declared.mountPoints,
+        placement,
       );
     }
   }
@@ -897,7 +1023,35 @@ const admit = Effect.fn(function* (
     composeAppName: compose.appName,
     volumeName,
     storage: storageOf(destination),
+    server,
   } satisfies Admitted;
+});
+
+/**
+ * Read the Compose again right before a write that makes or enables the
+ * volume backup, or a run: it must still run where `admitted` found it
+ * (`VolumeBackupServerChanged`), and on a remote server, the server must
+ * still take workloads with the Swarm node checked for it
+ * ({@link serverPlacement}).
+ */
+const recheckServer = Effect.fn(function* (
+  composeId: string,
+  admitted: Admitted,
+  volumeBackupId: string | undefined,
+) {
+  const expected = admitted.server?.serverId ?? null;
+  const live = (yield* ComposeApi.one(composeId)).serverId;
+  if (live !== expected) {
+    return yield* new VolumeBackupServerChanged({
+      volumeBackupId,
+      composeId,
+      recorded: expected,
+      live,
+    });
+  }
+  if (admitted.server !== undefined) {
+    yield* serverPlacement(admitted.server.serverId, admitted.server.nodeId);
+  }
 });
 
 /**
@@ -943,6 +1097,8 @@ const listedAttributes = (
     schedule: row.cronExpression,
     enabled: row.enabled === true,
     target,
+    // No node: nuke only disables and deletes the row, which reads no server.
+    ...(row.compose?.serverId == null ? {} : { serverId: row.compose.serverId }),
     markerValue: row.name,
   };
 };
@@ -1002,6 +1158,9 @@ const converge = Effect.fn(function* (input: {
     volumeBackupId,
     VolumeBackupFolderAtRisk,
   );
+  // A write that leaves the job enabled runs it on the Compose's server
+  // from then on, so the server and its node are read again right before.
+  if (desired.enabled) yield* recheckServer(current.composeId, admitted, volumeBackupId);
   yield* target.assertWritable;
   yield* VolumeBackupApi.update(volumeBackupId, write);
   // Dokploy keeps its jobs in its own process, so this verifies the
@@ -1026,6 +1185,7 @@ const converge = Effect.fn(function* (input: {
     schedule: desired.schedule,
     enabled: desired.enabled,
     target: current.target,
+    ...placed(admitted.server),
     markerValue: expected,
     ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
   } satisfies VolumeBackupAttributes;
@@ -1279,6 +1439,7 @@ export const VolumeBackupProvider = () =>
           schedule: desired.schedule,
           enabled: false,
           target: stamp,
+          ...placed(admitted.server),
           ...(attempt === undefined ? {} : { attempt }),
         }) satisfies VolumeBackupAttributes;
       let current = recorded?.volumeBackupId === undefined ? undefined : recorded;
@@ -1316,8 +1477,10 @@ export const VolumeBackupProvider = () =>
           volume: desired.volume,
           volumeName: admitted.volumeName,
           prefix,
+          ...placed(admitted.server),
         };
         const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
+        yield* recheckServer(desired.composeId, admitted, undefined);
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) return yield* new VolumeBackupRepairNeedsDeploy({ fqn });
         // Disabled until the full write, so a create that lands while its

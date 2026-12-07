@@ -1273,12 +1273,6 @@ describe("VolumeBackup refusals before any write", () => {
 
   for (const [title, setup, reason, id] of [
     [
-      "a Compose on a remote server",
-      () => fake.addCompose("cmp1", { serverId: "srv1" }),
-      "remote-server",
-      "cmp1",
-    ],
-    [
       "a stack Compose",
       () => fake.addCompose("cmp1", { composeType: "stack" }),
       "compose-type",
@@ -1507,6 +1501,246 @@ describe("VolumeBackup refusals before any write", () => {
       expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupUnsupported", reason: "cloud" });
       expect(fake.writes()).toEqual([]);
     }),
+  );
+});
+
+describe("VolumeBackup on a remote server", () => {
+  /** A fresh instance with destination `dest1` and Compose `cmp1` deployed on server `srv1`. */
+  const remote = () => {
+    fake.reset();
+    fake.addDestination("dest1");
+    fake.addServer("srv1");
+    fake.addCompose("cmp1", { serverId: "srv1" });
+  };
+
+  /** The containers of `cmp1`'s service `box` on `srv1`. */
+  const remoteBoxes = () =>
+    fake
+      .project({ appName: APP })
+      .filter((item) => item.service === "box" && item.serverId === "srv1");
+
+  /** Make the server's Swarm report another node from the next read on. */
+  const swapNode = () => {
+    fake.servers.get("srv1")!.nodes = ["node-other"];
+  };
+
+  test.provider(
+    "makes and enables it, reading the mount on the server and recording the server and its node",
+    (stack) =>
+      Effect.gen(function* () {
+        remote();
+        const backup = yield* stack.deploy(declare());
+        expect(backup).toMatchObject({
+          volumeBackupId: "vb1",
+          serverId: "srv1",
+          nodeId: "node-remote",
+          volumeName: `${APP}_data`,
+          enabled: true,
+        });
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        expect(fake.jobs.has("vb1")).toBe(true);
+        // Every Docker read went to the server, none to the Dokploy server.
+        const docker = fake.asked.filter((read) => read.procedure.startsWith("docker."));
+        expect(docker.length).toBeGreaterThan(0);
+        expect(docker.every((read) => read.serverId === "srv1")).toBe(true);
+        // A second deploy plans nothing and reads the server again.
+        const plan = yield* stack.plan(declare());
+        expect(plan.resources.Uploads?.action).toBe("noop");
+      }),
+  );
+
+  test.provider("never takes a container of the Dokploy server as the mount", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      // The Dokploy server runs a container with every label and mount the
+      // check asks for, and the server runs none.
+      const [box] = remoteBoxes();
+      fake.containers.set("c-panel", {
+        ...structuredClone(box!),
+        id: "c-panel".padEnd(64, "0"),
+        serverId: null,
+      });
+      for (const item of remoteBoxes()) fake.containers.delete(item.id);
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupNotMounted",
+        composeId: "cmp1",
+        volumeName: `${APP}_data`,
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("reads an empty listing from a server that dropped as unverified", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      // Dokploy answers the listing with nothing as SSH drops, and the
+      // node read after it fails.
+      once("docker.getContainersByAppNameMatch", (_body, _url, real) => {
+        fake.servers.get("srv1")!.up = false;
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupMountUnverifiable",
+        composeId: "cmp1",
+        serverId: "srv1",
+        nodeId: "node-remote",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("records the server and its node before the create is sent", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      once("volumeBackups.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toMatchObject({ serverId: "srv1", nodeId: "node-remote" });
+      expect(attr.volumeBackupId).toBeUndefined();
+      // A retry on another node sends nothing.
+      swapNode();
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        serverId: "srv1",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual(["volumeBackups.create"]);
+    }),
+  );
+
+  test.provider("reads the server's node again right before the create", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      // The node changes once the volume and the folder were checked.
+      once("user.getBackups", (_body, _url, real) => {
+        swapNode();
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("reads the server's node again right before the write that enables it", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare({ enabled: false }));
+      const before = fake.writes();
+      once("user.getBackups", (_body, _url, real) => {
+        swapNode();
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual(before);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("refuses a node that changed, and still disables and destroys", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare());
+      swapNode();
+      const before = fake.writes();
+      expect(yield* Effect.flip(stack.plan(declare()))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(yield* Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" })))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual(before);
+      const disabled = yield* stack.deploy(declare({ enabled: false }));
+      expect(disabled).toMatchObject({ enabled: false, nodeId: "node-remote" });
+      expect(fake.jobs.size).toBe(0);
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+    }),
+  );
+
+  test.provider("destroys it while the server cannot be reached", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare());
+      fake.servers.get("srv1")!.up = false;
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider(
+    "refuses a Compose moved to another server, and still disables and destroys",
+    (stack) =>
+      Effect.gen(function* () {
+        remote();
+        yield* stack.deploy(declare());
+        fake.addServer("srv2", { nodes: ["node-two"] });
+        fake.rows.get("cmp1")!.serverId = "srv2";
+        const moved = {
+          _tag: "Dokploy.VolumeBackupServerChanged",
+          volumeBackupId: "vb1",
+          composeId: "cmp1",
+          recorded: "srv1",
+          live: "srv2",
+        };
+        const before = fake.writes();
+        expect(yield* Effect.flip(stack.plan(declare()))).toMatchObject(moved);
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject(moved);
+        expect(fake.writes()).toEqual(before);
+        const disabled = yield* stack.deploy(declare({ enabled: false }));
+        expect(disabled).toMatchObject({ enabled: false, serverId: "srv1" });
+        expect(fake.jobs.size).toBe(0);
+        yield* stack.destroy();
+        expect(fake.volumeBackups.size).toBe(0);
+      }),
+  );
+
+  test.provider("refuses a create once the Compose moves while it is checked", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      fake.addServer("srv2");
+      once("user.getBackups", (_body, _url, real) => {
+        fake.rows.get("cmp1")!.serverId = "srv2";
+        return real();
+      });
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        recorded: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "counts state without a server as the Dokploy server only while the Compose's row says so",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare());
+        expect(backup.serverId).toBeUndefined();
+        expect(backup.nodeId).toBeUndefined();
+        fake.addServer("srv1");
+        fake.rows.get("cmp1")!.serverId = "srv1";
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupServerChanged",
+          recorded: null,
+          live: "srv1",
+        });
+      }),
   );
 });
 
