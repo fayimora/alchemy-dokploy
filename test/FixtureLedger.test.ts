@@ -28,7 +28,9 @@ import {
   type LedgerCompose,
   type LedgerDatabase,
   NO_REMOTE,
+  noteBackupCreate,
   recordApplicationCreate,
+  recordBackups,
   recordCreate,
   recordRemove,
   recordComposeCreate,
@@ -2838,6 +2840,49 @@ describe("the checks before a test database's remove", () => {
       expect(fake.count("postgres.remove")).toBe(1);
       expect(readdirSync(dir)).toEqual([]);
     }),
+  );
+
+  it.live(
+    "records a backup by its create's token as its database is read, and deletes it first on replay",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        withDatabaseService(fake);
+        const { dir, ...ledger } = ledgerOf("service-1", target, [database]);
+        const { path } = ledger;
+        const tokens = new Set<string>();
+        const body = (fields: Record<string, unknown>) => ({ body: JSON.stringify(fields) });
+        noteBackupCreate(tokens, "backup.create", body({ postgresId: "pg1", customName: "tok-1" }));
+        // Only a create's token counts.
+        noteBackupCreate(tokens, "backup.update", body({ backupId: "x", customName: "tok-2" }));
+        expect([...tokens]).toEqual(["tok-1"]);
+        const read = (databaseId: string) =>
+          Response.json({
+            postgresId: databaseId,
+            appName: DB_NAME,
+            backups: [{ ...backup("own-backup"), customName: "tok-1" }, backup("other")],
+          });
+        yield* Effect.promise(() => recordBackups(ledger, tokens, "postgres.one", read("pg1")));
+        // A database the ledger does not list records nothing.
+        yield* Effect.promise(() => recordBackups(ledger, tokens, "postgres.one", read("pg9")));
+        expect(JSON.parse(readFileSync(path, "utf8")).databases).toEqual([
+          { ...database, backupIds: ["own-backup"] },
+        ]);
+        // The replay, from the ledger alone, deletes the backup it records
+        // with the backup delete and leaves any other, which keeps the
+        // database.
+        fake.state.databases.get("pg1")!.backups = [backup("own-backup"), backup("other")];
+        const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+        expect(error.message).toContain("other");
+        expect(fake.bodies("backup.remove")).toEqual([{ backupId: "own-backup" }]);
+        expect(fake.count("postgres.remove")).toBe(0);
+        fake.state.databases.get("pg1")!.backups = [backup("own-backup")];
+        yield* run(fake, cleanLedgerFor(path, target));
+        const sent = fake.sent.map((call) => call.procedure);
+        expect(sent.lastIndexOf("backup.remove")).toBeLessThan(sent.indexOf("postgres.remove"));
+        expect(fake.count("postgres.remove")).toBe(1);
+        expect(readdirSync(dir)).toEqual([]);
+      }),
   );
 
   it.live(

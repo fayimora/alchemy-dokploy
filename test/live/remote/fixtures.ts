@@ -2,18 +2,21 @@ import { randomUUID } from "node:crypto";
 import type * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { expect } from "@effect/vitest";
-import { Effect, Exit, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as DatabaseApi from "../../../src/api/database.ts";
 import * as DockerApi from "../../../src/api/docker.ts";
 import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
 import { cleanLedger, openLedger } from "../helpers.ts";
 import {
+  noteBackupCreate,
   noteProjectCreate,
   recordApplicationCreate,
+  recordBackups,
   recordComposeCreate,
   recordCreate,
   type RemoteServer,
+  settleFixture,
   withheldRemove,
 } from "../ledger.ts";
 
@@ -110,7 +113,10 @@ const ENGINES: ReadonlyArray<DatabaseApi.Engine> = [
  * service is shown gone there, with a database's data volume. A ledger
  * that is not cleaned up stays for the next sweep. A Compose is recorded
  * too, with the named volumes `composeVolumes` lists, whose cleanup
- * removes each only while it carries the run's label.
+ * removes each only while it carries the run's label. A backup a create
+ * makes is recorded against its database as soon as a read of the
+ * database shows the create's token, and the cleanup deletes it before the
+ * database. A destroy that fails keeps the ledger for a later cleanup.
  */
 export const withLedger = <A, E, R, E2, R2>(
   name: string,
@@ -123,6 +129,7 @@ export const withLedger = <A, E, R, E2, R2>(
     const open = yield* openLedger(`${name}-${randomUUID().slice(0, 8)}`);
     const projects = new Map<string, string>();
     const nodes = new Map([[remote.serverId, remote.nodeId]]);
+    const backupTokens = new Set<string>();
     // Reads made before a remove use the fetch outside `recording`.
     const context = yield* Effect.context<Dokploy.DokployOpContext>();
     const recording = <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) =>
@@ -135,7 +142,9 @@ export const withLedger = <A, E, R, E2, R2>(
             withheldRemove(open, procedure, init, Effect.succeed(remote)),
           );
           if (withheld !== undefined) return withheld;
+          noteBackupCreate(backupTokens, procedure, init);
           const response = await globalThis.fetch(input, init);
+          await recordBackups(open, backupTokens, procedure, response);
           if (procedure === "project.create") await noteProjectCreate(projects, response);
           if (procedure === "application.create") {
             await recordApplicationCreate(open, projects, nodes, response);
@@ -150,8 +159,5 @@ export const withLedger = <A, E, R, E2, R2>(
       );
     const ran = yield* Effect.exit(recording(body));
     const destroyed = yield* Effect.exit(recording(destroy));
-    yield* cleanLedger(open.path);
-    if (Exit.isFailure(ran)) return yield* ran;
-    if (Exit.isFailure(destroyed)) return yield* destroyed;
-    return ran.value;
+    return yield* settleFixture(ran, destroyed, cleanLedger(open.path));
   });
