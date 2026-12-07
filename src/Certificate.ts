@@ -449,6 +449,23 @@ export class CertificateRemovalUnconfirmed extends Data.TaggedError(
   }
 }
 
+/**
+ * The certificate's row changed while the provider checked a write or a
+ * delete of it: its folder or its chain is not what the checks read, or it
+ * is gone. Nothing was changed; run again to check it anew.
+ */
+export class CertificateChangedDuringCheck extends Data.TaggedError(
+  "Dokploy.CertificateChangedDuringCheck",
+)<{
+  readonly certificateId: string;
+  /** `certificatePath`, `certificateData`, or `row` when it is gone. */
+  readonly fields: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `Dokploy certificate ${this.certificateId} changed while the provider checked it (${this.fields.join(", ")}), so nothing was changed. Run again to check it anew.`;
+  }
+}
+
 /** Dokploy answered the delete, but the certificate is still there. */
 export class CertificateDeleteUnconfirmed extends Data.TaggedError(
   "Dokploy.CertificateDeleteUnconfirmed",
@@ -661,6 +678,37 @@ const confirmRemoved = Effect.fn(function* (
   );
   if (listed === "absent") return;
   return yield* unconfirmed(listed === "present" ? "present" : "unverified");
+});
+
+/**
+ * Read the row `seen` again once the checks a write or a delete was
+ * decided on are done, and fail unless it still holds what they read:
+ * the same name, the ownership witness, the same folder and server, and
+ * the same chain, whose leaf the coverage check judged. A name that
+ * changed fails with {@link CertificateOwnershipChanged}, a server with
+ * {@link CertificateNotOnServer}, anything else with
+ * {@link CertificateChangedDuringCheck}. The caller then checks the node
+ * and sends.
+ */
+const reread = Effect.fn(function* (seen: {
+  readonly certificateId: string;
+  readonly name: string;
+  readonly certificatePath: string;
+  readonly serverId: string | null;
+  readonly certificateDataSha256: string;
+}) {
+  const { certificateId } = seen;
+  const again = yield* findCertificate(certificateId);
+  if (again === undefined) {
+    return yield* new CertificateChangedDuringCheck({ certificateId, fields: ["row"] });
+  }
+  if (again.name !== seen.name) return yield* new CertificateOwnershipChanged({ certificateId });
+  yield* refuseElsewhere(again, seen.serverId);
+  const fields = [
+    ...(again.certificatePath === seen.certificatePath ? [] : ["certificatePath"]),
+    ...(again.certificateDataSha256 === seen.certificateDataSha256 ? [] : ["certificateData"]),
+  ];
+  if (fields.length > 0) return yield* new CertificateChangedDuringCheck({ certificateId, fields });
 });
 
 /** Where Dokploy writes a certificate's chain, as a path in the Traefik directory. */
@@ -1026,6 +1074,7 @@ const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
   for (const row of rows) {
     yield* refuseElsewhere(row, serverId);
     yield* checkCoverage(row.certificateId, whereOf(recorded), [], "delete", stays);
+    yield* reread(row);
     yield* recheck(serverId, recorded.nodeId);
     yield* removeCertificate(row.certificateId);
   }
@@ -1089,6 +1138,7 @@ const converge = Effect.fn(function* (input: {
     }
     yield* target.assertWritable;
     if (serverId !== null) yield* input.checkpoint({ ...current, filesUnverified: true });
+    yield* reread(live);
     const placement = yield* recheck(serverId, current.nodeId);
     yield* CertificateApi.update({
       certificateId,
@@ -1382,6 +1432,7 @@ export const CertificateProvider = () =>
       yield* refuseElsewhere(live, serverId);
       yield* checkCoverage(certificateId, whereOf(recorded), [], "delete");
       yield* target.assertDeletable;
+      yield* reread(live);
       yield* recheck(serverId, recorded.nodeId);
       yield* removeCertificate(certificateId);
     }),

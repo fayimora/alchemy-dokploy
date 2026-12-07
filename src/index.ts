@@ -519,6 +519,7 @@ export {
 export { RegistryNotFound } from "./api/registry.ts";
 export {
   Certificate,
+  CertificateChangedDuringCheck,
   CertificateCoverageUnknown,
   CertificateDeleteUnconfirmed,
   CertificateFilesNotWritten,

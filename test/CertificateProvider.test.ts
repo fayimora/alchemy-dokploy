@@ -1611,6 +1611,59 @@ describe("Certificate on a remote server", () => {
       }),
   );
 
+  test.provider(
+    "changes nothing when the row changes while the coverage is read, and checks the node after the last read",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        yield* stack.deploy(remote());
+        fake.addApplication("a1", { serverId: SERVER, domains: [domainRow("d9", OTHER_HOST)] });
+        // The coverage check reads the server's node after the rows.
+        const during = (change: () => void) =>
+          once("cluster.getNodes", (_body, _url, real) => {
+            change();
+            return real();
+          });
+        const row = fake.certificates.get("cert1")!;
+        const marker = row.name;
+        during(() => (row.name = "operator"));
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateOwnershipChanged",
+          certificateId: "cert1",
+        });
+        row.name = marker;
+        during(() => (row.certificatePath = "certificate-other"));
+        expect(yield* Effect.flip(stack.deploy(remote(second)))).toMatchObject({
+          _tag: "Dokploy.CertificateChangedDuringCheck",
+          fields: ["certificatePath"],
+        });
+        row.certificatePath = "certificate-cert1";
+        during(() => (row.certificateData = elsewhere.certificate));
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateChangedDuringCheck",
+          fields: ["certificateData"],
+        });
+        row.certificateData = first.certificate;
+        expect(fake.writes()).toEqual(["certificates.create", "certificates.update"]);
+        fake.sent.length = 0;
+        yield* stack.destroy();
+        const order = fake.sent
+          .map((call) => call.procedure)
+          .filter((procedure) =>
+            /^(certificates\.(one|remove)|cluster\.getNodes)$/.test(procedure),
+          );
+        // The last read of the row, the node, the delete, and the read
+        // that shows it gone.
+        expect(order.slice(-4)).toEqual([
+          "certificates.one",
+          "cluster.getNodes",
+          "certificates.remove",
+          "certificates.one",
+        ]);
+      }),
+  );
+
   test.provider("counts two registrations of one machine as one Traefik", (stack) =>
     Effect.gen(function* () {
       reset();
