@@ -157,6 +157,9 @@ test.provider(
             databaseRevision: my.passwordRevision,
             destinationId: destinationOf,
             schedule: "0 3 * * *",
+            // Off, so its manual run's row can be tied to the run: a daily
+            // schedule has a run near any time in some time zone.
+            enabled: false,
           });
           return { pg, pgBackup, myBackup };
         });
@@ -310,6 +313,8 @@ test.provider(
             databaseName: "alchemy_test",
             destinationId: destination,
             schedule: "0 3 * * *",
+            // Off, so its manual run's row can be tied to the run.
+            enabled: false,
           });
           return { maBackup, moBackup, mo };
         });
