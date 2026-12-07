@@ -11,6 +11,7 @@ import { cleanLedger, openLedger } from "../helpers.ts";
 import {
   noteProjectCreate,
   recordApplicationCreate,
+  recordCertificateCreate,
   recordCreate,
   type RemoteServer,
   withheldRemove,
@@ -98,15 +99,17 @@ const ENGINES: ReadonlyArray<DatabaseApi.Engine> = [
 ];
 
 /**
- * Run `body` with each application and database it creates recorded in a
- * fixture ledger as its create answers, before its first deploy: id, app
- * name and environment, the server it runs on and that server's node, and,
- * for an application, its project. Before a database's remove is sent, its
+ * Run `body` with each application, database and certificate it creates
+ * recorded in a fixture ledger as its create answers, before its first
+ * deploy: id, app name and environment, or a certificate's folder, the
+ * server it runs on and that server's node, and, for an application, its
+ * project. Before a database's remove is sent, its
  * own service using its data volume is recorded too (`recordRemove`), and
  * only that record lets the cleanup remove the volume. Then destroy the
  * stack, whatever `body` did, and clean up the ledger, which reads each
  * row where it was recorded, on that node, and lets it go only once its
- * service is shown gone there, with a database's data volume. A ledger
+ * service is shown gone there, with a database's data volume, or a
+ * certificate's folder is listed gone there. A ledger
  * that is not cleaned up stays for the next sweep.
  */
 export const withLedger = <A, E, R, E2, R2>(
@@ -138,6 +141,9 @@ export const withLedger = <A, E, R, E2, R2>(
           }
           const engine = ENGINES.find((item) => procedure === `${item}.create`);
           if (engine !== undefined) await recordCreate(open, engine, response, nodes);
+          if (procedure === "certificates.create") {
+            await recordCertificateCreate(open, nodes, response);
+          }
           return response;
         }),
       );

@@ -3,9 +3,7 @@ import { expect } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import * as CertificateApi from "../../../src/api/certificate.ts";
 import { Application, Certificate, Domain, Project } from "../../../src/index.ts";
-import { served } from "../../../src/internal/CertificateChain.ts";
-import { leftoverCertificates } from "../certificateLeftovers.ts";
-import { failure, liveTest, TEST_PREFIX } from "../helpers.ts";
+import { failure, guardResolvedCredentials, liveTest, TEST_PREFIX } from "../helpers.ts";
 import { CHECKER, PYTHON_IMAGE, selfSigned, waitForChain, type SelfSigned } from "../tls.ts";
 import { guardRemote, withLedger } from "./fixtures.ts";
 
@@ -33,27 +31,16 @@ const pairOf = (pair: SelfSigned) => ({
   privateKey: Redacted.make(pair.privateKey),
 });
 
-/** Remove the certificates this run left (see {@link leftoverCertificates}). */
-const removeLeftovers = (host: string, markers: ReadonlyMap<string, string>) =>
-  Effect.gen(function* () {
-    const rows = leftoverCertificates(yield* served(), host, markers);
-    yield* Effect.forEach(rows, (row) =>
-      CertificateApi.remove(row.certificateId).pipe(
-        Effect.catchTag("Dokploy.CertificateNotFound", () => Effect.void),
-      ),
-    );
-  });
-
 /**
  * On `serverId`: whoami with an HTTPS domain for `host`, the TLS checker,
- * a certificate `Tls` with `remote` when given, and one `Panel` on the
- * Dokploy host with `panel` when given. The domain is written again
- * whenever the remote certificate's revision changes.
+ * and a certificate `Tls` with `remote` when given. The domain is written
+ * again whenever the remote certificate's revision changes. Without
+ * `remote` it keeps `revision`, so the route stays valid and the same.
  */
 const site = (
   serverId: string,
   host: string,
-  pairs: { readonly remote?: SelfSigned; readonly panel?: SelfSigned },
+  tls: { readonly remote: SelfSigned } | { readonly revision: string },
 ) =>
   Effect.gen(function* () {
     const project = yield* Project("RemoteTlsProject", {
@@ -79,19 +66,16 @@ const site = (
       rollout,
     });
     const certificate =
-      pairs.remote === undefined
-        ? undefined
-        : yield* Certificate("Tls", { ...pairOf(pairs.remote), serverId });
-    const panel =
-      pairs.panel === undefined ? undefined : yield* Certificate("Panel", pairOf(pairs.panel));
+      "remote" in tls ? yield* Certificate("Tls", { ...pairOf(tls.remote), serverId }) : undefined;
     const domain = yield* Domain("WebDomain", {
       applicationId: web.applicationId,
       host,
       port: 80,
       https: true,
-      ...(certificate === undefined ? {} : { certificateRevision: certificate.revision }),
+      certificateRevision:
+        certificate === undefined ? (tls as { revision: string }).revision : certificate.revision,
     });
-    return { certificate, panel, domain };
+    return { certificate, domain };
   });
 
 test.provider(
@@ -99,15 +83,25 @@ test.provider(
   (stack) =>
     Effect.gen(function* () {
       const { remote } = yield* guardRemote;
+      const { organizationId } = yield* guardResolvedCredentials;
       const host = testHost();
       const first = selfSigned([host]);
       const second = selfSigned([host]);
       const onPanel = selfSigned([host]);
-      const markers = new Map<string, string>();
       const presents =
         (pair: SelfSigned) => (presented: { readonly chain?: ReadonlyArray<string> }) =>
           presented.chain?.[0] === pair.fingerprint;
+      const gone = (certificateId: string) =>
+        Effect.gen(function* () {
+          expect(yield* failure(CertificateApi.one(certificateId))).toMatchObject({
+            _tag: "Dokploy.CertificateNotFound",
+          });
+        });
 
+      // The ledger records each certificate's id, folder, server and node
+      // as its create answers, and its cleanup removes only what it can
+      // show is still that, a folder on the server only once it is listed
+      // gone there on the recorded node. A refusal keeps the ledger.
       yield* withLedger(
         "remote-certificate",
         remote,
@@ -117,7 +111,6 @@ test.provider(
           // makes its Traefik load it.
           const created = yield* stack.deploy(site(remote.serverId, host, { remote: first }));
           const certificate = created.certificate!;
-          markers.set(certificate.certificateId, certificate.markerValue!);
           expect(certificate).toMatchObject({
             serverId: remote.serverId,
             nodeId: remote.nodeId,
@@ -144,30 +137,40 @@ test.provider(
           });
 
           // A certificate for the same host on the Dokploy host does not
-          // keep the host served by the server's Traefik: the deploy that
-          // drops the only one on the server fails and deletes nothing.
-          const both = yield* stack.deploy(
-            site(remote.serverId, host, { remote: second, panel: onPanel }),
-          );
-          markers.set(both.panel!.certificateId, both.panel!.markerValue!);
-          expect(both.panel!.serverId).toBeUndefined();
+          // keep the host served by the server's Traefik. It is made
+          // outside the stack, so only its server keeps it from counting as
+          // the host's other certificate. The domain keeps the revision it
+          // has, so dropping `Tls` changes nothing else, and the delete of
+          // `Tls` fails and deletes nothing.
+          const panel = yield* CertificateApi.create({
+            name: `${TEST_PREFIX}remote-certificate-panel`,
+            certificateData: onPanel.certificate,
+            privateKey: Redacted.make(onPanel.privateKey),
+            organizationId,
+          });
+          expect(panel.serverId).toBeNull();
+          const revision = rotated.certificate!.revision;
           expect(
-            yield* failure(stack.deploy(site(remote.serverId, host, { panel: onPanel }))),
+            yield* failure(stack.deploy(site(remote.serverId, host, { revision }))),
           ).toMatchObject({
             _tag: "Dokploy.CertificateInUse",
             certificateId: certificate.certificateId,
             action: "delete",
-            domains: [{ domainId: both.domain.domainId, host }],
+            domains: [{ domainId: rotated.domain.domainId, host }],
           });
           const kept = yield* CertificateApi.one(certificate.certificateId);
           expect(kept.certificateDataSha256).toBe(rotated.certificate!.chainSha256);
           yield* waitForChain(host, presents(second), 30, REMOTE_PORT);
-        }),
-      ).pipe(Effect.ensuring(removeLeftovers(host, markers).pipe(Effect.orDie)));
 
-      expect(yield* failure(CertificateApi.one([...markers.keys()][0]!))).toMatchObject({
-        _tag: "Dokploy.CertificateNotFound",
-      });
+          // The managed destroy removes the certificate on the server, and
+          // this test the one it made on the Dokploy host, before the
+          // ledger's cleanup could.
+          yield* stack.destroy();
+          yield* gone(certificate.certificateId);
+          yield* CertificateApi.remove(panel.certificateId);
+          yield* gone(panel.certificateId);
+        }),
+      );
     }),
   LIVE_TIMEOUT,
 );
