@@ -303,7 +303,7 @@ volumeBackups.create	POST	createVolumeBackup	resource-lifecycle	yes	Create one v
 volumeBackups.one	GET	getVolumeBackup	resource-lifecycle	yes	Read hydrated schedule.	tested
 volumeBackups.delete	POST	deleteVolumeBackup	resource-lifecycle	yes	Delete row; disable first to cancel the job.	tested
 volumeBackups.update	POST	updateVolumeBackup	resource-lifecycle	yes	Write schedule/config without moving owner.	tested
-volumeBackups.runManually	POST	runVolumeBackupManually	action	yes	Tar and upload now; check deployment outcome.	missing
+volumeBackups.runManually	POST	runVolumeBackupManually	action	yes	Tar and upload now; check deployment outcome.	implemented
 dockerVolume.getVolumes	GET	getDockerVolumes	resource-lifecycle	yes	Inventory for lookup/adoption only; empty can be error. A database whose service is gone is deployed again only while the listing names its data volume, on a server between two reads of its node. The live binding cleanup lists the data volumes of its fixture databases.	tested
 dockerVolume.getVolumesSize	GET	getDockerVolumesSize	internal	yes	Volume size telemetry only.	missing
 dockerVolume.listVolumeFiles	GET	listDockerVolumeFiles	binding	yes	Inspect directory entries inside a volume.	missing

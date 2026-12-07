@@ -8,6 +8,7 @@ import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { Data, Effect, Redacted, Result } from "effect";
 import * as ComposeApi from "./api/compose.ts";
+import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as ProjectApi from "./api/project.ts";
@@ -356,6 +357,41 @@ export class VolumeBackupServerChanged extends Data.TaggedError(
     const place = (serverId: string | null) =>
       serverId === null ? "the Dokploy server" : `server ${serverId}`;
     return `Dokploy Compose ${this.composeId} now runs on ${place(this.live)}, and its volume backup${this.volumeBackupId === undefined ? "" : ` ${this.volumeBackupId}`} was made for it on ${place(this.recorded)}, so nothing was written. A volume backup never follows its Compose to another server: set enabled: false, or remove it and declare a new one under another logical id.`;
+  }
+}
+
+/**
+ * A manual run ended without an upload: its run row ended in `error`, or
+ * Dokploy refused the run before it made one. A destination the server the
+ * Compose runs on cannot reach ends so: Dokploy uploads from that server.
+ * Dokploy keeps the run's log; its text is not read here.
+ */
+export class VolumeBackupRunFailed extends Data.TaggedError("Dokploy.VolumeBackupRunFailed")<{
+  readonly volumeBackupId: string;
+  /** The run row that ended in `error`; `undefined` when Dokploy made none. */
+  readonly deploymentId: string | undefined;
+}> {
+  override get message() {
+    const row =
+      this.deploymentId === undefined
+        ? "made no run row"
+        : `run ${this.deploymentId} ended in error`;
+    return `The manual run of Dokploy volume backup ${this.volumeBackupId} uploaded nothing: ${row}. Dokploy takes the tar and uploads it on the server the Compose runs on, so the destination must be reachable from there. Read the run's log in the dashboard.`;
+  }
+}
+
+/**
+ * A manual run was sent, but whether it uploaded a tar is not shown: its
+ * answer was lost, or the run rows do not show exactly one new run that
+ * ended. It is not retried: a retry tars again.
+ */
+export class VolumeBackupRunUnconfirmed extends Data.TaggedError(
+  "Dokploy.VolumeBackupRunUnconfirmed",
+)<{
+  readonly volumeBackupId: string;
+}> {
+  override get message() {
+    return `The manual run of Dokploy volume backup ${this.volumeBackupId} was sent, but whether it uploaded a tar is not shown. It was not retried. Check its runs and its folder in the dashboard.`;
   }
 }
 
@@ -1256,6 +1292,103 @@ const drifted = Effect.fn(function* (output: VolumeBackupAttributes, desired: De
   if (live === undefined || output.markerValue === undefined) return true;
   const write = writeOf(desired, output.volumeName, output.prefix, output.markerValue);
   return targetChange(live, output) !== undefined || unapplied(live, write).length > 0;
+});
+
+/** A manual run that uploaded a tar, and the run row that shows it. */
+export interface VolumeBackupRun {
+  readonly deploymentId: string;
+  /** When the run row says it finished, in milliseconds since the epoch. */
+  readonly finishedAt: number | null;
+}
+
+/**
+ * Tar the volume and upload it now, once, as the volume backup's job does,
+ * enabled or not. Deploy never runs it.
+ *
+ * First the live row must be the one `volumeBackup` describes, with its
+ * marker, target, folder and destination, never stopping the service and
+ * keeping every file, and everything a deploy that enables it checks must
+ * hold: the Compose runs where state records it, on a server that takes
+ * workloads with the recorded Swarm node, and the service's containers
+ * there mount the volume. The server and its node are read again right
+ * before the run is sent.
+ *
+ * Dokploy takes the tar and uploads it on the server the Compose runs on
+ * (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-171`, Dokploy
+ * v0.31.4), so the destination must be reachable from there; the panel's
+ * connection test reads it from the panel. Succeeds only when the volume
+ * backup has exactly one new run row, finished `done`. A run row that
+ * ended in `error`, as when the server cannot reach the destination, fails
+ * with {@link VolumeBackupRunFailed}; anything else with
+ * {@link VolumeBackupRunUnconfirmed}. Never retried.
+ *
+ * @example
+ * ```typescript
+ * const run = yield* Dokploy.runVolumeBackup(uploads);
+ * ```
+ */
+export const runVolumeBackup = Effect.fn("Dokploy.runVolumeBackup")(function* (
+  volumeBackup: VolumeBackupAttributes,
+) {
+  const stamp = yield* (yield* Target).bind(volumeBackup.target);
+  const { volumeBackupId, markerValue } = volumeBackup;
+  const live = yield* VolumeBackupApi.one(volumeBackupId);
+  if (markerValue === undefined || live.name !== markerValue) {
+    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
+  }
+  const changed = targetChange(live, volumeBackup);
+  if (changed !== undefined) {
+    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
+  }
+  const desired: DesiredVolumeBackup = {
+    composeId: volumeBackup.composeId,
+    service: volumeBackup.service,
+    volume: volumeBackup.volume,
+    destinationId: volumeBackup.destinationId,
+    schedule: live.cronExpression,
+    enabled: true,
+  };
+  const fields = unapplied(
+    live,
+    writeOf(
+      { ...desired, enabled: live.enabled ?? false },
+      live.volumeName,
+      live.prefix,
+      markerValue,
+    ),
+  );
+  if (fields.length > 0) return yield* new VolumeBackupDrifted({ volumeBackupId, fields });
+  const admitted = yield* admit(desired, stamp, volumeBackup);
+  yield* checkFolder(
+    admitted.storage,
+    `${admitted.composeAppName}_${volumeBackup.service}`,
+    volumeBackup.prefix,
+    volumeBackupId,
+    VolumeBackupFolderAtRisk,
+  );
+  const runs = DeploymentApi.allByType("volumeBackup", volumeBackupId);
+  const before = new Set((yield* runs).map((row) => row.deploymentId));
+  yield* recheckServer(volumeBackup.composeId, admitted, volumeBackupId);
+  const sent = yield* Effect.result(VolumeBackupApi.runManually(volumeBackupId));
+  if (Result.isFailure(sent)) return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
+  const after = yield* Effect.result(runs);
+  const fresh = Result.isSuccess(after)
+    ? after.success.filter((row) => !before.has(row.deploymentId))
+    : undefined;
+  if (!sent.success && fresh?.length === 0) {
+    return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
+  }
+  const [run] = fresh ?? [];
+  if (fresh?.length !== 1 || run === undefined) {
+    return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
+  }
+  if (run.status === "error") {
+    return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
+  }
+  if (run.status !== "done" || !sent.success) {
+    return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
+  }
+  return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies VolumeBackupRun;
 });
 
 export const VolumeBackupProvider = () =>

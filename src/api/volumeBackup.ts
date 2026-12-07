@@ -208,6 +208,21 @@ export const remove = (volumeBackupId: string) =>
     .deleteVolumeBackup({ volumeBackupId })
     .pipe(mutation("volumeBackups.delete", Schema.Unknown, missing(volumeBackupId)), Effect.asVoid);
 
+/**
+ * Tar the volume and upload it now, once (wire `volumeBackups.runManually`),
+ * on the server of the volume backup's service. The request lasts the whole
+ * run and answers an empty body whether the run uploaded or failed; only the
+ * run row tells which (`volume/volumeBackups.runManually.compose.json`,
+ * `.missing-bucket.json`). Dokploy answers `false` when the run failed
+ * before it made its run row (`routers/volume-backups.ts:309-339` in Dokploy
+ * v0.31.4). Answers whether it did not. Sent once: a retry tars again.
+ */
+export const runManually = (volumeBackupId: string) =>
+  Dokploy.volumeBackups.runVolumeBackupManually({ volumeBackupId }).pipe(
+    mutation("volumeBackups.runManually", Schema.Unknown, missing(volumeBackupId)),
+    Effect.map((answer) => answer !== false),
+  );
+
 /** The volume backups of one service, newest first. */
 export const list = (kind: VolumeBackupKind, id: string) =>
   Dokploy.volumeBackups

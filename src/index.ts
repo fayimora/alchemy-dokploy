@@ -323,14 +323,18 @@ export {
   VolumeBackupOwnershipChanged,
   VolumeBackupRenameUnsupported,
   VolumeBackupRepairNeedsDeploy,
+  VolumeBackupRunFailed,
+  VolumeBackupRunUnconfirmed,
   VolumeBackupServerChanged,
   VolumeBackupTypeChanged,
   VolumeBackupUnsupported,
   VolumeBackupVolumeRenamed,
   VolumeBackupVolumeUndeclared,
   VolumeBackupWriteNotApplied,
+  runVolumeBackup,
   type VolumeBackupAttributes,
   type VolumeBackupProps,
+  type VolumeBackupRun,
 } from "./VolumeBackup.ts";
 export {
   VolumeBackupInputRefused,

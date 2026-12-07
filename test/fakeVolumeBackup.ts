@@ -17,7 +17,10 @@ export { lost, type Intercept };
 // keeps a job for each enabled volume backup: a create registers one for an
 // enabled row, an update cancels the row's job and registers it again while
 // enabled, and a delete cancels nothing, so the job of a row deleted while
-// enabled stays.
+// enabled stays. A manual run tars and uploads on the Compose's server, as
+// Dokploy does: it ends in `error` when that server cannot be reached, or
+// cannot reach the destination (`blocked`), and answers an empty body
+// either way.
 
 export const CANARY = "alchemy-test-volume-canary-91f4";
 
@@ -27,6 +30,22 @@ const fixture = (name: string) =>
   ).sample;
 
 const DESTINATION = fixture("destination/destination.one");
+const RUN = fixture("volume/deployment.allByType.compose")[0];
+
+/** A run row of a volume backup, as `deployment.allByType` lists it. */
+export interface VolumeRunRecord {
+  readonly deploymentId: string;
+  readonly status: "done" | "error";
+}
+
+/** A tar a run uploaded: which volume, from which server. */
+export interface Upload {
+  readonly volumeBackupId: string;
+  readonly volumeName: string;
+  /** The server the tar was taken and uploaded on, `null` for the Dokploy server. */
+  readonly serverId: string | null;
+  readonly destinationId: string;
+}
 
 /** A volume backup row as Dokploy stores it, without its relations. */
 export type VolumeBackupRecord = Record<string, any> & {
@@ -108,6 +127,14 @@ export const fakeVolumeBackup = () => {
   const webServerBackups: Array<Record<string, unknown>> = [];
   /** The ids of the volume backups Dokploy holds a job for. */
   const jobs = new Set<string>();
+  /** The run rows of each volume backup, oldest first. */
+  const runs = new Map<string, Array<VolumeRunRecord>>();
+  const uploads: Array<Upload> = [];
+  /**
+   * The destinations a server cannot reach, as `<destinationId>@<serverId>`,
+   * with `dokploy` for the Dokploy server.
+   */
+  const blocked = new Set<string>();
   const state = {
     ids: 0,
     role: "owner",
@@ -242,6 +269,39 @@ export const fakeVolumeBackup = () => {
       rows.delete(body.volumeBackupId);
       return fixtureReply("backups/volume/volumeBackups.delete.enabled");
     },
+    "volumeBackups.runManually": (body) => {
+      const row = live(body.volumeBackupId);
+      if (row === undefined) return missing("volumeBackups.runManually");
+      const serverId = compose.rows.get(row.composeId ?? "")?.serverId ?? null;
+      if (!destinations.has(row.destinationId)) return ok(false);
+      const reached =
+        (serverId === null || compose.servers.get(serverId)?.up === true) &&
+        !blocked.has(`${row.destinationId}@${serverId ?? "dokploy"}`);
+      const list = runs.get(row.volumeBackupId) ?? [];
+      const deploymentId = `run-${row.volumeBackupId}-${list.length + 1}`;
+      list.push({ deploymentId, status: reached ? "done" : "error" });
+      runs.set(row.volumeBackupId, list);
+      if (reached) {
+        uploads.push({
+          volumeBackupId: row.volumeBackupId,
+          volumeName: row.volumeName,
+          serverId,
+          destinationId: row.destinationId,
+        });
+      }
+      return fixtureReply("backups/volume/volumeBackups.runManually.compose");
+    },
+    "deployment.allByType": (_body, url) => {
+      const volumeBackupId = url.searchParams.get("id") ?? "";
+      if (url.searchParams.get("type") !== "volumeBackup" || live(volumeBackupId) === undefined) {
+        return missing("deployment.allByType");
+      }
+      return ok(
+        (runs.get(volumeBackupId) ?? [])
+          .map((run) => ({ ...RUN, ...run, volumeBackupId }))
+          .reverse(),
+      );
+    },
     "volumeBackups.list": (_body, url) => {
       const id = url.searchParams.get("id") ?? "";
       if (url.searchParams.get("volumeBackupType") !== "compose" || !compose.rows.has(id)) {
@@ -283,7 +343,7 @@ export const fakeVolumeBackup = () => {
   /** Every request that changes a volume backup, by procedure. */
   const writes = () =>
     compose.sent
-      .filter((call) => /^volumeBackups\.(create|update|delete)$/.test(call.procedure))
+      .filter((call) => /^volumeBackups\.(create|update|delete|runManually)$/.test(call.procedure))
       .map((call) => call.procedure);
 
   /** A destination like the probe's, with its keys set to the canary. */
@@ -363,6 +423,9 @@ export const fakeVolumeBackup = () => {
     rows.clear();
     destinations.clear();
     jobs.clear();
+    runs.clear();
+    uploads.length = 0;
+    blocked.clear();
     webServerBackups.length = 0;
     Object.assign(state, { ids: 0, role: "owner", cloud: false, stopBeforeJob: false });
   };
@@ -374,6 +437,9 @@ export const fakeVolumeBackup = () => {
     destinations,
     webServerBackups,
     jobs,
+    runs,
+    uploads,
+    blocked,
     volumeBackupState: state,
     writes,
     addDestination,
