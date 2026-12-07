@@ -13,6 +13,7 @@ import * as UserApi from "./api/user.ts";
 import {
   covers,
   leafOf,
+  onlyCertificates,
   parseChain,
   served,
   type Leaf,
@@ -174,17 +175,27 @@ export const Certificate = Resource<Certificate>(TYPE);
 export class CertificateInvalidProps extends Data.TaggedError("Dokploy.CertificateInvalidProps")<{
   readonly field: "certificateData" | "privateKey" | "serverId";
   /**
-   * `parse`: not PEM that parses; `expired`: the leaf has expired;
+   * `parse`: not PEM that parses; `not-certificate`: a PEM block that
+   * is not a certificate, such as a private key, is in the chain;
+   * `expired`: the leaf has expired;
    * `no-names`: the leaf has no DNS subject alternative name;
    * `key-mismatch`: the private key is not the leaf's; `server-id`: not
    * a server id, a string that is not empty.
    */
-  readonly reason: "parse" | "expired" | "no-names" | "key-mismatch" | "server-id";
+  readonly reason:
+    | "parse"
+    | "not-certificate"
+    | "expired"
+    | "no-names"
+    | "key-mismatch"
+    | "server-id";
 }> {
   override get message() {
     const why = {
       "server-id": "is not a server id: a string that is not empty",
       parse: "is not a Redacted PEM text that parses",
+      "not-certificate":
+        "holds a PEM block that is not a certificate, such as a private key, which Dokploy would write to the chain file",
       expired: "has a leaf that has expired",
       "no-names":
         "has a leaf with no DNS subject alternative name, so Traefik would serve it for no host",
@@ -469,6 +480,7 @@ export const checkProps = Effect.fn(function* (props: CertificateProps) {
   if (chainText === undefined || chain === undefined) {
     return yield* invalid("certificateData", "parse");
   }
+  if (!onlyCertificates(chainText)) return yield* invalid("certificateData", "not-certificate");
   const leaf = leafOf(chain[0]!);
   if (leaf.names.length === 0) return yield* invalid("certificateData", "no-names");
   if (Date.parse(leaf.notAfter) <= (yield* Clock.currentTimeMillis)) {
@@ -559,6 +571,24 @@ const recheck = (serverId: string | null | undefined, nodeId: string | undefined
 const chainFile = (certificatePath: string) => `dynamic/certificates/${certificatePath}/chain.crt`;
 
 /**
+ * The SHA-256 of the chain file of the certificate at `certificatePath` on
+ * the server `placement` names, read by server and path between two reads
+ * of the server's node: `null` when `cat` fails, which reads as no file,
+ * or the file is empty, and `undefined` when the read proves nothing. The
+ * text is hashed inside the read's span, so no span holds what the file
+ * holds.
+ */
+const chainFileSha256 = (placement: ServerPlacement, certificatePath: string) =>
+  DockerApi.bracketed(
+    placement,
+    SettingsApi.traefikFileSha256(placement.serverId, chainFile(certificatePath)).pipe(
+      Effect.catchTag("Dokploy.TraefikFileNotRead", () => Effect.succeed(null)),
+      // A read that failed otherwise proves nothing either way.
+      Effect.orElseSucceed(() => undefined),
+    ),
+  );
+
+/**
  * Fail with {@link CertificateFilesNotWritten} unless the chain file of the
  * certificate on the server `placement` names holds the chain whose
  * SHA-256 is `chainSha256`. Dokploy writes the chain, the key and the
@@ -575,20 +605,13 @@ const verifyChainFile = Effect.fn(function* (
   chainSha256: string,
   placement: ServerPlacement,
 ) {
-  const text = yield* DockerApi.bracketed(
-    placement,
-    SettingsApi.readTraefikFile(placement.serverId, chainFile(certificatePath)).pipe(
-      Effect.catchTag("Dokploy.TraefikFileNotRead", () => Effect.succeed(null)),
-      // A read that failed otherwise proves nothing either way.
-      Effect.orElseSucceed(() => undefined),
-    ),
-  );
+  const found = yield* chainFileSha256(placement, certificatePath);
   const reason =
-    text === undefined
+    found === undefined
       ? ("unverified" as const)
-      : text === null
+      : found === null
         ? ("missing" as const)
-        : CertificateApi.certificateDataSha256(text) !== chainSha256
+        : found !== chainSha256
           ? ("mismatch" as const)
           : undefined;
   if (reason !== undefined) {

@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Schema } from "effect";
 import { TraefikText } from "./application.ts";
 import { UnexpectedResponse } from "./errors.ts";
-import { mutation, query, type ErrorRule } from "./operation.ts";
+import { mutation, query, queryNarrowed, type ErrorRule } from "./operation.ts";
 
 /** The running Dokploy release, for example `v0.31.4` (`settings.getDokployVersion.json`). */
 export const getDokployVersion = () =>
@@ -134,6 +135,26 @@ export const readTraefikFile = (serverId: string, path: string) =>
   Dokploy.settings
     .readSettingsTraefikFile({ serverId, path })
     .pipe(query("settings.readTraefikFile", TraefikText, catFailed(serverId, path)));
+
+/**
+ * The hex SHA-256 of a file in the Traefik directory of the remote server
+ * `serverId`, read as {@link readTraefikFile} reads it, or `null` for an
+ * empty one. The text is hashed inside the operation's span, so the span
+ * never ends with what the file holds, whatever that is: a certificate's
+ * chain file may hold a private key.
+ */
+export const traefikFileSha256 = (serverId: string, path: string) =>
+  Dokploy.settings
+    .readSettingsTraefikFile({ serverId, path })
+    .pipe(
+      queryNarrowed(
+        "settings.readTraefikFile",
+        TraefikText,
+        (text) =>
+          Effect.succeed(text === null ? null : createHash("sha256").update(text).digest("hex")),
+        catFailed(serverId, path),
+      ),
+    );
 
 /**
  * Whether `traefik.yml` sets `accessLog.filePath`, the file-backed access

@@ -34,7 +34,13 @@ import { domainRow } from "./fakeReferences.ts";
 import { selfSigned, type SelfSigned } from "./live/tls.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { ok } from "./recordingDokploy.ts";
-import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
+import {
+  exported,
+  exportedWithValue,
+  recordingLogger,
+  recordingTracer,
+  telemetryDebug,
+} from "./telemetry.ts";
 
 // The Certificate provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps certificates, with their private keys, and the
@@ -199,6 +205,18 @@ describe("Certificate props", () => {
       { certificateData: first.certificate as never },
       "certificateData",
       "parse",
+    ],
+    [
+      "a chain that holds the private key too",
+      pairOf(first, first.certificate + first.privateKey),
+      "certificateData",
+      "not-certificate",
+    ],
+    [
+      "a chain that holds any block but a certificate",
+      pairOf(first, `${first.certificate}-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n`),
+      "certificateData",
+      "not-certificate",
     ],
     ["a leaf with no DNS name", pairOf(selfSigned([])), "certificateData", "no-names"],
     [
@@ -915,6 +933,48 @@ describe("Certificate on a remote server", () => {
         expect(steps()).toEqual(["cluster.getNodes", "certificates.remove"]);
         expect(fake.certificates.size).toBe(0);
         expect(fake.servers.get(SERVER)!.files.size).toBe(0);
+      }),
+  );
+
+  test.provider("sends nothing for a chain that holds the private key", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCertificateServer(SERVER);
+      const combined = { ...pairOf(first, first.certificate + first.privateKey), serverId: SERVER };
+      expect(yield* Effect.flip(stack.deploy(Certificate("Tls", combined)))).toMatchObject({
+        _tag: "Dokploy.CertificateInvalidProps",
+        field: "certificateData",
+        reason: "not-certificate",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "ends no successful read of the chain file with what the file holds, a key included",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        const traced = recordingTracer();
+        yield* stack.deploy(remote()).pipe(Effect.withTracer(traced.tracer));
+        once("settings.readTraefikFile", () => ok(first.privateKey));
+        const error = yield* Effect.flip(
+          stack.deploy(remote(second)).pipe(Effect.withTracer(traced.tracer)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.CertificateFilesNotWritten",
+          reason: "mismatch",
+        });
+        const reads = traced.spans.filter(
+          (span) => span.name === "Dokploy.settings.readTraefikFile",
+        );
+        expect(reads.length).toBe(2);
+        for (const span of reads) {
+          const text = exportedWithValue(span);
+          expect(text).not.toContain(keyLine(first));
+          expect(text).not.toContain(first.certificate.split("\n")[1]!);
+        }
       }),
   );
 

@@ -22,6 +22,17 @@ export interface Leaf {
 
 const PEM_BLOCK = /-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g;
 
+const PEM_LABEL = /-----BEGIN ([^-]*)-----/g;
+
+/**
+ * Whether every PEM block of `pem` is a certificate. A chain that also
+ * holds a private key, or any other block, would be written to the chain
+ * file as sent, where Traefik serves no key and any read of the file
+ * returns it.
+ */
+export const onlyCertificates = (pem: string): boolean =>
+  [...pem.matchAll(PEM_LABEL)].every((match) => match[1] === "CERTIFICATE");
+
 /** The certificates of a PEM chain in order, or `undefined` when there is none or one does not parse. */
 export const parseChain = (pem: string): ReadonlyArray<X509Certificate> | undefined => {
   const blocks = pem.match(PEM_BLOCK) ?? [];
