@@ -1,4 +1,4 @@
-import { createPrivateKey, randomUUID } from "node:crypto";
+import { createHash, createPrivateKey, randomUUID } from "node:crypto";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Dokploy from "@distilled.cloud/dokploy";
@@ -2163,6 +2163,31 @@ describe("Certificate on a remote server", () => {
         instance.previews.delete("a2");
         yield* stack.destroy();
         expect(fake.certificates.size).toBe(0);
+      }),
+  );
+
+  test.provider(
+    "shows neither the text of a chain file that holds another chain nor its digest",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        const marker = "fake-only-file-marker";
+        fake.intercepts["settings.readTraefikFile"] = () => ok(marker);
+        const traced = recordingTracer();
+        const error = yield* Effect.flip(
+          stack.deploy(remote()).pipe(Effect.withTracer(traced.tracer)),
+        );
+        const text = [
+          ...traced.spans.map(exportedWithValue),
+          JSON.stringify(error),
+          String(error),
+        ].join("\n");
+        expect(text).not.toContain(marker);
+        expect(text).not.toContain(createHash("sha256").update(marker).digest("hex"));
+        expect(traced.spans.some((span) => span.name === "Dokploy.settings.readTraefikFile")).toBe(
+          true,
+        );
       }),
   );
 
