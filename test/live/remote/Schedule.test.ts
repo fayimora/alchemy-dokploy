@@ -50,7 +50,8 @@ const site = (serverId: string, change: Partial<Omit<ScheduleProps, "workload">>
 
 /**
  * The lines of the ticks file the server's container serves, through the
- * remote tunnel: none before the first tick, `undefined` when nothing answers.
+ * remote tunnel; `undefined` unless the file was served, so a missing
+ * file or a failed request never counts as a reading.
  */
 const ticks = Effect.promise(
   () =>
@@ -70,7 +71,6 @@ const ticks = Effect.promise(
             body += chunk;
           });
           response.on("end", () => {
-            if (response.statusCode === 404) return resolve(0);
             if (response.statusCode !== 200) return resolve(undefined);
             resolve(body.split("\n").filter((line) => /^\d+$/.test(line)).length);
           });
@@ -88,6 +88,29 @@ const runsOf = (scheduleId: string) =>
     Dokploy.deployment.listDeploymentsByType({ id: scheduleId, type: "schedule" }),
     (rows) => rows as ReadonlyArray<{ readonly status: string }>,
   );
+
+/** A served reading of the file, asked up to five times over 12 seconds. */
+const servedTicks = Effect.gen(function* () {
+  for (let tries = 0; tries < 5; tries++) {
+    const lines = yield* ticks;
+    if (lines !== undefined) return lines;
+    yield* Effect.sleep("3 seconds");
+  }
+  return yield* Effect.die("The server's container did not serve the ticks file.");
+});
+
+/** Wait up to 90 seconds for a run of the schedule to reach a final status, which it returns. */
+const awaitFinalRun = (scheduleId: string) =>
+  Effect.gen(function* () {
+    for (let waited = 0; waited < 90; waited += 3) {
+      const final = (yield* runsOf(scheduleId)).find(
+        (run) => run.status === "done" || run.status === "error",
+      );
+      if (final !== undefined) return final.status;
+      yield* Effect.sleep("3 seconds");
+    }
+    return yield* Effect.die("No run of the schedule reached a final status.");
+  });
 
 /** Wait up to 75 seconds for the file to hold more than `after` lines. */
 const awaitTick = (after: number) =>
@@ -122,11 +145,11 @@ test.provider(
           expect((yield* DockerApi.resolveService(service, placement))._tag).toBe("Found");
           expect((yield* DockerApi.resolveService(service, DockerApi.LOCAL))._tag).toBe("Absent");
 
-          // A tick lands in the server's container, and its run ends done.
-          yield* awaitTick(0);
-          const runs = yield* runsOf(job.scheduleId);
-          expect(runs.length).toBeGreaterThan(0);
-          expect(runs.some((run) => run.status === "done")).toBe(true);
+          // A tick lands in the server's container, and its run ends done
+          // once Dokploy's remote exec returns.
+          const first = yield* awaitTick(0);
+          expect(first).toBeGreaterThan(0);
+          expect(yield* awaitFinalRun(job.scheduleId)).toBe("done");
 
           // A second deploy plans nothing.
           const plan = yield* stack.plan(site(remote.serverId));
@@ -137,10 +160,13 @@ test.provider(
           expect(yield* ScheduleApi.one(job.scheduleId)).toMatchObject({ enabled: false });
           // A run that started before the write may still be writing.
           yield* Effect.sleep("5 seconds");
-          const lines = yield* ticks;
+          // The lines seen before stay readable, and a full cron interval
+          // later a second served reading shows the same count.
+          const lines = yield* servedTicks;
+          expect(lines).toBeGreaterThanOrEqual(first);
           const before = (yield* runsOf(job.scheduleId)).length;
           yield* Effect.sleep("65 seconds");
-          expect(yield* ticks).toBe(lines);
+          expect(yield* servedTicks).toBe(lines);
           expect((yield* runsOf(job.scheduleId)).length).toBe(before);
 
           yield* stack.destroy();
