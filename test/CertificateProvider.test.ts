@@ -866,6 +866,32 @@ describe("Certificate and the domains it serves", () => {
     }),
   );
 
+  test.provider(
+    "refuses the delete of a dropped certificate, and nothing else, while its domain keeps the last revision",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addApplication("a1");
+        const { certificate } = yield* stack.deploy(served(pairOf(first)));
+        const pinned = Domain("Web", {
+          applicationId: "a1",
+          host: HOST,
+          port: 80,
+          https: true,
+          certificateRevision: certificate.revision,
+        });
+        yield* stack.plan(pinned);
+        // The coverage check reads the routes from the application.
+        fake.addApplication("a1", { domains: [domainRow("d1", HOST)] });
+        fake.sent.length = 0;
+        const error: any = yield* Effect.flip(stack.deploy(pinned));
+        expect(JSON.stringify(error)).toContain("Dokploy.CertificateInUse");
+        expect(fake.writes()).toEqual([]);
+        expect(fake.count("domain.update")).toBe(0);
+        expect([...fake.certificates.keys()]).toEqual(["cert1"]);
+      }),
+  );
+
   test.provider("detects a chain changed in the dashboard, and no drift on the domain", (stack) =>
     Effect.gen(function* () {
       reset();
