@@ -166,6 +166,7 @@ export {
   ServiceRenameUnsupported,
   ServiceRepairNeedsDeploy,
   ServiceReplacementRefused,
+  ServiceNukeRemoteRefused,
   ServiceServerBindingUnsupported,
   ServiceSingleNodeRequired,
   ServiceTypeChanged,

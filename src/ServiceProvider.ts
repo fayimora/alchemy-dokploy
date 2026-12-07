@@ -131,6 +131,21 @@ export class ServiceServerBindingUnsupported extends Data.TaggedError(
   }
 }
 
+/**
+ * Nuke found an application a Service created on a remote server, and
+ * leaves it: nuke reads no state, so it has no record of the Swarm node
+ * that ran it and cannot show its service gone on that machine. Nothing
+ * was deleted.
+ */
+export class ServiceNukeRemoteRefused extends Data.TaggedError("Dokploy.ServiceNukeRemoteRefused")<{
+  readonly applicationId: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Nuke leaves Dokploy application ${this.applicationId} of a Service on server ${this.serverId}, and deleted nothing: nuke has no record of the Swarm node that ran it, so it cannot show its service gone on that machine. Destroy it from the stack that created it, or check the server by hand and delete it in the dashboard.`;
+  }
+}
+
 /** The code built at apply is not the code the plan showed. Nothing was sent. */
 export class ServicePlanStale extends Data.TaggedError("Dokploy.ServicePlanStale")<{
   /** `undefined` when the props hold no planned bundle, as in state an older release wrote. */
@@ -893,6 +908,12 @@ export const ServiceProvider = () =>
             if (listed === undefined || listed.projectId !== record.applicationId) {
               return yield* new ServiceOwnershipChanged({
                 applicationId: record.applicationId ?? "",
+              });
+            }
+            if (record.serverId !== undefined) {
+              return yield* new ServiceNukeRemoteRefused({
+                applicationId: record.applicationId,
+                serverId: record.serverId,
               });
             }
             owner = { stack: listed.stack, stage: listed.stage, logicalId: listed.logicalId };

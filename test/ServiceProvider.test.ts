@@ -1738,6 +1738,48 @@ describe("Service nuke", () => {
     }),
   );
 
+  it.live("lists an application on a server, and deletes nothing of it", () =>
+    Effect.gen(function* () {
+      fresh();
+      const owner = { stack: "s", stage: "prod", logicalId: "Api" };
+      fake.rows.set(
+        "a1",
+        blankRow({
+          applicationId: "a1",
+          name: "api",
+          appName: "api-x1y2z3",
+          environmentId: "e1",
+          serverId: SERVER,
+          labelsSwarm: { [MARKER_LABEL]: serviceMarker(owner, "a1") },
+        }) as never,
+      );
+      const [listed] = yield* hooks((provider) => provider.list(), stamp.origin);
+      expect(listed).toMatchObject({ applicationId: "a1", serverId: SERVER });
+      const error = yield* Effect.flip(
+        timed(
+          hooks((provider) =>
+            provider.delete({
+              id: "Api",
+              fqn: "Api",
+              instanceId: "instance",
+              output: listed,
+              session: { note: () => Effect.void },
+              force: true,
+              bindings: [],
+            }),
+          ),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ServiceNukeRemoteRefused",
+        applicationId: "a1",
+        serverId: SERVER,
+      });
+      expect(fake.writes()).toEqual([]);
+      expect(fake.rows.has("a1")).toBe(true);
+    }),
+  );
+
   it.live(
     "deletes Domains first, and Services before their environment, project and database",
     () =>
