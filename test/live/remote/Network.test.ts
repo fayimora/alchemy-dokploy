@@ -15,6 +15,9 @@ import { guardRemote } from "./fixtures.ts";
 // the same name on both. Each host is its own Docker, so they are two
 // networks: a Compose on the server joins only the server's, and removing
 // one leaves the other. The sweep removes test networks left on either.
+// Dokploy's listing of a server's Docker networks leaves out drivers other
+// than bridge and overlay, so a name the server has no row of is left to
+// Docker there rather than refused before the create.
 
 const { test } = liveTest();
 
@@ -116,7 +119,7 @@ const rowsNamed = (name: string, serverId?: string) =>
   Effect.map(NetworkApi.all(serverId), (rows) => rows.filter((row) => row.name === name));
 
 test.provider(
-  "one name on the host and the server is two networks, a Compose on the server refuses the host's, and removing one leaves the other",
+  "one name on the host and the server is two networks, a Compose on the server never joins the host's, and removing one leaves the other",
   (stack) =>
     Effect.gen(function* () {
       const { remote } = yield* guardRemote;
@@ -157,14 +160,14 @@ test.provider(
           expect(composeCreates()).toBe(1);
 
           // A Compose on the server that joins a network only the host has
-          // is refused before it is created.
-          const refused = yield* failure(deploy({ local: true, remote: true, stray: true }));
-          expect(refused).toMatchObject({
-            _tag: "Dokploy.NetworkOnOtherServer",
-            serverId,
-            networkServerId: null,
-          });
-          expect(composeCreates()).toBe(1);
+          // is left to Docker there, which has no network by the name.
+          const stray = yield* failure(deploy({ local: true, remote: true, stray: true }));
+          expect(stray).toMatchObject({ _tag: "Dokploy.ComposeDeploymentFailed" });
+          expect(composeCreates()).toBe(2);
+          const [hostRow] = yield* rowsNamed(hostOnly);
+          expect(hostRow).toBeDefined();
+          const hostDocker = yield* NetworkApi.inspect(hostRow!.networkId);
+          expect(Object.keys(hostDocker.Containers ?? {})).toHaveLength(0);
 
           // Removing the server's network leaves the host's of the same name.
           yield* deploy({ local: true });

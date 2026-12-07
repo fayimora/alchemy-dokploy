@@ -587,6 +587,8 @@ const showGone = Effect.fn(function* (name: string, where: Where, lostCreate = f
       "Dokploy.WorkloadServerUnusable": () => Effect.fail(unconfirmed("unproven")),
     }),
   );
+  // The network is bridge or overlay, which the listing names whenever no
+  // row holds it, so a name it does not name is not this network.
   const present = yield* DockerApi.bracketed(
     placement,
     Effect.map(NetworkApi.dockerHas([name], serverId), (has) => has.get(name) === true),

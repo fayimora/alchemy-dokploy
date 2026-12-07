@@ -131,6 +131,12 @@ const network = (serverId: string | null, name = NAME, stale = false) => {
   if (!stale) dockerOf(serverId).add(name);
 };
 
+/**
+ * A row of the name on `serverId` whose Docker network is gone, which
+ * Dokploy lists missing: the only listing that shows Docker there lacks it.
+ */
+const lacking = (serverId: string | null, name = NAME) => network(serverId, name, true);
+
 /** The deploy's own error, out of the engine's wrapping. */
 const deployFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.map(Effect.flip(effect), (error: any) =>
@@ -162,6 +168,7 @@ describe("A Compose joins networks on its own server only", () => {
     test.provider(`refuses ${what} before any write`, (stack: ScratchStack) =>
       Effect.gen(function* () {
         reset();
+        lacking(composeServer);
         network(networkServer);
         const error = yield* deployFailure(stack.deploy(declare(at(composeServer))));
         expect(error).toBeInstanceOf(NetworkOnOtherServer);
@@ -199,6 +206,7 @@ describe("A Compose joins networks on its own server only", () => {
   test.provider("leaves names Dokploy keeps no network by to Docker", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
+      lacking(SERVER);
       network(null, "alchemy-test-other");
       yield* stack.deploy(declare({ serverId: SERVER }));
       expect(fake.writes()).toContain("compose.create");
@@ -206,9 +214,23 @@ describe("A Compose joins networks on its own server only", () => {
     }),
   );
 
+  test.provider(
+    "leaves to Docker a name its server's listing does not show absent",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        network(null);
+        yield* stack.deploy(declare({ serverId: SERVER }));
+        expect(sentTo("network.networksToSync")).toBe(1);
+        expect(fake.writes()).toContain("compose.create");
+        yield* stack.destroy();
+      }),
+  );
+
   test.provider("refuses an update that joins a network on another server", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
+      lacking(SERVER);
       network(null);
       yield* stack.deploy(declare({ serverId: SERVER, composeFile: PLAIN }));
       const writes = fake.writes();
@@ -242,6 +264,23 @@ describe("A Compose's networks, read in its server's Docker", () => {
         dockerOf(null).add(NAME);
         network(SERVER);
         yield* stack.deploy(declare());
+        expect(fake.writes()).toContain("compose.create");
+        yield* stack.destroy();
+      }),
+  );
+
+  test.provider(
+    "deploys an existing macvlan network the listing leaves out while another server has a row of the name",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        // Dokploy lists only bridge and overlay networks as importable.
+        dockerOf(null).add(NAME);
+        network(SERVER);
+        intercepts["network.networksToSync"] = () =>
+          ok({ importable: [], missing: [], changed: [] });
+        yield* stack.deploy(declare());
+        expect(sentTo("network.networksToSync")).toBe(1);
         expect(fake.writes()).toContain("compose.create");
         yield* stack.destroy();
       }),
@@ -302,6 +341,7 @@ describe("A Compose on the Dokploy server and the server list", () => {
   test.provider("deploys when Dokploy refuses the API key the server list", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
+      lacking(null);
       network(SERVER);
       intercepts["server.all"] = () => denial("server.all");
       yield* stack.deploy(declare());
@@ -314,6 +354,7 @@ describe("A Compose on the Dokploy server and the server list", () => {
   test.provider("fails on a server list refused by anything but Dokploy", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
+      lacking(null);
       network(SERVER);
       // A refusal that is not Dokploy's JSON error of this procedure.
       intercepts["server.all"] = () => denial("server.one");
@@ -329,6 +370,7 @@ describe("A Compose's network modes and interpolated names", () => {
     (stack: ScratchStack) =>
       Effect.gen(function* () {
         reset();
+        lacking(SERVER);
         network(null);
         const error = yield* deployFailure(
           stack.deploy(declare({ serverId: SERVER, composeFile: withMode(NAME) })),
@@ -345,6 +387,7 @@ describe("A Compose's network modes and interpolated names", () => {
   test.provider("refuses such a network mode on an update", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
+      lacking(SERVER);
       network(null);
       yield* stack.deploy(declare({ serverId: SERVER, composeFile: PLAIN }));
       const writes = fake.writes();
@@ -378,6 +421,7 @@ describe("A Compose's network modes and interpolated names", () => {
     test.provider(`refuses ${what}, naming it as written`, (stack: ScratchStack) =>
       Effect.gen(function* () {
         reset();
+        lacking(SERVER);
         network(null);
         const error = yield* deployFailure(
           stack.deploy(declare({ serverId: SERVER, composeFile: file(written), env })),
@@ -395,6 +439,7 @@ describe("A Compose's network modes and interpolated names", () => {
   test.provider("never shows a value from the env in the refusal", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
+      lacking(SERVER);
       network(null);
       const error = yield* deployFailure(
         stack.deploy(
@@ -415,6 +460,7 @@ describe("A Compose's network modes and interpolated names", () => {
     test.provider(`leaves a name known only at deploy to Docker: ${what}`, (stack: ScratchStack) =>
       Effect.gen(function* () {
         reset();
+        lacking(SERVER);
         network(null);
         yield* stack.deploy(
           declare({

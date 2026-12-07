@@ -15,12 +15,13 @@ import { serverPlacement } from "./ServerPlacement.ts";
 // another network there. A Compose file names the networks it joins as
 // external networks and as a service's `network_mode`. Before any write of
 // the workload, each name is looked up in the Docker of its server, and
-// only one that Docker lacks is looked up in the rows of the other servers.
+// only one that Docker there is shown to lack is looked up in the rows of
+// the other servers.
 
 /**
  * The workload's file joins a network that the Docker of its own server
- * does not have, and that Dokploy has on another server. Nothing was
- * written.
+ * is shown not to have, and that Dokploy has on another server. Nothing
+ * was written.
  */
 export class NetworkOnOtherServer extends Data.TaggedError("Dokploy.NetworkOnOtherServer")<{
   /** The workload, such as `Compose web-1a2b3c`. */
@@ -181,8 +182,9 @@ const visibleServers = Dokploy.server.listServers({}).pipe(
 
 /**
  * Whether the Docker of `serverId`, the Dokploy server for `null`, has a
- * network by each name. On a remote server the listing counts only between
- * two reads of its Swarm node, else it fails with {@link NetworkReadUnframed}.
+ * network by each name, as {@link NetworkApi.dockerHas} answers it. On a
+ * remote server the listing counts only between two reads of its Swarm
+ * node, else it fails with {@link NetworkReadUnframed}.
  */
 const destinationHas = Effect.fn(function* (
   references: ReadonlyArray<NetworkReference>,
@@ -204,15 +206,17 @@ const destinationHas = Effect.fn(function* (
 
 /**
  * Fail with {@link NetworkOnOtherServer} when a network in `references`
- * is not in the Docker of `serverId`, the Dokploy server for `null`, and
- * is a Dokploy network on another server: the Dokploy server, or a server
- * `server.all` lists. A name the destination's Docker has passes, imported
- * into Dokploy or not; a row there whose network is gone does not. A name
- * Dokploy has on no other server is left to Docker, which fails the deploy
- * when the workload's server has no network by it. `server.all` is read
- * only when its answer can refuse the workload. For a workload on the
- * Dokploy server, Dokploy refusing the API key that listing leaves the
- * other servers unchecked.
+ * is shown absent from the Docker of `serverId`, the Dokploy server for
+ * `null`, and is a Dokploy network on another server: the Dokploy server,
+ * or a server `server.all` lists. Only a row there of the name whose
+ * network Dokploy lists missing shows it absent. A name the destination's
+ * Docker has passes, imported into Dokploy or not. So does a name the
+ * listing does not name, which may be a network of a driver it never
+ * lists, such as macvlan: it is left to Docker, which fails the deploy
+ * when the workload's server has no network by it, as is a name Dokploy
+ * has on no other server. `server.all` is read only when its answer can
+ * refuse the workload. For a workload on the Dokploy server, Dokploy
+ * refusing the API key that listing leaves the other servers unchecked.
  */
 export const checkNetworkServers = Effect.fn(function* (
   workload: string,
@@ -221,7 +225,7 @@ export const checkNetworkServers = Effect.fn(function* (
 ) {
   if (references.length === 0) return;
   const has = yield* destinationHas(references, serverId);
-  const missing = references.filter((reference) => has.get(reference.name) !== true);
+  const missing = references.filter((reference) => has.get(reference.name) === false);
   if (missing.length === 0) return;
   const refuseOn = Effect.fn(function* (other: string | null) {
     const rows = yield* NetworkApi.all(other ?? undefined);

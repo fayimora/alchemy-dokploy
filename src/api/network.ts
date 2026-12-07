@@ -152,10 +152,12 @@ export const toSync = (serverId?: string) =>
 /**
  * Whether Docker on `serverId`, or on the Dokploy server without one, has
  * a network by each name of `names`, from {@link toSync} and the rows
- * there: a network with no row is importable, and one a row names is there
- * unless the row is listed missing. Only bridge and overlay networks can
- * be importable, so a network of another driver with no row reads as
- * absent.
+ * there. `true`: a network with no row is importable, or a row there has
+ * the name and is not listed missing. `false`: a row there has the name
+ * and is listed missing, which Dokploy decides against every Docker
+ * network there. `undefined`: neither, so Docker there has no bridge or
+ * overlay network by the name, and may have one of another driver, such
+ * as macvlan, that the listing never names.
  */
 export const dockerHas = (names: ReadonlyArray<string>, serverId?: string) =>
   Effect.gen(function* () {
@@ -166,7 +168,13 @@ export const dockerHas = (names: ReadonlyArray<string>, serverId?: string) =>
       ...docker.importable.map((entry) => entry.name),
       ...rows.filter((row) => !gone.has(row.networkId)).map((row) => row.name),
     ]);
-    return new Map(names.map((name) => [name, present.has(name)]));
+    const absent = new Set(rows.filter((row) => gone.has(row.networkId)).map((row) => row.name));
+    return new Map(
+      names.map((name): [string, boolean | undefined] => [
+        name,
+        present.has(name) ? true : absent.has(name) ? false : undefined,
+      ]),
+    );
   });
 
 /**
