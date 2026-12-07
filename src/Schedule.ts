@@ -540,7 +540,7 @@ const checkTarget = Effect.fn(function* (workload: ScheduleWorkload, recorded?: 
  * before a write or delete is sent. Dokploy runs the command, and a delete
  * removes the schedule's log folder, on the server the workload runs on at
  * that moment (`packages/server/src/utils/schedules/utils.ts:59-109`,
- * `packages/server/src/services/schedule.ts` `deleteSchedule`, v0.31.4).
+ * `packages/server/src/services/schedule.ts:142-171`, v0.31.4).
  */
 const checkPlacement = Effect.fn(function* (
   workload: ScheduleWorkload,
