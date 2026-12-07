@@ -1075,8 +1075,27 @@ const checkCoverage = Effect.fn(function* (
   if (writing !== undefined && serverId === null) return;
   const routed = yield* routedHosts(serverId !== null);
   // Nothing routed where the certificate may serve leaves nothing to lose.
-  if (routed.hosts.length === 0 && routed.unlinked.length === 0) return;
+  if (routed.hosts.length === 0 && routed.unlinked.length === 0 && routed.unread.length === 0) {
+    return;
+  }
   const placement = serverId === null ? undefined : yield* serverPlacement(serverId, where.nodeId);
+  // A server whose previews could not be read counts only once it is
+  // shown to run another node than the certificate's.
+  const elsewhereNodes = new Map<string, boolean>();
+  for (const { serverId: other, error } of routed.unread) {
+    let elsewhere = elsewhereNodes.get(other);
+    if (elsewhere === undefined) {
+      elsewhere =
+        placement !== undefined &&
+        other !== serverId &&
+        (yield* ServerApi.nodes(other).pipe(
+          Effect.map((nodes) => !nodes.some((node) => node.ID === placement.nodeId)),
+          Effect.orElseSucceed(() => false),
+        ));
+      elsewhereNodes.set(other, elsewhere);
+    }
+    if (!elsewhere) return yield* error;
+  }
   let names = ownRow.leaf?.names ?? [];
   if (placement !== undefined) {
     // The row's leaf is what Traefik serves only while the chain file

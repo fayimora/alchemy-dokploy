@@ -89,12 +89,17 @@ const instance = {
   panelHost: null as string | null,
   // `null`: a preview deployment that links no domain.
   previews: new Map<string, Array<{ domainId: string; host: string } | null>>(),
+  // Whether a preview read is refused.
+  previewsFail: false,
 };
 const instanceRoutes: Record<string, (body: any, url: URL) => Reply> = {
   "organization.all": () =>
     ok(instance.organizations.map((id) => ({ id, name: id, members: [{ role: "owner" }] }))),
   "previewDeployment.all": (_body, url) => {
     const applicationId = url.searchParams.get("applicationId") ?? "";
+    if (instance.previewsFail) {
+      return { status: 403, body: { message: "FORBIDDEN", code: "FORBIDDEN" } };
+    }
     if (!fake.applications.has(applicationId)) {
       return refusal("previewDeployment.all", 404, "Service not found");
     }
@@ -130,6 +135,7 @@ const reset = () => {
   instance.organizations = ["org-1"];
   instance.panelHost = null;
   instance.previews.clear();
+  instance.previewsFail = false;
 };
 
 const first = selfSigned([HOST]);
@@ -2155,6 +2161,32 @@ describe("Certificate on a remote server", () => {
         // the Dokploy host's Traefik.
         expect(fake.count("previewDeployment.all")).toBe(1);
         instance.previews.delete("a2");
+        yield* stack.destroy();
+        expect(fake.certificates.size).toBe(0);
+      }),
+  );
+
+  test.provider(
+    "lets a failed preview read go only for a server shown to run another node",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER, { nodes: ["node-a"] });
+        const other = fake.addCertificateServer("srv2", { nodes: ["node-a"] });
+        yield* stack.deploy(remote());
+        fake.addApplication("a2", { serverId: "srv2" });
+        instance.previewsFail = true;
+        // An alias of the certificate's machine may route anything.
+        expect(yield* destroyFailure(stack)).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+        // So may a server whose node cannot be read.
+        other.up = false;
+        other.nodes = ["node-b"];
+        const unreachable: any = yield* Effect.flip(stack.destroy().pipe(Dokploy.Retry.none));
+        expect(Cause.squash(unreachable.failures[0].cause)).toMatchObject({
+          _tag: "Dokploy.RequestFailed",
+        });
+        expect(fake.certificates.size).toBe(1);
+        other.up = true;
         yield* stack.destroy();
         expect(fake.certificates.size).toBe(0);
       }),
