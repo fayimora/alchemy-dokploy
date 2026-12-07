@@ -78,16 +78,20 @@ export const CertificateRow = Schema.Struct({
 export type CertificateRow = typeof CertificateRow.Type;
 
 /**
- * Store a certificate and write its files. Dokploy requires
- * `organizationId`, inserts the row and writes the files in separate steps,
- * and answers the row. Never renewed by Dokploy, never on a remote server.
- * The private key is unwrapped only into the request. Sent once, never retried.
+ * Store a certificate and write its files, on the Dokploy host or, with
+ * `serverId`, on that server over SSH. Dokploy requires `organizationId`,
+ * inserts the row and writes the files in separate steps, and answers the
+ * row; a failed SSH write fails the request after the row is inserted
+ * (`createCertificate` in `P/services/certificate.ts`). Never renewed by
+ * Dokploy. The private key is unwrapped only into the request. Sent once,
+ * never retried.
  */
 export const create = (input: {
   readonly name: string;
   readonly certificateData: string;
   readonly privateKey: Redacted.Redacted<string>;
   readonly organizationId: string;
+  readonly serverId?: string;
 }) =>
   Dokploy.certificates
     .createCertificate({ ...input, privateKey: Redacted.value(input.privateKey), autoRenew: false })
