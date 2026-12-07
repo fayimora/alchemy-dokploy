@@ -163,6 +163,14 @@ export type Backup = Resource<"Dokploy.Backup", BackupProps, BackupAttributes, n
  * The dump and the upload run on the database's server, so the destination
  * must be reachable from there. A backup records the server and its Swarm
  * node, and refuses to write or run once the database runs elsewhere.
+ * That stops only the provider's requests: Dokploy's job keeps the
+ * database row it was scheduled with and runs each dump at the address the
+ * server's registration holds then (`utils/backups/utils.ts:16-42`,
+ * `utils/process/execAsync.ts:179-191`, v0.31.4), and a restart of Dokploy
+ * schedules every enabled job again from the rows as they are then
+ * (`utils/backups/index.ts:68-85`). So deploy with `enabled: false`, and
+ * let a run in progress finish, before transferring the database or
+ * repointing its server's registration.
  *
  * Ownership is the row's `customName`, which holds a compact marker and
  * starts every dump's file name. Each generation writes to its own folder.
