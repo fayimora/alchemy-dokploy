@@ -7,6 +7,7 @@ import * as ScheduleApi from "../../../src/api/schedule.ts";
 import { Application, Project, Schedule, type ScheduleProps } from "../../../src/index.ts";
 import { failure, liveTest, TEST_PREFIX } from "../helpers.ts";
 import { guardRemote, withLedger } from "./fixtures.ts";
+import { awaitNewRun, awaitReading, awaitRunFinal, type Run } from "./scheduleRuns.ts";
 
 // Dokploy.Schedule in an application on the remote test server. The
 // application is busybox's httpd serving /tmp on the port it publishes on
@@ -82,46 +83,21 @@ const ticks = Effect.promise(
     }),
 );
 
-/** The deployment rows Dokploy made for the schedule's runs, with their status. */
+/** The deployment rows Dokploy made for the schedule's runs, newest first. */
 const runsOf = (scheduleId: string) =>
   Effect.map(
     Dokploy.deployment.listDeploymentsByType({ id: scheduleId, type: "schedule" }),
-    (rows) => rows as ReadonlyArray<{ readonly status: string }>,
+    (rows) => rows as ReadonlyArray<Run>,
   );
 
-/** A served reading of the file, asked up to five times over 12 seconds. */
-const servedTicks = Effect.gen(function* () {
-  for (let tries = 0; tries < 5; tries++) {
-    const lines = yield* ticks;
-    if (lines !== undefined) return lines;
-    yield* Effect.sleep("3 seconds");
-  }
-  return yield* Effect.die("The server's container did not serve the ticks file.");
-});
+/** Up to 90 seconds, more than a cron interval. */
+const RUN_POLLING = { tries: 30, every: "3 seconds" } as const;
 
-/** Wait up to 90 seconds for a run of the schedule to reach a final status, which it returns. */
-const awaitFinalRun = (scheduleId: string) =>
-  Effect.gen(function* () {
-    for (let waited = 0; waited < 90; waited += 3) {
-      const final = (yield* runsOf(scheduleId)).find(
-        (run) => run.status === "done" || run.status === "error",
-      );
-      if (final !== undefined) return final.status;
-      yield* Effect.sleep("3 seconds");
-    }
-    return yield* Effect.die("No run of the schedule reached a final status.");
-  });
+/** Up to 12 seconds. */
+const READ_POLLING = { tries: 5, every: "3 seconds" } as const;
 
-/** Wait up to 75 seconds for the file to hold more than `after` lines. */
-const awaitTick = (after: number) =>
-  Effect.gen(function* () {
-    for (let waited = 0; waited < 75; waited += 3) {
-      const lines = yield* ticks;
-      if (lines !== undefined && lines > after) return lines;
-      yield* Effect.sleep("3 seconds");
-    }
-    return yield* Effect.die(`No tick reached the server's container after ${after} lines.`);
-  });
+/** A served reading of the file, whatever its count. */
+const servedTicks = awaitReading(ticks, () => true, READ_POLLING);
 
 test.provider(
   "runs a tick in the application's container on the server and runs none once disabled",
@@ -145,11 +121,13 @@ test.provider(
           expect((yield* DockerApi.resolveService(service, placement))._tag).toBe("Found");
           expect((yield* DockerApi.resolveService(service, DockerApi.LOCAL))._tag).toBe("Absent");
 
-          // A tick lands in the server's container, and its run ends done
-          // once Dokploy's remote exec returns.
-          const first = yield* awaitTick(0);
+          // The schedule's first tick: its own run, and no other,
+          // ends done once Dokploy's remote exec returns, and its line is
+          // served from the server's container.
+          const tick = yield* awaitNewRun(runsOf(job.scheduleId), new Set(), RUN_POLLING);
+          expect(yield* awaitRunFinal(runsOf(job.scheduleId), tick, RUN_POLLING)).toBe("done");
+          const first = yield* awaitReading(ticks, (lines) => lines > 0, READ_POLLING);
           expect(first).toBeGreaterThan(0);
-          expect(yield* awaitFinalRun(job.scheduleId)).toBe("done");
 
           // A second deploy plans nothing.
           const plan = yield* stack.plan(site(remote.serverId));
