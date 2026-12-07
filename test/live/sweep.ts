@@ -383,7 +383,7 @@ export const planSweep = (
  * the sweep, and nothing else is removed. After each successful replay,
  * which removes its ledger file, the sweep is planned again, so it never
  * acts on a plan made before the replay. Applications no ledger lists are
- * planned as before.
+ * planned as before. Returns the plan and the number of ledgers replayed.
  */
 export const planSweepAfterLedgers = (
   projects: ReadonlyArray<{ readonly projectId: string }>,
@@ -391,14 +391,16 @@ export const planSweepAfterLedgers = (
   ledgers: { readonly dir: string; readonly target: LedgerTarget },
 ) =>
   Effect.gen(function* () {
+    let replayed = 0;
     for (;;) {
       const plan = yield* planSweep(projects, remote, ledgers);
       const ids = new Set(plan.applications.map(({ row }) => row.applicationId));
       const paths = yield* ledgersListing(ledgers.dir, ledgers.target, ids);
-      if (paths.length === 0) return plan;
+      if (paths.length === 0) return { plan, replayed };
       yield* Effect.forEach(paths, (path) => cleanLedgerFor(path, ledgers.target, remote), {
         discard: true,
       });
+      replayed += paths.length;
     }
   });
 

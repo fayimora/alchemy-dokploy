@@ -643,8 +643,10 @@ const ledgerPaths = (dir: string) =>
 
 /**
  * The fixture ledgers of `target` in `dir` that list one of the
- * applications `applicationIds`, in name order. A ledger that cannot be
- * read is left to {@link cleanLedgersIn}, which fails on it.
+ * applications `applicationIds`, in name order. While there is an
+ * application to look for, a ledger that cannot be read fails with
+ * {@link LedgerUnreadable}: it may list one, and the sweep must not remove
+ * an application whose ledger cleanup it skipped.
  */
 export const ledgersListing = (
   dir: string,
@@ -653,10 +655,11 @@ export const ledgersListing = (
 ) =>
   Effect.gen(function* () {
     const paths: Array<string> = [];
+    if (applicationIds.size === 0) return paths;
     for (const path of ledgerPaths(dir)) {
-      const ledger = yield* Effect.option(readLedger(path));
-      if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
-      if (ledger.value.applications.some((entry) => applicationIds.has(entry.applicationId))) {
+      const ledger = yield* readLedger(path);
+      if (!sameTarget(ledger.target, target)) continue;
+      if (ledger.applications.some((entry) => applicationIds.has(entry.applicationId))) {
         paths.push(path);
       }
     }

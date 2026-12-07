@@ -2397,9 +2397,13 @@ describe("the sweep after a fixture ledger that lists an application", () => {
       const fake = fakeInstance();
       const { dir } = recordedOnServer(fake);
       const ledgers = { dir, target };
-      const plan = yield* run(fake, planSweepAfterLedgers([{ projectId: "p1" }], remote, ledgers));
+      const { plan, replayed } = yield* run(
+        fake,
+        planSweepAfterLedgers([{ projectId: "p1" }], remote, ledgers),
+      );
       // Planned again after the replay, which removed the application.
       expect(plan.applications).toEqual([]);
+      expect(replayed).toBe(1);
       yield* run(fake, sweepWorkloads(plan, ledgers));
       yield* run(fake, cleanLedgersIn(dir, target, remote));
       expect(fake.count("application.delete")).toBe(1);
@@ -2427,13 +2431,30 @@ describe("the sweep after a fixture ledger that lists an application", () => {
       const fake = fakeInstance();
       const { dir } = recordedOnServer(fake);
       const other = mkdtempSync(join(tmpdir(), "ledger-"));
-      const plan = yield* run(
+      const { plan, replayed } = yield* run(
         fake,
         planSweepAfterLedgers([{ projectId: "p1" }], remote, { dir: other, target }),
       );
       expect(plan.applications.map(({ row }) => row.applicationId)).toEqual(["app1"]);
+      expect(replayed).toBe(0);
       expect(fake.count("application.delete")).toBe(0);
       expect(readdirSync(dir)).toHaveLength(1);
+    }),
+  );
+
+  it.live("stops the sweep when a ledger cannot be read while an application is planned", () =>
+    Effect.gen(function* () {
+      // It may list that application, which only its cleanup removes under its checks.
+      const fake = fakeInstance();
+      const { dir, path } = recordedOnServer(fake);
+      writeFileSync(path, "{ cut short");
+      const error = yield* Effect.flip(
+        run(fake, planSweepAfterLedgers([{ projectId: "p1" }], remote, { dir, target })),
+      );
+      expect(error).toMatchObject({ _tag: "LedgerUnreadable", path });
+      expect(fake.count("application.delete")).toBe(0);
+      expect(fake.state.rows.has("app1")).toBe(true);
+      expect(readFileSync(path, "utf8")).toBe("{ cut short");
     }),
   );
 });
