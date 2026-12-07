@@ -102,6 +102,23 @@ const ENGINES: ReadonlyArray<DatabaseApi.Engine> = [
 ];
 
 /**
+ * Run `body`, then `destroy` whatever `body` did, then `clean` only once
+ * the destroy succeeded: a destroy that fails keeps the ledger `clean`
+ * would remove, for a later cleanup, and fails with the body's failure and
+ * the destroy's. A failure of `clean` reaches the caller.
+ */
+export const finishFixture = <A, E, R, E2, R2, E3, R3>(
+  body: Effect.Effect<A, E, R>,
+  destroy: Effect.Effect<unknown, E2, R2>,
+  clean: Effect.Effect<unknown, E3, R3>,
+) =>
+  Effect.gen(function* () {
+    const ran = yield* Effect.exit(body);
+    const destroyed = yield* Effect.exit(destroy);
+    return yield* settleFixture(ran, destroyed, clean);
+  });
+
+/**
  * Run `body` with each application and database it creates recorded in a
  * fixture ledger as its create answers, before its first deploy: id, app
  * name and environment, the server it runs on and that server's node, and,
@@ -157,7 +174,5 @@ export const withLedger = <A, E, R, E2, R2>(
           return response;
         }),
       );
-    const ran = yield* Effect.exit(recording(body));
-    const destroyed = yield* Effect.exit(recording(destroy));
-    return yield* settleFixture(ran, destroyed, cleanLedger(open.path));
+    return yield* finishFixture(recording(body), recording(destroy), cleanLedger(open.path));
   });

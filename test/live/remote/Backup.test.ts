@@ -1,15 +1,15 @@
 import { randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { expect } from "@effect/vitest";
-import { Cause, Data, Effect, Exit, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as DestinationApi from "../../../src/api/destination.ts";
 import { Destination } from "../../../src/Destination.ts";
 import { Backup, listBackupFiles, runBackup } from "../../../src/index.ts";
-import { readInventory } from "../../../src/internal/BackupInventory.ts";
 import { Postgres } from "../../../src/Postgres.ts";
 import { Project } from "../../../src/Project.ts";
 import { failure, liveTest, TEST_PREFIX } from "../helpers.ts";
 import { getObject, listObjects, REGION } from "../s3.ts";
+import { liveDestinationOps, settleDestinations } from "./destinations.ts";
 import { guardRemote, withLedger } from "./fixtures.ts";
 import { remoteMinio, type RemoteMinioKeys } from "./minio.ts";
 
@@ -70,35 +70,6 @@ const createDestination = (
       endpoint,
     }),
     (made) => made.destinationId,
-  );
-
-/** A destination the test made still has backups or volume backups, so it was kept. */
-class DestinationInUse extends Data.TaggedError("Test.DestinationInUse")<{
-  readonly destinationId: string;
-  readonly ids: ReadonlyArray<string>;
-}> {
-  override get message() {
-    return `The test destination ${this.destinationId} still has backups or volume backups (${this.ids.join(", ")}), which Dokploy would delete with it, so it was kept. Remove them first, then the destination.`;
-  }
-}
-
-/**
- * Remove each destination the test made, once the organization's backups
- * and volume backups show none that writes to it: Dokploy deletes those
- * with it, bypassing their own delete. Every failure is reported.
- */
-const removeDestinations = (destinationIds: ReadonlyArray<string>) =>
-  Effect.forEach(
-    destinationIds,
-    (destinationId) =>
-      Effect.gen(function* () {
-        const users = (yield* readInventory()).filter((row) => row.destinationId === destinationId);
-        if (users.length > 0) {
-          return yield* new DestinationInUse({ destinationId, ids: users.map((row) => row.id) });
-        }
-        yield* DestinationApi.remove(destinationId);
-      }),
-    { discard: true },
   );
 
 test.provider(
@@ -201,13 +172,7 @@ test.provider(
       );
       // Only once the backups are shown gone, so a destination's delete
       // never takes a backup with it.
-      const cleaned = yield* Effect.exit(removeDestinations(destinations));
-      if (Exit.isFailure(settled)) {
-        return yield* Effect.failCause(
-          Exit.isFailure(cleaned) ? Cause.combine(settled.cause, cleaned.cause) : settled.cause,
-        );
-      }
-      return yield* cleaned;
+      return yield* settleDestinations(settled, destinations, liveDestinationOps);
     }),
   LIVE_TIMEOUT,
 );
