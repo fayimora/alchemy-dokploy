@@ -1114,6 +1114,99 @@ describe("Certificate on a remote server", () => {
       }),
   );
 
+  test.provider(
+    "keeps state for a certificate whose row went with its server's registration",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        yield* stack.deploy(remote());
+        // Deleting the registration in the dashboard deletes the row and
+        // leaves the files on the machine.
+        fake.certificates.clear();
+        fake.servers.delete(SERVER);
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateRemovalUnconfirmed",
+          certificateId: "cert1",
+          serverId: SERVER,
+          certificatePath: "certificate-cert1",
+          reason: "server",
+        });
+        expect((yield* recorded(stack))?.attr).toMatchObject({ certificateId: "cert1" });
+        expect(server.files.size).toBe(3);
+        expect(yield* Effect.flip(stack.plan(remote()))).toMatchObject({
+          _tag: "Dokploy.CertificateRemovalUnconfirmed",
+          reason: "server",
+        });
+        fake.servers.set(SERVER, server);
+      }),
+  );
+
+  test.provider(
+    "forgets or replaces a certificate whose row is gone only once its directory is listed gone on the recorded node",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        yield* stack.deploy(remote());
+        fake.certificates.clear();
+        expect(yield* Effect.flip(stack.plan(remote()))).toMatchObject({
+          _tag: "Dokploy.CertificateRemovalUnconfirmed",
+          reason: "present",
+        });
+        const error: any = yield* Effect.flip(detect(stack));
+        expect(JSON.stringify(error)).toContain("Dokploy.CertificateRemovalUnconfirmed");
+        // A listing that cannot be read, or that shows no Traefik
+        // directory, proves nothing.
+        server.files.clear();
+        once("settings.readDirectories", () => ({
+          status: 500,
+          body: { message: "SSH connection error", code: "INTERNAL_SERVER_ERROR" },
+        }));
+        expect(yield* Effect.flip(stack.plan(remote()).pipe(Dokploy.Retry.none))).toMatchObject({
+          reason: "unverified",
+        });
+        server.bare = true;
+        expect(yield* Effect.flip(stack.plan(remote()))).toMatchObject({ reason: "unverified" });
+        server.bare = false;
+        server.nodes = ["node-b"];
+        expect(yield* Effect.flip(stack.plan(remote()))).toMatchObject({ reason: "server" });
+        server.nodes = ["node-1"];
+        expect(fake.writes()).toEqual(["certificates.create", "certificates.update"]);
+        const replaced = yield* stack.deploy(remote());
+        expect(replaced.certificateId).toBe("cert2");
+        fake.certificates.clear();
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateRemovalUnconfirmed",
+          certificateId: "cert2",
+          reason: "present",
+        });
+        server.files.clear();
+        yield* stack.destroy();
+        expect((yield* recorded(stack))?.attr).toBeUndefined();
+      }),
+  );
+
+  test.provider(
+    "destroys an attempt that left no row only while its server reports the recorded node",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        once("certificates.create", () => lost);
+        yield* Effect.flip(stack.deploy(remote()));
+        fake.servers.delete(SERVER);
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateRemovalUnconfirmed",
+          certificateId: undefined,
+          reason: "server",
+        });
+        fake.servers.set(SERVER, server);
+        yield* stack.destroy();
+        expect((yield* recorded(stack))?.attr).toBeUndefined();
+      }),
+  );
+
   test.provider("refuses an empty serverId before any request", (stack) =>
     Effect.gen(function* () {
       reset();

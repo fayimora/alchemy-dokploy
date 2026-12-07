@@ -434,7 +434,7 @@ settings.getUpdateData	POST	getSettingsUpdateData	internal	yes	Release discovery
 settings.updateServer	POST	updateSettingsServer	action	yes	Upgrade Dokploy to latest asynchronously (`apps/dokploy/server/api/routers/settings.ts:628`).	missing
 settings.getDokployVersion	GET	getSettingsDokployVersion	internal	yes	Installed version observation (`apps/dokploy/server/api/routers/settings.ts:662`).	tested
 settings.getReleaseTag	GET	getSettingsReleaseTag	internal	yes	Release metadata (`apps/dokploy/server/api/routers/settings.ts:665`).	missing
-settings.readDirectories	GET	readSettingsDirectories	internal	yes	Host file browser (`apps/dokploy/server/api/routers/settings.ts:668`).	missing
+settings.readDirectories	GET	readSettingsDirectories	internal	yes	Host file browser (`apps/dokploy/server/api/routers/settings.ts:668`). A certificate on a remote server whose row is gone is accepted as removed only once this tree of names, listed on the server, has no directory for it; not yet run on a remote server.	implemented
 settings.updateTraefikFile	POST	updateSettingsTraefikFile	resource-lifecycle	yes	Write named proxy file; overlap with dedicated setters (`apps/dokploy/server/api/routers/settings.ts:688`).	missing
 settings.readTraefikFile	GET	readSettingsTraefikFile	resource-lifecycle	yes	Read named proxy file (`apps/dokploy/server/api/routers/settings.ts:713`). Domain destroy reads a remote route file by server and path once its application is gone, and a certificate on a remote server reads its chain file back after each write; not yet run on a remote server.	implemented
 settings.getIp	GET	getSettingsIp	resource-lifecycle	yes	Panel IP/readback (`apps/dokploy/server/api/routers/settings.ts:730`).	missing

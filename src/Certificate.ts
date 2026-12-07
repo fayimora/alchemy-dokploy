@@ -410,6 +410,45 @@ export class CertificateFilesNotWritten extends Data.TaggedError(
   }
 }
 
+/**
+ * Dokploy has no row for a certificate on a remote server, but its files
+ * there are not shown gone, so state keeps it and nothing was changed. A
+ * row can go without its files: deleting the server's registration in the
+ * dashboard deletes its certificates' rows and leaves their files on the
+ * machine.
+ *
+ * - `server`: the server cannot be read, is no longer registered, cannot
+ *   take workloads, or reports another Swarm node than the one recorded.
+ * - `present`: the certificate's directory is still in the server's
+ *   Traefik directory.
+ * - `unverified`: the server's Traefik directory could not be listed
+ *   between two reads of its recorded node.
+ */
+export class CertificateRemovalUnconfirmed extends Data.TaggedError(
+  "Dokploy.CertificateRemovalUnconfirmed",
+)<{
+  /** The certificate state records, when the create was answered. */
+  readonly certificateId: string | undefined;
+  readonly serverId: string;
+  /** Its folder under Traefik's `dynamic/certificates/`, when known. */
+  readonly certificatePath: string | undefined;
+  readonly reason: "server" | "present" | "unverified";
+}> {
+  override get message() {
+    const which = this.certificateId === undefined ? "" : ` ${this.certificateId}`;
+    const why = {
+      server: `server ${this.serverId} cannot be read, is no longer registered, cannot take workloads, or reports another Swarm node than the one recorded`,
+      present: `its directory is still on server ${this.serverId}`,
+      unverified: `the Traefik directory of server ${this.serverId} could not be listed between two reads of its recorded Swarm node`,
+    }[this.reason];
+    const where =
+      this.certificatePath === undefined
+        ? "the certificate's directory under /etc/dokploy/traefik/dynamic/certificates/"
+        : `/etc/dokploy/traefik/dynamic/certificates/${this.certificatePath}`;
+    return `Dokploy has no row for certificate${which}, but its files are not shown gone: ${why}. State keeps it, and nothing was changed. On the machine state records, remove ${where} by hand, then run again. If that machine is gone for good, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this resource as a last resort; it changes state only.`;
+  }
+}
+
 /** Dokploy answered the delete, but the certificate is still there. */
 export class CertificateDeleteUnconfirmed extends Data.TaggedError(
   "Dokploy.CertificateDeleteUnconfirmed",
@@ -582,6 +621,47 @@ const recheck = (serverId: string | null | undefined, nodeId: string | undefined
   serverId === null || serverId === undefined
     ? Effect.succeed(undefined)
     : serverPlacement(serverId, nodeId);
+
+/**
+ * Fail with {@link CertificateRemovalUnconfirmed} unless a certificate on a
+ * remote server that Dokploy has no row for is shown to have no files
+ * left: the server still reports the recorded node, and its Traefik
+ * directory, listed between two reads of that node, has no directory
+ * `certificatePath`. A missing row proves only that Dokploy's database
+ * has none: deleting a server's registration deletes its certificates'
+ * rows and leaves their files (`P/db/schema/certificate.ts`,
+ * `P/services/server.ts`). Without a path, as for a create whose answer
+ * was lost and that left no row, the server must still be registered and
+ * report the recorded node: a row then went only through
+ * `certificates.remove`, which deletes the files first. Nothing to check
+ * on the Dokploy host, where nothing deletes a row but that delete.
+ */
+const confirmRemoved = Effect.fn(function* (
+  recorded: Recorded,
+  certificatePath: string | undefined,
+) {
+  const { serverId } = recorded;
+  if (serverId === undefined) return;
+  const unconfirmed = (reason: CertificateRemovalUnconfirmed["reason"]) =>
+    new CertificateRemovalUnconfirmed({
+      certificateId: recorded.certificateId,
+      serverId,
+      certificatePath,
+      reason,
+    });
+  const placement = yield* serverPlacement(serverId, recorded.nodeId).pipe(
+    Effect.mapError(() => unconfirmed("server")),
+  );
+  if (certificatePath === undefined) return;
+  const listed = yield* DockerApi.bracketed(
+    placement,
+    SettingsApi.certificateDirectory(serverId, certificatePath).pipe(
+      Effect.orElseSucceed(() => "unknown" as const),
+    ),
+  );
+  if (listed === "absent") return;
+  return yield* unconfirmed(listed === "present" ? "present" : "unverified");
+});
 
 /** Where Dokploy writes a certificate's chain, as a path in the Traefik directory. */
 const chainFile = (certificatePath: string) => `dynamic/certificates/${certificatePath}/chain.crt`;
@@ -1067,7 +1147,11 @@ export const CertificateProvider = () =>
       const claimed = recorded as Claimed;
       // The id is stable, so a certificate that is gone is replaced, not
       // recreated by an update; there is nothing left to delete first.
-      if ((yield* listedRow(claimed)) === undefined) return { action: "replace" as const };
+      if ((yield* listedRow(claimed)) === undefined) {
+        // On a remote server, only once its files are shown gone too.
+        yield* confirmRemoved(claimed, claimed.certificatePath);
+        return { action: "replace" as const };
+      }
       const live = yield* findCertificate(claimed.certificateId);
       if (
         live === undefined ||
@@ -1113,7 +1197,10 @@ export const CertificateProvider = () =>
         // The chain Dokploy holds, so drift detection sees a changed one;
         // the rest, the ownership witness included, is what state records.
         const live = yield* listedRow(recorded as Claimed);
-        if (live === undefined) return undefined;
+        if (live === undefined) {
+          yield* confirmRemoved(recorded, recorded.certificatePath);
+          return undefined;
+        }
         const observed = {
           ...(output as CertificateAttributes),
           chainSha256: live.certificateDataSha256,
@@ -1264,13 +1351,16 @@ export const CertificateProvider = () =>
       const target = yield* Target;
       const recorded = output as Recorded;
       yield* target.bind(recorded.target);
-      const certificateId = recorded.certificateId ?? (yield* findAttempt(recorded))?.certificateId;
-      if (certificateId === undefined) return;
+      const found = recorded.certificateId === undefined ? yield* findAttempt(recorded) : undefined;
+      const certificateId = recorded.certificateId ?? found?.certificateId;
+      const certificatePath = recorded.certificatePath ?? found?.certificatePath;
+      if (certificateId === undefined) return yield* confirmRemoved(recorded, undefined);
       yield* removeStrays(recorded, certificateId);
       const live = yield* findCertificate(certificateId);
       // Dokploy deletes the files before the row, and fails the delete when
-      // the files could not be deleted, so a row that is gone has no files.
-      if (live === undefined) return;
+      // the files could not be deleted, so on the Dokploy host a row that
+      // is gone has no files. On a remote server they are shown gone.
+      if (live === undefined) return yield* confirmRemoved(recorded, certificatePath);
       const serverId = recordedServer(recorded);
       if (force === true) {
         // Nuke passes what `list` saw: a created marker naming this id.

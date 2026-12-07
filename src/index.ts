@@ -527,6 +527,7 @@ export {
   CertificateNotOnServer,
   CertificateOwnershipAmbiguous,
   CertificateOwnershipChanged,
+  CertificateRemovalUnconfirmed,
   CertificateRenameUnsupported,
   CertificateRepairNeedsDeploy,
   CertificateServerChanged,

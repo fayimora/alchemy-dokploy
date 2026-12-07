@@ -56,7 +56,45 @@ export interface CertificateServer {
    * command's does.
    */
   chainFails?: boolean;
+  /** Whether its Traefik directory lacks `dynamic`, as on a machine Dokploy never set up. */
+  bare?: boolean;
 }
+
+/** An entry of the tree `settings.readDirectories` answers, as Dokploy's script prints it. */
+interface TreeEntry {
+  id: string;
+  name: string;
+  type: "directory" | "file";
+  children?: Array<TreeEntry>;
+}
+
+/** The tree of the files under a Traefik directory, with `dynamic` unless `bare`. */
+const traefikTree = (files: ReadonlyMap<string, string>, bare: boolean) => {
+  const root: Array<TreeEntry> = [];
+  const place = (path: string, type: TreeEntry["type"]) => {
+    let level = root;
+    const parts = path.split("/");
+    parts.forEach((name, index) => {
+      const last = index === parts.length - 1;
+      const id = `/etc/dokploy/traefik/${parts.slice(0, index + 1).join("/")}`;
+      let entry = level.find((item) => item.name === name);
+      if (entry === undefined) {
+        entry =
+          last && type === "file"
+            ? { id, name, type: "file" }
+            : { id, name, type: "directory", children: [] };
+        level.push(entry);
+      }
+      level = entry.children ?? [];
+    });
+  };
+  if (!bare) {
+    place("traefik.yml", "file");
+    place("dynamic", "directory");
+  }
+  for (const path of files.keys()) place(path, "file");
+  return root;
+};
 
 /** A usable deploy server's row, as Dokploy answers `server.one`. */
 const SERVER_ROW = JSON.parse(
@@ -213,6 +251,14 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
       const text = server.files.get(path);
       if (text === undefined) return catFailed;
       return text === "" ? ok(null) : ok(text);
+    },
+    "settings.readDirectories": (_body, url) => {
+      const serverId = url.searchParams.get("serverId") ?? "";
+      asked.push(`settings.readDirectories ${serverId}`);
+      const server = servers.get(serverId);
+      if (server === undefined) return serverRefused("settings.readDirectories");
+      if (!server.up) return unreachable;
+      return ok(traefikTree(server.files, server.bare === true));
     },
     "server.one": (_body, url) => {
       const serverId = url.searchParams.get("serverId") ?? "";

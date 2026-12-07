@@ -156,6 +156,48 @@ export const traefikFileSha256 = (serverId: string, path: string) =>
       ),
     );
 
+/** An entry of the tree `settings.readDirectories` answers. Only names and types are decoded. */
+interface TraefikEntry {
+  readonly name: string;
+  readonly type: string;
+  readonly children?: ReadonlyArray<TraefikEntry> | undefined;
+}
+
+const TraefikEntry: Schema.Codec<TraefikEntry> = Schema.Struct({
+  name: Schema.String,
+  type: Schema.String,
+  children: Schema.optional(
+    Schema.Array(Schema.suspend((): Schema.Codec<TraefikEntry> => TraefikEntry)),
+  ),
+});
+
+/**
+ * Whether the remote server `serverId` holds the directory
+ * `dynamic/certificates/<certificatePath>` in its Traefik directory, from
+ * the tree of names Dokploy lists there over SSH (`settings.readDirectories`,
+ * `readDirectory` in `P/services/settings.ts`): `present`, `absent`, or
+ * `unknown` when the tree has no `dynamic` directory, as Dokploy answers
+ * for a Traefik directory that is missing. No file is read. Needs the
+ * Traefik files read permission and access to the server.
+ */
+export const certificateDirectory = (serverId: string, certificatePath: string) =>
+  Dokploy.settings.readSettingsDirectories({ serverId }).pipe(
+    query("settings.readDirectories", Schema.Array(TraefikEntry)),
+    Effect.map((tree) => {
+      const child = (
+        entries: ReadonlyArray<TraefikEntry> | undefined,
+        name: string,
+      ): TraefikEntry | undefined =>
+        entries?.find((entry) => entry.name === name && entry.type === "directory");
+      const dynamic = child(tree, "dynamic");
+      if (dynamic === undefined) return "unknown" as const;
+      const certificates = child(dynamic.children, "certificates")?.children ?? [];
+      return certificates.some((entry) => entry.name === certificatePath)
+        ? ("present" as const)
+        : ("absent" as const);
+    }),
+  );
+
 /**
  * Whether `traefik.yml` sets `accessLog.filePath`, the file-backed access
  * log Dokploy's toggle writes
