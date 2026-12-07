@@ -1797,6 +1797,50 @@ describe("VolumeBackup on a remote server", () => {
     }),
   );
 
+  /** Move `cmp1` to `srv2` while the next node read after the folder check is answered. */
+  const moveDuringLastNodeRead = () => {
+    fake.addServer("srv2");
+    once("user.getBackups", (_body, _url, real) => {
+      once("cluster.getNodes", (_body2, _url2, readNode) => {
+        fake.rows.get("cmp1")!.serverId = "srv2";
+        return readNode();
+      });
+      return real();
+    });
+  };
+
+  test.provider("sends no create once the Compose moves while its node is read", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      moveDuringLastNodeRead();
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        recorded: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual([]);
+      // The token was in state first; a retry with the Compose moved sends nothing.
+      expect((yield* recorded(stack))!.attr).toMatchObject({ serverId: "srv1" });
+    }),
+  );
+
+  test.provider("sends no enabling write once the Compose moves while its node is read", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare({ enabled: false }));
+      const before = fake.writes();
+      moveDuringLastNodeRead();
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        volumeBackupId: "vb1",
+        recorded: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual(before);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
   test.provider(
     "counts state without a server as the Dokploy server only while the Compose's row says so",
     (stack) =>

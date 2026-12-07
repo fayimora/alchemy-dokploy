@@ -1090,17 +1090,22 @@ const admit = Effect.fn(function* (
 });
 
 /**
- * Read the Compose again right before a write that makes or enables the
- * volume backup, or a run: it must still run where `admitted` found it
- * (`VolumeBackupServerChanged`), and on a remote server, the server must
- * still take workloads with the Swarm node checked for it
- * ({@link serverPlacement}).
+ * Right before a write that makes or enables the volume backup, once every
+ * other read, the version check and the state checkpoint are done: on a
+ * remote server, the server must still take workloads with the Swarm node
+ * checked for it ({@link serverPlacement}), and then the Compose, read
+ * last, must still run where `admitted` found it
+ * (`VolumeBackupServerChanged`). The Compose is read after the node, so a
+ * transfer while the node is read shows in it.
  */
 const recheckServer = Effect.fn(function* (
   composeId: string,
   admitted: Admitted,
   volumeBackupId: string | undefined,
 ) {
+  if (admitted.server !== undefined) {
+    yield* serverPlacement(admitted.server.serverId, admitted.server.nodeId);
+  }
   const expected = admitted.server?.serverId ?? null;
   const live = (yield* ComposeApi.one(composeId)).serverId;
   if (live !== expected) {
@@ -1110,9 +1115,6 @@ const recheckServer = Effect.fn(function* (
       recorded: expected,
       live,
     });
-  }
-  if (admitted.server !== undefined) {
-    yield* serverPlacement(admitted.server.serverId, admitted.server.nodeId);
   }
 });
 
@@ -1220,10 +1222,11 @@ const converge = Effect.fn(function* (input: {
     volumeBackupId,
     VolumeBackupFolderAtRisk,
   );
-  // A write that leaves the job enabled runs it on the Compose's server
-  // from then on, so the server and its node are read again right before.
-  if (desired.enabled) yield* recheckServer(current.composeId, admitted, volumeBackupId);
   yield* target.assertWritable;
+  // A write that leaves the job enabled runs it on the Compose's server
+  // from then on, so the server's node, then the Compose, are read again
+  // right before.
+  if (desired.enabled) yield* recheckServer(current.composeId, admitted, volumeBackupId);
   yield* VolumeBackupApi.update(volumeBackupId, write);
   // Dokploy keeps its jobs in its own process, so this verifies the
   // configuration, not a registered job.
@@ -1639,9 +1642,9 @@ export const VolumeBackupProvider = () =>
           ...placed(admitted.server),
         };
         const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
-        yield* recheckServer(desired.composeId, admitted, undefined);
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) return yield* new VolumeBackupRepairNeedsDeploy({ fqn });
+        yield* recheckServer(desired.composeId, admitted, undefined);
         // Disabled until the full write, so a create that lands while its
         // answer is lost leaves no job running.
         const sent = yield* Effect.result(
