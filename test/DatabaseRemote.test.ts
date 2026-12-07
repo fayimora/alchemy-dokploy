@@ -775,6 +775,40 @@ const dataSafetyTests = (suite: RemoteHarness) => {
         }),
     );
 
+    // The port report after a refused first port publication reads the
+    // service again, after the refusal was judged.
+    test.provider(
+      "records a service the port report finds after a refused first port publication",
+      (stack) =>
+        Effect.gen(function* () {
+          for (const serverId of [SERVER, undefined]) {
+            fresh();
+            const procedure = `${engine}.saveExternalPort`;
+            let found = false;
+            once(procedure, (body) => {
+              const row = fake.rows.get(body[idField])!;
+              let reads = 0;
+              // The status check reads the row first, then the port report.
+              fake.intercepts[`${engine}.one`] = (_body, _url, real) => {
+                if (++reads === 2) {
+                  fake.deploy(row);
+                  found = true;
+                }
+                return real();
+              };
+              return unauthorized(procedure);
+            });
+            expect(
+              yield* Effect.flip(timed(stack.deploy(declare({ serverId, externalPort: 33082 })))),
+            ).toMatchObject({ reason: "Unauthorized" });
+            delete fake.intercepts[`${engine}.one`];
+            expect(found).toBe(true);
+            expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+            yield* timed(stack.destroy());
+          }
+        }),
+    );
+
     // On the Dokploy host, empty reads by name show no service only for a
     // database never deployed; whether the refused send made one needs the
     // listing of every service.

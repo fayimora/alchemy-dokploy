@@ -1320,7 +1320,15 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
             book = { ...book, rolloutPending: current.rolloutPending };
             yield* checkpoint(fresh);
           } else if (sendsPort) {
-            yield* portReport(engine, databaseId, fresh.appName, port, session, placement);
+            yield* portReport(
+              engine,
+              databaseId,
+              fresh.appName,
+              port,
+              session,
+              placement,
+              deployedSeen(fresh),
+            );
           }
         }),
       ),
@@ -1398,14 +1406,19 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
   return { ...attributes, externalPort: deployed === undefined ? reported : port };
 });
 
-/** Note where a port that failed to deploy stands: stored on the row, published by the service, or unknown. */
-const portReport = (
+/**
+ * Note where a port that failed to deploy stands: stored on the row,
+ * published by the service, or unknown. A service found runs `found`
+ * before the note.
+ */
+const portReport = <E, R>(
   engine: AnyEngine,
   databaseId: string,
   appName: string,
   port: number | null,
   session: { readonly note: (note: string) => Effect.Effect<void> },
   placement: DockerApi.Placement,
+  found: Effect.Effect<void, E, R>,
 ) =>
   Effect.gen(function* () {
     const row = yield* Effect.option(DatabaseApi.one(engine.engine, databaseId));
@@ -1420,6 +1433,7 @@ const portReport = (
         placement,
       ),
     );
+    if (service._tag === "Some" && service.value._tag === "Found") yield* found;
     const stored = row._tag === "None" ? "unknown" : row.value.externalPort === port ? "yes" : "no";
     const published =
       service._tag === "None" || service.value._tag === "Unverifiable"
