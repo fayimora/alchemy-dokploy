@@ -1756,6 +1756,95 @@ describe("Backup of a database on a remote server", () => {
       }),
     );
 
+    test.provider("lists the bucket root with a search Dokploy receives", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        const searched: Array<string | null> = [];
+        // Dokploy's answer for an empty bucket: rclone lists `[]`, and the
+        // route answers it as parsed.
+        once("backup.listBackupFiles", (_body, url, real) => {
+          searched.push(url.searchParams.get("search"));
+          real();
+          return { status: 200, body: [] };
+        });
+        expect(yield* act(listBackupFiles(backup))).toEqual([]);
+        expect(searched).toEqual(["/"]);
+      }),
+    );
+
+    test.provider("lists an empty bucket the server reaches as no files", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        // Another backup's dump elsewhere in the bucket, but none in this folder.
+        fake.files.set("other-app/elsewhere/dump.sql.gz", 12);
+        expect(yield* act(listBackupFiles(backup))).toEqual([]);
+        expect(sent()).toEqual([
+          "backup.listBackupFilesByBackupId@srv1",
+          "backup.listBackupFiles@srv1",
+        ]);
+      }),
+    );
+
+    test.provider("says why the bucket listing failed, with no Dokploy text", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        fake.addDestination("dest1", { bucketMissing: true });
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        const error = yield* Effect.flip(act(listBackupFiles(backup)));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.BackupListingUnconfirmed",
+          cause: {
+            _tag: "Dokploy.RequestFailed",
+            operation: "backup.listBackupFiles",
+            reason: "BadRequest",
+            description:
+              "rclone failed on the server: it could not reach the endpoint, or found no such bucket",
+          },
+        });
+        expect(error.message).toContain("rclone failed on the server");
+        expect(error.message).not.toContain("exit code");
+      }),
+    );
+
+    for (const [title, message, description] of [
+      [
+        "an input Dokploy refused",
+        "Input validation failed",
+        "Dokploy refused the request's input",
+      ],
+      [
+        "an SSH connection that failed",
+        "SSH connection error: connect ECONNREFUSED 192.0.2.7:22",
+        "Dokploy could not connect to the server over SSH",
+      ],
+      [
+        "an unknown failure",
+        `Command failed: rclone lsjson --s3-secret-access-key=${CANARY} :s3:bucket`,
+        undefined,
+      ],
+    ] as const) {
+      test.provider(`keeps only what the provider writes about ${title}`, (stack) =>
+        Effect.gen(function* () {
+          onServer("postgres", "pg1");
+          const backup = yield* stack.deploy(declare({ enabled: false }));
+          once("backup.listBackupFiles", () => refusal("backup.listBackupFiles", 400, message));
+          const error = yield* Effect.flip(act(listBackupFiles(backup)));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.BackupListingUnconfirmed",
+            cause: { _tag: "Dokploy.RequestFailed", reason: "BadRequest" },
+          });
+          const cause = (error as { readonly cause: { readonly description?: string } }).cause;
+          expect(cause.description).toBe(description);
+          expect(JSON.stringify(error)).not.toContain(CANARY);
+          expect(error.message).not.toContain(CANARY);
+          expect(error.message).not.toContain("192.0.2.7");
+          expect(error.message).not.toContain("rclone lsjson");
+        }),
+      );
+    }
+
     test.provider("checks where the database runs again before the bucket listing", (stack) =>
       Effect.gen(function* () {
         onServer("postgres", "pg1");

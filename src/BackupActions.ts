@@ -2,6 +2,7 @@ import { Data, Effect, Result } from "effect";
 import * as BackupApi from "./api/backup.ts";
 import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
+import type { ApiError } from "./api/errors.ts";
 import {
   BackupFolderAtRisk,
   BackupOwnershipChanged,
@@ -60,9 +61,15 @@ export class BackupRunUnconfirmed extends Data.TaggedError("Dokploy.BackupRunUnc
 export class BackupListingUnconfirmed extends Data.TaggedError("Dokploy.BackupListingUnconfirmed")<{
   readonly backupId: string;
   readonly serverId: string;
+  /**
+   * Why the bucket listing failed: the operation, the kind of failure and,
+   * for a message the provider recognizes, its own description. It holds
+   * no Dokploy text, so no key or command.
+   */
+  readonly cause: ApiError;
 }> {
   override get message() {
-    return `Dokploy listed no dumps for backup ${this.backupId}, but the destination's bucket could not be listed from server ${this.serverId}, so whether the folder is empty or that server cannot reach the bucket is not shown. Check that the bucket exists and that the server reaches the destination's endpoint, then list again.`;
+    return `Dokploy listed no dumps for backup ${this.backupId}, but the destination's bucket could not be listed from server ${this.serverId}, so whether the folder is empty or that server cannot reach the bucket is not shown. ${this.cause.message} Check that the bucket exists and that the server reaches the destination's endpoint, then list again.`;
   }
 }
 
@@ -198,7 +205,9 @@ export const listBackupFiles = Effect.fn("Dokploy.listBackupFiles")(function* (
   // listed from the same server, with the same checks first.
   yield* authorize(backup);
   yield* BackupApi.bucketListed(backup.destinationId, serverId).pipe(
-    Effect.mapError(() => new BackupListingUnconfirmed({ backupId: backup.backupId, serverId })),
+    Effect.mapError(
+      (cause) => new BackupListingUnconfirmed({ backupId: backup.backupId, serverId, cause }),
+    ),
   );
   return files;
 });

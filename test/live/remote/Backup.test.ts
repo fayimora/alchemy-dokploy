@@ -169,9 +169,16 @@ test.provider(
             );
             destinations.push(missing);
             const { backup: bucketless } = yield* stack.deploy(withBackup(missing));
+            // rclone exits with an error there, which Dokploy answers as a 400.
             expect(yield* failure(listBackupFiles(bucketless))).toMatchObject({
               _tag: "Dokploy.BackupListingUnconfirmed",
               serverId: remote.serverId,
+              cause: {
+                _tag: "Dokploy.RequestFailed",
+                operation: "backup.listBackupFiles",
+                reason: "BadRequest",
+                description: expect.stringContaining("rclone failed on the server"),
+              },
             });
 
             // Nothing listens on this port of the server's loopback: the run

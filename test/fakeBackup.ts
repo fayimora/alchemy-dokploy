@@ -373,22 +373,49 @@ export const fakeBackup = () => {
           .reverse(),
       );
     },
-    // `rclone lsjson` of the root of the destination's bucket field, run
-    // on `serverId`, or on the Dokploy server without one. Any failure is
-    // a 400 with the error's text.
+    // `rclone lsjson` of a folder of the destination's bucket field, run
+    // on `serverId`, or on the Dokploy server without one: `search` up to
+    // its last `/` names the folder, and the rest filters the paths. Any
+    // failure is a 400 with the error's text. The entries have rclone's
+    // shape with `--no-mimetype --no-modtime`; an empty folder answers `[]`.
     "backup.listBackupFiles": (_body, url) => {
       const destinationId = url.searchParams.get("destinationId") ?? "";
       const serverId = url.searchParams.get("serverId") || null;
       const failed = (message: string) => refusal("backup.listBackupFiles", 400, message);
-      if (url.searchParams.get("search") !== "") return failed("Only the root is listed here");
+      // Dokploy's OpenAPI adapter drops an empty query value, and the
+      // route requires `search`.
+      const search = url.searchParams.get("search");
+      if (!search) return failed("Input validation failed");
       if (!destinations.has(destinationId)) return failed("Destination not found");
       if (serverId !== null && !pg.servers.has(serverId)) return failed("Server not found");
       ranOn.push({ procedure: "backup.listBackupFiles", serverId });
       if (!reach(destinationId, serverId).bucket) {
         return failed("Remote command failed with exit code 3");
       }
-      const roots = new Set([...files.keys()].map((key) => key.split("/")[0]!));
-      return ok([...roots].map((Path) => ({ Path, Name: Path, Size: -1, IsDir: true })));
+      const slash = search.lastIndexOf("/");
+      const folder = slash === -1 ? "" : normalize(search.slice(0, slash + 1));
+      const term = search.slice(slash + 1).toLowerCase();
+      const entries = new Map<string, boolean>();
+      for (const key of files.keys()) {
+        if (!key.startsWith(folder)) continue;
+        const [name, ...below] = key.slice(folder.length).split("/");
+        entries.set(name!, below.length > 0);
+      }
+      // rclone's "directory not found" for a folder that holds nothing.
+      if (folder !== "" && entries.size === 0) {
+        return failed("Remote command failed with exit code 3");
+      }
+      return ok(
+        [...entries]
+          .map(([name, isDir]) => ({
+            Path: `${folder}${name}`,
+            Name: name,
+            Size: isDir ? -1 : (files.get(`${folder}${name}`) ?? 0),
+            IsDir: isDir,
+          }))
+          .filter((entry) => entry.Path.toLowerCase().includes(term))
+          .slice(0, 100),
+      );
     },
     "deployment.allByType": (_body, url) => {
       const backupId = url.searchParams.get("id") ?? "";

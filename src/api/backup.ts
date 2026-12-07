@@ -235,20 +235,66 @@ const Listed = Schema.Array(Schema.Unknown).pipe(
 );
 
 /**
+ * The search that lists the root of a destination's bucket field. Dokploy
+ * splits `search` at its last `/`: the part before is the folder, with
+ * its slashes trimmed, and the part after filters names. So `/` lists the
+ * root with no filter, as an empty search would (`routers/backup.ts:537-547`
+ * and `578-586`, v0.31.4; `utils/backups/utils.ts:71-76`). An empty search
+ * never reaches the route: `@dokploy/trpc-openapi` 0.0.18
+ * (`apps/dokploy/package.json:69`) drops every empty query value, so
+ * `search=` arrives missing, and the required `search` (router line 510)
+ * fails with a 400 `Input validation failed` before the route runs.
+ */
+export const ROOT_SEARCH = "/";
+
+/**
+ * The 400s of `backup.listBackupFiles` whose message is fixed, with the
+ * description the provider gives each. Any other message, such as an SSH
+ * error that names the server's address, is dropped. The route sends every
+ * failure as a 400 with the error's message (router lines 587-596), and
+ * `execAsyncRemote` fails with these (`utils/process/execAsync.ts:173-290`).
+ */
+const LISTING_REFUSALS = [
+  [/^Input validation failed$/, "Dokploy refused the request's input"],
+  [/^Destination not found$/, "the destination was not found"],
+  [/^Server not found$/, "the server was not found"],
+  [/^No SSH key available for this server$/, "the server has no SSH key"],
+  [/^SSH connection error: /, "Dokploy could not connect to the server over SSH"],
+  [/^Authentication failed: /, "the server refused Dokploy's SSH key"],
+  [
+    /^Remote command failed with exit code \d+$/,
+    "rclone failed on the server: it could not reach the endpoint, or found no such bucket",
+  ],
+  [/^Failed to parse backup files list$/, "rclone printed no JSON listing"],
+] as const;
+
+/**
  * List the root of a destination's bucket field from server `serverId`,
  * to show that the server reaches the bucket. `backup.listBackupFiles`
- * with an empty search runs `rclone lsjson` of `:s3:<bucket field>` over
- * SSH on that server, parses its output as JSON, and answers any failure
- * with a 400, a missing bucket's "directory not found" included
- * (`routers/backup.ts:506-548,552-558,587-596`, v0.31.4;
- * `remote/main/backup.listBackupFiles.with-server.json`). An empty bucket
- * lists as `[]`. The entries are not kept. Sent once, with no retry, as
- * {@link filesOf}.
+ * with {@link ROOT_SEARCH} runs `rclone lsjson` of `:s3:<bucket field>`
+ * over SSH on that server, parses its output as JSON, and answers the
+ * entries it lists, `[]` for an empty bucket, or any failure as a 400, a
+ * missing bucket's "directory not found" included
+ * (`routers/backup.ts:506-598`, v0.31.4). The probe of this route
+ * (`remote/main/backup.listBackupFiles.with-server.json`) searched a
+ * backup's folder, not the root, and kept only how many entries it
+ * answered. The entries are not kept. Sent once, with no retry, as
+ * {@link filesOf}. A failure is a `RequestFailed` with no Dokploy text,
+ * described when its message is one of {@link LISTING_REFUSALS}.
  */
 export const bucketListed = (destinationId: string, serverId: string) =>
   Dokploy.backup
-    .listBackupFiles({ destinationId, search: "", serverId })
-    .pipe(Dokploy.Retry.none, query("backup.listBackupFiles", Listed));
+    .listBackupFiles({ destinationId, search: ROOT_SEARCH, serverId })
+    .pipe(
+      Dokploy.Retry.none,
+      query(
+        "backup.listBackupFiles",
+        Listed,
+        ...LISTING_REFUSALS.map(([message, description]) =>
+          whenKnown("BadRequest", message, description),
+        ),
+      ),
+    );
 
 /** A dump in a backup's folder. Fixture: `backup/backup.listBackupFilesByBackupId.json`. */
 export const BackupFile = Schema.Struct({
