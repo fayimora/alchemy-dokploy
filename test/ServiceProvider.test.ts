@@ -47,7 +47,7 @@ import { lost, type Intercept } from "./fakeDatabase.ts";
 import { serviceBody } from "./fakeDocker.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { blankRow, fakeService, NODE, SERVER } from "./fakeService.ts";
-import { provide, providerOf, stamp } from "./providerHarness.ts";
+import { inPlan, provide, providerOf, stamp } from "./providerHarness.ts";
 
 // The Service provider driven by the Alchemy engine, against a fake
 // Dokploy that keeps application rows and domains, and a rollout whose
@@ -1557,6 +1557,68 @@ describe("a Service on a remote server", () => {
         const api = yield* deploy(stack, remote({ env: { GREETING: "b" }, reuploadRevision: "1" }));
         expect(writesSince(before)).toEqual(["upload"]);
         expect(fake.running.get("app1")!.bundle).toBe(api.bundleHash);
+      }),
+  );
+
+  /** Leave a rollout of `GREETING=b` unsent, then let a dashboard upload of other code finish. */
+  const unsentThenDashboard = (stack: ScratchStack, checkPlan: boolean) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, remote({ env: { GREETING: "a" } }));
+      dropAfterConfig();
+      yield* Effect.flip(deploy(stack, remote({ env: { GREETING: "b" } })));
+      fake.remote.up = true;
+      const row = (yield* recorded(stack))! as Row & {
+        readonly instanceId: string;
+        readonly old: { readonly props: unknown };
+      };
+      expect(row.attr.pending).toMatchObject({ sent: false });
+      // A plan made before the dashboard upload is clean.
+      if (checkPlan)
+        expect(yield* actionOf(stack, remote({ env: { GREETING: "b" } }))).toBe("update");
+      fake.deploy(fake.rows.get("app1")!, "f".repeat(64), clockAt, "done");
+      return row;
+    });
+
+  test.provider("fails a plan alone of a rollout it never sent once another runs", (stack) =>
+    Effect.gen(function* () {
+      yield* unsentThenDashboard(stack, false);
+      const before = fake.writes().length;
+      const error = yield* Effect.flip(timed(stack.plan(remote({ env: { GREETING: "b" } }))));
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceDrifted", applicationId: "app1" });
+      expect(writesSince(before)).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "refuses to send a rollout it never sent once another finished after a clean plan",
+    (stack) =>
+      Effect.gen(function* () {
+        const row = yield* unsentThenDashboard(stack, true);
+        const before = fake.writes().length;
+        const provider = yield* providerOf("Dokploy.Service");
+        const error = yield* Effect.flip(
+          timed(
+            inPlan(
+              provider.reconcile({
+                id: "Api",
+                fqn: "Api",
+                instanceId: row.instanceId,
+                olds: row.old.props,
+                news: row.props,
+                output: row.attr,
+                session: { note: () => Effect.void },
+                bindings: [],
+              } as never),
+            ),
+          ).pipe(
+            Effect.provide(providers),
+            Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+            Effect.provideService(Stage, stack.stage),
+          ),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.ServiceDrifted", applicationId: "app1" });
+        expect(writesSince(before)).toEqual([]);
       }),
   );
 
