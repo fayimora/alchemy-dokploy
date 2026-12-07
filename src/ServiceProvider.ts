@@ -31,6 +31,7 @@ import {
   markCreated,
   newCreateIntent,
   readOwned,
+  replacedGone,
   ServiceCreateUnconfirmed,
   ServiceOwnershipChanged,
   SERVICE_TYPE,
@@ -62,6 +63,7 @@ import {
   checkpointAttempt,
   failGone,
   refuseTypeChange,
+  stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -282,6 +284,38 @@ const placementOf = (record: ServiceRecord) =>
   record.serverId === undefined
     ? Effect.succeed(DockerApi.LOCAL)
     : serverPlacement(record.serverId, record.nodeId ?? record.intent?.nodeId);
+
+/** What shows a recorded generation's Swarm service gone, for {@link replacedGone}. */
+const generationOf = (record: ServiceRecord) => ({
+  ...(record.applicationId === undefined ? {} : { applicationId: record.applicationId }),
+  ...(record.appName === undefined ? {} : { appName: record.appName }),
+  ...(record.serverId === undefined ? {} : { serverId: record.serverId }),
+  ...((record.nodeId ?? record.intent?.nodeId) === undefined
+    ? {}
+    : { nodeId: (record.nodeId ?? record.intent?.nodeId)! }),
+  ...(record.proof === undefined ? {} : { serviceId: record.proof.serviceId }),
+});
+
+/**
+ * The generations a reconcile of `instanceId` replaces, newest first, as
+ * the state row records them while the replacement is not yet created.
+ * None outside a replacement.
+ */
+const replacedGenerations = Effect.fn(function* (fqn: string, instanceId: string) {
+  const row = yield* stateRow(fqn, SERVICE_TYPE);
+  if (row?.status !== "replacing" || row.instanceId !== instanceId) return [];
+  type Generation = { readonly status?: string; readonly attr?: unknown; readonly old?: unknown };
+  const found: Array<ServiceRecord> = [];
+  let old = (row as unknown as Generation).old as Generation | undefined;
+  while (old !== undefined) {
+    if (old.attr !== undefined) found.push(old.attr as ServiceRecord);
+    old =
+      old.status === "replacing" || old.status === "replaced"
+        ? (old.old as Generation | undefined)
+        : undefined;
+  }
+  return found;
+});
 
 /** Fail unless Swarm lists exactly one node, ready and active, where the containers are read. */
 const checkSingleNode = Effect.fn(function* (
@@ -558,6 +592,11 @@ export const ServiceProvider = () =>
           // A create that did not finish is finished by the next reconcile.
           if (record.applicationId === undefined) return { action: "update" as const };
           if (!(yield* serviceExists(record.target, record.applicationId, record.environmentId))) {
+            // A replacement is created before this generation is removed,
+            // and on a server Dokploy deletes the row before the service,
+            // going on when that fails. So the service must be shown gone
+            // there first, or the replacement would run beside it.
+            yield* replacedGone(generationOf(record));
             return { action: "replace" as const };
           }
           const { proof } = record;
@@ -618,9 +657,13 @@ export const ServiceProvider = () =>
         read: Effect.fn(function* ({ fqn, output, previous }) {
           yield* refuseMoved(fqn);
           const target = yield* Target;
-          // A replacement is admitted on the target of the generation it replaces.
+          // A replacement is admitted on the target of the generation it
+          // replaces, once that generation's service is shown gone from its
+          // server.
           if (previous !== undefined) {
-            yield* target.bind((previous as unknown as ServiceRecord).target);
+            const replaced = previous as unknown as ServiceRecord;
+            yield* target.bind(replaced.target);
+            yield* replacedGone(generationOf(replaced));
           }
           if (output === undefined) return undefined;
           const record = output as unknown as ServiceRecord;
@@ -704,6 +747,13 @@ export const ServiceProvider = () =>
                 return typeof key === "string" ? key : "";
               }),
             });
+          }
+          // A replacement, resumed or not, creates and uploads nothing until
+          // the service of each generation it replaces is shown gone from
+          // its server.
+          for (const replaced of yield* replacedGenerations(fqn, instanceId)) {
+            yield* target.bind(replaced.target);
+            yield* replacedGone(generationOf(replaced));
           }
           // Each bound database is checked before any write or URL is made.
           yield* checkBoundDatabases(bindings);

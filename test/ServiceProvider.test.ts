@@ -44,6 +44,7 @@ import {
   ServiceRolloutReads,
 } from "../src/ServiceProvider.ts";
 import { lost, type Intercept } from "./fakeDatabase.ts";
+import { serviceBody } from "./fakeDocker.ts";
 import { refusal } from "./fakeDokploy.ts";
 import { blankRow, fakeService, NODE, SERVER } from "./fakeService.ts";
 import { provide, providerOf, stamp } from "./providerHarness.ts";
@@ -1371,6 +1372,92 @@ describe("a Service on a remote server", () => {
       }),
   );
 
+  /** Run `Api`'s Swarm service on the server, as Dokploy left it after deleting its row. */
+  const leaveService = (api: { readonly serviceId: string; readonly appName: string }) => {
+    const body = serviceBody(api.serviceId, api.appName, "app1");
+    fake.remote.objects[api.appName] = body;
+    fake.remote.objects[api.serviceId] = body;
+    fake.remote.services.push({ ID: api.serviceId, Name: api.appName });
+  };
+
+  test.provider(
+    "replaces a Service whose row is gone only once its service is shown gone there",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const api = yield* deploy(stack, remote());
+        fake.rows.delete("app1");
+        leaveService(api);
+        const before = fake.writes().length;
+        const error = yield* Effect.flip(deploy(stack, remote()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ServiceReplacementUnproven",
+          applicationId: "app1",
+          serverId: SERVER,
+          nodeId: NODE,
+        });
+        expect(writesSince(before)).toEqual([]);
+        // Once the server shows it gone, the replacement goes ahead there.
+        fake.remote.objects[api.appName] = undefined;
+        fake.remote.objects[api.serviceId] = undefined;
+        fake.remote.services.length = 0;
+        const replaced = yield* deploy(stack, remote());
+        expect(replaced.applicationId).not.toBe("app1");
+        expect(replaced).toMatchObject({ serverId: SERVER, nodeId: NODE });
+        expect(writesSince(before)).toEqual([
+          "application.create",
+          "application.update",
+          "application.update",
+          "upload",
+        ]);
+      }),
+  );
+
+  test.provider("replaces nothing on a server that now runs another node", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, remote());
+      fake.rows.delete("app1");
+      setNodes("new-manager");
+      const before = fake.writes().length;
+      const count = fake.placements.length;
+      expect(yield* Effect.flip(deploy(stack, remote()))).toMatchObject({
+        _tag: "Dokploy.ServiceReplacementUnproven",
+        nodeId: NODE,
+      });
+      expect(writesSince(before)).toEqual([]);
+      expect(placedOn(count)).not.toContain(`${SERVER}/new-manager`);
+    }),
+  );
+
+  test.provider(
+    "resumes a replacement only once the replaced service is shown gone there",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* deploy(stack, remote());
+        fake.rows.delete("app1");
+        // The replacement's create answer is lost; state records its intent.
+        yield* Effect.flip(createLost(deploy(stack, remote())));
+        expect((yield* recorded(stack))!.status).toBe("replacing");
+        const [made] = [...fake.rows.keys()];
+        const before = fake.writes().length;
+        // The resumed replacement admits nothing new, and the server cannot be read.
+        fake.remote.up = false;
+        expect(yield* Effect.flip(deploy(stack, remote()))).toMatchObject({
+          _tag: "Dokploy.ServiceReplacementUnproven",
+          applicationId: "app1",
+        });
+        expect(writesSince(before)).toEqual([]);
+        fake.remote.up = true;
+        const replaced = yield* deploy(stack, remote());
+        // The row the lost create made, found by its token: no second create.
+        expect(replaced.applicationId).toBe(made);
+        expect(fake.rows.size).toBe(1);
+        expect(writesSince(before)).toEqual(["application.update", "application.update", "upload"]);
+      }),
+  );
+
   test.provider("changes nothing in an application moved to another server", (stack) =>
     Effect.gen(function* () {
       fresh();
@@ -1457,6 +1544,38 @@ describe("an interrupted Service replacement", () => {
       expect(error).toMatchObject({ _tag: "Dokploy.TargetMismatch", part: "organizationId" });
       expect(fake.writes()).toEqual([]);
     }),
+  );
+
+  it.live(
+    "is admitted only once the replaced generation's service is shown gone on its server",
+    () =>
+      Effect.gen(function* () {
+        fresh();
+        const previous = {
+          target: stamp,
+          environmentId: "e1",
+          applicationId: "app1",
+          appName: "api-k2m9xq",
+          serverId: SERVER,
+          nodeId: NODE,
+        };
+        const read = timed(
+          hooks((provider) =>
+            provider.read({ id: "Api", fqn: "Api", output: undefined, previous }),
+          ),
+        );
+        // The server cannot be read: that is no proof the service is gone.
+        fake.remote.up = false;
+        expect(yield* Effect.flip(read)).toMatchObject({
+          _tag: "Dokploy.ServiceReplacementUnproven",
+          applicationId: "app1",
+          serverId: SERVER,
+          nodeId: NODE,
+        });
+        fake.remote.up = true;
+        expect(yield* read).toBeUndefined();
+        expect(fake.writes()).toEqual([]);
+      }),
   );
 });
 

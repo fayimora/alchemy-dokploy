@@ -177,6 +177,57 @@ export class ServiceDeleteUnconfirmed extends Data.TaggedError("Dokploy.ServiceD
 }
 
 /**
+ * The application of a Service generation on a remote server is gone, but
+ * its Swarm service was not shown gone from that server on the recorded
+ * node, so no replacement was created or uploaded: a second copy would
+ * run beside it. Dokploy deletes the row before it removes the service
+ * over SSH, and goes on when that fails.
+ */
+export class ServiceReplacementUnproven extends Data.TaggedError(
+  "Dokploy.ServiceReplacementUnproven",
+)<{
+  readonly applicationId: string;
+  readonly appName: string;
+  readonly serverId: string;
+  /** `undefined` when state recorded no node, so none can be read. */
+  readonly nodeId: string | undefined;
+}> {
+  override get message() {
+    const node =
+      this.nodeId === undefined
+        ? "state recorded no Swarm node for it, so no read there can be tied to the machine that ran it"
+        : `its Docker, read on Swarm node ${this.nodeId}, did not show the service ${this.appName} gone within 30 seconds`;
+    return `Dokploy application ${this.applicationId} of this Service is gone, but its Swarm service may still run on server ${this.serverId}: ${node}. Dokploy deletes the row before it removes the service over SSH, and goes on when that fails. Nothing was created or uploaded, so no second copy runs beside it. Check that Dokploy can reach the server, then deploy again. If the service still runs there, check \`docker info --format '{{.Swarm.NodeID}}'\` and the service's dokploy.application.id label before you remove it by hand.`;
+  }
+}
+
+/**
+ * Fail with {@link ServiceReplacementUnproven} unless the Swarm service of
+ * a generation whose application row is gone is shown gone from its server
+ * on the recorded node, waiting up to 30 seconds as {@link awaitServiceGone}
+ * does. A generation on the Dokploy host, or one that never recorded an
+ * application, has nothing to show.
+ */
+export const replacedGone = Effect.fn(function* (previous: {
+  readonly applicationId?: string;
+  readonly appName?: string;
+  readonly serverId?: string;
+  readonly nodeId?: string;
+  readonly serviceId?: string;
+}) {
+  const { applicationId, appName, serverId, nodeId } = previous;
+  if (serverId === undefined || applicationId === undefined || appName === undefined) return;
+  const unproven = new ServiceReplacementUnproven({ applicationId, appName, serverId, nodeId });
+  if (nodeId === undefined) return yield* unproven;
+  yield* awaitServiceGone(
+    { applicationId, appName, serviceId: previous.serviceId },
+    DockerApi.onServer(serverId, nodeId) as ServerPlacement,
+  ).pipe(
+    Effect.catchTag("Dokploy.ApplicationServiceRemovalUnconfirmed", () => Effect.fail(unproven)),
+  );
+});
+
+/**
  * What state holds from right before `application.create` is sent until
  * the row carries the Service's marker: the random token the create puts
  * in the row's name, the environment it was sent to and the name base of

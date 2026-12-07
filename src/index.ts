@@ -180,6 +180,7 @@ export {
   ServiceOwnedElsewhere,
   ServiceOwnershipAmbiguous,
   ServiceOwnershipChanged,
+  ServiceReplacementUnproven,
   ServiceUnsupported,
 } from "./internal/ServiceApplication.ts";
 export {
