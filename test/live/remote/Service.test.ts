@@ -69,7 +69,7 @@ const resolved = (
   );
 
 test.provider(
-  "serves a Service on the server through its Traefik, sends nothing unchanged, uploads a change once, refuses a move and proves it gone",
+  "serves a Service on the server through its Traefik, sends nothing unchanged, uploads a change once and nothing after it, refuses a move and proves it gone",
   (stack) =>
     Effect.gen(function* () {
       const { remote, placement } = yield* guardRemote;
@@ -160,6 +160,24 @@ test.provider(
         expect(after).toEqual([{ id: expect.any(String), bundle: next.bundleHash }]);
         expect(after[0]!.id).not.toBe(before[0]!.id);
         yield* waitFor(host, `version:b-${suffix}`, REMOTE_TRAEFIK);
+        // Each verified rollout's image is recorded where it ran.
+        expect(JSON.parse(readFileSync(opened.path, "utf8")).images).toEqual(
+          [api, next].map((out) => ({
+            applicationId,
+            serverId: remote.serverId,
+            nodeId: remote.nodeId,
+            bundle: out.bundleHash,
+            id: out.imageId,
+            tag: `${api.appName}:latest`,
+          })),
+        );
+
+        // Unchanged after the update: no upload, no deploy, no new container.
+        const unchanged = yield* tracked(stack.deploy(declaration(remote.serverId)));
+        expect(unchanged.sent).toEqual({ uploads: 0, deploys: 0 });
+        expect(unchanged.result.api).toEqual(next);
+        expect((yield* DeploymentApi.all(applicationId)).length).toBe(rows + 1);
+        expect(yield* running(api.appName, placement)).toEqual(after);
 
         // A changed serverId fails the plan.
         expect(yield* failure(stack.plan(declaration("alchemy-test-other-server")))).toMatchObject({
