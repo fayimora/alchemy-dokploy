@@ -316,7 +316,8 @@ export class NetworkReadUnframed extends Data.TaggedError("Dokploy.NetworkReadUn
  * - `present`: the server's Docker has a network by the name.
  * - `unproven`: the server's networks could not be listed between two
  *   reads of the recorded node, or the server cannot be read at all:
- *   Dokploy marks it inactive, or its Swarm is not the recorded node.
+ *   Dokploy marks it inactive, its Swarm is not the recorded node, or its
+ *   Swarm cannot be read, as when Dokploy cannot reach it.
  * - `server-gone`: Dokploy has no server by the recorded id.
  */
 export class NetworkRemovalUnconfirmed extends Data.TaggedError(
@@ -333,7 +334,7 @@ export class NetworkRemovalUnconfirmed extends Data.TaggedError(
     const node = this.nodeId === undefined ? "" : ` (Swarm node ${this.nodeId})`;
     const why = {
       present: `Docker on server ${this.serverId}${node} still has a network named ${this.networkName}`,
-      unproven: `the Docker networks of server ${this.serverId}${node} could not be listed between two reads of that node, or Dokploy cannot use the server now, as while it marks it inactive`,
+      unproven: `the Docker networks of server ${this.serverId}${node} could not be listed between two reads of that node, or Dokploy cannot use or reach the server now, as while it marks it inactive`,
       "server-gone": `Dokploy has no server ${this.serverId} any more, as after the server was removed, so its Docker cannot be read`,
     }[this.reason];
     const lastResort = `as a last resort, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this network, where <resource> is its path as \`alchemy state ls <stack>/<stage>\` lists it; it changes state only and proves nothing was cleaned up.`;
@@ -579,13 +580,14 @@ const showGone = Effect.fn(function* (name: string, where: Where, lostCreate = f
       reason,
       ...(lostCreate ? { lostCreate } : {}),
     });
+  // Only Dokploy's answer that it has no server by the id shows it gone. A
+  // server it marks inactive, whose Swarm is not the recorded node, or that
+  // cannot be read, as when Dokploy cannot reach it, cannot show the
+  // network gone.
   const placement = yield* serverPlacement(serverId, nodeId).pipe(
-    Effect.catchTags({
-      "Dokploy.ServerNotFound": () => Effect.fail(unconfirmed("server-gone")),
-      // A server Dokploy marks inactive, or whose Swarm is not the recorded
-      // node, cannot show the network gone.
-      "Dokploy.WorkloadServerUnusable": () => Effect.fail(unconfirmed("unproven")),
-    }),
+    Effect.mapError((error) =>
+      unconfirmed(error._tag === "Dokploy.ServerNotFound" ? "server-gone" : "unproven"),
+    ),
   );
   // The network is bridge or overlay, which the listing names whenever no
   // row holds it, so a name it does not name is not this network.

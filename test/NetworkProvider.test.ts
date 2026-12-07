@@ -1886,7 +1886,15 @@ describe("Network on a remote server, its checks", () => {
         reason: "unproven",
       });
       expect((yield* recorded(stack))!.attr).toMatchObject({ dockerId: network.dockerId });
+      // Dokploy cannot reach the server, so its Swarm cannot be read at all.
       server.nodes = ["node-1"];
+      server.up = false;
+      expect(yield* timed(destroyFailure(stack))).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        reason: "unproven",
+      });
+      server.up = true;
+      expect((yield* recorded(stack))!.attr).toMatchObject({ dockerId: network.dockerId });
       fake.dockerOf(SERVER).delete(network.name);
       yield* stack.destroy();
       expect(yield* recorded(stack)).toBeUndefined();
