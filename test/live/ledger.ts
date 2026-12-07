@@ -29,6 +29,7 @@ import * as BackupApi from "../../src/api/backup.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
+import * as DestinationApi from "../../src/api/destination.ts";
 import * as DockerApi from "../../src/api/docker.ts";
 import { mutation, query, type SdkFailure } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
@@ -143,6 +144,12 @@ export interface LedgerCompose {
   readonly volumes?: ReadonlyArray<string>;
   /** The value of {@link VOLUME_RUN_LABEL} on each of `volumes`. */
   readonly run?: string;
+  /**
+   * The volume backups the fixture made of the Compose, recorded as each
+   * create answered, before the row was enabled. Each is disabled, shown
+   * disabled, deleted and shown gone before the Compose is removed.
+   */
+  readonly volumeBackupIds?: ReadonlyArray<string>;
 }
 
 /**
@@ -394,6 +401,8 @@ export interface FixtureLedger {
   readonly noteVolumeUser: (databaseId: string, serviceId: string) => void;
   /** Drop the database's permission to remove its volume, and record that a remove is sent. */
   readonly consumeVolume: (databaseId: string) => void;
+  /** Record a volume backup the fixture made of the Compose, which the cleanup removes before it. */
+  readonly noteComposeVolumeBackup: (composeId: string, volumeBackupId: string) => void;
 }
 
 /** Replace the file at `path` with `text`, mode 0600, so a kill leaves the old file or the new one. */
@@ -470,6 +479,17 @@ export const createLedger = (
     },
     consumeVolume: (databaseId) => {
       ledger = { ...ledger, databases: withVolumeConsumed(ledger.databases, databaseId) };
+      write();
+    },
+    noteComposeVolumeBackup: (composeId, volumeBackupId) => {
+      ledger = {
+        ...ledger,
+        composes: ledger.composes.map((entry) =>
+          entry.composeId !== composeId || entry.volumeBackupIds?.includes(volumeBackupId) === true
+            ? entry
+            : { ...entry, volumeBackupIds: [...(entry.volumeBackupIds ?? []), volumeBackupId] },
+        ),
+      };
       write();
     },
     add: (entries) => {
@@ -565,6 +585,7 @@ const LedgerFile = Schema.Struct({
         nodeId: Schema.optional(Schema.String),
         volumes: Schema.optional(Schema.Array(Schema.String)),
         run: Schema.optional(Schema.String),
+        volumeBackupIds: Schema.optional(Schema.Array(Schema.String)),
       }),
     ),
   ),
@@ -2259,6 +2280,117 @@ const removeCompose = <E, R>(
   });
 
 /**
+ * A volume backup the ledger records for a test Compose could not be shown
+ * disabled and then gone, or the Compose still has one the ledger does
+ * not record. Dokploy's delete of the Compose, or of the destination,
+ * would take the row and leave an enabled one's job running, so neither
+ * was removed and the ledger is kept.
+ */
+export class VolumeBackupLeft extends Data.TaggedError("VolumeBackupLeft")<{
+  readonly composeId: string;
+  readonly volumeBackupIds: ReadonlyArray<string>;
+  readonly reason: string;
+}> {
+  override get message() {
+    return `The test Compose ${this.composeId} still has the volume backups ${this.volumeBackupIds.join(", ")}, which ${this.reason}, so the Compose and any destination the fixture made were kept, with the ledger. Disable and delete them by hand, or check whose they are.`;
+  }
+}
+
+/** The volume backup `volumeBackupId`, or `undefined` once a read shows it gone. */
+const volumeBackupOrNone = (volumeBackupId: string) =>
+  VolumeBackupApi.one(volumeBackupId).pipe(
+    Effect.map((row): VolumeBackupApi.VolumeBackupRow | undefined => row),
+    Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.undefined),
+  );
+
+/**
+ * Remove each volume backup `entry` records, as the provider's destroy
+ * does: Dokploy's delete leaves an enabled row's job running. The row is
+ * written disabled, also when it reads disabled already, then must read
+ * disabled; it is deleted, then must read gone, since a delete's answer
+ * does not show the row went. A row that reads another Compose is left.
+ * Anything else fails with {@link VolumeBackupLeft}. A read that fails
+ * fails this too, so nothing is deleted on a guess.
+ */
+const removeComposeVolumeBackups = (entry: LedgerCompose) =>
+  Effect.forEach(
+    entry.volumeBackupIds ?? [],
+    (volumeBackupId) =>
+      Effect.gen(function* () {
+        const left = (reason: string) =>
+          Effect.fail(
+            new VolumeBackupLeft({
+              composeId: entry.composeId,
+              volumeBackupIds: [volumeBackupId],
+              reason,
+            }),
+          );
+        const found = yield* volumeBackupOrNone(volumeBackupId);
+        if (found === undefined) return;
+        if (found.composeId !== entry.composeId) return yield* left("now reads another service");
+        // A disable whose answer was lost may have saved the row, so only the read decides.
+        yield* Effect.ignore(
+          VolumeBackupApi.update(volumeBackupId, {
+            name: found.name,
+            volumeName: found.volumeName,
+            prefix: found.prefix,
+            serviceName: found.serviceName ?? "",
+            cronExpression: found.cronExpression,
+            destinationId: found.destinationId,
+            enabled: false,
+          }),
+        );
+        const disabled = yield* volumeBackupOrNone(volumeBackupId);
+        if (disabled === undefined) return;
+        if (disabled.enabled !== false) return yield* left("still reads enabled after its disable");
+        if (disabled.composeId !== entry.composeId) return yield* left("now reads another service");
+        yield* Effect.ignore(VolumeBackupApi.remove(volumeBackupId));
+        if ((yield* volumeBackupOrNone(volumeBackupId)) !== undefined) {
+          return yield* left("still reads after its delete");
+        }
+      }),
+    { discard: true },
+  );
+
+/**
+ * Remove the volume backups each Compose in the ledger at `path` records,
+ * as {@link removeComposeVolumeBackups} does, then fail with
+ * {@link VolumeBackupLeft} while a Compose still has any, the ones the
+ * ledger does not record included, which are left alone. A step that
+ * fails does not stop the others.
+ */
+const clearLedgerVolumeBackups = (path: string) =>
+  Effect.gen(function* () {
+    const ledger = yield* readLedger(path);
+    const results = yield* Effect.forEach(ledger.composes, (entry) =>
+      Effect.result(
+        Effect.gen(function* () {
+          yield* removeComposeVolumeBackups(entry);
+          const remaining = yield* ComposeApi.volumeBackupIds(entry.composeId).pipe(
+            Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.succeed([] as Array<string>)),
+          );
+          if (remaining.length > 0) {
+            return yield* new VolumeBackupLeft({
+              composeId: entry.composeId,
+              volumeBackupIds: remaining,
+              reason: "the ledger does not record",
+            });
+          }
+        }),
+      ),
+    );
+    const failures = results.flatMap((result) =>
+      result._tag === "Failure" ? [result.failure] : [],
+    );
+    if (failures.length > 0) {
+      return yield* new LedgerCleanupFailed({
+        path,
+        cause: failures.map(describeFailure).join("; "),
+      });
+    }
+  });
+
+/**
  * Remove a Compose the ledger at `path` lists, as {@link removeCompose}
  * does with the domains `owned` names, only while its row, if it has one,
  * is still in the environment it was recorded in, in a test project, on
@@ -2441,6 +2573,7 @@ const describeFailure = (error: unknown) =>
   error instanceof VolumePermissionDuplicated ||
   error instanceof VolumeStillUsed ||
   error instanceof DependentsRemain ||
+  error instanceof VolumeBackupLeft ||
   error instanceof VolumeLeft ||
   error instanceof WitnessRemoveRefused ||
   (error instanceof VolumeOwnerUnrecorded && error.removeSent === true) ||
@@ -2554,8 +2687,12 @@ export const cleanLedgerFor = (
           );
         }
         const owned = ownedDomains(ledger.composeDomains, entry.composeId);
+        // Its volume backups go first, whatever becomes of the Compose.
         return Effect.result(
-          Effect.flatMap(placement, (placed) => removeListedCompose(path, entry, placed, owned)),
+          Effect.andThen(
+            removeComposeVolumeBackups(entry),
+            Effect.flatMap(placement, (placed) => removeListedCompose(path, entry, placed, owned)),
+          ),
         );
       })),
     ];
@@ -2585,6 +2722,68 @@ export const cleanLedgerFor = (
         : new LedgerCleanupFailed({ path, cause: describeFailure(error) }),
     ),
   );
+
+/**
+ * Destinations a fixture made could not be shown deleted. The ledger was
+ * kept, and nothing it lists was removed.
+ */
+export class DestinationsLeft extends Data.TaggedError("DestinationsLeft")<{
+  readonly path: string;
+  /** Each destination's id, with what showed it left. */
+  readonly destinations: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `The test destinations ${this.destinations.join(", ")} could not be shown deleted, so the fixture ledger ${this.path} is kept and nothing it lists was removed. Delete them by hand; the next live run cleans the ledger up.`;
+  }
+}
+
+/**
+ * Delete each of `destinationIds` and show it gone, since a delete's
+ * answer does not show the row went. A delete or a read that fails, or a
+ * destination still there, fails with {@link DestinationsLeft}, naming
+ * each, after the others were tried.
+ */
+const removeDestinations = (path: string, destinationIds: Iterable<string>) =>
+  Effect.gen(function* () {
+    const kept: Array<string> = [];
+    for (const id of destinationIds) {
+      const reason = yield* DestinationApi.remove(id).pipe(
+        Effect.catchTag("Dokploy.DestinationNotFound", () => Effect.void),
+        Effect.andThen(DestinationApi.one(id)),
+        Effect.as("still there after its delete"),
+        Effect.catchTag("Dokploy.DestinationNotFound", () => Effect.undefined),
+        Effect.catch((error) => Effect.succeed(tagOf(error))),
+      );
+      if (reason !== undefined) kept.push(`${id} (${reason})`);
+    }
+    if (kept.length > 0) return yield* new DestinationsLeft({ path, destinations: kept });
+  });
+
+/**
+ * Clean up the ledger at `path` of a fixture that also made the
+ * destinations `destinationIds` outside its stack. Dokploy's destination
+ * delete takes the destination's volume backups with it and leaves their
+ * jobs running, so first the volume backups each Compose records go, and
+ * no other may be left on one ({@link clearLedgerVolumeBackups}); then the
+ * destinations go, each shown gone; then the ledger is cleaned up as
+ * {@link cleanLedgerFor} does. A step that fails stops the ones after it,
+ * and the ledger is kept.
+ */
+export const cleanLedgerAndDestinationsFor = (
+  path: string,
+  target: LedgerTarget,
+  destinationIds: Iterable<string>,
+  remote: RemoteLookup = NO_REMOTE,
+) =>
+  Effect.gen(function* () {
+    const ledger = yield* readLedger(path);
+    if (!sameTarget(ledger.target, target)) {
+      return yield* new LedgerCleanupFailed({ path, cause: "AnotherTarget" });
+    }
+    yield* clearLedgerVolumeBackups(path);
+    yield* removeDestinations(path, destinationIds);
+    return yield* cleanLedgerFor(path, target, remote);
+  });
 
 /**
  * Clean up every ledger in `dir` written for `target` (see
@@ -2773,6 +2972,26 @@ export const recordComposeCreate = async (
       },
     ],
   });
+};
+
+/**
+ * Record in `open` the volume backup a `volumeBackups.create` answer made
+ * of a Compose `open` lists, against that Compose, before the answer
+ * reaches the provider and so before the row is enabled: the provider
+ * creates it disabled. Its cleanup then disables and deletes the volume
+ * backup before the Compose's removal; one it does not record keeps the
+ * Compose. Any other request is ignored.
+ */
+export const recordVolumeBackupCreate = async (
+  open: FixtureLedger,
+  procedure: string,
+  response: Response,
+) => {
+  if (procedure !== "volumeBackups.create" || !response.ok) return;
+  const row = (await response.clone().json()) as Record<string, unknown>;
+  const { composeId, volumeBackupId } = row;
+  if (typeof composeId !== "string" || typeof volumeBackupId !== "string") return;
+  open.noteComposeVolumeBackup(composeId, volumeBackupId);
 };
 
 /**

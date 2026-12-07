@@ -34,6 +34,7 @@ import {
   TestTargetRefused,
 } from "../guard.ts";
 import {
+  cleanLedgerAndDestinationsFor,
   cleanLedgerFor,
   cleanLedgersIn,
   createLedger,
@@ -373,6 +374,17 @@ export const cleanLedger = (path: string) =>
   Effect.gen(function* () {
     const target = yield* currentTarget;
     return yield* cleanLedgerFor(path, target, yield* remoteLookup);
+  });
+
+/**
+ * Clean up the ledger at `path` of a fixture that also made the
+ * destinations `destinationIds` (see `cleanLedgerAndDestinationsFor` in
+ * `ledger.ts`).
+ */
+export const cleanLedgerAndDestinations = (path: string, destinationIds: Iterable<string>) =>
+  Effect.gen(function* () {
+    const target = yield* currentTarget;
+    return yield* cleanLedgerAndDestinationsFor(path, target, destinationIds, yield* remoteLookup);
   });
 
 /**

@@ -20,6 +20,7 @@ import { pgRow } from "./fakePostgres.ts";
 import { blankRow } from "./fakeService.ts";
 import { REMOTE_VOLUME_WITNESS, REMOTE_WITNESS_LABEL, TestTargetRefused } from "./guard.ts";
 import {
+  cleanLedgerAndDestinationsFor,
   cleanLedgerFor,
   cleanLedgersIn,
   createLedger,
@@ -33,6 +34,7 @@ import {
   recordRemove,
   recordComposeCreate,
   recordUpload,
+  recordVolumeBackupCreate,
   removeTestDatabase,
   withheldRemove,
   removedDatabase,
@@ -194,6 +196,36 @@ const certificate = (
   certificateData,
 });
 
+/** A volume backup of the Compose `composeId`'s volume `data`, enabled. */
+const volumeBackupRow = (volumeBackupId: string, composeId: string) => ({
+  volumeBackupId,
+  name: "alchemy:marker",
+  volumeName: `${COMPOSE_NAME}_data`,
+  prefix: "prefix-1",
+  serviceType: "compose",
+  appName: `volumeBackup-${volumeBackupId}`,
+  serviceName: "web",
+  turnOff: false,
+  cronExpression: "0 3 * * *",
+  keepLatestCount: null,
+  enabled: true as boolean | null,
+  applicationId: null,
+  postgresId: null,
+  mysqlId: null,
+  mariadbId: null,
+  mongoId: null,
+  redisId: null,
+  libsqlId: null,
+  composeId,
+  destinationId: "dest-1",
+});
+
+/** A destination row of id `destinationId`. */
+const destinationRow = (destinationId: string) => ({
+  ...(fixtureReply("backups/destination/destination.one").body as Record<string, unknown>),
+  destinationId,
+});
+
 const fakeInstance = () => {
   const state = {
     rows: new Map<string, Record<string, unknown>>([
@@ -269,6 +301,16 @@ const fakeInstance = () => {
     filterFails: false,
     /** Whether a server's volume listing shows the witness volume, as one that answered does. */
     witness: true,
+    /** Volume backup rows, by id, as `volumeBackups.one` reads them; each Compose lists its own. */
+    volumeBackupRows: new Map<string, ReturnType<typeof volumeBackupRow>>(),
+    /** Whether `volumeBackups.update` answers without saving the row. */
+    disableIgnored: false,
+    /** Whether `volumeBackups.delete` answers without deleting the row. */
+    deleteIgnored: false,
+    /** Destination rows, by id. */
+    destinations: new Map<string, Record<string, unknown>>(),
+    /** How `destination.remove` answers: deleting, answering without deleting, or failing. */
+    destinationRemove: "deletes" as "deletes" | "ignored" | "fails",
     /** The rows a Compose's delete would take with it, by kind and the Compose's id. */
     composeDependents: {
       schedules: new Map<string, Array<string>>(),
@@ -346,8 +388,23 @@ const fakeInstance = () => {
         [
           ...(state.volumeBackups.get(id) ?? []),
           ...(state.composeDependents.volumeBackups.get(id) ?? []),
+          ...[...state.volumeBackupRows.values()]
+            .filter((row) => row.composeId === id)
+            .map((row) => row.volumeBackupId),
         ].map((volumeBackupId) => ({ volumeBackupId })),
       );
+    },
+    "volumeBackups.one": (_body, url) => {
+      const row = state.volumeBackupRows.get(url.searchParams.get("volumeBackupId") ?? "");
+      return row === undefined
+        ? refusal("volumeBackups.one", 404, "Volume backup not found")
+        : ok(structuredClone(row));
+    },
+    "volumeBackups.update": (body) => {
+      const row = state.volumeBackupRows.get(body.volumeBackupId);
+      if (row === undefined) return refusal("volumeBackups.update", 404, "Volume backup not found");
+      if (!state.disableIgnored) row.enabled = body.enabled;
+      return ok(structuredClone(row));
     },
     "volumeBackups.delete": (body) => {
       for (const [id, list] of state.volumeBackups) {
@@ -356,7 +413,26 @@ const fakeInstance = () => {
           list.filter((item) => item !== body.volumeBackupId),
         );
       }
+      if (!state.deleteIgnored) state.volumeBackupRows.delete(body.volumeBackupId);
       return ok({});
+    },
+    "destination.one": (_body, url) => {
+      const row = state.destinations.get(url.searchParams.get("destinationId") ?? "");
+      return row === undefined
+        ? refusal("destination.one", 404, "Destination not found")
+        : ok(structuredClone(row));
+    },
+    "destination.remove": (body) => {
+      if (state.destinationRemove === "fails") {
+        return {
+          status: 500,
+          body: { message: "connect ECONNRESET", code: "INTERNAL_SERVER_ERROR" },
+        };
+      }
+      const row = state.destinations.get(body.destinationId);
+      if (row === undefined) return refusal("destination.remove", 404, "Destination not found");
+      if (state.destinationRemove === "deletes") state.destinations.delete(body.destinationId);
+      return ok(row);
     },
     "backup.remove": (body) => {
       for (const row of state.databases.values()) {
@@ -1699,6 +1775,218 @@ describe("the cleanup of a recorded Compose", () => {
       yield* run(fake, cleanLedgerFor(path, target, remote));
       expect(fake.count("compose.delete")).toBe(1);
       expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  /**
+   * A ledger of `entry(SERVER)` in a fresh folder, with each of
+   * `volumeBackupIds` recorded as its create answered, and the fake's row
+   * of `c1` with those volume backups, enabled.
+   */
+  const withVolumeBackups = (
+    fake: ReturnType<typeof fakeInstance>,
+    volumeBackupIds: ReadonlyArray<string>,
+  ) =>
+    Effect.gen(function* () {
+      fake.state.composes.set(
+        "c1",
+        composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER }),
+      );
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "sweep-1", target);
+      ledger.add({ composes: [entry(SERVER)] });
+      for (const id of volumeBackupIds) {
+        const row = volumeBackupRow(id, "c1");
+        fake.state.volumeBackupRows.set(id, row);
+        yield* Effect.promise(() =>
+          recordVolumeBackupCreate(ledger, "volumeBackups.create", Response.json(row)),
+        );
+      }
+      return { dir, path: ledger.path };
+    });
+  /** The procedures `fake` was sent, in order, of those `kept` names. */
+  const sentOf = (fake: ReturnType<typeof fakeInstance>, kept: ReadonlyArray<string>) =>
+    fake.sent.map((call) => call.procedure).filter((procedure) => kept.includes(procedure));
+  const JOB_STEPS = [
+    "volumeBackups.one",
+    "volumeBackups.update",
+    "volumeBackups.delete",
+    "destination.remove",
+    "compose.delete",
+  ];
+
+  it.live("records a volume backup against its Compose only as a create of one answers", () =>
+    Effect.gen(function* () {
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "sweep-1", target);
+      ledger.add({ composes: [entry(SERVER)] });
+      const row = volumeBackupRow("vb1", "c1");
+      yield* Effect.promise(async () => {
+        await recordVolumeBackupCreate(ledger, "volumeBackups.update", Response.json(row));
+        await recordVolumeBackupCreate(
+          ledger,
+          "volumeBackups.create",
+          Response.json(volumeBackupRow("vb9", "c9")),
+        );
+        await recordVolumeBackupCreate(
+          ledger,
+          "volumeBackups.create",
+          Response.json({ message: "no" }, { status: 400 }),
+        );
+      });
+      expect(JSON.parse(readFileSync(ledger.path, "utf8")).composes[0].volumeBackupIds).toBe(
+        undefined,
+      );
+      yield* Effect.promise(() =>
+        recordVolumeBackupCreate(ledger, "volumeBackups.create", Response.json(row)),
+      );
+      yield* Effect.promise(() =>
+        recordVolumeBackupCreate(ledger, "volumeBackups.create", Response.json(row)),
+      );
+      expect(JSON.parse(readFileSync(ledger.path, "utf8")).composes[0].volumeBackupIds).toEqual([
+        "vb1",
+      ]);
+    }),
+  );
+
+  it.live(
+    "disables a recorded volume backup, reads it disabled, deletes it and reads it gone before deleting its Compose",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        const { dir, path } = yield* withVolumeBackups(fake, ["vb1"]);
+        yield* run(fake, cleanLedgerFor(path, target, remote));
+        expect(sentOf(fake, JOB_STEPS)).toEqual([
+          "volumeBackups.one",
+          "volumeBackups.update",
+          "volumeBackups.one",
+          "volumeBackups.delete",
+          "volumeBackups.one",
+          "compose.delete",
+        ]);
+        expect(fake.bodies("volumeBackups.update")).toMatchObject([
+          { volumeBackupId: "vb1", enabled: false },
+        ]);
+        expect(fake.state.volumeBackupRows.size).toBe(0);
+        expect(readdirSync(dir)).toEqual([]);
+      }),
+  );
+
+  it.live(
+    "keeps a Compose whose recorded volume backup still reads enabled after its disable",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        fake.state.disableIgnored = true;
+        const { dir, path } = yield* withVolumeBackups(fake, ["vb1"]);
+        const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+        expect(String((error as Error).message)).toContain("still reads enabled after its disable");
+        expect(fake.count("volumeBackups.delete")).toBe(0);
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+      }),
+  );
+
+  it.live(
+    "keeps a Compose whose recorded volume backup still reads after a delete it answered",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        fake.state.deleteIgnored = true;
+        const { dir, path } = yield* withVolumeBackups(fake, ["vb1"]);
+        const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+        expect(String((error as Error).message)).toContain("still reads after its delete");
+        expect(fake.state.volumeBackupRows.get("vb1")?.enabled).toBe(false);
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+      }),
+  );
+
+  it.live(
+    "leaves alone a volume backup the ledger does not record, or that reads another Compose",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        const { dir, path } = yield* withVolumeBackups(fake, ["vb1"]);
+        // Recorded, but the row now reads another Compose.
+        fake.state.volumeBackupRows.get("vb1")!.composeId = "c2";
+        // Made in the dashboard on the fixture's Compose.
+        fake.state.volumeBackupRows.set("foreign", volumeBackupRow("foreign", "c1"));
+        const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+        expect(String((error as Error).message)).toContain("now reads another service");
+        expect(fake.count("volumeBackups.update")).toBe(0);
+        expect(fake.count("volumeBackups.delete")).toBe(0);
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(fake.state.volumeBackupRows.get("foreign")?.enabled).toBe(true);
+        expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+      }),
+  );
+
+  it.live("removes the recorded volume backups, then the destinations, then the Compose", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      fake.state.destinations.set("dest-1", destinationRow("dest-1"));
+      const { dir, path } = yield* withVolumeBackups(fake, ["vb1"]);
+      yield* run(fake, cleanLedgerAndDestinationsFor(path, target, ["dest-1"], remote));
+      expect(sentOf(fake, JOB_STEPS)).toEqual([
+        "volumeBackups.one",
+        "volumeBackups.update",
+        "volumeBackups.one",
+        "volumeBackups.delete",
+        "volumeBackups.one",
+        "destination.remove",
+        // The ledger cleanup reads the volume backup again, gone.
+        "volumeBackups.one",
+        "compose.delete",
+      ]);
+      expect(fake.count("destination.one")).toBe(1);
+      expect(fake.state.destinations.size).toBe(0);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live(
+    "keeps the destinations, the Compose and the ledger while a volume backup the ledger does not record is left",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        fake.state.destinations.set("dest-1", destinationRow("dest-1"));
+        const { dir, path } = yield* withVolumeBackups(fake, ["vb1"]);
+        fake.state.volumeBackupRows.set("foreign", volumeBackupRow("foreign", "c1"));
+        const error = yield* Effect.flip(
+          run(fake, cleanLedgerAndDestinationsFor(path, target, ["dest-1"], remote)),
+        );
+        expect(error).toMatchObject({ _tag: "LedgerCleanupFailed" });
+        expect(String((error as Error).message)).toContain("foreign");
+        // Its own went; the other is left alone.
+        expect([...fake.state.volumeBackupRows.keys()]).toEqual(["foreign"]);
+        expect(fake.state.volumeBackupRows.get("foreign")?.enabled).toBe(true);
+        expect(fake.count("destination.remove")).toBe(0);
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+      }),
+  );
+
+  it.live("keeps the Compose and the ledger when a destination cannot be shown deleted", () =>
+    Effect.gen(function* () {
+      for (const answer of ["fails", "ignored"] as const) {
+        const fake = fakeInstance();
+        fake.state.destinationRemove = answer;
+        fake.state.destinations.set("dest-1", destinationRow("dest-1"));
+        fake.state.destinations.set("dest-2", destinationRow("dest-2"));
+        const { dir, path } = yield* withVolumeBackups(fake, ["vb1"]);
+        const error = yield* Effect.flip(
+          run(fake, cleanLedgerAndDestinationsFor(path, target, ["dest-1", "dest-2"], remote)),
+        );
+        expect(error).toMatchObject({ _tag: "DestinationsLeft", path });
+        const message = String((error as Error).message);
+        expect(message).toContain("dest-1");
+        expect(message).toContain("dest-2");
+        expect(message).toContain(answer === "fails" ? "RequestFailed" : "still there");
+        expect(fake.count("compose.delete")).toBe(0);
+        expect(fake.state.composes.has("c1")).toBe(true);
+        expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
+      }
     }),
   );
 

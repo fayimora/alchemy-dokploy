@@ -11,9 +11,16 @@ import { Compose } from "../../../src/Compose.ts";
 import { Destination } from "../../../src/Destination.ts";
 import { Project } from "../../../src/Project.ts";
 import { runVolumeBackup, VolumeBackup } from "../../../src/VolumeBackup.ts";
-import { cleanLedger, failure, liveTest, openLedger, TEST_PREFIX } from "../helpers.ts";
+import {
+  cleanLedgerAndDestinations,
+  failure,
+  liveTest,
+  openLedger,
+  TEST_PREFIX,
+} from "../helpers.ts";
 import {
   recordComposeCreate,
+  recordVolumeBackupCreate,
   type RemoteServer,
   settleFixture,
   VOLUME_RUN_LABEL,
@@ -94,70 +101,27 @@ const volumeNames = (placement: DockerApi.Placement) =>
       ),
   );
 
-/** What the test leaves outside its stack: destinations, made through the API, and volume backups. */
+/** What the test makes outside its stack: destinations, made through the API. */
 interface Leftovers {
   readonly destinationIds: Set<string>;
-  readonly volumeBackupIds: Set<string>;
 }
-
-/**
- * Disable a volume backup the test made and, once a read shows it
- * disabled, delete it: Dokploy's delete leaves an enabled one's job
- * running. Answers whether a read shows it gone.
- */
-const removeVolumeBackup = (volumeBackupId: string) =>
-  Effect.gen(function* () {
-    const found = yield* VolumeBackupApi.one(volumeBackupId).pipe(
-      Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.undefined),
-    );
-    if (found === undefined) return true;
-    yield* VolumeBackupApi.update(volumeBackupId, {
-      name: found.name,
-      volumeName: found.volumeName,
-      prefix: found.prefix,
-      serviceName: found.serviceName ?? "",
-      cronExpression: found.cronExpression,
-      destinationId: found.destinationId,
-      enabled: false,
-    });
-    if ((yield* VolumeBackupApi.one(volumeBackupId)).enabled !== false) {
-      yield* Effect.logWarning(`left volume backup ${volumeBackupId}: disable not confirmed`);
-      return false;
-    }
-    yield* VolumeBackupApi.remove(volumeBackupId);
-    return true;
-  }).pipe(
-    Effect.tapError((error) =>
-      Effect.logWarning(`left volume backup ${volumeBackupId}: ${error._tag}`),
-    ),
-    Effect.orElseSucceed(() => false),
-  );
-
-/** Remove the volume backups, then, only if all went, the destinations. */
-const removeLeft = (left: Leftovers) =>
-  Effect.gen(function* () {
-    let removed = true;
-    for (const id of left.volumeBackupIds) {
-      if (!(yield* removeVolumeBackup(id))) removed = false;
-    }
-    // Deleting a destination deletes its volume backups without
-    // cancelling their jobs, so it stays while one may be left.
-    for (const id of left.destinationIds) {
-      if (removed) yield* DestinationApi.remove(id).pipe(Effect.ignore);
-      else yield* Effect.logWarning(`left destination ${id}: a volume backup is left`);
-    }
-  });
 
 /**
  * Run `body` with each Compose it creates recorded in a fixture ledger as
  * its create answers, before its first deploy, with the server its row
  * names and that server's node, and its named volume: `<appName>_data`,
  * or for the Compose named `shadow.name`, `shadow.volume`, which its file
- * names. Then destroy the stack inside the same recording, whatever
- * `body` did, and remove what the test made through the API. Only once
- * the destroy succeeded is the ledger cleaned up: it reads each Compose's
- * containers where it was recorded, on the recorded node, and removes a
- * volume only once they are shown gone and while it carries its run label.
+ * names. Each volume backup a create makes of a recorded Compose is
+ * recorded against it as the create answers, before it is enabled. Then
+ * destroy the stack inside the same recording, whatever `body` did. Only
+ * once the destroy succeeded is anything else removed: the recorded volume
+ * backups, each disabled, shown disabled, deleted and shown gone, and no
+ * other left on a recorded Compose; then the destinations the test made
+ * through the API, shown gone; then the ledger is cleaned up, which reads
+ * each Compose's containers where it was recorded, on the recorded node,
+ * and removes a volume only once they are shown gone and while it carries
+ * its run label. A step that fails stops the ones after it, and the ledger
+ * is kept.
  */
 const withLedger = <A, E, R, R2>(
   name: string,
@@ -198,13 +162,17 @@ const withLedger = <A, E, R, R2>(
               await recordComposeCreate(open, response, nodes, { keys: ["data"], run: RUN });
             }
           }
+          await recordVolumeBackupCreate(open, procedure, response);
           return response;
         }),
       );
     const ran = yield* Effect.exit(tracked(body));
     const destroyed = yield* Effect.exit(tracked(destroy));
-    yield* removeLeft(left);
-    return yield* settleFixture(ran, destroyed, cleanLedger(open.path));
+    return yield* settleFixture(
+      ran,
+      destroyed,
+      cleanLedgerAndDestinations(open.path, left.destinationIds),
+    );
   });
 
 /** Create a destination through the API, recorded in `left` once made. */
@@ -235,7 +203,7 @@ test.provider(
     Effect.gen(function* () {
       const { remote, placement } = yield* guardRemote;
       const keys = remoteMinio.minioKeys();
-      const left: Leftovers = { destinationIds: new Set(), volumeBackupIds: new Set() };
+      const left: Leftovers = { destinationIds: new Set() };
       const shadow = {
         name: `${TEST_PREFIX}remote-volume-shadow`,
         volume: undefined as string | undefined,
@@ -311,7 +279,6 @@ test.provider(
           // discard port of its loopback. The run fails and says so.
           const unreachable = yield* createDestination(keys, "http://127.0.0.1:9", left);
           const first = yield* stack.deploy(withBackup(volumeName, unreachable));
-          left.volumeBackupIds.add(first.backup.volumeBackupId);
           expect(first.backup).toMatchObject({
             serverId: remote.serverId,
             nodeId: remote.nodeId,
