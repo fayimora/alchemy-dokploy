@@ -1174,6 +1174,11 @@ export const ScheduleProvider = () =>
         if (listed?.origin !== "created" || listed.projectId !== scheduleId) {
           return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "description" });
         }
+        // A row naming a server of its own is named by that server, which
+        // Dokploy's delete would act on, before any other refusal.
+        if (live.serverId !== null) {
+          return yield* new ScheduleServerOverridden({ scheduleId, serverId: live.serverId });
+        }
         // Nuke has no recorded node to check a server against, so it
         // leaves a schedule listed on one, or whose workload runs on one
         // now, for a destroy from its stack.

@@ -1498,6 +1498,20 @@ describe("Schedule hooks", () => {
       expect(yield* Effect.flip(nuke(local))).toMatchObject({ ...refused, serverId: "srv1" });
       expect(fake.sent.map((call) => call.procedure)).not.toContain("schedule.delete");
       expect(fake.schedules.has("sch1")).toBe(true);
+      // A row on that server naming another as its own is refused naming
+      // the other, where Dokploy's delete would act.
+      fake.servers.get("srv1")!.nodes = ["node-1"];
+      fake.servers.set("srv2", serverHost("node-2"));
+      fake.schedules.get("sch1")!.serverId = "srv2";
+      const overridden = yield* Effect.flip(nuke(listed[0]!));
+      expect(overridden).toMatchObject({
+        _tag: "Dokploy.ScheduleServerOverridden",
+        scheduleId: "sch1",
+        serverId: "srv2",
+      });
+      expect(overridden.message).toContain("srv2");
+      expect(fake.sent.map((call) => call.procedure)).not.toContain("schedule.delete");
+      expect(fake.schedules.has("sch1")).toBe(true);
     }),
   );
 
