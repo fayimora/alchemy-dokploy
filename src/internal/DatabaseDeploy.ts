@@ -219,7 +219,14 @@ export interface ExpectedSpec {
 }
 
 /** One database deploy. */
-export interface DatabaseRolloutInput<E = never, R = never, E3 = never, R3 = never> {
+export interface DatabaseRolloutInput<
+  E = never,
+  R = never,
+  E3 = never,
+  R3 = never,
+  E4 = never,
+  R4 = never,
+> {
   readonly engine: Engine;
   readonly databaseId: string;
   readonly appName: string;
@@ -230,6 +237,11 @@ export interface DatabaseRolloutInput<E = never, R = never, E3 = never, R3 = nev
    * sent it a deploy, so empty reads may show there is no service yet.
    */
   readonly neverDeployed?: boolean;
+  /**
+   * Runs as soon as the reads before the send find the service, before
+   * the service is checked. A failure sends nothing.
+   */
+  readonly found?: (service: Service) => Effect.Effect<void, E4, R4>;
   /**
    * Runs after the last reads and right before the send, with the service
    * read last, `undefined` when it is shown absent: the same read the
@@ -539,8 +551,9 @@ export const unsupportedService = (service: Service): UnsupportedServiceReason |
 /**
  * Deploy the database once and wait for the verdict. Call it inside
  * {@link withDatabaseLock}, after the config writes. The service and its
- * tasks are read once before the send, `admit` checks that service right
- * before the send, and the verdict is judged against it.
+ * tasks are read once before the send, `found` sees the service they
+ * find before any check of it, `admit` checks that service right before
+ * the send, and the verdict is judged against it.
  * The deploy is sent once and never again: a deadline fails with
  * {@link DatabaseDeployTimedOut} and leaves the next run to deploy. A
  * service that can be neither found nor shown absent fails with
@@ -558,13 +571,15 @@ export const databaseRollout = <
   R2,
   E3 = never,
   R3 = never,
+  E4 = never,
+  R4 = never,
 >(
   reads: DatabaseReads<E, R>,
-  input: DatabaseRolloutInput<E2, R2, E3, R3>,
+  input: DatabaseRolloutInput<E2, R2, E3, R3, E4, R4>,
 ): Effect.Effect<
   DatabaseRolloutSucceeded,
-  E | E2 | E3 | DatabaseRolloutFailure | ServiceUnverifiable | DatabaseServiceUnsupported,
-  R | R2 | R3
+  E | E2 | E3 | E4 | DatabaseRolloutFailure | ServiceUnverifiable | DatabaseServiceUnsupported,
+  R | R2 | R3 | R4
 > =>
   Effect.gen(function* () {
     const { engine, databaseId, appName } = input;
@@ -590,6 +605,7 @@ export const databaseRollout = <
       });
     }
     const service = resolved._tag === "Found" ? resolved.service : undefined;
+    if (service !== undefined && input.found !== undefined) yield* input.found(service);
     const refusal = service === undefined ? undefined : unsupportedService(service);
     if (refusal !== undefined) {
       return yield* new DatabaseServiceUnsupported({ engine, databaseId, reason: refusal });

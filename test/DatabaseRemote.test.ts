@@ -734,6 +734,47 @@ const dataSafetyTests = (suite: RemoteHarness) => {
         }),
     );
 
+    // The service found right before the send may be refused, as a stopped
+    // one is, before anything is admitted.
+    test.provider(
+      "records a service found right before the send of a first deploy that refuses it",
+      (stack) =>
+        Effect.gen(function* () {
+          for (const serverId of [SERVER, undefined]) {
+            fresh();
+            const procedure = `${engine}.deploy`;
+            // The stop-first rollback order goes out after the first reads.
+            once(
+              `${engine}.update`,
+              (body, _url, real) => {
+                const answer = real();
+                const row = fake.rows.get(body[idField])!;
+                fake.deploy(row);
+                fake.services.get(row.appName)!.inspect.Spec.Mode.Replicated.Replicas = 0;
+                return answer;
+              },
+              (body) => body.rollbackConfigSwarm !== undefined,
+            );
+            const declaration = declare({ serverId });
+            expect(yield* Effect.flip(timed(stack.deploy(declaration)))).toMatchObject({
+              _tag: "Dokploy.DatabaseServiceUnsupported",
+              reason: "stopped",
+            });
+            expect(fake.count(procedure)).toBe(0);
+            expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+            // The Docker data is restored to before the service.
+            const row = [...fake.rows.values()][0]!;
+            fake.services.delete(row.appName);
+            fake.volumesAt(serverId ?? null).delete(`${row.appName}-data`);
+            expect(yield* Effect.flip(timed(stack.deploy(declaration)))).toMatchObject({
+              _tag: "Dokploy.DatabaseVolumeMissing",
+            });
+            expect(fake.count(procedure)).toBe(0);
+            yield* timed(stack.destroy());
+          }
+        }),
+    );
+
     // On the Dokploy host, empty reads by name show no service only for a
     // database never deployed; whether the refused send made one needs the
     // listing of every service.

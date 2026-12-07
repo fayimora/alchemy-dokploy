@@ -1260,6 +1260,9 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       appName: fresh.appName,
       serviceId: service?.id ?? current.serviceId,
       neverDeployed: book.neverDeployed === true,
+      // A service found was deployed: state records that before the
+      // service is checked, since any check may refuse it.
+      found: () => deployedSeen(fresh),
       // The service read last before the send, which the rollout is then
       // judged against, must be one this provider deploys over. The row,
       // its placement and on a server the node, are read again after those
@@ -1268,7 +1271,6 @@ const converge = Effect.fn(function* <Id extends string, P extends DatabaseProps
       admit: (serviceNow) =>
         Effect.gen(function* () {
           admittedAbsent = serviceNow === undefined;
-          if (serviceNow !== undefined) yield* deployedSeen(fresh);
           yield* checkAdmission(
             engine,
             fresh,
