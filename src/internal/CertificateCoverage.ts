@@ -4,13 +4,20 @@ import { missingApplication } from "../api/application.ts";
 import { query } from "../api/operation.ts";
 import * as References from "./References.ts";
 
-// What the Traefik of the Dokploy server may serve a certificate for, and
-// whether the API key can see all of it. Only ids and hosts are decoded.
+// What each Traefik of the organization may serve a certificate for, and
+// whether the API key can see all of it. Only ids, hosts and servers are
+// decoded.
 
 /** A host Traefik routes; `domainId` is `null` for the panel's own host. */
 export interface ServedHost {
   readonly domainId: string | null;
   readonly host: string;
+  /**
+   * The remote server whose Traefik routes the host, or `null` for the
+   * Traefik of the Dokploy host: the server of the domain's application or
+   * Compose service, and `null` for the panel's own host.
+   */
+  readonly serverId: string | null;
 }
 
 const Organizations = Schema.Array(Schema.Struct({ id: Schema.String }));
@@ -42,13 +49,17 @@ export class PreviewDomainUnlinked extends Data.TaggedError("Dokploy.PreviewDoma
   readonly applicationId: string;
 }> {}
 
-/** The domains of an application's preview deployments; none once the application is gone. */
-const previewHosts = (applicationId: string) =>
+/**
+ * The domains of an application's preview deployments, routed by the
+ * Traefik of the application's server (`manageDomain` in
+ * `P/services/preview-deployment.ts`); none once the application is gone.
+ */
+const previewHosts = (applicationId: string, serverId: string | null) =>
   Dokploy.previewDeployment.listPreviewDeployments({ applicationId }).pipe(
     query("previewDeployment.all", Previews, missingApplication(applicationId)),
     Effect.flatMap((rows) => {
       const hosts = rows.flatMap(({ domain }): Array<ServedHost> =>
-        domain === null ? [] : [domain],
+        domain === null ? [] : [{ domainId: domain.domainId, host: domain.host, serverId }],
       );
       return hosts.length < rows.length
         ? Effect.fail(new PreviewDomainUnlinked({ applicationId }))
@@ -60,23 +71,28 @@ const previewHosts = (applicationId: string) =>
 const PanelHost = Schema.NullOr(Schema.Struct({ host: Schema.NullOr(Schema.String) }));
 
 /**
- * Every host Traefik routes for the organization: each application and
- * Compose domain (see {@link References.readInventory}), the domains of
- * every application's preview deployments, one request per application,
- * and the panel's own host from the web server settings. Fails with
- * {@link PreviewDomainUnlinked} when a preview's host is unknown.
+ * Every host a Traefik routes for the organization, with the server whose
+ * Traefik routes it: each application and Compose domain (see
+ * {@link References.readInventory}) on its service's server, the domains
+ * of every application's preview deployments, one request per
+ * application, and the panel's own host from the web server settings, on
+ * the Dokploy host. Fails with {@link PreviewDomainUnlinked} when a
+ * preview's host is unknown.
  */
 export const servedHosts = Effect.fn(function* () {
   const inventory = yield* References.readInventory();
   const previews = yield* Effect.forEach(inventory.applications, (row) =>
-    previewHosts(row.applicationId),
+    previewHosts(row.applicationId, row.serverId),
   );
   const panel = yield* Dokploy.settings
     .getWebServerSettings({})
     .pipe(query("settings.getWebServerSettings", PanelHost));
+  const domains = [...inventory.applications, ...inventory.compose].flatMap((row) =>
+    row.domains.map(({ domainId, host }) => ({ domainId, host, serverId: row.serverId })),
+  );
   return [
-    ...References.domains(inventory).map(({ domainId, host }) => ({ domainId, host })),
+    ...domains,
     ...previews.flat(),
-    ...(panel?.host ? [{ domainId: null, host: panel.host }] : []),
+    ...(panel?.host ? [{ domainId: null, host: panel.host, serverId: null }] : []),
   ] satisfies ReadonlyArray<ServedHost>;
 });
