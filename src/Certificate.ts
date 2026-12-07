@@ -1115,9 +1115,25 @@ const checkCoverage = Effect.fn(function* (
     return yield* new CertificateCoverageUnknown({ certificateId, action, reason: "preview" });
   }
   const now = yield* Clock.currentTimeMillis;
-  const others = rows.filter(
-    (row) => row.certificateId !== certificateId && fallback(row, now, stays, servers),
+  const all = new Set<string | null>([...servers, ...rows.map((row) => row.serverId)]);
+  const eligible = rows.filter(
+    (row) => row.certificateId !== certificateId && fallback(row, now, stays, all),
   );
+  // A registration with a fallback but no routes of its own may share the
+  // Traefik too; its node is read only for a fallback that covers a host
+  // that would otherwise lose its certificate.
+  const sharing = new Map<string, boolean>();
+  const shares = (row: ServedRow) =>
+    Effect.gen(function* () {
+      if (servers.has(row.serverId)) return true;
+      if (placement === undefined || row.serverId === null) return false;
+      const known = sharing.get(row.serverId);
+      if (known !== undefined) return known;
+      const nodes = yield* ServerApi.nodes(row.serverId);
+      const same = nodes.some((node) => node.ID === placement.nodeId);
+      sharing.set(row.serverId, same);
+      return same;
+    });
   // On a remote server, each fallback counts only once its chain file on
   // the recorded node holds its row's chain; each is read at most once.
   const verified = new Map<string, boolean>();
@@ -1137,8 +1153,8 @@ const checkCoverage = Effect.fn(function* (
   const losing: Array<ServedHost> = [];
   for (const domain of candidates.filter((candidate) => servers.has(candidate.serverId))) {
     let covered = false;
-    for (const row of others) {
-      if (covers(row.leaf!.names, domain.host) && (yield* holds(row))) {
+    for (const row of eligible) {
+      if (covers(row.leaf!.names, domain.host) && (yield* shares(row)) && (yield* holds(row))) {
         covered = true;
         break;
       }

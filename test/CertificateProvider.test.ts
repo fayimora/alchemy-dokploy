@@ -2007,6 +2007,33 @@ describe("Certificate on a remote server", () => {
   );
 
   test.provider(
+    "counts a fallback on a registration with no routes of its own once its node and file are read",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER, { nodes: ["node-a"] });
+        fake.addCertificateServer("srv2", { nodes: ["node-a"] });
+        fake.addCertificateServer("srv3", { nodes: ["node-b"] });
+        yield* stack.deploy(remote());
+        fake.addApplication("a1", { serverId: SERVER, domains: [domainRow("d1", HOST)] });
+        // One on another machine serves nothing here, files or not.
+        fake.addCertificate("cert8", { certificateData: second.certificate, serverId: "srv3" });
+        fake.writeCertificateFiles("cert8");
+        // One on an alias of the same machine whose files were never written
+        // serves nothing either.
+        fake.addCertificate("cert9", { certificateData: second.certificate, serverId: "srv2" });
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateInUse",
+          domains: [{ domainId: "d1", host: HOST }],
+        });
+        expect(fake.writes()).toEqual(["certificates.create", "certificates.update"]);
+        fake.writeCertificateFiles("cert9");
+        yield* stack.destroy();
+        expect([...fake.certificates.keys()].sort()).toEqual(["cert8", "cert9"]);
+      }),
+  );
+
+  test.provider(
     "keeps no certificate for a host another machine routes, once its node is read",
     (stack) =>
       Effect.gen(function* () {
