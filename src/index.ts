@@ -185,6 +185,7 @@ export {
 } from "./internal/ServiceApplication.ts";
 export {
   ServiceBuildFailed,
+  ServiceContainersUnverified,
   ServiceRolloutFailed,
   ServiceUploadRefused,
   ServiceUploadUnconfirmed,

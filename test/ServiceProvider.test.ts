@@ -1011,6 +1011,52 @@ describe("a Service on a remote server", () => {
       }),
   );
 
+  test.provider(
+    "configures and uploads nothing until the containers are read whole before the upload",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        // The first reading of the containers loses the server midway, and
+        // it stays down: every reading again proves nothing.
+        let cut = false;
+        fake.state.duringObserve = () => {
+          if (cut) return;
+          cut = true;
+          fake.remote.up = false;
+        };
+        const error = yield* Effect.flip(deploy(stack, remote()));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServiceContainersUnverified" });
+        // The row was made and marked; no config write and no upload.
+        expect(fake.writes()).toEqual(["application.create", "application.update"]);
+        fake.remote.up = true;
+        yield* deploy(stack, remote());
+        expect(fake.uploads).toHaveLength(1);
+      }),
+  );
+
+  test.provider("reads the containers whole again after a reading that did not count", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      // The server drops inside the first reading and is back for the next.
+      let readings = 0;
+      fake.state.beforeObserve = () => {
+        readings += 1;
+        if (readings === 2) fake.remote.up = true;
+      };
+      fake.state.duringObserve = () => {
+        if (readings === 1) fake.remote.up = false;
+      };
+      yield* deploy(stack, remote());
+      expect(readings).toBeGreaterThan(2);
+      expect(fake.writes()).toEqual([
+        "application.create",
+        "application.update",
+        "application.update",
+        "upload",
+      ]);
+    }),
+  );
+
   test.provider("refuses an empty server id before anything is planned", (stack) =>
     Effect.gen(function* () {
       fresh();

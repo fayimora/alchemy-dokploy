@@ -204,6 +204,8 @@ export const fakeService = () => {
     server: {} as Record<string, unknown> | undefined,
     /** Runs inside each reading of the containers, between its two node reads. */
     duringObserve: undefined as (() => void) | undefined,
+    /** Runs as each reading of the containers on a server starts, before its first node read. */
+    beforeObserve: undefined as (() => void) | undefined,
   };
   /** The Docker of {@link SERVER}: Dokploy's Traefik on node {@link NODE}. Tests cut it with `up`. */
   const remote: Daemon = serverDaemon({ nodes: [NODE] });
@@ -560,6 +562,7 @@ export const fakeService = () => {
         placement._tag === "Local"
           ? observed
           : Effect.gen(function* () {
+              state.beforeObserve?.();
               if (!nodeListed()) return undefined;
               state.duringObserve?.();
               const result = yield* observed;
@@ -625,6 +628,7 @@ export const fakeService = () => {
       nodes: [{ Status: "Ready", Availability: "Active" }],
       server: {},
       duringObserve: undefined,
+      beforeObserve: undefined,
     });
   };
 

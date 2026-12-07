@@ -137,6 +137,21 @@ export class ServiceWriterConflict extends Data.TaggedError("Dokploy.ServiceWrit
   }
 }
 
+/**
+ * The running containers of the application could not be read as a whole
+ * before the deploy wrote anything, through the settle window. Nothing was
+ * configured or uploaded.
+ */
+export class ServiceContainersUnverified extends Data.TaggedError(
+  "Dokploy.ServiceContainersUnverified",
+)<{
+  readonly applicationId: string;
+}> {
+  override get message() {
+    return `The running containers of Dokploy application ${this.applicationId} could not be read as a whole before the deploy wrote anything: they kept changing, or the reading was not shown to come from its server's Docker, as when Dokploy cannot reach the server over SSH. Nothing was configured or uploaded. Deploy again once the server can be reached.`;
+  }
+}
+
 /** What the upload waiter reads, and the one upload it sends. */
 export interface ServiceReads<E = never, R = never> extends Omit<DeployReads<E, R>, "send"> {
   /** The running containers of the Swarm service `appName`, by short id. */
@@ -241,6 +256,25 @@ export const runningContainers = <E, R>(reads: ServiceReads<E, R>, appName: stri
       return inspected as ReadonlyArray<ServiceContainer>;
     }),
   );
+
+/**
+ * {@link runningContainers}, read again whole every two seconds while a
+ * reading does not count, until {@link SERVICE_SETTLE} has passed, then
+ * {@link ServiceContainersUnverified}. A reading that counts and lists no
+ * container is an answer, as before a first rollout.
+ */
+const wholeContainers = <E, R>(reads: ServiceReads<E, R>, applicationId: string, appName: string) =>
+  Effect.gen(function* () {
+    const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(SERVICE_SETTLE);
+    while (true) {
+      const seen = yield* runningContainers(reads, appName);
+      if (seen !== undefined) return seen;
+      if ((yield* Clock.currentTimeMillis) >= deadline) {
+        return yield* new ServiceContainersUnverified({ applicationId });
+      }
+      yield* Effect.sleep("2 seconds");
+    }
+  });
 
 /** What a verified upload proves, as of its last read. */
 export interface ServiceProof {
@@ -455,7 +489,10 @@ export const uploadRollout = <E, R, E2, R2>(
         withheld: "writes",
       });
     }
-    yield* runningContainers(limited, appName);
+    // The containers must be read as a whole before any write. On a
+    // server a reading that was not bracketed by its node proves nothing,
+    // so it is made again, whole, and nothing is written if none counts.
+    yield* bounded(wholeContainers(limited, applicationId, appName));
     yield* bounded(input.prepare);
     const quietService = quiet._tag === "Found" ? quiet.service : undefined;
 
