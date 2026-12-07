@@ -450,6 +450,24 @@ export class CertificateRemovalUnconfirmed extends Data.TaggedError(
 }
 
 /**
+ * Nuke found a certificate this provider created on a remote server, and
+ * leaves it: with no state, nuke has no record of the Swarm node that
+ * holds its files, so it cannot show them gone on that machine, nor tell
+ * which of the machine's chain files the coverage check may trust. Nothing
+ * was deleted.
+ */
+export class CertificateNukeRemoteRefused extends Data.TaggedError(
+  "Dokploy.CertificateNukeRemoteRefused",
+)<{
+  readonly certificateId: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Nuke leaves Dokploy certificate ${this.certificateId} on server ${this.serverId}, and deleted nothing: nuke has no record of the Swarm node that holds its files, so it cannot show them gone on that machine. Destroy it from the stack that created it, or check the server by hand and delete it in the dashboard.`;
+  }
+}
+
+/**
  * The certificate's row changed while the provider checked a write or a
  * delete of it: its folder or its chain is not what the checks read, or it
  * is gone. Nothing was changed; run again to check it anew.
@@ -1405,6 +1423,19 @@ export const CertificateProvider = () =>
       const target = yield* Target;
       const recorded = output as Recorded;
       yield* target.bind(recorded.target);
+      // Nuke has no state, so no record of the node that holds a remote
+      // certificate's files: it deletes only on the Dokploy host, and
+      // sends nothing for one `list` saw on a server.
+      if (
+        force === true &&
+        recorded.serverId !== undefined &&
+        recorded.certificateId !== undefined
+      ) {
+        return yield* new CertificateNukeRemoteRefused({
+          certificateId: recorded.certificateId,
+          serverId: recorded.serverId,
+        });
+      }
       const found = recorded.certificateId === undefined ? yield* findAttempt(recorded) : undefined;
       const certificateId = recorded.certificateId ?? found?.certificateId;
       const certificatePath = recorded.certificatePath ?? found?.certificatePath;
@@ -1426,6 +1457,13 @@ export const CertificateProvider = () =>
           live.name !== recorded.markerValue
         ) {
           return yield* new CertificateOwnershipChanged({ certificateId });
+        }
+        // Also when the row names a server `list` did not see.
+        if (live.serverId !== null) {
+          return yield* new CertificateNukeRemoteRefused({
+            certificateId,
+            serverId: live.serverId,
+          });
         }
       } else {
         const expected = workloadMarker(yield* currentOwner(fqn), "created", certificateId);

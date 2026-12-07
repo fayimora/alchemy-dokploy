@@ -2046,10 +2046,10 @@ describe("Certificate hooks", () => {
     }),
   );
 
-  it.effect("nukes a certificate on a server only while the server reports one usable node", () =>
+  it.effect("never nukes a certificate on a server, and lists it for a managed destroy", () =>
     Effect.gen(function* () {
       reset();
-      const server = fake.addCertificateServer("srv1", { up: false });
+      fake.addCertificateServer("srv1");
       const owner = { stack: "other-stack", stage: "prod", logicalId: "Tls" };
       fake.addCertificate("c1", {
         name: workloadMarker(owner, "created", "c1"),
@@ -2075,20 +2075,41 @@ describe("Certificate hooks", () => {
           force: true,
         } as never),
       ).pipe(provideAgainst(fake));
-      expect(yield* Effect.flip(nuke.pipe(Dokploy.Retry.none))).toMatchObject({
-        _tag: "Dokploy.RequestFailed",
-        operation: "cluster.getNodes",
-      });
-      server.up = true;
-      server.nodes = ["node-a", "node-b"];
       expect(yield* Effect.flip(nuke)).toMatchObject({
-        _tag: "Dokploy.WorkloadServerUnusable",
-        reason: "nodes",
+        _tag: "Dokploy.CertificateNukeRemoteRefused",
+        certificateId: "c1",
+        serverId: "srv1",
       });
       expect(fake.writes()).toEqual([]);
-      server.nodes = ["node-a"];
-      yield* nuke;
-      expect(fake.certificates.size).toBe(0);
+      expect([...fake.certificates.keys()]).toEqual(["c1"]);
+      // Nor does it read the machine for a row gone since the listing.
+      const row = fake.certificates.get("c1")!;
+      fake.certificates.clear();
+      fake.sent.length = 0;
+      expect(yield* Effect.flip(nuke)).toMatchObject({
+        _tag: "Dokploy.CertificateNukeRemoteRefused",
+      });
+      expect(fake.sent.map((call) => call.procedure)).not.toContain("settings.readDirectories");
+      fake.certificates.set("c1", row);
+      // A listing that names no server still meets the row's.
+      const { serverId: _, ...unplaced } = listed!;
+      expect(
+        yield* Effect.flip(
+          Effect.flatMap(hooks, (provider) =>
+            provider.delete({
+              id: "Tls",
+              fqn: "Tls",
+              instanceId: "i",
+              olds: {} as never,
+              output: unplaced,
+              session: {} as never,
+              bindings: [],
+              force: true,
+            } as never),
+          ).pipe(provideAgainst(fake)),
+        ),
+      ).toMatchObject({ _tag: "Dokploy.CertificateNukeRemoteRefused", serverId: "srv1" });
+      expect(fake.writes()).toEqual([]);
     }),
   );
 

@@ -528,6 +528,7 @@ export {
   CertificateNotOnServer,
   CertificateOwnershipAmbiguous,
   CertificateOwnershipChanged,
+  CertificateNukeRemoteRefused,
   CertificateRemovalUnconfirmed,
   CertificateRenameUnsupported,
   CertificateRepairNeedsDeploy,
