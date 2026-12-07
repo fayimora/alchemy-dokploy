@@ -1621,6 +1621,48 @@ describe("VolumeBackup on a remote server", () => {
     }),
   );
 
+  test.provider("reads a listed container whose inspection came back empty as unverified", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      // A second replica of box that does not mount the volume, whose
+      // inspection alone fails.
+      const [box] = remoteBoxes();
+      const id = "f123456789ab".padEnd(64, "0");
+      fake.containers.set(id, { ...structuredClone(box!), id, mounts: [] });
+      fake.intercepts["docker.getConfig"] = (_body, url, real) =>
+        url.searchParams.get("containerId") === id.slice(0, 12) ? { status: 200, body: {} } : real();
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupMountUnverifiable",
+        serverId: "srv1",
+      });
+      expect(fake.writes()).toEqual([]);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("reads an empty listing with no sign that Docker answered as unverified", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      // Both node reads answer, and every container listing is empty, as
+      // when `docker ps` fails on the server.
+      fake.intercepts["docker.getContainersByAppNameMatch"] = () => ({ status: 200, body: [] });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupMountUnverifiable",
+        serverId: "srv1",
+      });
+      expect(fake.writes()).toEqual([]);
+      // With the server's listing showing Docker answered, no container is no container.
+      delete fake.intercepts["docker.getContainersByAppNameMatch"];
+      for (const item of remoteBoxes()) fake.containers.delete(item.id);
+      for (const item of fake.project({ appName: APP })) fake.containers.delete(item.id);
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupNotMounted",
+      });
+    }),
+  );
+
   test.provider("records the server and its node before the create is sent", (stack) =>
     Effect.gen(function* () {
       remote();

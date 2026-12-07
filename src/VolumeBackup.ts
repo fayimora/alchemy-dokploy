@@ -326,7 +326,10 @@ export class VolumeBackupNotMounted extends Data.TaggedError("Dokploy.VolumeBack
  * The containers of the service could not be read from the remote server
  * the Compose runs on between two reads of its Swarm node, as when Dokploy
  * cannot reach the server: Dokploy answers a Docker read it cannot make
- * with nothing, which reads the same as no container. Nothing was written.
+ * with nothing, which reads the same as no container. So does a listed
+ * container whose inspection came back empty, or an empty listing of the
+ * project with no listing of the server that shows Docker answered.
+ * Nothing was written.
  */
 export class VolumeBackupMountUnverifiable extends Data.TaggedError(
   "Dokploy.VolumeBackupMountUnverifiable",
@@ -338,7 +341,7 @@ export class VolumeBackupMountUnverifiable extends Data.TaggedError(
   readonly nodeId: string;
 }> {
   override get message() {
-    return `The containers of service ${this.service} of Dokploy Compose ${this.composeId} could not be read from server ${this.serverId} between two reads of its Swarm node ${this.nodeId}, as when Dokploy cannot reach the server, so whether they mount Docker volume ${this.volumeName} is not shown and nothing was written. Check that Dokploy reaches the server, then deploy again. Setting enabled: false or removing the volume backup does not need this check.`;
+    return `The containers of service ${this.service} of Dokploy Compose ${this.composeId} could not all be read from server ${this.serverId} between two reads of its Swarm node ${this.nodeId}, as when Dokploy cannot reach the server or a container goes while it is read, so whether they mount Docker volume ${this.volumeName} is not shown and nothing was written. Check that Dokploy reaches the server, then deploy again. Setting enabled: false or removing the volume backup does not need this check.`;
   }
 }
 
@@ -871,8 +874,17 @@ export const mountedVolumeNames = (
  * container of the Dokploy server never counts for a Compose on a remote
  * server, whatever volume it mounts. On a server the reads count only
  * between two reads of its recorded Swarm node ({@link DockerApi.bracketed}),
- * since Dokploy answers them with nothing when it cannot reach the server;
- * otherwise the check fails with {@link VolumeBackupMountUnverifiable}.
+ * since Dokploy answers them with nothing when it cannot reach the server.
+ * There, too, every listed container must inspect as itself before any is
+ * left out by its service, owner or state: Dokploy answers an inspection
+ * that fails with nothing (`services/docker.ts:77-104`, v0.31.4), and the
+ * container it hides could be a replica that does not mount the volume.
+ * An empty project listing counts as no container only beside a listing
+ * of the whole server that shows Docker was read
+ * ({@link DockerApi.listingWitnessed}) and names no container of the
+ * project: Dokploy answers `[]` when `docker ps` fails
+ * (`services/docker.ts:119-131`). Otherwise the check fails with
+ * {@link VolumeBackupMountUnverifiable}.
  */
 const checkMount = Effect.fn(function* (
   identity: ComposeIdentity,
@@ -883,9 +895,17 @@ const checkMount = Effect.fn(function* (
 ) {
   const reads = Effect.gen(function* () {
     const listed = yield* DockerApi.projectContainers(identity.appName, placement);
-    return yield* Effect.forEach(listed, (line) =>
+    const inspected = yield* Effect.forEach(listed, (line) =>
       DockerApi.projectContainer(line.containerId, identity.appName, placement),
     );
+    if (placement._tag === "Local") return inspected;
+    if (inspected.some((container) => container === undefined)) return undefined;
+    if (listed.length > 0) return inspected;
+    const everything = yield* DockerApi.serverContainers(placement);
+    const empty =
+      DockerApi.listingWitnessed(placement, everything) &&
+      !everything.some((container) => container.name.startsWith(`${identity.appName}-`));
+    return empty ? inspected : undefined;
   });
   const inspected =
     placement._tag === "Local" ? yield* reads : yield* DockerApi.bracketed(placement, reads);
