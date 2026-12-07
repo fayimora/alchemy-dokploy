@@ -457,6 +457,7 @@ export {
   NetworkNameTaken,
   NetworkNotFound,
 } from "./api/network.ts";
+export { NetworkOnOtherServer } from "./internal/NetworkPlacement.ts";
 export {
   SshKey,
   SshKeyCreateUnconfirmed,

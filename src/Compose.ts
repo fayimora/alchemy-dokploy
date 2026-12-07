@@ -40,6 +40,7 @@ import {
 } from "./internal/DeployQueue.ts";
 import { prepareEnv, type EnvMap, type PreparedEnv } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { checkNetworkServers, externalNetworks } from "./internal/NetworkPlacement.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -2156,6 +2157,12 @@ export const ComposeProvider = () =>
           reason: "server",
         });
       }
+      // The file joins networks on the Compose's own server only.
+      yield* checkNetworkServers(
+        `Compose ${fqn}`,
+        externalNetworks(desired.model),
+        news.serverId ?? null,
+      );
       const owner = yield* currentOwner(fqn);
       // Props that were unresolved during the plan skip `read`, so the
       // lookup for an interrupted create runs here too.
