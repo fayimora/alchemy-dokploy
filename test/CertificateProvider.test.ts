@@ -218,6 +218,21 @@ describe("Certificate props", () => {
       "certificateData",
       "not-certificate",
     ],
+    [
+      "a chain that holds a block whose label has a hyphen inside",
+      pairOf(
+        first,
+        `${first.certificate}-----BEGIN TEST-DATA-----\nAAAA\n-----END TEST-DATA-----\n`,
+      ),
+      "certificateData",
+      "not-certificate",
+    ],
+    [
+      "a chain that holds a block with no label",
+      pairOf(first, `${first.certificate}-----BEGIN-----\nAAAA\n-----END-----\n`),
+      "certificateData",
+      "not-certificate",
+    ],
     ["a leaf with no DNS name", pairOf(selfSigned([])), "certificateData", "no-names"],
     [
       "an expired leaf",

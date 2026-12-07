@@ -22,16 +22,18 @@ export interface Leaf {
 
 const PEM_BLOCK = /-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g;
 
-const PEM_LABEL = /-----BEGIN ([^-]*)-----/g;
+/** What follows each `-----BEGIN` up to the end of its line. */
+const PEM_BEGIN = /-----BEGIN([^\r\n]*)/g;
 
 /**
- * Whether every PEM block of `pem` is a certificate. A chain that also
- * holds a private key, or any other block, would be written to the chain
- * file as sent, where Traefik serves no key and any read of the file
- * returns it.
+ * Whether every PEM block of `pem` is a certificate: each line that opens
+ * a block, read whole, so a label with hyphens inside is read whole too,
+ * is exactly `-----BEGIN CERTIFICATE-----`. A chain that also holds a
+ * private key, or any other block, would be written to the chain file as
+ * sent, where Traefik serves no key and any read of the file returns it.
  */
 export const onlyCertificates = (pem: string): boolean =>
-  [...pem.matchAll(PEM_LABEL)].every((match) => match[1] === "CERTIFICATE");
+  [...pem.matchAll(PEM_BEGIN)].every((match) => /^ CERTIFICATE-----[ \t]*$/.test(match[1]!));
 
 /** The certificates of a PEM chain in order, or `undefined` when there is none or one does not parse. */
 export const parseChain = (pem: string): ReadonlyArray<X509Certificate> | undefined => {
