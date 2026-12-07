@@ -44,8 +44,9 @@ import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
  * A manual run was sent, but whether it uploaded a dump is not shown: its
  * answer was lost and no new run row that can be tied to it ended in
  * `error`, the run rows do not show exactly one new run that ended as the
- * answer says, or the run outlasted the action's ten minutes. It is not
- * retried: a retry dumps again.
+ * answer says, a scheduled run of the job could have left that row, or
+ * the run outlasted the action's ten minutes. It is not retried: a retry
+ * dumps again.
  */
 export class BackupRunUnconfirmed extends Data.TaggedError("Dokploy.BackupRunUnconfirmed")<{
   readonly backupId: string;
@@ -171,6 +172,8 @@ const RUN_POLL = Duration.seconds(3);
  * How long before the run rows are first read a tick of the job counts as
  * able to leave a new row: the time Dokploy's scheduler takes to insert
  * the row, and a difference between this machine's clock and Dokploy's.
+ * The window runs on to when the row is seen, and {@link runsBetween}
+ * widens it to every offset from UTC.
  */
 const TICK_SLACK = Duration.minutes(1);
 
@@ -213,23 +216,52 @@ const followRun = Effect.fn(function* <E, R>(
  * with the same title, and sets it `done` or `error` when it ends; a run
  * that cannot start on the server inserts one in `error`
  * (`createDeploymentBackup` and `updateDeploymentStatus` in
- * `services/deployment.ts:368-446`, `utils/backups/postgres.ts:31-80`,
- * `utils/backups/utils.ts:16-54`, Dokploy v0.31.4). Dokploy answers the
- * request once the run is over: `true`, or a 400 for any failure, an
- * upload that finished and a later step that failed included
- * (`routers/backup.ts:326-464`). So after an answer the run rows are read
- * once: exactly one new row, final, ending as the answer says, is the
- * run's. `true` and `done` succeed; a 400 and `error`, as when the
- * server cannot reach the destination, fail with `BackupRunFailed`.
- * Nothing waits for a later run to stand in for a missing row. The request
- * can fail while the run goes on, as when it outlasts the client's
- * timeout; then the rows are read until one new row is final
- * ({@link followRun}), and only an `error` row that can be tied to the
- * run fails with `BackupRunFailed`: a failed request never succeeds.
- * Anything else fails with {@link BackupRunUnconfirmed}. The whole action,
- * checks and request included, ends within ten minutes: one still going
- * then fails with {@link BackupRunUnconfirmed} once the run was sent, and
- * with `RequestFailed` (reason `Timeout`) before. Never retried.
+ * `services/deployment.ts:368-446`, `utils/backups/postgres.ts:19-83`,
+ * `utils/backups/utils.ts:16-54`, Dokploy v0.31.4).
+ *
+ * Dokploy returns no run id, so a row is the run's only when it is the one
+ * new row and no tick of the job could have made it: the job is off, or
+ * its schedule, as the read right before the send shows it and as an
+ * earlier read showed it, has no run from a minute before the rows were
+ * first read to when the row was seen, under any offset from UTC, since
+ * the panel's time zone is not shown ({@link runsBetween}). A job that
+ * runs daily or more often always has one.
+ *
+ * Dokploy answers once the run is over, in one of these forms:
+ * - `true`, once the dump, the upload, the retention and the audit are
+ *   done (`routers/backup.ts:326-464`).
+ * - A 400 for any failure inside the route, which wraps every step in one
+ *   `catch`: the backup, access check or database lookup failing before
+ *   any row; a run that cannot start on its server, with its row in
+ *   `error`; a dump or upload that fails, with its row set `error`; or a
+ *   retention or audit step that fails after its row is `done`.
+ * - A 401 from the procedure's session check, before the route
+ *   (`apps/dokploy/server/api/trpc.ts:164-176`), or a 403, taken as
+ *   Dokploy's only as its JSON error of the procedure.
+ *
+ * After `true` or a 400 the rows are read once, in one request with no
+ * retry; nothing waits for a later run to stand in for a missing row.
+ * `true` with the one new row, `done` and the run's, succeeds. A 400 with
+ * no new row is a refusal before the run left one: `BackupRunFailed`
+ * with no `deploymentId`. A 400 with the one new row, `error` and the
+ * run's, as when the server cannot reach the destination, is
+ * `BackupRunFailed` with that row's `deploymentId`. Dokploy's denial is
+ * returned as it is: nothing ran. The request can also fail while the run
+ * goes on, as when it outlasts the client's timeout; then the rows are
+ * read until one new row is final ({@link followRun}), and only an
+ * `error` row that is the run's fails, with `BackupRunFailed` and its
+ * `deploymentId`: a failed request never succeeds. Anything else fails
+ * with {@link BackupRunUnconfirmed}. The whole action, checks and request
+ * included, ends within ten minutes: one still going then fails with
+ * {@link BackupRunUnconfirmed} once the run was sent, and with
+ * `RequestFailed` (reason `Timeout`) before. Never retried.
+ *
+ * Without a run id, two cases stay open. A manual run's own row deleted
+ * from the dashboard while a scheduled run lands in the same window can be
+ * mistaken for it. Another manual run of the same backup started at the
+ * same time is a concurrent operator action whose row this cannot tell
+ * from its own. For a certain result, run it on a disabled job, or check
+ * the backup's run history.
  *
  * @example
  * ```typescript
