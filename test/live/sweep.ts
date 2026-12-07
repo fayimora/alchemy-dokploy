@@ -10,12 +10,14 @@ import * as ProjectApi from "../../src/api/project.ts";
 import { served } from "../../src/internal/CertificateChain.ts";
 import { servedHosts } from "../../src/internal/CertificateCoverage.ts";
 import {
+  cleanLedgerFor,
   composeCreateRecords,
   createRecordGap,
   createLedger,
   fileJournal,
   LedgerCleanupFailed,
   ledgerJournal,
+  ledgersListing,
   type LedgerDatabase,
   type LedgerTarget,
   placementOf,
@@ -369,6 +371,35 @@ export const planSweep = (
       certificates: new Set(certificates.map((row) => row.certificateId)),
       composeDomains: history.domains,
     } satisfies SweepPlan;
+  });
+
+/**
+ * Plan the sweep as {@link planSweep} does, after replaying each fixture
+ * ledger of `target` in `dir` that lists an application the plan would
+ * remove. The sweep's removal of an application drops its schedules with
+ * its row and leaves their jobs and log folders, while the ledger's own
+ * cleanup deletes each with Dokploy's `schedule.delete` first, under its
+ * checks (`cleanLedgerFor` in `ledger.ts`). A replay that fails stops
+ * the sweep, and nothing else is removed. After each successful replay,
+ * which removes its ledger file, the sweep is planned again, so it never
+ * acts on a plan made before the replay. Applications no ledger lists are
+ * planned as before.
+ */
+export const planSweepAfterLedgers = (
+  projects: ReadonlyArray<{ readonly projectId: string }>,
+  remote: RemoteLookup,
+  ledgers: { readonly dir: string; readonly target: LedgerTarget },
+) =>
+  Effect.gen(function* () {
+    for (;;) {
+      const plan = yield* planSweep(projects, remote, ledgers);
+      const ids = new Set(plan.applications.map(({ row }) => row.applicationId));
+      const paths = yield* ledgersListing(ledgers.dir, ledgers.target, ids);
+      if (paths.length === 0) return plan;
+      yield* Effect.forEach(paths, (path) => cleanLedgerFor(path, ledgers.target, remote), {
+        discard: true,
+      });
+    }
   });
 
 /**

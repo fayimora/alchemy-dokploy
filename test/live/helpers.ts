@@ -45,7 +45,7 @@ import {
 } from "./ledger.ts";
 import { refuseOutstandingJournal } from "./maintenanceSettings.ts";
 import { deleteOrganization, fixturesInUse } from "./organizations.ts";
-import { planSweep, removeSweptProjects, sweepWorkloads } from "./sweep.ts";
+import { planSweepAfterLedgers, removeSweptProjects, sweepWorkloads } from "./sweep.ts";
 import {
   isTestAi,
   isTestApiKey,
@@ -276,9 +276,13 @@ export const SWEEP_HOOK_TIMEOUT = 15 * 60_000;
  * certificate, on the Dokploy host or the remote test server, which must
  * pass the remote guard; a row on any other server, a kind the sweep
  * cannot remove, or a row a fixture ledger recorded on another server
- * stops the sweep, naming the row. Each workload is then read and removed
- * where it runs (`sweepWorkloads`), and each project only if it is read
- * empty right before its delete (`removeSweptProjects`).
+ * stops the sweep, naming the row. A fixture ledger that lists an
+ * application the sweep would remove is cleaned up first, with that
+ * application's schedules, and the sweep is planned again; one whose
+ * cleanup fails stops the sweep (`planSweepAfterLedgers`). Each workload
+ * is then read and removed where it runs (`sweepWorkloads`), and each
+ * project only if it is read empty right before its delete
+ * (`removeSweptProjects`).
  * {@link liveTest} runs it before and after each live file's tests. It
  * refuses to run, and so does every live file, while the journal of an
  * unverified restore of the instance settings is outstanding
@@ -292,7 +296,7 @@ export const removeLeftovers = Effect.gen(function* () {
   const remote = yield* remoteLookup;
   const projects = (yield* ProjectApi.all()).filter((project) => isTestName(project.name));
   const ledgers = { dir: LEDGER_DIR, target };
-  const plan = yield* planSweep(projects, remote, ledgers);
+  const plan = yield* planSweepAfterLedgers(projects, remote, ledgers);
   yield* sweepWorkloads(plan, ledgers);
   yield* removeSweptProjects(projects);
   const rows = yield* removeTestRows(plan.certificates);

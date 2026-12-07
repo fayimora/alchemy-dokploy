@@ -43,7 +43,12 @@ import {
   removeApplication,
 } from "./live/ledger.ts";
 import { recording, tracked } from "./live/serviceFixtures.ts";
-import { planSweep, removeSweptProjects, sweepWorkloads } from "./live/sweep.ts";
+import {
+  planSweep,
+  planSweepAfterLedgers,
+  removeSweptProjects,
+  sweepWorkloads,
+} from "./live/sweep.ts";
 import { selfSigned } from "./live/tls.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
 
@@ -2165,6 +2170,73 @@ describe("the cleanup of a recorded application's schedules", () => {
       expect(fake.count("application.delete")).toBe(0);
       expect(fake.state.rows.has("app1")).toBe(true);
       expect(readFileSync(path, "utf8")).toContain("app1");
+    }),
+  );
+
+  /** `fake` with `app1` on the server, its schedule, and a ledger in a fresh folder that lists it there. */
+  const recordedOnServer = (fake: ReturnType<typeof fakeInstance>) => {
+    fake.state.databases.clear();
+    fake.state.serverImages.set(SERVER, startingImages());
+    Object.assign(fake.state.rows.get("app1")!, { serverId: SERVER });
+    const ledger = ledgerOf("remote-schedule-test", target, [], {
+      ...listed,
+      serverId: SERVER,
+      nodeId: "node-1",
+    });
+    return { ...ledger, schedule: withSchedule(fake) };
+  };
+
+  it.live("replays a ledger that lists an application before the sweep removes it", () =>
+    Effect.gen(function* () {
+      // A restart: the next live file sweeps after a test stopped once its
+      // schedule ticked, leaving only the ledger.
+      const fake = fakeInstance();
+      const { dir } = recordedOnServer(fake);
+      const ledgers = { dir, target };
+      const plan = yield* run(fake, planSweepAfterLedgers([{ projectId: "p1" }], remote, ledgers));
+      // Planned again after the replay, which removed the application.
+      expect(plan.applications).toEqual([]);
+      yield* run(fake, sweepWorkloads(plan, ledgers));
+      yield* run(fake, cleanLedgersIn(dir, target, remote));
+      const order = fake.sent.map((call) => call.procedure);
+      expect(fake.count("schedule.delete")).toBe(1);
+      expect(fake.count("application.delete")).toBe(1);
+      expect(order.indexOf("schedule.delete")).toBeLessThan(order.indexOf("application.delete"));
+      expect(fake.state.jobs.has("sch1")).toBe(false);
+      expect(fake.state.schedules.size).toBe(0);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("stops the sweep when that replay is refused", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const { dir, path, schedule } = recordedOnServer(fake);
+      schedule.serverId = "srv-9";
+      const error = yield* Effect.flip(
+        run(fake, planSweepAfterLedgers([{ projectId: "p1" }], remote, { dir, target })),
+      );
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", applicationId: "app1" });
+      expect(fake.count("schedule.delete")).toBe(0);
+      expect(fake.count("application.delete")).toBe(0);
+      expect(fake.state.jobs.has("sch1")).toBe(true);
+      expect(readFileSync(path, "utf8")).toContain("app1");
+    }),
+  );
+
+  it.live("plans an application no ledger lists as before, with no replay", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const { dir } = recordedOnServer(fake);
+      const other = mkdtempSync(join(tmpdir(), "ledger-"));
+      const plan = yield* run(
+        fake,
+        planSweepAfterLedgers([{ projectId: "p1" }], remote, { dir: other, target }),
+      );
+      expect(plan.applications.map(({ row }) => row.applicationId)).toEqual(["app1"]);
+      expect(fake.count("schedule.delete")).toBe(0);
+      expect(fake.count("application.delete")).toBe(0);
+      expect(readdirSync(dir)).toHaveLength(1);
     }),
   );
 

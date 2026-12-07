@@ -621,6 +621,28 @@ const ledgerPaths = (dir: string) =>
         .map((file) => join(dir, file))
     : [];
 
+/**
+ * The fixture ledgers of `target` in `dir` that list one of the
+ * applications `applicationIds`, in name order. A ledger that cannot be
+ * read is left to {@link cleanLedgersIn}, which fails on it.
+ */
+export const ledgersListing = (
+  dir: string,
+  target: LedgerTarget,
+  applicationIds: ReadonlySet<string>,
+) =>
+  Effect.gen(function* () {
+    const paths: Array<string> = [];
+    for (const path of ledgerPaths(dir)) {
+      const ledger = yield* Effect.option(readLedger(path));
+      if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
+      if (ledger.value.applications.some((entry) => applicationIds.has(entry.applicationId))) {
+        paths.push(path);
+      }
+    }
+    return paths;
+  });
+
 /** Two fixture ledgers record the same row differently. Nothing was removed. */
 export class RecordsConflict extends Data.TaggedError("RecordsConflict")<{
   readonly row: string;
