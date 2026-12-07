@@ -1504,6 +1504,52 @@ describe("Certificate hooks", () => {
     }),
   );
 
+  it.effect("nukes a certificate on a server only while the server reports one usable node", () =>
+    Effect.gen(function* () {
+      reset();
+      const server = fake.addCertificateServer("srv1", { up: false });
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Tls" };
+      fake.addCertificate("c1", {
+        name: workloadMarker(owner, "created", "c1"),
+        certificateData: first.certificate,
+        serverId: "srv1",
+      });
+      const nukeEnv = { DOKPLOY_NUKE_ORIGIN: stamp.origin };
+      const [listed] = yield* provideAgainst(
+        fake,
+        nukeEnv,
+      )(Effect.flatMap(hooks, (provider) => provider.list!()));
+      expect(listed).toMatchObject({ certificateId: "c1", serverId: "srv1" });
+      expect(listed!.nodeId).toBeUndefined();
+      const nuke = Effect.flatMap(hooks, (provider) =>
+        provider.delete({
+          id: "Tls",
+          fqn: "Tls",
+          instanceId: "i",
+          olds: {} as never,
+          output: listed!,
+          session: {} as never,
+          bindings: [],
+          force: true,
+        } as never),
+      ).pipe(provideAgainst(fake));
+      expect(yield* Effect.flip(nuke.pipe(Dokploy.Retry.none))).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        operation: "cluster.getNodes",
+      });
+      server.up = true;
+      server.nodes = ["node-a", "node-b"];
+      expect(yield* Effect.flip(nuke)).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "nodes",
+      });
+      expect(fake.writes()).toEqual([]);
+      server.nodes = ["node-a"];
+      yield* nuke;
+      expect(fake.certificates.size).toBe(0);
+    }),
+  );
+
   it.effect("refuses Dokploy Cloud before any write", () =>
     Effect.gen(function* () {
       const cloud = fakeCertificate({
