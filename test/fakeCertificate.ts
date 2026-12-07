@@ -9,7 +9,11 @@ export { lost, type Intercept };
 // Dokploy v0.31.4 does (`probes/fixtures/deps-a/certificate/`,
 // `routers/certificate.ts`). Every answer but `remove`'s carries the row
 // with its private key; seeded rows hold {@link CERT_CANARY} there. Every
-// request is recorded.
+// request is recorded. A certificate on a remote server has its files on
+// that server, which Dokploy writes and removes over SSH
+// (`services/certificate.ts`), and reads by server and path
+// (`settings.readTraefikFile`); `server.one` and `cluster.getNodes` answer
+// for each server a test adds.
 
 export const CERT_CANARY = "alchemy-test-cert-canary-a07d";
 
@@ -31,16 +35,108 @@ export type CertificateRecord = Record<string, any> & {
 
 const ROW = fixture("certificates.one");
 
+/**
+ * A remote server, as `server.one` answers it, its Swarm nodes as
+ * `cluster.getNodes` lists them, and the files under its Traefik
+ * directory. Tests change it between requests to cut or restore SSH or to
+ * put another machine at its address.
+ */
+export interface CertificateServer {
+  /** Whether Dokploy reaches it over SSH. */
+  up: boolean;
+  /** Its Swarm node ids; each is a ready, active manager. */
+  nodes: Array<string>;
+  /** Columns of its `server.one` row that differ from a usable deploy server's. */
+  row: Record<string, unknown>;
+  /** The files under its Traefik directory, by path in that directory. */
+  readonly files: Map<string, string>;
+  /**
+   * Whether writing the chain file fails while the rest of Dokploy's
+   * script runs and ends well, as a script whose status is its last
+   * command's does.
+   */
+  chainFails?: boolean;
+}
+
+/** A usable deploy server's row, as Dokploy answers `server.one`. */
+const SERVER_ROW = JSON.parse(
+  readFileSync(
+    new URL("../probes/fixtures/deps-a/server/server.create.json", import.meta.url),
+    "utf8",
+  ),
+).sample;
+
+/** The 500 Dokploy answers when its SSH connection to a server fails. */
+const unreachable: Reply = {
+  status: 500,
+  body: { message: "SSH connection error: connect ETIMEDOUT", code: "INTERNAL_SERVER_ERROR" },
+};
+
+/** The 500 Dokploy answers when `cat` on a server exits 1. */
+const catFailed: Reply = {
+  status: 500,
+  body: { message: "Remote command failed with exit code 1", code: "INTERNAL_SERVER_ERROR" },
+};
+
+/** The 401 Dokploy answers for a server the API key may not use (`assertServerAccess`). */
+const serverRefused = (procedure: string): Reply => ({
+  status: 401,
+  body: {
+    message: "UNAUTHORIZED",
+    code: "UNAUTHORIZED",
+    data: { httpStatus: 401, path: procedure },
+  },
+});
+
+/** Where Dokploy keeps a certificate's files, by path in the Traefik directory. */
+export const certificateFiles = (certificatePath: string) => ({
+  chain: `dynamic/certificates/${certificatePath}/chain.crt`,
+  key: `dynamic/certificates/${certificatePath}/privkey.key`,
+  config: `dynamic/certificates/${certificatePath}/certificate.yml`,
+});
+
 /** A chain made up for tests; Dokploy does not parse it. */
 export const CHAIN = "-----BEGIN CERTIFICATE-----\nalchemy-test-chain\n-----END CERTIFICATE-----\n";
 
 export const fakeCertificate = (routes: Record<string, Route> = {}) => {
   const services = fakeServices();
   const certificates = new Map<string, CertificateRecord>();
+  const servers = new Map<string, CertificateServer>();
   const intercepts: Record<string, Intercept> = {};
   const state = { ids: 0 };
+  /** Each read of a server, as `<procedure> <serverId>`, with the path for a file read. */
+  const asked: Array<string> = [];
 
   const missing = (procedure: string) => refusal(procedure, 404, "Certificate not found");
+
+  /** A usable deploy server with one node, reachable, holding no file. */
+  const addServer = (serverId: string, change: Partial<CertificateServer> = {}) => {
+    const server: CertificateServer = {
+      up: true,
+      nodes: ["node-1"],
+      row: {},
+      files: new Map(),
+      ...change,
+    };
+    servers.set(serverId, server);
+    return server;
+  };
+
+  /**
+   * Write the files of a remote row, as Dokploy's script does, or the 500
+   * of a failed SSH connection, after the row was saved. `undefined` when
+   * the files are written, or for a row on the Dokploy host.
+   */
+  const writeFiles = (row: CertificateRecord): Reply | undefined => {
+    if (row.serverId === null) return undefined;
+    const server = servers.get(row.serverId)!;
+    if (!server.up) return unreachable;
+    const files = certificateFiles(row.certificatePath);
+    if (server.chainFails !== true) server.files.set(files.chain, row.certificateData);
+    server.files.set(files.key, row.privateKey);
+    server.files.set(files.config, "tls: {}\n");
+    return undefined;
+  };
 
   const add = (certificateId: string, change: Partial<CertificateRecord> = {}) => {
     const row = {
@@ -61,12 +157,20 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
 
   const real: Record<string, (body: any, url: URL) => Reply> = {
     ...services.routes,
-    "certificates.create": (body) =>
-      ["name", "certificateData", "privateKey", "organizationId"].some(
-        (field) => typeof body[field] !== "string",
-      )
-        ? refusal("certificates.create", 400, "Input validation failed")
-        : ok({ ...add(`cert${++state.ids}`, body) }),
+    "certificates.create": (body) => {
+      if (
+        ["name", "certificateData", "privateKey", "organizationId"].some(
+          (field) => typeof body[field] !== "string",
+        )
+      ) {
+        return refusal("certificates.create", 400, "Input validation failed");
+      }
+      if (body.serverId !== undefined && !servers.has(body.serverId)) {
+        return serverRefused("certificates.create");
+      }
+      const row = add(`cert${++state.ids}`, body);
+      return writeFiles(row) ?? ok({ ...row });
+    },
     "certificates.one": (_body, url) => {
       const row = certificates.get(url.searchParams.get("certificateId") ?? "");
       return row === undefined ? missing("certificates.one") : ok({ ...row });
@@ -77,11 +181,60 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
       const row = certificates.get(body.certificateId);
       if (row === undefined) return missing("certificates.update");
       Object.assign(row, body);
-      return ok({ ...row });
+      const failed =
+        body.certificateData !== undefined || body.privateKey !== undefined
+          ? writeFiles(row)
+          : undefined;
+      return failed ?? ok({ ...row });
     },
+    // The files go first, over SSH for a remote row; a failure keeps the row.
     "certificates.remove": (body) => {
-      if (!certificates.delete(body.certificateId)) return missing("certificates.remove");
+      const row = certificates.get(body.certificateId);
+      if (row === undefined) return missing("certificates.remove");
+      if (row.serverId !== null) {
+        const server = servers.get(row.serverId);
+        if (server !== undefined) {
+          if (!server.up) return unreachable;
+          for (const path of Object.values(certificateFiles(row.certificatePath))) {
+            server.files.delete(path);
+          }
+        }
+      }
+      certificates.delete(body.certificateId);
       return ok(true);
+    },
+    "settings.readTraefikFile": (_body, url) => {
+      const serverId = url.searchParams.get("serverId") ?? "";
+      const path = url.searchParams.get("path") ?? "";
+      asked.push(`settings.readTraefikFile ${serverId} ${path}`);
+      const server = servers.get(serverId);
+      if (server === undefined) return serverRefused("settings.readTraefikFile");
+      if (!server.up) return unreachable;
+      const text = server.files.get(path);
+      if (text === undefined) return catFailed;
+      return text === "" ? ok(null) : ok(text);
+    },
+    "server.one": (_body, url) => {
+      const serverId = url.searchParams.get("serverId") ?? "";
+      asked.push(`server.one ${serverId}`);
+      const server = servers.get(serverId);
+      if (server === undefined) return refusal("server.one", 404, "Server not found");
+      return ok({ ...SERVER_ROW, serverId, serverStatus: "active", ...server.row });
+    },
+    // Through Docker's API over SSH: a failed connection is a 500.
+    "cluster.getNodes": (_body, url) => {
+      const serverId = url.searchParams.get("serverId") ?? "";
+      asked.push(`cluster.getNodes ${serverId}`);
+      const server = servers.get(serverId);
+      if (server === undefined) return refusal("cluster.getNodes", 404, "Server not found");
+      if (!server.up) return unreachable;
+      return ok(
+        server.nodes.map((ID) => ({
+          ID,
+          Spec: { Role: "manager", Availability: "active" },
+          Status: { State: "ready" },
+        })),
+      );
     },
   };
 
@@ -94,11 +247,24 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
   const reset = () => {
     services.reset();
     certificates.clear();
+    servers.clear();
+    asked.length = 0;
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     state.ids = 0;
   };
-  return { ...fake, ...services, certificates, intercepts, writes, addCertificate: add, reset };
+  return {
+    ...fake,
+    ...services,
+    certificates,
+    servers,
+    asked,
+    intercepts,
+    writes,
+    addCertificate: add,
+    addCertificateServer: addServer,
+    reset,
+  };
 };
 
 export type FakeCertificate = ReturnType<typeof fakeCertificate>;

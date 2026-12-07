@@ -1,6 +1,7 @@
 import { createPrivateKey, randomUUID } from "node:crypto";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Provider from "alchemy/Provider";
@@ -21,7 +22,13 @@ import { covers } from "../src/internal/CertificateChain.ts";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
-import { CHAIN, fakeCertificate, lost, type Intercept } from "./fakeCertificate.ts";
+import {
+  certificateFiles,
+  CHAIN,
+  fakeCertificate,
+  lost,
+  type Intercept,
+} from "./fakeCertificate.ts";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { domainRow } from "./fakeReferences.ts";
 import { selfSigned, type SelfSigned } from "./live/tls.ts";
@@ -857,6 +864,427 @@ describe("Certificate and the domains it serves", () => {
       expect(fake.certificates.get("cert1")!.certificateData).toBe(first.certificate);
       expect(fake.count("domain.update")).toBe(0);
     }),
+  );
+});
+
+describe("Certificate on a remote server", () => {
+  const SERVER = "srv1";
+  const remote = (pair: SelfSigned = first, serverId = SERVER) =>
+    Certificate("Tls", { ...pairOf(pair), serverId });
+  const local = () => Certificate("Tls", pairOf(first));
+  /** The procedures sent, reads of the server and certificate writes only. */
+  const steps = () =>
+    fake.sent
+      .map((call) => call.procedure)
+      .filter((procedure) =>
+        /^(cluster\.getNodes|settings\.readTraefikFile|certificates\.(create|update|remove))$/.test(
+          procedure,
+        ),
+      );
+  const chainOf = (certificateId = "cert1") =>
+    fake.servers
+      .get(SERVER)!
+      .files.get(certificateFiles(fake.certificates.get(certificateId)!.certificatePath).chain);
+
+  test.provider(
+    "creates on the server after checking its node, records both and reads the chain file back there",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER, { nodes: ["node-a"] });
+        const certificate = yield* stack.deploy(remote());
+        expect(fake.bodies("certificates.create")[0]).toMatchObject({ serverId: SERVER });
+        expect(certificate).toMatchObject({ serverId: SERVER, nodeId: "node-a" });
+        expect(steps()).toEqual([
+          "cluster.getNodes",
+          "certificates.create",
+          "cluster.getNodes",
+          "certificates.update",
+          "cluster.getNodes",
+          "settings.readTraefikFile",
+          "cluster.getNodes",
+        ]);
+        expect(fake.asked).toContain(
+          `settings.readTraefikFile ${SERVER} dynamic/certificates/certificate-cert1/chain.crt`,
+        );
+        expect(chainOf()).toBe(first.certificate);
+        fake.sent.length = 0;
+        yield* stack.deploy(remote());
+        expect(fake.writes()).toEqual([]);
+        yield* stack.destroy();
+        expect(steps()).toEqual(["cluster.getNodes", "certificates.remove"]);
+        expect(fake.certificates.size).toBe(0);
+        expect(fake.servers.get(SERVER)!.files.size).toBe(0);
+      }),
+  );
+
+  test.provider("refuses an empty serverId before any request", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const error = yield* Effect.flip(stack.deploy(remote(first, "")));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.CertificateInvalidProps",
+        field: "serverId",
+        reason: "server-id",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("fails the plan when serverId would move it, either way", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCertificateServer(SERVER);
+      fake.addCertificateServer("srv2");
+      yield* stack.deploy(local());
+      expect(yield* Effect.flip(stack.plan(remote()))).toMatchObject({
+        _tag: "Dokploy.CertificateServerChanged",
+        certificateId: "cert1",
+        serverId: SERVER,
+        recorded: null,
+      });
+      yield* stack.destroy();
+      yield* stack.deploy(remote());
+      fake.sent.length = 0;
+      expect(yield* Effect.flip(stack.plan(remote(first, "srv2")))).toMatchObject({
+        _tag: "Dokploy.CertificateServerChanged",
+        serverId: "srv2",
+        recorded: SERVER,
+      });
+      const back = yield* Effect.flip(stack.deploy(local()));
+      expect(back).toMatchObject({
+        _tag: "Dokploy.CertificateServerChanged",
+        serverId: null,
+        recorded: SERVER,
+      });
+      expect(back.message).toContain("Set serverId back");
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("refuses a move of an attempt whose create answer was lost", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCertificateServer(SERVER);
+      once("certificates.create", () => lost);
+      yield* Effect.flip(stack.deploy(remote()));
+      expect((yield* recorded(stack))!.attr).toMatchObject({ serverId: SERVER, nodeId: "node-1" });
+      const error = yield* Effect.flip(stack.deploy(local()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.CertificateServerChanged",
+        certificateId: undefined,
+        recorded: SERVER,
+      });
+      expect(fake.writes()).toEqual(["certificates.create"]);
+    }),
+  );
+
+  test.provider("creates nothing on a server Dokploy cannot reach", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCertificateServer(SERVER, { up: false });
+      const error = yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none));
+      expect(error).toMatchObject({ _tag: "Dokploy.RequestFailed", operation: "cluster.getNodes" });
+      expect(fake.writes()).toEqual([]);
+      expect((yield* recorded(stack))?.attr).toBeUndefined();
+    }),
+  );
+
+  test.provider(
+    "writes and deletes nothing while the server reports another node, then goes on once it reports the recorded one",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER, { nodes: ["node-a"] });
+        yield* stack.deploy(remote());
+        server.nodes = ["node-b"];
+        fake.sent.length = 0;
+        expect(yield* Effect.flip(stack.deploy(remote(second)))).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          serverId: SERVER,
+          reason: "node-changed",
+        });
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          reason: "node-changed",
+        });
+        expect(fake.writes()).toEqual([]);
+        expect(chainOf()).toBe(first.certificate);
+        server.nodes = ["node-a"];
+        yield* stack.deploy(remote(second));
+        expect(chainOf()).toBe(second.certificate);
+        yield* stack.destroy();
+        expect(fake.certificates.size).toBe(0);
+      }),
+  );
+
+  test.provider("keeps the row when the server cannot be reached for its delete", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const server = fake.addCertificateServer(SERVER);
+      yield* stack.deploy(remote());
+      server.up = false;
+      fake.sent.length = 0;
+      expect(yield* destroyFailure(stack).pipe(Dokploy.Retry.none)).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        operation: "cluster.getNodes",
+      });
+      expect(fake.writes()).toEqual([]);
+      expect(fake.certificates.has("cert1")).toBe(true);
+      server.up = true;
+      yield* stack.destroy();
+      expect(fake.certificates.size).toBe(0);
+    }),
+  );
+
+  test.provider(
+    "fails a write whose chain file the server does not hold, and writes it again on the next deploy",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER, { chainFails: true });
+        const missing = yield* Effect.flip(stack.deploy(remote()));
+        expect(missing).toMatchObject({
+          _tag: "Dokploy.CertificateFilesNotWritten",
+          certificateId: "cert1",
+          serverId: SERVER,
+          reason: "missing",
+        });
+        expect((yield* recorded(stack))!.attr.markerValue).toBeUndefined();
+        server.chainFails = false;
+        fake.sent.length = 0;
+        const written = yield* stack.deploy(remote());
+        expect(fake.writes()).toEqual(["certificates.update"]);
+        expect(written.markerValue).toBe(markerOf(stack));
+        expect(chainOf()).toBe(first.certificate);
+      }),
+  );
+
+  test.provider(
+    "fails a rotation whose chain file holds another chain or cannot be read, keeping the old revision",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        const before = yield* stack.deploy(remote());
+        once("settings.readTraefikFile", () => ok(elsewhere.certificate));
+        expect(yield* Effect.flip(stack.deploy(remote(second)))).toMatchObject({
+          _tag: "Dokploy.CertificateFilesNotWritten",
+          reason: "mismatch",
+        });
+        once("settings.readTraefikFile", () => ({
+          status: 500,
+          body: {
+            message: "SSH connection error: connect ETIMEDOUT",
+            code: "INTERNAL_SERVER_ERROR",
+          },
+        }));
+        expect(yield* Effect.flip(stack.deploy(remote(second)))).toMatchObject({
+          _tag: "Dokploy.CertificateFilesNotWritten",
+          reason: "unverified",
+        });
+        expect((yield* recorded(stack))!.attr.revision).toBe(before.revision);
+        fake.sent.length = 0;
+        const after = yield* stack.deploy(remote(second));
+        expect(fake.writes()).toEqual(["certificates.update"]);
+        expect(after.revision).not.toBe(before.revision);
+      }),
+  );
+
+  test.provider(
+    "claims the row a create made before its SSH write failed, and writes the files again",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        once("certificates.create", (_body, _url, real) => {
+          server.up = false;
+          const reply = real();
+          server.up = true;
+          return reply;
+        });
+        expect(yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none))).toMatchObject({
+          _tag: "Dokploy.RequestFailed",
+          operation: "certificates.create",
+        });
+        expect(fake.certificates.has("cert1")).toBe(true);
+        expect(server.files.size).toBe(0);
+        const certificate = yield* stack.deploy(remote());
+        expect(certificate).toMatchObject({ certificateId: "cert1", serverId: SERVER });
+        expect(chainOf()).toBe(first.certificate);
+      }),
+  );
+
+  test.provider("claims the row of a lost create only on the node its attempt recorded", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const server = fake.addCertificateServer(SERVER, { nodes: ["node-a"] });
+      once("certificates.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(remote()));
+      server.nodes = ["node-b"];
+      fake.sent.length = 0;
+      expect(yield* Effect.flip(stack.deploy(remote()))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual([]);
+      server.nodes = ["node-a"];
+      const certificate = yield* stack.deploy(remote());
+      expect(certificate).toMatchObject({ certificateId: "cert1", nodeId: "node-a" });
+    }),
+  );
+
+  test.provider(
+    "makes a new attempt on the node the server reports now when the earlier one made nothing",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER, { nodes: ["node-a"] });
+        once("certificates.create", () => lost);
+        yield* Effect.flip(stack.deploy(remote()));
+        server.nodes = ["node-b"];
+        const certificate = yield* stack.deploy(remote());
+        expect(certificate).toMatchObject({ certificateId: "cert1", nodeId: "node-b" });
+      }),
+  );
+
+  test.provider("writes and deletes nothing while the row names another server", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCertificateServer(SERVER);
+      fake.addCertificateServer("srv2");
+      yield* stack.deploy(remote());
+      fake.certificates.get("cert1")!.serverId = "srv2";
+      fake.sent.length = 0;
+      expect(yield* Effect.flip(stack.deploy(remote()))).toMatchObject({
+        _tag: "Dokploy.CertificateNotOnServer",
+        certificateId: "cert1",
+        serverId: SERVER,
+        live: "srv2",
+      });
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.CertificateNotOnServer",
+      });
+      expect(fake.writes()).toEqual([]);
+      fake.certificates.get("cert1")!.serverId = SERVER;
+    }),
+  );
+
+  test.provider(
+    "counts state with no server as the Dokploy host only while the row names none",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        yield* stack.deploy(local());
+        fake.certificates.get("cert1")!.serverId = SERVER;
+        fake.sent.length = 0;
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateNotOnServer",
+          serverId: null,
+          live: SERVER,
+        });
+        expect(fake.writes()).toEqual([]);
+        fake.certificates.get("cert1")!.serverId = null;
+        yield* stack.destroy();
+      }),
+  );
+
+  test.provider(
+    "counts no certificate on the Dokploy host as cover for a host the server routes",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        yield* stack.deploy(remote());
+        fake.addApplication("a1", { serverId: SERVER, domains: [domainRow("d1", HOST)] });
+        fake.addCertificate("cert9", { certificateData: second.certificate });
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateInUse",
+          certificateId: "cert1",
+          domains: [{ domainId: "d1", host: HOST }],
+        });
+        expect(yield* Effect.flip(stack.deploy(remote(elsewhere)))).toMatchObject({
+          _tag: "Dokploy.CertificateInUse",
+          action: "rotate",
+        });
+        expect(fake.certificates.has("cert1")).toBe(true);
+        // A certificate on the same server keeps the host served.
+        fake.addCertificate("cert8", { certificateData: second.certificate, serverId: SERVER });
+        yield* stack.destroy();
+        expect([...fake.certificates.keys()]).toEqual(["cert9", "cert8"]);
+      }),
+  );
+
+  test.provider(
+    "counts no certificate on a server as cover for a host the Dokploy host routes",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        yield* stack.deploy(local());
+        fake.addCompose("c1", { domains: [domainRow("d2", HOST)] });
+        fake.addCertificate("cert9", { certificateData: second.certificate, serverId: SERVER });
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateInUse",
+          domains: [{ domainId: "d2", host: HOST }],
+        });
+        instance.panelHost = OTHER_HOST;
+        fake.composes.get("c1")!.serverId = SERVER;
+        yield* stack.destroy();
+        expect([...fake.certificates.keys()]).toEqual(["cert9"]);
+      }),
+  );
+
+  test.provider(
+    "keeps no certificate for a host another Traefik routes: the panel's, or a preview on the other host",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        yield* stack.deploy(remote());
+        instance.panelHost = HOST;
+        fake.addApplication("a1", { domains: [domainRow("d1", HOST)] });
+        instance.previews.set("a1", [{ domainId: "pd1", host: HOST }]);
+        fake.addApplication("a2", { serverId: SERVER });
+        instance.previews.set("a2", [{ domainId: "pd2", host: HOST }]);
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateInUse",
+          domains: [{ domainId: "pd2", host: HOST }],
+        });
+        instance.previews.delete("a2");
+        yield* stack.destroy();
+        expect(fake.certificates.size).toBe(0);
+      }),
+  );
+
+  test.provider(
+    "deletes a row a lost create made late on the server only on the recorded node",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER, { nodes: ["node-a"] });
+        let late: (() => unknown) | undefined;
+        once("certificates.create", (_body, _url, real) => {
+          late = real;
+          return lost;
+        });
+        yield* Effect.flip(stack.deploy(remote()));
+        expect((yield* stack.deploy(remote())).certificateId).toBe("cert1");
+        late!();
+        expect(fake.certificates.get("cert2")!.serverId).toBe(SERVER);
+        server.nodes = ["node-b"];
+        fake.sent.length = 0;
+        expect(yield* Effect.flip(stack.deploy(remote()))).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          reason: "node-changed",
+        });
+        expect(fake.writes()).toEqual([]);
+        server.nodes = ["node-a"];
+        yield* stack.deploy(remote());
+        expect(fake.writes()).toEqual(["certificates.remove"]);
+        expect([...fake.certificates.keys()]).toEqual(["cert1"]);
+      }),
   );
 });
 

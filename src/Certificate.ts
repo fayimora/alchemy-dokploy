@@ -7,6 +7,8 @@ import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { Clock, Data, Effect, Redacted } from "effect";
 import * as CertificateApi from "./api/certificate.ts";
+import * as DockerApi from "./api/docker.ts";
+import * as SettingsApi from "./api/settings.ts";
 import * as UserApi from "./api/user.ts";
 import {
   covers,
@@ -20,6 +22,7 @@ import { organizationCount, servedHosts } from "./internal/CertificateCoverage.t
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import { checkpointAttributes, refuseTypeChange, typeChangedMessage } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
 import { workloadMarker } from "./internal/WorkloadMarker.ts";
@@ -40,6 +43,14 @@ export interface CertificateProps {
    * in state as given: use a state store approved for secrets.
    */
   privateKey: Redacted.Redacted<string>;
+  /**
+   * The remote server whose Traefik serves the certificate, such as
+   * `server.serverId` of a `Dokploy.Server`. Omitted means the Dokploy
+   * host. It cannot change: Dokploy writes the files on the server the
+   * certificate was created on and moves no certificate, so a deploy that
+   * would move it fails the plan with `CertificateServerChanged`.
+   */
+  serverId?: string;
 }
 
 export interface CertificateAttributes {
@@ -63,6 +74,14 @@ export interface CertificateAttributes {
   revision: string;
   /** The Dokploy instance and organization the certificate lives in. */
   target: TargetStamp;
+  /** The remote server whose Traefik serves the certificate. Absent for one on the Dokploy host. */
+  serverId?: string;
+  /**
+   * The id of the server's one Swarm node, as the create found it. Every
+   * write and delete goes ahead only while the server still reports it.
+   * Absent for a certificate on the Dokploy host.
+   */
+  nodeId?: string;
   /**
    * The exact ownership marker the row's `name` holds. Destroy and every
    * write go ahead only while it still does.
@@ -79,12 +98,15 @@ export interface CertificateAttributes {
 /**
  * What state holds from right before the create is sent until the row is
  * claimed: the token the create puts in `name`, which is the only thing a
- * retry claims a certificate by, and the SHA-256 of the chain it sent.
+ * retry claims a certificate by, the SHA-256 of the chain it sent, and on
+ * a remote server the server and the node checked for it.
  */
 interface CertificateAttempt {
   readonly attempt: string;
   readonly target: TargetStamp;
   readonly chainSha256: string;
+  readonly serverId?: string;
+  readonly nodeId?: string;
   readonly certificateId?: string;
   readonly certificatePath?: string;
   readonly markerValue?: undefined;
@@ -105,10 +127,10 @@ export type Certificate = Resource<
 
 /**
  * A TLS certificate and its private key, which Dokploy writes to Traefik's
- * dynamic directory on the Dokploy server. Traefik serves it for every
- * name its leaf covers, by SNI, whatever a domain's `certificateType`.
- * The provider never generates one: pass a pair, such as one from your
- * certificate authority.
+ * dynamic directory on the Dokploy host, or with `serverId` on a remote
+ * server over SSH. That Traefik serves it for every name its leaf covers,
+ * by SNI, whatever a domain's `certificateType`. The provider never
+ * generates one: pass a pair, such as one from your certificate authority.
  *
  * Traefik does not load a new, changed or removed certificate until a
  * file directly in its dynamic directory changes. Pass `revision` to the
@@ -120,13 +142,13 @@ export type Certificate = Resource<
  * that changes the chain, and before a delete, the provider reads the
  * names the live leaf covers, every application, Compose and preview
  * domain of the organization and the panel's host, and fails with
- * {@link CertificateInUse} when a host it covers would be left with no
- * certificate covering it. A certificate an Alchemy stack made, or one
- * that has expired or is not valid yet, does not count as cover. That read needs an owner's
- * or an admin's API key, a user in only one organization, and a linked
- * domain on every preview deployment ({@link CertificateCoverageUnknown}
- * otherwise). Existing certificates
- * cannot be adopted, and none is made on a remote server.
+ * {@link CertificateInUse} when a host the same Traefik routes would be
+ * left with no certificate covering it. Only a certificate on the same
+ * server counts as cover, and one an Alchemy stack made, or one that has
+ * expired or is not valid yet, does not. That read needs an owner's or an
+ * admin's API key, a user in only one organization, and a linked domain
+ * on every preview deployment ({@link CertificateCoverageUnknown}
+ * otherwise). Existing certificates cannot be adopted.
  *
  * @example
  * ```typescript
@@ -150,16 +172,18 @@ export const Certificate = Resource<Certificate>(TYPE);
 
 /** A prop is not a certificate this provider can store. Nothing was sent. */
 export class CertificateInvalidProps extends Data.TaggedError("Dokploy.CertificateInvalidProps")<{
-  readonly field: "certificateData" | "privateKey";
+  readonly field: "certificateData" | "privateKey" | "serverId";
   /**
    * `parse`: not PEM that parses; `expired`: the leaf has expired;
    * `no-names`: the leaf has no DNS subject alternative name;
-   * `key-mismatch`: the private key is not the leaf's.
+   * `key-mismatch`: the private key is not the leaf's; `server-id`: not
+   * a server id, a string that is not empty.
    */
-  readonly reason: "parse" | "expired" | "no-names" | "key-mismatch";
+  readonly reason: "parse" | "expired" | "no-names" | "key-mismatch" | "server-id";
 }> {
   override get message() {
     const why = {
+      "server-id": "is not a server id: a string that is not empty",
       parse: "is not a Redacted PEM text that parses",
       expired: "has a leaf that has expired",
       "no-names":
@@ -175,7 +199,7 @@ export class CertificateInvalidProps extends Data.TaggedError("Dokploy.Certifica
  * was written.
  *
  * - `adoption`: a `certificateId` prop; existing certificates cannot be adopted.
- * - `cloud`: the target is Dokploy Cloud, which keeps certificates on remote servers.
+ * - `cloud`: the target is Dokploy Cloud, where this provider does not manage certificates.
  * - `role`: the API key is not an owner's or an admin's, so the domains
  *   a certificate serves could not be read before a rotation or a delete.
  */
@@ -188,7 +212,7 @@ export class CertificateUnsupported extends Data.TaggedError("Dokploy.Certificat
       case "adoption":
         return `Adopting an existing Dokploy certificate${this.id === undefined ? "" : ` (${this.id})`} is not supported, so nothing was written. Remove certificateId to create a new one.`;
       case "cloud":
-        return "Dokploy Cloud keeps certificates on remote servers, which this provider does not support, so nothing was written.";
+        return "This provider does not manage certificates on Dokploy Cloud, so nothing was written.";
       case "role":
         return "A Dokploy Certificate needs an owner's or an admin's API key, which can read every domain a certificate serves, so nothing was written.";
     }
@@ -286,6 +310,79 @@ export class CertificateCoverageUnknown extends Data.TaggedError(
   }
 }
 
+/**
+ * The declaration puts the certificate on another server than the one
+ * state records, or on the Dokploy host instead of a server, or the
+ * reverse, or on a server not known yet. A certificate never moves:
+ * Dokploy writes its files on the server it was created on, and its
+ * update takes no server. Nothing was changed.
+ */
+export class CertificateServerChanged extends Data.TaggedError("Dokploy.CertificateServerChanged")<{
+  /** The certificate state records, when the create was answered. */
+  readonly certificateId: string | undefined;
+  /** The server declared, `null` for the Dokploy host, or `undefined` when it is not known yet. */
+  readonly serverId: string | null | undefined;
+  /** The server state records, or `null` for the Dokploy host. */
+  readonly recorded: string | null;
+}> {
+  override get message() {
+    const place = (serverId: string | null | undefined) =>
+      serverId === undefined
+        ? "a server not known yet"
+        : serverId === null
+          ? "the Dokploy host"
+          : `server ${serverId}`;
+    const which = this.certificateId === undefined ? "" : ` ${this.certificateId}`;
+    return `Dokploy certificate${which} is on ${place(this.recorded)}, and the declaration puts it on ${place(this.serverId)}. A certificate never moves, so nothing was changed. Set serverId back. To serve its hosts from the other server, declare a new certificate there under another logical id, deploy, then remove this one.`;
+  }
+}
+
+/**
+ * The certificate's row names another server than the one state records,
+ * or the Dokploy host instead of a server, or the reverse. Nothing was
+ * changed.
+ */
+export class CertificateNotOnServer extends Data.TaggedError("Dokploy.CertificateNotOnServer")<{
+  readonly certificateId: string;
+  /** The server state records, or `null` for the Dokploy host. */
+  readonly serverId: string | null;
+  /** The server the row names, or `null` for the Dokploy host. */
+  readonly live: string | null;
+}> {
+  override get message() {
+    const place = (serverId: string | null) =>
+      serverId === null ? "the Dokploy host" : `server ${serverId}`;
+    return `Dokploy certificate ${this.certificateId} is on ${place(this.live)}, not on ${place(this.serverId)} as state records, so nothing was changed. Check it in the dashboard.`;
+  }
+}
+
+/**
+ * Dokploy accepted the write of a certificate on a remote server, but its
+ * chain file there is not shown to hold the chain sent: the file is
+ * missing (`missing`), holds another chain (`mismatch`), or could not be
+ * read between two reads of the server's recorded Swarm node
+ * (`unverified`). Dokploy writes the files with one shell script over SSH
+ * that answers success when only its last step worked. The next deploy
+ * writes the pair again.
+ */
+export class CertificateFilesNotWritten extends Data.TaggedError(
+  "Dokploy.CertificateFilesNotWritten",
+)<{
+  readonly certificateId: string;
+  readonly serverId: string;
+  readonly reason: "missing" | "mismatch" | "unverified";
+}> {
+  override get message() {
+    const why = {
+      missing: "the chain file is missing there",
+      mismatch: "the chain file there holds another chain",
+      unverified:
+        "the chain file could not be read there between two reads of the server's recorded Swarm node",
+    }[this.reason];
+    return `Dokploy accepted the write of certificate ${this.certificateId} on server ${this.serverId}, but ${why}. Check that Dokploy reaches the server, then deploy again: the pair is written again.`;
+  }
+}
+
 /** Dokploy answered the delete, but the certificate is still there. */
 export class CertificateDeleteUnconfirmed extends Data.TaggedError(
   "Dokploy.CertificateDeleteUnconfirmed",
@@ -340,6 +437,8 @@ export interface DesiredCertificate {
   readonly privateKey: Redacted.Redacted<string>;
   readonly leaf: Leaf;
   readonly chainSha256: string;
+  /** The remote server, or `null` for the Dokploy host. */
+  readonly serverId: string | null;
 }
 
 const invalid = (
@@ -364,6 +463,7 @@ export const checkProps = Effect.fn(function* (props: CertificateProps) {
       id: typeof certificateId === "string" ? certificateId : undefined,
     });
   }
+  yield* checkServerId(props.serverId);
   const chainText = redactedText(props.certificateData);
   const chain = chainText === undefined ? undefined : parseChain(chainText);
   if (chainText === undefined || chain === undefined) {
@@ -389,7 +489,115 @@ export const checkProps = Effect.fn(function* (props: CertificateProps) {
     privateKey: props.privateKey,
     leaf,
     chainSha256: CertificateApi.certificateDataSha256(chainText),
+    serverId: props.serverId ?? null,
   } satisfies DesiredCertificate;
+});
+
+/** Fail unless `serverId` is left out or a string that is not empty. */
+const checkServerId = (serverId: unknown) =>
+  serverId === undefined || (typeof serverId === "string" && serverId !== "")
+    ? Effect.void
+    : Effect.fail(invalid("serverId", "server-id"));
+
+/** The server state records, or `null` for the Dokploy host. */
+const recordedServer = (recorded: Recorded) => recorded.serverId ?? null;
+
+/**
+ * Fail with {@link CertificateServerChanged} unless `declared`, a
+ * `serverId` prop that may not be resolved yet, is the server state
+ * records.
+ */
+const refuseMove = (recorded: Recorded, declared: unknown) => {
+  const serverId = !isResolved(declared)
+    ? undefined
+    : typeof declared === "string"
+      ? declared
+      : declared === undefined
+        ? null
+        : undefined;
+  return serverId === recordedServer(recorded)
+    ? Effect.void
+    : Effect.fail(
+        new CertificateServerChanged({
+          certificateId: recorded.certificateId,
+          serverId,
+          recorded: recordedServer(recorded),
+        }),
+      );
+};
+
+/** Fail with {@link CertificateNotOnServer} unless the row is on the server state records. */
+const refuseElsewhere = (
+  row: { readonly certificateId: string; readonly serverId: string | null },
+  serverId: string | null,
+) =>
+  row.serverId === serverId
+    ? Effect.void
+    : Effect.fail(
+        new CertificateNotOnServer({
+          certificateId: row.certificateId,
+          serverId,
+          live: row.serverId,
+        }),
+      );
+
+/**
+ * Check the server right before a write or a delete on it: Dokploy marks
+ * it an active deploy server with a key, its Swarm is one ready manager
+ * node, and that node is `nodeId` when one was recorded, so its address
+ * still reaches the machine the certificate was made on
+ * ({@link serverPlacement}). `cluster.getNodes` fails when Dokploy cannot
+ * reach the server, so an unreachable one is never taken as usable.
+ * `undefined` for the Dokploy host.
+ */
+const recheck = (serverId: string | null | undefined, nodeId: string | undefined) =>
+  serverId === null || serverId === undefined
+    ? Effect.succeed(undefined)
+    : serverPlacement(serverId, nodeId);
+
+/** Where Dokploy writes a certificate's chain, as a path in the Traefik directory. */
+const chainFile = (certificatePath: string) => `dynamic/certificates/${certificatePath}/chain.crt`;
+
+/**
+ * Fail with {@link CertificateFilesNotWritten} unless the chain file of the
+ * certificate on the server `placement` names holds the chain whose
+ * SHA-256 is `chainSha256`. Dokploy writes the chain, the key and the
+ * Traefik config with one shell script over SSH, and answers success when
+ * its last command, the config, worked (`createCertificateFiles` in
+ * `P/services/certificate.ts`, `execAsyncRemote`), so a failed chain write
+ * can answer success. The file is read by server and path between two
+ * reads of the server's node; `cat` failing reads as no file. The key
+ * file is not read back: the read would carry the private key.
+ */
+const verifyChainFile = Effect.fn(function* (
+  certificateId: string,
+  certificatePath: string,
+  chainSha256: string,
+  placement: ServerPlacement,
+) {
+  const text = yield* DockerApi.bracketed(
+    placement,
+    SettingsApi.readTraefikFile(placement.serverId, chainFile(certificatePath)).pipe(
+      Effect.catchTag("Dokploy.TraefikFileNotRead", () => Effect.succeed(null)),
+      // A read that failed otherwise proves nothing either way.
+      Effect.orElseSucceed(() => undefined),
+    ),
+  );
+  const reason =
+    text === undefined
+      ? ("unverified" as const)
+      : text === null
+        ? ("missing" as const)
+        : CertificateApi.certificateDataSha256(text) !== chainSha256
+          ? ("mismatch" as const)
+          : undefined;
+  if (reason !== undefined) {
+    return yield* new CertificateFilesNotWritten({
+      certificateId,
+      serverId: placement.serverId,
+      reason,
+    });
+  }
 });
 
 const ATTEMPT_PREFIX = "alchemy-create-attempt/v1/";
@@ -409,11 +617,16 @@ const witnessed = (name: string, recorded: Recorded, expected: string) =>
       (recorded.attempt !== undefined && name === attemptName(recorded.attempt));
 
 /** The fields of the declared write the row does not hold. */
-const unapplied = (row: CertificateApi.CertificateRow, name: string, chainSha256: string) => {
+const unapplied = (
+  row: CertificateApi.CertificateRow,
+  name: string,
+  chainSha256: string,
+  serverId: string | null,
+) => {
   const fields: Array<string> = [];
   if (row.name !== name) fields.push("name");
   if (row.certificateDataSha256 !== chainSha256) fields.push("certificateData");
-  if (row.serverId !== null) fields.push("serverId");
+  if (row.serverId !== serverId) fields.push("serverId");
   return fields;
 };
 
@@ -477,14 +690,19 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 });
 
 /**
- * Whether another certificate can be counted on to keep serving a host:
- * it is on the Dokploy server, its leaf parses and is valid now, and no
- * Alchemy run may delete it, as it may one whose name holds a marker or a
- * create token. A token row may also be one whose files Dokploy never
- * wrote.
+ * Whether another certificate can be counted on to keep serving a host
+ * the Traefik of `serverId` routes (`null` for the Dokploy host's): it is
+ * on that server, its leaf parses and is valid now, and no Alchemy run
+ * may delete it, as it may one whose name holds a marker or a create
+ * token. A token row may also be one whose files Dokploy never wrote.
  */
-const fallback = (row: ServedRow, now: number, stays: string | undefined) =>
-  row.serverId === null &&
+const fallback = (
+  row: ServedRow,
+  now: number,
+  stays: string | undefined,
+  serverId: string | null,
+) =>
+  row.serverId === serverId &&
   row.leaf !== undefined &&
   Date.parse(row.leaf.validFrom) <= now &&
   Date.parse(row.leaf.notAfter) > now &&
@@ -493,13 +711,16 @@ const fallback = (row: ServedRow, now: number, stays: string | undefined) =>
 
 /**
  * Fail with {@link CertificateInUse} when changing the chain of
- * `certificateId` to one whose leaf covers `kept` (none, for a delete)
- * would leave a host Traefik routes for the organization with no
+ * `certificateId`, on the server `serverId` (`null` for the Dokploy
+ * host), to one whose leaf covers `kept` (none, for a delete) would leave
+ * a host that server's Traefik routes for the organization with no
  * certificate covering it. Reads the leaves Dokploy holds now and every
  * application, Compose and preview domain and the panel's host, whatever
  * its HTTPS setting or resolver: Traefik serves a certificate by SNI
- * alone. Only a {@link fallback} counts as another certificate, and
- * `stays`, the certificate a stray is deleted next to, counts too.
+ * alone. A host another Traefik routes is not this certificate's to keep
+ * or lose. Only a {@link fallback} on the same server counts as another
+ * certificate, and `stays`, the certificate a stray is deleted next to,
+ * counts too.
  *
  * Fails with {@link CertificateCoverageUnknown} when the user belongs to
  * several organizations, whose domains this key cannot read, when the
@@ -507,6 +728,7 @@ const fallback = (row: ServedRow, now: number, stays: string | undefined) =>
  */
 const checkCoverage = Effect.fn(function* (
   certificateId: string,
+  serverId: string | null,
   kept: ReadonlyArray<string>,
   action: CertificateInUse["action"],
   stays?: string,
@@ -525,7 +747,7 @@ const checkCoverage = Effect.fn(function* (
   }
   const now = yield* Clock.currentTimeMillis;
   const others = rows
-    .filter((row) => row.certificateId !== certificateId && fallback(row, now, stays))
+    .filter((row) => row.certificateId !== certificateId && fallback(row, now, stays, serverId))
     .flatMap((row) => row.leaf!.names);
   const hosts = yield* servedHosts().pipe(
     Effect.catchTag("Dokploy.PreviewDomainUnlinked", () =>
@@ -534,7 +756,10 @@ const checkCoverage = Effect.fn(function* (
   );
   const losing = hosts.filter(
     (domain) =>
-      covers(own.names, domain.host) && !covers(kept, domain.host) && !covers(others, domain.host),
+      domain.serverId === serverId &&
+      covers(own.names, domain.host) &&
+      !covers(kept, domain.host) &&
+      !covers(others, domain.host),
   );
   if (losing.length > 0) {
     return yield* new CertificateInUse({
@@ -551,9 +776,7 @@ const checkCoverage = Effect.fn(function* (
  * its token in `name`.
  */
 const strays = Effect.fn(function* (recorded: Recorded, own: string) {
-  return (yield* tokenRows(recorded))
-    .filter((row) => row.certificateId !== own)
-    .map((row) => row.certificateId);
+  return (yield* tokenRows(recorded)).filter((row) => row.certificateId !== own);
 });
 
 /** Delete the certificate and read it gone. */
@@ -567,26 +790,33 @@ const removeCertificate = Effect.fn(function* (certificateId: string) {
 });
 
 /**
- * Delete each of {@link strays}, each only while no domain would lose its
- * certificate; `own`, which this resource keeps until it checks its own
- * delete, counts as cover.
+ * Delete each of {@link strays}, each only while it is on the server state
+ * records, no domain would lose its certificate, and right before its
+ * delete the server still reports the recorded node; `own`, which this
+ * resource keeps until it checks its own delete, counts as cover.
  */
 const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
-  const certificateIds = yield* strays(recorded, own);
-  if (certificateIds.length > 0) yield* (yield* Target).assertDeletable;
-  for (const certificateId of certificateIds) {
-    yield* checkCoverage(certificateId, [], "delete", own);
-    yield* removeCertificate(certificateId);
+  const rows = yield* strays(recorded, own);
+  if (rows.length > 0) yield* (yield* Target).assertDeletable;
+  const serverId = recordedServer(recorded);
+  for (const row of rows) {
+    yield* refuseElsewhere(row, serverId);
+    yield* checkCoverage(row.certificateId, serverId, [], "delete", own);
+    yield* recheck(serverId, recorded.nodeId);
+    yield* removeCertificate(row.certificateId);
   }
 });
 
 /**
- * Bring the certificate to the props: read it and check the witness, then,
- * unless it already holds them and state records them, write the marker
- * and the pair and read it back. A write that changes the chain runs the
- * coverage check first and gets a new `revision`. A private key that is
- * not the one last written, such as the same key in another encoding, is
- * sent too: Dokploy never answers it, so only the props can show it.
+ * Bring the certificate to the props: read it and check the witness and
+ * its server, then, unless it already holds them and state records them,
+ * write the marker and the pair and read it back. A write that changes
+ * the chain runs the coverage check first and gets a new `revision`. A
+ * private key that is not the one last written, such as the same key in
+ * another encoding, is sent too: Dokploy never answers it, so only the
+ * props can show it. On a remote server the server and its recorded node
+ * are checked right before the write, and the chain file is read back
+ * there after it.
  */
 const converge = Effect.fn(function* (input: {
   readonly current: Claimed;
@@ -607,27 +837,35 @@ const converge = Effect.fn(function* (input: {
   if (!witnessed(live.name, current, expected)) {
     return yield* new CertificateOwnershipChanged({ certificateId });
   }
+  const serverId = recordedServer(current);
+  yield* refuseElsewhere(live, serverId);
   const rotating = live.certificateDataSha256 !== desired.chainSha256;
   // State that does not record the declared chain and the marker, as
   // after a write whose answer was lost, always writes: Dokploy saves the
   // row before it writes the files.
   const chainChanged = rotating || current.chainSha256 !== desired.chainSha256;
+  let nodeId = current.nodeId;
   if (
     chainChanged ||
     input.keyChanged ||
     current.markerValue === undefined ||
-    unapplied(live, expected, desired.chainSha256).length > 0
+    unapplied(live, expected, desired.chainSha256, serverId).length > 0
   ) {
-    if (rotating) yield* checkCoverage(certificateId, desired.leaf.names, "rotate");
+    if (rotating) yield* checkCoverage(certificateId, serverId, desired.leaf.names, "rotate");
     yield* target.assertWritable;
+    const placement = yield* recheck(serverId, current.nodeId);
     yield* CertificateApi.update({
       certificateId,
       name: expected,
       certificateData: Redacted.value(desired.certificateData),
       privateKey: desired.privateKey,
     });
-    const fields = unapplied(yield* readLive, expected, desired.chainSha256);
+    const fields = unapplied(yield* readLive, expected, desired.chainSha256, serverId);
     if (fields.length > 0) return yield* new CertificateWriteNotApplied({ certificateId, fields });
+    if (placement !== undefined) {
+      yield* verifyChainFile(certificateId, live.certificatePath, desired.chainSha256, placement);
+      nodeId = placement.nodeId;
+    }
   }
   return {
     certificateId,
@@ -638,6 +876,8 @@ const converge = Effect.fn(function* (input: {
     chainSha256: desired.chainSha256,
     revision: chainChanged || current.revision === undefined ? randomUUID() : current.revision,
     target: current.target,
+    ...(serverId === null ? {} : { serverId }),
+    ...(nodeId === undefined ? {} : { nodeId }),
     markerValue: expected,
     ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
   } satisfies CertificateAttributes;
@@ -659,6 +899,11 @@ export const CertificateProvider = () =>
       const recorded = output as Recorded;
       yield* (yield* Target).bind(recorded.target);
       if (isResolved(news)) yield* checkProps(news as CertificateProps);
+      // A certificate never moves to another server, nor to one not known
+      // yet: Dokploy's update takes no server.
+      const declared = (news as { readonly serverId?: unknown }).serverId;
+      if (isResolved(declared)) yield* checkServerId(declared);
+      yield* refuseMove(recorded, declared);
       if (recorded.certificateId === undefined) return undefined;
       const claimed = recorded as Claimed;
       // The id is stable, so a certificate that is gone is replaced, not
@@ -667,7 +912,8 @@ export const CertificateProvider = () =>
       const live = yield* findCertificate(claimed.certificateId);
       if (
         live === undefined ||
-        unapplied(live, recorded.markerValue ?? "", recorded.chainSha256).length > 0 ||
+        unapplied(live, recorded.markerValue ?? "", recorded.chainSha256, recordedServer(recorded))
+          .length > 0 ||
         (yield* strays(recorded, claimed.certificateId)).length > 0
       ) {
         return { action: "update" as const };
@@ -732,6 +978,8 @@ export const CertificateProvider = () =>
             // Unknown: only the stack that wrote the chain knows its revision.
             revision: "",
             target: stamp,
+            // The node is unknown too: a delete checks the server's one node.
+            ...(row.serverId === null ? {} : { serverId: row.serverId }),
             markerValue: row.name,
           } satisfies CertificateAttributes,
         ];
@@ -748,8 +996,10 @@ export const CertificateProvider = () =>
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
       const desired = yield* checkProps(news);
+      if (recorded !== undefined) yield* refuseMove(recorded, news.serverId);
       yield* admit(stamp);
       const owner = yield* currentOwner(fqn);
+      const server = desired.serverId === null ? {} : { serverId: desired.serverId };
       let current =
         recorded?.certificateId === undefined || recorded.certificatePath === undefined
           ? undefined
@@ -757,10 +1007,15 @@ export const CertificateProvider = () =>
       if (current === undefined && recorded !== undefined) {
         const found = yield* findAttempt(recorded);
         if (found !== undefined) {
+          // A lost create wrote its files on the machine its attempt
+          // recorded; the row is claimed only where the attempt was sent.
+          yield* refuseElsewhere(found, desired.serverId);
           current = {
             attempt: recorded.attempt!,
             target: stamp,
             chainSha256: found.certificateDataSha256,
+            ...server,
+            ...(recorded.nodeId === undefined ? {} : { nodeId: recorded.nodeId }),
             certificateId: found.certificateId,
             certificatePath: found.certificatePath,
           };
@@ -768,12 +1023,25 @@ export const CertificateProvider = () =>
       }
       if (current === undefined) {
         // The token is in state before the create is sent, and a retry
-        // claims only a row that holds it: never one by its name.
+        // claims only a row that holds it: never one by its name. On a
+        // remote server, state records the server and the node checked
+        // right before the create with it; an earlier attempt that made
+        // no row gives way to the node the server reports now.
         const token = recorded?.attempt ?? randomUUID();
         const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
         yield* target.assertWritable;
+        const placement = yield* recheck(desired.serverId, undefined);
+        const placed = {
+          ...server,
+          ...(placement === undefined ? {} : { nodeId: placement.nodeId }),
+        };
         if (
-          !(yield* checkpoint({ attempt: token, target: stamp, chainSha256: desired.chainSha256 }))
+          !(yield* checkpoint({
+            attempt: token,
+            target: stamp,
+            chainSha256: desired.chainSha256,
+            ...placed,
+          }))
         ) {
           return yield* new CertificateRepairNeedsDeploy({ fqn });
         }
@@ -782,11 +1050,13 @@ export const CertificateProvider = () =>
           certificateData: Redacted.value(desired.certificateData),
           privateKey: desired.privateKey,
           organizationId: stamp.organizationId,
+          ...server,
         });
         current = {
           attempt: token,
           target: stamp,
           chainSha256: created.certificateDataSha256,
+          ...placed,
           certificateId: created.certificateId,
           certificatePath: created.certificatePath,
         };
@@ -807,7 +1077,10 @@ export const CertificateProvider = () =>
       if (certificateId === undefined) return;
       yield* removeStrays(recorded, certificateId);
       const live = yield* findCertificate(certificateId);
+      // Dokploy deletes the files before the row, and fails the delete when
+      // the files could not be deleted, so a row that is gone has no files.
       if (live === undefined) return;
+      const serverId = recordedServer(recorded);
       if (force === true) {
         // Nuke passes what `list` saw: a created marker naming this id.
         const listed =
@@ -825,8 +1098,10 @@ export const CertificateProvider = () =>
           return yield* new CertificateOwnershipChanged({ certificateId });
         }
       }
-      yield* checkCoverage(certificateId, [], "delete");
+      yield* refuseElsewhere(live, serverId);
+      yield* checkCoverage(certificateId, serverId, [], "delete");
       yield* target.assertDeletable;
+      yield* recheck(serverId, recorded.nodeId);
       yield* removeCertificate(certificateId);
     }),
   });
