@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import * as Dokploy from "@distilled.cloud/dokploy";
@@ -10,6 +13,7 @@ import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
 import { Cause, ConfigProvider, Effect, Layer, Logger, References } from "effect";
+import * as HttpClient from "effect/http/HttpClient";
 import { Compose, ComposeProvider } from "../src/Compose.ts";
 import { Target } from "../src/internal/Target.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -32,6 +36,12 @@ import {
   managedBy,
   type Intercept,
 } from "./fakeVolumeBackup.ts";
+import {
+  createLedger,
+  type FixtureLedger,
+  recordVolumeBackupAttempt,
+  recordVolumeBackupCreate,
+} from "./live/ledger.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
@@ -2410,4 +2420,86 @@ describe("VolumeBackup hooks", () => {
       expect(fake.jobs.has("vb1")).toBe(false);
     }),
   );
+});
+
+describe("the live fixture's ledger of a volume backup", () => {
+  /** The ledger the requests of the tests below are recorded in, as the live fixture records them. */
+  let open: FixtureLedger | undefined;
+  const procedureOf = (url: string) => new URL(url).pathname.split("/").at(-1) ?? "";
+  const tracked = Layer.effect(
+    HttpClient.HttpClient,
+    Effect.map(HttpClient.HttpClient, (client) =>
+      client.pipe(
+        HttpClient.tapRequest((request) =>
+          Effect.sync(() => {
+            if (open !== undefined && request.body._tag === "Uint8Array") {
+              recordVolumeBackupAttempt(open, procedureOf(request.url), request.body.body);
+            }
+          }),
+        ),
+        HttpClient.transformResponse((sent) =>
+          Effect.tap(sent, (response) =>
+            Effect.gen(function* () {
+              if (open === undefined || response.status !== 200) return;
+              const ledger = open;
+              const json = yield* response.json;
+              yield* Effect.promise(() =>
+                recordVolumeBackupCreate(
+                  ledger,
+                  procedureOf(response.request.url),
+                  Response.json(json),
+                ),
+              );
+            }).pipe(Effect.ignore),
+          ),
+        ),
+      ),
+    ),
+  ).pipe(Layer.provideMerge(fake.layer));
+  const recorded = Test.make({
+    providers: Layer.effect(Providers, Provider.collection([VolumeBackup])).pipe(
+      Layer.provide(VolumeBackupProvider()),
+      Layer.provideMerge(Target.layer),
+      Layer.provideMerge(tracked),
+    ) as never,
+  });
+
+  for (const lost of [false, true]) {
+    recorded.test.provider(
+      `records the volume backup against its Compose before the write that enables it, ${lost ? "found by its token after a lost create answer" : "as its create answers"}`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const dir = mkdtempSync(join(tmpdir(), "volume-backup-ledger-"));
+          try {
+            const ledger = createLedger(dir, "fixture", {
+              origin: stamp.origin,
+              organizationId: "org-1",
+              marker: "fixture",
+            });
+            open = ledger;
+            ledger.add({
+              composes: [
+                { composeId: "cmp1", environmentId: "env-1", appName: APP, serverId: null },
+              ],
+            });
+            if (lost) once("volumeBackups.create", appliedThenLost);
+            let atEnable: unknown;
+            once("volumeBackups.update", (_body, _url, real) => {
+              atEnable = JSON.parse(readFileSync(ledger.path, "utf8")).composes[0];
+              return real();
+            });
+            const backup = yield* stack.deploy(declare());
+            expect(fake.jobs.has(backup.volumeBackupId)).toBe(true);
+            expect(atEnable).toMatchObject({ volumeBackupIds: [backup.volumeBackupId] });
+            expect(atEnable).toMatchObject({
+              volumeBackupAttempts: [expect.stringMatching(TOKEN)],
+            });
+          } finally {
+            open = undefined;
+            rmSync(dir, { force: true, recursive: true });
+          }
+        }),
+    );
+  }
 });

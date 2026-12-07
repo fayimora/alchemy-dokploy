@@ -711,6 +711,12 @@ export const checkProps = Effect.fn(function* (props: VolumeBackupProps) {
 /** The `name` a create sends: a random token only this attempt knows. */
 const attemptName = (token: string) => `alchemy-create-attempt/v1/${token}`;
 
+/** Whether `name` is one a create sends ({@link attemptName}), with a random UUID token. */
+export const isAttemptName = (name: string) =>
+  /^alchemy-create-attempt\/v1\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+    name,
+  );
+
 /** The full write that gives the row the declared settings and `name`. */
 const writeOf = (
   desired: DesiredVolumeBackup,

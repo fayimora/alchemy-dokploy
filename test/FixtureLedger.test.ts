@@ -34,6 +34,7 @@ import {
   recordRemove,
   recordComposeCreate,
   recordUpload,
+  recordVolumeBackupAttempt,
   recordVolumeBackupCreate,
   removeTestDatabase,
   withheldRemove,
@@ -200,6 +201,10 @@ const certificate = (
   serverId,
   certificateData,
 });
+
+/** The names two volume backup creates sent, each with its own token. */
+const ATTEMPT = "alchemy-create-attempt/v1/0c6f0c8e-5b1d-4d7e-9a43-2f1b7d3e8a10";
+const OTHER_ATTEMPT = "alchemy-create-attempt/v1/7e2a9b14-c3d5-4f60-8b71-9d0e1f2a3b4c";
 
 /** A volume backup of the Compose `composeId`'s volume `data`, enabled. */
 const volumeBackupRow = (volumeBackupId: string, composeId: string) => ({
@@ -389,15 +394,15 @@ const fakeInstance = () => {
     // A database's volume backups, or a Compose's, by the id the listing names.
     "volumeBackups.list": (_body, url) => {
       const id = url.searchParams.get("id") ?? "";
-      return ok(
-        [
+      return ok([
+        ...[
           ...(state.volumeBackups.get(id) ?? []),
           ...(state.composeDependents.volumeBackups.get(id) ?? []),
-          ...[...state.volumeBackupRows.values()]
-            .filter((row) => row.composeId === id)
-            .map((row) => row.volumeBackupId),
         ].map((volumeBackupId) => ({ volumeBackupId })),
-      );
+        ...[...state.volumeBackupRows.values()]
+          .filter((row) => row.composeId === id)
+          .map(({ volumeBackupId, name, composeId }) => ({ volumeBackupId, name, composeId })),
+      ]);
     },
     "volumeBackups.one": (_body, url) => {
       const row = state.volumeBackupRows.get(url.searchParams.get("volumeBackupId") ?? "");
@@ -1925,6 +1930,60 @@ describe("the cleanup of a recorded Compose", () => {
         expect(fake.state.volumeBackupRows.get("foreign")?.enabled).toBe(true);
         expect(readdirSync(dir)).toEqual(["sweep-1.json"]);
       }),
+  );
+
+  it.live("records a create's token before it is sent, and the row a list shows holding it", () =>
+    Effect.gen(function* () {
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "fixture-1", target);
+      ledger.add({ composes: [entry(SERVER)] });
+      const create = (name: string, composeId = "c1") =>
+        new TextEncoder().encode(JSON.stringify({ composeId, name }));
+      recordVolumeBackupAttempt(ledger, "volumeBackups.update", create(ATTEMPT));
+      recordVolumeBackupAttempt(ledger, "volumeBackups.create", create("nightly"));
+      recordVolumeBackupAttempt(ledger, "volumeBackups.create", create(OTHER_ATTEMPT, "c9"));
+      const read = () => JSON.parse(readFileSync(ledger.path, "utf8")).composes[0];
+      expect(read().volumeBackupAttempts).toBe(undefined);
+      recordVolumeBackupAttempt(ledger, "volumeBackups.create", create(ATTEMPT));
+      expect(read().volumeBackupAttempts).toEqual([ATTEMPT]);
+      // The provider finds the row of a lost answer in the Compose's list.
+      const listed = [
+        { ...volumeBackupRow("vb1", "c1"), name: ATTEMPT },
+        { ...volumeBackupRow("vb2", "c1"), name: OTHER_ATTEMPT },
+        { ...volumeBackupRow("vb3", "c9"), name: ATTEMPT },
+      ];
+      yield* Effect.promise(() =>
+        recordVolumeBackupCreate(ledger, "volumeBackups.list", Response.json(listed)),
+      );
+      expect(read().volumeBackupIds).toEqual(["vb1"]);
+    }),
+  );
+
+  it.live("removes a row that holds a recorded create token, and none that holds another", () =>
+    Effect.gen(function* () {
+      for (const [name, removed] of [
+        [ATTEMPT, true],
+        [OTHER_ATTEMPT, false],
+      ] as const) {
+        // A stop came after the create was sent, before its answer or the
+        // provider's list was recorded.
+        const fake = fakeInstance();
+        fake.state.composes.set(
+          "c1",
+          composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER }),
+        );
+        const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+        const ledger = createLedger(dir, "fixture-1", target);
+        ledger.add({ composes: [{ ...entry(SERVER), volumeBackupAttempts: [ATTEMPT] }] });
+        fake.state.volumeBackupRows.set("vb1", { ...volumeBackupRow("vb1", "c1"), name });
+        const done = yield* Effect.exit(run(fake, cleanLedgerFor(ledger.path, target, remote)));
+        expect(Exit.isSuccess(done)).toBe(removed);
+        expect(fake.state.volumeBackupRows.has("vb1")).toBe(!removed);
+        expect(fake.count("volumeBackups.delete")).toBe(removed ? 1 : 0);
+        expect(fake.count("compose.delete")).toBe(removed ? 1 : 0);
+        expect(readdirSync(dir)).toEqual(removed ? [] : ["fixture-1.json"]);
+      }
+    }),
   );
 
   it.live("removes the recorded volume backups, then the destinations, then the Compose", () =>

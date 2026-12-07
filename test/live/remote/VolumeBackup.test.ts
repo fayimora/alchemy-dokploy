@@ -20,6 +20,7 @@ import {
 } from "../helpers.ts";
 import {
   recordComposeCreate,
+  recordVolumeBackupAttempt,
   recordVolumeBackupCreate,
   type RemoteServer,
   settleFixture,
@@ -111,8 +112,10 @@ interface Leftovers {
  * its create answers, before its first deploy, with the server its row
  * names and that server's node, and its named volume: `<appName>_data`,
  * or for the Compose named `shadow.name`, `shadow.volume`, which its file
- * names. Each volume backup a create makes of a recorded Compose is
- * recorded against it as the create answers, before it is enabled. Then
+ * names. Each volume backup create for a recorded Compose has its token
+ * recorded against it before it is sent, and the volume backup it makes
+ * is recorded against it as the create answers, or as the provider finds
+ * it by that token after a lost answer, before it is enabled. Then
  * destroy the stack inside the same recording, whatever `body` did. Only
  * once the destroy succeeded is anything else removed: the recorded volume
  * backups, each disabled, shown disabled, deleted and shown gone, and no
@@ -139,6 +142,10 @@ const withLedger = <A, E, R, R2>(
         Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
           const url = input instanceof Request ? input.url : String(input);
           const procedure = new URL(url).pathname.split("/").at(-1) ?? "";
+          // The create token is recorded before the create is sent, so a
+          // stop after a create whose answer is lost leaves no row the
+          // cleanup does not know.
+          recordVolumeBackupAttempt(open, procedure, init?.body);
           const response = await globalThis.fetch(input, init);
           if (procedure === "compose.create" && response.ok) {
             const row = (await response.clone().json()) as Record<string, unknown>;

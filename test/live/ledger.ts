@@ -50,6 +50,7 @@ import { drain } from "../../src/internal/DeployQueue.ts";
 import { decodeMarker } from "../../src/internal/ProjectMarker.ts";
 import { SERVICE_BUNDLE_LABEL } from "../../src/internal/ServiceBundle.ts";
 import { markerLabel } from "../../src/internal/WorkloadMarker.ts";
+import { isAttemptName } from "../../src/VolumeBackup.ts";
 import {
   isRemoteWitness,
   REMOTE_VOLUME_WITNESS,
@@ -150,6 +151,15 @@ export interface LedgerCompose {
    * disabled, deleted and shown gone before the Compose is removed.
    */
   readonly volumeBackupIds?: ReadonlyArray<string>;
+  /**
+   * The `name` each volume backup create of the fixture sent for the
+   * Compose, recorded before it was sent: a random token only that create
+   * knows, which the row holds until the provider writes its marker. A
+   * row of the Compose that still holds one is removed as a recorded
+   * volume backup, as when a stop came after a create whose answer was
+   * lost.
+   */
+  readonly volumeBackupAttempts?: ReadonlyArray<string>;
 }
 
 /**
@@ -403,6 +413,10 @@ export interface FixtureLedger {
   readonly consumeVolume: (databaseId: string) => void;
   /** Record a volume backup the fixture made of the Compose, which the cleanup removes before it. */
   readonly noteComposeVolumeBackup: (composeId: string, volumeBackupId: string) => void;
+  /** Record the `name` a volume backup create of the Compose is about to send. */
+  readonly noteComposeVolumeBackupAttempt: (composeId: string, name: string) => void;
+  /** The names {@link noteComposeVolumeBackupAttempt} recorded for the Compose. */
+  readonly composeVolumeBackupAttempts: (composeId: string) => ReadonlyArray<string>;
 }
 
 /** Replace the file at `path` with `text`, mode 0600, so a kill leaves the old file or the new one. */
@@ -492,6 +506,19 @@ export const createLedger = (
       };
       write();
     },
+    noteComposeVolumeBackupAttempt: (composeId, name) => {
+      ledger = {
+        ...ledger,
+        composes: ledger.composes.map((entry) =>
+          entry.composeId !== composeId || entry.volumeBackupAttempts?.includes(name) === true
+            ? entry
+            : { ...entry, volumeBackupAttempts: [...(entry.volumeBackupAttempts ?? []), name] },
+        ),
+      };
+      write();
+    },
+    composeVolumeBackupAttempts: (composeId) =>
+      ledger.composes.find((entry) => entry.composeId === composeId)?.volumeBackupAttempts ?? [],
     add: (entries) => {
       checkBuilds(entries.applications ?? []);
       ledger = {
@@ -586,6 +613,7 @@ const LedgerFile = Schema.Struct({
         volumes: Schema.optional(Schema.Array(Schema.String)),
         run: Schema.optional(Schema.String),
         volumeBackupIds: Schema.optional(Schema.Array(Schema.String)),
+        volumeBackupAttempts: Schema.optional(Schema.Array(Schema.String)),
       }),
     ),
   ),
@@ -2334,53 +2362,100 @@ const volumeBackupOrNone = (volumeBackupId: string) =>
     Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.undefined),
   );
 
+/** The volume backups of a Compose by id, each with its `name`; none once the Compose is gone. */
+const composeVolumeBackupNames = (composeId: string) =>
+  Dokploy.volumeBackups.listVolumeBackups({ id: composeId, volumeBackupType: "compose" }).pipe(
+    query(
+      "volumeBackups.list",
+      Schema.Array(
+        Schema.Struct({
+          volumeBackupId: Schema.String,
+          name: Schema.optional(Schema.NullOr(Schema.String)),
+          composeId: Schema.optional(Schema.NullOr(Schema.String)),
+        }),
+      ),
+      ComposeApi.missingCompose(composeId),
+    ),
+    Effect.catchTag("Dokploy.ComposeNotFound", () => Effect.succeed([])),
+  );
+
 /**
- * Remove each volume backup `entry` records, as the provider's destroy
- * does: Dokploy's delete leaves an enabled row's job running. The row is
- * written disabled, also when it reads disabled already, then must read
- * disabled; it is deleted, then must read gone, since a delete's answer
- * does not show the row went. A row that reads another Compose is left.
- * Anything else fails with {@link VolumeBackupLeft}. A read that fails
- * fails this too, so nothing is deleted on a guess.
+ * The ids of the volume backups `entry` records: those recorded as their
+ * create answered, and each row of the Compose that still holds a create
+ * name recorded before that create was sent, whose answer may have been
+ * lost. A row that holds no recorded name is not one of them, whatever
+ * else it holds.
+ */
+const recordedVolumeBackups = (entry: LedgerCompose) =>
+  Effect.gen(function* () {
+    const ids = [...(entry.volumeBackupIds ?? [])];
+    const attempts = entry.volumeBackupAttempts ?? [];
+    if (attempts.length === 0) return ids;
+    for (const row of yield* composeVolumeBackupNames(entry.composeId)) {
+      if (
+        row.composeId === entry.composeId &&
+        typeof row.name === "string" &&
+        attempts.includes(row.name) &&
+        !ids.includes(row.volumeBackupId)
+      ) {
+        ids.push(row.volumeBackupId);
+      }
+    }
+    return ids;
+  });
+
+/**
+ * Remove each volume backup `entry` records ({@link recordedVolumeBackups}),
+ * as the provider's destroy does: Dokploy's delete leaves an enabled row's
+ * job running. The row is written disabled, also when it reads disabled
+ * already, then must read disabled; it is deleted, then must read gone,
+ * since a delete's answer does not show the row went. A row that reads
+ * another Compose is left. Anything else fails with
+ * {@link VolumeBackupLeft}. A read that fails fails this too, so nothing
+ * is deleted on a guess.
  */
 const removeComposeVolumeBackups = (entry: LedgerCompose) =>
-  Effect.forEach(
-    entry.volumeBackupIds ?? [],
-    (volumeBackupId) =>
-      Effect.gen(function* () {
-        const left = (reason: string) =>
-          Effect.fail(
-            new VolumeBackupLeft({
-              composeId: entry.composeId,
-              volumeBackupIds: [volumeBackupId],
-              reason,
+  Effect.flatMap(recordedVolumeBackups(entry), (volumeBackupIds) =>
+    Effect.forEach(
+      volumeBackupIds,
+      (volumeBackupId) =>
+        Effect.gen(function* () {
+          const left = (reason: string) =>
+            Effect.fail(
+              new VolumeBackupLeft({
+                composeId: entry.composeId,
+                volumeBackupIds: [volumeBackupId],
+                reason,
+              }),
+            );
+          const found = yield* volumeBackupOrNone(volumeBackupId);
+          if (found === undefined) return;
+          if (found.composeId !== entry.composeId) return yield* left("now reads another service");
+          // A disable whose answer was lost may have saved the row, so only the read decides.
+          yield* Effect.ignore(
+            VolumeBackupApi.update(volumeBackupId, {
+              name: found.name,
+              volumeName: found.volumeName,
+              prefix: found.prefix,
+              serviceName: found.serviceName ?? "",
+              cronExpression: found.cronExpression,
+              destinationId: found.destinationId,
+              enabled: false,
             }),
           );
-        const found = yield* volumeBackupOrNone(volumeBackupId);
-        if (found === undefined) return;
-        if (found.composeId !== entry.composeId) return yield* left("now reads another service");
-        // A disable whose answer was lost may have saved the row, so only the read decides.
-        yield* Effect.ignore(
-          VolumeBackupApi.update(volumeBackupId, {
-            name: found.name,
-            volumeName: found.volumeName,
-            prefix: found.prefix,
-            serviceName: found.serviceName ?? "",
-            cronExpression: found.cronExpression,
-            destinationId: found.destinationId,
-            enabled: false,
-          }),
-        );
-        const disabled = yield* volumeBackupOrNone(volumeBackupId);
-        if (disabled === undefined) return;
-        if (disabled.enabled !== false) return yield* left("still reads enabled after its disable");
-        if (disabled.composeId !== entry.composeId) return yield* left("now reads another service");
-        yield* Effect.ignore(VolumeBackupApi.remove(volumeBackupId));
-        if ((yield* volumeBackupOrNone(volumeBackupId)) !== undefined) {
-          return yield* left("still reads after its delete");
-        }
-      }),
-    { discard: true },
+          const disabled = yield* volumeBackupOrNone(volumeBackupId);
+          if (disabled === undefined) return;
+          if (disabled.enabled !== false)
+            return yield* left("still reads enabled after its disable");
+          if (disabled.composeId !== entry.composeId)
+            return yield* left("now reads another service");
+          yield* Effect.ignore(VolumeBackupApi.remove(volumeBackupId));
+          if ((yield* volumeBackupOrNone(volumeBackupId)) !== undefined) {
+            return yield* left("still reads after its delete");
+          }
+        }),
+      { discard: true },
+    ),
   );
 
 /**
@@ -3007,20 +3082,75 @@ export const recordComposeCreate = async (
   });
 };
 
+/** The text of a request body, or `undefined` for one that is not text. */
+const bodyText = (body: unknown) =>
+  typeof body === "string"
+    ? body
+    : body instanceof Uint8Array
+      ? new TextDecoder().decode(body)
+      : undefined;
+
+/**
+ * Record in `open` the `name` a `volumeBackups.create` request for a
+ * Compose `open` lists is about to send, against that Compose, before it
+ * is sent: the provider sends a random create token there
+ * (`isAttemptName`), and a row that holds it is that create's even when
+ * its answer is lost. Any other request is ignored.
+ */
+export const recordVolumeBackupAttempt = (
+  open: FixtureLedger,
+  procedure: string,
+  body: unknown,
+) => {
+  if (procedure !== "volumeBackups.create") return;
+  const text = bodyText(body);
+  if (text === undefined) return;
+  let sent: Record<string, unknown>;
+  try {
+    sent = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  const { composeId, name } = sent;
+  if (typeof composeId !== "string" || typeof name !== "string" || !isAttemptName(name)) return;
+  open.noteComposeVolumeBackupAttempt(composeId, name);
+};
+
 /**
  * Record in `open` the volume backup a `volumeBackups.create` answer made
  * of a Compose `open` lists, against that Compose, before the answer
  * reaches the provider and so before the row is enabled: the provider
- * creates it disabled. Its cleanup then disables and deletes the volume
- * backup before the Compose's removal; one it does not record keeps the
- * Compose. Any other request is ignored.
+ * creates it disabled. A create whose answer is lost is found by the
+ * provider in the Compose's `volumeBackups.list` by the create name
+ * {@link recordVolumeBackupAttempt} recorded, so a row of that answer
+ * that holds such a name for its Compose is recorded the same way, before
+ * the provider enables it. Its cleanup then disables and deletes the
+ * volume backup before the Compose's removal; one it does not record
+ * keeps the Compose. Any other request is ignored.
  */
 export const recordVolumeBackupCreate = async (
   open: FixtureLedger,
   procedure: string,
   response: Response,
 ) => {
-  if (procedure !== "volumeBackups.create" || !response.ok) return;
+  if (!response.ok) return;
+  if (procedure === "volumeBackups.list") {
+    const rows = (await response.clone().json()) as unknown;
+    if (!Array.isArray(rows)) return;
+    for (const row of rows as ReadonlyArray<Record<string, unknown>>) {
+      const { composeId, volumeBackupId, name } = row ?? {};
+      if (
+        typeof composeId === "string" &&
+        typeof volumeBackupId === "string" &&
+        typeof name === "string" &&
+        open.composeVolumeBackupAttempts(composeId).includes(name)
+      ) {
+        open.noteComposeVolumeBackup(composeId, volumeBackupId);
+      }
+    }
+    return;
+  }
+  if (procedure !== "volumeBackups.create") return;
   const row = (await response.clone().json()) as Record<string, unknown>;
   const { composeId, volumeBackupId } = row;
   if (typeof composeId !== "string" || typeof volumeBackupId !== "string") return;
