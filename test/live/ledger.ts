@@ -2420,17 +2420,65 @@ interface ImageLeft {
   readonly reason: string;
 }
 
+/** What `docker image inspect` shows of an image: its full id and its tags. */
+const ImageInspect = Schema.Struct({
+  Id: Schema.String,
+  RepoTags: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+});
+
+/**
+ * The image `ref` names on `placement`, as `docker image inspect` shows
+ * it, or `undefined` when it could not be read. Dokploy fails the read
+ * both for an image Docker does not have and for a server it cannot reach
+ * (`getImageConfig` in `packages/server/src/services/docker-image.ts`,
+ * v0.31.4), so a failure says nothing about the image.
+ */
+const inspectImage = (placement: DockerApi.Placement, ref: string) =>
+  Dokploy.dockerImage
+    .getDockerImageConfig({ imageRef: ref, ...DockerApi.serverField(placement) })
+    .pipe(
+      Dokploy.Retry.none,
+      query("dockerImage.getImageConfig", ImageInspect),
+      Effect.option,
+      Effect.map(Option.getOrUndefined),
+    );
+
+/** Whether two image ids are the same full id, with or without `sha256:`. */
+const sameFullImage = (left: string, right: string) =>
+  left.replace(/^sha256:/, "") === right.replace(/^sha256:/, "");
+
+/** How many times a cleanup sends one image's remove again after a failed answer. */
+const IMAGE_REMOVE_RETRIES = 30;
+
+/** What to do next about one recorded tag or id, from the images read right before. */
+type ImageStep =
+  | { readonly _tag: "Absent" }
+  | { readonly _tag: "Left"; readonly reason: string }
+  | {
+      readonly _tag: "Send";
+      readonly request: { readonly repository: string; readonly tag: string; readonly id: string };
+    };
+
 /**
  * Remove, on `placement`, the images `images` records there, each as a
  * verified rollout ran it: each recorded tag while it still names an id
  * recorded with it, then each recorded id once no tag names it. Every
  * step reads the images again, as {@link imageLines} reads them, right
- * before it, and its remove is sent only right after the server lists its
- * recorded node ({@link nodeStill}). A tag that now names another image,
- * and an image a tag the ledger did not record still names, as another
- * build or workload may need it, stay, each in `left` with why. Nothing
+ * before it. A listing may show an id short, so it only finds candidates:
+ * a tag is then inspected by name and removed only while its full id is
+ * one recorded with it, and an id is inspected and removed by its recorded
+ * full id, only once the inspection shows no tag. Each remove is sent only right after the server
+ * lists its recorded node ({@link nodeStill}). A tag that now names
+ * another image, an image a tag the ledger did not record still names, as
+ * another build or workload may need it, and a candidate that could not be
+ * inspected as a recorded id stay, each in `left` with why. After a
+ * remove that failed, the images are read and inspected again before it is
+ * sent again, and an image they no longer show counts as removed. Nothing
  * else is read or removed. A list read again afterwards must show no tag
- * or id that was removed.
+ * or id that was removed. It assumes no other service on the instance
+ * uses a fixture's tag, as the live tests run on dedicated test instances:
+ * Docker removes a tag that only a service's spec names, such as one
+ * scaled to zero.
  */
 const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<LedgerImage>) =>
   Effect.gen(function* () {
@@ -2438,53 +2486,88 @@ const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<Le
     const left: Array<ImageLeft> = [];
     const removedTags = new Set<string>();
     const removedIds = new Set<string>();
-    const remove = (line: ImageLine) =>
-      Dokploy.dockerImage
-        .removeDockerImage({
-          repository: line.Repository,
-          tag: line.Tag,
-          id: line.ID,
-          ...DockerApi.serverField(placement),
-        })
-        .pipe(
-          mutation("dockerImage.removeImage", Schema.Unknown),
-          (send) => Effect.andThen(nodeStill(placement), send),
-          Effect.retry({
-            while: (error) => !(error instanceof RemoteNodeUnverified),
-            schedule: Schedule.spaced("2 seconds"),
-            times: 30,
-          }),
-        );
     const nameOf = (line: ImageLine) => `${line.Repository}:${line.Tag}`;
+    // Settle one tag or id: read, then send its remove while the read says
+    // to, reading again after each failed answer. Whether it went.
+    const settle = <E, R>(image: string, step: Effect.Effect<ImageStep, E, R>) =>
+      Effect.gen(function* () {
+        let sent = false;
+        for (let attempt = 0; ; attempt++) {
+          const next = yield* step;
+          if (next._tag === "Absent") return sent;
+          if (next._tag === "Left") {
+            left.push({ serverId, image, reason: next.reason });
+            return false;
+          }
+          yield* nodeStill(placement);
+          sent = true;
+          const result = yield* Effect.result(
+            Dokploy.dockerImage
+              .removeDockerImage({ ...next.request, ...DockerApi.serverField(placement) })
+              .pipe(mutation("dockerImage.removeImage", Schema.Unknown)),
+          );
+          if (result._tag === "Success") return true;
+          if (attempt >= IMAGE_REMOVE_RETRIES) return yield* result.failure;
+          yield* Effect.sleep("2 seconds");
+        }
+      });
     for (const tag of new Set(images.map((entry) => entry.tag))) {
-      const line = (yield* imageLines(placement)).find((listed) => nameOf(listed) === tag);
-      if (line === undefined) continue;
-      const recorded = images.some((entry) => entry.tag === tag && sameImage(line.ID, entry.id));
-      if (!recorded) {
-        left.push({
-          serverId,
-          image: tag,
-          reason: `it now names image ${line.ID}, which no verified rollout recorded`,
-        });
-        continue;
-      }
-      yield* remove(line);
-      removedTags.add(tag);
+      const ids = images.filter((entry) => entry.tag === tag).map((entry) => entry.id);
+      const step = Effect.gen(function* () {
+        const line = (yield* imageLines(placement)).find((listed) => nameOf(listed) === tag);
+        if (line === undefined) return { _tag: "Absent" } as const;
+        if (!ids.some((id) => sameImage(line.ID, id))) {
+          return {
+            _tag: "Left",
+            reason: `it now names image ${line.ID}, which no verified rollout recorded`,
+          } as const;
+        }
+        const inspected = yield* inspectImage(placement, tag);
+        if (inspected === undefined) {
+          return {
+            _tag: "Left",
+            reason: `it lists as image ${line.ID}, but could not be inspected to compare its full id with the recorded one`,
+          } as const;
+        }
+        if (!ids.some((id) => sameFullImage(inspected.Id, id))) {
+          return {
+            _tag: "Left",
+            reason: `it now names image ${inspected.Id}, which no verified rollout recorded`,
+          } as const;
+        }
+        return {
+          _tag: "Send",
+          request: { repository: line.Repository, tag: line.Tag, id: inspected.Id },
+        } as const;
+      });
+      if (yield* settle(tag, step)) removedTags.add(tag);
     }
     for (const id of new Set(images.map((entry) => entry.id))) {
-      const lines = (yield* imageLines(placement)).filter((listed) => sameImage(listed.ID, id));
-      if (lines.length === 0) continue;
-      const tagged = lines.filter((listed) => listed.Repository !== DANGLING).map(nameOf);
-      if (tagged.length > 0) {
-        left.push({
-          serverId,
-          image: id,
-          reason: `${tagged.join(", ")} still names it, which the ledger did not record, so another build or workload may need it`,
-        });
-        continue;
-      }
-      yield* remove(lines[0]!);
-      removedIds.add(id);
+      const step = Effect.gen(function* () {
+        const lines = (yield* imageLines(placement)).filter((listed) => sameImage(listed.ID, id));
+        if (lines.length === 0) return { _tag: "Absent" } as const;
+        const inspected = yield* inspectImage(placement, id);
+        if (inspected === undefined || !sameFullImage(inspected.Id, id)) {
+          return {
+            _tag: "Left",
+            reason: `the listing shows ${lines.map((line) => line.ID).join(", ")}, which could not be inspected as this id`,
+          } as const;
+        }
+        const names = (inspected.RepoTags ?? []).filter(
+          (name) => name !== `${DANGLING}:${DANGLING}`,
+        );
+        if (names.length > 0) {
+          return {
+            _tag: "Left",
+            reason: `${names.join(", ")} still names it, which the ledger did not record, so another build or workload may need it`,
+          } as const;
+        }
+        return {
+          _tag: "Send",
+          request: { repository: DANGLING, tag: DANGLING, id: inspected.Id },
+        } as const;
+      });
+      if (yield* settle(id, step)) removedIds.add(id);
     }
     const remaining = (yield* imageLines(placement)).filter(
       (line) =>
