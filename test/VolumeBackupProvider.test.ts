@@ -1738,6 +1738,31 @@ describe("VolumeBackup on a remote server", () => {
       }),
   );
 
+  for (const [title, answer] of [
+    ["fails", { status: 502, body: { message: "upstream unavailable" } }],
+    ["answers what cannot be read", { status: 200, body: { State: {}, Config: {} } }],
+  ] as const) {
+    test.provider(`reads a container whose inspection request ${title} as unverified`, (stack) =>
+      Effect.gen(function* () {
+        remote();
+        fake.intercepts["docker.getConfig"] = () => answer;
+        const error = yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupMountUnverifiable",
+          composeId: "cmp1",
+          serverId: "srv1",
+        });
+        expect(fake.writes()).toEqual([]);
+        // On the Dokploy server, the failure is reported as it is.
+        reset();
+        fake.intercepts["docker.getConfig"] = () => answer;
+        const local = yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none));
+        expect(local._tag).not.toBe("Dokploy.VolumeBackupMountUnverifiable");
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
   test.provider("reads an empty listing with no sign that Docker answered as unverified", (stack) =>
     Effect.gen(function* () {
       remote();
