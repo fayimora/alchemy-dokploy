@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { expect } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as DeploymentApi from "../../../src/api/deployment.ts";
 import * as DestinationApi from "../../../src/api/destination.ts";
@@ -205,7 +205,7 @@ const runIds = (volumeBackupId: string) =>
   );
 
 test.provider(
-  "tars a remote Compose volume on the server into a MinIO there, fails a run to a destination the server cannot reach, and never takes the Dokploy server's volume of the same name",
+  "tars a remote Compose volume on the server into a MinIO there, fails a run to a destination that refuses its keys, and never takes the Dokploy server's volume of the same name",
   (stack) =>
     Effect.gen(function* () {
       const { remote, placement } = yield* guardRemote;
@@ -282,9 +282,11 @@ test.provider(
           expect((yield* volumeNames(placement)).has(volumeName)).toBe(true);
           expect(yield* DockerApi.projectContainers(box.appName, DockerApi.LOCAL)).toHaveLength(0);
 
-          // A destination the server cannot reach: nothing listens on the
-          // discard port of its loopback. The run fails and says so.
-          const unreachable = yield* createDestination(keys, "http://127.0.0.1:9", left);
+          // A destination that refuses the run: the server's MinIO with a
+          // wrong secret answers at once, where a closed port keeps rclone
+          // retrying past the run's ten minutes. The run fails and says so.
+          const refused = { ...keys, secret: Redacted.make(randomBytes(18).toString("hex")) };
+          const unreachable = yield* createDestination(refused, remoteMinio.endpointOf(keys), left);
           const first = yield* stack.deploy(withBackup(volumeName, unreachable));
           expect(first.backup).toMatchObject({
             serverId: remote.serverId,
