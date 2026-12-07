@@ -69,6 +69,15 @@ const props = (change: Partial<BackupProps> = {}): BackupProps =>
 
 const declare = (change: Partial<BackupProps> = {}) => Backup("Nightly", props(change));
 
+/**
+ * A yearly schedule half a year after `now`, so none of its runs falls
+ * near a manual run in any time zone, and the run's row can be tied to it.
+ */
+const quiet = (now = Date.now()) => {
+  const day = new Date(now + 182 * 86_400_000);
+  return `0 3 ${day.getUTCDate()} ${day.getUTCMonth() + 1} *`;
+};
+
 type Row = { readonly status: string; readonly attr: any; readonly props: unknown };
 
 /** The state row of `Nightly`. */
@@ -1197,14 +1206,17 @@ describe("Backup of a database on a remote server", () => {
         (stack) =>
           Effect.gen(function* () {
             onServer(engine, id);
-            const backup = yield* stack.deploy(declared());
+            const schedule = quiet();
+            const backup = yield* stack.deploy(declared({ schedule }));
             expect(backup).toMatchObject({ serverId: "srv1", nodeId: "node-remote" });
             expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
             expect(fake.bodies("backup.create")[0]).not.toHaveProperty("serverId");
             // Read at admission, and again right before the create and the
             // write that enables the job.
             expect(nodeReads()).toEqual(["srv1", "srv1", "srv1"]);
-            expect((yield* stack.plan(declared())).resources.Nightly?.action).toBe("noop");
+            expect((yield* stack.plan(declared({ schedule }))).resources.Nightly?.action).toBe(
+              "noop",
+            );
             const run = yield* act(runBackup(backup));
             expect(run.deploymentId).toEqual(expect.any(String));
             expect((yield* act(listBackupFiles(backup))).length).toBe(1);
@@ -1280,7 +1292,7 @@ describe("Backup of a database on a remote server", () => {
             // The destination answers from the Dokploy server alone, as one
             // the dashboard's connection test passes there would.
             fake.addDestination("dest1", { reachableFrom: [null] });
-            const backup = yield* stack.deploy(declared());
+            const backup = yield* stack.deploy(declared({ schedule: quiet() }));
             const error = yield* Effect.flip(act(runBackup(backup)));
             expect(error).toMatchObject({ _tag: "Dokploy.BackupRunFailed", backupId: "bk1" });
             expect(fake.runs.get("bk1")?.map((run) => run.status)).toEqual(["error"]);
@@ -2016,7 +2028,7 @@ describe("Backup destroy", () => {
   test.provider("keeps the dumps in the bucket", (stack) =>
     Effect.gen(function* () {
       reset();
-      const backup = yield* stack.deploy(declare());
+      const backup = yield* stack.deploy(declare({ schedule: quiet() }));
       yield* runBackup(backup).pipe(Effect.provide(layer()));
       yield* stack.destroy();
       expect(fake.backups.size).toBe(0);
@@ -2055,7 +2067,7 @@ describe("Backup actions", () => {
   test.provider("runs a backup once and reports the run it left", (stack) =>
     Effect.gen(function* () {
       reset();
-      const backup = yield* deployed(stack);
+      const backup = yield* deployed(stack, { schedule: quiet() });
       const run = yield* act(runBackup(backup));
       expect(run).toEqual({ deploymentId: "run1", finishedAt: expect.any(Number) });
       expect(fake.writes().at(-1)).toBe("backup.manualBackupPostgres");
@@ -2072,6 +2084,7 @@ describe("Backup actions", () => {
         database: { mongoId: "mo1" },
         databaseName: "app",
         databaseRevision: "r",
+        schedule: quiet(),
       } as never);
       yield* act(runBackup(backup));
       expect(fake.writes().at(-1)).toBe("backup.manualBackupMongo");
@@ -2082,7 +2095,7 @@ describe("Backup actions", () => {
   test.provider("fails a run Dokploy refused", (stack) =>
     Effect.gen(function* () {
       reset();
-      const backup = yield* deployed(stack);
+      const backup = yield* deployed(stack, { schedule: quiet() });
       fake.backupState.runOutcome = "error";
       const error = yield* Effect.flip(act(runBackup(backup)));
       expect(error).toMatchObject({ _tag: "Dokploy.BackupRunFailed", backupId: "bk1" });
@@ -2202,6 +2215,94 @@ describe("Backup actions", () => {
       const error = yield* advance(Effect.flip(act(runBackup(backup))));
       expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed", backupId: "bk1" });
       expect(listings()).toBe(after + 1);
+      expect(manualRuns()).toBe(1);
+    }),
+  );
+
+  test.provider(
+    "reads the run rows after Dokploy answers in one request, which a lost answer leaves unconfirmed",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* deployed(stack, { enabled: false });
+        let after = 0;
+        once("backup.manualBackupPostgres", (_body, _url, real) => {
+          const answer = real();
+          fake.runs.set("bk1", []);
+          after = listings();
+          fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+            // The first read after the answer is lost; a second one would
+            // see a later run's row.
+            if (listings() === after + 1) return lost;
+            setRuns([{ deploymentId: "later", status: "done" }]);
+            return list();
+          };
+          return answer;
+        });
+        expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.BackupRunUnconfirmed",
+        });
+        expect(listings()).toBe(after + 1);
+        expect(manualRuns()).toBe(1);
+      }),
+  );
+
+  for (const [outcome, answer] of [
+    ["done", "true"],
+    ["error", "a refusal"],
+  ] as const) {
+    test.provider(
+      `never ties an answered run's one new row to it while a tick could have made it, after ${answer}`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          // A daily schedule has a run in any window in some time zone.
+          const backup = yield* deployed(stack, { schedule: "0 3 * * *" });
+          fake.backupState.runOutcome = outcome;
+          const error = yield* advance(Effect.flip(act(runBackup(backup))));
+          expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed" });
+          expect(fake.runs.get("bk1")?.map((run) => run.status)).toEqual([outcome]);
+          expect(manualRuns()).toBe(1);
+        }),
+    );
+  }
+
+  test.provider(
+    "counts a tick up to when an answered run's row is read, not when the run was sent",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        // 14:01 on 1 January is 00:01 UTC under UTC+14:00, after the send
+        // at the test clock's start and before the answer five minutes on.
+        const backup = yield* deployed(stack, { schedule: "1 14 1 1 *" });
+        fake.backupState.runOutcome = "error";
+        once(
+          "backup.manualBackupPostgres",
+          (_body, _url, real) => ({ ...(real() as object), delay: "5 minutes" }) as never,
+        );
+        expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.BackupRunUnconfirmed",
+        });
+      }),
+  );
+
+  test.provider("counts a tick of the schedule the read right before the send shows", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack, { schedule: quiet(0) });
+      // The schedule is edited after the first read of the backup, and
+      // before the one right before the send.
+      once("deployment.allByType", (_body, _url, real) => {
+        fake.backups.get("bk1")!.schedule = "* * * * *";
+        return real();
+      });
+      once("backup.manualBackupPostgres", () => {
+        setRuns([{ deploymentId: "cron-error", status: "error" }]);
+        return lost;
+      });
+      expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.BackupRunUnconfirmed",
+      });
       expect(manualRuns()).toBe(1);
     }),
   );
@@ -2563,7 +2664,7 @@ describe("Backup secrets", () => {
       once("backup.update", () => lost);
       const lostError = yield* telemetry(Effect.flip(stack.deploy(declare())));
       const checkpoint = (yield* recorded(stack))!.attr;
-      const backup = yield* telemetry(stack.deploy(declare()));
+      const backup = yield* telemetry(stack.deploy(declare({ schedule: quiet() })));
       const run = yield* telemetry(act(runBackup(backup)));
       const files = yield* telemetry(act(listBackupFiles(backup)));
       fake.destinations.get("dest1")!.additionalFlags = [`--s3-sse-customer-key=${CANARY}`];

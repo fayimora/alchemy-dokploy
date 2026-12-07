@@ -259,32 +259,41 @@ export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: Backu
 const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => void) {
   const { engine, live: first } = yield* checkBackup(backup);
   const { backupId } = backup;
-  const runs = DeploymentApi.allByType("backup", backupId);
+  const runs = (once?: boolean) => DeploymentApi.allByType("backup", backupId, once);
   const from = yield* Clock.currentTimeMillis;
-  const before = new Set((yield* runs).map((row) => row.deploymentId));
-  const fresh = Effect.map(runs, (rows) => rows.filter((row) => !before.has(row.deploymentId)));
+  const before = new Set((yield* runs()).map((row) => row.deploymentId));
+  const newOf = (rows: ReadonlyArray<DeploymentApi.DeploymentRow>) =>
+    rows.filter((row) => !before.has(row.deploymentId));
   const last = yield* authorize(backup);
-  // The schedules of the job as each read showed it, while it was on.
-  const ticks = [first, last].filter((row) => row.enabled === true).map((row) => row.schedule);
+  // The schedules of the job while it was on: the one the read right
+  // before the send shows, and one an earlier read showed, which the job
+  // may have kept until then.
+  const ticks = [last, first].filter((row) => row.enabled === true).map((row) => row.schedule);
+  // Whether a row seen at `seenAt` may be a scheduled run's: a tick of the
+  // job falls, in some time zone, between a minute before the rows were
+  // first read and then.
+  const scheduled = (seenAt: number) =>
+    ticks.some((schedule) => runsBetween(schedule, from - Duration.toMillis(TICK_SLACK), seenAt));
   const unconfirmed = new BackupRunUnconfirmed({ backupId });
   sending();
   const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
   const refused = Result.isFailure(sent) ? sent.failure : undefined;
   if (refused === undefined || refused._tag === "Dokploy.BackupRunFailed") {
-    // Dokploy answered, so the run is over and its row final.
-    const after = yield* Effect.result(fresh);
+    // Dokploy answered, so the run is over and its row final. The rows are
+    // read in one request: a retry would see them later, when a scheduled
+    // run may have added its own.
+    const after = yield* Effect.result(Effect.map(runs(true), newOf));
+    const seenAt = yield* Clock.currentTimeMillis;
     const rows = Result.isSuccess(after) ? after.success : undefined;
     const [run] = rows ?? [];
-    if (rows?.length !== 1 || run === undefined) return yield* unconfirmed;
+    if (rows?.length !== 1 || run === undefined || scheduled(seenAt)) return yield* unconfirmed;
     if (refused !== undefined) return yield* run.status === "error" ? refused : unconfirmed;
     if (run.status !== "done") return yield* unconfirmed;
     return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies BackupRun;
   }
   // The request failed, and the run may go on. A row seen while a tick of
   // the enabled job could have made it may be the scheduled run's.
-  const run = yield* followRun(fresh, (seenAt) =>
-    ticks.some((schedule) => runsBetween(schedule, from - Duration.toMillis(TICK_SLACK), seenAt)),
-  );
+  const run = yield* followRun(Effect.map(runs(), newOf), scheduled);
   if (run?.status === "error") return yield* new BackupRunFailed({ backupId });
   return yield* unconfirmed;
 });

@@ -101,12 +101,15 @@ export const allByCompose = (composeId: string) =>
  * or scheduled, leaves one; Dokploy writes no error text on them. Fixtures:
  * `backups/backup/deployment.allByType.*.json`,
  * `backups/volume/deployment.allByType.*.json`. A missing backup is a 404
- * (`findBackupById`, `findVolumeBackupById`).
+ * (`findBackupById`, `findVolumeBackupById`). With `once`, the read is
+ * one HTTP request, with none of the SDK's retries, for a caller that must
+ * see the rows as they were at one moment.
  */
-export const allByType = (type: "backup" | "volumeBackup", id: string) =>
+export const allByType = (type: "backup" | "volumeBackup", id: string, once = false) =>
   Dokploy.deployment
     .listDeploymentsByType({ id, type })
     .pipe(
+      (call) => (once ? Dokploy.Retry.none(call) : call),
       query(
         "deployment.allByType",
         Schema.Array(DeploymentRow),
