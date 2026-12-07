@@ -1592,7 +1592,9 @@ export const VolumeBackupProvider = () =>
         // dashboard change that makes the runs unsafe fails here. Only once
         // the marker is recorded: before that, the deploy that resumes the
         // create writes every field anyway.
-        const live = yield* findVolumeBackup(recorded.volumeBackupId);
+        const live = yield* VolumeBackupApi.placed(recorded.volumeBackupId).pipe(
+          Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.undefined),
+        );
         if (recorded.markerValue !== undefined && live !== undefined) {
           const fields = [
             ...(live.turnOff ? ["turnOff"] : []),
@@ -1605,6 +1607,30 @@ export const VolumeBackupProvider = () =>
               volumeBackupId: recorded.volumeBackupId,
               fields,
             });
+          }
+          // Drift detection compares this answer with state, and would
+          // report a job that now runs on another server, or on a server
+          // whose address now reaches another machine, as unchanged: each
+          // run resolves the Compose's server again. So an enabled job
+          // must still run where state records it, and on a server, on
+          // the recorded node. A mismatch, or a read that fails, fails the
+          // read, and state keeps its server and node. A volume backup on
+          // the Dokploy server reads no node; a deploy with `enabled:
+          // false` and destroy do not come here.
+          if (live.enabled === true) {
+            const recordedOn = recorded.serverId ?? null;
+            const now = live.compose?.serverId ?? null;
+            if (now !== recordedOn) {
+              return yield* new VolumeBackupServerChanged({
+                volumeBackupId: recorded.volumeBackupId,
+                composeId: recorded.composeId,
+                recorded: recordedOn,
+                live: now,
+              });
+            }
+            if (recorded.serverId !== undefined) {
+              yield* serverPlacement(recorded.serverId, recorded.nodeId);
+            }
           }
         }
         return recorded;

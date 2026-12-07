@@ -1,3 +1,4 @@
+import * as Dokploy from "@distilled.cloud/dokploy";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
@@ -879,6 +880,88 @@ describe("VolumeBackup drift repair", () => {
       yield* stack.deploy(declare());
       yield* repair(stack);
       expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+    }),
+  );
+
+  describe("of an enabled volume backup on a remote server", () => {
+    const pinned = { serverId: "srv1", nodeId: "node-remote" };
+
+    for (const [title, change, failure] of [
+      [
+        "whose Compose moved",
+        () => {
+          fake.addServer("srv2");
+          fake.rows.get("cmp1")!.serverId = "srv2";
+        },
+        { _tag: "Dokploy.VolumeBackupServerChanged", recorded: "srv1", live: "srv2" },
+      ],
+      [
+        "whose server now runs another node",
+        swapNode,
+        { _tag: "Dokploy.WorkloadServerUnusable", reason: "node-changed" },
+      ],
+      [
+        "whose server cannot be reached",
+        () => {
+          fake.servers.get("srv1")!.up = false;
+        },
+        { _tag: "Dokploy.RequestFailed" },
+      ],
+    ] as const) {
+      test.provider(`reports one ${title}, and keeps its server and node`, (stack) =>
+        Effect.gen(function* () {
+          remote();
+          yield* stack.deploy(declare());
+          change();
+          const error: any = yield* Effect.flip(repair(stack).pipe(Dokploy.Retry.none));
+          expect(error).toMatchObject({ _tag: "DriftResourceError" });
+          const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
+          expect(cause).toMatchObject(failure);
+          expect((yield* recorded(stack))!.attr).toMatchObject(pinned);
+          expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        }),
+      );
+    }
+
+    test.provider("reports one that stays where it was made as unchanged", (stack) =>
+      Effect.gen(function* () {
+        remote();
+        yield* stack.deploy(declare());
+        const result = yield* repair(stack);
+        expect(result.resources.Uploads).toMatchObject({ action: "unchanged", attr: pinned });
+      }),
+    );
+
+    test.provider("reads no server for a disabled one", (stack) =>
+      Effect.gen(function* () {
+        remote();
+        yield* stack.deploy(declare({ enabled: false }));
+        fake.servers.get("srv1")!.up = false;
+        fake.asked.length = 0;
+        const result = yield* repair(stack);
+        expect(result.resources.Uploads).toMatchObject({ action: "unchanged" });
+        expect(fake.asked).toEqual([]);
+      }),
+    );
+  });
+
+  test.provider("reads no Swarm node for one on the Dokploy server, and reports a move", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.asked.length = 0;
+      expect((yield* repair(stack)).resources.Uploads).toMatchObject({ action: "unchanged" });
+      expect(fake.asked).toEqual([]);
+      fake.addServer("srv1");
+      fake.rows.get("cmp1")!.serverId = "srv1";
+      const error: any = yield* Effect.flip(repair(stack));
+      const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
+      expect(cause).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        recorded: null,
+        live: "srv1",
+      });
+      expect(fake.asked).toEqual([]);
     }),
   );
 
