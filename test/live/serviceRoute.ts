@@ -12,7 +12,10 @@ export const setVersion = (dir: string, version: string) =>
   writeFileSync(join(dir, "version.ts"), `export const version = ${JSON.stringify(version)};\n`);
 
 /** Traefik on the test instance, through the tunnel. */
-const TRAEFIK = { host: "127.0.0.1", port: 13080 };
+export const PANEL_TRAEFIK = 13080;
+
+/** Traefik on the remote test server, through the remote tunnel. */
+export const REMOTE_TRAEFIK = 33080;
 
 /** The most of a body a fixture answer may hold: its booleans and its version. */
 const MAX_BODY = 256;
@@ -26,11 +29,11 @@ interface Answer {
 }
 
 /**
- * GET / through Traefik with `host` as the `Host` header, on a new
- * connection. The request is aborted after ten seconds by the wall clock,
- * or once the body passes {@link MAX_BODY} bytes.
+ * GET / through the Traefik at 127.0.0.1:`port` with `host` as the
+ * `Host` header, on a new connection. The request is aborted after ten
+ * seconds by the wall clock, or once the body passes {@link MAX_BODY} bytes.
  */
-export const traefikGet = (host: string) =>
+export const traefikGet = (host: string, port = PANEL_TRAEFIK) =>
   Effect.promise(
     (signal) =>
       new Promise<Answer>((resolve) => {
@@ -39,7 +42,7 @@ export const traefikGet = (host: string) =>
           resolve({ status, body: "", failed: reason });
         };
         const sent = request(
-          { ...TRAEFIK, path: "/", headers: { host }, agent: false, signal },
+          { host: "127.0.0.1", port, path: "/", headers: { host }, agent: false, signal },
           (response) => {
             const status = response.statusCode ?? 0;
             const chunks: Array<Buffer> = [];
@@ -75,14 +78,15 @@ const mismatch = (answer: Answer, body: string | undefined) => {
 };
 
 /**
- * Poll Traefik until `host` answers `body`, or, with no body, until it no
- * longer routes; Traefik lags the container's health by several seconds.
- * Each request has ten seconds, and the wait three minutes, by the wall
- * clock. Only statuses and fixed reasons are logged, never a body.
+ * Poll the Traefik at `port` until `host` answers `body`, or, with no
+ * body, until it no longer routes; Traefik lags the container's health by
+ * several seconds. Each request has ten seconds, and the wait three
+ * minutes, by the wall clock. Only statuses and fixed reasons are logged,
+ * never a body.
  */
-export const waitFor = (host: string, body: string | undefined) => {
+export const waitFor = (host: string, body: string | undefined, port = PANEL_TRAEFIK) => {
   let last: string | undefined;
-  return traefikGet(host).pipe(
+  return traefikGet(host, port).pipe(
     Effect.flatMap((answer) => {
       const reason = mismatch(answer, body);
       return reason === undefined
@@ -103,21 +107,21 @@ export const waitFor = (host: string, body: string | undefined) => {
   );
 };
 
-/** The bundle labels of the application's running Swarm containers, and their ids. */
-export const running = (appName: string) =>
+/** The bundle labels of the application's running Swarm containers on `placement`, and their ids. */
+export const running = (appName: string, placement: DockerApi.Placement = DockerApi.LOCAL) =>
   Effect.gen(function* () {
-    const listed = yield* DockerApi.listRunningSwarmContainers(appName, DockerApi.LOCAL);
+    const listed = yield* DockerApi.listRunningSwarmContainers(appName, placement);
     const inspected = yield* Effect.forEach(listed, (item) =>
-      DockerApi.inspectServiceContainer(item.containerId, DockerApi.LOCAL),
+      DockerApi.inspectServiceContainer(item.containerId, placement),
     );
     return inspected.flatMap((container) =>
       container === undefined ? [] : [{ id: container.id, bundle: container.bundle }],
     );
   });
 
-/** Wait until no container of the application runs; the listing lags a destroy. */
-export const gone = (appName: string) =>
-  running(appName).pipe(
+/** Wait until no container of the application runs on `placement`; the listing lags a destroy. */
+export const gone = (appName: string, placement: DockerApi.Placement = DockerApi.LOCAL) =>
+  running(appName, placement).pipe(
     Effect.flatMap((left) => (left.length === 0 ? Effect.succeed(left) : Effect.fail(left))),
     Effect.retry({ schedule: Schedule.spaced("1 second"), times: 30 }),
   );
