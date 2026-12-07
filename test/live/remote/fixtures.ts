@@ -11,6 +11,7 @@ import { cleanLedger, openLedger } from "../helpers.ts";
 import {
   noteProjectCreate,
   recordApplicationCreate,
+  recordComposeCreate,
   recordCreate,
   type RemoteServer,
   withheldRemove,
@@ -107,13 +108,16 @@ const ENGINES: ReadonlyArray<DatabaseApi.Engine> = [
  * stack, whatever `body` did, and clean up the ledger, which reads each
  * row where it was recorded, on that node, and lets it go only once its
  * service is shown gone there, with a database's data volume. A ledger
- * that is not cleaned up stays for the next sweep.
+ * that is not cleaned up stays for the next sweep. A Compose is recorded
+ * too, with the named volumes `composeVolumes` lists, whose cleanup
+ * removes each only while it carries the run's label.
  */
 export const withLedger = <A, E, R, E2, R2>(
   name: string,
   remote: RemoteServer,
   destroy: Effect.Effect<unknown, E2, R2>,
   body: Effect.Effect<A, E, R>,
+  composeVolumes?: { readonly keys: ReadonlyArray<string>; readonly run: string },
 ) =>
   Effect.gen(function* () {
     const open = yield* openLedger(`${name}-${randomUUID().slice(0, 8)}`);
@@ -135,6 +139,9 @@ export const withLedger = <A, E, R, E2, R2>(
           if (procedure === "project.create") await noteProjectCreate(projects, response);
           if (procedure === "application.create") {
             await recordApplicationCreate(open, projects, nodes, response);
+          }
+          if (procedure === "compose.create") {
+            await recordComposeCreate(open, response, nodes, composeVolumes);
           }
           const engine = ENGINES.find((item) => procedure === `${item}.create`);
           if (engine !== undefined) await recordCreate(open, engine, response, nodes);

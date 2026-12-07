@@ -2,29 +2,26 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { expect } from "@effect/vitest";
 import { Effect, Redacted, Schedule } from "effect";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as DestinationApi from "../../../src/api/destination.ts";
 import { Compose } from "../../../src/Compose.ts";
 import { Destination } from "../../../src/Destination.ts";
 import { Backup, listBackupFiles, runBackup } from "../../../src/index.ts";
 import { Postgres } from "../../../src/Postgres.ts";
 import { Project } from "../../../src/Project.ts";
-import { cleanLedger, failure, liveTest, openLedger, TEST_PREFIX } from "../helpers.ts";
-import {
-  recordComposeCreate,
-  recordCreate,
-  type RemoteServer,
-  settleFixture,
-  VOLUME_RUN_LABEL,
-} from "../ledger.ts";
-import { BUCKET } from "../minio.ts";
+import { failure, liveTest, TEST_PREFIX } from "../helpers.ts";
+import { VOLUME_RUN_LABEL } from "../ledger.ts";
+import { BUCKET, MINIO_IMAGE } from "../minio.ts";
 import { createBucket, getObject, listObjects, REGION } from "../s3.ts";
-import { guardRemote } from "./fixtures.ts";
+import { guardRemote, withLedger } from "./fixtures.ts";
 
 // Dokploy.Backup of a Postgres on the remote test server. Dokploy runs the
-// dump and the upload on that server's host shell, so the destination is a
-// MinIO on the same server, at its published port on the server's loopback,
-// which also answers at 127.0.0.1:33081 here through the remote tunnel.
+// dump and the upload on that server's host shell, `docker exec` piped into
+// `rclone rcat` over SSH (`utils/backups/utils.ts:267-310`, v0.31.4), where
+// no alias on `dokploy-network` resolves. So the destination is a MinIO on
+// the same server, at its published port on the server's loopback, which
+// also answers at 127.0.0.1:33081 here through the remote tunnel. Only
+// Postgres runs here: the fake tests cover each engine, and the panel's
+// live tests cover each engine's dump.
 
 const { test } = liveTest();
 
@@ -38,9 +35,6 @@ const CLOSED_PORT = 9;
 
 /** The value of {@link VOLUME_RUN_LABEL} on MinIO's data volume. */
 const RUN = randomUUID();
-
-const MINIO_IMAGE =
-  "pgsty/minio:RELEASE.2026-06-18T00-00-00Z@sha256:dacff8306a6e0a734518533992dbdcca26bc1ca47f77cf47cb9945725f92b29b";
 
 const minioFile = [
   "services:",
@@ -95,39 +89,6 @@ const services = (
     return { minio, pg };
   });
 
-/**
- * Run `body` with the Compose and the database it creates recorded in a
- * fixture ledger as their creates answer, then destroy the stack, whatever
- * `body` did, and clean the ledger only once that destroy succeeded.
- * The stack's backups go with its destroy, before their database.
- */
-const withLedger = <A, E, R, R2>(
-  remote: RemoteServer,
-  destroy: Effect.Effect<unknown, unknown, R2>,
-  body: Effect.Effect<A, E, R>,
-) =>
-  Effect.gen(function* () {
-    const open = yield* openLedger(`remote-backup-${randomUUID().slice(0, 8)}`);
-    const nodes = new Map([[remote.serverId, remote.nodeId]]);
-    const recording = <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) =>
-      effect.pipe(
-        Effect.provideService(FetchHttpClient.Fetch, async (input, init) => {
-          const url = input instanceof Request ? input.url : String(input);
-          const procedure = new URL(url).pathname.split("/").at(-1) ?? "";
-          const response = await globalThis.fetch(input, init);
-          if (procedure === "compose.create") {
-            await recordComposeCreate(open, response, nodes, { keys: ["data"], run: RUN });
-          }
-          if (procedure === "postgres.create")
-            await recordCreate(open, "postgres", response, nodes);
-          return response;
-        }),
-      );
-    const ran = yield* Effect.exit(recording(body));
-    const destroyed = yield* Effect.exit(recording(destroy));
-    return yield* settleFixture(ran, destroyed, cleanLedger(open.path));
-  });
-
 /** A MinIO destination at `port` on the loopback of the host that runs rclone. */
 const createDestination = (
   name: string,
@@ -171,6 +132,7 @@ test.provider(
           return { pg, backup };
         });
       yield* withLedger(
+        "remote-backup",
         remote,
         stack.destroy(),
         Effect.gen(function* () {
@@ -195,7 +157,9 @@ test.provider(
           const objects = yield* listObjects(s3, BUCKET, folder);
           expect(objects).toHaveLength(1);
           const dump = gunzipSync(yield* getObject(s3, BUCKET, objects[0]!.key));
+          // pg_dump's custom format, of the declared database.
           expect(dump.subarray(0, 5).toString("latin1")).toBe("PGDMP");
+          expect(dump.toString("latin1").includes("CREATE DATABASE alchemy_test")).toBe(true);
           // Dokploy lists the folder from the server too.
           expect((yield* listBackupFiles(backup)).map((file) => file.name)).toEqual([
             objects[0]!.key.slice(folder.length),
@@ -214,6 +178,7 @@ test.provider(
 
           yield* stack.destroy();
         }),
+        { keys: ["data"], run: RUN },
       ).pipe(
         Effect.ensuring(
           Effect.forEach(destinations, (id) => Effect.ignore(DestinationApi.remove(id))),
