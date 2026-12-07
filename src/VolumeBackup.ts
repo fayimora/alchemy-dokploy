@@ -1568,9 +1568,11 @@ const followRun = Effect.fn(function* <E, R>(
  * are read once, by one request never sent again: exactly one new row,
  * final, that counts as the run's is the run's. `done` succeeds and
  * `error`, as when the server cannot reach the destination, fails with
- * {@link VolumeBackupRunFailed}. An answer of
- * `false` with no new row fails so too, with no row. Nothing waits for a
- * later run to stand in for a missing row. The request can fail while the
+ * {@link VolumeBackupRunFailed}. An answer of `false` is a failure: with
+ * no new row it fails so too, with no row, and with the run's row ended
+ * `error`, as when Dokploy could not make the run's log file, with that
+ * row; anything else then is unconfirmed. Nothing waits for a later run to
+ * stand in for a missing row. The request can fail while the
  * run goes on, as when it outlasts the client's timeout; then the rows are
  * read until one new row is final ({@link followRun}), and only an
  * `error` row that can be tied to the run fails with
@@ -1664,19 +1666,19 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
     const after = yield* Effect.result(fresh.pipe(Dokploy.Retry.none));
     const seenAt = yield* Clock.currentTimeMillis;
     const rows = Result.isSuccess(after) ? after.success : undefined;
-    if (sent.success === false) {
-      // Dokploy answers `false` when the run failed before it made its row.
-      if (rows?.length === 0) {
-        return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
-      }
-      return yield* unconfirmed;
+    // Dokploy answers `false` when the run failed: before it made a row, or
+    // with an `error` row when it could not make the run's log file
+    // (`services/deployment.ts:598-618`).
+    const failed = sent.success === false;
+    if (failed && rows?.length === 0) {
+      return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
     }
     const [run] = rows ?? [];
     if (rows?.length !== 1 || run === undefined || scheduled(seenAt)) return yield* unconfirmed;
     if (run.status === "error") {
       return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
     }
-    if (run.status !== "done") return yield* unconfirmed;
+    if (run.status !== "done" || failed) return yield* unconfirmed;
     return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies VolumeBackupRun;
   }
   // The request failed, and the run may go on. A row seen while a tick of

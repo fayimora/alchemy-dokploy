@@ -2396,6 +2396,37 @@ describe("runVolumeBackup", () => {
     }),
   );
 
+  for (const [title, change, row, failure] of [
+    [
+      "with the error row of a run whose log file could not be made",
+      { enabled: false },
+      "error",
+      { _tag: "Dokploy.VolumeBackupRunFailed", deploymentId: "setup-error" },
+    ],
+    [
+      "with an error row a tick could have left",
+      { schedule: "* * * * *" },
+      "error",
+      { _tag: "Dokploy.VolumeBackupRunUnconfirmed" },
+    ],
+    ["with a done row", { enabled: false }, "done", { _tag: "Dokploy.VolumeBackupRunUnconfirmed" }],
+  ] as const) {
+    test.provider(`reads an answer of false ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare(change));
+        once("volumeBackups.runManually", () => {
+          // Dokploy inserts an error row when the log setup fails, and
+          // answers false (`services/deployment.ts:598-618`).
+          fake.runs.set("vb1", [{ deploymentId: "setup-error", status: row }] as never);
+          return { status: 200, body: false };
+        });
+        expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject(failure);
+        expect(runs()).toBe(1);
+      }),
+    );
+  }
+
   test.provider("never reports a run whose answer was lost, and sends it once", (stack) =>
     Effect.gen(function* () {
       reset();
