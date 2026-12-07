@@ -1853,7 +1853,12 @@ describe("VolumeBackup on a remote server", () => {
         };
         const before = fake.writes();
         expect(yield* Effect.flip(stack.plan(declare()))).toMatchObject(moved);
-        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject(moved);
+        const refused = yield* Effect.flip(stack.deploy(declare()));
+        expect(refused).toMatchObject(moved);
+        // The refusal stops no job: Dokploy runs it where the Compose runs now.
+        expect(fake.jobs.has("vb1")).toBe(true);
+        expect(String(refused.message)).toContain("does not stop the scheduled job");
+        expect(String(refused.message)).toContain("Set enabled: false to stop it");
         expect(fake.writes()).toEqual(before);
         const disabled = yield* stack.deploy(declare({ enabled: false }));
         expect(disabled).toMatchObject({ enabled: false, serverId: "srv1" });
@@ -1902,8 +1907,19 @@ describe("VolumeBackup on a remote server", () => {
         live: "srv2",
       });
       expect(fake.writes()).toEqual([]);
-      // The token was in state first; a retry with the Compose moved sends nothing.
+      // The token was in state first; a retry with the Compose moved sends
+      // nothing, also with enabled: false, so the advice is not to disable.
       expect((yield* recorded(stack))!.attr).toMatchObject({ serverId: "srv1" });
+      const retried = yield* Effect.flip(stack.deploy(declare({ enabled: false })));
+      expect(retried).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        volumeBackupId: undefined,
+      });
+      expect(String(retried.message)).not.toContain("enabled: false");
+      expect(String(retried.message)).toContain("remove the volume backup from the stack");
+      expect(fake.writes()).toEqual([]);
+      yield* stack.destroy();
+      expect((yield* recorded(stack))).toBeUndefined();
     }),
   );
 
@@ -1992,6 +2008,9 @@ describe("runVolumeBackup", () => {
           deploymentId: "run-vb1-1",
         });
         expect(String(error.message)).not.toContain(CANARY);
+        // An error row does not show that nothing was uploaded.
+        expect(String(error.message)).toContain("a tar of this run may be in the folder");
+        expect(String(error.message)).toContain("Check the folder before running it again");
         expect(fake.uploads).toEqual([]);
         expect(runs()).toBe(1);
       }),

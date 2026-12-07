@@ -348,9 +348,14 @@ export class VolumeBackupMountUnverifiable extends Data.TaggedError(
 /**
  * The Compose runs on another server, or moved to or from the Dokploy
  * server, since the volume backup was made for it: Dokploy moves a Compose
- * to another server under the same id. Nothing was written. A volume
- * backup never follows its Compose to another server, but it can still be
- * disabled and destroyed.
+ * to another server under the same id. Nothing was written or run. The
+ * provider never follows the Compose, but Dokploy's scheduler does: each
+ * run of an enabled job reads the Compose's server again
+ * (`utils/volume-backups/utils.ts:69-73,109-129`, v0.31.4), so this
+ * refusal does not stop a job already scheduled, which now runs where the
+ * Compose runs. A volume backup already made can still be disabled and
+ * destroyed. A create that did not finish, with `volumeBackupId`
+ * `undefined`, is refused whatever `enabled` says.
  */
 export class VolumeBackupServerChanged extends Data.TaggedError(
   "Dokploy.VolumeBackupServerChanged",
@@ -365,14 +370,21 @@ export class VolumeBackupServerChanged extends Data.TaggedError(
   override get message() {
     const place = (serverId: string | null) =>
       serverId === null ? "the Dokploy server" : `server ${serverId}`;
-    return `Dokploy Compose ${this.composeId} now runs on ${place(this.live)}, and its volume backup${this.volumeBackupId === undefined ? "" : ` ${this.volumeBackupId}`} was made for it on ${place(this.recorded)}, so nothing was written. A volume backup never follows its Compose to another server: set enabled: false, or remove it and declare a new one under another logical id.`;
+    if (this.volumeBackupId === undefined) {
+      return `Dokploy Compose ${this.composeId} now runs on ${place(this.live)}, and the create of its volume backup was started for it on ${place(this.recorded)} and did not finish, so nothing was written. Move the Compose back and deploy again, or remove the volume backup from the stack: its destroy deletes any row that create made, which is disabled. Then declare a new one under another logical id.`;
+    }
+    return `Dokploy Compose ${this.composeId} now runs on ${place(this.live)}, and its volume backup ${this.volumeBackupId} was made for it on ${place(this.recorded)}, so nothing was written or run. This refusal does not stop the scheduled job: Dokploy runs an enabled job on the server the Compose runs on at each run, so it now tars and uploads there. Set enabled: false to stop it, or remove the volume backup, and declare a new one under another logical id. Before moving a Compose, or pointing its server's registration at another machine, disable its volume backups and let any run in progress finish.`;
   }
 }
 
 /**
- * A manual run ended without an upload: its run row ended in `error`, or
- * Dokploy refused the run before it made one. A destination the server the
- * Compose runs on cannot reach ends so: Dokploy uploads from that server.
+ * A manual run failed: its run row ended in `error`, or Dokploy refused the
+ * run before it made one, when nothing was uploaded. A destination the
+ * server the Compose runs on cannot reach ends so: Dokploy uploads from
+ * that server. A row that ended in `error` does not show that nothing was
+ * uploaded: Dokploy removes the local tar after the upload and records the
+ * run's status last, and a failure of either ends the row so too
+ * (`utils/volume-backups/backup.ts:102-108`, `utils.ts:125-175`, v0.31.4).
  * Dokploy keeps the run's log; its text is not read here.
  */
 export class VolumeBackupRunFailed extends Data.TaggedError("Dokploy.VolumeBackupRunFailed")<{
@@ -381,11 +393,12 @@ export class VolumeBackupRunFailed extends Data.TaggedError("Dokploy.VolumeBacku
   readonly deploymentId: string | undefined;
 }> {
   override get message() {
-    const row =
-      this.deploymentId === undefined
-        ? "made no run row"
-        : `run ${this.deploymentId} ended in error`;
-    return `The manual run of Dokploy volume backup ${this.volumeBackupId} uploaded nothing: ${row}. Dokploy takes the tar and uploads it on the server the Compose runs on, so the destination must be reachable from there. Read the run's log in the dashboard.`;
+    const reach =
+      "Dokploy takes the tar and uploads it on the server the Compose runs on, so the destination must be reachable from there. Read the run's log in the dashboard.";
+    if (this.deploymentId === undefined) {
+      return `The manual run of Dokploy volume backup ${this.volumeBackupId} uploaded nothing: Dokploy refused it before it made a run row. ${reach}`;
+    }
+    return `The manual run of Dokploy volume backup ${this.volumeBackupId} failed: run ${this.deploymentId} ended in error. A step after the upload, such as removing the local tar or recording the run, ends a run so too, so a tar of this run may be in the folder. Check the folder before running it again. ${reach}`;
   }
 }
 
