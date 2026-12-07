@@ -57,12 +57,14 @@ export interface DatabaseRecord {
  * A destination as Dokploy stores it, keys included, and, for the fake
  * alone, the places its endpoint answers from: `null` for the Dokploy
  * server, a server id for a remote server. Left out, it answers from
- * everywhere.
+ * everywhere. `bucketMissing`: the endpoint answers, but has no such
+ * bucket, so rclone says "directory not found" for every path in it.
  */
 export type DestinationRecord = Record<string, any> & {
   destinationId: string;
   additionalFlags: Array<string>;
   reachableFrom?: ReadonlyArray<string | null>;
+  bucketMissing?: boolean;
 };
 
 /** A run row, as `deployment.allByType` lists it. */
@@ -249,19 +251,25 @@ export const fakeBackup = () => {
   const runPlace = (procedure: string, row: BackupRecord) => {
     const { appName, serverId } = database(row.databaseType, row[`${row.databaseType}Id`])!;
     ranOn.push({ procedure, serverId });
-    const reachableFrom = destinations.get(row.destinationId)?.reachableFrom;
+    return { appName, ...reach(row.destinationId, serverId) };
+  };
+
+  /** Whether rclone on `serverId` reaches the destination, and finds its bucket there. */
+  const reach = (destinationId: string, serverId: string | null) => {
+    const destination = destinations.get(destinationId);
+    const reachableFrom = destination?.reachableFrom;
     const reaches =
       (serverId === null || pg.servers.get(serverId)?.up === true) &&
       (reachableFrom === undefined || reachableFrom.includes(serverId));
-    return { appName, reaches };
+    return { reaches, bucket: reaches && destination?.bucketMissing !== true };
   };
 
   const manualRun = (procedure: string) => (body: any) => {
     const row = live(body.backupId);
     if (row === undefined) return missingBackup(procedure, 404);
-    const { appName, reaches } = runPlace(procedure, row);
+    const { appName, bucket } = runPlace(procedure, row);
     const time = new Date(Date.UTC(2026, 11, 1, 6, 0, ++state.runs)).toISOString();
-    const status = reaches ? state.runOutcome : "error";
+    const status = bucket ? state.runOutcome : "error";
     runs.set(row.backupId, [
       { deploymentId: `run${state.runs}`, status, createdAt: time, finishedAt: time },
       ...(runs.get(row.backupId) ?? []),
@@ -345,10 +353,12 @@ export const fakeBackup = () => {
     "backup.listBackupFilesByBackupId": (_body, url) => {
       const row = live(url.searchParams.get("backupId") ?? "");
       if (row === undefined) return missingBackup("backup.listBackupFilesByBackupId", 404);
-      const { appName, reaches } = runPlace("backup.listBackupFilesByBackupId", row);
+      const { appName, reaches, bucket } = runPlace("backup.listBackupFilesByBackupId", row);
       if (!reaches) {
         return refusal("backup.listBackupFilesByBackupId", 400, "Error listing backup files");
       }
+      // Dokploy reads rclone's "directory not found" as an empty folder.
+      if (!bucket) return ok([]);
       const folder = `${appName}/${normalize(row.prefix)}`;
       return ok(
         [...files.entries()]
@@ -362,6 +372,23 @@ export const fakeBackup = () => {
           }))
           .reverse(),
       );
+    },
+    // `rclone lsjson` of the root of the destination's bucket field, run
+    // on `serverId`, or on the Dokploy server without one. Any failure is
+    // a 400 with the error's text.
+    "backup.listBackupFiles": (_body, url) => {
+      const destinationId = url.searchParams.get("destinationId") ?? "";
+      const serverId = url.searchParams.get("serverId") || null;
+      const failed = (message: string) => refusal("backup.listBackupFiles", 400, message);
+      if (url.searchParams.get("search") !== "") return failed("Only the root is listed here");
+      if (!destinations.has(destinationId)) return failed("Destination not found");
+      if (serverId !== null && !pg.servers.has(serverId)) return failed("Server not found");
+      ranOn.push({ procedure: "backup.listBackupFiles", serverId });
+      if (!reach(destinationId, serverId).bucket) {
+        return failed("Remote command failed with exit code 3");
+      }
+      const roots = new Set([...files.keys()].map((key) => key.split("/")[0]!));
+      return ok([...roots].map((Path) => ({ Path, Name: Path, Size: -1, IsDir: true })));
     },
     "deployment.allByType": (_body, url) => {
       const backupId = url.searchParams.get("id") ?? "";

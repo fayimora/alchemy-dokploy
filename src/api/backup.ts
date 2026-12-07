@@ -226,6 +226,30 @@ export const manualRun = (engine: BackupEngine, backupId: string) =>
     Effect.asVoid,
   );
 
+/** Any JSON array, decoded to `undefined`: only that the listing ran is kept. */
+const Listed = Schema.Array(Schema.Unknown).pipe(
+  Schema.decodeTo(Schema.Undefined, {
+    decode: SchemaGetter.transform(() => undefined),
+    encode: SchemaGetter.transform(() => []),
+  }),
+);
+
+/**
+ * List the root of a destination's bucket field from server `serverId`,
+ * to show that the server reaches the bucket. `backup.listBackupFiles`
+ * with an empty search runs `rclone lsjson` of `:s3:<bucket field>` over
+ * SSH on that server, parses its output as JSON, and answers any failure
+ * with a 400, a missing bucket's "directory not found" included
+ * (`routers/backup.ts:506-548,552-558,587-596`, v0.31.4;
+ * `remote/main/backup.listBackupFiles.with-server.json`). An empty bucket
+ * lists as `[]`. The entries are not kept. Sent once, with no retry, as
+ * {@link filesOf}.
+ */
+export const bucketListed = (destinationId: string, serverId: string) =>
+  Dokploy.backup
+    .listBackupFiles({ destinationId, search: "", serverId })
+    .pipe(Dokploy.Retry.none, query("backup.listBackupFiles", Listed));
+
 /** A dump in a backup's folder. Fixture: `backup/backup.listBackupFilesByBackupId.json`. */
 export const BackupFile = Schema.Struct({
   name: Schema.String,

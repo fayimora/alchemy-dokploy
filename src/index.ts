@@ -299,6 +299,7 @@ export {
   type BackupProps,
 } from "./Backup.ts";
 export {
+  BackupListingUnconfirmed,
   BackupRunUnconfirmed,
   listBackupFiles,
   runBackup,

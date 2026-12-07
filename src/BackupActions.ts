@@ -30,7 +30,11 @@ import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
 // (`utils/backups/utils.ts:267-327`), `execAsyncRemote` rejects a non-zero
 // exit and a failed SSH connection (`utils/process/execAsync.ts:173-290`),
 // the run row ends in `error`, and the listing answers 400 "Error listing
-// backup files". Dokploy's restore also runs there
+// backup files", but it reads rclone's "directory not found", which a
+// missing bucket gives too, as an empty folder (`files.ts:124-137`). So an
+// empty listing on a server is reported only once
+// `backup.listBackupFiles` lists the bucket's root from that server
+// (`routers/backup.ts:506-548,552-558,587-596`). Dokploy's restore also runs there
 // (`utils/restore/postgres.ts:42-46`); this package runs no restore.
 
 /**
@@ -43,6 +47,22 @@ export class BackupRunUnconfirmed extends Data.TaggedError("Dokploy.BackupRunUnc
 }> {
   override get message() {
     return `The manual run of Dokploy backup ${this.backupId} was sent, but whether it uploaded a dump is not shown. It was not retried. Check its runs and its files in the dashboard.`;
+  }
+}
+
+/**
+ * Dokploy listed no dumps in the folder of a backup on a remote server,
+ * but the destination's bucket could not be listed from that server, so
+ * an empty folder is not told from a bucket the server does not reach.
+ * Dokploy answers both alike: its listing reads rclone's "directory not
+ * found", which a missing bucket also gives, as an empty folder.
+ */
+export class BackupListingUnconfirmed extends Data.TaggedError("Dokploy.BackupListingUnconfirmed")<{
+  readonly backupId: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Dokploy listed no dumps for backup ${this.backupId}, but the destination's bucket could not be listed from server ${this.serverId}, so whether the folder is empty or that server cannot reach the bucket is not shown. Check that the bucket exists and that the server reaches the destination's endpoint, then list again.`;
   }
 }
 
@@ -161,12 +181,24 @@ export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: Backu
  * The dumps in the backup's folder, newest first, with their sizes and
  * times. Files another backup wrote to the same folder are listed too.
  * The listing is sent once: a lost answer fails, and calling this again
- * repeats every check before it is sent again.
+ * repeats every check before it is sent again. For a backup on a remote
+ * server, an empty folder is reported only once the destination's bucket
+ * lists from that server; otherwise this fails with
+ * {@link BackupListingUnconfirmed}.
  */
 export const listBackupFiles = Effect.fn("Dokploy.listBackupFiles")(function* (
   backup: BackupAttributes,
 ) {
   yield* checkBackup(backup);
   yield* authorize(backup);
-  return yield* BackupApi.filesOf(backup.backupId);
+  const files = yield* BackupApi.filesOf(backup.backupId);
+  const { serverId } = backup;
+  if (files.length > 0 || serverId === undefined) return files;
+  // Dokploy reads a missing bucket as an empty folder, so the bucket is
+  // listed from the same server, with the same checks first.
+  yield* authorize(backup);
+  yield* BackupApi.bucketListed(backup.destinationId, serverId).pipe(
+    Effect.mapError(() => new BackupListingUnconfirmed({ backupId: backup.backupId, serverId })),
+  );
+  return files;
 });

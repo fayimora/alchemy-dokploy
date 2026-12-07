@@ -1492,6 +1492,69 @@ describe("Backup of a database on a remote server", () => {
       }),
   );
 
+  describe("an empty file listing", () => {
+    const sent = () => fake.ranOn.map((ran) => `${ran.procedure}@${ran.serverId}`);
+
+    test.provider("is reported once the bucket lists from the server", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        expect(yield* act(listBackupFiles(backup))).toEqual([]);
+        expect(sent()).toEqual([
+          "backup.listBackupFilesByBackupId@srv1",
+          "backup.listBackupFiles@srv1",
+        ]);
+      }),
+    );
+
+    test.provider("fails when the bucket is missing where the server reaches", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        // The endpoint answers from the server, but holds no such bucket:
+        // Dokploy reads that as an empty folder.
+        fake.addDestination("dest1", { bucketMissing: true });
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        expect(yield* Effect.flip(act(listBackupFiles(backup)))).toMatchObject({
+          _tag: "Dokploy.BackupListingUnconfirmed",
+          backupId: "bk1",
+          serverId: "srv1",
+        });
+        expect(sent()).toEqual([
+          "backup.listBackupFilesByBackupId@srv1",
+          "backup.listBackupFiles@srv1",
+        ]);
+      }),
+    );
+
+    test.provider("checks where the database runs again before the bucket listing", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        fake.addServer("srv2");
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        once("backup.listBackupFilesByBackupId", (_body, _url, real) => {
+          const reply = real();
+          moveTo("postgres", "pg1", "srv2");
+          return reply;
+        });
+        expect(yield* Effect.flip(act(listBackupFiles(backup)))).toMatchObject({
+          _tag: "Dokploy.BackupDatabaseMoved",
+          live: "srv2",
+        });
+        expect(sent()).toEqual(["backup.listBackupFilesByBackupId@srv1"]);
+      }),
+    );
+
+    test.provider("on the Dokploy server needs no second listing", (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        expect(yield* act(listBackupFiles(backup))).toEqual([]);
+        expect(sent()).toEqual(["backup.listBackupFilesByBackupId@null"]);
+        expect(fake.asked).toEqual([]);
+      }),
+    );
+  });
+
   describe("a transfer during the organization's backup inventory", () => {
     /** Move `pg1` to `srv2` while the organization's projects are read, once `when` holds. */
     const moveDuringInventory = (when: () => boolean = () => true) => {
@@ -1514,11 +1577,11 @@ describe("Backup of a database on a remote server", () => {
           onServer("postgres", "pg1");
           const backup = yield* stack.deploy(declare({ enabled: false }));
           moveDuringInventory();
-          const run =
+          const error =
             action === "runBackup"
-              ? Effect.asVoid(runBackup(backup))
-              : Effect.asVoid(listBackupFiles(backup));
-          expect(yield* Effect.flip(act(run))).toMatchObject(moved);
+              ? yield* Effect.flip(act(runBackup(backup)))
+              : yield* Effect.flip(act(listBackupFiles(backup)));
+          expect(error).toMatchObject(moved);
           delete fake.intercepts["project.all"];
           expect(fake.ranOn).toEqual([]);
         }),

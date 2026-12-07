@@ -289,7 +289,7 @@ backup.manualBackupCompose	POST	manualBackupCompose	action	yes	Run a logical bac
 backup.manualBackupMongo	POST	manualBackupMongo	action	yes	Run a logical backup now; check deployment outcome.	tested
 backup.manualBackupLibsql	POST	manualBackupLibsql	action	yes	Run a logical backup now; check deployment outcome.	missing
 backup.manualBackupWebServer	POST	manualBackupWebServer	action	yes	Run a logical backup now; check deployment outcome.	missing
-backup.listBackupFiles	GET	listBackupFiles	binding	yes	Browse S3 folder in a destination.	missing
+backup.listBackupFiles	GET	listBackupFiles	binding	yes	Browse S3 folder in a destination.	implemented
 backup.listBackupFilesByBackupId	GET	listBackupFilesByBackupId	binding	yes	List data artifacts for a schedule.	tested
 backup.getDownloadUrl	POST	getBackupDownloadUrl	binding	yes	Get expiring download link, not a config mutation.	missing
 destination.create	POST	createDestination	resource-lifecycle	yes	Save S3 configuration, not bucket provisioning.	tested
