@@ -929,6 +929,15 @@ describe("Certificate on a remote server", () => {
         fake.sent.length = 0;
         yield* stack.deploy(remote());
         expect(fake.writes()).toEqual([]);
+        // The plan reads the chain file on the recorded node before it
+        // accepts that nothing changed.
+        expect(steps()).toEqual([
+          "cluster.getNodes",
+          "cluster.getNodes",
+          "settings.readTraefikFile",
+          "cluster.getNodes",
+        ]);
+        fake.sent.length = 0;
         yield* stack.destroy();
         expect(steps()).toEqual(["cluster.getNodes", "certificates.remove"]);
         expect(fake.certificates.size).toBe(0);
@@ -975,6 +984,119 @@ describe("Certificate on a remote server", () => {
           expect(text).not.toContain(keyLine(first));
           expect(text).not.toContain(first.certificate.split("\n")[1]!);
         }
+      }),
+  );
+
+  test.provider(
+    "writes the declared pair again after a failed chain write, even once the row, state and props agree",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        const before = yield* stack.deploy(remote());
+        const row = fake.certificates.get("cert1")!;
+        const paths = certificateFiles(row.certificatePath);
+        // A rotation in the dashboard that Dokploy wrote in full.
+        Object.assign(row, { certificateData: second.certificate, privateKey: second.privateKey });
+        server.files.set(paths.chain, second.certificate);
+        server.files.set(paths.key, second.privateKey);
+        // The deploy puts the declared pair back in the row, and the chain
+        // write fails.
+        server.chainFails = true;
+        expect(yield* Effect.flip(stack.deploy(remote()))).toMatchObject({
+          _tag: "Dokploy.CertificateFilesNotWritten",
+          reason: "mismatch",
+        });
+        expect(row.certificateData).toBe(first.certificate);
+        expect((yield* recorded(stack))!.attr).toMatchObject({
+          chainSha256: before.chainSha256,
+          filesUnverified: true,
+        });
+        server.chainFails = false;
+        fake.sent.length = 0;
+        const after = yield* stack.deploy(remote());
+        expect(fake.writes()).toEqual(["certificates.update"]);
+        expect(server.files.get(paths.chain)).toBe(first.certificate);
+        expect(after.filesUnverified).toBeUndefined();
+        expect(after.revision).not.toBe(before.revision);
+      }),
+  );
+
+  test.provider("keeps a write whose request failed unverified until one is verified", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const server = fake.addCertificateServer(SERVER);
+      yield* stack.deploy(remote());
+      once("certificates.update", (_body, _url, real) => {
+        server.up = false;
+        const reply = real();
+        server.up = true;
+        return reply;
+      });
+      expect(
+        yield* Effect.flip(stack.deploy(remote(second)).pipe(Dokploy.Retry.none)),
+      ).toMatchObject({ _tag: "Dokploy.RequestFailed", operation: "certificates.update" });
+      expect((yield* recorded(stack))!.attr.filesUnverified).toBe(true);
+      fake.sent.length = 0;
+      yield* stack.deploy(remote(second));
+      expect(fake.writes()).toEqual(["certificates.update"]);
+      expect(chainOf()).toBe(second.certificate);
+      expect((yield* recorded(stack))!.attr.filesUnverified).toBeUndefined();
+    }),
+  );
+
+  test.provider(
+    "writes the pair again when the chain file no longer holds the row's chain",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        const before = yield* stack.deploy(remote());
+        const paths = certificateFiles(fake.certificates.get("cert1")!.certificatePath);
+        server.files.set(paths.chain, second.certificate);
+        fake.sent.length = 0;
+        const after = yield* stack.deploy(remote());
+        expect(fake.writes()).toEqual(["certificates.update"]);
+        expect(chainOf()).toBe(first.certificate);
+        expect(after.revision).not.toBe(before.revision);
+        // A chain file that cannot be read plans the write too, which then
+        // fails on the server before anything is sent.
+        server.up = false;
+        fake.sent.length = 0;
+        expect(yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none))).toMatchObject({
+          _tag: "Dokploy.RequestFailed",
+          operation: "cluster.getNodes",
+        });
+        expect(fake.writes()).toEqual([]);
+        server.up = true;
+      }),
+  );
+
+  test.provider(
+    "reports drift only after reading the recorded node and the chain file on the server",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        yield* stack.deploy(remote());
+        const action = (result: Drift.DriftResult) =>
+          Object.values(result.resources).find((row) => row.fqn === "Tls")?.action;
+        fake.asked.length = 0;
+        expect(action(yield* detect(stack))).toBe("unchanged");
+        expect(fake.asked).toContain(
+          `settings.readTraefikFile ${SERVER} dynamic/certificates/certificate-cert1/chain.crt`,
+        );
+        const paths = certificateFiles(fake.certificates.get("cert1")!.certificatePath);
+        server.files.set(paths.chain, second.certificate);
+        expect(action(yield* detect(stack))).toBe("drifted");
+        fake.sent.length = 0;
+        yield* repair(stack);
+        expect(fake.writes()).toEqual(["certificates.update"]);
+        expect(chainOf()).toBe(first.certificate);
+        server.nodes = ["node-b"];
+        const error: any = yield* Effect.flip(detect(stack));
+        expect(JSON.stringify(error)).toContain("node-changed");
+        server.nodes = ["node-1"];
       }),
   );
 

@@ -84,6 +84,14 @@ export interface CertificateAttributes {
    */
   nodeId?: string;
   /**
+   * Set on a certificate on a remote server from right before a write is
+   * sent until its chain file is read back holding the chain sent. While
+   * it is set, every deploy writes the pair again, even when the props,
+   * state and the row agree, and the write that clears it gets a new
+   * `revision`.
+   */
+  filesUnverified?: true;
+  /**
    * The exact ownership marker the row's `name` holds. Destroy and every
    * write go ahead only while it still does.
    */
@@ -108,6 +116,7 @@ interface CertificateAttempt {
   readonly chainSha256: string;
   readonly serverId?: string;
   readonly nodeId?: string;
+  readonly filesUnverified?: true;
   readonly certificateId?: string;
   readonly certificatePath?: string;
   readonly markerValue?: undefined;
@@ -623,6 +632,26 @@ const verifyChainFile = Effect.fn(function* (
   }
 });
 
+/**
+ * Whether the chain file of the certificate `row` on the server
+ * `serverId` holds the chain Dokploy holds for it, read on the node
+ * `nodeId`. With `strict`, a server that does not report that node, or
+ * cannot be read, fails as {@link recheck} fails; otherwise it reads as
+ * `false`, so the plan asks for a write that then checks the server.
+ */
+const filesHold = (
+  serverId: string,
+  nodeId: string | undefined,
+  row: { readonly certificatePath: string; readonly certificateDataSha256: string },
+  options: { readonly strict: boolean },
+) => {
+  const check = Effect.gen(function* () {
+    const placement = yield* serverPlacement(serverId, nodeId);
+    return (yield* chainFileSha256(placement, row.certificatePath)) === row.certificateDataSha256;
+  });
+  return options.strict ? check : check.pipe(Effect.orElseSucceed(() => false));
+};
+
 const ATTEMPT_PREFIX = "alchemy-create-attempt/v1/";
 
 /** The name a create sends: a random token only this attempt knows. */
@@ -846,6 +875,8 @@ const converge = Effect.fn(function* (input: {
   readonly desired: DesiredCertificate;
   readonly owner: Owner;
   readonly keyChanged: boolean;
+  /** Record attributes in state before a write is sent; false where it cannot, as in drift repair. */
+  readonly checkpoint: (attr: Recorded) => ReturnType<typeof checkpointAttributes>;
 }) {
   const { current, desired } = input;
   const { certificateId } = current;
@@ -868,14 +899,22 @@ const converge = Effect.fn(function* (input: {
   // row before it writes the files.
   const chainChanged = rotating || current.chainSha256 !== desired.chainSha256;
   let nodeId = current.nodeId;
-  if (
+  const needed =
     chainChanged ||
     input.keyChanged ||
     current.markerValue === undefined ||
-    unapplied(live, expected, desired.chainSha256, serverId).length > 0
-  ) {
+    current.filesUnverified === true ||
+    unapplied(live, expected, desired.chainSha256, serverId).length > 0;
+  // On a remote server, a row that agrees with state proves nothing about
+  // the files: Dokploy saves the row before it writes them.
+  const stale =
+    !needed &&
+    serverId !== null &&
+    !(yield* filesHold(serverId, current.nodeId, live, { strict: true }));
+  if (needed || stale) {
     if (rotating) yield* checkCoverage(certificateId, serverId, desired.leaf.names, "rotate");
     yield* target.assertWritable;
+    if (serverId !== null) yield* input.checkpoint({ ...current, filesUnverified: true });
     const placement = yield* recheck(serverId, current.nodeId);
     yield* CertificateApi.update({
       certificateId,
@@ -897,7 +936,10 @@ const converge = Effect.fn(function* (input: {
     notAfter: desired.leaf.notAfter,
     fingerprint: desired.leaf.fingerprint,
     chainSha256: desired.chainSha256,
-    revision: chainChanged || current.revision === undefined ? randomUUID() : current.revision,
+    revision:
+      chainChanged || stale || current.filesUnverified === true || current.revision === undefined
+        ? randomUUID()
+        : current.revision,
     target: current.target,
     ...(serverId === null ? {} : { serverId }),
     ...(nodeId === undefined ? {} : { nodeId }),
@@ -912,7 +954,7 @@ export const CertificateProvider = () =>
     // comparing each one with ===.
     stables: ["certificateId", "certificatePath"],
 
-    diff: Effect.fn(function* ({ fqn, news, output }) {
+    diff: Effect.fn(function* ({ fqn, news, olds, output }) {
       yield* refuseRename(
         fqn,
         (formerFqns) => new CertificateRenameUnsupported({ fqn, formerFqns }),
@@ -937,7 +979,23 @@ export const CertificateProvider = () =>
         live === undefined ||
         unapplied(live, recorded.markerValue ?? "", recorded.chainSha256, recordedServer(recorded))
           .length > 0 ||
-        (yield* strays(recorded, claimed.certificateId)).length > 0
+        (yield* strays(recorded, claimed.certificateId)).length > 0 ||
+        recorded.filesUnverified === true
+      ) {
+        return { action: "update" as const };
+      }
+      // On a remote server, the files must hold what the row does on the
+      // recorded node; otherwise the deploy writes them again, after it
+      // checks the server. Changed props write them anyway.
+      const pair = (props: unknown) => {
+        const { certificateData, privateKey } = (props ?? {}) as Partial<CertificateProps>;
+        return [redactedText(certificateData), redactedText(privateKey)].join("\n");
+      };
+      if (
+        recorded.serverId !== undefined &&
+        isResolved(news) &&
+        pair(news) === pair(olds) &&
+        !(yield* filesHold(recorded.serverId, recorded.nodeId, live, { strict: false }))
       ) {
         return { action: "update" as const };
       }
@@ -961,9 +1019,17 @@ export const CertificateProvider = () =>
         // The chain Dokploy holds, so drift detection sees a changed one;
         // the rest, the ownership witness included, is what state records.
         const live = yield* listedRow(recorded as Claimed);
-        return live === undefined
-          ? undefined
-          : { ...(output as CertificateAttributes), chainSha256: live.certificateDataSha256 };
+        if (live === undefined) return undefined;
+        const observed = {
+          ...(output as CertificateAttributes),
+          chainSha256: live.certificateDataSha256,
+        };
+        // On a remote server, only while the server still reports the
+        // recorded node, and the chain file there holds the chain the row
+        // does, is the certificate what state records.
+        if (recorded.serverId === undefined) return observed;
+        const held = yield* filesHold(recorded.serverId, recorded.nodeId, live, { strict: true });
+        return held ? observed : { ...observed, filesUnverified: true as const };
       }
       const certificateId = (olds as { readonly certificateId?: unknown } | undefined)
         ?.certificateId;
@@ -1023,6 +1089,7 @@ export const CertificateProvider = () =>
       yield* admit(stamp);
       const owner = yield* currentOwner(fqn);
       const server = desired.serverId === null ? {} : { serverId: desired.serverId };
+      const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
       let current =
         recorded?.certificateId === undefined || recorded.certificatePath === undefined
           ? undefined
@@ -1050,7 +1117,6 @@ export const CertificateProvider = () =>
         // right before the create with it; an earlier attempt that made
         // no row gives way to the node the server reports now.
         const token = recorded?.attempt ?? randomUUID();
-        const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
         yield* target.assertWritable;
         const placement = yield* recheck(desired.serverId, undefined);
         const placed = {
@@ -1087,7 +1153,7 @@ export const CertificateProvider = () =>
       yield* removeStrays(current, current.certificateId);
       const keyChanged =
         olds !== undefined && redactedText(olds.privateKey) !== redactedText(news.privateKey);
-      return yield* converge({ current, desired, owner, keyChanged });
+      return yield* converge({ current, desired, owner, keyChanged, checkpoint });
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {
