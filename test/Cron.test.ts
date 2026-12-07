@@ -113,9 +113,7 @@ describe("runsBetweenInAnyZone", () => {
   });
 
   it("finds no run of a schedule that has none near the window in any zone", () => {
-    expect(runsBetweenInAnyZone("0 3 15 6 *", midnight - 600_000, midnight + 600_000)).toBe(
-      false,
-    );
+    expect(runsBetweenInAnyZone("0 3 15 6 *", midnight - 600_000, midnight + 600_000)).toBe(false);
   });
 
   it("counts a schedule it cannot read as having a run", () => {

@@ -2091,6 +2091,13 @@ describe("runVolumeBackup", () => {
     }).pipe(Effect.provide(TestClock.layer()));
   const listings = () => fake.count("deployment.allByType");
 
+  /**
+   * A schedule with no run within days of the test clock's start, midnight
+   * UTC on 1 January 1970, in any time zone, so no row a run leaves there
+   * could be a scheduled run's.
+   */
+  const QUIET = "0 3 15 6 *";
+
   test.provider("reads the run rows once after Dokploy answers, and takes no later run", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -2522,10 +2529,61 @@ describe("runVolumeBackup", () => {
     }),
   );
 
+  // The test clock starts at midnight UTC, which is 09:00 in Tokyo.
+  for (const [title, schedule, change] of [
+    ["at 09:00 on a panel set to Tokyo", "0 9 * * *", undefined],
+    ["on a schedule changed once the run rows were first read", QUIET, "* * * * *"],
+    ["two minutes before the first read, inserting its row late", "58 23 * * *", undefined],
+  ] as const) {
+    test.provider(
+      `never takes the row a tick ${title} left as a run that failed to send`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* stack.deploy(declare({ schedule }));
+          once("deployment.allByType", (_body, _url, real) => {
+            const answer = real();
+            if (change !== undefined) fake.volumeBackups.get("vb1")!.cronExpression = change;
+            return answer;
+          });
+          once("volumeBackups.runManually", () => {
+            // The request never reached Dokploy, and the scheduled run left
+            // this row.
+            fake.runs.set("vb1", [{ deploymentId: "scheduled", status: "error" }] as never);
+            return lost;
+          });
+          expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+            _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+          });
+          expect(runs()).toBe(1);
+        }),
+    );
+  }
+
+  test.provider(
+    "takes the row another manual run of a disabled job left after a send that failed",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        once("volumeBackups.runManually", () => {
+          // The request never reached Dokploy; someone ran the job from the
+          // dashboard meanwhile. Dokploy gives no run id, so this is an
+          // accepted limit.
+          fake.runs.set("vb1", [{ deploymentId: "theirs", status: "error" }] as never);
+          return lost;
+        });
+        expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupRunFailed",
+          deploymentId: "theirs",
+        });
+      }),
+  );
+
   test.provider("reads the run row until it is final after a send that failed", (stack) =>
     Effect.gen(function* () {
       remote();
-      const backup = yield* stack.deploy(declare());
+      const backup = yield* stack.deploy(declare({ schedule: QUIET }));
       fake.blocked.add("dest1@srv1");
       // The request times out while rclone retries; the row ends in error later.
       once("volumeBackups.runManually", (_body, _url, real) => {

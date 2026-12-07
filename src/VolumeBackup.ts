@@ -23,7 +23,7 @@ import {
   type ComposeIdentity,
 } from "./internal/ComposeDeploy.ts";
 import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
-import { backupRun, runsBetween } from "./internal/Cron.ts";
+import { backupRun, runsBetweenInAnyZone } from "./internal/Cron.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
@@ -1427,10 +1427,14 @@ const RUN_POLL = Duration.seconds(3);
 
 /**
  * How long before the run rows are first read a tick of the job counts as
- * able to leave a new row: the time Dokploy's scheduler takes to insert
- * the row, and a difference between this machine's clock and Dokploy's.
+ * able to leave a new row. A run inserts its row only after it removed the
+ * logs of old runs and made its own log file, on a remote server two SSH
+ * commands, each allowed 99999 ms to connect
+ * (`createDeploymentVolumeBackup` in `services/deployment.ts:537-591`,
+ * `utils/process/execAsync.ts`, v0.31.4), and this machine's clock and
+ * Dokploy's may differ. A row inserted later still is not told apart.
  */
-const TICK_SLACK = Duration.minutes(1);
+const ROW_DELAY = Duration.minutes(5);
 
 /**
  * Fail unless the live row is the one `volumeBackup` describes: its marker,
@@ -1500,6 +1504,7 @@ const authorizeRun = Effect.fn(function* (
       live: now,
     });
   }
+  return live;
 });
 
 /**
@@ -1626,7 +1631,14 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
   const fresh = Effect.map(runs, (rows) => rows.filter((row) => !before.has(row.deploymentId)));
   const enabled = first.enabled ?? false;
   yield* target.assertWritable;
-  yield* authorizeRun(volumeBackup, admitted, enabled);
+  const authorized = yield* authorizeRun(volumeBackup, admitted, enabled);
+  // Whether a tick of the job could have left a row seen at `seenAt`, from
+  // the row as the run was sent: its schedule may have changed since the
+  // first read, the Dokploy process's time zone is not shown, and a
+  // scheduled run inserts its row some time after its tick.
+  const scheduled = (seenAt: number) =>
+    (authorized.enabled ?? false) &&
+    runsBetweenInAnyZone(authorized.cronExpression, from - Duration.toMillis(ROW_DELAY), seenAt);
   const unconfirmed = new VolumeBackupRunUnconfirmed({ volumeBackupId });
   sending();
   const sent = yield* Effect.result(VolumeBackupApi.runManually(volumeBackupId));
@@ -1651,11 +1663,7 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
   }
   // The request failed, and the run may go on. A row seen while a tick of
   // the enabled job could have made it may be the scheduled run's.
-  const schedule = first.cronExpression;
-  const run = yield* followRun(
-    fresh,
-    (seenAt) => enabled && runsBetween(schedule, from - Duration.toMillis(TICK_SLACK), seenAt),
-  );
+  const run = yield* followRun(fresh, scheduled);
   if (run?.status === "error") {
     return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
   }
