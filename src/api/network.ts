@@ -128,6 +128,24 @@ export const all = (serverId?: string) =>
     .listNetworks(serverId === undefined ? {} : { serverId })
     .pipe(query("network.all", Schema.Array(NetworkRow)));
 
+const ToSync = Schema.Struct({
+  importable: Schema.Array(Schema.Struct({ name: Schema.String })),
+  missing: Schema.Array(Schema.Struct({ networkId: Schema.String, name: Schema.String })),
+});
+
+/**
+ * What Docker on `serverId` has, set against the rows there
+ * (`docker/network.networksToSync.json`): `importable` names the bridge and
+ * overlay networks that have no row, past the reserved names, and
+ * `missing` the rows whose name Docker has no network by. Dokploy lists
+ * the server's Docker networks over SSH and fails when it cannot, so an
+ * answer is never an empty listing read as one (`P/services/network.ts`
+ * `findNetworksToSync`). A Docker network by a name is listed in neither
+ * only when a row there has that name.
+ */
+export const toSync = (serverId: string) =>
+  Dokploy.network.getNetworksToSync({ serverId }).pipe(query("network.networksToSync", ToSync));
+
 /**
  * Inspect the Docker network that has the row's name. Docker's own 404
  * comes back as a 400 quoting it, in the form of the create's 409.

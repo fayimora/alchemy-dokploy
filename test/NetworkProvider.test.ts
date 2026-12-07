@@ -191,27 +191,56 @@ const fakeNetworks = () => {
         }
         return ok({ ...network, Containers: Object.fromEntries(containers) });
       }),
-    "docker.getConfig": (_body, url) => {
-      const asked = url.searchParams.get("containerId") ?? "";
-      const serverId = url.searchParams.get("serverId") || null;
-      // Dokploy answers any Docker error, an unreachable server's included, with nothing.
-      if (unreachable(serverId)) return ok({});
-      for (const [key, containers] of attached) {
-        const onServer = serverId === null ? !key.includes("/") : key.startsWith(`${serverId}/`);
-        if (!onServer) continue;
-        const labels = containers.get(asked);
-        if (labels === undefined) continue;
+    // Dokploy lists the server's Docker networks over SSH and sets them
+    // against its rows there (`services/network.ts` `findNetworksToSync`).
+    "network.networksToSync": (body, url) =>
+      answer("network.networksToSync", body, url, () => {
+        const serverId = url.searchParams.get("serverId") || null;
+        if (serverId !== null && !servers.has(serverId)) {
+          return refusal("network.networksToSync", 404, "Server not found");
+        }
+        if (unreachable(serverId)) return sshFailed("network.networksToSync");
+        const networks = dockerOf(serverId);
+        const own = [...rows.values()].filter((row) => row.serverId === serverId);
+        const named = new Set(own.map((row) => row.name));
         return ok({
-          Id: asked,
-          Created: "2026-11-30T09:00:00.000Z",
-          State: { Status: "running", ExitCode: 0 },
-          RestartCount: 0,
-          Mounts: [],
-          Config: { Labels: labels },
+          importable: [...networks.values()]
+            .filter((network) => !named.has(network.Name))
+            .map((network) => ({
+              name: network.Name,
+              driver: network.Driver,
+              internal: network.Internal,
+              attachable: network.Attachable,
+              subnets: [],
+            })),
+          missing: own
+            .filter((row) => !networks.has(row.name))
+            .map((row) => ({ networkId: row.networkId, name: row.name })),
+          changed: [],
         });
-      }
-      return ok({});
-    },
+      }),
+    "docker.getConfig": (body, url) =>
+      answer("docker.getConfig", body, url, () => {
+        const asked = url.searchParams.get("containerId") ?? "";
+        const serverId = url.searchParams.get("serverId") || null;
+        // Dokploy answers any Docker error, an unreachable server's included, with nothing.
+        if (unreachable(serverId)) return ok({});
+        for (const [key, containers] of attached) {
+          const onServer = serverId === null ? !key.includes("/") : key.startsWith(`${serverId}/`);
+          if (!onServer) continue;
+          const labels = containers.get(asked);
+          if (labels === undefined) continue;
+          return ok({
+            Id: asked,
+            Created: "2026-11-30T09:00:00.000Z",
+            State: { Status: "running", ExitCode: 0 },
+            RestartCount: 0,
+            Mounts: [],
+            Config: { Labels: labels },
+          });
+        }
+        return ok({});
+      }),
     "network.remove": (body, url) =>
       answer("network.remove", body, url, () => {
         const row = rows.get(idOf(body, url));
@@ -1705,7 +1734,7 @@ describe("Network on a remote server, its checks", () => {
     }),
   );
 
-  test.provider("checks the node again before it clears a stale row on the server", (stack) =>
+  test.provider("clears a stale row on the server only from a read its node frames", (stack) =>
     Effect.gen(function* () {
       fake.reset();
       const server = fake.addServer(SERVER);
@@ -1720,11 +1749,186 @@ describe("Network on a remote server, its checks", () => {
       });
       const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
       expect(error).toMatchObject({
-        _tag: "Dokploy.WorkloadServerUnusable",
-        reason: "node-changed",
+        _tag: "Dokploy.NetworkReadUnframed",
+        networkName: pending.name,
+        serverId: SERVER,
+        nodeId: "node-1",
       });
       expect(fake.writes()).toEqual([`network.create ${pending.name}`]);
       expect(fake.rows.has("net1")).toBe(true);
+    }),
+  );
+
+  test.provider("keeps a network whose server Dokploy no longer has", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      // Removing the server drops its network rows and leaves Docker's networks.
+      fake.servers.delete(SERVER);
+      fake.rows.delete(network.networkId);
+      const gone = yield* destroyFailure(stack);
+      expect(gone).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        networkName: network.name,
+        serverId: SERVER,
+        nodeId: "node-1",
+        reason: "server-gone",
+      });
+      expect(gone.message).toContain("alchemy state rm <stack>/<stage>/<resource>");
+      expect((yield* recorded(stack))?.attr).toMatchObject({ networkId: network.networkId });
+      // The machine is back under the same id, its network still there.
+      fake.addServer(SERVER);
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        reason: "present",
+      });
+      expect(fake.dockerOf(SERVER).get(network.name)?.Id).toBe(network.dockerId);
+      expect((yield* recorded(stack))?.attr).toMatchObject({ networkId: network.networkId });
+      // Removed by hand, it is shown gone.
+      fake.dockerOf(SERVER).delete(network.name);
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider("replaces a network whose row is gone only once Docker shows it gone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      fake.rows.delete(network.networkId);
+      const present = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+      expect(present).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        networkName: network.name,
+        reason: "present",
+      });
+      // A listing Dokploy cannot make proves nothing.
+      once("network.networksToSync", () => refusal("network.networksToSync", 400, SSH_FAILED));
+      const unproven = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+      expect(unproven).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        reason: "unproven",
+      });
+      expect(fake.bodies("network.create")).toHaveLength(1);
+      fake.dockerOf(SERVER).delete(network.name);
+      const next = yield* stack.deploy(declare({ serverId: SERVER }));
+      expect(next.networkId).not.toBe(network.networkId);
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider(
+    "creates nothing again for a lost create whose row went and network stayed",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        once("network.create", appliedThenLost);
+        yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+        const pending = (yield* recorded(stack))!.attr;
+        fake.rows.delete("net1");
+        const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkRemovalUnconfirmed",
+          networkName: pending.name,
+          reason: "present",
+        });
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        });
+        expect(fake.bodies("network.create")).toHaveLength(1);
+        expect((yield* recorded(stack))?.attr).toMatchObject({ name: pending.name });
+      }),
+  );
+
+  test.provider("records no Docker id read off the recorded node after a create", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const name = "alchemy-test-shared";
+      // Once the create is done, the server's address reaches another
+      // machine, where a network of the same name has another id.
+      once("network.create", (_body, _url, real) => {
+        const answer = real();
+        server.nodes = ["node-2"];
+        fake.dockerOf(SERVER).get(name)!.Id = "other-daemon-id";
+        return answer;
+      });
+      const error = yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      const pending = (yield* recorded(stack))!.attr;
+      expect(pending).toMatchObject({ name, rowId: "net1", nodeId: "node-1" });
+      expect(pending.dockerId).toBeUndefined();
+      // Back on its node, the create is recovered by the row it answered.
+      server.nodes = ["node-1"];
+      fake.dockerOf(SERVER).get(name)!.Id = "docker1";
+      const network = yield* stack.deploy(declare({ name, serverId: SERVER }));
+      expect(network).toMatchObject({ networkId: "net1", dockerId: "docker1", nodeId: "node-1" });
+      expect(fake.bodies("network.create")).toHaveLength(1);
+      yield* stack.destroy();
+      expect(fake.dockerOf(SERVER).has(name)).toBe(false);
+    }),
+  );
+
+  test.provider("records no Docker id from a read its node does not frame", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const name = "alchemy-test-shared";
+      once("network.inspect", (_body, _url, real) => {
+        const answer = real();
+        server.nodes = ["node-2"];
+        return answer;
+      });
+      const error = yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReadUnframed",
+        networkName: name,
+        serverId: SERVER,
+        nodeId: "node-1",
+      });
+      expect((yield* recorded(stack))!.attr).toMatchObject({ name, rowId: "net1" });
+      server.nodes = ["node-1"];
+      const network = yield* stack.deploy(declare({ name, serverId: SERVER }));
+      expect(network).toMatchObject({ networkId: "net1", dockerId: "docker1" });
+      // Destroy removes only from a read the node frames, too.
+      once("network.inspect", (_body, _url, real) => {
+        const answer = real();
+        server.nodes = ["node-2"];
+        return answer;
+      });
+      expect(yield* destroyFailure(stack)).toMatchObject({ _tag: "Dokploy.NetworkReadUnframed" });
+      expect(fake.rows.has("net1")).toBe(true);
+      server.nodes = ["node-1"];
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
+
+  test.provider("replaces only from container reads its node frames", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const first = yield* stack.deploy(declare({ serverId: SERVER }));
+      fake.attach(first.name, "a".repeat(64), composeLabels(ownerOf(stack), "cmp1"), SERVER);
+      // The labels are read once the server's address reaches another machine.
+      once("docker.getConfig", (_body, _url, real) => {
+        server.nodes = ["node-2"];
+        return real();
+      });
+      const error = yield* deployFailure(
+        stack.deploy(declare({ serverId: SERVER, internal: true })),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.NetworkReadUnframed", nodeId: "node-1" });
+      expect(fake.bodies("network.create")).toHaveLength(1);
+      server.nodes = ["node-1"];
+      const second = yield* stack.deploy(declare({ serverId: SERVER, internal: true }));
+      expect(second.networkId).not.toBe(first.networkId);
     }),
   );
 

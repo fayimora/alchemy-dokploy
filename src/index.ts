@@ -444,6 +444,8 @@ export {
   NetworkDeleteUnconfirmed,
   NetworkOwnershipAmbiguous,
   NetworkOwnershipChanged,
+  NetworkReadUnframed,
+  NetworkRemovalUnconfirmed,
   NetworkRenameUnsupported,
   NetworkReplacementRefused,
   NetworkReplacementUnplanned,
