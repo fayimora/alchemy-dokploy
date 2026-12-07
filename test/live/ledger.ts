@@ -176,6 +176,25 @@ export interface LedgerBundle {
   readonly nodeId?: string;
 }
 
+/**
+ * The image a verified rollout of a Service ran, recorded before the next
+ * upload can move its tag: its exact id and the tag `<appName>:latest`
+ * Dokploy built it as, on the server its containers ran on (`null` for
+ * the Dokploy host) with that server's Swarm node. The cleanup removes
+ * only these, and only while the server still shows them as recorded.
+ */
+export interface LedgerImage {
+  readonly applicationId: string;
+  readonly serverId: string | null;
+  readonly nodeId?: string;
+  /** The bundle label the rollout's containers ran. */
+  readonly bundle: string;
+  /** The image id, `sha256:` and 64 hex digits. */
+  readonly id: string;
+  /** `<appName>:latest`. */
+  readonly tag: string;
+}
+
 /** Where an application's images are built: `buildServerId || serverId`, `null` for the Dokploy host. */
 const buildServer = (entry: LedgerApplication) => (entry.buildServerId || entry.serverId) ?? null;
 
@@ -374,6 +393,8 @@ interface Ledger {
   readonly composeDomains: ReadonlyArray<LedgerComposeDomain>;
   /** The bundle label of each upload, recorded before it was sent, with where it was built. */
   readonly bundles: ReadonlyArray<LedgerBundle>;
+  /** The image of each verified rollout, the only images the cleanup removes. */
+  readonly images: ReadonlyArray<LedgerImage>;
 }
 
 /** A ledger file a live test keeps up to date while its fixture builds. */
@@ -389,6 +410,7 @@ export interface FixtureLedger {
     readonly composes?: ReadonlyArray<LedgerCompose>;
     readonly composeDomains?: ReadonlyArray<LedgerComposeDomain>;
     readonly bundles?: ReadonlyArray<LedgerBundle>;
+    readonly images?: ReadonlyArray<LedgerImage>;
   }) => void;
   /** The database entry of `databaseId`, if one is listed. */
   readonly database: (databaseId: string) => LedgerDatabase | undefined;
@@ -427,6 +449,7 @@ export const createLedger = (
     composes: [],
     composeDomains: [],
     bundles: [],
+    images: [],
   };
   let written = JSON.stringify(ledger, null, 2);
   replaceFile(path, written);
@@ -494,6 +517,11 @@ export const createLedger = (
           ledger.bundles,
           entries.bundles ?? [],
           (entry) => `${entry.bundle}@${entry.serverId}`,
+        ),
+        images: newOnly(
+          ledger.images,
+          entries.images ?? [],
+          (entry) => `${entry.id}@${entry.tag}@${entry.serverId}`,
         ),
       };
       write();
@@ -585,6 +613,19 @@ const LedgerFile = Schema.Struct({
       }),
     ]),
   ),
+  // A ledger written before images were recorded lists none.
+  images: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        applicationId: Schema.String,
+        serverId: Schema.NullOr(Schema.String),
+        nodeId: Schema.optional(Schema.String),
+        bundle: Schema.String,
+        id: Schema.String,
+        tag: Schema.String,
+      }),
+    ),
+  ),
 });
 
 /** A ledger file that is not a ledger, as a write cut short could leave one. It is kept. */
@@ -614,6 +655,7 @@ const readLedger = (path: string) =>
       bundles: file.bundles.map((entry) =>
         typeof entry === "string" ? { bundle: entry, serverId: null } : entry,
       ),
+      images: file.images ?? [],
     })),
   );
 
@@ -2325,22 +2367,6 @@ const listImages = (placement: DockerApi.Placement) =>
     .getDockerImages({ ...DockerApi.serverField(placement) })
     .pipe(query("dockerImage.getImages", Schema.Array(ImageLine)));
 
-/** The bundle label of the image `id` on `placement`, as `docker image inspect` shows it. */
-const bundleOf = (id: string, placement: DockerApi.Placement) =>
-  Dokploy.dockerImage
-    .getDockerImageConfig({ imageRef: id, ...DockerApi.serverField(placement) })
-    .pipe(
-      query(
-        "dockerImage.getImageConfig",
-        Schema.Struct({
-          Config: Schema.Struct({
-            Labels: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
-          }),
-        }),
-      ),
-      Effect.map((image) => image.Config.Labels?.[SERVICE_BUNDLE_LABEL]),
-    );
-
 const DANGLING = "<none>";
 
 /** Dokploy answers `[]` when Docker fails, so an empty list proves nothing. */
@@ -2376,29 +2402,43 @@ const imageLines = (placement: DockerApi.Placement) =>
       );
 
 /**
- * Remove, on `placement`, the tags of each repository in `names` and each
- * untagged image whose bundle label is in `bundles`. A tag of another
- * repository stays, even on the same image. On a server, each listing is
- * read as {@link imageLines} reads it, and each remove is sent only right
- * after the server lists its recorded node ({@link nodeStill}). A list
- * read again afterwards must show none of them.
+ * Whether the listed image id `listed` is the recorded id `recorded`. A
+ * listing may show an id short, 12 hex digits or more, and without
+ * `sha256:`.
  */
-const removeImagesOn = (
-  placement: DockerApi.Placement,
-  names: ReadonlySet<string>,
-  bundles: ReadonlyArray<string>,
-) =>
+const sameImage = (listed: string, recorded: string) => {
+  const short = listed.replace(/^sha256:/, "");
+  const full = recorded.replace(/^sha256:/, "");
+  return short === full || (short.length >= 12 && full.startsWith(short));
+};
+
+/** An image the cleanup left on a server, and why. */
+interface ImageLeft {
+  readonly serverId: string | null;
+  /** The tag, the image id, or the bundle of an upload whose image was never recorded. */
+  readonly image: string;
+  readonly reason: string;
+}
+
+/**
+ * Remove, on `placement`, the images `images` records there, each as a
+ * verified rollout ran it: each recorded tag while it still names an id
+ * recorded with it, then each recorded id once no tag names it. Every
+ * step reads the images again, as {@link imageLines} reads them, right
+ * before it, and its remove is sent only right after the server lists its
+ * recorded node ({@link nodeStill}). A tag that now names another image,
+ * and an image a tag the ledger did not record still names, as another
+ * build or workload may need it, stay, each in `left` with why. Nothing
+ * else is read or removed. A list read again afterwards must show no tag
+ * or id that was removed.
+ */
+const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<LedgerImage>) =>
   Effect.gen(function* () {
-    const isOurs = (line: ImageLine) =>
-      names.has(line.Repository)
-        ? Effect.succeed(true)
-        : line.Repository === DANGLING
-          ? Effect.map(bundleOf(line.ID, placement), (bundle) =>
-              bundle === undefined ? false : bundles.includes(bundle),
-            )
-          : Effect.succeed(false);
-    const ours = yield* Effect.filter(yield* imageLines(placement), isOurs);
-    yield* Effect.forEach(ours, (line) =>
+    const serverId = serverOf(placement);
+    const left: Array<ImageLeft> = [];
+    const removedTags = new Set<string>();
+    const removedIds = new Set<string>();
+    const remove = (line: ImageLine) =>
       Dokploy.dockerImage
         .removeDockerImage({
           repository: line.Repository,
@@ -2408,53 +2448,101 @@ const removeImagesOn = (
         })
         .pipe(
           mutation("dockerImage.removeImage", Schema.Unknown),
-          (remove) => Effect.andThen(nodeStill(placement), remove),
+          (send) => Effect.andThen(nodeStill(placement), send),
           Effect.retry({
             while: (error) => !(error instanceof RemoteNodeUnverified),
             schedule: Schedule.spaced("2 seconds"),
             times: 30,
           }),
-        ),
-    );
-    const removed = new Set(ours.map((line) => line.ID));
-    const left = (yield* imageLines(placement)).filter(
+        );
+    const nameOf = (line: ImageLine) => `${line.Repository}:${line.Tag}`;
+    for (const tag of new Set(images.map((entry) => entry.tag))) {
+      const line = (yield* imageLines(placement)).find((listed) => nameOf(listed) === tag);
+      if (line === undefined) continue;
+      const recorded = images.some((entry) => entry.tag === tag && sameImage(line.ID, entry.id));
+      if (!recorded) {
+        left.push({
+          serverId,
+          image: tag,
+          reason: `it now names image ${line.ID}, which no verified rollout recorded`,
+        });
+        continue;
+      }
+      yield* remove(line);
+      removedTags.add(tag);
+    }
+    for (const id of new Set(images.map((entry) => entry.id))) {
+      const lines = (yield* imageLines(placement)).filter((listed) => sameImage(listed.ID, id));
+      if (lines.length === 0) continue;
+      const tagged = lines.filter((listed) => listed.Repository !== DANGLING).map(nameOf);
+      if (tagged.length > 0) {
+        left.push({
+          serverId,
+          image: id,
+          reason: `${tagged.join(", ")} still names it, which the ledger did not record, so another build or workload may need it`,
+        });
+        continue;
+      }
+      yield* remove(lines[0]!);
+      removedIds.add(id);
+    }
+    const remaining = (yield* imageLines(placement)).filter(
       (line) =>
-        names.has(line.Repository) || (line.Repository === DANGLING && removed.has(line.ID)),
+        (removedTags.has(nameOf(line)) &&
+          images.some((entry) => entry.tag === nameOf(line) && sameImage(line.ID, entry.id))) ||
+        [...removedIds].some((id) => sameImage(line.ID, id)),
     );
-    if (left.length > 0) return yield* Effect.fail("ImagesLeft" as const);
-    return ours.length;
+    if (remaining.length > 0) return yield* Effect.fail("ImagesLeft" as const);
+    return { removed: removedTags.size + removedIds.size, left };
   });
 
 /**
- * Remove the images a ledger's fixture built, where each was built: on
- * each server its bundles name, the tags of the repository `<appName>` of
- * each application built there and the untagged images whose bundle label
- * the ledger recorded for that server, as {@link removeImagesOn} does. A
- * server that is not the remote test server fails as {@link placementOf}
- * decides, and so does one whose bundles do not all name the node it now
- * runs ({@link bundlePlacement}). Each server is cleaned whatever became
- * of the others, and the cleanup fails unless every one is clean.
+ * Remove the images a ledger's fixture ran, each where a verified rollout
+ * recorded it, as {@link removeImagesOn} does, and log each image left
+ * and why. An upload whose image no verified rollout recorded is logged
+ * as left too: no image is removed for its bundle label alone, since
+ * another build or derived image can carry it. A server that is not the
+ * remote test server fails as {@link placementOf} decides, and so does
+ * one whose images do not all name the node it now runs
+ * ({@link imagePlacement}). Each server is cleaned whatever became of the
+ * others, and the cleanup fails unless every one is clean.
  */
 const removeImages = (
-  applications: ReadonlyArray<LedgerApplication>,
+  images: ReadonlyArray<LedgerImage>,
   bundles: ReadonlyArray<LedgerBundle>,
   remote: RemoteLookup,
 ) =>
   Effect.gen(function* () {
-    const servers = [...new Set(bundles.map((entry) => entry.serverId))];
+    const unrecorded = bundles
+      .filter(
+        (entry) =>
+          !images.some(
+            (image) => image.bundle === entry.bundle && image.serverId === entry.serverId,
+          ),
+      )
+      .map((entry): ImageLeft => ({
+        serverId: entry.serverId,
+        image: `of bundle ${entry.bundle}`,
+        reason: "no verified rollout recorded the image its upload built, so none was removed",
+      }));
+    const servers = [...new Set(images.map((entry) => entry.serverId))];
     const results = yield* Effect.forEach(servers, (serverId) =>
       Effect.result(
-        Effect.flatMap(bundlePlacement(bundles, serverId, remote), (placement) =>
+        Effect.flatMap(imagePlacement(images, serverId, remote), (placement) =>
           removeImagesOn(
             placement,
-            new Set(
-              applications
-                .filter((entry) => buildServer(entry) === serverId)
-                .map((entry) => entry.appName),
-            ),
-            bundles.filter((entry) => entry.serverId === serverId).map((entry) => entry.bundle),
+            images.filter((entry) => entry.serverId === serverId),
           ),
         ),
+      ),
+    );
+    const left = [
+      ...unrecorded,
+      ...results.flatMap((result) => (result._tag === "Success" ? result.success.left : [])),
+    ];
+    yield* Effect.forEach(left, (entry) =>
+      Effect.logWarning(
+        `Left the image ${entry.image} on ${where(entry.serverId)}: ${entry.reason}.`,
       ),
     );
     const failures = results.flatMap((result) =>
@@ -2463,37 +2551,37 @@ const removeImages = (
     if (failures.length === 1) return yield* Effect.fail(failures[0]!);
     if (failures.length > 1) return yield* Effect.fail(failures.map(describeFailure).join("; "));
     return results.reduce(
-      (sum, result) => sum + (result._tag === "Success" ? result.success : 0),
+      (sum, result) => sum + (result._tag === "Success" ? result.success.removed : 0),
       0,
     );
   });
 
 /**
- * Where the images of the bundles built on `serverId` are, as
- * {@link placementOf} decides with the node recorded with them. On a
- * server, a bundle recorded with no node, or with another node than the
- * others, fails naming the server: no read there could be tied to the
- * machine the images were built on.
+ * Where the images recorded on `serverId` are, as {@link placementOf}
+ * decides with the node recorded with them. On a server, an image
+ * recorded with no node, or with another node than the others, fails
+ * naming the server: no read there could be tied to the machine the
+ * rollout ran on.
  */
-const bundlePlacement = (
-  bundles: ReadonlyArray<LedgerBundle>,
+const imagePlacement = (
+  images: ReadonlyArray<LedgerImage>,
   serverId: string | null,
   remote: RemoteLookup,
 ) => {
   const nodes = new Set(
-    bundles.filter((entry) => entry.serverId === serverId).map((entry) => entry.nodeId),
+    images.filter((entry) => entry.serverId === serverId).map((entry) => entry.nodeId),
   );
   const [nodeId] = nodes;
   return serverId !== null && (nodes.size !== 1 || nodeId === undefined)
     ? Effect.fail(
         new RowOnOtherServer({
-          row: "of the bundle images",
+          row: "of the rollout images",
           serverId,
           reason:
-            "the ledger recorded with no single Swarm node, so no read there can be tied to the machine the images were built on",
+            "the ledger recorded with no single Swarm node, so no read there can be tied to the machine the rollouts ran on",
         }),
       )
-    : placementOf("of the bundle images", serverId, remote, nodeId);
+    : placementOf("of the rollout images", serverId, remote, nodeId);
 };
 
 /** What a cleanup step failed with: a refusal or a placement failure as it is, anything else by its tag. */
@@ -2545,7 +2633,7 @@ const databasePlacement = (entry: LedgerDatabase, remote: RemoteLookup) =>
  * {@link removeListedCompose} does, then the images as
  * {@link removeImages} does. A step that fails does not stop the others.
  * Each entry is read and removed where its recorded `serverId` says it
- * runs, and each image where its bundle was built, as {@link placementOf}
+ * runs, and each image where a verified rollout recorded it, as {@link placementOf}
  * decides with `remote`. The file goes only once every step succeeded;
  * otherwise it stays, and the cleanup fails naming it and each failure.
  */
@@ -2638,7 +2726,7 @@ export const cleanLedgerFor = (
       });
     }
     // Images go only once every application is gone, as no build can then make another.
-    const removed = yield* removeImages(ledger.applications, ledger.bundles, remote);
+    const removed = yield* removeImages(ledger.images, ledger.bundles, remote);
     rmSync(path);
     return removed;
   }).pipe(
@@ -2744,6 +2832,36 @@ export const recordUpload = (
       ],
     });
   }).pipe(Effect.orDie);
+
+/**
+ * Record in `open` the image a verified rollout of `appName` ran on
+ * `placement`, where its containers were read, with the server's node:
+ * its exact id and the tag `<appName>:latest` Dokploy builds it as.
+ */
+export const recordRollout = (
+  open: FixtureLedger,
+  placement: DockerApi.Placement,
+  rollout: {
+    readonly applicationId: string;
+    readonly appName: string;
+    readonly proof: { readonly bundleHash: string; readonly imageId: string };
+  },
+) =>
+  Effect.sync(() =>
+    open.add({
+      images: [
+        {
+          applicationId: rollout.applicationId,
+          ...(placement._tag === "Local"
+            ? { serverId: null }
+            : { serverId: placement.serverId, nodeId: placement.nodeId }),
+          bundle: rollout.proof.bundleHash,
+          id: rollout.proof.imageId,
+          tag: `${rollout.appName}:latest`,
+        },
+      ],
+    }),
+  );
 
 /**
  * Record in `open` the database a create answered with, where its row says

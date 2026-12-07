@@ -175,6 +175,12 @@ export interface ServiceReads<E = never, R = never> extends Omit<DeployReads<E, 
     readonly applicationId: string;
     readonly zip: Uint8Array;
   }) => Effect.Effect<"sent" | "unknown", E | ServiceUploadRefused, R>;
+  /** Runs once with each verified rollout's proof, before it is returned. */
+  readonly verified?: (rollout: {
+    readonly applicationId: string;
+    readonly appName: string;
+    readonly proof: ServiceProof;
+  }) => Effect.Effect<void, E, R>;
 }
 
 /**
@@ -596,14 +602,18 @@ export const uploadRollout = <E, R, E2, R2>(
         competitorJobCount: queued.length,
       });
     }
-    return {
+    const proof: ServiceProof = {
       bundleHash: input.bundleHash,
       imageId: succeeded.imageId!,
       serviceId: succeeded.serviceId,
       deploymentId: succeeded.deploymentId,
       forceUpdate: succeeded.forceUpdate,
       taskIds: succeeded.taskIds,
-    } satisfies ServiceProof;
+    };
+    if (reads.verified !== undefined) {
+      yield* bounded(reads.verified({ applicationId, appName, proof }));
+    }
+    return proof;
   }).pipe(withApplicationLock(input.origin, input.applicationId));
 
 const sameService = (a: Service | undefined, b: Service | undefined) =>

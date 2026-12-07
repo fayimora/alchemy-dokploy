@@ -413,6 +413,34 @@ describe("uploadRollout", () => {
     }),
   );
 
+  it.effect("hands each verified rollout's proof to the reads, and no other rollout's", () =>
+    Effect.gen(function* () {
+      const handed: Array<unknown> = [];
+      const verified = (rollout: unknown) => Effect.sync(() => void handed.push(rollout));
+      const script = scripted(uploadWorld({ bundle: A, image: IMAGE_A }));
+      const { exit } = yield* run(
+        { ...script, reads: { ...script.reads, verified } },
+        {
+          bundleHash: A,
+        },
+      );
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(handed).toEqual([
+        {
+          applicationId: APP,
+          appName: APP_NAME,
+          proof: expect.objectContaining({ bundleHash: A, imageId: IMAGE_A }),
+        },
+      ]);
+      // A rollout that is not verified hands nothing over.
+      handed.length = 0;
+      const rolledBack = scripted(uploadWorld({ rollback: true }));
+      const failed = yield* run({ ...rolledBack, reads: { ...rolledBack.reads, verified } });
+      expect(Exit.isFailure(failed.exit)).toBe(true);
+      expect(handed).toEqual([]);
+    }),
+  );
+
   it.effect("starts the settle again when the new container restarts on the same image", () =>
     Effect.gen(function* () {
       const script = scripted(uploadWorld({ restartAt: 20 }));

@@ -6,7 +6,7 @@ import * as Dokploy from "@distilled.cloud/dokploy";
 import { credentials } from "@distilled.cloud/dokploy/Credentials";
 import { describe, expect, it } from "@effect/vitest";
 import { zipFiles } from "alchemy/Util/zip";
-import { Effect, Exit, Fiber, Layer, Redacted } from "effect";
+import { Effect, Exit, Fiber, Layer, Logger, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
@@ -28,10 +28,12 @@ import {
   type LedgerBundle,
   type LedgerCompose,
   type LedgerDatabase,
+  type LedgerImage,
   NO_REMOTE,
   recordApplicationCreate,
   recordCreate,
   recordRemove,
+  recordRollout,
   recordComposeCreate,
   recordUpload,
   removeTestDatabase,
@@ -399,6 +401,7 @@ const fakeInstance = () => {
       return state.afterVolumeRemove?.(body.volumeName) ?? ok(null);
     },
     "cluster.getNodes": (_body, url) => {
+      state.onRead("cluster.getNodes");
       const serverId = url.searchParams.get("serverId");
       state.readServers.push(serverId);
       const node = serverId === null ? "host-node" : state.nodes.get(serverId);
@@ -548,14 +551,16 @@ const fakeInstance = () => {
           : (state.serverServices.get(serverId) ?? []),
       );
     },
-    "dockerImage.getImages": (_body, url) =>
-      ok(
+    "dockerImage.getImages": (_body, url) => {
+      state.onRead("dockerImage.getImages");
+      return ok(
         imagesOf(url.searchParams.get("serverId")).map(({ Repository, Tag, ID }) => ({
           Repository,
           Tag,
           ID,
         })),
-      ),
+      );
+    },
     "dockerImage.getImageConfig": (_body, url) => {
       state.onRead("dockerImage.getImageConfig");
       const image = imagesOf(url.searchParams.get("serverId")).find(
@@ -620,7 +625,25 @@ const advanceUntil = (started: () => boolean, seconds: number) =>
     }
   });
 
-/** A ledger in a fresh folder that lists `app1`, by default `pg1`, and one upload of `BUNDLE`. */
+/**
+ * The images two verified rollouts of `app1` ran where `serverId` says:
+ * an earlier one, `sha256:bbb`, untagged once the later one, `sha256:aaa`,
+ * took `<APP_NAME>:latest`.
+ */
+const rolloutImages = (serverId: string | null = null): Array<LedgerImage> =>
+  ["sha256:bbb", "sha256:aaa"].map((id) => ({
+    applicationId: "app1",
+    serverId,
+    ...(serverId === null ? {} : { nodeId: "node-1" }),
+    bundle: BUNDLE,
+    id,
+    tag: `${APP_NAME}:latest`,
+  }));
+
+/**
+ * A ledger in a fresh folder that lists `app1`, by default `pg1`, one
+ * upload of `BUNDLE`, and the images of its verified rollouts.
+ */
 const ledgerOf = (
   name = "service-1",
   ledgerTarget = target,
@@ -639,6 +662,7 @@ const ledgerOf = (
         ...(application.serverId ? { nodeId: "node-1" } : {}),
       },
     ],
+    images: rolloutImages(application.serverId ?? null),
   });
   return { dir, ...ledger };
 };
@@ -670,6 +694,7 @@ describe("a fixture ledger", () => {
       composes: [],
       composeDomains: [],
       bundles: [{ bundle: BUNDLE, serverId: null }],
+      images: rolloutImages(),
     });
     // A change replaces the file rather than rewriting it in place.
     const before = statSync(path).ino;
@@ -1347,6 +1372,15 @@ describe("the writers of a fixture ledger", () => {
           fake,
           recordUpload(ledger, "app1", yield* upload(BUNDLE), new Map([[SERVER, "node-1"]])),
         );
+        // Two verified rollouts on the server; the second took the tag.
+        const placement = { _tag: "Server", serverId: SERVER, nodeId: "node-1" } as const;
+        for (const imageId of ["sha256:bbb", "sha256:aaa"]) {
+          yield* recordRollout(ledger, placement, {
+            applicationId: "app1",
+            appName: APP_NAME,
+            proof: { bundleHash: BUNDLE, imageId },
+          });
+        }
         yield* Effect.promise(() =>
           recordCreate(
             ledger,
@@ -1366,6 +1400,7 @@ describe("the writers of a fixture ledger", () => {
           ],
           databases: [{ databaseId: "pg1", serverId: SERVER, nodeId: "node-1" }],
           bundles: [{ bundle: BUNDLE, serverId: SERVER, nodeId: "node-1" }],
+          images: rolloutImages(SERVER),
         });
         // Before the destroy's remove is sent, its own service is recorded
         // using its volume.
@@ -1432,11 +1467,11 @@ describe("the writers of a fixture ledger", () => {
 });
 
 describe("the images of a fixture ledger", () => {
-  it.live("keeps the ledger until every server its bundles were built on is clean", () =>
+  it.live("keeps the ledger until every server its images were recorded on is clean", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();
       const { path, dir, add } = ledgerOf("service-1", target, []);
-      add({ bundles: [{ bundle: BUNDLE, serverId: SERVER, nodeId: "node-1" }] });
+      add({ images: rolloutImages(SERVER) });
       // The server's image list answers empty, as Dokploy answers an SSH failure.
       const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
       expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", cause: "ImageListEmpty" });
@@ -1449,9 +1484,7 @@ describe("the images of a fixture ledger", () => {
       ]);
       fake.state.serverImages.set(SERVER, startingImages());
       yield* run(fake, cleanLedgerFor(path, target, remote));
-      // The application builds on the host, so only the server's bundle image goes there.
       expect(names(fake.state.serverImages.get(SERVER)!)).toEqual([
-        `${APP_NAME}:sha256:aaa`,
         "registry.invalid/copy:sha256:aaa",
         "<none>:sha256:ccc",
         "dokploy/dokploy:sha256:ddd",
@@ -1460,19 +1493,98 @@ describe("the images of a fixture ledger", () => {
     }),
   );
 
-  /** A ledger of one bundle built on the server, with `change` over its record. */
-  const serverBundle = (change: Partial<LedgerBundle> = {}) => {
+  /** A ledger of the two rollout images on the server, with `change` over each record. */
+  const serverRollouts = (change: Partial<LedgerImage> = {}, images = startingImages()) => {
     const fake = fakeInstance();
     const dir = mkdtempSync(join(tmpdir(), "ledger-"));
     const { path, add } = createLedger(dir, "service-1", target);
-    add({ bundles: [{ bundle: BUNDLE, serverId: SERVER, nodeId: "node-1", ...change }] });
-    fake.state.serverImages.set(SERVER, startingImages());
+    add({ images: rolloutImages(SERVER).map((entry) => ({ ...entry, ...change })) });
+    fake.state.serverImages.set(SERVER, images);
     return { fake, path, dir };
   };
 
-  it.live("lists a server's images only between two listings that show the witness", () =>
+  /** Run `effect`, collecting each warning it logs. */
+  const warnings = <A, E>(effect: Effect.Effect<A, E>) =>
     Effect.gen(function* () {
-      const { fake, path } = serverBundle();
+      const logged: Array<string> = [];
+      const logger = Logger.make((options) => {
+        if (options.logLevel === "Warn") logged.push(String(options.message));
+      });
+      const exit = yield* Effect.exit(effect.pipe(Effect.provide(Logger.layer([logger]))));
+      return { exit, logged };
+    });
+
+  it.live(
+    "removes only the tags and ids verified rollouts recorded, and says why it left one",
+    () =>
+      Effect.gen(function* () {
+        // Neither id came from a verified rollout: a tag that is not latest,
+        // and an untagged image that carries the bundle label, as a separate
+        // build of the same input or an image built FROM it would.
+        const other = [
+          { Repository: APP_NAME, Tag: "retain", ID: "sha256:other-build" },
+          { Repository: "<none>", Tag: "<none>", ID: "sha256:other-derived", bundle: BUNDLE },
+        ];
+        const { fake, path, dir } = serverRollouts({}, [...startingImages(), ...other]);
+        const { exit, logged } = yield* warnings(run(fake, cleanLedgerFor(path, target, remote)));
+        expect(exit).toMatchObject({ _tag: "Success", value: 2 });
+        expect(names(fake.state.serverImages.get(SERVER)!)).toEqual([
+          "registry.invalid/copy:sha256:aaa",
+          "<none>:sha256:ccc",
+          "dokploy/dokploy:sha256:ddd",
+          `${APP_NAME}:sha256:other-build`,
+          "<none>:sha256:other-derived",
+        ]);
+        expect(fake.bodies("dockerImage.removeImage")).toEqual([
+          { repository: APP_NAME, tag: "latest", id: "sha256:aaa", serverId: SERVER },
+          { repository: "<none>", tag: "<none>", id: "sha256:bbb", serverId: SERVER },
+        ]);
+        // The image another repository still tags stays, and the log says why.
+        expect(logged).toEqual([
+          `Left the image sha256:aaa on server ${SERVER}: registry.invalid/copy:keep still names it, which the ledger did not record, so another build or workload may need it.`,
+        ]);
+        expect(fake.count("dockerImage.getImageConfig")).toBe(0);
+        expect(readdirSync(dir)).toEqual([]);
+      }),
+  );
+
+  it.live("leaves a recorded tag that now names an image no rollout recorded", () =>
+    Effect.gen(function* () {
+      // A later build took the tag, and no verified rollout recorded it.
+      const { fake, path } = serverRollouts({}, [
+        { Repository: APP_NAME, Tag: "latest", ID: "sha256:eee" },
+        { Repository: "<none>", Tag: "<none>", ID: "sha256:aaa", bundle: BUNDLE },
+      ]);
+      const { exit, logged } = yield* warnings(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(exit).toMatchObject({ _tag: "Success", value: 1 });
+      expect(names(fake.state.serverImages.get(SERVER)!)).toEqual([`${APP_NAME}:sha256:eee`]);
+      expect(logged).toEqual([
+        `Left the image ${APP_NAME}:latest on server ${SERVER}: it now names image sha256:eee, which no verified rollout recorded.`,
+      ]);
+    }),
+  );
+
+  it.live("removes no image for an upload whose rollout was never verified, and says so", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const { path, add } = createLedger(dir, "service-1", target);
+      add({ bundles: [{ bundle: BUNDLE, serverId: SERVER, nodeId: "node-1" }] });
+      fake.state.serverImages.set(SERVER, startingImages());
+      const { exit, logged } = yield* warnings(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(exit).toMatchObject({ _tag: "Success", value: 0 });
+      expect(fake.count("dockerImage.getImages")).toBe(0);
+      expect(fake.count("dockerImage.removeImage")).toBe(0);
+      expect(logged).toEqual([
+        `Left the image of bundle ${BUNDLE} on server ${SERVER}: no verified rollout recorded the image its upload built, so none was removed.`,
+      ]);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("reads a server's images again, witnessed, right before each remove", () =>
+    Effect.gen(function* () {
+      const { fake, path } = serverRollouts();
       yield* run(fake, cleanLedgerFor(path, target, remote));
       expect(names(fake.state.serverImages.get(SERVER)!)).not.toContain("<none>:sha256:bbb");
       const order = fake.sent.map((call) => call.procedure);
@@ -1488,17 +1600,22 @@ describe("the images of a fixture ledger", () => {
           "cluster.getNodes",
         ]);
       });
-      // Each remove right after the node was shown.
+      // Each remove right after a listing and the node shown once more.
       order.forEach((procedure, index) => {
         if (procedure !== "dockerImage.removeImage") return;
-        expect(order[index - 1]).toBe("cluster.getNodes");
+        expect(order.slice(index - 3, index)).toEqual([
+          "dockerVolume.getVolumes",
+          "cluster.getNodes",
+          "cluster.getNodes",
+        ]);
       });
+      expect(fake.count("dockerImage.removeImage")).toBe(2);
     }),
   );
 
   it.effect("removes no image of a server whose listings lack the witness", () =>
     Effect.gen(function* () {
-      const { fake, path, dir } = serverBundle();
+      const { fake, path, dir } = serverRollouts();
       fake.state.witness = false;
       const fiber = yield* Effect.forkChild(
         Effect.flip(run(fake, cleanLedgerFor(path, target, remote))),
@@ -1516,7 +1633,7 @@ describe("the images of a fixture ledger", () => {
   it.live("removes no image once the server runs another node", () =>
     Effect.gen(function* () {
       // Recorded on another node than the server runs now.
-      const recorded = serverBundle({ nodeId: "node-0" });
+      const recorded = serverRollouts({ nodeId: "node-0" });
       const error = yield* Effect.flip(
         run(recorded.fake, cleanLedgerFor(recorded.path, target, remote)),
       );
@@ -1525,17 +1642,25 @@ describe("the images of a fixture ledger", () => {
       // Recorded with no node.
       const noNode = fakeInstance();
       const unrecorded = createLedger(mkdtempSync(join(tmpdir(), "ledger-")), "service-1", target);
-      unrecorded.add({ bundles: [{ bundle: BUNDLE, serverId: SERVER }] });
+      unrecorded.add({
+        images: rolloutImages(SERVER).map(({ nodeId: _, ...entry }) => entry),
+      });
       noNode.state.serverImages.set(SERVER, startingImages());
       const missing = yield* Effect.flip(
         run(noNode, cleanLedgerFor(unrecorded.path, target, remote)),
       );
       expect(missing.message).toContain("no single Swarm node");
       expect(noNode.count("dockerImage.getImages")).toBe(0);
-      // The node changes between the listing and the removes.
-      const { fake, path } = serverBundle();
+      // The node changes between a listing and the remove after it.
+      const { fake, path } = serverRollouts();
+      let listed = false;
+      let after = 0;
       fake.state.onRead = (procedure) => {
-        if (procedure === "dockerImage.getImageConfig") fake.state.nodes.set(SERVER, "node-2");
+        if (procedure === "dockerImage.getImages") listed = true;
+        // The listing's closing node read passes; the one before the remove does not.
+        if (procedure === "cluster.getNodes" && listed && ++after === 2) {
+          fake.state.nodes.set(SERVER, "node-2");
+        }
       };
       const changed = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
       expect(changed.message).toContain("Swarm node node-1");

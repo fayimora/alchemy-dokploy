@@ -9,6 +9,7 @@ import { cleanLedger, type FixtureLedger, liveTest } from "./helpers.ts";
 import {
   NO_REMOTE,
   recordCreate,
+  recordRollout,
   recordUpload,
   type RemoteServer,
   withheldRemove,
@@ -16,8 +17,9 @@ import {
 
 // What the live Service tests record of their fixtures, before each is
 // built: every upload's application and bundle, and every database as its
-// create answers, before its deploy. And the requests each apply sends
-// that upload code or start a deploy.
+// create answers, before its deploy; and the image each verified rollout
+// ran, before the next upload can move its tag. And the requests each
+// apply sends that upload code or start a deploy.
 
 /**
  * The ledger of the running test, if it keeps one, and the remote test
@@ -34,7 +36,10 @@ const recordedNodes = () =>
     recording.remote === undefined ? [] : [[recording.remote.serverId, recording.remote.nodeId]],
   );
 
-/** `liveTest` with each upload recorded in {@link recording}'s ledger before it is sent. */
+/**
+ * `liveTest` with each upload recorded in {@link recording}'s ledger before
+ * it is sent, and each verified rollout's image as it is verified.
+ */
 export const recordingLiveTest = () =>
   liveTest({
     providers: providers().pipe(
@@ -56,6 +61,12 @@ export const recordingLiveTest = () =>
                       ),
                       reads.upload(input),
                     ),
+              ),
+            verified: (rollout) =>
+              Effect.suspend(() =>
+                recording.ledger === undefined
+                  ? Effect.void
+                  : recordRollout(recording.ledger, placement, rollout),
               ),
           };
         }),
