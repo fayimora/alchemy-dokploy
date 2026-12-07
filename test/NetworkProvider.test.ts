@@ -1893,6 +1893,39 @@ describe("Network on a remote server, its checks", () => {
     }),
   );
 
+  test.provider("keeps a network whose row a sent removal no longer finds", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      const row = { ...fake.rows.get(network.networkId)! };
+      // The row goes after the last read, before Dokploy looks it up.
+      once("network.remove", (_body, _url, real) => {
+        fake.rows.delete(network.networkId);
+        return real();
+      });
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        networkName: network.name,
+        reason: "present",
+      });
+      expect(fake.dockerOf(SERVER).get(network.name)?.Id).toBe(network.dockerId);
+      fake.rows.set(network.networkId, row);
+      // Unregistering the server drops the row once the removal was sent.
+      once("network.remove", (_body, _url, real) => {
+        fake.servers.delete(SERVER);
+        fake.rows.delete(network.networkId);
+        return real();
+      });
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        reason: "server-gone",
+      });
+      expect((yield* recorded(stack))!.attr).toMatchObject({ dockerId: network.dockerId });
+      expect(fake.dockerOf(SERVER).get(network.name)?.Id).toBe(network.dockerId);
+    }),
+  );
+
   test.provider("replaces a network whose row is gone only once Docker shows it gone", (stack) =>
     Effect.gen(function* () {
       fake.reset();

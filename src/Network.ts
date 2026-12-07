@@ -596,6 +596,17 @@ const showGone = Effect.fn(function* (name: string, where: Where, lostCreate = f
 });
 
 /**
+ * Remove the row `networkId` and the Docker network by its name. Dokploy
+ * looks the row up before it touches Docker (`R/network.ts` `remove`), so
+ * its 404 shows only that the row is gone: on a server, Docker there must
+ * then show no network named `name` ({@link showGone}).
+ */
+const removeRow = (networkId: string, name: string, where: Where) =>
+  NetworkApi.remove(networkId).pipe(
+    Effect.catchTag("Dokploy.NetworkNotFound", () => showGone(name, where)),
+  );
+
+/**
  * The attributes of a row on `where`, with the Docker network that has
  * its name, read on the recorded node. A row on another server is not the
  * one asked for.
@@ -700,9 +711,7 @@ const recoverOrClear = Effect.fn(function* (pending: PendingCreate) {
         // Dokploy removes the Docker network by name on the row's server.
         yield* placementOf(pending);
         yield* (yield* Target).assertDeletable;
-        yield* NetworkApi.remove(networkId).pipe(
-          Effect.catchTag("Dokploy.NetworkNotFound", () => Effect.void),
-        );
+        yield* removeRow(networkId, pending.name, pending);
         if ((yield* findRow(networkId)) !== undefined) {
           return yield* new NetworkDeleteUnconfirmed({ networkId });
         }
@@ -1074,9 +1083,7 @@ export const NetworkProvider = () =>
       // the row when Docker has no network by that name.
       yield* checkIdentity(current, row);
       yield* target.assertDeletable;
-      yield* NetworkApi.remove(current.networkId).pipe(
-        Effect.catchTag("Dokploy.NetworkNotFound", () => Effect.void),
-      );
+      yield* removeRow(current.networkId, current.name, current);
       if ((yield* findRow(current.networkId)) !== undefined) {
         return yield* new NetworkDeleteUnconfirmed({ networkId: current.networkId });
       }
