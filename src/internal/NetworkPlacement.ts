@@ -72,51 +72,128 @@ const VARIABLE =
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** A part of an interpolated text: its value, or a pattern of the values it may take at deploy. */
+type Part = string | { readonly pattern: string };
+
+const ANYTHING: Part = { pattern: "[^]*" };
+
+const escapePattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * `text` as Docker Compose interpolates it from `env`, in parts: a value
+ * known before the deploy, or the pattern of the values it may take there.
+ * A value is not known when no env is declared, so Dokploy keeps the live
+ * one, or when the variable is one the deploy supplies, `env` does not set
+ * it, or it must be set and is empty. `undefined` when the text uses a form
+ * this does not read. The Compose props refuse an env value that holds
+ * `${`.
+ */
+const interpolatedParts = (
+  text: string,
+  env: EnvMap | undefined,
+): ReadonlyArray<Part> | undefined => {
+  if (!text.includes("$")) return [text];
+  if (text.replace(VARIABLE, "").includes("$")) return undefined;
+  const parts: Array<Part> = [];
+  let last = 0;
+  for (const match of text.matchAll(VARIABLE)) {
+    parts.push(text.slice(last, match.index));
+    last = match.index + match[0].length;
+    if (match[0] === "$$") {
+      parts.push("$");
+      continue;
+    }
+    const [, braced, operator, word = "", bare] = match;
+    const name = braced ?? bare ?? "";
+    const given = env !== undefined && Object.hasOwn(env, name) ? env[name] : undefined;
+    const value =
+      given === undefined ? undefined : Redacted.isRedacted(given) ? Redacted.value(given) : given;
+    // A variable the env leaves out may come from the deploy's shell.
+    if (RUNTIME_VARIABLES.has(name) || value === undefined) {
+      // It gives the word or nothing, whatever its value.
+      const alternate = operator === ":+" || operator === "+";
+      parts.push(alternate ? { pattern: `(?:${escapePattern(word)})?` } : ANYTHING);
+      continue;
+    }
+    switch (operator) {
+      case ":-":
+        parts.push(value === "" ? word : value);
+        break;
+      case ":+":
+        parts.push(value === "" ? "" : word);
+        break;
+      case "+":
+        parts.push(word);
+        break;
+      default:
+        // `:?` fails the deploy for an empty variable.
+        parts.push(operator === ":?" && value === "" ? ANYTHING : value);
+    }
+  }
+  parts.push(text.slice(last));
+  return parts;
+};
+
 /**
  * `text` as Docker Compose interpolates it from `env`, or `undefined` when
- * that is not known before the deploy: no env is declared, so Dokploy keeps
- * the live one; a variable is one the deploy supplies, `env` does not set
- * it, or it must be set and is empty; or the text uses a form this does
- * not read. The Compose props refuse an env value that holds `${`.
+ * that is not known before the deploy (see {@link interpolatedParts}).
  */
 const interpolate = (text: string, env: EnvMap | undefined): string | undefined => {
-  if (!text.includes("$")) return text;
-  if (env === undefined || text.replace(VARIABLE, "").includes("$")) return undefined;
-  let known = true;
-  const result = text.replace(
-    VARIABLE,
-    (match, braced: string | undefined, operator: string | undefined, word = "", bare) => {
-      if (match === "$$") return "$";
-      const name: string = braced ?? bare;
-      const given = Object.hasOwn(env, name) ? env[name] : undefined;
-      const value =
-        given === undefined
-          ? undefined
-          : Redacted.isRedacted(given)
-            ? Redacted.value(given)
-            : given;
-      // A variable the env leaves out may come from the deploy's shell.
-      if (RUNTIME_VARIABLES.has(name) || value === undefined) {
-        known = false;
-        return "";
-      }
-      switch (operator) {
-        case ":-":
-          return value === "" ? word : value;
-        case ":+":
-          return value === "" ? "" : word;
-        case "+":
-          return word;
-        case ":?":
-          // It fails the deploy for an empty variable.
-          if (value === "") known = false;
-          return value;
-        default:
-          return value;
-      }
-    },
-  );
-  return known ? result : undefined;
+  if (env === undefined && text.includes("$")) return undefined;
+  const parts = interpolatedParts(text, env);
+  if (parts === undefined) return undefined;
+  let result = "";
+  for (const part of parts) {
+    if (typeof part !== "string") return undefined;
+    result += part;
+  }
+  return result;
+};
+
+/** Whether a name may be what `parts` give at deploy: any name for `undefined`. */
+const mayBe = (parts: ReadonlyArray<Part> | undefined): ((name: string) => boolean) => {
+  if (parts === undefined) return () => true;
+  const body = parts
+    .map((part) => (typeof part === "string" ? escapePattern(part) : part.pattern))
+    .join("");
+  const pattern = new RegExp(`^${body}$`);
+  return (name) => pattern.test(name);
+};
+
+/**
+ * A network's `external` as Docker Compose reads it, or `undefined` when that
+ * is not known before the deploy. Compose casts a string, once
+ * interpolated, to a boolean: `true`, `y`, `yes` or `on` is true and `false`, `n`,
+ * `no` or `off` false, in any case, and anything else fails the deploy
+ * (`compose-go` `loader/interpolate.go` `toBoolean`). The legacy
+ * `external: { name }` is external.
+ */
+const externalFlag = (value: unknown, env: EnvMap | undefined): boolean | undefined => {
+  if (value === undefined || value === null) return false;
+  if (typeof value === "boolean") return value;
+  if (isRecord(value)) return true;
+  if (typeof value !== "string") return undefined;
+  const text = interpolate(value, env)?.toLowerCase();
+  if (text === undefined) return undefined;
+  if (["true", "y", "yes", "on"].includes(text)) return true;
+  if (["false", "n", "no", "off"].includes(text)) return false;
+  return undefined;
+};
+
+/**
+ * The keys of the top-level networks a service joins. One with no
+ * `network_mode` and no networks, or an empty list of them, joins `default`
+ * (`compose-go` `loader/normalize.go` `normalizeNetworks`).
+ */
+const joinedKeys = (service: Record<string, unknown>): ReadonlyArray<string> => {
+  if ("network_mode" in service) return [];
+  const { networks } = service;
+  const keys = Array.isArray(networks)
+    ? networks.filter((key): key is string => typeof key === "string")
+    : isRecord(networks)
+      ? Object.keys(networks)
+      : [];
+  return keys.length === 0 ? ["default"] : keys;
 };
 
 /**
@@ -126,42 +203,54 @@ const interpolate = (text: string, env: EnvMap | undefined): string | undefined 
  * names a network the file does not make. A name the file interpolates
  * counts when its value is known from `env` (see {@link interpolate}); one
  * known only at deploy is left out, as are the networks every server has
- * and the modes `service:` and `container:`. Compose makes the file's own
- * networks before its containers, so a mode that names one, by the `name`
- * a network that is not external declares, needs no network beforehand.
- * While such a `name` is known only at deploy, any mode may name it, and
- * none is checked.
+ * and the modes `service:` and `container:`. So is a network whose
+ * `external` is not known before the deploy.
+ *
+ * Compose makes the file's own networks before its containers, so a mode
+ * that names one needs no network beforehand. It makes only the networks a
+ * service joins, `default` included when a service joins it by default, and
+ * drops the others (`compose-go` `types/project.go`
+ * `WithoutUnnecessaryResources`), and none whose `external` is or may be
+ * true. It names one by its `name`, else `<project>_<key>`, where the project
+ * is the Compose's `appName`. A mode is not checked when it may be the name
+ * of a network the file makes: each part of that name known only at
+ * deploy, the project included, may be any value it can take there, and a
+ * name in a form this does not read may be any name.
  */
 export const networkReferences = (
   model: ComposeModel,
   env: EnvMap | undefined,
 ): ReadonlyArray<NetworkReference> => {
   const document = Redacted.value(model.document);
+  const services = isRecord(document.services)
+    ? Object.values(document.services).filter(isRecord)
+    : [];
+  const declared = isRecord(document.networks) ? document.networks : {};
+  const joined = new Set(services.flatMap(joinedKeys));
   const written: Array<string> = [];
-  // The Docker names of the networks the file makes, `undefined` for one
-  // known only at deploy.
-  const made: Array<string | undefined> = [];
-  if (isRecord(document.networks)) {
-    for (const [key, network] of Object.entries(document.networks)) {
-      if (!isRecord(network)) continue;
-      const { external } = network;
-      if (external !== true && !isRecord(external)) {
-        if (typeof network.name === "string") made.push(interpolate(network.name, env));
-        continue;
-      }
-      const named =
-        isRecord(external) && typeof external.name === "string" ? external.name : undefined;
-      written.push(typeof network.name === "string" ? network.name : (named ?? key));
+  // Whether a name may be that of a network the file makes, one test each.
+  const made: Array<(name: string) => boolean> = [];
+  for (const key of new Set([...Object.keys(declared), ...joined])) {
+    const network = isRecord(declared[key]) ? declared[key] : {};
+    const external = externalFlag(network.external, env);
+    if (external === true) {
+      const legacy = isRecord(network.external) ? network.external.name : undefined;
+      const name = typeof network.name === "string" ? network.name : legacy;
+      written.push(typeof name === "string" ? name : key);
+    } else if (external === false && joined.has(key)) {
+      const name =
+        typeof network.name === "string"
+          ? interpolatedParts(network.name, env)
+          : [{ pattern: "[^]+" }, `_${key}`];
+      made.push(mayBe(name));
     }
   }
   const modes: Array<string> = [];
-  if (isRecord(document.services)) {
-    for (const service of Object.values(document.services)) {
-      if (!isRecord(service) || typeof service.network_mode !== "string") continue;
-      const mode = service.network_mode;
-      if (mode.startsWith("service:") || mode.startsWith("container:")) continue;
-      modes.push(mode);
-    }
+  for (const service of services) {
+    if (typeof service.network_mode !== "string") continue;
+    const mode = service.network_mode;
+    if (mode.startsWith("service:") || mode.startsWith("container:")) continue;
+    modes.push(mode);
   }
   const references = new Map<string, NetworkReference>();
   const add = (text: string, skip: (name: string) => boolean) => {
@@ -170,7 +259,7 @@ export const networkReferences = (
     if (!skip(name)) references.set(name, { name, written: text });
   };
   for (const text of written) add(text, () => false);
-  for (const text of modes) add(text, (name) => made.includes(undefined) || made.includes(name));
+  for (const text of modes) add(text, (name) => made.some((may) => may(name)));
   return [...references.values()];
 };
 

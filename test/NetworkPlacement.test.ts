@@ -483,6 +483,50 @@ describe("A Compose's network modes and interpolated names", () => {
   );
 
   test.provider(
+    "refuses a mode that no value of a name known only at deploy can give",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        lacking(null);
+        network(SERVER);
+        yield* stack.deploy(declare({ composeFile: PLAIN }));
+        const writes = fake.writes();
+        // The network the file makes is `private` or `private-app`, never NAME.
+        const error = yield* deployFailure(
+          stack.deploy(declare({ composeFile: making("private${HOME:+-app}", NAME), env: {} })),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.NetworkOnOtherServer", networkName: NAME });
+        expect(fake.writes()).toEqual(writes);
+        yield* stack.destroy();
+      }),
+  );
+
+  const supplyNothing: ReadonlyArray<readonly [string, string, ComposeProps["env"]]> = [
+    [
+      "an external network whose flag the env sets",
+      making(NAME, NAME).replace("    name:", "    external: ${IS_EXTERNAL}\n    name:"),
+      { IS_EXTERNAL: "true" },
+    ],
+    [
+      "a network no service joins",
+      [withMode(NAME), "networks:", "  unused:", `    name: ${NAME}`, ""].join("\n"),
+      {},
+    ],
+  ];
+  for (const [what, composeFile, env] of supplyNothing) {
+    test.provider(`refuses a mode that only ${what} names`, (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        lacking(null);
+        network(SERVER);
+        const error = yield* deployFailure(stack.deploy(declare({ composeFile, env })));
+        expect(error).toMatchObject({ _tag: "Dokploy.NetworkOnOtherServer", networkName: NAME });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider(
     "deploys on the Dokploy server a name that HOME, which the deploy sets, changes",
     (stack: ScratchStack) =>
       Effect.gen(function* () {
@@ -608,6 +652,9 @@ describe("networkReferences", () => {
           "  other:",
           "    image: traefik/whoami:v1.11",
           "    network_mode: alchemy-test-other",
+          "  web:",
+          "    image: traefik/whoami:v1.11",
+          "    networks: [own]",
           "networks:",
           "  own:",
           "    name: ${OWN}",
@@ -620,6 +667,85 @@ describe("networkReferences", () => {
       expect(names({ OWN: "alchemy-test-own" })).toEqual(["alchemy-test-other"]);
       // While the name it makes is known only at deploy, either mode may name it.
       expect(names({})).toEqual([]);
+    }),
+  );
+
+  // What the file names with a service in the network mode of its network
+  // \`lan\`, and with none: an external network is named, one Compose makes
+  // supplies the mode, and one whose flag is not known does neither.
+  const external: ReadonlyArray<
+    readonly [string, string, ReadonlyArray<string>, ReadonlyArray<string>]
+  > = [
+    ["true", "${FLAG}", ["alchemy-test-lan"], ["alchemy-test-lan"]],
+    ["YES", "${FLAG}", ["alchemy-test-lan"], ["alchemy-test-lan"]],
+    ["on", "${FLAG}", ["alchemy-test-lan"], ["alchemy-test-lan"]],
+    ["false", "${FLAG}", [], []],
+    ["Off", "${FLAG}", [], []],
+    // Compose fails on such a flag, and one the deploy sets is not known.
+    ["maybe", "${FLAG}", ["alchemy-test-lan"], []],
+    ["true", "${HOME:+true}", ["alchemy-test-lan"], []],
+  ];
+  for (const [value, flag, withMode, without] of external) {
+    it.effect(`reads external: ${flag} with FLAG=${value} as Compose does`, () =>
+      Effect.gen(function* () {
+        const names = (box: ReadonlyArray<string>) =>
+          Effect.map(
+            parseComposeFile(
+              [
+                "services:",
+                "  web:",
+                "    image: traefik/whoami:v1.11",
+                "    networks: [lan]",
+                ...box,
+                "networks:",
+                "  lan:",
+                `    external: ${flag}`,
+                "    name: alchemy-test-lan",
+                "",
+              ].join("\n"),
+            ),
+            (model) => networkReferences(model, { FLAG: value }).map((reference) => reference.name),
+          );
+        const box = [
+          "  box:",
+          "    image: traefik/whoami:v1.11",
+          "    network_mode: alchemy-test-lan",
+        ];
+        expect(yield* names(box)).toEqual(withMode);
+        expect(yield* names([])).toEqual(without);
+      }),
+    );
+  }
+
+  it.effect("takes the project's networks a service joins, the default included", () =>
+    Effect.gen(function* () {
+      const parse = (lines: ReadonlyArray<string>) =>
+        parseComposeFile(
+          [
+            "services:",
+            "  box:",
+            "    image: traefik/whoami:v1.11",
+            "    network_mode: alchemy-test_default",
+            "  other:",
+            "    image: traefik/whoami:v1.11",
+            "    network_mode: alchemy-test-other",
+            ...lines,
+            "",
+          ].join("\n"),
+        );
+      const names = (model: Parameters<typeof networkReferences>[0]) =>
+        networkReferences(model, {}).map((reference) => reference.name);
+      // No service joins a network, so the project makes none.
+      expect(names(yield* parse([]))).toEqual(["alchemy-test_default", "alchemy-test-other"]);
+      // A service with no networks joins <project>_default, the project being the appName.
+      const joined = ["  web:", "    image: traefik/whoami:v1.11"];
+      expect(names(yield* parse(joined))).toEqual(["alchemy-test-other"]);
+      // A name set for the default replaces <project>_default.
+      const named = [...joined, "networks:", "  default:", "    name: alchemy-test-own"];
+      expect(names(yield* parse(named))).toEqual(["alchemy-test_default", "alchemy-test-other"]);
+      // A network no service joins is not made, the key's name included.
+      const unused = ["networks:", "  extra: {}"];
+      expect(names(yield* parse(unused))).toEqual(["alchemy-test_default", "alchemy-test-other"]);
     }),
   );
 });
