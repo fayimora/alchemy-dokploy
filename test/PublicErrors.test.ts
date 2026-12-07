@@ -58,4 +58,23 @@ describe("compatibility of shipped error fields", () => {
       }).containerIds,
     ).toEqual([]);
   });
+
+  it("keeps the remote-server reason of ScheduleUnsupported, which is never raised now", () => {
+    // A handler written when a schedule refused a remote server still compiles.
+    const handle = (error: Dokploy.ScheduleUnsupported) => {
+      switch (error.reason) {
+        case "remote-server":
+          return "remote";
+        case "adoption":
+        case "unmanaged":
+        case "move":
+        case "retained":
+          return error.reason;
+      }
+    };
+    const error = new Dokploy.ScheduleUnsupported({ reason: "remote-server", id: "app1" });
+    expect(handle(error)).toBe("remote");
+    expect(error.reason === "remote-server").toBe(true);
+    expect(error.message).toContain("app1");
+  });
 });

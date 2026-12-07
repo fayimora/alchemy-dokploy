@@ -165,7 +165,11 @@ export class ScheduleInvalidProps extends Data.TaggedError("Dokploy.ScheduleInva
  * `RemovalPolicy.retain()` keeps. Nothing was written.
  */
 export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsupported")<{
-  readonly reason: "adoption" | "unmanaged" | "move" | "retained";
+  /**
+   * `remote-server` is deprecated and never raised: a workload on a remote
+   * server is supported. It stays so that code handling it still compiles.
+   */
+  readonly reason: "adoption" | "remote-server" | "unmanaged" | "move" | "retained";
   /** The schedule id for `adoption`, `move` and `retained`, the workload id otherwise. */
   readonly id: string | undefined;
   /** For `move`: the engine resumes this generation after a destroy that did not finish. */
@@ -174,6 +178,9 @@ export class ScheduleUnsupported extends Data.TaggedError("Dokploy.ScheduleUnsup
   override get message() {
     if (this.reason === "adoption") {
       return `Adopting an existing Dokploy schedule${this.id === undefined ? "" : ` (${this.id})`} is not supported, so nothing was written. Remove scheduleId to create a new one.`;
+    }
+    if (this.reason === "remote-server") {
+      return `Dokploy workload ${this.id} runs on a remote server, which this provider does not support, so no schedule was written for it.`;
     }
     if (this.reason === "unmanaged") {
       return `Dokploy workload ${this.id} holds no ownership marker of an Alchemy stack, so no schedule was written for it. A schedule runs only in an application or Compose an Alchemy stack manages.`;
