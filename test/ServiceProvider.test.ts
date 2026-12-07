@@ -1372,6 +1372,57 @@ describe("a Service on a remote server", () => {
       }),
   );
 
+  /** Fail the next deploy once its config is written and before its upload: the server drops. */
+  const dropAfterConfig = () =>
+    once("application.update", (_body, _url, real) => {
+      const reply = real();
+      fake.remote.up = false;
+      return reply;
+    });
+
+  test.provider(
+    "retries a rollout it never sent only while what runs is still the last proof",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* deploy(stack, remote({ env: { GREETING: "a" } }));
+        dropAfterConfig();
+        yield* Effect.flip(deploy(stack, remote({ env: { GREETING: "b" } })));
+        expect((yield* recorded(stack))!.attr.pending).toMatchObject({ sent: false });
+        expect(fake.uploads).toHaveLength(1);
+        fake.remote.up = true;
+        // A dashboard upload of other code finishes before the retry.
+        const dashboard = "f".repeat(64);
+        fake.deploy(fake.rows.get("app1")!, dashboard, clockAt, "done");
+        const before = fake.writes().length;
+        const error = yield* Effect.flip(deploy(stack, remote({ env: { GREETING: "b" } })));
+        expect(error).toMatchObject({ _tag: "Dokploy.ServiceDrifted", applicationId: "app1" });
+        expect(error.drift).toEqual(expect.arrayContaining(["deployments", "bundle"]));
+        expect(writesSince(before)).toEqual([]);
+        expect(fake.running.get("app1")!.bundle).toBe(dashboard);
+        // A new reuploadRevision still uploads the local code afresh.
+        const api = yield* deploy(stack, remote({ env: { GREETING: "b" }, reuploadRevision: "1" }));
+        expect(writesSince(before)).toEqual(["upload"]);
+        expect(fake.running.get("app1")!.bundle).toBe(api.bundleHash);
+      }),
+  );
+
+  test.provider("finishes a rollout it never sent, with one upload", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* deploy(stack, remote({ env: { GREETING: "a" } }));
+      dropAfterConfig();
+      yield* Effect.flip(deploy(stack, remote({ env: { GREETING: "b" } })));
+      fake.remote.up = true;
+      expect(yield* actionOf(stack, remote({ env: { GREETING: "b" } }))).toBe("update");
+      const before = fake.writes().length;
+      yield* deploy(stack, remote({ env: { GREETING: "b" } }));
+      expect(writesSince(before)).toEqual(["upload"]);
+      expect((yield* recorded(stack))!.attr.pending).toBeUndefined();
+      expect(yield* actionOf(stack, remote({ env: { GREETING: "b" } }))).toBe("noop");
+    }),
+  );
+
   /** Run `Api`'s Swarm service on the server, as Dokploy left it after deleting its row. */
   const leaveService = (api: { readonly serviceId: string; readonly appName: string }) => {
     const body = serviceBody(api.serviceId, api.appName, "app1");

@@ -600,7 +600,14 @@ export const ServiceProvider = () =>
             return { action: "replace" as const };
           }
           const { proof } = record;
-          if (proof === undefined || record.pending !== undefined || record.propsUnapplied) {
+          // A rollout whose upload was never sent explains no new deployment
+          // row, bundle or image, so what runs is still compared with the
+          // last proof; one that may have been sent explains any of them.
+          const unsent = record.pending?.sent === false;
+          if (
+            proof === undefined ||
+            (!unsent && (record.pending !== undefined || record.propsUnapplied))
+          ) {
             return { action: "update" as const };
           }
           // A settled Service must still be its own, where it was made, and
@@ -619,6 +626,8 @@ export const ServiceProvider = () =>
             }
             running = observed.service;
           }
+          // The rollout that was not sent finishes on the next deploy.
+          if (unsent) return { action: "update" as const };
           const known = knownInputs(inputs);
           if (known === undefined || !isResolved(newBindings)) return undefined;
           const port = known.port ?? DEFAULT_PORT;
@@ -863,12 +872,15 @@ export const ServiceProvider = () =>
           );
           yield* admit(detail);
           const { proof } = current;
-          // A rollout of this Service that was not proven explains any change
-          // since the last proof; the upload checks for other writers itself.
-          // Another writer's rollout fails until reuploadRevision changes.
+          // A rollout of this Service whose upload may have been sent explains
+          // any change since the last proof; the upload checks for other
+          // writers itself. One never sent wrote at most the config, which
+          // explains no new deployment row, bundle or image, so what runs is
+          // still compared with the proof. Another writer's rollout fails
+          // until reuploadRevision changes.
           const checked =
             proof !== undefined &&
-            current.pending === undefined &&
+            (current.pending === undefined || current.pending.sent === false) &&
             inputs.reuploadRevision === current.reuploadRevision;
           let running: SwarmService | undefined;
           if (checked) {
