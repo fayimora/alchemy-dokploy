@@ -17,6 +17,7 @@ import {
   runVolumeBackup,
   VolumeBackup,
   VolumeBackupProvider,
+  VolumeBackupUnsupported,
   type VolumeBackupAttributes,
   type VolumeBackupProps,
 } from "../src/VolumeBackup.ts";
@@ -1503,6 +1504,34 @@ describe("VolumeBackup refusals before any write", () => {
       expect(fake.writes()).toEqual([]);
     }),
   );
+
+  it("still lets a consumer's switch name the remote-server reason it used to handle", () => {
+    // A handler written when a volume backup refused a remote server still compiles.
+    const handle = (error: VolumeBackupUnsupported) => {
+      switch (error.reason) {
+        case "remote-server":
+          return "remote";
+        case "adoption":
+        case "cloud":
+        case "compose-type":
+        case "compose-source":
+        case "unmanaged":
+        case "destination-flags":
+        case "destination-endpoint":
+        case "destination-bucket":
+        case "move":
+        case "retained":
+          return "other";
+        default: {
+          const never: never = error.reason;
+          return never;
+        }
+      }
+    };
+    const error = new VolumeBackupUnsupported({ reason: "remote-server", id: "cmp1" });
+    expect(handle(error)).toBe("remote");
+    expect(error.message).toContain("cmp1");
+  });
 });
 
 /** A fresh instance with destination `dest1` and Compose `cmp1` deployed on server `srv1`. */

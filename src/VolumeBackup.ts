@@ -201,6 +201,8 @@ export class VolumeBackupInvalidProps extends Data.TaggedError("Dokploy.VolumeBa
  * - `adoption`: a `volumeBackupId` prop; existing volume backups cannot be
  *   adopted.
  * - `cloud`: the target is Dokploy Cloud.
+ * - `remote-server`: deprecated, never sent. Earlier versions refused a
+ *   Compose on a remote server with it; such volume backups are now made.
  * - `compose-type`: the Compose is a stack, not a `docker-compose` file.
  * - `compose-source`: the Compose takes its file from elsewhere than its
  *   row, so the file Dokploy holds may not be the one it runs.
@@ -221,6 +223,8 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
   readonly reason:
     | "adoption"
     | "cloud"
+    /** @deprecated Never sent: a Compose on a remote server is backed up. */
+    | "remote-server"
     | "compose-type"
     | "compose-source"
     | "unmanaged"
@@ -241,6 +245,8 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
         return `Adopting an existing Dokploy volume backup${id === "" ? "" : ` (${id})`} is not supported, so nothing was written. Remove volumeBackupId to create a new one.`;
       case "cloud":
         return "Dokploy Cloud schedules volume backups another way, which this provider does not support, so nothing was written.";
+      case "remote-server":
+        return `Dokploy Compose ${id} runs on a remote server, which this provider does not support, so no volume backup was written for it.`;
       case "compose-type":
         return `Dokploy Compose ${id} is not a docker-compose file, so no volume backup was written for it.`;
       case "compose-source":
