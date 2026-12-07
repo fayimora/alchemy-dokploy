@@ -1428,7 +1428,9 @@ const authorizeRun = Effect.fn(function* (
  * {@link RUN_SETTLE_WITHIN}; `undefined` when they never do. A read that
  * fails is read again.
  */
-const settledRuns = <E, R>(fresh: Effect.Effect<ReadonlyArray<DeploymentApi.DeploymentRow>, E, R>) =>
+const settledRuns = <E, R>(
+  fresh: Effect.Effect<ReadonlyArray<DeploymentApi.DeploymentRow>, E, R>,
+) =>
   fresh.pipe(
     Effect.orElseSucceed(() => undefined),
     Effect.repeat({
