@@ -2224,7 +2224,8 @@ describe("Backup actions", () => {
 
   for (const [title, change] of [
     ["a disabled job", { enabled: false }],
-    ["a job whose schedule has no run in the window", { schedule: "0 3 * * *" }],
+    // The test clock starts on 1 January, far from 15 June in any time zone.
+    ["a job whose schedule has no run in the window", { schedule: "0 3 15 6 *" }],
   ] as const) {
     test.provider(
       `reports a failed send whose row then ends in error as failed, for ${title}`,
@@ -2296,6 +2297,24 @@ describe("Backup actions", () => {
         }),
     );
   }
+
+  test.provider(
+    "never takes a row a tick in the panel's own time zone could have made after a failed send",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        // The test clock starts at midnight UTC, which is 09:00 in Tokyo.
+        const backup = yield* deployed(stack, { schedule: "0 9 * * *" });
+        once("backup.manualBackupPostgres", () => {
+          setRuns([{ deploymentId: "tokyo-tick", status: "error" }]);
+          return lost;
+        });
+        expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.BackupRunUnconfirmed",
+        });
+        expect(manualRuns()).toBe(1);
+      }),
+  );
 
   for (const [title, next] of [
     ["is replaced by another", [{ deploymentId: "other", status: "error" }]],

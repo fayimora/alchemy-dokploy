@@ -21,19 +21,30 @@ export const nextRun = (cron: string, timezone: string | undefined) => {
   }
 };
 
+/** How far west of UTC a time zone reaches: UTC-12:00. */
+const WEST = 12 * 3_600_000;
+
+/** How far east of UTC a time zone reaches: UTC+14:00. */
+const EAST = 14 * 3_600_000;
+
 /**
- * Whether `cron`, read in UTC as Dokploy's scheduler reads a backup's or a
- * volume backup's (see {@link backupRun}), has a run at or after `from`
- * and at or before `to`, both in milliseconds since the epoch. One that
- * cannot be read counts as having one.
+ * Whether `cron` could have a run at or after `from` and at or before
+ * `to`, both in milliseconds since the epoch, in whatever time zone
+ * Dokploy's scheduler reads it. Dokploy schedules a backup and a volume
+ * backup with no time zone, so a run follows the Dokploy process's local
+ * time (see {@link backupRun}), which a caller cannot see. So this asks
+ * whether a run falls in the window under any offset from UTC-12:00 to
+ * UTC+14:00: a run at local time `L` under offset `o` happens at `L - o`,
+ * so it is a run read in UTC between `from` less twelve hours and `to`
+ * plus fourteen. One that cannot be read counts as having one.
  */
 export const runsBetween = (cron: string, from: number, to: number) => {
   try {
     const expression = CronParser.parseExpression(cron, {
       tz: "UTC",
-      currentDate: new Date(from - 1),
+      currentDate: new Date(from - WEST - 1),
     });
-    return expression.next().getTime() <= to;
+    return expression.next().getTime() <= to + EAST;
   } catch {
     return true;
   }

@@ -58,19 +58,38 @@ describe("backupRun", () => {
 describe("runsBetween", () => {
   const at = (iso: string) => Date.parse(iso);
 
-  it("counts a run on either end of the window", () => {
-    expect(runsBetween("0 3 * * *", at("2026-01-01T03:00:00Z"), at("2026-01-01T03:00:30Z"))).toBe(
+  // A yearly run at 03:00 on 15 June, local time: at 15:00Z under
+  // UTC-12:00, and at 13:00Z the day before under UTC+14:00.
+  const yearly = "0 3 15 6 *";
+
+  it("counts a run under any offset on either end of the window", () => {
+    expect(runsBetween(yearly, at("2026-06-15T15:00:00Z"), at("2026-06-15T15:00:30Z"))).toBe(true);
+    expect(runsBetween(yearly, at("2026-06-14T12:59:00Z"), at("2026-06-14T13:00:00Z"))).toBe(true);
+    expect(runsBetween(yearly, at("2026-06-15T03:00:00Z"), at("2026-06-15T03:00:00Z"))).toBe(true);
+  });
+
+  it("finds no run outside the window under every offset", () => {
+    expect(runsBetween(yearly, at("2026-06-15T15:00:01Z"), at("2027-06-14T12:59:59Z"))).toBe(false);
+    expect(runsBetween(yearly, at("2026-01-01T00:00:00Z"), at("2026-06-14T12:59:59Z"))).toBe(false);
+  });
+
+  it("counts a run of a panel ahead of UTC", () => {
+    // 09:00 in Tokyo is midnight UTC, which a UTC reading puts nine hours later.
+    expect(runsBetween("0 9 * * *", at("2026-01-01T00:00:00Z"), at("2026-01-01T00:00:00Z"))).toBe(
       true,
     );
-    expect(runsBetween("0 3 * * *", at("2026-01-01T02:59:00Z"), at("2026-01-01T03:00:00Z"))).toBe(
+    // So any daily schedule has a run in any window.
+    expect(runsBetween("17 11 * * *", at("2026-01-01T00:00:00Z"), at("2026-01-01T00:00:00Z"))).toBe(
       true,
     );
   });
 
-  it("reads the schedule in UTC and finds no run outside it", () => {
-    expect(runsBetween("0 3 * * *", at("2026-01-01T03:00:01Z"), at("2026-01-02T02:59:59Z"))).toBe(
-      false,
-    );
+  it("reads five and six fields and macros", () => {
+    const day = at("2026-01-01T00:00:00Z");
+    for (const cron of ["0 0 * * *", "0 0 0 * JAN THU", "@daily"]) {
+      expect(runsBetween(cron, day, day)).toBe(true);
+    }
+    expect(runsBetween("0 0 0 15 6 *", day, day)).toBe(false);
   });
 
   it("counts a schedule it cannot read as having a run", () => {
