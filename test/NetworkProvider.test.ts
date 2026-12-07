@@ -1430,11 +1430,12 @@ describe("Network on a remote server", () => {
       once("network.create", () => lost);
       yield* Effect.flip(stack.deploy(declare({ serverId: SERVER })));
       server.nodes = ["node-2"];
+      // With no row, only the recorded node could show that nothing was made.
       const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
       expect(error).toMatchObject({
-        _tag: "Dokploy.WorkloadServerUnusable",
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
         serverId: SERVER,
-        reason: "node-changed",
+        reason: "unproven",
       });
       expect(fake.bodies("network.create")).toHaveLength(1);
     }),
@@ -1786,6 +1787,33 @@ describe("Network on a remote server, its checks", () => {
       expect(fake.dockerOf(SERVER).get(network.name)?.Id).toBe(network.dockerId);
       expect((yield* recorded(stack))?.attr).toMatchObject({ networkId: network.networkId });
       // Removed by hand, it is shown gone.
+      fake.dockerOf(SERVER).delete(network.name);
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider("keeps a network whose row is gone while its server cannot be read", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      fake.rows.delete(network.networkId);
+      server.row.serverStatus = "inactive";
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        networkName: network.name,
+        serverId: SERVER,
+        reason: "unproven",
+      });
+      server.row = {};
+      server.nodes = ["node-2"];
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        reason: "unproven",
+      });
+      expect((yield* recorded(stack))!.attr).toMatchObject({ dockerId: network.dockerId });
+      server.nodes = ["node-1"];
       fake.dockerOf(SERVER).delete(network.name);
       yield* stack.destroy();
       expect(yield* recorded(stack)).toBeUndefined();

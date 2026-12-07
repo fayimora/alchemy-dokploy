@@ -310,7 +310,8 @@ export class NetworkReadUnframed extends Data.TaggedError("Dokploy.NetworkReadUn
  *
  * - `present`: the server's Docker has a network by the name.
  * - `unproven`: the server's networks could not be listed between two
- *   reads of the recorded node.
+ *   reads of the recorded node, or the server cannot be read at all:
+ *   Dokploy marks it inactive, or its Swarm is not the recorded node.
  * - `server-gone`: Dokploy has no server by the recorded id.
  */
 export class NetworkRemovalUnconfirmed extends Data.TaggedError(
@@ -325,7 +326,7 @@ export class NetworkRemovalUnconfirmed extends Data.TaggedError(
     const node = this.nodeId === undefined ? "" : ` (Swarm node ${this.nodeId})`;
     const why = {
       present: `Docker on server ${this.serverId}${node} still has a network named ${this.networkName}`,
-      unproven: `the Docker networks of server ${this.serverId}${node} could not be listed between two reads of that node`,
+      unproven: `the Docker networks of server ${this.serverId}${node} could not be listed between two reads of that node, or Dokploy cannot use the server now, as while it marks it inactive`,
       "server-gone": `Dokploy has no server ${this.serverId} any more, as after the server was removed, so its Docker cannot be read`,
     }[this.reason];
     return `Dokploy has no row for network ${this.networkName}, but its Docker network is not shown gone: ${why}. Nothing was changed, and state keeps the network. Removing a server in Dokploy drops its network rows and leaves its Docker networks. If the machine is still there, remove the network on it by hand once its id is the one state records, never by name alone, then run the deploy or destroy again. If the machine is gone for good, as a last resort, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this network, where <resource> is its path as \`alchemy state ls <stack>/<stage>\` lists it; it changes state only and proves nothing was cleaned up.`;
@@ -562,7 +563,12 @@ const showGone = Effect.fn(function* (name: string, where: Where) {
   const unconfirmed = (reason: NetworkRemovalUnconfirmed["reason"]) =>
     new NetworkRemovalUnconfirmed({ networkName: name, serverId, nodeId, reason });
   const placement = yield* serverPlacement(serverId, nodeId).pipe(
-    Effect.catchTag("Dokploy.ServerNotFound", () => Effect.fail(unconfirmed("server-gone"))),
+    Effect.catchTags({
+      "Dokploy.ServerNotFound": () => Effect.fail(unconfirmed("server-gone")),
+      // A server Dokploy marks inactive, or whose Swarm is not the recorded
+      // node, cannot show the network gone.
+      "Dokploy.WorkloadServerUnusable": () => Effect.fail(unconfirmed("unproven")),
+    }),
   );
   const present = yield* DockerApi.bracketed(
     placement,
