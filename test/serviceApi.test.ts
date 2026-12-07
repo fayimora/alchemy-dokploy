@@ -296,6 +296,35 @@ const readService = (reply: Reply) =>
     fakeDokploy({ "application.one": reply }).layer,
   );
 
+describe("application.one before a Service's delete", () => {
+  it.effect("keeps where the row is, its names, labels and domains", () =>
+    Effect.gen(function* () {
+      const reply = serviceApp((body) => {
+        body.serverId = "srv-1";
+        body.labelsSwarm = { "run.alchemy.marker": "m" };
+        body.domains = [
+          { domainId: "d1", host: "a.invalid", https: false, certificateType: "none", port: 3000 },
+        ];
+      });
+      const detail = yield* Effect.provide(
+        ApplicationApi.serviceDeleteDetail(APPLICATION_ID),
+        fakeDokploy({ "application.one": reply }).layer,
+      );
+      expect(detail).toEqual({
+        applicationId: APPLICATION_ID,
+        name: "alchemy-test-runtime-dockerfile",
+        appName: "alchemy-test-runtime-dockerfile-k2m9xq",
+        description: "",
+        environmentId: "env-1",
+        environment: { projectId: "project-1", project: { organizationId: "org-1" } },
+        serverId: "srv-1",
+        labelsSwarm: { "run.alchemy.marker": "m" },
+        domains: [{ domainId: "d1", host: "a.invalid", https: false, certificateType: "none" }],
+      });
+    }),
+  );
+});
+
 describe("application.one for a Service", () => {
   it.effect("keeps only the columns a Service checks", () =>
     Effect.gen(function* () {

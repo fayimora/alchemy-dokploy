@@ -1277,6 +1277,100 @@ describe("a Service on a remote server", () => {
     }),
   );
 
+  /** Run `change` on the `nth` read of the application from now on. */
+  const atRead = (nth: number, change: () => void) => {
+    let reads = 0;
+    fake.intercepts["application.one"] = (_body, _url, real) => {
+      if (++reads === nth) change();
+      return real();
+    };
+  };
+  const unwatch = Effect.sync(() => void delete fake.intercepts["application.one"]);
+
+  test.provider(
+    "keeps a Service whose row is gone at the last read until its service is shown gone",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* deploy(stack, remote());
+        const before = fake.writes().length;
+        // The row goes, and the server drops, at the read right before the delete.
+        atRead(3, () => {
+          fake.rows.delete("app1");
+          fake.remote.up = false;
+        });
+        const error = yield* destroyFailure(stack).pipe(Effect.ensuring(unwatch));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed",
+          serverId: SERVER,
+          nodeId: NODE,
+        });
+        expect(writesSince(before)).toEqual([]);
+        expect((yield* recorded(stack))!.attr.applicationId).toBe("app1");
+        fake.remote.up = true;
+        yield* timed(stack.destroy());
+        expect(yield* recorded(stack)).toBeUndefined();
+      }),
+  );
+
+  test.provider(
+    "deletes nothing when the last read shows the application moved or renamed",
+    (stack) =>
+      Effect.gen(function* () {
+        for (const [part, change] of [
+          ["server", (row: Record<string, unknown>) => void (row.serverId = null)],
+          ["server", (row: Record<string, unknown>) => void (row.serverId = "srv-2")],
+          ["appName", (row: Record<string, unknown>) => void (row.appName = "other-k2m9xq")],
+        ] as const) {
+          fresh();
+          yield* deploy(stack, remote());
+          const before = fake.writes().length;
+          atRead(3, () => change(fake.rows.get("app1")!));
+          const error = yield* destroyFailure(stack).pipe(Effect.ensuring(unwatch));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ServiceMoved",
+            applicationId: "app1",
+            part,
+          });
+          expect(writesSince(before)).toEqual([]);
+          expect(fake.rows.has("app1")).toBe(true);
+          expect((yield* recorded(stack))!.attr.applicationId).toBe("app1");
+          yield* forget(stack);
+        }
+      }),
+  );
+
+  test.provider(
+    "shows a create that never deployed gone on its server before a retried destroy counts",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        // The marker write is lost: state records a row that never deployed.
+        once("application.update", () => lost);
+        yield* Effect.flip(deploy(stack, remote()));
+        expect((yield* recorded(stack))!.attr.neverDeployed).toBe(true);
+        // The delete answers, and the server drops before its service is shown gone.
+        once("application.delete", (_body, _url, real) => {
+          const reply = real();
+          fake.remote.up = false;
+          return reply;
+        });
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed",
+        });
+        // The row is gone now, and the server still cannot be read.
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.ApplicationServiceRemovalUnconfirmed",
+          serverId: SERVER,
+          nodeId: NODE,
+        });
+        expect((yield* recorded(stack))!.attr.applicationId).toBe("app1");
+        fake.remote.up = true;
+        yield* timed(stack.destroy());
+        expect(yield* recorded(stack)).toBeUndefined();
+      }),
+  );
+
   test.provider("changes nothing in an application moved to another server", (stack) =>
     Effect.gen(function* () {
       fresh();

@@ -354,6 +354,24 @@ export const ApplicationReferences = Schema.Struct({
 });
 export type ApplicationReferences = typeof ApplicationReferences.Type;
 
+/**
+ * An application narrowed to what the delete of a generated Service reads
+ * last, right before it is sent: where the row is, its names and labels,
+ * and the domains Dokploy would delete with it. Fixture:
+ * `runtime/dockerfile/application.one.after-uploads.json`.
+ */
+export const ServiceDeleteDetail = Schema.Struct({
+  ...ApplicationRow.fields,
+  environment: Schema.Struct({
+    projectId: Schema.String,
+    project: Schema.Struct({ organizationId: Schema.String }),
+  }),
+  serverId: Schema.NullOr(Schema.String),
+  labelsSwarm: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+  domains: Schema.Array(DomainRef),
+});
+export type ServiceDeleteDetail = typeof ServiceDeleteDetail.Type;
+
 /** What `application.delete` returns, narrowed. Fixture: `application.delete.json`. */
 export const DeletedApplication = Schema.Struct({
   applicationId: Schema.String,
@@ -528,6 +546,12 @@ export const serviceDetail = (applicationId: string) =>
   Dokploy.application
     .getApplication({ applicationId })
     .pipe(query("application.one", ServiceDetail, missingApplication(applicationId)));
+
+/** An application narrowed to what the delete of a generated Service reads last; see {@link ServiceDeleteDetail}. */
+export const serviceDeleteDetail = (applicationId: string) =>
+  Dokploy.application
+    .getApplication({ applicationId })
+    .pipe(query("application.one", ServiceDeleteDetail, missingApplication(applicationId)));
 
 /** What an application uses: keys, registries, Git connections, servers, and its domains. */
 export const referencesOf = (applicationId: string) =>
