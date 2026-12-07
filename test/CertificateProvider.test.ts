@@ -1400,13 +1400,55 @@ describe("Certificate on a remote server", () => {
   );
 
   test.provider(
-    "destroys an attempt that left no row only while its server reports the recorded node",
+    "keeps an attempt whose create answer was lost until a deploy claims what it made",
     (stack) =>
       Effect.gen(function* () {
         reset();
         const server = fake.addCertificateServer(SERVER);
-        once("certificates.create", () => lost);
+        // The create is still on its way when its answer is lost.
+        let arrive: (() => unknown) | undefined;
+        once("certificates.create", (_body, _url, real) => {
+          arrive = real;
+          return lost;
+        });
         yield* Effect.flip(stack.deploy(remote()));
+        // No row holds its token yet, and the server reports its node: that
+        // settles nothing about the create.
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateRemovalUnconfirmed",
+          certificateId: undefined,
+          serverId: SERVER,
+          reason: "pending",
+        });
+        expect((yield* recorded(stack))?.attr).toMatchObject({ attempt: expect.any(String) });
+        arrive!();
+        expect(fake.certificates.size).toBe(1);
+        expect(server.files.size).toBe(3);
+        fake.sent.length = 0;
+        const claimed = yield* stack.deploy(remote());
+        expect(claimed.certificateId).toBe("cert1");
+        expect(fake.writes()).toEqual(["certificates.update"]);
+        yield* stack.destroy();
+        expect(fake.certificates.size).toBe(0);
+        expect(server.files.size).toBe(0);
+        expect((yield* recorded(stack))?.attr).toBeUndefined();
+      }),
+  );
+
+  test.provider(
+    "drops an attempt no create of which reached Dokploy, only while its server reports the recorded node",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        // Dokploy checks the input before it inserts a row.
+        once("certificates.create", () =>
+          refusal("certificates.create", 400, "Input validation failed"),
+        );
+        expect(yield* Effect.flip(stack.deploy(remote()))).toMatchObject({
+          _tag: "Dokploy.CertificateInputRefused",
+        });
+        expect((yield* recorded(stack))?.attr).toMatchObject({ createUnsent: true });
         fake.servers.delete(SERVER);
         expect(yield* destroyFailure(stack)).toMatchObject({
           _tag: "Dokploy.CertificateRemovalUnconfirmed",
@@ -1416,6 +1458,43 @@ describe("Certificate on a remote server", () => {
         fake.servers.set(SERVER, server);
         yield* stack.destroy();
         expect((yield* recorded(stack))?.attr).toBeUndefined();
+        expect(fake.writes()).toEqual(["certificates.create"]);
+      }),
+  );
+
+  test.provider(
+    "counts a create stopped by its node read as unsent only when no earlier create of its token was sent",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        // The node read right before the create fails: the first read
+        // places it, the second would let it go.
+        const failSecondNodeRead = () => {
+          let reads = 0;
+          fake.intercepts["cluster.getNodes"] = (_body, _url, real) =>
+            ++reads === 2
+              ? {
+                  status: 500,
+                  body: { message: "SSH connection error", code: "INTERNAL_SERVER_ERROR" },
+                }
+              : real();
+        };
+        failSecondNodeRead();
+        yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none));
+        delete fake.intercepts["cluster.getNodes"];
+        expect(fake.writes()).toEqual([]);
+        expect((yield* recorded(stack))?.attr).toMatchObject({ createUnsent: true });
+        // A create with the token is sent, and its answer is lost.
+        once("certificates.create", () => lost);
+        yield* Effect.flip(stack.deploy(remote()));
+        expect((yield* recorded(stack))?.attr.createUnsent).toBeUndefined();
+        // A retry stopped before its send leaves the earlier create pending.
+        failSecondNodeRead();
+        yield* Effect.flip(stack.deploy(remote()).pipe(Dokploy.Retry.none));
+        delete fake.intercepts["cluster.getNodes"];
+        expect((yield* recorded(stack))?.attr.createUnsent).toBeUndefined();
+        expect(yield* destroyFailure(stack)).toMatchObject({ reason: "pending" });
       }),
   );
 

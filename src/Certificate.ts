@@ -118,6 +118,14 @@ interface CertificateAttempt {
   readonly serverId?: string;
   readonly nodeId?: string;
   readonly filesUnverified?: true;
+  /**
+   * Set once no create with this token can have reached Dokploy: the
+   * server's node read right before the send failed, or Dokploy refused
+   * the create's input, which it checks before it inserts a row, and no
+   * earlier create with the token was sent. Only then may destroy drop
+   * an attempt on a remote server that left no row.
+   */
+  readonly createUnsent?: true;
   readonly certificateId?: string;
   readonly certificatePath?: string;
   readonly markerValue?: undefined;
@@ -426,6 +434,8 @@ export class CertificateFilesNotWritten extends Data.TaggedError(
  *   read, as when the certificate was the server's only one.
  * - `unverified`: the server's Traefik directory could not be listed
  *   between two reads of its recorded node.
+ * - `pending`: a create of it was sent and its answer was lost, and no
+ *   row holds its token yet, so it may still make one and write the files.
  */
 export class CertificateRemovalUnconfirmed extends Data.TaggedError(
   "Dokploy.CertificateRemovalUnconfirmed",
@@ -435,10 +445,13 @@ export class CertificateRemovalUnconfirmed extends Data.TaggedError(
   readonly serverId: string;
   /** Its folder under Traefik's `dynamic/certificates/`, when known. */
   readonly certificatePath: string | undefined;
-  readonly reason: "server" | "present" | "unproven" | "unverified";
+  readonly reason: "server" | "present" | "unproven" | "unverified" | "pending";
 }> {
   override get message() {
     const which = this.certificateId === undefined ? "" : ` ${this.certificateId}`;
+    if (this.reason === "pending") {
+      return `A create of the Dokploy certificate on server ${this.serverId} was sent and its answer was lost, and no certificate holds its token yet, so it may still make one there and write its files. State keeps the attempt, and nothing was changed. Run a deploy, which finds what the create made by its token or makes it again, then destroy it. If you have checked that Dokploy holds no certificate named with the token state records and the server has no folder for it, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this resource; it changes state only.`;
+    }
     const why = {
       server: `server ${this.serverId} cannot be read, is no longer registered, cannot take workloads, or reports another Swarm node than the one recorded`,
       present: `its directory is still on server ${this.serverId}`,
@@ -619,6 +632,9 @@ const checkServerId = (serverId: unknown) =>
 
 /** The server state records, or `null` for the Dokploy host. */
 const recordedServer = (recorded: Recorded) => recorded.serverId ?? null;
+
+/** Whether state records that no create of the attempt reached Dokploy. */
+const createUnsent = (recorded: Recorded) => (recorded as CertificateAttempt).createUnsent === true;
 
 /**
  * Fail with {@link CertificateServerChanged} unless `declared`, a
@@ -1473,30 +1489,40 @@ export const CertificateProvider = () =>
         // way to place it elsewhere. The node is read again right before
         // the create.
         const token = recorded?.attempt ?? randomUUID();
+        // Whether no create with this token can have reached Dokploy yet.
+        const unsentSoFar = recorded?.attempt === undefined || createUnsent(recorded);
         yield* target.assertWritable;
         const placement = yield* recheck(desired.serverId, recorded?.nodeId);
         const placed = {
           ...server,
           ...(placement === undefined ? {} : { nodeId: placement.nodeId }),
         };
-        if (
-          !(yield* checkpoint({
-            attempt: token,
-            target: stamp,
-            chainSha256: desired.chainSha256,
-            ...placed,
-          }))
-        ) {
+        const attempt: CertificateAttempt = {
+          attempt: token,
+          target: stamp,
+          chainSha256: desired.chainSha256,
+          ...placed,
+        };
+        if (!(yield* checkpoint(attempt))) {
           return yield* new CertificateRepairNeedsDeploy({ fqn, reason: "create" });
         }
-        yield* recheck(desired.serverId, placement?.nodeId);
+        // A create shown not to reach Dokploy, with none sent before it,
+        // lets destroy drop the attempt.
+        const notSent = <E>(error: E) =>
+          Effect.gen(function* () {
+            if (unsentSoFar) yield* checkpoint({ ...attempt, createUnsent: true });
+            return yield* Effect.fail(error);
+          });
+        yield* Effect.asVoid(recheck(desired.serverId, placement?.nodeId)).pipe(
+          Effect.catch(notSent),
+        );
         const created = yield* CertificateApi.create({
           name: attemptName(token),
           certificateData: Redacted.value(desired.certificateData),
           privateKey: desired.privateKey,
           organizationId: stamp.organizationId,
           ...server,
-        });
+        }).pipe(Effect.catchTag("Dokploy.CertificateInputRefused", notSent));
         current = {
           attempt: token,
           target: stamp,
@@ -1550,7 +1576,21 @@ export const CertificateProvider = () =>
       const found = recorded.certificateId === undefined ? yield* findAttempt(recorded) : undefined;
       const certificateId = recorded.certificateId ?? found?.certificateId;
       const certificatePath = recorded.certificatePath ?? found?.certificatePath;
-      if (certificateId === undefined) return yield* confirmRemoved(recorded, undefined);
+      if (certificateId === undefined) {
+        // On a remote server, a create whose answer was lost may still
+        // make its row and write its files there after this, and no read
+        // can show it will not. Its attempt stays for a deploy to claim
+        // or send again, unless no create of it reached Dokploy.
+        if (recorded.serverId !== undefined && !createUnsent(recorded)) {
+          return yield* new CertificateRemovalUnconfirmed({
+            certificateId: undefined,
+            serverId: recorded.serverId,
+            certificatePath: undefined,
+            reason: "pending",
+          });
+        }
+        return yield* confirmRemoved(recorded, undefined);
+      }
       yield* removeStrays(recorded, certificateId);
       const live = yield* findCertificate(certificateId);
       // Dokploy deletes the files before the row, and fails the delete when
