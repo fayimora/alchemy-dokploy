@@ -1279,6 +1279,59 @@ describe("Schedule on a remote server", () => {
     }),
   );
 
+  test.provider("names a row by its token while it holds it, also once its id is known", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      // The create was answered and checkpointed; its first write was not.
+      once("schedule.update", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toMatchObject({ scheduleId: "sch1", attempt: expect.any(String) });
+      expect(fake.schedules.get("sch1")).toMatchObject({
+        description: attemptOf(attr.attempt),
+        enabled: false,
+      });
+      moveTo("cmp1", "srv2");
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        scheduleId: "sch1",
+        attempt: attr.attempt,
+      });
+      expect(error.message).toContain(attemptOf(attr.attempt));
+      expect(error.message).toContain("That create made schedule sch1, disabled");
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        scheduleId: "sch1",
+        attempt: attr.attempt,
+      });
+      // Only the create and the update that never landed were sent.
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      // As the advice says: delete that row in the dashboard, remove the
+      // declaration, then restore it.
+      fake.schedules.delete("sch1");
+      yield* stack.destroy();
+      expect(yield* stack.deploy(declare())).toMatchObject({ serverId: "srv2" });
+    }),
+  );
+
+  test.provider("never names a row by its token once its marker write landed", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      once("schedule.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toMatchObject({ scheduleId: "sch1", attempt: expect.any(String) });
+      expect(fake.schedules.get("sch1")!.description).toBe(markerOf(stack));
+      moveTo("cmp1", "srv2");
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleWorkloadMoved", scheduleId: "sch1" });
+      expect(error).not.toHaveProperty("attempt");
+      expect(error.message).not.toContain(attr.attempt);
+      expect(error.message).toContain("delete schedule sch1 in the dashboard");
+      expect(yield* destroyFailure(stack)).not.toHaveProperty("attempt");
+    }),
+  );
+
   test.provider("writes and deletes nothing once the server reports another node", (stack) =>
     Effect.gen(function* () {
       onServer();

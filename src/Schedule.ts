@@ -753,25 +753,35 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 });
 
 /**
- * For a create whose answer state does not hold, `moved` with the
+ * For a create whose first full write has not landed, `moved` with the
  * create's token and the row that holds it, if any, so its advice fits:
  * an established schedule is deleted in the dashboard, a row that holds
  * the token is named by it, and with no row there is nothing to delete.
+ * With the schedule's id known, the row is read again, and named by the
+ * token only while its description still holds it: once the marker write
+ * landed, it is an established schedule.
  */
-const attemptMoved = (recorded: Recorded | undefined) => (moved: ScheduleWorkloadMoved) =>
-  recorded === undefined || recorded.scheduleId !== undefined || recorded.attempt === undefined
-    ? Effect.fail(moved)
-    : Effect.flatMap(findAttempt(recorded), (found) =>
-        Effect.fail(
-          new ScheduleWorkloadMoved({
-            workloadId: moved.workloadId,
-            scheduleId: found?.scheduleId,
-            serverId: moved.serverId,
-            live: moved.live,
-            attempt: recorded.attempt,
-          }),
-        ),
-      );
+const attemptMoved = (recorded: Recorded | undefined) =>
+  Effect.fn(function* (moved: ScheduleWorkloadMoved) {
+    if (recorded?.attempt === undefined) return yield* moved;
+    const found =
+      recorded.scheduleId === undefined
+        ? yield* findAttempt(recorded)
+        : yield* findSchedule(recorded.scheduleId);
+    if (
+      recorded.scheduleId !== undefined &&
+      found?.description !== attemptDescription(recorded.attempt)
+    ) {
+      return yield* moved;
+    }
+    return yield* new ScheduleWorkloadMoved({
+      workloadId: moved.workloadId,
+      scheduleId: found?.scheduleId,
+      serverId: moved.serverId,
+      live: moved.live,
+      attempt: recorded.attempt,
+    });
+  });
 
 /**
  * The id of a schedule of an older generation of this resource that is
@@ -864,29 +874,15 @@ const converge = Effect.fn(function* (input: {
   const live = yield* readLive;
   const owns = (description: string | null) => witnessed(description, current, expected);
   const recorded = { workload: current.workload, ...placed };
-  yield* checkRow(live, recorded, owns);
+  // A row that still holds the create's token is named by it.
+  yield* checkRow(live, recorded, owns).pipe(
+    Effect.catchTag("Dokploy.ScheduleWorkloadMoved", attemptMoved(current)),
+  );
   const write = writeOf(desired, desired.name ?? current.name, expected);
   if (unapplied(live, write).length > 0) {
     yield* target.assertWritable;
-    // A row that still holds the create's token is named by it.
-    const token =
-      current.attempt !== undefined && live.description === attemptDescription(current.attempt)
-        ? current.attempt
-        : undefined;
     const authorized = yield* authorize(scheduleId, recorded, owns).pipe(
-      Effect.catchTag("Dokploy.ScheduleWorkloadMoved", (moved) =>
-        Effect.fail(
-          token === undefined
-            ? moved
-            : new ScheduleWorkloadMoved({
-                workloadId: moved.workloadId,
-                scheduleId,
-                serverId: moved.serverId,
-                live: moved.live,
-                attempt: token,
-              }),
-        ),
-      ),
+      Effect.catchTag("Dokploy.ScheduleWorkloadMoved", attemptMoved(current)),
     );
     if (authorized === undefined) {
       return yield* new ObjectGone({ object: "schedule", id: scheduleId, replaceable: true });
@@ -970,7 +966,9 @@ export const ScheduleProvider = () =>
       // A workload moved to another server, a server whose node changed
       // or that cannot be reached, and a row naming a server of its own,
       // fail the plan, also one with nothing to change.
-      yield* checkRecorded(recorded);
+      yield* checkRecorded(recorded).pipe(
+        Effect.catchTag("Dokploy.ScheduleWorkloadMoved", attemptMoved(recorded)),
+      );
       if (desired === undefined) return undefined;
       return (yield* drifted(recorded, desired)) ? { action: "update" as const } : undefined;
     }),
@@ -991,7 +989,10 @@ export const ScheduleProvider = () =>
         // reached, fails rather than read as the attributes state holds.
         // The answer is that last read: a row gone by then is missing once
         // a fresh list of its workload agrees, and fails otherwise.
-        if ((yield* checkRecorded(recorded)) !== undefined) return recorded;
+        const live = yield* checkRecorded(recorded).pipe(
+          Effect.catchTag("Dokploy.ScheduleWorkloadMoved", attemptMoved(recorded)),
+        );
+        if (live !== undefined) return recorded;
         yield* existsNow(
           "schedule",
           recorded.scheduleId,
