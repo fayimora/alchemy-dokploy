@@ -1171,6 +1171,106 @@ describe("Certificate on a remote server", () => {
   );
 
   test.provider(
+    "claims no row a lost create made once Dokploy holds it on another server",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        fake.addCertificateServer("srv2");
+        once("certificates.create", appliedThenLost);
+        yield* Effect.flip(stack.deploy(remote()));
+        fake.certificates.get("cert1")!.serverId = "srv2";
+        fake.sent.length = 0;
+        expect(yield* Effect.flip(stack.deploy(remote()))).toMatchObject({
+          _tag: "Dokploy.CertificateNotOnServer",
+          certificateId: "cert1",
+          serverId: SERVER,
+          live: "srv2",
+        });
+        expect(fake.writes()).toEqual([]);
+        fake.certificates.get("cert1")!.serverId = SERVER;
+      }),
+  );
+
+  test.provider(
+    "deletes no row a lost create made late once Dokploy holds it on another server",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        fake.addCertificateServer("srv2");
+        let late: (() => unknown) | undefined;
+        once("certificates.create", (_body, _url, real) => {
+          late = real;
+          return lost;
+        });
+        yield* Effect.flip(stack.deploy(remote()));
+        yield* stack.deploy(remote());
+        late!();
+        fake.certificates.get("cert2")!.serverId = "srv2";
+        fake.sent.length = 0;
+        expect(yield* Effect.flip(stack.deploy(remote()))).toMatchObject({
+          _tag: "Dokploy.CertificateNotOnServer",
+          certificateId: "cert2",
+          live: "srv2",
+        });
+        expect(fake.writes()).toEqual([]);
+        expect(fake.certificates.has("cert2")).toBe(true);
+      }),
+  );
+
+  test.provider("rotates no certificate Dokploy holds on another server", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCertificateServer(SERVER);
+      fake.addCertificateServer("srv2");
+      yield* stack.deploy(remote());
+      fake.certificates.get("cert1")!.serverId = "srv2";
+      fake.sent.length = 0;
+      expect(yield* Effect.flip(stack.deploy(remote(second)))).toMatchObject({
+        _tag: "Dokploy.CertificateNotOnServer",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual([]);
+      fake.certificates.get("cert1")!.serverId = SERVER;
+    }),
+  );
+
+  it.effect("moves nothing when reconcile is asked to without a plan", () =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCertificateServer(SERVER);
+      fake.addCertificate("cert1", { serverId: SERVER });
+      const error = yield* Effect.flip(
+        Effect.flatMap(hooks, (provider) =>
+          provider.reconcile({
+            id: "Tls",
+            fqn: "Tls",
+            instanceId: "i",
+            news: pairOf(first),
+            output: {
+              target: stamp,
+              serverId: SERVER,
+              nodeId: "node-1",
+              certificateId: "cert1",
+              certificatePath: "certificate-cert1",
+            },
+            session: {} as never,
+            bindings: [],
+          } as never),
+        ).pipe(provideAgainst(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.CertificateServerChanged",
+        certificateId: "cert1",
+        serverId: null,
+        recorded: SERVER,
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider(
     "counts state with no server as the Dokploy host only while the row names none",
     (stack) =>
       Effect.gen(function* () {

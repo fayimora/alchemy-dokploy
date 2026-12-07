@@ -1007,9 +1007,8 @@ export const CertificateProvider = () =>
       if (current === undefined && recorded !== undefined) {
         const found = yield* findAttempt(recorded);
         if (found !== undefined) {
-          // A lost create wrote its files on the machine its attempt
-          // recorded; the row is claimed only where the attempt was sent.
-          yield* refuseElsewhere(found, desired.serverId);
+          // Converge refuses the row unless Dokploy holds it on the server
+          // the attempt was sent to, and writes only on the recorded node.
           current = {
             attempt: recorded.attempt!,
             target: stamp,
