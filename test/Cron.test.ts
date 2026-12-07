@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "@effect/vitest";
-import { backupRun, nextRun, runsBetween } from "../src/internal/Cron.ts";
+import CronParser from "cron-parser";
+import { backupRun, nextRun, runsBetween, runsBetweenInAnyZone } from "../src/internal/Cron.ts";
 
 // The schedule the backup probe saved and Dokploy accepted with a 200,
 // though node-schedule never runs it.
@@ -75,5 +76,49 @@ describe("runsBetween", () => {
 
   it("counts a schedule it cannot read as having a run", () => {
     expect(runsBetween("not a cron", 0, 1)).toBe(true);
+  });
+});
+
+describe("runsBetweenInAnyZone", () => {
+  const at = (iso: string) => Date.parse(iso);
+  const midnight = at("2026-01-01T00:00:00Z");
+
+  it("counts a run of a panel set to another time zone", () => {
+    // 09:00 in Tokyo is midnight UTC.
+    const tokyo = CronParser.parseExpression("0 9 * * *", {
+      currentDate: new Date(midnight - 1),
+      tz: "Asia/Tokyo",
+    });
+    expect(tokyo.next().getTime()).toBe(midnight);
+    expect(runsBetween("0 9 * * *", midnight - 60_000, midnight)).toBe(false);
+    expect(runsBetweenInAnyZone("0 9 * * *", midnight - 60_000, midnight)).toBe(true);
+  });
+
+  it.each([
+    ["Kathmandu, at +05:45", "Asia/Kathmandu"],
+    ["the Chatham Islands, at +13:45", "Pacific/Chatham"],
+    ["Kiribati's Line Islands, at +14:00", "Pacific/Kiritimati"],
+    ["Baker Island, at -12:00", "Etc/GMT+12"],
+    ["New York in summer", "America/New_York"],
+  ])("counts a run in %s", (_, tz) => {
+    for (const day of ["2026-01-15T00:00:00Z", "2026-07-15T00:00:00Z"]) {
+      const tick = CronParser.parseExpression("7 3 * * *", {
+        currentDate: new Date(at(day)),
+        tz,
+      })
+        .next()
+        .getTime();
+      expect(runsBetweenInAnyZone("7 3 * * *", tick, tick)).toBe(true);
+    }
+  });
+
+  it("finds no run of a schedule that has none near the window in any zone", () => {
+    expect(runsBetweenInAnyZone("0 3 15 6 *", midnight - 600_000, midnight + 600_000)).toBe(
+      false,
+    );
+  });
+
+  it("counts a schedule it cannot read as having a run", () => {
+    expect(runsBetweenInAnyZone("not a cron", 0, 1)).toBe(true);
   });
 });
