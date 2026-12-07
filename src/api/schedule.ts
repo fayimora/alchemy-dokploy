@@ -45,10 +45,34 @@ export const ScheduleRow = Schema.Struct({
   command: Schema.String,
   applicationId: Schema.NullOr(Schema.String),
   composeId: Schema.NullOr(Schema.String),
+  /**
+   * The schedule's own server, apart from its workload's. Dokploy sets it
+   * for host scripts, and its update accepts it for any schedule. Its
+   * delete removes the log folder on this server before it looks at the
+   * workload's (`packages/server/src/services/schedule.ts:142-160`,
+   * v0.31.4).
+   */
+  serverId: Schema.NullOr(Schema.String),
   enabled: Schema.Boolean,
   timezone: Schema.NullOr(Schema.String),
 });
 export type ScheduleRow = typeof ScheduleRow.Type;
+
+/** The server of the workload `schedule.one` nests, and nothing else of it. */
+const NestedWorkload = Schema.NullOr(Schema.Struct({ serverId: Schema.NullOr(Schema.String) }));
+
+/**
+ * A schedule row as `schedule.one` answers it, with the server its
+ * application or Compose runs on, which Dokploy's tick and delete use
+ * (`findScheduleById` in `packages/server/src/services/schedule.ts`;
+ * fixture `compose/schedules/schedule.one.application.json`).
+ */
+export const ScheduleDetail = Schema.Struct({
+  ...ScheduleRow.fields,
+  application: NestedWorkload,
+  compose: NestedWorkload,
+});
+export type ScheduleDetail = typeof ScheduleDetail.Type;
 
 /** The fields a create and a full update both send. */
 export interface ScheduleWrite {
@@ -88,12 +112,12 @@ export const create = (input: ScheduleWrite) =>
  * Read a schedule. Dokploy nests the whole Compose row, env and file
  * included, and the application's environment and project, env included
  * (`compose/schedules/schedule.one.compose.json`); only the row's own
- * fields are decoded.
+ * fields and its workload's server are decoded.
  */
 export const one = (scheduleId: string) =>
   Dokploy.schedule
     .getSchedule({ scheduleId })
-    .pipe(query("schedule.one", ScheduleRow, missingSchedule(scheduleId)));
+    .pipe(query("schedule.one", ScheduleDetail, missingSchedule(scheduleId)));
 
 /**
  * Write the whole schedule: Dokploy validates an update as a create, so

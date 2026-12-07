@@ -428,10 +428,12 @@ export {
 export {
   ScheduleDeleteUnconfirmed,
   ScheduleInvalidProps,
+  ScheduleNukeRemoteRefused,
   ScheduleOwnershipAmbiguous,
   ScheduleOwnershipChanged,
   ScheduleRenameUnsupported,
   ScheduleRepairNeedsDeploy,
+  ScheduleServerOverridden,
   ScheduleTypeChanged,
   ScheduleUnsupported,
   ScheduleWorkloadMoved,

@@ -226,23 +226,74 @@ export class ScheduleOwnershipChanged extends Data.TaggedError("Dokploy.Schedule
 /**
  * The workload runs on another server than the one the schedule was made
  * for, or moved between a remote server and the Dokploy server, as a
- * transfer in the dashboard does. Dokploy runs a schedule wherever its
- * workload runs now, so nothing was written or deleted.
+ * transfer in the dashboard does. Dokploy runs an enabled schedule
+ * wherever its workload runs at each tick, but this provider writes and
+ * deletes nothing there, so nothing was written or deleted.
  */
 export class ScheduleWorkloadMoved extends Data.TaggedError("Dokploy.ScheduleWorkloadMoved")<{
   readonly workloadId: string;
+  /** The schedule, or for a create not yet answered the row that holds its token, if any. */
   readonly scheduleId: string | undefined;
   /** The server state records, `null` for the Dokploy server. */
   readonly serverId: string | null;
   /** The server the workload runs on now, `null` for the Dokploy server. */
   readonly live: string | null;
+  /**
+   * For a create whose answer state does not hold yet: its token, which the
+   * `description` of the row it made holds, as `alchemy-create-attempt/v1/<token>`.
+   */
+  readonly attempt?: string;
 }> {
   override get message() {
     const place = (serverId: string | null) =>
       serverId === null ? "the Dokploy server" : `server ${serverId}`;
+    const moved = `Dokploy workload ${this.workloadId} runs on ${place(this.live)}, not on ${place(this.serverId)}`;
+    const restore =
+      "remove only this Schedule declaration, apply that removal, then restore the declaration: the deploy makes the schedule where the workload runs now.";
+    if (this.attempt !== undefined) {
+      const token = attemptDescription(this.attempt);
+      if (this.scheduleId === undefined) {
+        return `${moved}, where this schedule's create was checked, so nothing was written or deleted. No schedule of the workload holds the create's token (${token}), so none was made. To make it, ${restore}`;
+      }
+      return `${moved}, where this schedule's create was sent, so nothing was written or deleted. That create made schedule ${this.scheduleId}, disabled, with the description ${token}. Delete that schedule in the dashboard, then ${restore}`;
+    }
     const schedule =
       this.scheduleId === undefined ? "this schedule" : `schedule ${this.scheduleId}`;
-    return `Dokploy workload ${this.workloadId} runs on ${place(this.live)}, not on ${place(this.serverId)}, where ${schedule} was made, so nothing was written or deleted. A schedule never follows its workload to another server. Delete the schedule in the dashboard: a deploy then makes it again where the workload runs now, and a destroy finds it gone.`;
+    return `${moved}, where ${schedule} was made, so nothing was written or deleted. Dokploy runs an enabled schedule wherever its workload runs at each tick, so it may already run on ${place(this.live)}; only this provider does not follow it. To keep it, delete ${schedule} in the dashboard: the next deploy makes it again where the workload runs now, and a destroy finds it gone. Before a planned transfer, deploy the schedule with enabled: false, so it does not run in the new place before then.`;
+  }
+}
+
+/**
+ * The schedule row names a server of its own. Dokploy's delete removes the
+ * schedule's log folder on that server, not on the workload's
+ * (`packages/server/src/services/schedule.ts:142-160`, v0.31.4), and this
+ * provider never sets it for a schedule in a workload, so nothing was
+ * written or deleted.
+ */
+export class ScheduleServerOverridden extends Data.TaggedError("Dokploy.ScheduleServerOverridden")<{
+  readonly scheduleId: string;
+  /** The server the row names. */
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Dokploy schedule ${this.scheduleId} names server ${this.serverId} as its own, apart from its workload's server, and Dokploy's delete would act there, so nothing was written or deleted. This provider never sets that field for a schedule in an application or Compose. Clear it with Dokploy's schedule.update, sending serverId null with the schedule's other fields, then run again.`;
+  }
+}
+
+/**
+ * Nuke deletes no schedule of a workload on a remote server: it reads no
+ * state, so it has no recorded Swarm node to show that the server's address
+ * still reaches the machine Dokploy's delete would act on. Nothing was sent.
+ */
+export class ScheduleNukeRemoteRefused extends Data.TaggedError(
+  "Dokploy.ScheduleNukeRemoteRefused",
+)<{
+  readonly scheduleId: string;
+  /** The server it was listed on, or its workload runs on now. */
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Nuke left Dokploy schedule ${this.scheduleId} of a workload on server ${this.serverId}: nuke reads no state, so it has no recorded Swarm node to check that the server's address still reaches the machine that holds the schedule's logs. Nothing was sent. Destroy it from the stack that created it, or delete it in the dashboard.`;
   }
 }
 
@@ -527,11 +578,11 @@ const placeOn = Effect.fn(function* (
 });
 
 /**
- * Fail unless the workload holds the ownership marker of an Alchemy stack,
- * any stack, for its own id, and runs where {@link placeOn} accepts. The
- * placement to record.
+ * The server the workload runs on now, `null` for the Dokploy server,
+ * once its row shows it holds the ownership marker of an Alchemy stack,
+ * any stack, for its own id.
  */
-const checkTarget = Effect.fn(function* (workload: ScheduleWorkload, recorded?: RecordedPlacement) {
+const managedServer = Effect.fn(function* (workload: ScheduleWorkload) {
   const id = idOf(workload);
   const row = yield* ScheduleApi.workload(kindOf(workload), id);
   const value = "labelsSwarm" in row ? markerLabel(row.labelsSwarm) : row.description;
@@ -539,22 +590,144 @@ const checkTarget = Effect.fn(function* (workload: ScheduleWorkload, recorded?: 
   if (marker?.projectId !== id) {
     return yield* new ScheduleUnsupported({ reason: "unmanaged", id });
   }
-  return yield* placeOn(workload, row.serverId, recorded);
+  return row.serverId;
 });
 
 /**
- * Fail unless the workload still runs where `recorded` says, read right
- * before a write or delete is sent. Dokploy runs the command, and a delete
- * removes the schedule's log folder, on the server the workload runs on at
- * that moment (`packages/server/src/utils/schedules/utils.ts:59-109`,
- * `packages/server/src/services/schedule.ts:142-171`, v0.31.4).
+ * Fail unless the workload holds the ownership marker of an Alchemy stack
+ * and runs where {@link placeOn} accepts. The placement to record.
  */
-const checkPlacement = Effect.fn(function* (
-  workload: ScheduleWorkload,
-  recorded: RecordedPlacement,
+const checkTarget = Effect.fn(function* (workload: ScheduleWorkload, recorded?: RecordedPlacement) {
+  return yield* placeOn(workload, yield* managedServer(workload), recorded);
+});
+
+/**
+ * Fail unless the recorded server, if any, takes workloads and its Swarm is
+ * the recorded node, ready. Only Swarm and the server row are read, never
+ * the workload, so each guard below reads what authorizes its request
+ * after this, and a transfer while this runs shows in that read.
+ */
+const checkNode = (recorded: Placed) =>
+  recorded.serverId === undefined
+    ? Effect.void
+    : Effect.asVoid(serverPlacement(recorded.serverId, recorded.nodeId));
+
+/**
+ * Fail unless the workload holds its marker and runs where `recorded`
+ * says, checked right before a create is sent: the node first, then the
+ * workload's row. Dokploy runs the command on the server the workload runs
+ * on at each tick (`packages/server/src/utils/schedules/utils.ts:59-109`,
+ * v0.31.4).
+ */
+const authorizeCreate = Effect.fn(function* (workload: ScheduleWorkload, recorded: Placed) {
+  yield* checkNode(recorded);
+  const live = yield* managedServer(workload);
+  const expected = recorded.serverId ?? null;
+  if (live !== expected) {
+    return yield* new ScheduleWorkloadMoved({
+      workloadId: idOf(workload),
+      scheduleId: undefined,
+      serverId: expected,
+      live,
+    });
+  }
+});
+
+/** The server `schedule.one` nests for the row's workload; `undefined` when it nests none. */
+const workloadServerOf = (row: ScheduleApi.ScheduleDetail) =>
+  row.application !== null
+    ? row.application.serverId
+    : row.compose !== null
+      ? row.compose.serverId
+      : undefined;
+
+/**
+ * Fail unless the row names no server of its own and nests its workload on
+ * the server state records. Dokploy's delete acts on the row's own server
+ * first, then the workload's (`packages/server/src/services/schedule.ts:142-160`,
+ * v0.31.4).
+ */
+const checkPlace = Effect.fn(function* (
+  live: ScheduleApi.ScheduleDetail,
+  recorded: Placed & { readonly workload: ScheduleWorkload },
 ) {
-  const row = yield* ScheduleApi.workload(kindOf(workload), idOf(workload));
-  return yield* placeOn(workload, row.serverId, recorded);
+  if (live.serverId !== null) {
+    return yield* new ScheduleServerOverridden({
+      scheduleId: live.scheduleId,
+      serverId: live.serverId,
+    });
+  }
+  const server = workloadServerOf(live);
+  if (server === undefined) {
+    return yield* new ScheduleOwnershipChanged({
+      scheduleId: live.scheduleId,
+      reason: "workload",
+    });
+  }
+  const expected = recorded.serverId ?? null;
+  if (server !== expected) {
+    return yield* new ScheduleWorkloadMoved({
+      workloadId: idOf(recorded.workload),
+      scheduleId: live.scheduleId,
+      serverId: expected,
+      live: server,
+    });
+  }
+});
+
+/**
+ * Fail unless the row's description is one `owns` accepts, it runs in
+ * exactly the recorded workload, and it passes {@link checkPlace}.
+ */
+const checkRow = Effect.fn(function* (
+  live: ScheduleApi.ScheduleDetail,
+  recorded: Placed & { readonly workload: ScheduleWorkload },
+  owns: (description: string | null) => boolean,
+) {
+  if (!owns(live.description)) {
+    return yield* new ScheduleOwnershipChanged({
+      scheduleId: live.scheduleId,
+      reason: "description",
+    });
+  }
+  if (!runsIn(live, recorded.workload)) {
+    return yield* new ScheduleOwnershipChanged({
+      scheduleId: live.scheduleId,
+      reason: "workload",
+    });
+  }
+  yield* checkPlace(live, recorded);
+});
+
+/**
+ * The row read right before an update or delete of it is sent, once
+ * {@link checkNode} passed: one `schedule.one` read that {@link checkRow}
+ * checks, so the marker, the workload, the workload's server and the
+ * row's own server are all read after the node. `undefined` once the row
+ * is gone.
+ */
+const authorize = Effect.fn(function* (
+  scheduleId: string,
+  recorded: Placed & { readonly workload: ScheduleWorkload },
+  owns: (description: string | null) => boolean,
+) {
+  yield* checkNode(recorded);
+  const live = yield* findSchedule(scheduleId);
+  if (live !== undefined) yield* checkRow(live, recorded, owns);
+  return live;
+});
+
+/**
+ * Fail unless a recorded schedule still runs where state records, as
+ * {@link checkPlace} reads it after {@link checkNode}, so a transfer, a
+ * changed node or a server Dokploy cannot reach never plans or reads as
+ * unchanged. A schedule on the Dokploy server costs one read of its row and
+ * no Swarm read.
+ */
+const checkRecorded = Effect.fn(function* (recorded: ScheduleAttributes) {
+  yield* checkNode(recorded);
+  const live = yield* findSchedule(recorded.scheduleId);
+  if (live !== undefined) yield* checkPlace(live, recorded);
 });
 
 /** The fields of a placement, for attributes and attempts. */
@@ -577,6 +750,27 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
   }
   return found[0];
 });
+
+/**
+ * For a create whose answer state does not hold, `moved` with the
+ * create's token and the row that holds it, if any, so its advice fits:
+ * an established schedule is deleted in the dashboard, a row that holds
+ * the token is named by it, and with no row there is nothing to delete.
+ */
+const attemptMoved = (recorded: Recorded | undefined) => (moved: ScheduleWorkloadMoved) =>
+  recorded === undefined || recorded.scheduleId !== undefined || recorded.attempt === undefined
+    ? Effect.fail(moved)
+    : Effect.flatMap(findAttempt(recorded), (found) =>
+        Effect.fail(
+          new ScheduleWorkloadMoved({
+            workloadId: moved.workloadId,
+            scheduleId: found?.scheduleId,
+            serverId: moved.serverId,
+            live: moved.live,
+            attempt: recorded.attempt,
+          }),
+        ),
+      );
 
 /**
  * The id of a schedule of an older generation of this resource that is
@@ -663,16 +857,35 @@ const converge = Effect.fn(function* (input: {
       : Effect.succeed(live),
   );
   const live = yield* readLive;
-  if (!witnessed(live.description, current, expected)) {
-    return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "description" });
-  }
-  if (!runsIn(live, current.workload)) {
-    return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "workload" });
-  }
+  const owns = (description: string | null) => witnessed(description, current, expected);
+  const recorded = { workload: current.workload, ...placed };
+  yield* checkRow(live, recorded, owns);
   const write = writeOf(desired, desired.name ?? current.name, expected);
   if (unapplied(live, write).length > 0) {
     yield* target.assertWritable;
-    yield* checkPlacement(current.workload, { scheduleId, ...placed });
+    // A row that still holds the create's token is named by it.
+    const token =
+      current.attempt !== undefined && live.description === attemptDescription(current.attempt)
+        ? current.attempt
+        : undefined;
+    const authorized = yield* authorize(scheduleId, recorded, owns).pipe(
+      Effect.catchTag("Dokploy.ScheduleWorkloadMoved", (moved) =>
+        Effect.fail(
+          token === undefined
+            ? moved
+            : new ScheduleWorkloadMoved({
+                workloadId: moved.workloadId,
+                scheduleId,
+                serverId: moved.serverId,
+                live: moved.live,
+                attempt: token,
+              }),
+        ),
+      ),
+    );
+    if (authorized === undefined) {
+      return yield* new ObjectGone({ object: "schedule", id: scheduleId, replaceable: true });
+    }
     yield* ScheduleApi.update({ scheduleId, ...write });
     // The row is the only thing to read: Dokploy keeps its jobs in its own
     // process. So this verifies the configuration, not a registered job.
@@ -749,9 +962,10 @@ export const ScheduleProvider = () =>
         yield* checkTarget(declared);
         return replace;
       }
-      // A workload moved to another server, or a server whose node
-      // changed, fails the plan, also one with nothing to change.
-      yield* checkPlacement(recorded.workload, recorded);
+      // A workload moved to another server, a server whose node changed
+      // or that cannot be reached, and a row naming a server of its own,
+      // fail the plan, also one with nothing to change.
+      yield* checkRecorded(recorded);
       if (desired === undefined) return undefined;
       return (yield* drifted(recorded, desired)) ? { action: "update" as const } : undefined;
     }),
@@ -766,7 +980,12 @@ export const ScheduleProvider = () =>
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         if (recorded.scheduleId === undefined) return output;
-        return (yield* scheduleExists(recorded)) ? recorded : undefined;
+        if (!(yield* scheduleExists(recorded))) return undefined;
+        // Drift reads an equal answer as unchanged, so a schedule whose
+        // workload moved, or whose server's node changed or cannot be
+        // reached, fails rather than read as the attributes state holds.
+        yield* checkRecorded(recorded);
+        return recorded;
       }
       const scheduleId = (olds as { readonly scheduleId?: unknown } | undefined)?.scheduleId;
       if (scheduleId !== undefined) {
@@ -872,7 +1091,9 @@ export const ScheduleProvider = () =>
         });
       }
       const owner = yield* currentOwner(fqn);
-      const placed = yield* checkTarget(desired.workload, recorded);
+      const placed = yield* checkTarget(desired.workload, recorded).pipe(
+        Effect.catchTag("Dokploy.ScheduleWorkloadMoved", attemptMoved(recorded)),
+      );
       const retained = yield* replacedStillEnabled(fqn);
       if (retained !== undefined) {
         return yield* new ScheduleUnsupported({ reason: "retained", id: retained });
@@ -902,7 +1123,9 @@ export const ScheduleProvider = () =>
             return yield* new ScheduleRepairNeedsDeploy({ fqn });
           }
           const name = desired.name ?? (yield* createPhysicalName({ id, instanceId }));
-          yield* checkPlacement(desired.workload, attempt);
+          yield* authorizeCreate(desired.workload, attempt).pipe(
+            Effect.catchTag("Dokploy.ScheduleWorkloadMoved", attemptMoved(attempt)),
+          );
           // Disabled until the full write, so an interrupted create leaves
           // no job running.
           const created = yield* ScheduleApi.create({
@@ -929,28 +1152,36 @@ export const ScheduleProvider = () =>
       if (scheduleId === undefined) return;
       const live = yield* findSchedule(scheduleId);
       if (live === undefined) return;
+      let owns: (description: string | null) => boolean;
       if (force === true) {
         // Nuke passes what `list` saw: a created marker naming this id.
         const listed =
           recorded.markerValue === undefined ? undefined : decodeMarker(recorded.markerValue);
-        if (
-          listed?.origin !== "created" ||
-          listed.projectId !== scheduleId ||
-          live.description !== recorded.markerValue
-        ) {
+        owns = (description) => description === recorded.markerValue;
+        if (listed?.origin !== "created" || listed.projectId !== scheduleId) {
           return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "description" });
+        }
+        // Nuke has no recorded node to check a server against, so it
+        // leaves a schedule listed on one, or whose workload runs on one
+        // now, for a destroy from its stack.
+        const remote = recorded.serverId ?? workloadServerOf(live) ?? null;
+        if (remote !== null) {
+          return yield* new ScheduleNukeRemoteRefused({ scheduleId, serverId: remote });
         }
       } else {
         const expected = workloadMarker(yield* currentOwner(fqn), "created", scheduleId);
-        if (!witnessed(live.description, recorded, expected)) {
-          return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "description" });
-        }
+        owns = (description) => witnessed(description, recorded, expected);
       }
-      if (!runsIn(live, recorded.workload)) {
-        return yield* new ScheduleOwnershipChanged({ scheduleId, reason: "workload" });
-      }
+      // The row as first read, then once more after the node, right
+      // before the delete.
+      yield* checkRow(live, recorded, owns).pipe(
+        Effect.catchTag("Dokploy.ScheduleWorkloadMoved", attemptMoved(recorded)),
+      );
       yield* target.assertDeletable;
-      yield* checkPlacement(recorded.workload, { ...recorded, scheduleId });
+      const authorized = yield* authorize(scheduleId, recorded, owns).pipe(
+        Effect.catchTag("Dokploy.ScheduleWorkloadMoved", attemptMoved(recorded)),
+      );
+      if (authorized === undefined) return;
       yield* ScheduleApi.remove(scheduleId).pipe(
         Effect.catchTag("Dokploy.ScheduleNotFound", () => Effect.void),
       );
