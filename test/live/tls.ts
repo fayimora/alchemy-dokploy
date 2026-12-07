@@ -115,7 +115,7 @@ export const selfSigned = (
 // server, on Traefik's network.
 
 /** Python's own image, pinned by the digest of `python:3.13-alpine`'s index. */
-const PYTHON_IMAGE =
+export const PYTHON_IMAGE =
   "python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e";
 
 /** The published port the test reaches the checker on. */
@@ -126,7 +126,7 @@ export const CHECK_PORT = 30080;
  * presents for that name on its HTTPS entry point, leaf first. It verifies
  * nothing: the certificates are self-signed.
  */
-const CHECKER = [
+export const CHECKER = [
   "import hashlib, json, socket, ssl",
   "from http.server import BaseHTTPRequestHandler, HTTPServer",
   "from urllib.parse import urlparse, parse_qs",
@@ -187,23 +187,29 @@ export interface Presented {
   readonly error?: string;
 }
 
-const ask = async (sni: string): Promise<Presented> => {
-  const response = await fetch(
-    `http://127.0.0.1:${CHECK_PORT}/tls?sni=${encodeURIComponent(sni)}`,
-    { signal: AbortSignal.timeout(10_000), redirect: "error" },
-  );
+const ask = async (sni: string, port: number): Promise<Presented> => {
+  const response = await fetch(`http://127.0.0.1:${port}/tls?sni=${encodeURIComponent(sni)}`, {
+    signal: AbortSignal.timeout(10_000),
+    redirect: "error",
+  });
   return (await response.json()) as Presented;
 };
 
 /**
- * Ask the checker every second until what Traefik presents for `sni`
- * satisfies `done`, for up to `seconds`; die with the last answer otherwise.
+ * Ask the checker on `port` every second until what Traefik presents for
+ * `sni` satisfies `done`, for up to `seconds`; die with the last answer
+ * otherwise.
  */
-export const waitForChain = (sni: string, done: (presented: Presented) => boolean, seconds = 60) =>
+export const waitForChain = (
+  sni: string,
+  done: (presented: Presented) => boolean,
+  seconds = 60,
+  port = CHECK_PORT,
+) =>
   Effect.gen(function* () {
     let last: Presented | undefined;
     for (let attempt = 0; attempt < seconds; attempt++) {
-      last = yield* Effect.tryPromise(() => ask(sni)).pipe(
+      last = yield* Effect.tryPromise(() => ask(sni, port)).pipe(
         Effect.retry({ schedule: Schedule.spaced("1 second"), times: 5 }),
         Effect.orElseSucceed((): Presented => ({ error: "checker unreachable" })),
       );
