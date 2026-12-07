@@ -1345,11 +1345,14 @@ export const CertificateProvider = () =>
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name. On a
         // remote server, state records the server and the node checked
-        // right before the create with it; an earlier attempt that made
-        // no row gives way to the node the server reports now.
+        // for the create with it. A retry of an attempt keeps its node:
+        // the earlier create may have reached that machine, so a server
+        // that now reports another fails, and a fresh declaration is the
+        // way to place it elsewhere. The node is read again right before
+        // the create.
         const token = recorded?.attempt ?? randomUUID();
         yield* target.assertWritable;
-        const placement = yield* recheck(desired.serverId, undefined);
+        const placement = yield* recheck(desired.serverId, recorded?.nodeId);
         const placed = {
           ...server,
           ...(placement === undefined ? {} : { nodeId: placement.nodeId }),
@@ -1364,6 +1367,7 @@ export const CertificateProvider = () =>
         ) {
           return yield* new CertificateRepairNeedsDeploy({ fqn });
         }
+        yield* recheck(desired.serverId, placement?.nodeId);
         const created = yield* CertificateApi.create({
           name: attemptName(token),
           certificateData: Redacted.value(desired.certificateData),

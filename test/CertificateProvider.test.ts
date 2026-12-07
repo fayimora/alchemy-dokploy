@@ -915,6 +915,7 @@ describe("Certificate on a remote server", () => {
         expect(certificate).toMatchObject({ serverId: SERVER, nodeId: "node-a" });
         expect(steps()).toEqual([
           "cluster.getNodes",
+          "cluster.getNodes",
           "certificates.create",
           "cluster.getNodes",
           "certificates.update",
@@ -1424,7 +1425,7 @@ describe("Certificate on a remote server", () => {
   );
 
   test.provider(
-    "makes a new attempt on the node the server reports now when the earlier one made nothing",
+    "sends the retry of a create that made no row only to the node of its attempt",
     (stack) =>
       Effect.gen(function* () {
         reset();
@@ -1432,9 +1433,39 @@ describe("Certificate on a remote server", () => {
         once("certificates.create", () => lost);
         yield* Effect.flip(stack.deploy(remote()));
         server.nodes = ["node-b"];
+        fake.sent.length = 0;
+        expect(yield* Effect.flip(stack.deploy(remote()))).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          reason: "node-changed",
+        });
+        expect(fake.writes()).toEqual([]);
+        expect((yield* recorded(stack))!.attr).toMatchObject({ nodeId: "node-a" });
+        server.nodes = ["node-a"];
         const certificate = yield* stack.deploy(remote());
-        expect(certificate).toMatchObject({ certificateId: "cert1", nodeId: "node-b" });
+        expect(certificate).toMatchObject({ certificateId: "cert1", nodeId: "node-a" });
       }),
+  );
+
+  test.provider("reads the node again right before the create", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const server = fake.addCertificateServer(SERVER, { nodes: ["node-a"] });
+      // Another machine takes the address once the node was read for the
+      // checkpoint.
+      once("cluster.getNodes", (_body, _url, real) => {
+        const reply = real();
+        server.nodes = ["node-b"];
+        return reply;
+      });
+      expect(yield* Effect.flip(stack.deploy(remote()))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual([]);
+      expect((yield* recorded(stack))!.attr).toMatchObject({ nodeId: "node-a" });
+      server.nodes = ["node-a"];
+      yield* stack.deploy(remote());
+    }),
   );
 
   test.provider("writes and deletes nothing while the row names another server", (stack) =>
