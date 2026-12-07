@@ -20,6 +20,7 @@ import {
   type ScheduleAttributes,
   type ScheduleProps,
 } from "../src/Schedule.ts";
+import { refusal } from "./fakeDokploy.ts";
 import { fakeSchedule, lost, scheduleRow, serverHost, type Intercept } from "./fakeSchedule.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
@@ -339,8 +340,9 @@ describe("Schedule interruptions", () => {
 });
 
 /** Drift repair of `stack`, with the providers the deploys use. */
-const repair = (stack: ScratchStack) =>
-  Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+/** Run a drift check of the stack, by default its repair, against the fake. */
+const repair = (stack: ScratchStack, check = Drift.repair) =>
+  check({ name: stack.name, stage: stack.stage }).pipe(
     Effect.provide(stack.state),
     Effect.provide(
       Layer.effect(Providers, Provider.collection([Schedule])).pipe(
@@ -1179,6 +1181,32 @@ describe("Schedule on a remote server", () => {
       expect(error._tag).toBe("DriftResourceError");
       expect(JSON.stringify(error)).toContain("cluster.getNodes");
       expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("reads a schedule gone during the node check as missing, not unchanged", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      // The first read of the row finds it; it goes while the node is read.
+      atCall("cluster.getNodes", 1, () => {
+        fake.schedules.delete("sch1");
+        fake.jobs.delete("sch1");
+      });
+      expect((yield* repair(stack, Drift.detect)).resources.Job?.action).toBe("missing");
+    }),
+  );
+
+  test.provider("fails drift when the last read finds no row its workload still lists", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      atCall("cluster.getNodes", 1, () =>
+        once("schedule.one", () => refusal("schedule.one", 404, "Schedule not found")),
+      );
+      const error: any = yield* Effect.flip(repair(stack, Drift.detect));
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.AbsenceNotConfirmed", id: "sch1" });
+      expect(fake.schedules.has("sch1")).toBe(true);
     }),
   );
 

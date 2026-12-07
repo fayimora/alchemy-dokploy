@@ -10,7 +10,7 @@ import * as EnvironmentApi from "./api/environment.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as ScheduleApi from "./api/schedule.ts";
 import { nextRun } from "./internal/Cron.ts";
-import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { confirmedExists, existsNow, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -722,12 +722,13 @@ const authorize = Effect.fn(function* (
  * {@link checkPlace} reads it after {@link checkNode}, so a transfer, a
  * changed node or a server Dokploy cannot reach never plans or reads as
  * unchanged. A schedule on the Dokploy server costs one read of its row and
- * no Swarm read.
+ * no Swarm read. The row that read found, `undefined` when it found none.
  */
 const checkRecorded = Effect.fn(function* (recorded: ScheduleAttributes) {
   yield* checkNode(recorded);
   const live = yield* findSchedule(recorded.scheduleId);
   if (live !== undefined) yield* checkPlace(live, recorded);
+  return live;
 });
 
 /** The fields of a placement, for attributes and attempts. */
@@ -823,6 +824,12 @@ const toAttributes = (
   target,
 });
 
+/** Whether the workload's list, read now, holds the schedule. */
+const listedNow = (output: ScheduleAttributes) =>
+  Effect.map(workloadSchedules(output.workload), (rows) =>
+    rows.some((row) => row.scheduleId === output.scheduleId),
+  );
+
 /** Whether the schedule exists, with a reported absence confirmed by its workload's list. */
 const scheduleExists = (output: ScheduleAttributes) =>
   confirmedExists(
@@ -830,9 +837,7 @@ const scheduleExists = (output: ScheduleAttributes) =>
     output.target,
     output.scheduleId,
     Effect.map(findSchedule(output.scheduleId), (live) => live !== undefined),
-    Effect.map(workloadSchedules(output.workload), (rows) =>
-      rows.some((row) => row.scheduleId === output.scheduleId),
-    ),
+    listedNow(output),
   );
 
 /**
@@ -984,8 +989,16 @@ export const ScheduleProvider = () =>
         // Drift reads an equal answer as unchanged, so a schedule whose
         // workload moved, or whose server's node changed or cannot be
         // reached, fails rather than read as the attributes state holds.
-        yield* checkRecorded(recorded);
-        return recorded;
+        // The answer is that last read: a row gone by then is missing once
+        // a fresh list of its workload agrees, and fails otherwise.
+        if ((yield* checkRecorded(recorded)) !== undefined) return recorded;
+        yield* existsNow(
+          "schedule",
+          recorded.scheduleId,
+          Effect.succeed(false),
+          listedNow(recorded),
+        );
+        return undefined;
       }
       const scheduleId = (olds as { readonly scheduleId?: unknown } | undefined)?.scheduleId;
       if (scheduleId !== undefined) {
