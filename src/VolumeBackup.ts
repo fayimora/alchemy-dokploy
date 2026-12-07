@@ -23,7 +23,7 @@ import {
 } from "./internal/ComposeDeploy.ts";
 import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
 import { backupRun } from "./internal/Cron.ts";
-import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -1348,6 +1348,57 @@ const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
   for (const row of rows) yield* disableAndDelete(row, recorded.service);
 });
 
+/**
+ * The row `recorded` names, with its Compose's server, or `undefined`
+ * once a read reports it gone and the Compose's list agrees. A list that
+ * still shows it fails with {@link AbsenceNotConfirmed}.
+ */
+const placedRow = Effect.fn(function* (recorded: VolumeBackupAttributes) {
+  const { volumeBackupId } = recorded;
+  const live = yield* VolumeBackupApi.placed(volumeBackupId).pipe(
+    Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.undefined),
+  );
+  if (live !== undefined) return live;
+  const listed = yield* composeVolumeBackups(recorded.composeId);
+  if (listed.some((row) => row.volumeBackupId === volumeBackupId)) {
+    return yield* new AbsenceNotConfirmed({ object: "volume-backup", id: volumeBackupId });
+  }
+  return undefined;
+});
+
+/**
+ * Fail unless a row drift read still holds what every write fixes, the
+ * target and folder state records and, while enabled, the Compose on the
+ * server state records. Drift detection compares the read's answer with
+ * state, and would report a job that now runs on another server as
+ * unchanged: each run resolves the Compose's server again. State keeps its
+ * server and node.
+ */
+const checkDriftRead = Effect.fn(function* (
+  live: VolumeBackupApi.PlacedVolumeBackupRow,
+  recorded: VolumeBackupAttributes,
+) {
+  const { volumeBackupId } = recorded;
+  const fields = [
+    ...(live.turnOff ? ["turnOff"] : []),
+    ...(live.keepLatestCount === null ? [] : ["keepLatestCount"]),
+    ...(live.serviceType === "compose" ? [] : ["serviceType"]),
+    ...(targetChange(live, recorded) === undefined ? [] : ["target"]),
+  ];
+  if (fields.length > 0) return yield* new VolumeBackupDrifted({ volumeBackupId, fields });
+  if (live.enabled !== true) return;
+  const recordedOn = recorded.serverId ?? null;
+  const now = live.compose?.serverId ?? null;
+  if (now !== recordedOn) {
+    return yield* new VolumeBackupServerChanged({
+      volumeBackupId,
+      composeId: recorded.composeId,
+      recorded: recordedOn,
+      live: now,
+    });
+  }
+});
+
 /** Whether the live row differs from what the props would write. */
 const drifted = Effect.fn(function* (output: VolumeBackupAttributes, desired: DesiredVolumeBackup) {
   const live = yield* findVolumeBackup(output.volumeBackupId);
@@ -1622,51 +1673,27 @@ export const VolumeBackupProvider = () =>
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         if (recorded.volumeBackupId === undefined) return output;
-        if (!(yield* volumeBackupExists(recorded))) return undefined;
+        // One read of the row, with its Compose's server, shows whether it
+        // exists and where it runs; a miss counts only once the Compose's
+        // list agrees.
+        const live = yield* placedRow(recorded);
+        if (live === undefined) return undefined;
         // Drift repair leaves a row it reads as unchanged alone, so a
         // dashboard change that makes the runs unsafe fails here. Only once
         // the marker is recorded: before that, the deploy that resumes the
         // create writes every field anyway.
-        const live = yield* VolumeBackupApi.placed(recorded.volumeBackupId).pipe(
-          Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.undefined),
-        );
-        if (recorded.markerValue !== undefined && live !== undefined) {
-          const fields = [
-            ...(live.turnOff ? ["turnOff"] : []),
-            ...(live.keepLatestCount === null ? [] : ["keepLatestCount"]),
-            ...(live.serviceType === "compose" ? [] : ["serviceType"]),
-            ...(targetChange(live, recorded) === undefined ? [] : ["target"]),
-          ];
-          if (fields.length > 0) {
-            return yield* new VolumeBackupDrifted({
-              volumeBackupId: recorded.volumeBackupId,
-              fields,
-            });
-          }
-          // Drift detection compares this answer with state, and would
-          // report a job that now runs on another server, or on a server
-          // whose address now reaches another machine, as unchanged: each
-          // run resolves the Compose's server again. So an enabled job
-          // must still run where state records it, and on a server, on
-          // the recorded node. A mismatch, or a read that fails, fails the
-          // read, and state keeps its server and node. A volume backup on
-          // the Dokploy server reads no node; a deploy with `enabled:
-          // false` and destroy do not come here.
-          if (live.enabled === true) {
-            const recordedOn = recorded.serverId ?? null;
-            const now = live.compose?.serverId ?? null;
-            if (now !== recordedOn) {
-              return yield* new VolumeBackupServerChanged({
-                volumeBackupId: recorded.volumeBackupId,
-                composeId: recorded.composeId,
-                recorded: recordedOn,
-                live: now,
-              });
-            }
-            if (recorded.serverId !== undefined) {
-              yield* serverPlacement(recorded.serverId, recorded.nodeId);
-            }
-          }
+        if (recorded.markerValue === undefined) return recorded;
+        yield* checkDriftRead(live, recorded);
+        // An enabled job on a server must also run on the recorded node.
+        // The row is read again after the node, so a transfer, or a
+        // delete, while the node is read shows in it. A volume backup on
+        // the Dokploy server, or disabled, reads no node; a deploy with
+        // `enabled: false` and destroy do not come here.
+        if (live.enabled === true && recorded.serverId !== undefined) {
+          yield* serverPlacement(recorded.serverId, recorded.nodeId);
+          const final = yield* placedRow(recorded);
+          if (final === undefined) return undefined;
+          yield* checkDriftRead(final, recorded);
         }
         return recorded;
       }

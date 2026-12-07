@@ -856,6 +856,15 @@ describe("VolumeBackup drift repair", () => {
       Effect.provideService(Stage, stack.stage),
       inPlan,
     );
+  /** Drift detection of `stack`, with the providers the deploys use. */
+  const detect = (stack: ScratchStack) =>
+    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
 
   for (const [title, change, fields] of [
     ["turnOff", { turnOff: true }, ["turnOff"]],
@@ -933,6 +942,42 @@ describe("VolumeBackup drift repair", () => {
       );
     }
 
+    test.provider(
+      "reports one whose Compose moves while its node is read, and keeps its server",
+      (stack) =>
+        Effect.gen(function* () {
+          remote();
+          yield* stack.deploy(declare());
+          fake.addServer("srv2");
+          once("cluster.getNodes", (_body, _url, real) => {
+            fake.rows.get("cmp1")!.serverId = "srv2";
+            return real();
+          });
+          const error: any = yield* Effect.flip(repair(stack).pipe(Dokploy.Retry.none));
+          const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
+          expect(cause).toMatchObject({
+            _tag: "Dokploy.VolumeBackupServerChanged",
+            recorded: "srv1",
+            live: "srv2",
+          });
+          expect((yield* recorded(stack))!.attr).toMatchObject(pinned);
+        }),
+    );
+
+    test.provider("reports one deleted while its node is read as missing", (stack) =>
+      Effect.gen(function* () {
+        remote();
+        yield* stack.deploy(declare());
+        once("cluster.getNodes", (_body, _url, real) => {
+          fake.volumeBackups.delete("vb1");
+          fake.jobs.delete("vb1");
+          return real();
+        });
+        const report = yield* detect(stack);
+        expect(report.resources.Uploads?.action).toBe("missing");
+      }),
+    );
+
     test.provider("reports one that stays where it was made as unchanged", (stack) =>
       Effect.gen(function* () {
         remote();
@@ -954,6 +999,23 @@ describe("VolumeBackup drift repair", () => {
       }),
     );
   });
+
+  test.provider("fails when a read reports it gone and its Compose still lists it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.intercepts["volumeBackups.one"] = () =>
+        refusal("volumeBackups.one", 404, "Volume backup not found");
+      const error: any = yield* Effect.flip(repair(stack));
+      const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
+      expect(cause).toMatchObject({ _tag: "Dokploy.AbsenceNotConfirmed", id: "vb1" });
+      delete fake.intercepts["volumeBackups.one"];
+      // Gone from both, it is reported missing.
+      fake.volumeBackups.delete("vb1");
+      fake.jobs.clear();
+      expect((yield* detect(stack)).resources.Uploads?.action).toBe("missing");
+    }),
+  );
 
   test.provider("reads no Swarm node for one on the Dokploy server, and reports a move", (stack) =>
     Effect.gen(function* () {
