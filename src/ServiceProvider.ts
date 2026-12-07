@@ -843,11 +843,19 @@ export const ServiceProvider = () =>
               // State records the server and node before the create, and a
               // later run recovers its row only there, on that node.
               yield* checkpoint({ ...base, intent: fresh });
-              yield* placed;
-              made = yield* createApplication(fresh).pipe(
-                // Dokploy refused the create, so no row exists to find later.
+              let sending = false;
+              const guard = Effect.andThen(
+                placed,
+                Effect.sync(() => {
+                  sending = true;
+                }),
+              );
+              made = yield* createApplication(fresh, guard).pipe(
+                // Nothing was sent, as when the server dropped at its last
+                // check, or Dokploy refused the create: no row exists to
+                // find later, so the intent goes. The server and node stay.
                 Effect.tapError((error) =>
-                  ApplicationApi.createRefused(error) ? checkpoint(base) : Effect.void,
+                  !sending || ApplicationApi.createRefused(error) ? checkpoint(base) : Effect.void,
                 ),
               );
             }

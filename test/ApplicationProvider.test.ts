@@ -2801,7 +2801,7 @@ describe("Application adoption", () => {
             ],
           }),
       });
-      const made = yield* createApplication(intent).pipe(provide(service));
+      const made = yield* createApplication(intent, Effect.void).pipe(provide(service));
       expect(made.applicationId).toBe("a1");
       // Whatever its source, an Application adopting it by id is refused.
       const fake = instance(

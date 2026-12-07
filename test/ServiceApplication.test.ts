@@ -233,7 +233,7 @@ describe("Service create", () => {
           expect(intent.token).toMatch(/^[0-9a-f]{32}$/);
           expect(intentName(intent)).toBe(`${intent.base} alchemy-attempt-${intent.token}`);
           const fake = stateful({ ...row, labelsSwarm: { team: "web" } });
-          const made = yield* createApplication(intent).pipe(provide(fake));
+          const made = yield* createApplication(intent, Effect.void).pipe(provide(fake));
           expect(made.applicationId).toBe(APP_ID);
           expect(fake.bodies["application.create"]).toEqual([
             { name: intentName(intent), appName: intent.base, environmentId: "e1" },
@@ -253,7 +253,7 @@ describe("Service create", () => {
       Effect.gen(function* () {
         const lost = { status: 502, body: "<html>Bad Gateway</html>" };
         const fake = stateful(row, { create: lost });
-        const made = yield* createApplication(intent).pipe(provide(fake));
+        const made = yield* createApplication(intent, Effect.void).pipe(provide(fake));
         expect(made).toMatchObject({ applicationId: APP_ID, name: intentName(intent) });
         expect(written(fake.calls)).toEqual({ "application.create": 1 });
       }),
@@ -267,7 +267,9 @@ describe("Service create", () => {
           create: { status: 502, body: "<html>Bad Gateway</html>" },
           listed: () => [],
         });
-        const error = yield* Effect.flip(createApplication(intent).pipe(provide(fake)));
+        const error = yield* Effect.flip(
+          createApplication(intent, Effect.void).pipe(provide(fake)),
+        );
         expect(error).toMatchObject({
           _tag: "Dokploy.ServiceCreateUnconfirmed",
           attemptName: intentName(intent),
@@ -306,7 +308,9 @@ describe("Service create", () => {
       withIntent(({ intent, row }) =>
         Effect.gen(function* () {
           const fake = stateful(row, { create: refused });
-          const error = yield* Effect.flip(createApplication(intent).pipe(provide(fake)));
+          const error = yield* Effect.flip(
+            createApplication(intent, Effect.void).pipe(provide(fake)),
+          );
           expect(error._tag).not.toBe("Dokploy.ServiceCreateUnconfirmed");
           expect(fake.calls["project.one"] ?? 0).toBe(1);
           expect(written(fake.calls)).toEqual({ "application.create": 1 });
@@ -327,11 +331,13 @@ describe("Service create", () => {
       withIntent(({ intent, row }) =>
         Effect.gen(function* () {
           const fake = stateful(row, { create: answer });
-          const made = yield* createApplication(intent).pipe(provide(fake));
+          const made = yield* createApplication(intent, Effect.void).pipe(provide(fake));
           expect(made).toMatchObject({ applicationId: APP_ID, name: intentName(intent) });
           expect(written(fake.calls)).toEqual({ "application.create": 1 });
           const none = stateful(row, { create: answer, listed: () => [] });
-          expect(yield* Effect.flip(createApplication(intent).pipe(provide(none)))).toMatchObject({
+          expect(
+            yield* Effect.flip(createApplication(intent, Effect.void).pipe(provide(none))),
+          ).toMatchObject({
             _tag: "Dokploy.ServiceCreateUnconfirmed",
           });
           expect(written(none.calls)).toEqual({ "application.create": 1 });
@@ -344,7 +350,9 @@ describe("Service create", () => {
       Effect.gen(function* () {
         const entry = { applicationId: APP_ID, name: row.name, appName: row.appName };
         const once = stateful(row, { listed: () => [entry] });
-        const error = yield* Effect.flip(createApplication(intent).pipe(provide(once)));
+        const error = yield* Effect.flip(
+          createApplication(intent, Effect.void).pipe(provide(once)),
+        );
         expect(error).toMatchObject({
           _tag: "Dokploy.ServiceOwnershipAmbiguous",
           applicationIds: [APP_ID],

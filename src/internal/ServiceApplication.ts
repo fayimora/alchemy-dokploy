@@ -322,7 +322,8 @@ export const findIntent = Effect.fn(function* (intent: ServiceCreateIntent) {
 /**
  * Send `application.create` once for `intent`, which state must already
  * hold, and return the row. The token is fresh, so a row that already
- * holds it fails closed before anything is sent. A refusal Dokploy sends
+ * holds it fails closed before anything is sent. `guard` runs right
+ * before the send, and its failure sends nothing. A refusal Dokploy sends
  * only before it inserts the row ({@link ApplicationApi.createRefused}) is
  * passed on: no row was made, and the intent may be dropped. On any other
  * failure the row is looked up by its token; none fails with
@@ -341,13 +342,17 @@ export const findIntent = Effect.fn(function* (intent: ServiceCreateIntent) {
  * procedure runs (`apps/dokploy/pages/api/[...trpc].ts:25-28`), but a proxy
  * may send the same text.
  */
-export const createApplication = Effect.fn(function* (intent: ServiceCreateIntent) {
+export const createApplication = Effect.fn(function* <E, R>(
+  intent: ServiceCreateIntent,
+  guard: Effect.Effect<void, E, R>,
+) {
   const before = yield* intentRows(intent);
   if (before.length > 0) {
     return yield* new ServiceOwnershipAmbiguous({
       applicationIds: before.map((row) => row.applicationId),
     });
   }
+  yield* guard;
   const name = intentName(intent);
   return yield* ApplicationApi.create({
     name,

@@ -1185,6 +1185,37 @@ describe("a Service on a remote server", () => {
       }),
   );
 
+  test.provider(
+    "creates on the next deploy after the server dropped at its check before the create",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        // The first check chooses the node; the server drops at the one before the create.
+        let checks = 0;
+        fake.intercepts["server.one"] = (_body, _url, real) => {
+          if (++checks === 2) fake.remote.up = false;
+          return real();
+        };
+        expect(
+          yield* Effect.flip(deploy(stack, remote()).pipe(Effect.ensuring(unintercept))),
+        ).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+        expect(fake.writes()).toEqual([]);
+        // No create was sent, so no intent is kept; the server and node are.
+        const attr = (yield* recorded(stack))!.attr;
+        expect(attr.intent).toBeUndefined();
+        expect(attr).toMatchObject({ serverId: SERVER, nodeId: NODE });
+        fake.remote.up = true;
+        const api = yield* deploy(stack, remote());
+        expect(api).toMatchObject({ applicationId: "app1", serverId: SERVER, nodeId: NODE });
+        expect(fake.writes()).toEqual([
+          "application.create",
+          "application.update",
+          "application.update",
+          "upload",
+        ]);
+      }),
+  );
+
   test.provider("checks the node again right before the create and the marker write", (stack) =>
     Effect.gen(function* () {
       fresh();
