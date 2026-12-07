@@ -1521,6 +1521,68 @@ describe("Network on a remote server, its checks", () => {
     }),
   );
 
+  /**
+   * Deploy a network on the server, then a change that replaces it and
+   * fails before the new network's name is recorded: the server turns
+   * inactive once the plan has read the old network.
+   */
+  const interruptedReplacement = (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const old = yield* stack.deploy(declare({ serverId: SERVER }));
+      once("network.inspect", (_body, _url, real) => {
+        const answer = real();
+        server.row.serverStatus = "inactive";
+        return answer;
+      });
+      yield* deployFailure(stack.deploy(declare({ serverId: SERVER, internal: true })));
+      expect((yield* recorded(stack))?.status).toBe("replacing");
+      server.row.serverStatus = "active";
+      return { old, server };
+    });
+
+  test.provider("refuses to resume a replacement on another server than the old network", (stack) =>
+    Effect.gen(function* () {
+      const { old } = yield* interruptedReplacement(stack);
+      const error = yield* deployFailure(stack.deploy(declare({ internal: true })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementRefused",
+        networkName: old.name,
+        reason: "server",
+      });
+      expect(fake.bodies("network.create")).toHaveLength(1);
+      expect(fake.docker.size).toBe(0);
+      expect(fake.rows.has(old.networkId)).toBe(true);
+      // Back on the old network's server, the replacement goes ahead.
+      const next = yield* stack.deploy(declare({ serverId: SERVER, internal: true }));
+      expect(next).toMatchObject({ serverId: SERVER, nodeId: "node-1", internal: true });
+      expect(fake.rows.has(old.networkId)).toBe(false);
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("refuses to resume a replacement once the server reports another node", (stack) =>
+    Effect.gen(function* () {
+      const { old, server } = yield* interruptedReplacement(stack);
+      server.nodes = ["node-2"];
+      const error = yield* deployFailure(
+        stack.deploy(declare({ serverId: SERVER, internal: true })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        serverId: SERVER,
+        reason: "node-changed",
+      });
+      expect(fake.bodies("network.create")).toHaveLength(1);
+      expect(fake.rows.has(old.networkId)).toBe(true);
+      server.nodes = ["node-1"];
+      yield* stack.deploy(declare({ serverId: SERVER, internal: true }));
+      expect(fake.rows.has(old.networkId)).toBe(false);
+      yield* stack.destroy();
+    }),
+  );
+
   test.provider("refuses a reconcile for another server than state records", (stack) =>
     Effect.gen(function* () {
       fake.reset();

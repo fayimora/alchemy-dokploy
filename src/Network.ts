@@ -14,12 +14,13 @@ import { PROJECT_LABEL } from "./internal/ComposeDeploy.ts";
 import { existsNow, ObjectGone } from "./internal/Gone.ts";
 import { decodeMarker } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
-import { serverPlacement } from "./internal/ServerPlacement.ts";
+import { serverPlacement, WorkloadServerUnusable } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
   destroyUnfinishedAdvice,
   refuseTypeChange,
   resumedDestroy,
+  stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -380,6 +381,32 @@ const checkProps = (props: NetworkProps) => {
   return Effect.void;
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The earlier generations of the network at `fqn` that state still holds
+ * while a replacement of it is unfinished: each recorded network and each
+ * interrupted create, with where it is. The engine resumes a replacement
+ * with the props of the retry, and collects these once the new network
+ * exists.
+ */
+const replacedGenerations = Effect.fn(function* (fqn: string) {
+  const replacing = (state: unknown): state is { readonly old: unknown } =>
+    isRecord(state) && (state.status === "replacing" || state.status === "replaced");
+  const found: Array<Where & { readonly name: string }> = [];
+  const row: unknown = yield* stateRow(fqn, TYPE);
+  let old = replacing(row) ? row.old : undefined;
+  while (isRecord(old)) {
+    const { attr } = old;
+    if (isRecord(attr) && typeof attr.name === "string") {
+      found.push(attr as Where & { readonly name: string });
+    }
+    old = replacing(old) ? old.old : undefined;
+  }
+  return found;
+});
+
 /** The physical name with a random suffix, new for every create. */
 const generateName = Effect.fn(function* (id: string, instanceId: string) {
   const base = yield* createPhysicalName({ id, instanceId, lowercase: true, maxLength: 48 });
@@ -738,6 +765,22 @@ export const NetworkProvider = () =>
         return recorded;
       }
 
+      // A replacement is made only on the server and node of every earlier
+      // generation, which the engine removes once the new network exists.
+      const generations = yield* replacedGenerations(fqn);
+      for (const old of generations) {
+        if (old.serverId !== news.serverId) {
+          return yield* new NetworkReplacementRefused({ networkName: old.name, reason: "server" });
+        }
+      }
+      const checkNodes = (where: Where) =>
+        Effect.forEach(generations, (old) =>
+          where.serverId !== undefined && old.nodeId !== undefined && old.nodeId !== where.nodeId
+            ? Effect.fail(
+                new WorkloadServerUnusable({ serverId: where.serverId, reason: "node-changed" }),
+              )
+            : Effect.void,
+        );
       let created: NetworkAttributes | undefined;
       let pending = recorded;
       // Where the create goes: the server and node an interrupted create
@@ -753,9 +796,11 @@ export const NetworkProvider = () =>
           });
         }
         where = whereOf(pending);
+        yield* checkNodes(where);
         created = yield* recoverOrClear(pending);
       } else {
         where = placed(yield* declaredPlacement(news));
+        yield* checkNodes(where);
         if (news.name === undefined) {
           // The generated name is in state before the create is sent, with
           // the server and node it goes to, so an interrupted create is
