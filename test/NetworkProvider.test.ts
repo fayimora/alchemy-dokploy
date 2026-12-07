@@ -859,7 +859,12 @@ describe("Network ownership", () => {
         _tag: "Dokploy.NetworkNameTaken",
         networkName: "alchemy-test-taken",
       });
-      expect((yield* recorded(stack))?.attr).toBeUndefined();
+      // Only that the create made nothing is recorded.
+      expect((yield* recorded(stack))?.attr).toMatchObject({
+        name: "alchemy-test-taken",
+        refused: true,
+      });
+      expect((yield* recorded(stack))?.attr.networkId).toBeUndefined();
       yield* stack.destroy();
       expect(fake.rows.has("net1")).toBe(true);
       expect(fake.writes()).toEqual(["network.create alchemy-test-taken"]);
@@ -871,7 +876,11 @@ describe("Network ownership", () => {
       fake.reset();
       once("network.create", appliedThenLost);
       yield* Effect.flip(stack.deploy(declare({ name: "alchemy-test-fixed" })));
-      expect((yield* recorded(stack))?.attr).toBeUndefined();
+      // Only the name and where the create went are recorded.
+      const pending = (yield* recorded(stack))?.attr;
+      expect(pending).toMatchObject({ name: "alchemy-test-fixed", generatedName: false });
+      expect(pending.networkId).toBeUndefined();
+      expect(pending.refused).toBeUndefined();
       const error = yield* deployFailure(stack.deploy(declare({ name: "alchemy-test-fixed" })));
       expect(error).toMatchObject({ _tag: "Dokploy.NetworkNameTaken" });
       yield* stack.destroy();
@@ -1580,6 +1589,74 @@ describe("Network on a remote server, its checks", () => {
       yield* stack.deploy(declare({ serverId: SERVER, internal: true }));
       expect(fake.rows.has(old.networkId)).toBe(false);
       yield* stack.destroy();
+    }),
+  );
+
+  test.provider("sends the retry of a lost create of a set name only where it went", (stack) =>
+    Effect.gen(function* () {
+      const name = "alchemy-test-fixed";
+      const props = (serverId: string | undefined) =>
+        serverId === undefined ? { name } : { name, serverId };
+      const moves: ReadonlyArray<readonly [string | undefined, string | undefined]> = [
+        [SERVER, "srv-2"],
+        [undefined, SERVER],
+        [SERVER, undefined],
+      ];
+      for (const [from, to] of moves) {
+        fake.reset();
+        fake.addServer(SERVER);
+        fake.addServer("srv-2");
+        once("network.create", appliedThenLost);
+        yield* deployFailure(stack.deploy(declare(props(from))));
+        const error = yield* deployFailure(stack.deploy(declare(props(to))));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkReplacementRefused",
+          networkName: name,
+          reason: "server",
+        });
+        expect(fake.bodies("network.create")).toHaveLength(1);
+        expect(fake.dockerOf(from ?? null).has(name)).toBe(true);
+        expect(fake.dockerOf(to ?? null).has(name)).toBe(false);
+        // A name set in the props is never taken over by name: destroy
+        // forgets the create and leaves the network it made.
+        yield* stack.destroy();
+        expect(fake.dockerOf(from ?? null).has(name)).toBe(true);
+        expect(yield* recorded(stack)).toBeUndefined();
+      }
+    }),
+  );
+
+  test.provider("sends the retry of a lost create of a set name only to its node", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const name = "alchemy-test-fixed";
+      once("network.create", appliedThenLost);
+      yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+      server.nodes = ["node-2"];
+      const error = yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        serverId: SERVER,
+        reason: "node-changed",
+      });
+      expect(fake.bodies("network.create")).toHaveLength(1);
+    }),
+  );
+
+  test.provider("sends a create Docker refused for its name to another server", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      fake.addServer("srv-2");
+      const name = "alchemy-test-fixed";
+      fake.foreign(name, SERVER);
+      const error = yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+      expect(error).toMatchObject({ _tag: "Dokploy.NetworkNameTaken", serverId: SERVER });
+      const network = yield* stack.deploy(declare({ name, serverId: "srv-2" }));
+      expect(network).toMatchObject({ name, serverId: "srv-2" });
+      yield* stack.destroy();
+      expect(fake.dockerOf(SERVER).has(name)).toBe(true);
     }),
   );
 

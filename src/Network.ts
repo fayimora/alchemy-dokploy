@@ -320,18 +320,22 @@ const changedField = (current: Shape, news: Input<NetworkProps>): "name" | Setti
 };
 
 /**
- * What state holds while a create of a generated name has not returned:
- * the name it sends, written before the send. It is the only name an
- * interrupted create is recovered by.
+ * What state holds while a create has not returned: the name it sends and
+ * where it goes, written before the send. A retry goes to the same server
+ * and node, whatever the props say then. A generated name is the only
+ * name an interrupted create is recovered by; a name set in the props is
+ * never taken for this resource's.
  */
 interface PendingCreate {
   readonly target: TargetStamp;
   readonly name: string;
-  readonly generatedName: true;
+  readonly generatedName: boolean;
   /** The remote server the create goes to, and its node checked before. */
   readonly serverId?: string;
   readonly nodeId?: string;
   readonly networkId?: undefined;
+  /** Docker refused the first create of the name, so it made nothing. */
+  readonly refused?: true;
 }
 
 type Recorded = NetworkAttributes | PendingCreate;
@@ -399,7 +403,7 @@ const replacedGenerations = Effect.fn(function* (fqn: string) {
   let old = replacing(row) ? row.old : undefined;
   while (isRecord(old)) {
     const { attr } = old;
-    if (isRecord(attr) && typeof attr.name === "string") {
+    if (isRecord(attr) && typeof attr.name === "string" && attr.refused !== true) {
       found.push(attr as Where & { readonly name: string });
     }
     old = replacing(old) ? old.old : undefined;
@@ -479,10 +483,12 @@ const inspected = Effect.fn(function* (
 /**
  * The network an interrupted create of `pending` made: the one row on the
  * server the create went to with exactly its generated name, or
- * `undefined`. Dokploy lists the rows of one server at a time, and a row
+ * `undefined`. A name set in the props is anyone's, so no row is taken
+ * for one. Dokploy lists the rows of one server at a time, and a row
  * of the same name on another server is another network.
  */
 const recover = Effect.fn(function* (pending: PendingCreate) {
+  if (!pending.generatedName || pending.refused === true) return undefined;
   const server = pending.serverId ?? null;
   const rows = (yield* NetworkApi.all(pending.serverId)).filter(
     (row) => row.name === pending.name && row.serverId === server,
@@ -660,6 +666,8 @@ export const NetworkProvider = () =>
       const recorded = output as Recorded | undefined;
       if (recorded === undefined) return undefined;
       yield* (yield* Target).bind(recorded.target);
+      // Docker refused the first create of the name, so it made nothing.
+      if (isPending(recorded) && recorded.refused === true) return undefined;
       // A network never moves to another server: its users there would lose
       // it. One whose server is not known yet is refused too.
       const serverId = (news as { readonly serverId?: unknown }).serverId;
@@ -718,6 +726,7 @@ export const NetworkProvider = () =>
         // for this resource's: anyone may have made that network.
         return undefined;
       }
+      // An interrupted create of a name set in the props recovers nothing.
       if (isPending(recorded)) return yield* recover(recorded);
       if ((yield* liveNetwork(recorded)) !== undefined) return recorded;
       // Drift repair makes a network read as gone again, which diff refuses
@@ -732,8 +741,11 @@ export const NetworkProvider = () =>
       yield* refuseRename(fqn, (formerFqns) => new NetworkRenameUnsupported({ fqn, formerFqns }));
       yield* refuseTypeChange(fqn, TYPE, NetworkTypeChanged);
       const target = yield* Target;
-      const recorded = output as Recorded | undefined;
-      const stamp = yield* target.bind(recorded?.target);
+      const given = output as Recorded | undefined;
+      const stamp = yield* target.bind(given?.target);
+      // Docker refused the first create of the name, so it made nothing.
+      const recorded =
+        given !== undefined && isPending(given) && given.refused === true ? undefined : given;
       yield* checkProps(news);
       if (recorded !== undefined && news.serverId !== recorded.serverId) {
         return yield* new NetworkReplacementRefused({
@@ -787,8 +799,8 @@ export const NetworkProvider = () =>
       // recorded, or the declared server, checked now.
       let where: Where;
       if (pending !== undefined) {
-        // The interrupted create sent a generated name, and the props now set one.
-        if (news.name !== undefined) {
+        // The interrupted create sent another name than the props now give.
+        if (pending.generatedName ? news.name !== undefined : news.name !== pending.name) {
           return yield* new NetworkReplacementUnplanned({
             networkId: pending.name,
             field: "name",
@@ -801,33 +813,40 @@ export const NetworkProvider = () =>
       } else {
         where = placed(yield* declaredPlacement(news));
         yield* checkNodes(where);
-        if (news.name === undefined) {
-          // The generated name is in state before the create is sent, with
-          // the server and node it goes to, so an interrupted create is
-          // found again by them and by nothing else.
-          pending = {
-            target: stamp,
-            name: yield* generateName(id, instanceId),
-            generatedName: true,
-            ...where,
-          };
-          yield* checkpoint(pending);
-        }
+        // The name is in state before the create is sent, with the server
+        // and node it goes to. A retry goes there, and an interrupted
+        // create of a generated name is found again by them and by nothing
+        // else.
+        pending = {
+          target: stamp,
+          name: news.name ?? (yield* generateName(id, instanceId)),
+          generatedName: news.name === undefined,
+          ...where,
+        };
+        yield* checkpoint(pending);
       }
       if (created === undefined) {
-        const name = pending?.name ?? news.name!;
+        const sent = pending;
+        const retry = recorded !== undefined;
         // The server still reports the node checked before.
         yield* placementOf(where);
         yield* target.assertWritable;
         const row = yield* NetworkApi.create({
-          name,
+          name: sent.name,
           driver: desired.driver,
           internal: desired.internal,
           attachable: desired.attachable,
           enableIPv6: desired.ipv6,
           ...(where.serverId === undefined ? {} : { serverId: where.serverId }),
-        });
-        created = yield* inspected(row, pending !== undefined, stamp, where);
+        }).pipe(
+          // A first create Docker refused made nothing, so it holds no
+          // retry to its server. A retry's refusal may be the network the
+          // lost create made, so that record stays.
+          Effect.tapErrorTag("Dokploy.NetworkNameTaken", () =>
+            retry ? Effect.void : checkpoint({ ...sent, refused: true }),
+          ),
+        );
+        created = yield* inspected(row, sent.generatedName, stamp, where);
       }
       // Recorded as Docker reports it, so a mismatch is replaced next time.
       yield* checkpoint(created);
