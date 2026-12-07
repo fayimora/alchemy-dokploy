@@ -217,7 +217,8 @@ export class ServiceDriftUnverified extends Data.TaggedError("Dokploy.ServiceDri
   readonly applicationId: string;
   readonly reason:
     | Extract<DriftCoverage, { readonly _tag: "Unverified" }>["reason"]
-    | "service-unverifiable";
+    | "service-unverifiable"
+    | "server-unreachable";
 }> {
   override get message() {
     const why =
@@ -225,7 +226,9 @@ export class ServiceDriftUnverified extends Data.TaggedError("Dokploy.ServiceDri
         ? "no container of it was running"
         : this.reason === "service-unverifiable"
           ? "its Swarm service could be neither found nor shown absent, as when its server cannot be reached"
-          : "its containers could not be read as a whole: they kept changing, or their server could not be reached";
+          : this.reason === "server-unreachable"
+            ? "Dokploy could not read its server's Swarm node, as when it cannot reach the server over SSH"
+            : "its containers could not be read as a whole: they kept changing, or their server could not be reached";
     return `Could not check what runs in Dokploy application ${this.applicationId}: ${why}, so whether another writer deployed to it is not known. Nothing was sent. A retry usually succeeds once its container runs again. If it stays down, change reuploadRevision in the declaration and deploy: that uploads the local code afresh.`;
   }
 }
@@ -316,6 +319,27 @@ const replacedGenerations = Effect.fn(function* (fqn: string, instanceId: string
   }
   return found;
 });
+
+/**
+ * {@link placementOf} for a drift reading of a recorded Service. Its
+ * server's node is read through Docker over SSH, so a server Dokploy
+ * cannot reach fails that read like any request; that is no reading of
+ * what runs, and fails with {@link ServiceDriftUnverified} (reason
+ * `server-unreachable`). A refused permission, an unusable server and
+ * another node keep their own errors.
+ */
+const driftPlacementOf = (record: ServiceRecord & { readonly applicationId: string }) =>
+  Effect.mapError(placementOf(record), (error) =>
+    error._tag === "Dokploy.RequestFailed" &&
+    error.operation === "cluster.getNodes" &&
+    error.reason !== "Unauthorized" &&
+    error.reason !== "Forbidden"
+      ? new ServiceDriftUnverified({
+          applicationId: record.applicationId,
+          reason: "server-unreachable",
+        })
+      : error,
+  );
 
 /** Fail unless Swarm lists exactly one node, ready and active, where the containers are read. */
 const checkSingleNode = Effect.fn(function* (
@@ -529,7 +553,9 @@ const readDrift = Effect.fn(function* (
   }
   const { proof } = record;
   if (proof === undefined || record.pending !== undefined) return [] as Array<ServiceReadDrift>;
-  return yield* observeDrift({ ...record, proof }, yield* placementOf(record)).pipe(
+  return yield* Effect.flatMap(driftPlacementOf(record), (placement) =>
+    observeDrift({ ...record, proof }, placement),
+  ).pipe(
     Effect.map(({ drift }): Array<ServiceReadDrift> => [...drift]),
     Effect.catchTag("Dokploy.ServiceDriftUnverified", () =>
       Effect.succeed<Array<ServiceReadDrift>>(["unverified"]),
@@ -617,7 +643,10 @@ export const ServiceProvider = () =>
           // Another writer's rollout fails the plan until reuploadRevision changes.
           let running: SwarmService | undefined;
           if (inputs.reuploadRevision === record.reuploadRevision) {
-            const observed = yield* observeDrift({ ...record, proof }, yield* placementOf(record));
+            const observed = yield* observeDrift(
+              { ...record, proof },
+              yield* driftPlacementOf({ ...record, applicationId: record.applicationId }),
+            );
             if (observed.drift.length > 0) {
               return yield* new ServiceDrifted({
                 applicationId: record.applicationId,

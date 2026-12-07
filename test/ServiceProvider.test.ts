@@ -966,6 +966,51 @@ describe("a Service on a remote server", () => {
       }),
   );
 
+  test.provider(
+    "reads a settled Service on a server that cannot be reached as unverified, not as a failed read",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        yield* deploy(stack, remote());
+        const before = fake.writes().length;
+        // The server is already down when the plan first reads its node.
+        fake.remote.up = false;
+        expect(yield* Effect.flip(timed(stack.plan(remote())))).toMatchObject({
+          _tag: "Dokploy.ServiceDriftUnverified",
+          applicationId: "app1",
+          reason: "server-unreachable",
+        });
+        // It drops right after that read, inside the reading of what runs.
+        fake.remote.up = true;
+        once("cluster.getNodes", (_body, _url, real) => {
+          const reply = real();
+          fake.remote.up = false;
+          return reply;
+        });
+        expect(yield* Effect.flip(timed(stack.plan(remote())))).toMatchObject({
+          _tag: "Dokploy.ServiceDriftUnverified",
+          applicationId: "app1",
+        });
+        expect(writesSince(before)).toEqual([]);
+        expect(fake.uploads).toHaveLength(1);
+        // A refused permission keeps its own error.
+        fake.remote.up = true;
+        once("cluster.getNodes", () => ({
+          status: 403,
+          body: { message: "Forbidden", code: "FORBIDDEN" },
+        }));
+        expect(yield* Effect.flip(timed(stack.plan(remote())))).toMatchObject({
+          _tag: "Dokploy.RequestFailed",
+          operation: "cluster.getNodes",
+          reason: "Forbidden",
+        });
+        // And alchemy drift reports the unreachable server as unverified.
+        fake.remote.up = false;
+        const found: any = (yield* drift(Drift.detect, stack)).resources.Api;
+        expect(found.attr.drift).toEqual(["unverified"]);
+      }),
+  );
+
   test.provider("refuses an empty server id before anything is planned", (stack) =>
     Effect.gen(function* () {
       fresh();
