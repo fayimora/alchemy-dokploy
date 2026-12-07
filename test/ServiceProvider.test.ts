@@ -904,6 +904,67 @@ describe("a Service on a remote server", () => {
       }),
   );
 
+  test.provider(
+    "uploads a changed bundle once and proves it there, and nothing unchanged",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const first = yield* deploy(stack, remote());
+        // Unchanged: nothing planned, nothing sent.
+        expect(yield* actionOf(stack, remote())).toBe("noop");
+        let before = fake.writes().length;
+        expect(yield* deploy(stack, remote())).toEqual(first);
+        expect(writesSince(before)).toEqual([]);
+        // A new bundle: one upload, proven from the server's containers.
+        setVersion("b");
+        expect(yield* actionOf(stack, remote())).toBe("update");
+        before = fake.writes().length;
+        const count = fake.placements.length;
+        const changed = yield* deploy(stack, remote());
+        expect(writesSince(before)).toEqual(["upload"]);
+        expect(changed.bundleHash).not.toBe(first.bundleHash);
+        expect(changed.bundleHash).toBe(fake.running.get("app1")!.bundle);
+        expect(changed).toMatchObject({ applicationId: "app1", serverId: SERVER, nodeId: NODE });
+        expect(new Set(placedOn(count))).toEqual(new Set([`${SERVER}/${NODE}`]));
+      }),
+  );
+
+  test.provider(
+    "neither uploads nor reports success while the label check cannot read the server",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const first = yield* deploy(stack, remote());
+        // Each reading of the containers loses the server midway, as an SSH
+        // failure does: its empty answer is no proof of anything.
+        fake.state.duringObserve = () => {
+          fake.remote.up = false;
+        };
+        const reconnect = Effect.sync(() => {
+          fake.remote.up = true;
+        });
+        const before = fake.writes().length;
+        // The drift check of an unchanged deploy.
+        const unchanged = yield* Effect.flip(deploy(stack, remote())).pipe(
+          Effect.ensuring(reconnect),
+        );
+        expect(unchanged).toMatchObject({ _tag: "Dokploy.ServiceDriftUnverified" });
+        expect(writesSince(before)).toEqual([]);
+        // A changed bundle is not sent over what could not be checked.
+        setVersion("b");
+        const changed = yield* Effect.flip(deploy(stack, remote())).pipe(
+          Effect.ensuring(reconnect),
+        );
+        expect(changed).toMatchObject({ _tag: "Dokploy.ServiceDriftUnverified" });
+        expect(writesSince(before)).toEqual([]);
+        expect((yield* recorded(stack))!.attr.proof).toEqual((first as any).proof);
+        fake.state.duringObserve = undefined;
+        // Once the server answers, the change goes out once.
+        yield* deploy(stack, remote());
+        expect(writesSince(before)).toEqual(["upload"]);
+      }),
+  );
+
   test.provider("refuses an empty server id before anything is planned", (stack) =>
     Effect.gen(function* () {
       fresh();

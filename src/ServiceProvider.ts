@@ -198,13 +198,17 @@ export class ServiceDrifted extends Data.TaggedError("Dokploy.ServiceDrifted")<{
  */
 export class ServiceDriftUnverified extends Data.TaggedError("Dokploy.ServiceDriftUnverified")<{
   readonly applicationId: string;
-  readonly reason: Extract<DriftCoverage, { readonly _tag: "Unverified" }>["reason"];
+  readonly reason:
+    | Extract<DriftCoverage, { readonly _tag: "Unverified" }>["reason"]
+    | "service-unverifiable";
 }> {
   override get message() {
     const why =
       this.reason === "no-containers"
         ? "no container of it was running"
-        : "its containers kept changing while they were read";
+        : this.reason === "service-unverifiable"
+          ? "its Swarm service could be neither found nor shown absent, as when its server cannot be reached"
+          : "its containers could not be read as a whole: they kept changing, or their server could not be reached";
     return `Could not check what runs in Dokploy application ${this.applicationId}: ${why}, so whether another writer deployed to it is not known. Nothing was sent. A retry usually succeeds once its container runs again. If it stays down, change reuploadRevision in the declaration and deploy: that uploads the local code afresh.`;
   }
 }
@@ -381,8 +385,10 @@ const knownInputs = (news: ServiceInputs) => {
 
 /**
  * How what runs differs from the last proof, and the Swarm service read. A
- * reading with no running container to compare is never taken as clean:
- * it is read again for up to the settle window, then fails with
+ * reading with no running container to compare is never taken as clean,
+ * and a service that could be neither found nor shown absent, as on a
+ * server that cannot be reached, is never taken as gone: either is read
+ * again for up to the settle window, then fails with
  * {@link ServiceDriftUnverified}.
  */
 const observeDrift = Effect.fn(function* (
@@ -410,9 +416,16 @@ const observeDrift = Effect.fn(function* (
       { ...record.proof, applicationId },
       { rows, jobs, service, containers },
     );
-    if (drift.length > 0 || coverage._tag === "Verified") return { drift, service };
+    const unverifiable = resolved._tag === "Unverifiable";
+    if (!unverifiable && (drift.length > 0 || coverage._tag === "Verified")) {
+      return { drift, service };
+    }
     if ((yield* Clock.currentTimeMillis) >= deadline) {
-      return yield* new ServiceDriftUnverified({ applicationId, reason: coverage.reason });
+      return yield* new ServiceDriftUnverified({
+        applicationId,
+        reason:
+          unverifiable || coverage._tag === "Verified" ? "service-unverifiable" : coverage.reason,
+      });
     }
     yield* Effect.sleep("2 seconds");
   }
