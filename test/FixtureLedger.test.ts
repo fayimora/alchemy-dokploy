@@ -953,6 +953,31 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
       },
     );
 
+  it.live("waits, reading only, for the service of a row already gone to be shown gone", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      onServer(fake);
+      fake.state.rows.delete("app1");
+      // The listing names the service under an id that no longer inspects
+      // as it, as when it goes between the two reads.
+      const other = { ID: "mdkuso4hooxv", Name: "alchemy-test-other" };
+      fake.state.serverServices.set(SERVER, [other, { ID: "stale0000001", Name: APP_NAME }]);
+      let listings = 0;
+      fake.state.onRead = (procedure) => {
+        if (procedure === "swarm.getNodeApps" && ++listings === 2) {
+          fake.state.serverServices.set(SERVER, [other]);
+        }
+      };
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "service-1", target);
+      ledger.add({ applications: [{ ...listed, serverId: SERVER }] });
+      yield* run(fake, cleanLedgerFor(ledger.path, target, remote));
+      expect(fake.count("application.delete")).toBe(0);
+      expect(listings).toBeGreaterThan(2);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
   it.live("reads and removes a row on the remote test server there", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();
@@ -1916,6 +1941,29 @@ describe("the cleanup of a recorded certificate", () => {
       }),
   );
 
+  it.live("keeps one while an application whose routes may need it is not shown gone", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const local = certificate("cert-0", "alchemy-attempt", null);
+      fake.state.certificates = [local];
+      fake.state.rows.get("app1")!.environmentId = "e2";
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "service-1", target);
+      ledger.add({
+        applications: [listed],
+        certificates: [{ certificateId: "cert-0", certificatePath: "cert-0", serverId: null }],
+      });
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(ledger.path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", applicationId: "app1" });
+      expect(fake.state.certificates).toEqual([local]);
+      expect(fake.count("certificates.remove")).toBe(0);
+      fake.state.rows.get("app1")!.environmentId = "e1";
+      yield* run(fake, cleanLedgerFor(ledger.path, target));
+      expect(fake.state.certificates).toEqual([]);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
   it.live(
     "lets one go once the fixture's own delete was answered between two reads of its node",
     () =>
@@ -2405,6 +2453,25 @@ describe("the sweep of the test projects", () => {
       ];
       const plan = yield* run(fake, planSweep(projects, remote, { dir: sweepDir(), target }));
       expect([...plan.certificates]).toEqual(["cert-2", "cert-3"]);
+    }),
+  );
+
+  it.live("leaves a test certificate a fixture ledger records to that ledger's cleanup", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const journaled = certificate("cert-2", "alchemy-test-cert-b", SERVER);
+      fake.state.certificates = [journaled, certificate("cert-3", "alchemy-test-cert-c", null)];
+      const dir = sweepDir();
+      const ledger = createLedger(dir, "remote-certificate-1", target);
+      yield* Effect.promise(() =>
+        recordCertificateCreate(
+          ledger,
+          new Map([[SERVER, "node-1"]]),
+          new Response(JSON.stringify(journaled)),
+        ),
+      );
+      const plan = yield* run(fake, planSweep(projects, remote, { dir, target }));
+      expect([...plan.certificates]).toEqual(["cert-3"]);
     }),
   );
 

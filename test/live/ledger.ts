@@ -805,6 +805,22 @@ export const composeCreateRecords = (dir: string, target: LedgerTarget) =>
  * ledger that cannot be read is left to {@link cleanLedgersIn}, which
  * fails on it.
  */
+/**
+ * The id of every certificate a fixture ledger of `target` in `dir`
+ * records. Each is removed by its ledger's cleanup, which checks where it
+ * runs and that nothing it serves is left, and by nothing else.
+ */
+export const recordedCertificateIds = (dir: string, target: LedgerTarget) =>
+  Effect.gen(function* () {
+    const ids = new Set<string>();
+    for (const path of ledgerPaths(dir)) {
+      const ledger = yield* Effect.option(readLedger(path));
+      if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
+      for (const entry of ledger.value.certificates) ids.add(entry.certificateId);
+    }
+    return ids;
+  });
+
 export const recordedPlacements = (dir: string, target: LedgerTarget) =>
   Effect.gen(function* () {
     const recorded = new Map<string, RecordedRow>();
@@ -1185,6 +1201,22 @@ const stillTheFixtures = (path: string, entry: LedgerApplication, placement: Doc
       ),
     );
     if (resolved._tag === "Unverifiable") {
+      // With the row gone, its service may be shutting down, or go
+      // between the listing and its inspect: wait, reading only, for it
+      // to be shown gone. One another workload owns still fails at once.
+      if (live === undefined) {
+        const gone = yield* serviceGone(entry, placement).pipe(
+          Effect.as(true),
+          Effect.catchTag("Dokploy.ServiceOwnershipUnclear", () =>
+            refuse("has a Swarm service of its name that another workload owns"),
+          ),
+          Effect.catchIf(
+            (error) => !(error instanceof LedgerCleanupRefused),
+            () => Effect.succeed(false),
+          ),
+        );
+        if (gone) return false;
+      }
       return yield* refuse("has a Swarm service that could not be shown to be its own");
     }
     return live !== undefined;
@@ -2614,7 +2646,9 @@ const databasePlacement = (entry: LedgerDatabase, remote: RemoteLookup) =>
  * each application as {@link removeListed} does, then each database and
  * its volume as {@link removeListedDatabase} does, then each Compose as
  * {@link removeListedCompose} does, then the images as
- * {@link removeImages} does. A step that fails does not stop the others.
+ * {@link removeImages} does. A step that fails does not stop the others,
+ * except that the certificates, as {@link removeListedCertificate} removes
+ * them, go only once every workload step succeeded.
  * Each entry is read and removed where its recorded `serverId` says it
  * runs, and each image where its bundle was built, as {@link placementOf}
  * decides with `remote`. The file goes only once every step succeeded;
@@ -2641,7 +2675,7 @@ export const cleanLedgerFor = (
       ledger.discovery !== true && sweptLedger(path, ledger)
         ? (yield* composeCreateRecords(dirname(path), target)).records
         : undefined;
-    const results = [
+    const workloads = [
       ...(yield* Effect.forEach(ledger.applications, (entry) =>
         Effect.result(
           Effect.flatMap(
@@ -2695,13 +2729,16 @@ export const cleanLedgerFor = (
           Effect.flatMap(placement, (placed) => removeListedCompose(path, entry, placed, owned)),
         );
       })),
-      // Last, once the domains that route their hosts went with the
-      // applications and Composes.
-      ...(yield* Effect.forEach(ledger.certificates, (entry) =>
-        Effect.result(removeListedCertificate(path, entry, remote)),
-      )),
     ];
-    const failures = results.flatMap((result) =>
+    // Last, once the domains that route their hosts went with the
+    // applications and Composes. While one of those is not shown gone,
+    // its routes may still need the certificates, which stay.
+    const certificates = workloads.every((result) => result._tag === "Success")
+      ? yield* Effect.forEach(ledger.certificates, (entry) =>
+          Effect.result(removeListedCertificate(path, entry, remote)),
+        )
+      : [];
+    const failures = [...workloads, ...certificates].flatMap((result) =>
       result._tag === "Failure" ? [result.failure] : [],
     );
     if (failures.length === 1 && failures[0] instanceof LedgerCleanupRefused) {

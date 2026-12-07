@@ -19,6 +19,7 @@ import {
   type LedgerDatabase,
   type LedgerTarget,
   placementOf,
+  recordedCertificateIds,
   recordedPlacements,
   removeApplication,
   removeSweptCompose,
@@ -356,8 +357,12 @@ export const planSweep = (
     // Only what the removal would select now, with the same routed hosts
     // excluded. A certificate that becomes free once the test projects'
     // routes are gone is not in the plan, so the next sweep checks it first.
+    // One a fixture ledger records is left to that ledger's cleanup.
     const hosts = yield* servedHosts();
-    const certificates = (yield* served()).filter((row) => isTestCertificate(row, hosts));
+    const journaled = yield* recordedCertificateIds(ledgers.dir, ledgers.target);
+    const certificates = (yield* served()).filter(
+      (row) => isTestCertificate(row, hosts) && !journaled.has(row.certificateId),
+    );
     yield* Effect.forEach(certificates, (row) =>
       placementOf(`certificate ${row.name} (${row.certificateId})`, row.serverId, remote),
     );
