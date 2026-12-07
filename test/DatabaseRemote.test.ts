@@ -834,6 +834,44 @@ const dataSafetyTests = (suite: RemoteHarness) => {
       }),
     );
 
+    // The task list for the baseline is read only after the found service
+    // is recorded, so a failed task list cannot keep the mark.
+    test.provider(
+      "records a service found right before the send of a first deploy whose task list then fails",
+      (stack) =>
+        Effect.gen(function* () {
+          for (const serverId of [SERVER, undefined]) {
+            fresh();
+            const procedure = `${engine}.deploy`;
+            once(
+              `${engine}.update`,
+              (body, _url, real) => {
+                const answer = real();
+                fake.deploy(fake.rows.get(body[idField])!);
+                once("docker.getServiceContainersByAppName", () =>
+                  forbidden("docker.getServiceContainersByAppName"),
+                );
+                return answer;
+              },
+              (body) => body.rollbackConfigSwarm !== undefined,
+            );
+            const declaration = declare({ serverId });
+            yield* Effect.flip(timed(stack.deploy(declaration)));
+            expect(fake.count(procedure)).toBe(0);
+            expect((yield* recorded(stack))!.attr.neverDeployed).toBeUndefined();
+            // The Docker data is restored to before the service.
+            const row = [...fake.rows.values()][0]!;
+            fake.services.delete(row.appName);
+            fake.volumesAt(serverId ?? null).delete(`${row.appName}-data`);
+            expect(yield* Effect.flip(timed(stack.deploy(declaration)))).toMatchObject({
+              _tag: "Dokploy.DatabaseVolumeMissing",
+            });
+            expect(fake.count(procedure)).toBe(0);
+            yield* timed(stack.destroy());
+          }
+        }),
+    );
+
     // On the Dokploy host, empty reads by name show no service only for a
     // database never deployed; whether the refused send made one needs the
     // listing of every service.

@@ -591,10 +591,7 @@ export const databaseRollout = <
       serviceId,
       neverDeployed,
     });
-    const [resolved, listed] = yield* Effect.all([
-      reads.service(query(input.serviceId, input.neverDeployed === true)),
-      reads.tasks(appName),
-    ]);
+    const resolved = yield* reads.service(query(input.serviceId, input.neverDeployed === true));
     if (resolved._tag === "Unverifiable") {
       return yield* new ServiceUnverifiable({
         applicationId: databaseId,
@@ -610,6 +607,7 @@ export const databaseRollout = <
     if (refusal !== undefined) {
       return yield* new DatabaseServiceUnsupported({ engine, databaseId, reason: refusal });
     }
+    const listed = yield* reads.tasks(appName);
     const baseline: DatabaseBaseline = {
       forceUpdate: service?.forceUpdate ?? -1,
       ...(service === undefined ? {} : { serviceId: service.id }),
