@@ -1648,9 +1648,20 @@ describe("Network on a remote server, its checks", () => {
         expect(fake.dockerOf(from ?? null).has(name)).toBe(true);
         expect(fake.dockerOf(to ?? null).has(name)).toBe(false);
         // A name set in the props is never taken over by name: destroy
-        // forgets the create and leaves the network it made.
+        // leaves the network the create made. On a server it keeps the
+        // create's record while that network is there.
+        if (from !== undefined) {
+          expect(yield* destroyFailure(stack)).toMatchObject({
+            _tag: "Dokploy.NetworkRemovalUnconfirmed",
+            reason: "present",
+            lostCreate: true,
+          });
+          expect(fake.dockerOf(from).has(name)).toBe(true);
+          fake.rows.clear();
+          fake.dockerOf(from).delete(name);
+        }
         yield* stack.destroy();
-        expect(fake.dockerOf(from ?? null).has(name)).toBe(true);
+        expect(fake.dockerOf(from ?? null).has(name)).toBe(from === undefined);
         expect(yield* recorded(stack)).toBeUndefined();
       }
     }),
@@ -1671,6 +1682,68 @@ describe("Network on a remote server, its checks", () => {
         reason: "node-changed",
       });
       expect(fake.bodies("network.create")).toHaveLength(1);
+    }),
+  );
+
+  test.provider("keeps a lost create of a set name until its server shows the name gone", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const name = "alchemy-test-fixed-lost";
+      once("network.create", appliedThenLost);
+      yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+      expect((yield* recorded(stack))!.attr).toMatchObject({
+        name,
+        serverId: SERVER,
+        nodeId: "node-1",
+      });
+      const present = yield* destroyFailure(stack);
+      expect(present).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        networkName: name,
+        serverId: SERVER,
+        reason: "present",
+        lostCreate: true,
+      });
+      expect(present.message).toContain("alchemy state rm <stack>/<stage>/<resource>");
+      // Unregistering the server drops its rows and leaves its Docker networks.
+      fake.servers.delete(SERVER);
+      fake.rows.delete("net1");
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.NetworkRemovalUnconfirmed",
+        reason: "server-gone",
+        lostCreate: true,
+      });
+      expect((yield* recorded(stack))!.attr).toMatchObject({ name, serverId: SERVER });
+      expect(fake.dockerOf(SERVER).get(name)?.Id).toBe("docker1");
+      expect(fake.writes()).toEqual([`network.create ${name}`]);
+      // Back, and the network removed by hand, it is shown gone.
+      fake.addServer(SERVER);
+      fake.dockerOf(SERVER).delete(name);
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider("forgets a lost create of a set name that made nothing on its server", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const name = "alchemy-test-fixed-lost";
+      once("network.create", () => lost);
+      yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+      expect(fake.writes()).toEqual([`network.create ${name}`]);
+      // A first create Docker refused made nothing, and reads nothing.
+      fake.foreign(name, SERVER);
+      const refused = yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+      expect(refused).toMatchObject({ _tag: "Dokploy.NetworkNameTaken" });
+      const sent = fake.sent.length;
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+      expect(fake.sent.slice(sent).map((call) => call.procedure)).toEqual([]);
+      expect(fake.dockerOf(SERVER).has(name)).toBe(true);
     }),
   );
 

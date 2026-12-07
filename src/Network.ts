@@ -308,6 +308,11 @@ export class NetworkReadUnframed extends Data.TaggedError("Dokploy.NetworkReadUn
  * missing row shows only that the row is gone. Nothing was changed, and
  * state keeps the network.
  *
+ * With `lostCreate`, the answer to the create of a name set in the props
+ * was lost, so state has no row to remove it by, and a network of that
+ * name is never taken as this resource's: state keeps the create's record
+ * until Docker on the server shows no network by the name.
+ *
  * - `present`: the server's Docker has a network by the name.
  * - `unproven`: the server's networks could not be listed between two
  *   reads of the recorded node, or the server cannot be read at all:
@@ -321,6 +326,8 @@ export class NetworkRemovalUnconfirmed extends Data.TaggedError(
   readonly serverId: string;
   readonly nodeId: string | undefined;
   readonly reason: "present" | "unproven" | "server-gone";
+  /** The create's answer was lost, so state records no row or Docker id for it. */
+  readonly lostCreate?: true;
 }> {
   override get message() {
     const node = this.nodeId === undefined ? "" : ` (Swarm node ${this.nodeId})`;
@@ -329,7 +336,11 @@ export class NetworkRemovalUnconfirmed extends Data.TaggedError(
       unproven: `the Docker networks of server ${this.serverId}${node} could not be listed between two reads of that node, or Dokploy cannot use the server now, as while it marks it inactive`,
       "server-gone": `Dokploy has no server ${this.serverId} any more, as after the server was removed, so its Docker cannot be read`,
     }[this.reason];
-    return `Dokploy has no row for network ${this.networkName}, but its Docker network is not shown gone: ${why}. Nothing was changed, and state keeps the network. Removing a server in Dokploy drops its network rows and leaves its Docker networks. If the machine is still there, remove the network on it by hand once its id is the one state records, never by name alone, then run the deploy or destroy again. If the machine is gone for good, as a last resort, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this network, where <resource> is its path as \`alchemy state ls <stack>/<stage>\` lists it; it changes state only and proves nothing was cleaned up.`;
+    const lastResort = `as a last resort, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this network, where <resource> is its path as \`alchemy state ls <stack>/<stage>\` lists it; it changes state only and proves nothing was cleaned up.`;
+    if (this.lostCreate === true) {
+      return `The answer to the create of network ${this.networkName} on server ${this.serverId} was lost, so state records no Dokploy row or Docker id for it, and Docker there is not shown to have no network by the name: ${why}. Nothing was changed, and state keeps the create's record. The props set the name, which anyone may use, so no network is taken or removed by it. Check whether the network by that name on the server is this resource's. If it is, remove it in Dokploy, then run the destroy again. If it is not, or the machine is gone for good, ${lastResort}`;
+    }
+    return `Dokploy has no row for network ${this.networkName}, but its Docker network is not shown gone: ${why}. Nothing was changed, and state keeps the network. Removing a server in Dokploy drops its network rows and leaves its Docker networks. If the machine is still there, remove the network on it by hand once its id is the one state records, never by name alone, then run the deploy or destroy again. If the machine is gone for good, ${lastResort}`;
   }
 }
 
@@ -557,11 +568,17 @@ const inspectOn = (row: NetworkApi.NetworkRow, placement: DockerApi.Placement) =
  * server, so on a server a missing row shows only that the row is gone.
  * On the Dokploy server, Dokploy's own listing of rows is the proof.
  */
-const showGone = Effect.fn(function* (name: string, where: Where) {
+const showGone = Effect.fn(function* (name: string, where: Where, lostCreate = false) {
   const { serverId, nodeId } = where;
   if (serverId === undefined) return;
   const unconfirmed = (reason: NetworkRemovalUnconfirmed["reason"]) =>
-    new NetworkRemovalUnconfirmed({ networkName: name, serverId, nodeId, reason });
+    new NetworkRemovalUnconfirmed({
+      networkName: name,
+      serverId,
+      nodeId,
+      reason,
+      ...(lostCreate ? { lostCreate } : {}),
+    });
   const placement = yield* serverPlacement(serverId, nodeId).pipe(
     Effect.catchTags({
       "Dokploy.ServerNotFound": () => Effect.fail(unconfirmed("server-gone")),
@@ -1036,7 +1053,20 @@ export const NetworkProvider = () =>
       const recorded = output as Recorded;
       yield* target.bind(recorded.target);
       const current = isPending(recorded) ? yield* recoverOrClear(recorded) : recorded;
-      if (current === undefined) return;
+      if (current === undefined) {
+        // A lost create of a name set in the props has no row to remove it
+        // by, and is never taken by its name. On a server its record stays
+        // until Docker there shows no network by the name.
+        if (
+          isPending(recorded) &&
+          recorded.refused !== true &&
+          !recorded.generatedName &&
+          recorded.rowId === undefined
+        ) {
+          yield* showGone(recorded.name, recorded, true);
+        }
+        return;
+      }
       const row = yield* findRow(current.networkId);
       // On a server, the row alone shows nothing about Docker's network.
       if (row === undefined) return yield* showGone(current.name, current);
