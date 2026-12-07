@@ -1200,8 +1200,9 @@ describe("Backup of a database on a remote server", () => {
             expect(backup).toMatchObject({ serverId: "srv1", nodeId: "node-remote" });
             expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
             expect(fake.bodies("backup.create")[0]).not.toHaveProperty("serverId");
-            // Read at admission, and again right before the write that enables the job.
-            expect(nodeReads()).toEqual(["srv1", "srv1"]);
+            // Read at admission, and again right before the create and the
+            // write that enables the job.
+            expect(nodeReads()).toEqual(["srv1", "srv1", "srv1"]);
             expect((yield* stack.plan(declared())).resources.Nightly?.action).toBe("noop");
             const run = yield* act(runBackup(backup));
             expect(run.deploymentId).toEqual(expect.any(String));
@@ -1457,13 +1458,89 @@ describe("Backup of a database on a remote server", () => {
         moveTo("postgres", "pg1", "srv2");
         return reply;
       });
-      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
         _tag: "Dokploy.BackupDatabaseMoved",
         recorded: "srv1",
         live: "srv2",
+        written: true,
       });
+      // The write was sent, so the message does not say otherwise.
+      expect(error.message).not.toContain("nothing was written");
+      expect(error.message).toContain("enabled: false");
     }),
   );
+
+  describe("a transfer during the organization's backup inventory", () => {
+    /** Move `pg1` to `srv2` while the organization's projects are read, once `when` holds. */
+    const moveDuringInventory = (when: () => boolean = () => true) => {
+      fake.addServer("srv2");
+      fake.intercepts["project.all"] = (_body, _url, real) => {
+        if (when()) moveTo("postgres", "pg1", "srv2");
+        return real();
+      };
+    };
+    const moved = {
+      _tag: "Dokploy.BackupDatabaseMoved",
+      databaseId: "pg1",
+      recorded: "srv1",
+      live: "srv2",
+    };
+
+    for (const action of ["runBackup", "listBackupFiles"] as const) {
+      test.provider(`refuses ${action}, and sends nothing to the new server`, (stack) =>
+        Effect.gen(function* () {
+          onServer("postgres", "pg1");
+          const backup = yield* stack.deploy(declare({ enabled: false }));
+          moveDuringInventory();
+          const run =
+            action === "runBackup"
+              ? Effect.asVoid(runBackup(backup))
+              : Effect.asVoid(listBackupFiles(backup));
+          expect(yield* Effect.flip(act(run))).toMatchObject(moved);
+          delete fake.intercepts["project.all"];
+          expect(fake.ranOn).toEqual([]);
+        }),
+      );
+    }
+
+    test.provider("refuses the write that enables the job", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        moveDuringInventory(() => fake.count("backup.create") > 0);
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject(moved);
+        delete fake.intercepts["project.all"];
+        expect(fake.writes()).toEqual(["backup.create"]);
+        expect(fake.jobs.size).toBe(0);
+      }),
+    );
+
+    test.provider("sends no create, even of a disabled backup", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        moveDuringInventory();
+        expect(yield* Effect.flip(stack.deploy(declare({ enabled: false })))).toMatchObject(moved);
+        delete fake.intercepts["project.all"];
+        expect(fake.writes()).toEqual([]);
+        // Nothing was sent, and state holds only the attempt, with the
+        // recorded server.
+        expect((yield* recorded(stack))?.attr).toMatchObject({ serverId: "srv1" });
+        expect((yield* recorded(stack))?.attr.backupId).toBeUndefined();
+      }),
+    );
+
+    test.provider("still lets a deploy turn the job off", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        yield* stack.deploy(declare());
+        moveDuringInventory();
+        yield* stack.deploy(declare({ enabled: false }));
+        delete fake.intercepts["project.all"];
+        expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+        expect(fake.jobs.size).toBe(0);
+      }),
+    );
+  });
 
   test.provider("reads the node again right before a manual run", (stack) =>
     Effect.gen(function* () {

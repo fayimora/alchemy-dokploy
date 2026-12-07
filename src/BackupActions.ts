@@ -63,8 +63,28 @@ export interface BackupRun {
  */
 const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
   yield* (yield* Target).bind(backup.target);
+  const live = yield* BackupApi.one(backup.backupId);
+  const engine = yield* checkRow(live, backup);
+  const destination = yield* DestinationApi.one(live.destinationId);
+  yield* checkDestination(destination, BackupUnsupported);
+  const appName = live[engine]?.appName ?? backup.databaseAppName;
+  yield* checkFolder(
+    storageOf(destination),
+    appName,
+    live.prefix,
+    backup.backupId,
+    BackupFolderAtRisk,
+  );
+  return engine;
+});
+
+/**
+ * Fail unless `live` holds the exact marker, dumps the same database, by
+ * id and by name, where the attributes record it, to the same destination
+ * and folder, and keeps every file.
+ */
+const checkRow = Effect.fn(function* (live: BackupApi.BackupRow, backup: BackupAttributes) {
   const { backupId, markerValue } = backup;
-  const live = yield* BackupApi.one(backupId);
   if (!isCompactMarkerOf(markerValue, backupId) || live.customName !== markerValue) {
     return yield* new BackupOwnershipChanged({ backupId, reason: "marker" });
   }
@@ -86,11 +106,19 @@ const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
   if (live.keepLatestCount !== null) {
     return yield* new BackupUnsupported({ reason: "retention", id: backupId });
   }
-  const destination = yield* DestinationApi.one(live.destinationId);
-  yield* checkDestination(destination, BackupUnsupported);
-  const appName = live[engine]?.appName ?? backup.databaseAppName;
-  yield* checkFolder(storageOf(destination), appName, live.prefix, backupId, BackupFolderAtRisk);
   return engine;
+});
+
+/**
+ * Right before a request that sends the destination's keys to where the
+ * database runs, once every other read is done: the server's node, then
+ * the backup row read again and held to {@link checkRow}. The folder
+ * check reads the database again but not where it runs, so a transfer
+ * during it shows only here.
+ */
+const authorize = Effect.fn(function* (backup: BackupAttributes) {
+  yield* checkNode(backup);
+  yield* checkRow(yield* BackupApi.one(backup.backupId), backup);
 });
 
 /**
@@ -111,9 +139,7 @@ export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: Backu
   const { backupId } = backup;
   const runs = DeploymentApi.allByType("backup", backupId);
   const before = new Set((yield* runs).map((row) => row.deploymentId));
-  // The server's node, right before the run that sends the destination's
-  // keys there.
-  yield* checkNode(backup);
+  yield* authorize(backup);
   const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
   const refused = Result.isFailure(sent) ? sent.failure : undefined;
   if (refused !== undefined && refused._tag !== "Dokploy.BackupRunFailed") {
@@ -139,6 +165,6 @@ export const listBackupFiles = Effect.fn("Dokploy.listBackupFiles")(function* (
   backup: BackupAttributes,
 ) {
   yield* checkBackup(backup);
-  yield* checkNode(backup);
+  yield* authorize(backup);
   return yield* BackupApi.filesOf(backup.backupId);
 });
