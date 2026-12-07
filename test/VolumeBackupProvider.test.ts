@@ -1038,6 +1038,16 @@ describe("VolumeBackup drift repair", () => {
     }),
   );
 
+  test.provider("reads no Swarm node for a disabled one on a server", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare({ enabled: false }));
+      const nodes = fake.count("cluster.getNodes");
+      expect((yield* repair(stack)).resources.Uploads).toMatchObject({ action: "unchanged" });
+      expect(fake.count("cluster.getNodes")).toBe(nodes);
+    }),
+  );
+
   test.provider("creates nothing it cannot record, so a deploy makes one volume backup", (stack) =>
     Effect.gen(function* () {
       reset();
