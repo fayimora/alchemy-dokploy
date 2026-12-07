@@ -1492,6 +1492,77 @@ describe("Backup of a database on a remote server", () => {
       }),
   );
 
+  describe("drift detection of an enabled backup", () => {
+    const drift = (stack: ScratchStack) =>
+      Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
+        Effect.provide(stack.state),
+        Effect.provide(layer()),
+        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+        Effect.provideService(Stage, stack.stage),
+        inPlan,
+      );
+    const pinned = { serverId: "srv1", nodeId: "node-remote" };
+
+    for (const [title, change, failure] of [
+      [
+        "whose database moved",
+        () => {
+          fake.addServer("srv2");
+          moveTo("postgres", "pg1", "srv2");
+        },
+        { _tag: "Dokploy.BackupDatabaseMoved", recorded: "srv1", live: "srv2" },
+      ],
+      [
+        "whose server now runs another node",
+        () => {
+          fake.servers.get("srv1")!.nodes = ["node-other"];
+        },
+        nodeChanged,
+      ],
+      [
+        "whose server cannot be reached",
+        () => {
+          fake.servers.get("srv1")!.up = false;
+        },
+        { _tag: "Dokploy.RequestFailed" },
+      ],
+    ] as const) {
+      test.provider(`reports a backup ${title}, and keeps its server and node`, (stack) =>
+        Effect.gen(function* () {
+          onServer("postgres", "pg1");
+          yield* stack.deploy(declare());
+          change();
+          const before = fake.writes();
+          const error = yield* Effect.flip(drift(stack).pipe(Dokploy.Retry.none));
+          expect(error).toMatchObject({ _tag: "DriftResourceError", operation: "read" });
+          const cause = (error as { readonly cause: unknown }).cause;
+          expect(Cause.isCause(cause) ? Cause.squash(cause) : cause).toMatchObject(failure);
+          expect(fake.writes()).toEqual(before);
+          expect((yield* recorded(stack))?.attr).toMatchObject(pinned);
+        }),
+      );
+    }
+
+    test.provider("reports a backup that stays where it was made as unchanged", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        yield* stack.deploy(declare());
+        const result = yield* drift(stack);
+        expect(result.resources.Nightly).toMatchObject({ action: "unchanged", attr: pinned });
+      }),
+    );
+
+    test.provider("reads no Swarm node for a backup on the Dokploy server", (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        const result = yield* drift(stack);
+        expect(result.resources.Nightly).toMatchObject({ action: "unchanged" });
+        expect(fake.asked).toEqual([]);
+      }),
+    );
+  });
+
   describe("an empty file listing", () => {
     const sent = () => fake.ranOn.map((ran) => `${ran.procedure}@${ran.serverId}`);
 

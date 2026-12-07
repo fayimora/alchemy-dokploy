@@ -1086,7 +1086,22 @@ export const BackupProvider = () =>
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         if (recorded.backupId === undefined) return output;
-        return (yield* backupExists(recorded)) ? recorded : undefined;
+        if (!(yield* backupExists(recorded))) return undefined;
+        // Drift detection compares this answer with state, and would report
+        // a job left running on a moved database, or on a server whose
+        // address now reaches another machine, as unchanged. So an enabled
+        // job must still run where state records it: a mismatch, or a read
+        // that fails, fails the read, and state keeps its server and node.
+        // Only a backup on a server reads the node; a deploy with
+        // `enabled: false` and destroy do not come here.
+        if (recorded.enabled) {
+          const live = yield* findBackup(recorded.backupId);
+          if (live !== undefined) {
+            yield* checkPlacement(live, recorded);
+            yield* checkNode(recorded);
+          }
+        }
+        return recorded;
       }
       const backupId = (olds as { readonly backupId?: unknown } | undefined)?.backupId;
       if (backupId !== undefined) {
