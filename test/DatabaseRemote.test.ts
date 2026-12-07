@@ -809,6 +809,31 @@ const dataSafetyTests = (suite: RemoteHarness) => {
         }),
     );
 
+    // A read that finds the service reports a database that was deployed.
+    test.provider("reports no first deploy due for a database whose service is found", (stack) =>
+      Effect.gen(function* () {
+        for (const serverId of [SERVER, undefined]) {
+          fresh();
+          const procedure = `${engine}.deploy`;
+          once(procedure, () => forbidden(procedure));
+          yield* Effect.flip(timed(stack.deploy(declare({ serverId }))));
+          const saved = (yield* recorded(stack))!.attr;
+          expect(saved.neverDeployed).toBe(true);
+          fake.deploy([...fake.rows.values()][0]!);
+          const read = yield* suite.provider.read({
+            id: "Db",
+            fqn: "Db",
+            instanceId: "instance",
+            olds: suite.props({ serverId }),
+            output: saved,
+          });
+          expect(read.serviceId).toBeTruthy();
+          expect(read.neverDeployed).toBeUndefined();
+          yield* timed(stack.destroy());
+        }
+      }),
+    );
+
     // On the Dokploy host, empty reads by name show no service only for a
     // database never deployed; whether the refused send made one needs the
     // listing of every service.

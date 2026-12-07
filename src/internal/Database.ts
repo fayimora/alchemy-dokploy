@@ -2023,9 +2023,14 @@ export const databaseProvider = <E extends Engine, Id extends string, P extends 
         // row stores. The service id is the one Docker reports
         // now: none for a service shown absent, and the new one for a
         // service made again, as by a deploy whose answer was lost. A
-        // deploy still due stays due.
+        // deploy still due stays due. A service found ends the first
+        // deploy for good, as in the reconcile.
         return {
-          ...toAttributes(engine, live, { ...bookkeeping(output), serviceId: service?.id }),
+          ...toAttributes(engine, live, {
+            ...bookkeeping(output),
+            serviceId: service?.id,
+            ...(service === undefined ? {} : { neverDeployed: undefined }),
+          }),
           externalPort: port,
         };
       }
