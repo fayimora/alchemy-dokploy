@@ -2160,7 +2160,7 @@ export const ComposeProvider = () =>
       // The file joins networks on the Compose's own server only.
       yield* checkNetworkServers(
         `Compose ${fqn}`,
-        networkReferences(desired.model, news.env),
+        networkReferences(desired.model),
         news.serverId ?? null,
       );
       const owner = yield* currentOwner(fqn);
