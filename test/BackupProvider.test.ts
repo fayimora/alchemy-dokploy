@@ -1146,11 +1146,15 @@ describe("Backup of a database on a remote server", () => {
     else fake.others.get(id)!.serverId = serverId;
   };
 
-  /** A fresh instance whose database `id` of `engine` runs on server `srv1`, node `node-remote`. */
+  /**
+   * A fresh instance whose database `id` of `engine` runs on server
+   * `srv1`, node `node-remote`, with its Swarm service there.
+   */
   const onServer = (engine: Engine, id: string) => {
     reset();
     fake.addServer("srv1");
     moveTo(engine, id, "srv1");
+    fake.addService(engine, id);
   };
 
   /** The servers `cluster.getNodes` was asked about, in order. */
@@ -1331,6 +1335,41 @@ describe("Backup of a database on a remote server", () => {
       });
       expect(fake.writes()).toEqual([]);
     }),
+  );
+
+  test.provider(
+    "records no node on which the database's own service is not found, and sends nothing",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        // The registration reaches a replacement machine, and the panel row
+        // still names the server.
+        fake.addServer("srv1", { nodes: ["replacement"] });
+        moveTo("postgres", "pg1", "srv1");
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+          _tag: "Dokploy.BackupDatabaseUnplaced",
+          databaseId: "pg1",
+          serverId: "srv1",
+        });
+        expect(fake.writes()).toEqual([]);
+        expect(fake.ranOn).toEqual([]);
+        expect((yield* recorded(stack))?.attr).toBeUndefined();
+        // A service of the name that carries another id is not the database's.
+        fake.addService("postgres", "pg1");
+        const labels = fake.pg.services.get("pg1-x1y2z3")!.inspect.Spec.TaskTemplate.ContainerSpec
+          .Labels as Record<string, string>;
+        labels["dokploy.application.id"] = "pg-other";
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+          _tag: "Dokploy.ServiceOwnershipUnclear",
+        });
+        expect(fake.writes()).toEqual([]);
+        // Once the database's own service runs there, the node is recorded.
+        labels["dokploy.application.id"] = "pg1";
+        expect(yield* stack.deploy(declare())).toMatchObject({
+          serverId: "srv1",
+          nodeId: "replacement",
+        });
+      }),
   );
 
   test.provider("turns a job off, and destroys it, while the server cannot be reached", (stack) =>

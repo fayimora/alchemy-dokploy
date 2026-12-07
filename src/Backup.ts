@@ -9,6 +9,7 @@ import { Data, Effect, Result } from "effect";
 import * as BackupApi from "./api/backup.ts";
 import * as DatabaseApi from "./api/database.ts";
 import * as DestinationApi from "./api/destination.ts";
+import * as DockerApi from "./api/docker.ts";
 import * as ProjectApi from "./api/project.ts";
 import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
 import { storageOf, type Storage } from "./internal/BackupFolder.ts";
@@ -287,6 +288,22 @@ export class BackupDatabaseMoved extends Data.TaggedError("Dokploy.BackupDatabas
 }> {
   override get message() {
     return `Dokploy database ${this.databaseId} now runs on ${placeName(this.live)}, not on ${placeName(this.recorded)} where its backup was made, so nothing was written or run: the dump and the upload would run there, and the destination may not be reachable, or may reach another store, from there. A backup there can still be disabled or destroyed. To back it up where it runs now, remove the backup from the stack, deploy, and declare it again.`;
+  }
+}
+
+/**
+ * The first backup of a database on a server, or the first since its
+ * server was recorded, found no Swarm service of that database, carrying
+ * its id, on the node the server's address reaches now. That node is not
+ * shown to be the database's, so it was not recorded, and nothing was
+ * written or run: the job would send the destination's keys there.
+ */
+export class BackupDatabaseUnplaced extends Data.TaggedError("Dokploy.BackupDatabaseUnplaced")<{
+  readonly databaseId: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Dokploy database ${this.databaseId} names server ${this.serverId}, but no Swarm service of that database was found on the node the server's address reaches now, so that node is not shown to be the database's, and nothing was written or run. Deploy the database, or check that the server still is the machine it runs on, then run again.`;
   }
 }
 
@@ -664,7 +681,8 @@ export const checkNode = (recorded: RecordedPlace) =>
  * Fail unless the target is self-hosted, the database holds the ownership
  * marker of an Alchemy stack, any stack, for its own id, runs where
  * `recorded` says, or anywhere for a new backup, on a server that can take
- * workloads and runs the recorded node, and the destination passes
+ * workloads and runs the recorded node, or, with no node recorded yet,
+ * runs the database's own Swarm service, and the destination passes
  * {@link checkDestination}. `disabling` an existing backup admits a
  * database that moved, and skips the server's node: a disabled job runs
  * nothing there.
@@ -701,7 +719,22 @@ const admit = Effect.fn(function* (
   const destination = yield* DestinationApi.one(desired.destinationId);
   yield* checkDestination(destination, BackupUnsupported);
   let nodeId = recorded?.nodeId;
-  if (serverId !== null && !disabling) nodeId = (yield* serverPlacement(serverId, nodeId)).nodeId;
+  if (serverId !== null && !disabling) {
+    const placement = yield* serverPlacement(serverId, nodeId);
+    // The node is recorded only once the database's own service is found
+    // on it: the panel row alone does not show that the address the
+    // registration reaches now is still the database's machine.
+    if (nodeId === undefined) {
+      const found = yield* DockerApi.resolveService(
+        { applicationId: id, appName: row.appName, workload: engine, neverDeployed: false },
+        placement,
+      );
+      if (found._tag !== "Found") {
+        return yield* new BackupDatabaseUnplaced({ databaseId: id, serverId });
+      }
+    }
+    nodeId = placement.nodeId;
+  }
   return {
     databaseAppName: row.appName,
     databaseName,

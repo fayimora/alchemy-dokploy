@@ -473,6 +473,17 @@ export const fakeBackup = () => {
     }
   };
 
+  /**
+   * Deploy the Swarm service of database `id` of `engine` where its row
+   * says it runs, labelled with its id as Dokploy labels it. The service
+   * is a Postgres one whatever the engine: a backup reads only its name and
+   * its label.
+   */
+  const addService = (engine: BackupEngine, id: string) => {
+    const { appName, serverId } = database(engine, id)!;
+    pg.deploy(pgRow({ postgresId: id, appName, serverId, databasePassword: CANARY }));
+  };
+
   /** A backup made in the dashboard, on database `id` of `engine`. */
   const addBackup = (backupId: string, engine: BackupEngine, id: string, change = {}) => {
     backups.set(backupId, {
@@ -529,6 +540,7 @@ export const fakeBackup = () => {
     writes,
     addDestination,
     addDatabase,
+    addService,
     addBackup,
     reset,
   };

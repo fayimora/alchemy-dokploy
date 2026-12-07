@@ -283,6 +283,7 @@ export {
   Backup,
   BackupCreateUnconfirmed,
   BackupDatabaseMoved,
+  BackupDatabaseUnplaced,
   BackupDeleteUnconfirmed,
   BackupFolderAtRisk,
   BackupInvalidProps,
