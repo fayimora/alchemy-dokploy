@@ -24,7 +24,9 @@ import { remoteMinio, type RemoteMinioKeys } from "./minio.ts";
 
 const { test } = liveTest();
 
-const LIVE_TIMEOUT = { timeout: 900_000 };
+// The run to a closed port can take `runBackup`'s whole ten minutes, and
+// its listing the client's five.
+const LIVE_TIMEOUT = { timeout: 1_500_000 };
 
 /** A loopback port on the remote server nothing listens on. */
 const CLOSED_PORT = 9;
@@ -153,7 +155,10 @@ test.provider(
             });
 
             // Nothing listens on this port of the server's loopback: the run
-            // fails there and is reported as failed, never as a success.
+            // fails there and is reported as failed, never as a success. rclone
+            // retries long enough that the request can end first; the job is
+            // disabled, so its one new run row is the run's, and its `error`
+            // is the result.
             const closed = yield* createDestination(
               "closed-destination",
               minio,
