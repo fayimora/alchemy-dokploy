@@ -13,7 +13,10 @@ export { lost, type Intercept };
 // `services/schedule.ts`). Like Dokploy's process, it keeps a job for each
 // enabled row: a create registers one only for an enabled row, an update
 // cancels the row's job and registers it again while enabled, and a
-// delete cancels it. Every request is recorded.
+// delete cancels it. A tick runs every job where Dokploy runs it: on the
+// server its workload runs on at that moment, read from the workload
+// (`utils/schedules/utils.ts:59-109`). Remote servers answer
+// `server.one` and `cluster.getNodes`. Every request is recorded.
 
 export const ENVIRONMENT_ID = "e1";
 
@@ -43,6 +46,30 @@ export interface Workload {
   readonly env: string;
   /** The ownership marker of its Swarm label or, for a Compose, its description. */
   readonly marker?: string;
+}
+
+/** A remote server as Dokploy stores it, and the Swarm nodes of the machine at its address. */
+export interface ServerHost {
+  serverStatus: string;
+  serverType: string;
+  sshKeyId: string | null;
+  /** Node ids, each a ready, active manager; `undefined` while Dokploy cannot reach it. */
+  nodes: Array<string> | undefined;
+}
+
+/** A deploy server with an SSH key whose Swarm is the one node `nodeId`. */
+export const serverHost = (nodeId = "node-1", change: Partial<ServerHost> = {}): ServerHost => ({
+  serverStatus: "active",
+  serverType: "deploy",
+  sshKeyId: "k1",
+  nodes: [nodeId],
+  ...change,
+});
+
+/** One run of a schedule: where Dokploy ran its command, `null` for the Dokploy server. */
+export interface Run {
+  readonly scheduleId: string;
+  readonly serverId: string | null;
 }
 
 const CREATED = fixture("schedule.create.compose") as ScheduleRecord;
@@ -76,6 +103,8 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
   const schedules = new Map<string, ScheduleRecord>();
   const applications = new Map<string, Workload>();
   const composes = new Map<string, Workload>();
+  const servers = new Map<string, ServerHost>();
+  const runs: Array<Run> = [];
   const intercepts: Record<string, Intercept> = {};
   /** The ids of the schedules Dokploy holds a job for. */
   const jobs = new Set<string>();
@@ -191,6 +220,37 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
           .map((row) => ({ ...row, deployments: [] })),
       );
     },
+    "server.one": (_body, url) => {
+      const serverId = url.searchParams.get("serverId") ?? "";
+      const server = servers.get(serverId);
+      return server === undefined
+        ? refusal("server.one", 404, "Server not found")
+        : ok({
+            serverId,
+            name: `server-${serverId}`,
+            description: null,
+            ipAddress: "192.0.2.10",
+            port: 22,
+            username: "root",
+            sshKeyId: server.sshKeyId,
+            serverType: server.serverType,
+            serverStatus: server.serverStatus,
+            enableDockerCleanup: false,
+            command: "",
+          });
+    },
+    "cluster.getNodes": (_body, url) => {
+      const server = servers.get(url.searchParams.get("serverId") ?? "");
+      return server?.nodes === undefined
+        ? { status: 500, body: { message: "connect ECONNREFUSED", code: "INTERNAL_SERVER_ERROR" } }
+        : ok(
+            server.nodes.map((ID) => ({
+              ID,
+              Spec: { Role: "manager", Availability: "active" },
+              Status: { State: "ready" },
+            })),
+          );
+    },
     "application.one": workloadOne(applications, "applicationId", "application.one"),
     "compose.one": workloadOne(composes, "composeId", "compose.one"),
     "environment.one": () =>
@@ -259,17 +319,48 @@ export const fakeSchedule = (routes: Record<string, Route> = {}) => {
     fake.sent
       .filter((call) => /^schedule\.(create|update|delete)$/.test(call.procedure))
       .map((call) => call.procedure);
-  /** Forget every row, workload, job, request and intercept, as a fresh instance. */
+  /**
+   * Run every job once, as its cron firing would: each on the server its
+   * workload runs on now. The runs this tick made.
+   */
+  const tick = () => {
+    const made = [...jobs].map((scheduleId) => {
+      const row = schedules.get(scheduleId)!;
+      const workload =
+        row.applicationId !== null
+          ? applications.get(row.applicationId)
+          : composes.get(row.composeId ?? "");
+      return { scheduleId, serverId: workload?.serverId ?? null };
+    });
+    runs.push(...made);
+    return made;
+  };
+  /** Forget every row, workload, server, job, run, request and intercept, as a fresh instance. */
   const reset = () => {
     schedules.clear();
     applications.clear();
     composes.clear();
+    servers.clear();
+    runs.length = 0;
     jobs.clear();
     fake.sent.length = 0;
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     Object.assign(state, { ids: 0, peakJobs: 0 });
   };
-  return { ...fake, schedules, applications, composes, jobs, intercepts, state, writes, reset };
+  return {
+    ...fake,
+    schedules,
+    applications,
+    composes,
+    servers,
+    jobs,
+    runs,
+    intercepts,
+    state,
+    writes,
+    tick,
+    reset,
+  };
 };
 
 export type FakeSchedule = ReturnType<typeof fakeSchedule>;

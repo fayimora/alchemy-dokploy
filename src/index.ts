@@ -434,6 +434,7 @@ export {
   ScheduleRepairNeedsDeploy,
   ScheduleTypeChanged,
   ScheduleUnsupported,
+  ScheduleWorkloadMoved,
   ScheduleWriteNotApplied,
 } from "./Schedule.ts";
 export { ScheduleNotFound } from "./api/schedule.ts";
