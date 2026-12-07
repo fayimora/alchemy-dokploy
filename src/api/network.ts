@@ -11,12 +11,15 @@ export class NetworkNotFound extends Data.TaggedError("Dokploy.NetworkNotFound")
   }
 }
 
-/** Docker on the Dokploy server already has a network with this name. Nothing was created. */
+/** Docker on the network's server already has a network with this name. Nothing was created. */
 export class NetworkNameTaken extends Data.TaggedError("Dokploy.NetworkNameTaken")<{
   readonly networkName: string;
+  /** The remote server the create was sent to; absent for the Dokploy server. */
+  readonly serverId?: string;
 }> {
   override get message() {
-    return `Docker on the Dokploy server already has a network named ${this.networkName}, so none was created. Choose another name, or leave name out to have one generated.`;
+    const where = this.serverId === undefined ? "the Dokploy server" : `server ${this.serverId}`;
+    return `Docker on ${where} already has a network named ${this.networkName}, so none was created. Choose another name, or leave name out to have one generated.`;
   }
 }
 
@@ -29,12 +32,12 @@ export class NetworkInUse extends Data.TaggedError("Dokploy.NetworkInUse")<{
   }
 }
 
-/** The row exists, but Docker on the server has no network with its name. */
+/** The row exists, but Docker on the row's server has no network with its name. */
 export class DockerNetworkMissing extends Data.TaggedError("Dokploy.DockerNetworkMissing")<{
   readonly networkId: string;
 }> {
   override get message() {
-    return `Docker on the Dokploy server has no network for Dokploy network ${this.networkId}.`;
+    return `Docker on the server of Dokploy network ${this.networkId} has no network by its name.`;
   }
 }
 
@@ -80,8 +83,10 @@ const missing = (networkId: string) =>
   whenNotFound(/^Network not found$/, () => new NetworkNotFound({ networkId }));
 
 /**
- * Create the row and the Docker network on the Dokploy server. A name
- * Docker already has is a 400 that quotes Docker's 409, and no row is left
+ * Create the row and the Docker network on the Dokploy server, or with
+ * `serverId` on that server, whose Docker Dokploy reaches over SSH
+ * (`P/services/network.ts` `createDockerNetworkFromRow`). A name Docker
+ * already has is a 400 that quotes Docker's 409, and no row is left
  * (`docker/network.create.duplicate.json`, `docker/network.create.reserved.json`).
  */
 export const create = (input: {
@@ -90,6 +95,7 @@ export const create = (input: {
   readonly internal: boolean;
   readonly attachable: boolean;
   readonly enableIPv6: boolean;
+  readonly serverId?: string;
 }) =>
   Dokploy.network.createNetwork(input).pipe(
     mutation(
@@ -97,7 +103,11 @@ export const create = (input: {
       NetworkRow,
       whenBadRequest(
         /^\(HTTP code 409\) .* already exists\b/,
-        () => new NetworkNameTaken({ networkName: input.name }),
+        () =>
+          new NetworkNameTaken({
+            networkName: input.name,
+            ...(input.serverId === undefined ? {} : { serverId: input.serverId }),
+          }),
       ),
     ),
   );
@@ -107,9 +117,16 @@ export const one = (networkId: string) =>
     .getNetwork({ networkId })
     .pipe(query("network.one", NetworkRow, missing(networkId)));
 
-/** The organization's rows on the Dokploy server itself, with no remote server. */
-export const all = () =>
-  Dokploy.network.listNetworks({}).pipe(query("network.all", Schema.Array(NetworkRow)));
+/**
+ * The organization's rows on the Dokploy server itself, with no remote
+ * server, or with `serverId` the rows on that server. Dokploy lists the
+ * rows of one placement at a time (`R/network.ts` `all`). It reads only
+ * its database, so it answers while it cannot reach the server.
+ */
+export const all = (serverId?: string) =>
+  Dokploy.network
+    .listNetworks(serverId === undefined ? {} : { serverId })
+    .pipe(query("network.all", Schema.Array(NetworkRow)));
 
 /**
  * Inspect the Docker network that has the row's name. Docker's own 404

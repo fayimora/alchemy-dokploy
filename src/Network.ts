@@ -14,6 +14,7 @@ import { PROJECT_LABEL } from "./internal/ComposeDeploy.ts";
 import { existsNow, ObjectGone } from "./internal/Gone.ts";
 import { decodeMarker } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { serverPlacement } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
   destroyUnfinishedAdvice,
@@ -45,6 +46,14 @@ export interface NetworkProps {
   attachable?: boolean;
   /** Default `false`. Docker needs IPv6 configured to create one. */
   ipv6?: boolean;
+  /**
+   * The remote server the network is made on, such as `server.serverId`
+   * of a `Dokploy.Server`. Left out, it is made on the Dokploy server
+   * itself. A server is its own Docker, so only a workload on the same
+   * server can use the network. It cannot change
+   * (`NetworkReplacementRefused`, reason `server`).
+   */
+  serverId?: string;
 }
 
 export interface NetworkAttributes {
@@ -61,6 +70,13 @@ export interface NetworkAttributes {
   ipv6: boolean;
   /** Whether the name was generated rather than set in the props. */
   generatedName: boolean;
+  /** The remote server the network is on; absent on the Dokploy server. */
+  serverId?: string;
+  /**
+   * The Swarm node of `serverId` checked before the create. Every later
+   * read of the Docker network, and its removal, requires that node.
+   */
+  nodeId?: string;
   /** The Dokploy instance and organization the network lives in. */
   target: TargetStamp;
 }
@@ -74,9 +90,10 @@ export type Network = Resource<
 >;
 
 /**
- * A Docker network that Dokploy creates on its own server, for Compose
- * services to share: declare it in the Compose file as an external
- * network with the network's `name`.
+ * A Docker network that Dokploy creates on its own server, or on the
+ * remote server `serverId` names, for Compose services on that server to
+ * share: declare it in the Compose file as an external network with the
+ * network's `name`. The same name on two servers is two networks.
  *
  * Docker cannot change a network, so every change to the props replaces
  * it. With a generated name the new network exists before the old one is
@@ -89,10 +106,15 @@ export type Network = Resource<
  *
  * A network has nowhere to record which stack made it, so the state is
  * the only proof: destroy removes it only while Dokploy's row still has
- * the recorded name and Docker the recorded id
+ * the recorded name and server and Docker the recorded id
  * ({@link NetworkOwnershipChanged} otherwise), and `alchemy unsafe nuke`
  * never lists one. Docker refuses to remove a network that containers
  * still use (`NetworkInUse`).
+ *
+ * On a remote server, the server is checked before the create, and every
+ * later read and the removal require the Swarm node checked then
+ * (`WorkloadServerUnusable` otherwise). A server Dokploy cannot reach
+ * fails the read; it never makes the network read as gone.
  *
  * @example
  * ```typescript
@@ -161,16 +183,21 @@ export class NetworkRenameUnsupported extends Data.TaggedError("Dokploy.NetworkR
  * - `attached-elsewhere`: containers that are not Compose services of this
  *   stack and stage use it. The replacement moves only this stack's
  *   services to the new network, so these would lose it.
+ * - `server`: its `serverId` changed or is not known yet. A network never
+ *   moves to another server.
  */
 export class NetworkReplacementRefused extends Data.TaggedError(
   "Dokploy.NetworkReplacementRefused",
 )<{
   readonly networkName: string;
-  readonly reason: "fixed-name" | "gone" | "attached-elsewhere";
+  readonly reason: "fixed-name" | "gone" | "attached-elsewhere" | "server";
   /** With `attached-elsewhere`, the short ids of those containers. */
   readonly containerIds?: ReadonlyArray<string>;
 }> {
   override get message() {
+    if (this.reason === "server") {
+      return `Dokploy network ${this.networkName} would move to another server, or its server is not known yet. A network stays on the server it was made on, and only workloads there can use it, so nothing was changed. Set serverId back. To use a network on the other server, declare a second Network there under another logical id, point its users at it, then remove this one.`;
+    }
     if (this.reason === "attached-elsewhere") {
       return `Dokploy network ${this.networkName} would be replaced, but containers that are not Compose services of this stack and stage use it: ${(this.containerIds ?? []).join(", ")}. The replacement would move only this stack's services to the new network. Nothing was changed. Move the other containers to a second network first, then deploy again.`;
     }
@@ -195,7 +222,7 @@ export class NetworkOwnershipChanged extends Data.TaggedError("Dokploy.NetworkOw
   override get message() {
     const what = {
       name: "the row has another name than state records",
-      server: "the row is bound to a remote server",
+      server: "the row is on another server than state records",
       "docker-id": "Docker's network with its name has another id than state records",
     }[this.reason];
     return `Dokploy network ${this.networkId} is not shown to be this resource's: ${what}. Nothing was changed. Do not delete the row in the dashboard: Dokploy removes the Docker network by the row's name, which may be another stack's. Check which network is this resource's. If it is not this one, forget the resource with \`alchemy state delete <stack>/<stage>/<logical id>\`, which changes nothing in Dokploy or Docker.`;
@@ -300,6 +327,9 @@ interface PendingCreate {
   readonly target: TargetStamp;
   readonly name: string;
   readonly generatedName: true;
+  /** The remote server the create goes to, and its node checked before. */
+  readonly serverId?: string;
+  readonly nodeId?: string;
   readonly networkId?: undefined;
 }
 
@@ -329,7 +359,10 @@ const checkProps = (props: NetworkProps) => {
       "is not supported: an existing network cannot be adopted. Remove it to create a new one.",
     );
   }
-  const { name, driver } = props;
+  const { name, driver, serverId } = props;
+  if (serverId !== undefined && (typeof serverId !== "string" || serverId.trim() === "")) {
+    return invalid("serverId", "must be a server id: a string that is not empty.");
+  }
   if (name !== undefined && (typeof name !== "string" || !NAME.test(name))) {
     return invalid("name", "must be letters, digits, _, . and -, starting with a letter or digit.");
   }
@@ -358,12 +391,49 @@ const findRow = (networkId: string) =>
     Effect.catchTag("Dokploy.NetworkNotFound", () => Effect.undefined),
   );
 
-/** The attributes of a row, with the Docker network that has its name. */
+/** Where a network is: the remote server and its node, both absent on the Dokploy server. */
+type Where = Pick<NetworkAttributes, "serverId" | "nodeId">;
+
+/** The `serverId` and `nodeId` of a recorded network or interrupted create. */
+const whereOf = (recorded: Where): Where => ({
+  ...(recorded.serverId === undefined ? {} : { serverId: recorded.serverId }),
+  ...(recorded.nodeId === undefined ? {} : { nodeId: recorded.nodeId }),
+});
+
+/** The `serverId` and `nodeId` attributes of a placement. */
+const placed = (placement: DockerApi.Placement): Where =>
+  placement._tag === "Server" ? { serverId: placement.serverId, nodeId: placement.nodeId } : {};
+
+/**
+ * The Docker placement of a network recorded at `where`: the Dokploy
+ * server, or its remote server once that server is checked again and
+ * reports the recorded Swarm node. Dokploy reaches a server's Docker by
+ * its address, which may since reach another machine.
+ */
+const placementOf = (where: Where) =>
+  where.serverId === undefined
+    ? Effect.succeed(DockerApi.LOCAL)
+    : serverPlacement(where.serverId, where.nodeId);
+
+/** The placement a create of `props` goes to, after checking its server. */
+const declaredPlacement = (props: NetworkProps) =>
+  props.serverId === undefined
+    ? Effect.succeed(DockerApi.LOCAL)
+    : serverPlacement(props.serverId, undefined);
+
+/**
+ * The attributes of a row on `where`, with the Docker network that has
+ * its name. A row on another server is not the one asked for.
+ */
 const inspected = Effect.fn(function* (
   row: NetworkApi.NetworkRow,
   generatedName: boolean,
   target: TargetStamp,
+  where: Where,
 ) {
+  if (row.serverId !== (where.serverId ?? null)) {
+    return yield* new NetworkOwnershipChanged({ networkId: row.networkId, reason: "server" });
+  }
   const docker = yield* NetworkApi.inspect(row.networkId);
   return {
     networkId: row.networkId,
@@ -374,16 +444,22 @@ const inspected = Effect.fn(function* (
     attachable: docker.Attachable,
     ipv6: docker.EnableIPv6,
     generatedName,
+    ...where,
     target,
   } satisfies NetworkAttributes;
 });
 
 /**
  * The network an interrupted create of `pending` made: the one row on the
- * Dokploy server with exactly its generated name, or `undefined`.
+ * server the create went to with exactly its generated name, or
+ * `undefined`. Dokploy lists the rows of one server at a time, and a row
+ * of the same name on another server is another network.
  */
 const recover = Effect.fn(function* (pending: PendingCreate) {
-  const rows = (yield* NetworkApi.all()).filter((row) => row.name === pending.name);
+  const server = pending.serverId ?? null;
+  const rows = (yield* NetworkApi.all(pending.serverId)).filter(
+    (row) => row.name === pending.name && row.serverId === server,
+  );
   if (rows.length > 1) {
     return yield* new NetworkOwnershipAmbiguous({
       networkName: pending.name,
@@ -391,7 +467,9 @@ const recover = Effect.fn(function* (pending: PendingCreate) {
     });
   }
   const [row] = rows;
-  return row === undefined ? undefined : yield* inspected(row, true, pending.target);
+  if (row === undefined) return undefined;
+  yield* placementOf(pending);
+  return yield* inspected(row, true, pending.target, whereOf(pending));
 });
 
 /**
@@ -405,6 +483,8 @@ const recoverOrClear = Effect.fn(function* (pending: PendingCreate) {
   return yield* recover(pending).pipe(
     Effect.catchTag("Dokploy.DockerNetworkMissing", ({ networkId }) =>
       Effect.gen(function* () {
+        // Dokploy removes the Docker network by name on the row's server.
+        yield* placementOf(pending);
         yield* (yield* Target).assertDeletable;
         yield* NetworkApi.remove(networkId).pipe(
           Effect.catchTag("Dokploy.NetworkNotFound", () => Effect.void),
@@ -418,29 +498,40 @@ const recoverOrClear = Effect.fn(function* (pending: PendingCreate) {
   );
 });
 
+/** The recorded network as read now: Docker's network, and where it was read. */
+interface Live {
+  readonly docker: NetworkApi.DockerNetwork;
+  readonly placement: DockerApi.Placement;
+}
+
 /**
  * Docker's network with the row's name, or `undefined` when Docker answers
- * that it has none. Fails unless the row is on the Dokploy server itself
- * and still has the recorded name, and Docker's network the recorded id.
+ * that it has none, with the placement it was read on. Fails unless the
+ * row is on the server state records, the Dokploy server for none, that
+ * server still reports the recorded node, and the row still has the
+ * recorded name and Docker's network the recorded id. A server Dokploy
+ * cannot reach fails the read: Docker's answer that it has no such
+ * network is the only absence.
  */
 const checkIdentity = Effect.fn(function* (
   recorded: NetworkAttributes,
   row: NetworkApi.NetworkRow,
 ) {
   const { networkId } = recorded;
-  if (row.serverId !== null) {
+  if (row.serverId !== (recorded.serverId ?? null)) {
     return yield* new NetworkOwnershipChanged({ networkId, reason: "server" });
   }
   if (row.name !== recorded.name) {
     return yield* new NetworkOwnershipChanged({ networkId, reason: "name" });
   }
+  const placement = yield* placementOf(recorded);
   const docker = yield* NetworkApi.inspect(networkId).pipe(
     Effect.catchTag("Dokploy.DockerNetworkMissing", () => Effect.undefined),
   );
   if (docker !== undefined && docker.Id !== recorded.dockerId) {
     return yield* new NetworkOwnershipChanged({ networkId, reason: "docker-id" });
   }
-  return docker;
+  return { docker, placement };
 });
 
 const checkSettings = (recorded: NetworkAttributes, desired: Settings) => {
@@ -452,9 +543,10 @@ const checkSettings = (recorded: NetworkAttributes, desired: Settings) => {
 
 /**
  * Docker's network for the recorded row, or `undefined` once the network
- * is shown gone: the row is gone, which `network.all` must confirm, or
- * Docker answers that it has no network by the row's name, as after a
- * cleanup that prunes unused networks. Fails as {@link checkIdentity} does.
+ * is shown gone: the row is gone, which `network.all` of its server must
+ * confirm, or Docker answers that it has no network by the row's name, as
+ * after a cleanup that prunes unused networks. Fails as
+ * {@link checkIdentity} does.
  */
 const liveNetwork = Effect.fn(function* (recorded: NetworkAttributes) {
   const { networkId } = recorded;
@@ -464,11 +556,14 @@ const liveNetwork = Effect.fn(function* (recorded: NetworkAttributes) {
       "network",
       networkId,
       Effect.succeed(false),
-      Effect.map(NetworkApi.all(), (rows) => rows.some((entry) => entry.networkId === networkId)),
+      Effect.map(NetworkApi.all(recorded.serverId), (rows) =>
+        rows.some((entry) => entry.networkId === networkId),
+      ),
     );
     return undefined;
   }
-  return yield* checkIdentity(recorded, row);
+  const { docker, placement } = yield* checkIdentity(recorded, row);
+  return docker === undefined ? undefined : ({ docker, placement } satisfies Live);
 });
 
 /**
@@ -480,7 +575,7 @@ const liveNetwork = Effect.fn(function* (recorded: NetworkAttributes) {
  */
 const checkAttached = Effect.fn(function* (
   recorded: NetworkAttributes,
-  docker: NetworkApi.DockerNetwork,
+  { docker, placement }: Live,
 ) {
   const stack = yield* Stack;
   const stage = yield* Stage;
@@ -489,9 +584,9 @@ const checkAttached = Effect.fn(function* (
     if (containerId === `lb-${docker.Name}` && endpoint.Name === `${docker.Name}-endpoint`) {
       continue;
     }
-    // No app name: only the marker and Compose labels are read.
-    const labels =
-      (yield* DockerApi.projectContainer(containerId, "", DockerApi.LOCAL))?.labels ?? {};
+    // No app name: only the marker and Compose labels are read, on the
+    // network's own server.
+    const labels = (yield* DockerApi.projectContainer(containerId, "", placement))?.labels ?? {};
     const marker = decodeMarker(labels[MARKER_LABEL] ?? "");
     const ours =
       marker !== undefined &&
@@ -538,6 +633,15 @@ export const NetworkProvider = () =>
       const recorded = output as Recorded | undefined;
       if (recorded === undefined) return undefined;
       yield* (yield* Target).bind(recorded.target);
+      // A network never moves to another server: its users there would lose
+      // it. One whose server is not known yet is refused too.
+      const serverId = (news as { readonly serverId?: unknown }).serverId;
+      if (!isResolved(serverId) || serverId !== recorded.serverId) {
+        return yield* new NetworkReplacementRefused({
+          networkName: recorded.name,
+          reason: "server",
+        });
+      }
       // There is no update: every change replaces, and a replacement creates
       // the new network before it removes the old one.
       const { name } = news as { readonly name?: unknown };
@@ -604,6 +708,12 @@ export const NetworkProvider = () =>
       const recorded = output as Recorded | undefined;
       const stamp = yield* target.bind(recorded?.target);
       yield* checkProps(news);
+      if (recorded !== undefined && news.serverId !== recorded.serverId) {
+        return yield* new NetworkReplacementRefused({
+          networkName: recorded.name,
+          reason: "server",
+        });
+      }
       const desired = settingsOf(news);
       const checkpoint = (attributes: Recorded) =>
         checkpointAttributes(fqn, TYPE, instanceId, attributes);
@@ -630,6 +740,9 @@ export const NetworkProvider = () =>
 
       let created: NetworkAttributes | undefined;
       let pending = recorded;
+      // Where the create goes: the server and node an interrupted create
+      // recorded, or the declared server, checked now.
+      let where: Where;
       if (pending !== undefined) {
         // The interrupted create sent a generated name, and the props now set one.
         if (news.name !== undefined) {
@@ -639,15 +752,27 @@ export const NetworkProvider = () =>
             destroyUnfinished: yield* resumed,
           });
         }
+        where = whereOf(pending);
         created = yield* recoverOrClear(pending);
-      } else if (news.name === undefined) {
-        // The generated name is in state before the create is sent, so an
-        // interrupted create is found again by it and by nothing else.
-        pending = { target: stamp, name: yield* generateName(id, instanceId), generatedName: true };
-        yield* checkpoint(pending);
+      } else {
+        where = placed(yield* declaredPlacement(news));
+        if (news.name === undefined) {
+          // The generated name is in state before the create is sent, with
+          // the server and node it goes to, so an interrupted create is
+          // found again by them and by nothing else.
+          pending = {
+            target: stamp,
+            name: yield* generateName(id, instanceId),
+            generatedName: true,
+            ...where,
+          };
+          yield* checkpoint(pending);
+        }
       }
       if (created === undefined) {
         const name = pending?.name ?? news.name!;
+        // The server still reports the node checked before.
+        yield* placementOf(where);
         yield* target.assertWritable;
         const row = yield* NetworkApi.create({
           name,
@@ -655,8 +780,9 @@ export const NetworkProvider = () =>
           internal: desired.internal,
           attachable: desired.attachable,
           enableIPv6: desired.ipv6,
+          ...(where.serverId === undefined ? {} : { serverId: where.serverId }),
         });
-        created = yield* inspected(row, pending !== undefined, stamp);
+        created = yield* inspected(row, pending !== undefined, stamp, where);
       }
       // Recorded as Docker reports it, so a mismatch is replaced next time.
       yield* checkpoint(created);

@@ -19,6 +19,7 @@ import {
   type NetworkProps,
 } from "../src/Network.ts";
 import { Providers } from "../src/Providers.ts";
+import { timed } from "./databaseProvider.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { lost, type Intercept } from "./fakePostgres.ts";
 import { ok, recordingDokploy } from "./recordingDokploy.ts";
@@ -27,7 +28,11 @@ import { ok, recordingDokploy } from "./recordingDokploy.ts";
 // Dokploy that keeps network rows and Docker networks in memory and
 // answers as Dokploy v0.31.4 does (`probes/fixtures/compose/docker/network.*`):
 // the create leaves the row's `dockerId` null, inspect and remove go by the
-// row's name, and Docker refuses a name it has and a network in use.
+// row's name, and Docker refuses a name it has and a network in use. Each
+// remote server has its own Docker, which Dokploy reaches over SSH by the
+// row's `serverId` (`services/network.ts`, `utils/servers/remote-docker.ts`),
+// and `network.all` lists the rows of one server at a time
+// (`routers/network.ts`).
 
 interface Row {
   networkId: string;
@@ -67,15 +72,49 @@ const loadBalancer = (name: string) => {
     ]);
 };
 
+/** A remote server, as its row and its Docker answer. */
+interface FakeServer {
+  /** Whether Dokploy reaches it over SSH. */
+  up: boolean;
+  /** Its Swarm nodes by id, each a ready and active manager. */
+  nodes: Array<string>;
+  /** Columns of its row that differ from a usable deploy server's. */
+  row: Record<string, unknown>;
+}
+
+/** What dockerode answers when SSH to the server cannot connect. */
+const SSH_FAILED = "Timed out while waiting for handshake";
+
 const fakeNetworks = () => {
   const rows = new Map<string, Row>();
+  /** The Dokploy host's Docker networks by name. */
   const docker = new Map<string, Docker>();
+  /** Each remote server's Docker networks by name. */
+  const remote = new Map<string, Map<string, Docker>>();
+  const servers = new Map<string, FakeServer>();
   const inUse = new Set<string>();
-  /** The labels of the containers attached to each network, by network name and container id. */
+  /**
+   * The labels of the containers attached to each network, by network key
+   * and container id: the name on the Dokploy host, `<serverId>/<name>`
+   * on a server.
+   */
   const attached = new Map<string, Map<string, Record<string, string>>>();
   const intercepts: Record<string, Intercept> = {};
   let next = 0;
   const notFound = (procedure: string) => refusal(procedure, 404, "Network not found");
+  /** The Docker of `serverId`, the Dokploy host's for `null`. */
+  const dockerOf = (serverId: string | null) => {
+    if (serverId === null) return docker;
+    const networks = remote.get(serverId) ?? new Map<string, Docker>();
+    remote.set(serverId, networks);
+    return networks;
+  };
+  const keyOf = (serverId: string | null, name: string) =>
+    serverId === null ? name : `${serverId}/${name}`;
+  /** Whether Dokploy cannot reach the Docker of `serverId`. */
+  const unreachable = (serverId: string | null) =>
+    serverId !== null && servers.get(serverId)?.up === false;
+  const sshFailed = (procedure: string) => refusal(procedure, 400, SSH_FAILED);
   const answer = (procedure: string, body: any, url: URL, real: () => Reply) => {
     const intercept = intercepts[procedure];
     return intercept === undefined ? real() : intercept(body, url, real);
@@ -85,7 +124,10 @@ const fakeNetworks = () => {
   const fake = recordingDokploy({
     "network.create": (body, url) =>
       answer("network.create", body, url, () => {
-        if (docker.has(body.name)) {
+        const serverId: string | null = body.serverId ?? null;
+        if (unreachable(serverId)) return sshFailed("network.create");
+        const networks = dockerOf(serverId);
+        if (networks.has(body.name)) {
           return refusal(
             "network.create",
             400,
@@ -101,10 +143,10 @@ const fakeNetworks = () => {
           internal: body.internal ?? false,
           attachable: body.attachable ?? false,
           enableIPv6: body.enableIPv6 ?? false,
-          serverId: null,
+          serverId,
         };
         rows.set(row.networkId, row);
-        docker.set(row.name, {
+        networks.set(row.name, {
           Id: `docker${next}`,
           Name: row.name,
           Driver: row.driver,
@@ -120,14 +162,16 @@ const fakeNetworks = () => {
         return row === undefined ? notFound("network.one") : ok(row);
       }),
     "network.all": (body, url) =>
-      answer("network.all", body, url, () =>
-        ok([...rows.values()].filter((row) => row.serverId === null)),
-      ),
+      answer("network.all", body, url, () => {
+        const serverId = url.searchParams.get("serverId") || null;
+        return ok([...rows.values()].filter((row) => row.serverId === serverId));
+      }),
     "network.inspect": (body, url) =>
       answer("network.inspect", body, url, () => {
         const row = rows.get(idOf(body, url));
         if (row === undefined) return notFound("network.inspect");
-        const network = docker.get(row.name);
+        if (unreachable(row.serverId)) return sshFailed("network.inspect");
+        const network = dockerOf(row.serverId).get(row.name);
         if (network === undefined) {
           return refusal(
             "network.inspect",
@@ -135,10 +179,9 @@ const fakeNetworks = () => {
             `(HTTP code 404) no such network - network ${row.name} not found `,
           );
         }
-        const containers = [...(attached.get(row.name)?.keys() ?? [])].map((id) => [
-          id,
-          { Name: `box-${id.slice(0, 4)}` },
-        ]);
+        const containers = [...(attached.get(keyOf(row.serverId, row.name))?.keys() ?? [])].map(
+          (id) => [id, { Name: `box-${id.slice(0, 4)}` }],
+        );
         // Docker answers `null` for an overlay network no container uses
         // (`docker/network.inspect.overlay.json`), and lists its own load
         // balancer once one does.
@@ -150,7 +193,12 @@ const fakeNetworks = () => {
       }),
     "docker.getConfig": (_body, url) => {
       const asked = url.searchParams.get("containerId") ?? "";
-      for (const containers of attached.values()) {
+      const serverId = url.searchParams.get("serverId") || null;
+      // Dokploy answers any Docker error, an unreachable server's included, with nothing.
+      if (unreachable(serverId)) return ok({});
+      for (const [key, containers] of attached) {
+        const onServer = serverId === null ? !key.includes("/") : key.startsWith(`${serverId}/`);
+        if (!onServer) continue;
         const labels = containers.get(asked);
         if (labels === undefined) continue;
         return ok({
@@ -168,17 +216,50 @@ const fakeNetworks = () => {
       answer("network.remove", body, url, () => {
         const row = rows.get(idOf(body, url));
         if (row === undefined) return notFound("network.remove");
-        if (inUse.has(row.name)) {
+        if (unreachable(row.serverId)) return sshFailed("network.remove");
+        if (inUse.has(keyOf(row.serverId, row.name))) {
           return refusal(
             "network.remove",
             400,
             `(HTTP code 403) unexpected - error while removing network: network ${row.name} has active endpoints (name:"box-1" id:"6fd26dafb19f") `,
           );
         }
-        docker.delete(row.name);
+        dockerOf(row.serverId).delete(row.name);
         rows.delete(row.networkId);
         return ok(row);
       }),
+    "server.one": (_body, url) => {
+      const serverId = url.searchParams.get("serverId") ?? "";
+      const server = servers.get(serverId);
+      if (server === undefined) return refusal("server.one", 404, "Server not found");
+      return ok({
+        serverId,
+        name: `alchemy-test-${serverId}`,
+        description: null,
+        ipAddress: "192.0.2.10",
+        port: 22,
+        username: "root",
+        sshKeyId: "k1",
+        serverType: "deploy",
+        serverStatus: "active",
+        enableDockerCleanup: false,
+        command: "",
+        ...server.row,
+      });
+    },
+    "cluster.getNodes": (_body, url) => {
+      const server = servers.get(url.searchParams.get("serverId") ?? "");
+      if (server === undefined || !server.up) {
+        return fixtureReply("remote/main/cluster.getNodes.cut-one");
+      }
+      return ok(
+        server.nodes.map((ID) => ({
+          ID,
+          Spec: { Role: "manager", Availability: "active" },
+          Status: { State: "ready" },
+        })),
+      );
+    },
   });
   const writes = () =>
     fake.sent
@@ -187,14 +268,16 @@ const fakeNetworks = () => {
   const reset = () => {
     rows.clear();
     docker.clear();
+    remote.clear();
+    servers.clear();
     inUse.clear();
     attached.clear();
     for (const key of Object.keys(intercepts)) delete intercepts[key];
     fake.sent.length = 0;
     next = 0;
   };
-  /** A network someone else made, row and Docker network. */
-  const foreign = (name: string) => {
+  /** A network someone else made, row and Docker network, on `serverId`. */
+  const foreign = (name: string, serverId: string | null = null) => {
     next += 1;
     rows.set(`net${next}`, {
       networkId: `net${next}`,
@@ -204,9 +287,9 @@ const fakeNetworks = () => {
       internal: false,
       attachable: true,
       enableIPv6: false,
-      serverId: null,
+      serverId,
     });
-    docker.set(name, {
+    dockerOf(serverId).set(name, {
       Id: `docker${next}`,
       Name: name,
       Driver: "bridge",
@@ -215,13 +298,38 @@ const fakeNetworks = () => {
       EnableIPv6: false,
     });
   };
-  /** Attach a container with `labels` to the network `name`. */
-  const attach = (name: string, containerId: string, labels: Record<string, string> = {}) => {
-    const containers = attached.get(name) ?? new Map<string, Record<string, string>>();
+  /** Attach a container with `labels` to the network `name` on `serverId`. */
+  const attach = (
+    name: string,
+    containerId: string,
+    labels: Record<string, string> = {},
+    serverId: string | null = null,
+  ) => {
+    const key = keyOf(serverId, name);
+    const containers = attached.get(key) ?? new Map<string, Record<string, string>>();
     containers.set(containerId, labels);
-    attached.set(name, containers);
+    attached.set(key, containers);
   };
-  return { ...fake, rows, docker, inUse, intercepts, writes, reset, foreign, attach };
+  /** A usable deploy server `serverId` with one Swarm node, `node-1` unless given. */
+  const addServer = (serverId: string, change: Partial<FakeServer> = {}) => {
+    const server: FakeServer = { up: true, nodes: ["node-1"], row: {}, ...change };
+    servers.set(serverId, server);
+    return server;
+  };
+  return {
+    ...fake,
+    rows,
+    docker,
+    dockerOf,
+    servers,
+    addServer,
+    inUse,
+    intercepts,
+    writes,
+    reset,
+    foreign,
+    attach,
+  };
 };
 
 const fake = fakeNetworks();
@@ -293,6 +401,18 @@ const deployFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.map(Effect.flip(effect), (error: any) =>
     error?.failures === undefined ? error : (Cause.squash(error.failures[0].cause) as any),
   );
+
+/** The labels of a service of the Compose `composeId` that `owner` deployed. */
+const composeLabels = (
+  owner: { readonly stack: string; readonly stage: string },
+  composeId: string,
+) => ({
+  "com.docker.compose.project": `api-${composeId}`,
+  "dokploy.application.id": composeId,
+  [MARKER_LABEL]: workloadMarker({ ...owner, logicalId: "Api" }, "created", composeId),
+});
+
+const ownerOf = (stack: ScratchStack) => ({ stack: stack.name, stage: stack.stage });
 
 describe("Network create and replacement", () => {
   test.provider("creates a generated name, inspects it and records Docker's id", (stack) =>
@@ -415,18 +535,6 @@ describe("Network create and replacement", () => {
       yield* stack.destroy();
     }),
   );
-
-  /** The labels of a service of the Compose `composeId` that `owner` deployed. */
-  const composeLabels = (
-    owner: { readonly stack: string; readonly stage: string },
-    composeId: string,
-  ) => ({
-    "com.docker.compose.project": `api-${composeId}`,
-    "dokploy.application.id": composeId,
-    [MARKER_LABEL]: workloadMarker({ ...owner, logicalId: "Api" }, "created", composeId),
-  });
-
-  const ownerOf = (stack: ScratchStack) => ({ stack: stack.name, stage: stack.stage });
 
   test.provider("replaces a network that only this stack's Compose services use", (stack) =>
     Effect.gen(function* () {
@@ -726,6 +834,8 @@ describe("Network props", () => {
     ["name", { name: "" }],
     ["driver", { driver: "macvlan" }],
     ["networkId", { networkId: "net9" }],
+    ["serverId", { serverId: "" }],
+    ["serverId", { serverId: "  " }],
   ];
   for (const [field, props] of refused) {
     test.provider(`refuses ${JSON.stringify(props)} before any write`, (stack) =>
@@ -1081,6 +1191,418 @@ describe("Network delete", () => {
       });
       yield* stack.destroy();
       expect(fake.rows.size).toBe(0);
+    }),
+  );
+});
+
+describe("Network on a remote server", () => {
+  const SERVER = "srv-1";
+
+  test.provider("creates the network on the server it names, checked first", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      expect(network).toMatchObject({
+        networkId: "net1",
+        serverId: SERVER,
+        nodeId: "node-1",
+        dockerId: "docker1",
+        generatedName: true,
+      } satisfies Partial<NetworkAttributes>);
+      expect(fake.bodies("network.create")).toEqual([
+        {
+          name: network.name,
+          driver: "bridge",
+          internal: false,
+          attachable: true,
+          enableIPv6: false,
+          serverId: SERVER,
+        },
+      ]);
+      expect(fake.rows.get("net1")!.serverId).toBe(SERVER);
+      expect(fake.dockerOf(SERVER).has(network.name)).toBe(true);
+      expect(fake.docker.size).toBe(0);
+      // The server and its node are read before the create is sent.
+      const sent = fake.sent.map((call) => call.procedure);
+      expect(sent.slice(0, sent.indexOf("network.create"))).toEqual(
+        expect.arrayContaining(["server.one", "cluster.getNodes"]),
+      );
+
+      const before = fake.writes().length;
+      yield* stack.deploy(declare({ serverId: SERVER }));
+      expect(fake.writes()).toHaveLength(before);
+
+      yield* stack.destroy();
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+      expect(fake.rows.size).toBe(0);
+      expect(fake.dockerOf(SERVER).size).toBe(0);
+    }),
+  );
+
+  test.provider("fails the plan when serverId changes, and sends nothing", (stack) =>
+    Effect.gen(function* () {
+      const moves: ReadonlyArray<readonly [string | undefined, string | undefined]> = [
+        [undefined, SERVER],
+        [SERVER, undefined],
+        [SERVER, "srv-2"],
+      ];
+      const props = (serverId: string | undefined) => (serverId === undefined ? {} : { serverId });
+      for (const [from, to] of moves) {
+        fake.reset();
+        fake.addServer(SERVER);
+        fake.addServer("srv-2");
+        const network = yield* stack.deploy(declare(props(from)));
+        const writes = fake.writes();
+        const refused = {
+          _tag: "Dokploy.NetworkReplacementRefused",
+          networkName: network.name,
+          reason: "server",
+        };
+        expect(yield* deployFailure(stack.plan(declare(props(to))))).toMatchObject(refused);
+        expect(yield* deployFailure(stack.deploy(declare(props(to))))).toMatchObject(refused);
+        expect(fake.writes()).toEqual(writes);
+        yield* stack.destroy();
+      }
+    }),
+  );
+
+  test.provider("fails the plan while serverId is not known yet", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const program = (description: string) =>
+        Effect.gen(function* () {
+          const upstream = yield* Upstream("Upstream", { description });
+          const serverId = Output.map(upstream.description, () => SERVER);
+          return yield* Network("Shared", { serverId: serverId as unknown as string });
+        });
+      const network = yield* stack.deploy(program("first"));
+      expect(network.serverId).toBe(SERVER);
+      const error = yield* deployFailure(stack.plan(program("second")));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementRefused",
+        networkName: network.name,
+        reason: "server",
+      });
+      expect(fake.writes()).toEqual([`network.create ${network.name}`]);
+      yield* stack.destroy();
+    }),
+  );
+
+  const unusable: ReadonlyArray<readonly [string, Partial<FakeServer>, string]> = [
+    ["an inactive server", { row: { serverStatus: "inactive" } }, "inactive"],
+    ["a build server", { row: { serverType: "build" } }, "build"],
+    ["a server with no SSH key", { row: { sshKeyId: null } }, "keyless"],
+    ["a Swarm of two nodes", { nodes: ["node-1", "node-2"] }, "nodes"],
+  ];
+  for (const [what, server, reason] of unusable) {
+    test.provider(`refuses ${what} before any write`, (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER, server);
+        const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          serverId: SERVER,
+          reason,
+        });
+        expect(fake.writes()).toEqual([]);
+        expect((yield* recorded(stack))?.attr).toBeUndefined();
+      }),
+    );
+  }
+
+  test.provider("refuses a server it cannot reach before any write", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER, { up: false });
+      yield* deployFailure(timed(stack.deploy(declare({ serverId: SERVER }))));
+      expect(fake.writes()).toEqual([]);
+      expect((yield* recorded(stack))?.attr).toBeUndefined();
+    }),
+  );
+
+  test.provider("the same name on two servers is two networks", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const name = "alchemy-test-shared";
+      const both = (input: { readonly local: boolean; readonly remote: boolean }) =>
+        Effect.gen(function* () {
+          const local = input.local ? yield* Network("Local", { name }) : undefined;
+          const remote = input.remote
+            ? yield* Network("Remote", { name, serverId: SERVER })
+            : undefined;
+          return { local, remote };
+        });
+      const { local, remote } = yield* stack.deploy(both({ local: true, remote: true }));
+      expect(local).toMatchObject({ name, generatedName: false });
+      expect(local!.serverId).toBeUndefined();
+      expect(remote).toMatchObject({ name, serverId: SERVER, nodeId: "node-1" });
+      expect(remote!.networkId).not.toBe(local!.networkId);
+      expect(remote!.dockerId).not.toBe(local!.dockerId);
+      expect(fake.docker.has(name)).toBe(true);
+      expect(fake.dockerOf(SERVER).has(name)).toBe(true);
+
+      // Destroying the remote network leaves the Dokploy host's.
+      yield* stack.deploy(both({ local: true, remote: false }));
+      expect(fake.writes().at(-1)).toBe(`network.remove ${remote!.networkId}`);
+      expect(fake.rows.has(local!.networkId)).toBe(true);
+      expect(fake.docker.get(name)!.Id).toBe(local!.dockerId);
+      expect(fake.dockerOf(SERVER).has(name)).toBe(false);
+
+      // And the other way round.
+      const again = yield* stack.deploy(both({ local: true, remote: true }));
+      yield* stack.deploy(both({ local: false, remote: true }));
+      expect(fake.writes().at(-1)).toBe(`network.remove ${local!.networkId}`);
+      expect(fake.docker.has(name)).toBe(false);
+      expect(fake.rows.get(again.remote!.networkId)).toMatchObject({ serverId: SERVER });
+      expect(fake.dockerOf(SERVER).get(name)!.Id).toBe(again.remote!.dockerId);
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider(
+    "recovers a lost create on its server, never a row of its name elsewhere",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        once("network.create", appliedThenLost);
+        yield* Effect.flip(stack.deploy(declare({ serverId: SERVER })));
+        const pending = (yield* recorded(stack))!.attr;
+        expect(pending).toMatchObject({ generatedName: true, serverId: SERVER, nodeId: "node-1" });
+        expect(pending.networkId).toBeUndefined();
+        // A row of the same name on the Dokploy host is another network.
+        fake.foreign(pending.name);
+        const network = yield* stack.deploy(declare({ serverId: SERVER }));
+        expect(network).toMatchObject({ networkId: "net1", serverId: SERVER, dockerId: "docker1" });
+        expect(fake.writes()).toEqual([`network.create ${pending.name}`]);
+        yield* stack.destroy();
+        expect(fake.rows.has("net2")).toBe(true);
+        expect(fake.docker.has(pending.name)).toBe(true);
+      }),
+  );
+
+  test.provider("sends no create again once the server reports another node", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      once("network.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare({ serverId: SERVER })));
+      server.nodes = ["node-2"];
+      const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        serverId: SERVER,
+        reason: "node-changed",
+      });
+      expect(fake.bodies("network.create")).toHaveLength(1);
+    }),
+  );
+
+  test.provider("recovers no lost create once the server reports another node", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      once("network.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ serverId: SERVER })));
+      const pending = (yield* recorded(stack))!.attr;
+      server.nodes = ["node-2"];
+      const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect((yield* recorded(stack))!.attr).toEqual(pending);
+      expect(fake.writes()).toEqual([`network.create ${pending.name}`]);
+    }),
+  );
+
+  test.provider("removes nothing once the server reports another node", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      server.nodes = ["node-2"];
+      const changed = { _tag: "Dokploy.WorkloadServerUnusable", reason: "node-changed" };
+      expect(
+        yield* deployFailure(stack.deploy(declare({ serverId: SERVER, internal: true }))),
+      ).toMatchObject(changed);
+      expect(yield* destroyFailure(stack)).toMatchObject(changed);
+      expect(fake.writes()).toEqual([`network.create ${network.name}`]);
+      expect(fake.rows.has(network.networkId)).toBe(true);
+      server.nodes = ["node-1"];
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
+
+  test.provider("never reads an unreachable server as a gone network", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      // Its Swarm cannot be read, or only the network's inspect fails.
+      const cuts: ReadonlyArray<() => () => void> = [
+        () => {
+          server.up = false;
+          return () => {
+            server.up = true;
+          };
+        },
+        () => {
+          fake.intercepts["network.inspect"] = () => refusal("network.inspect", 400, SSH_FAILED);
+          return () => {
+            delete fake.intercepts["network.inspect"];
+          };
+        },
+      ];
+      for (const cut of cuts) {
+        const restore = cut();
+        yield* deployFailure(timed(stack.deploy(declare({ serverId: SERVER }))));
+        expect(yield* Effect.flip(timed(stack.destroy()))).toBeDefined();
+        expect(fake.writes()).toEqual([`network.create ${network.name}`]);
+        expect(fake.rows.has(network.networkId)).toBe(true);
+        expect((yield* recorded(stack))!.attr).toMatchObject({ networkId: network.networkId });
+        restore();
+      }
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
+
+  test.provider("reads the containers on a remote network from its server", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const first = yield* stack.deploy(declare({ serverId: SERVER }));
+      fake.attach(first.name, "a".repeat(64), composeLabels(ownerOf(stack), "cmp1"), SERVER);
+      // A container of the same id on the Dokploy host carries no marker.
+      fake.attach(first.name, "a".repeat(64));
+      const second = yield* stack.deploy(declare({ serverId: SERVER, internal: true }));
+      expect(second).toMatchObject({ networkId: "net2", serverId: SERVER, internal: true });
+      expect(fake.writes().at(-1)).toBe("network.remove net1");
+
+      // A container on the server that is not this stack's keeps it.
+      fake.attach(second.name, "b".repeat(64), {}, SERVER);
+      const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementRefused",
+        reason: "attached-elsewhere",
+        containerIds: ["b".repeat(12)],
+      });
+    }),
+  );
+});
+
+describe("Network on a remote server, its checks", () => {
+  const SERVER = "srv-1";
+
+  test.provider("refuses a resumed destroy's generation on another server", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      fake.inUse.add(`${SERVER}/${network.name}`);
+      yield* destroyFailure(stack);
+      fake.inUse.clear();
+      // The next deploy resumes the generation the destroy left, with no diff.
+      const error = yield* deployFailure(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementRefused",
+        networkName: network.name,
+        reason: "server",
+      });
+      expect(fake.bodies("network.create")).toHaveLength(1);
+      yield* stack.destroy();
+      expect(fake.rows.size).toBe(0);
+    }),
+  );
+
+  test.provider("refuses a reconcile for another server than state records", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      const provider = (yield* Providers).get<Network>(
+        "Dokploy.Network",
+      ) as ProviderService<Network>;
+      const error = yield* Effect.flip(
+        provider.reconcile({
+          id: "Shared",
+          fqn: "Shared",
+          instanceId: "instance",
+          news: {},
+          olds: { serverId: SERVER },
+          output: network,
+        } as never),
+      ).pipe(Effect.provideService(Stack, { name: stack.name, resources: {} } as never));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkReplacementRefused",
+        networkName: network.name,
+        reason: "server",
+      });
+      expect(fake.writes()).toEqual([`network.create ${network.name}`]);
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("confirms a gone row in the listing of its own server", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      const network = yield* stack.deploy(declare({ serverId: SERVER }));
+      fake.intercepts["network.one"] = () => refusal("network.one", 404, "Network not found");
+      const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.AbsenceNotConfirmed",
+        id: network.networkId,
+      });
+      expect(fake.writes()).toEqual([`network.create ${network.name}`]);
+      delete fake.intercepts["network.one"];
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("checks the node again before it clears a stale row on the server", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      const server = fake.addServer(SERVER);
+      once("network.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ serverId: SERVER })));
+      const pending = (yield* recorded(stack))!.attr;
+      fake.dockerOf(SERVER).delete(pending.name);
+      // The server's address reaches another machine once the inspect answered.
+      once("network.inspect", (body, url, real) => {
+        server.nodes = ["node-2"];
+        return real();
+      });
+      const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual([`network.create ${pending.name}`]);
+      expect(fake.rows.has("net1")).toBe(true);
+    }),
+  );
+
+  test.provider("records no network Dokploy made on another server than asked", (stack) =>
+    Effect.gen(function* () {
+      fake.reset();
+      fake.addServer(SERVER);
+      once("network.create", (body, url, real) => {
+        delete body.serverId;
+        return real();
+      });
+      const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkOwnershipChanged",
+        networkId: "net1",
+        reason: "server",
+      });
     }),
   );
 });
