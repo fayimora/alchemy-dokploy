@@ -414,7 +414,7 @@ describe("A Compose's network modes and interpolated names", () => {
   const interpolated: ReadonlyArray<readonly [string, string, ComposeProps["env"]]> = [
     ["a variable the env sets", "${NET}", { NET: NAME }],
     ["a redacted variable the env sets", "${NET}", { NET: Redacted.make(NAME) }],
-    ["the default of a variable the env leaves out", `\${NET:-${NAME}}`, {}],
+    ["the default of a variable the env sets empty", `\${NET:-${NAME}}`, { NET: "" }],
     ["a bare variable the env sets", "$NET", { NET: NAME }],
   ];
   for (const [what, written, env] of interpolated) {
@@ -436,6 +436,21 @@ describe("A Compose's network modes and interpolated names", () => {
     );
   }
 
+  test.provider(
+    "deploys on the Dokploy server a name that HOME, which the deploy sets, changes",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        // Docker resolves the name to the one the Dokploy server has.
+        dockerOf(null).add(`${NAME}-panel`);
+        lacking(null);
+        network(SERVER);
+        yield* stack.deploy(declare({ composeFile: file(`${NAME}\${HOME:+-panel}`), env: {} }));
+        expect(fake.writes()).toContain("compose.create");
+        yield* stack.destroy();
+      }),
+  );
+
   test.provider("never shows a value from the env in the refusal", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
@@ -455,6 +470,9 @@ describe("A Compose's network modes and interpolated names", () => {
     ["with no env declared, which leaves the live one", `\${NET:-${NAME}}`, undefined],
     ["from a variable Dokploy sets at deploy", "${APP_NAME}", {}],
     ["from a variable that must be set", `\${NET:?${NAME}}`, {}],
+    ["from a variable the env leaves out, which the deploy may set", `\${NET:-${NAME}}`, {}],
+    ["from HOME, which the deploy sets", `${NAME}\${HOME:+-panel}`, {}],
+    ["from PATH, which the deploy sets over the env", "${PATH}", { PATH: NAME }],
   ];
   for (const [what, written, env] of unknown) {
     test.provider(`leaves a name known only at deploy to Docker: ${what}`, (stack: ScratchStack) =>

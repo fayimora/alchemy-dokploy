@@ -51,14 +51,18 @@ export interface NetworkReference {
 /** The networks Docker Compose keeps for itself or Dokploy's setup makes on every server. */
 const EVERYWHERE = new Set(["dokploy-network", "bridge", "host", "none"]);
 
-// What Dokploy writes into the project's `.env` beside the env
-// (`P/utils/builders/compose.ts` `getCreateEnvFileCommand`); its values
-// are not known before the deploy.
-const DOKPLOY_VARIABLES = new Set([
+// What the deploy supplies beside the env, whose values are not known
+// before it: what Dokploy writes into the project's `.env`
+// (`P/utils/builders/compose.ts` `getCreateEnvFileCommand`), and `HOME`
+// and `PATH`, which it passes to `docker compose` from its shell
+// (`env -i PATH="$PATH" HOME="$HOME"`), where they win over the `.env`.
+const RUNTIME_VARIABLES = new Set([
   "APP_NAME",
   "COMPOSE_PROJECT_NAME",
   "DOCKER_CONFIG",
   "COMPOSE_PREFIX",
+  "HOME",
+  "PATH",
 ]);
 
 // `$$`, `${VAR}` with an optional `:-`, `-`, `:+`, `+`, `:?` or `?` part, and `$VAR`.
@@ -71,8 +75,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /**
  * `text` as Docker Compose interpolates it from `env`, or `undefined` when
  * that is not known before the deploy: no env is declared, so Dokploy keeps
- * the live one; a variable is Dokploy's own, holds a `${{...}}` reference,
- * or must be set; or the text uses a form this does not read.
+ * the live one; a variable is one the deploy supplies, `env` does not set
+ * it, or it must be set and is empty; or the text uses a form this does
+ * not read. The Compose props refuse an env value that holds `${`.
  */
 const interpolate = (text: string, env: EnvMap | undefined): string | undefined => {
   if (!text.includes("$")) return text;
@@ -90,25 +95,24 @@ const interpolate = (text: string, env: EnvMap | undefined): string | undefined 
           : Redacted.isRedacted(given)
             ? Redacted.value(given)
             : given;
-      if (DOKPLOY_VARIABLES.has(name)) {
+      // A variable the env leaves out may come from the deploy's shell.
+      if (RUNTIME_VARIABLES.has(name) || value === undefined) {
         known = false;
         return "";
       }
       switch (operator) {
-        case undefined:
-          return value ?? "";
         case ":-":
-          return value === undefined || value === "" ? word : value;
-        case "-":
-          return value ?? word;
+          return value === "" ? word : value;
         case ":+":
-          return value === undefined || value === "" ? "" : word;
+          return value === "" ? "" : word;
         case "+":
-          return value === undefined ? "" : word;
+          return word;
+        case ":?":
+          // It fails the deploy for an empty variable.
+          if (value === "") known = false;
+          return value;
         default:
-          // `:?` and `?` fail the deploy for a variable that is not set.
-          if (value === undefined || (operator === ":?" && value === "")) known = false;
-          return value ?? "";
+          return value;
       }
     },
   );
