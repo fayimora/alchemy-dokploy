@@ -436,6 +436,52 @@ describe("A Compose's network modes and interpolated names", () => {
     );
   }
 
+  /** A file whose `web` makes the network `made` and whose `worker` runs in the mode `mode`. */
+  const making = (made: string, mode: string) =>
+    [
+      "services:",
+      "  web:",
+      "    image: traefik/whoami:v1.11",
+      "    networks: [shared]",
+      "  worker:",
+      "    image: traefik/whoami:v1.11",
+      `    network_mode: ${mode}`,
+      "networks:",
+      "  shared:",
+      `    name: ${made}`,
+      "",
+    ].join("\n");
+
+  test.provider(
+    "deploys a network mode that names a network the file makes",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        lacking(null);
+        network(SERVER);
+        yield* stack.deploy(declare({ composeFile: making(NAME, NAME) }));
+        expect(fake.writes()).toContain("compose.create");
+        yield* stack.destroy();
+      }),
+  );
+
+  test.provider("still refuses a network mode the file does not make", (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      reset();
+      lacking(null);
+      network(SERVER);
+      const error = yield* deployFailure(
+        stack.deploy(declare({ composeFile: making("alchemy-test-own", NAME) })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkOnOtherServer",
+        networkName: NAME,
+        networkServerId: SERVER,
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
   test.provider(
     "deploys on the Dokploy server a name that HOME, which the deploy sets, changes",
     (stack: ScratchStack) =>
@@ -548,6 +594,32 @@ describe("networkReferences", () => {
         "alchemy-test-legacy",
         "alchemy-test-mode",
       ]);
+    }),
+  );
+
+  it.effect("checks no network mode that may name a network the file makes", () =>
+    Effect.gen(function* () {
+      const model = yield* parseComposeFile(
+        [
+          "services:",
+          "  own:",
+          "    image: traefik/whoami:v1.11",
+          "    network_mode: alchemy-test-own",
+          "  other:",
+          "    image: traefik/whoami:v1.11",
+          "    network_mode: alchemy-test-other",
+          "networks:",
+          "  own:",
+          "    name: ${OWN}",
+          "  unnamed: {}",
+          "",
+        ].join("\n"),
+      );
+      const names = (env: Record<string, string>) =>
+        networkReferences(model, env).map((reference) => reference.name);
+      expect(names({ OWN: "alchemy-test-own" })).toEqual(["alchemy-test-other"]);
+      // While the name it makes is known only at deploy, either mode may name it.
+      expect(names({})).toEqual([]);
     }),
   );
 });

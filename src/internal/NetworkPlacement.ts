@@ -123,10 +123,14 @@ const interpolate = (text: string, env: EnvMap | undefined): string | undefined 
  * The Docker networks the file joins that it does not make: the external
  * networks it declares at its top level (`name`, else the legacy
  * `external.name`, else the key), and each service's `network_mode` that
- * names a network. A name the file interpolates counts when its value is
- * known from `env` (see {@link interpolate}); one known only at deploy is
- * left out, as are the networks every server has and the modes `service:`
- * and `container:`.
+ * names a network the file does not make. A name the file interpolates
+ * counts when its value is known from `env` (see {@link interpolate}); one
+ * known only at deploy is left out, as are the networks every server has
+ * and the modes `service:` and `container:`. Compose makes the file's own
+ * networks before its containers, so a mode that names one, by the `name`
+ * a network that is not external declares, needs no network beforehand.
+ * While such a `name` is known only at deploy, any mode may name it, and
+ * none is checked.
  */
 export const networkReferences = (
   model: ComposeModel,
@@ -134,32 +138,39 @@ export const networkReferences = (
 ): ReadonlyArray<NetworkReference> => {
   const document = Redacted.value(model.document);
   const written: Array<string> = [];
+  // The Docker names of the networks the file makes, `undefined` for one
+  // known only at deploy.
+  const made: Array<string | undefined> = [];
   if (isRecord(document.networks)) {
     for (const [key, network] of Object.entries(document.networks)) {
       if (!isRecord(network)) continue;
       const { external } = network;
-      if (external !== true && !isRecord(external)) continue;
+      if (external !== true && !isRecord(external)) {
+        if (typeof network.name === "string") made.push(interpolate(network.name, env));
+        continue;
+      }
       const named =
         isRecord(external) && typeof external.name === "string" ? external.name : undefined;
       written.push(typeof network.name === "string" ? network.name : (named ?? key));
     }
   }
+  const modes: Array<string> = [];
   if (isRecord(document.services)) {
     for (const service of Object.values(document.services)) {
       if (!isRecord(service) || typeof service.network_mode !== "string") continue;
       const mode = service.network_mode;
       if (mode.startsWith("service:") || mode.startsWith("container:")) continue;
-      written.push(mode);
+      modes.push(mode);
     }
   }
   const references = new Map<string, NetworkReference>();
-  for (const text of written) {
+  const add = (text: string, skip: (name: string) => boolean) => {
     const name = interpolate(text, env);
-    if (name === undefined || name === "" || EVERYWHERE.has(name) || references.has(name)) {
-      continue;
-    }
-    references.set(name, { name, written: text });
-  }
+    if (name === undefined || name === "" || EVERYWHERE.has(name) || references.has(name)) return;
+    if (!skip(name)) references.set(name, { name, written: text });
+  };
+  for (const text of written) add(text, () => false);
+  for (const text of modes) add(text, (name) => made.includes(undefined) || made.includes(name));
   return [...references.values()];
 };
 
