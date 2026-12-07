@@ -7,13 +7,14 @@ import { Data, Effect, Redacted } from "effect";
 
 /** MinIO's S3 port, published on the server and reached through the tunnel. */
 export const S3_PORT = 30080;
-const HOST = `127.0.0.1:${S3_PORT}`;
 export const REGION = "us-east-1";
 
 /** The keys a request is signed with. */
 export interface S3Keys {
   readonly access: Redacted.Redacted<string>;
   readonly secret: Redacted.Redacted<string>;
+  /** The tunnelled port the MinIO answers on, {@link S3_PORT} when left out. */
+  readonly port?: number;
 }
 
 /** An S3 request answered with an unexpected status. Names the request, never a key. */
@@ -49,12 +50,13 @@ const signed = async (
     .toSorted()
     .map((name) => `${encodeSegment(name)}=${encodeSegment(query[name] ?? "")}`)
     .join("&");
+  const host = `127.0.0.1:${keys.port ?? S3_PORT}`;
   const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
   const canonical = [
     method,
     uri,
     canonicalQuery,
-    `host:${HOST}`,
+    `host:${host}`,
     `x-amz-content-sha256:${payload}`,
     `x-amz-date:${amzDate}`,
     "",
@@ -68,7 +70,7 @@ const signed = async (
   const signature = createHmac("sha256", key).update(toSign).digest("hex");
   const access = Redacted.value(keys.access);
   const response = await fetch(
-    `http://${HOST}${uri}${canonicalQuery === "" ? "" : `?${canonicalQuery}`}`,
+    `http://${host}${uri}${canonicalQuery === "" ? "" : `?${canonicalQuery}`}`,
     {
       method,
       headers: {
