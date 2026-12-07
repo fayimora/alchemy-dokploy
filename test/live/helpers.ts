@@ -279,7 +279,9 @@ export const SWEEP_HOOK_TIMEOUT = 15 * 60_000;
  * cannot remove, or a row a fixture ledger recorded on another server
  * stops the sweep, naming the row. A fixture ledger that lists an
  * application the sweep would remove is cleaned up first, with that
- * application's schedules, and the sweep is planned again; one whose
+ * application's schedules, and so is one a fixture wrote that lists a
+ * Compose the sweep would remove, with the volume backups it records,
+ * and the sweep is planned again; one whose
  * cleanup fails stops the sweep (`planSweepAfterLedgers`). Each workload
  * is then read and removed where it runs (`sweepWorkloads`), and each
  * project only if it is read empty right before its delete

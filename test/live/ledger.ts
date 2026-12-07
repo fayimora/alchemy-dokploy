@@ -643,23 +643,29 @@ const ledgerPaths = (dir: string) =>
 
 /**
  * The fixture ledgers of `target` in `dir` that list one of the
- * applications `applicationIds`, in name order. While there is an
- * application to look for, a ledger that cannot be read fails with
- * {@link LedgerUnreadable}: it may list one, and the sweep must not remove
- * an application whose ledger cleanup it skipped.
+ * applications `applicationIds`, or, written by a fixture and not by the
+ * sweep ({@link sweptLedger}), one of the Composes `composeIds`, in name
+ * order. While there is a row to look for, a ledger that cannot be read
+ * fails with {@link LedgerUnreadable}: it may list one, and the sweep must
+ * not remove a row whose ledger cleanup it skipped.
  */
 export const ledgersListing = (
   dir: string,
   target: LedgerTarget,
   applicationIds: ReadonlySet<string>,
+  composeIds: ReadonlySet<string> = new Set(),
 ) =>
   Effect.gen(function* () {
     const paths: Array<string> = [];
-    if (applicationIds.size === 0) return paths;
+    if (applicationIds.size === 0 && composeIds.size === 0) return paths;
     for (const path of ledgerPaths(dir)) {
       const ledger = yield* readLedger(path);
       if (!sameTarget(ledger.target, target)) continue;
-      if (ledger.applications.some((entry) => applicationIds.has(entry.applicationId))) {
+      if (
+        ledger.applications.some((entry) => applicationIds.has(entry.applicationId)) ||
+        (!sweptLedger(path, ledger) &&
+          ledger.composes.some((entry) => composeIds.has(entry.composeId)))
+      ) {
         paths.push(path);
       }
     }
@@ -2712,10 +2718,12 @@ export const cleanLedgerFor = (
           );
         }
         const owned = ownedDomains(ledger.composeDomains, entry.composeId);
-        // Its volume backups go first, whatever becomes of the Compose.
+        // Its volume backups go first, whatever becomes of the Compose. A
+        // ledger the sweep wrote recorded none as a create answered, so it
+        // removes none: one it lists keeps the Compose.
         return Effect.result(
           Effect.andThen(
-            removeComposeVolumeBackups(entry),
+            sweptLedger(path, ledger) ? Effect.void : removeComposeVolumeBackups(entry),
             Effect.flatMap(placement, (placed) => removeListedCompose(path, entry, placed, owned)),
           ),
         );

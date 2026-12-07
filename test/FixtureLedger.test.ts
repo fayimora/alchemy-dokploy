@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import * as Dokploy from "@distilled.cloud/dokploy";
@@ -2455,6 +2455,110 @@ describe("the sweep after a fixture ledger that lists an application", () => {
       expect(fake.count("application.delete")).toBe(0);
       expect(fake.state.rows.has("app1")).toBe(true);
       expect(readFileSync(path, "utf8")).toBe("{ cut short");
+    }),
+  );
+});
+
+describe("the sweep after a fixture ledger that lists a Compose", () => {
+  /**
+   * `fake` with the Compose `c1` on the server and nothing else, and a
+   * ledger written as its create answered in a fresh folder, with the
+   * volume backup `vb1` of `c1` recorded as its create answered.
+   */
+  const interrupted = (fake: ReturnType<typeof fakeInstance>) =>
+    Effect.gen(function* () {
+      fake.state.rows.clear();
+      fake.state.databases.clear();
+      fake.state.composes.set(
+        "c1",
+        composeRow({ composeId: "c1", appName: COMPOSE_NAME, serverId: SERVER }),
+      );
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const created = recordCreated(dir);
+      const row = volumeBackupRow("vb1", "c1");
+      fake.state.volumeBackupRows.set("vb1", row);
+      yield* Effect.promise(() =>
+        recordVolumeBackupCreate(created, "volumeBackups.create", Response.json(row)),
+      );
+      return { dir, path: created.path };
+    });
+
+  it.live("replays it, with its recorded volume backup, before the sweep plans the Compose", () =>
+    Effect.gen(function* () {
+      // A stop once the volume backup's create answered: the next live
+      // file sweeps first, and finds the Compose with its volume backup.
+      const fake = fakeInstance();
+      const { dir } = yield* interrupted(fake);
+      const ledgers = { dir, target };
+      const { plan, replayed } = yield* run(
+        fake,
+        planSweepAfterLedgers([{ projectId: "p1" }], remote, ledgers),
+      );
+      expect(replayed).toBe(1);
+      expect(plan.composes).toEqual([]);
+      const order = fake.sent.map((call) => call.procedure);
+      expect(fake.bodies("volumeBackups.update")).toMatchObject([
+        { volumeBackupId: "vb1", enabled: false },
+      ]);
+      expect(order.indexOf("volumeBackups.delete")).toBeLessThan(order.indexOf("compose.delete"));
+      expect(fake.count("compose.delete")).toBe(1);
+      expect(fake.state.volumeBackupRows.size).toBe(0);
+      yield* run(fake, sweepWorkloads(plan, ledgers));
+      yield* run(fake, cleanLedgersIn(dir, target, remote));
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("stops the sweep on a volume backup the ledger does not record", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const { dir, path } = yield* interrupted(fake);
+      // Made in the dashboard on the fixture's Compose.
+      fake.state.volumeBackupRows.set("foreign", volumeBackupRow("foreign", "c1"));
+      const error = yield* Effect.flip(
+        run(fake, planSweepAfterLedgers([{ projectId: "p1" }], remote, { dir, target })),
+      );
+      expect(String((error as Error).message)).toContain("foreign");
+      expect(fake.count("compose.delete")).toBe(0);
+      expect(fake.state.volumeBackupRows.get("foreign")?.enabled).toBe(true);
+      expect(fake.bodies("volumeBackups.update")).not.toContainEqual(
+        expect.objectContaining({ volumeBackupId: "foreign" }),
+      );
+      expect(readFileSync(path, "utf8")).toContain("c1");
+    }),
+  );
+
+  it.live("takes no volume backup from a ledger the sweep wrote", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const { dir, path } = yield* interrupted(fake);
+      // The sweep's own ledger lists the Compose, and claims its volume
+      // backup; only the create ledger may remove it, and it is gone.
+      const swept = createLedger(dir, "sweep-1-1", target, { discovery: true });
+      swept.add({
+        composes: [
+          {
+            composeId: "c1",
+            appName: COMPOSE_NAME,
+            environmentId: "e1",
+            serverId: SERVER,
+            nodeId: "node-1",
+            volumeBackupIds: ["vb1"],
+          },
+        ],
+      });
+      rmSync(path);
+      // With no create record of the Compose, the sweep refuses it.
+      const error = yield* Effect.flip(
+        run(fake, planSweepAfterLedgers([{ projectId: "p1" }], remote, { dir, target })),
+      );
+      expect(error).toMatchObject({ _tag: "ComposeHistoryUnproven", composeId: "c1" });
+      // Its own cleanup deletes no volume backup and keeps the Compose.
+      yield* Effect.flip(run(fake, cleanLedgerFor(swept.path, target, remote)));
+      expect(fake.count("volumeBackups.update")).toBe(0);
+      expect(fake.count("volumeBackups.delete")).toBe(0);
+      expect(fake.count("compose.delete")).toBe(0);
+      expect(fake.state.volumeBackupRows.get("vb1")?.enabled).toBe(true);
     }),
   );
 });
