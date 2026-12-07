@@ -238,9 +238,15 @@ export type BackupFile = typeof BackupFile.Type;
 /**
  * The dumps in a backup's folder, newest first, including those another
  * backup wrote to the same folder. A folder that does not exist yet lists
- * nothing.
+ * nothing. Sent once, with no retry: Dokploy resolves the database's
+ * server again for each request and runs `rclone` there with the
+ * destination's keys (`utils/backups/files.ts:43-102,112-138`, v0.31.4), so
+ * a retry could reach a server the caller's checks never saw.
  */
 export const filesOf = (backupId: string) =>
   Dokploy.backup
     .listBackupFilesByBackupId({ backupId })
-    .pipe(query("backup.listBackupFilesByBackupId", Schema.Array(BackupFile), missing(backupId)));
+    .pipe(
+      Dokploy.Retry.none,
+      query("backup.listBackupFilesByBackupId", Schema.Array(BackupFile), missing(backupId)),
+    );

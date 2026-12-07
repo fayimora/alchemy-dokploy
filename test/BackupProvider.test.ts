@@ -1471,6 +1471,27 @@ describe("Backup of a database on a remote server", () => {
     }),
   );
 
+  test.provider(
+    "sends a file listing once, so a lost answer is not retried on a server no check saw",
+    (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        fake.addServer("srv2");
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        // Dokploy lists on the server, then the database moves, and the
+        // answer is lost.
+        once("backup.listBackupFilesByBackupId", (_body, _url, real) => {
+          real();
+          moveTo("postgres", "pg1", "srv2");
+          return lost;
+        });
+        expect(yield* Effect.flip(act(listBackupFiles(backup)))).toMatchObject({
+          _tag: "Dokploy.RequestFailed",
+        });
+        expect(fake.ranOn.map((ran) => ran.serverId)).toEqual(["srv1"]);
+      }),
+  );
+
   describe("a transfer during the organization's backup inventory", () => {
     /** Move `pg1` to `srv2` while the organization's projects are read, once `when` holds. */
     const moveDuringInventory = (when: () => boolean = () => true) => {

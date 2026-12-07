@@ -160,6 +160,8 @@ export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: Backu
 /**
  * The dumps in the backup's folder, newest first, with their sizes and
  * times. Files another backup wrote to the same folder are listed too.
+ * The listing is sent once: a lost answer fails, and calling this again
+ * repeats every check before it is sent again.
  */
 export const listBackupFiles = Effect.fn("Dokploy.listBackupFiles")(function* (
   backup: BackupAttributes,
