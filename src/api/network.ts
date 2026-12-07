@@ -1,5 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Data, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 
 /** No network row with this id exists in the caller's organization. */
@@ -134,7 +134,8 @@ const ToSync = Schema.Struct({
 });
 
 /**
- * What Docker on `serverId` has, set against the rows there
+ * What Docker on `serverId`, or on the Dokploy server without one, has,
+ * set against the rows there
  * (`docker/network.networksToSync.json`): `importable` names the bridge and
  * overlay networks that have no row, past the reserved names, and
  * `missing` the rows whose name Docker has no network by. Dokploy lists
@@ -143,8 +144,30 @@ const ToSync = Schema.Struct({
  * `findNetworksToSync`). A Docker network by a name is listed in neither
  * only when a row there has that name.
  */
-export const toSync = (serverId: string) =>
-  Dokploy.network.getNetworksToSync({ serverId }).pipe(query("network.networksToSync", ToSync));
+export const toSync = (serverId?: string) =>
+  Dokploy.network
+    .getNetworksToSync(serverId === undefined ? {} : { serverId })
+    .pipe(query("network.networksToSync", ToSync));
+
+/**
+ * Whether Docker on `serverId`, or on the Dokploy server without one, has
+ * a network by each name of `names`, from {@link toSync} and the rows
+ * there: a network with no row is importable, and one a row names is there
+ * unless the row is listed missing. Only bridge and overlay networks can
+ * be importable, so a network of another driver with no row reads as
+ * absent.
+ */
+export const dockerHas = (names: ReadonlyArray<string>, serverId?: string) =>
+  Effect.gen(function* () {
+    const docker = yield* toSync(serverId);
+    const rows = yield* all(serverId);
+    const gone = new Set(docker.missing.map((entry) => entry.networkId));
+    const present = new Set([
+      ...docker.importable.map((entry) => entry.name),
+      ...rows.filter((row) => !gone.has(row.networkId)).map((row) => row.name),
+    ]);
+    return new Map(names.map((name) => [name, present.has(name)]));
+  });
 
 /**
  * Inspect the Docker network that has the row's name. Docker's own 404

@@ -1,22 +1,31 @@
-import { Data, Effect, Redacted } from "effect";
+import * as Dokploy from "@distilled.cloud/dokploy";
+import { Data, Effect, Redacted, Schema } from "effect";
+import * as DockerApi from "../api/docker.ts";
 import * as NetworkApi from "../api/network.ts";
+import { onlyDokployDenials, query } from "../api/operation.ts";
 import * as ServerApi from "../api/server.ts";
+import { NetworkReadUnframed } from "../Network.ts";
 import type { ComposeModel } from "./ComposeFile.ts";
+import type { EnvMap } from "./Env.ts";
+import { serverPlacement } from "./ServerPlacement.ts";
 
 // A remote server is its own Docker, so a workload reaches a Docker
 // network only on its own server: a name that Dokploy keeps for a network
 // on another server either names nothing on the workload's server or
 // another network there. A Compose file names the networks it joins as
-// external networks. The rows of each server are compared before any
-// write of the workload.
+// external networks and as a service's `network_mode`. Before any write of
+// the workload, each name is looked up in the Docker of its server, and
+// only one that Docker lacks is looked up in the rows of the other servers.
 
 /**
- * The workload's file joins a network that Dokploy has on another server
- * and not on the workload's own. Nothing was written.
+ * The workload's file joins a network that the Docker of its own server
+ * does not have, and that Dokploy has on another server. Nothing was
+ * written.
  */
 export class NetworkOnOtherServer extends Data.TaggedError("Dokploy.NetworkOnOtherServer")<{
   /** The workload, such as `Compose web-1a2b3c`. */
   readonly workload: string;
+  /** The network's name as the file writes it, before any interpolation. */
   readonly networkName: string;
   /** The workload's server, `null` for the Dokploy server. */
   readonly serverId: string | null;
@@ -26,70 +35,211 @@ export class NetworkOnOtherServer extends Data.TaggedError("Dokploy.NetworkOnOth
   override get message() {
     const place = (serverId: string | null) =>
       serverId === null ? "the Dokploy server" : `server ${serverId}`;
-    return `${this.workload} runs on ${place(this.serverId)}, but the Dokploy network ${this.networkName} it joins is on ${place(this.networkServerId)}. Each server is its own Docker, so a workload reaches only networks on its own server. Nothing was written. Declare the network with the workload's serverId, or leave serverId out of both for the Dokploy server.`;
+    return `${this.workload} runs on ${place(this.serverId)}, but the network ${this.networkName} it joins is a Dokploy network on ${place(this.networkServerId)}, and Docker on ${place(this.serverId)} has no network by that name. Each server is its own Docker, so a workload reaches only networks on its own server. Nothing was written. Declare the network with the workload's serverId, or leave serverId out of both for the Dokploy server.`;
   }
+}
+
+/** A Docker network a file names: its name, and how the file writes it. */
+export interface NetworkReference {
+  /** The Docker name, with what the file interpolates filled in. */
+  readonly name: string;
+  /** The name as the file writes it; it holds no env value. */
+  readonly written: string;
 }
 
 /** The networks Docker Compose keeps for itself or Dokploy's setup makes on every server. */
 const EVERYWHERE = new Set(["dokploy-network", "bridge", "host", "none"]);
 
+// What Dokploy writes into the project's `.env` beside the env
+// (`P/utils/builders/compose.ts` `getCreateEnvFileCommand`); its values
+// are not known before the deploy.
+const DOKPLOY_VARIABLES = new Set([
+  "APP_NAME",
+  "COMPOSE_PROJECT_NAME",
+  "DOCKER_CONFIG",
+  "COMPOSE_PREFIX",
+]);
+
+// `$$`, `${VAR}` with an optional `:-`, `-`, `:+`, `+`, `:?` or `?` part, and `$VAR`.
+const VARIABLE =
+  /\$(?:\$|\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+?])([^{}$]*))?\}|([A-Za-z_][A-Za-z0-9_]*))/g;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * The Docker names of the external networks the file declares at its top
- * level: `name`, else the legacy `external.name`, else the key. Names
- * Docker Compose interpolates are known only at deploy and left out, as
- * are the networks every server has.
+ * `text` as Docker Compose interpolates it from `env`, or `undefined` when
+ * that is not known before the deploy: no env is declared, so Dokploy keeps
+ * the live one; a variable is Dokploy's own, holds a `${{...}}` reference,
+ * or must be set; or the text uses a form this does not read.
  */
-export const externalNetworks = (model: ComposeModel): ReadonlyArray<string> => {
-  const networks = Redacted.value(model.document).networks;
-  if (!isRecord(networks)) return [];
-  const names = new Set<string>();
-  for (const [key, network] of Object.entries(networks)) {
-    if (!isRecord(network)) continue;
-    const { external } = network;
-    if (external !== true && !isRecord(external)) continue;
-    const named =
-      isRecord(external) && typeof external.name === "string" ? external.name : undefined;
-    const name = typeof network.name === "string" ? network.name : (named ?? key);
-    if (name.includes("$") || EVERYWHERE.has(name)) continue;
-    names.add(name);
-  }
-  return [...names];
+const interpolate = (text: string, env: EnvMap | undefined): string | undefined => {
+  if (!text.includes("$")) return text;
+  if (env === undefined || text.replace(VARIABLE, "").includes("$")) return undefined;
+  let known = true;
+  const result = text.replace(
+    VARIABLE,
+    (match, braced: string | undefined, operator: string | undefined, word = "", bare) => {
+      if (match === "$$") return "$";
+      const name: string = braced ?? bare;
+      const given = Object.hasOwn(env, name) ? env[name] : undefined;
+      const value =
+        given === undefined
+          ? undefined
+          : Redacted.isRedacted(given)
+            ? Redacted.value(given)
+            : given;
+      if (DOKPLOY_VARIABLES.has(name)) {
+        known = false;
+        return "";
+      }
+      switch (operator) {
+        case undefined:
+          return value ?? "";
+        case ":-":
+          return value === undefined || value === "" ? word : value;
+        case "-":
+          return value ?? word;
+        case ":+":
+          return value === undefined || value === "" ? "" : word;
+        case "+":
+          return value === undefined ? "" : word;
+        default:
+          // `:?` and `?` fail the deploy for a variable that is not set.
+          if (value === undefined || (operator === ":?" && value === "")) known = false;
+          return value ?? "";
+      }
+    },
+  );
+  return known ? result : undefined;
 };
 
 /**
- * Fail with {@link NetworkOnOtherServer} when a network in `names` is no
- * Dokploy network on `serverId`, the Dokploy server for `null`, and is one
- * on another server: the Dokploy server, or a server `server.all` lists.
- * A name Dokploy has on no server is left to Docker, which fails the
- * deploy when the workload's server has no network by it. Every listing
- * reads only Dokploy's database.
+ * The Docker networks the file joins that it does not make: the external
+ * networks it declares at its top level (`name`, else the legacy
+ * `external.name`, else the key), and each service's `network_mode` that
+ * names a network. A name the file interpolates counts when its value is
+ * known from `env` (see {@link interpolate}); one known only at deploy is
+ * left out, as are the networks every server has and the modes `service:`
+ * and `container:`.
+ */
+export const networkReferences = (
+  model: ComposeModel,
+  env: EnvMap | undefined,
+): ReadonlyArray<NetworkReference> => {
+  const document = Redacted.value(model.document);
+  const written: Array<string> = [];
+  if (isRecord(document.networks)) {
+    for (const [key, network] of Object.entries(document.networks)) {
+      if (!isRecord(network)) continue;
+      const { external } = network;
+      if (external !== true && !isRecord(external)) continue;
+      const named =
+        isRecord(external) && typeof external.name === "string" ? external.name : undefined;
+      written.push(typeof network.name === "string" ? network.name : (named ?? key));
+    }
+  }
+  if (isRecord(document.services)) {
+    for (const service of Object.values(document.services)) {
+      if (!isRecord(service) || typeof service.network_mode !== "string") continue;
+      const mode = service.network_mode;
+      if (mode.startsWith("service:") || mode.startsWith("container:")) continue;
+      written.push(mode);
+    }
+  }
+  const references = new Map<string, NetworkReference>();
+  for (const text of written) {
+    const name = interpolate(text, env);
+    if (name === undefined || name === "" || EVERYWHERE.has(name) || references.has(name)) {
+      continue;
+    }
+    references.set(name, { name, written: text });
+  }
+  return [...references.values()];
+};
+
+/** The API key may not list servers. */
+class ServerInventoryDenied extends Data.TaggedError("Dokploy.ServerInventoryDenied")<
+  Record<never, never>
+> {}
+
+/**
+ * The servers `server.all` lists, or `undefined` when Dokploy refuses the
+ * API key the `server.read` permission it asks (`R/server.ts` `all`).
+ * Only Dokploy's own JSON denial of this procedure counts as one.
+ */
+const visibleServers = Dokploy.server.listServers({}).pipe(
+  onlyDokployDenials("server.all"),
+  query("server.all", Schema.Array(ServerApi.ServerRef), (failure) =>
+    failure._tag === "Unauthorized" || failure._tag === "Forbidden"
+      ? new ServerInventoryDenied()
+      : undefined,
+  ),
+  Effect.map((servers): ReadonlyArray<ServerApi.ServerRef> | undefined => servers),
+  Effect.catchTag("Dokploy.ServerInventoryDenied", () => Effect.undefined),
+);
+
+/**
+ * Whether the Docker of `serverId`, the Dokploy server for `null`, has a
+ * network by each name. On a remote server the listing counts only between
+ * two reads of its Swarm node, else it fails with {@link NetworkReadUnframed}.
+ */
+const destinationHas = Effect.fn(function* (
+  references: ReadonlyArray<NetworkReference>,
+  serverId: string | null,
+) {
+  const names = references.map((reference) => reference.name);
+  if (serverId === null) return yield* NetworkApi.dockerHas(names);
+  const placement = yield* serverPlacement(serverId, undefined);
+  const has = yield* DockerApi.bracketed(placement, NetworkApi.dockerHas(names, serverId));
+  if (has === undefined) {
+    return yield* new NetworkReadUnframed({
+      networkName: references.map((reference) => reference.written).join(", "),
+      serverId,
+      nodeId: placement.nodeId,
+    });
+  }
+  return has;
+});
+
+/**
+ * Fail with {@link NetworkOnOtherServer} when a network in `references`
+ * is not in the Docker of `serverId`, the Dokploy server for `null`, and
+ * is a Dokploy network on another server: the Dokploy server, or a server
+ * `server.all` lists. A name the destination's Docker has passes, imported
+ * into Dokploy or not; a row there whose network is gone does not. A name
+ * Dokploy has on no other server is left to Docker, which fails the deploy
+ * when the workload's server has no network by it. `server.all` is read
+ * only when its answer can refuse the workload. For a workload on the
+ * Dokploy server, Dokploy refusing the API key that listing leaves the
+ * other servers unchecked.
  */
 export const checkNetworkServers = Effect.fn(function* (
   workload: string,
-  names: ReadonlyArray<string>,
+  references: ReadonlyArray<NetworkReference>,
   serverId: string | null,
 ) {
-  if (names.length === 0) return;
-  const own = new Set((yield* NetworkApi.all(serverId ?? undefined)).map((row) => row.name));
-  const missing = names.filter((name) => !own.has(name));
+  if (references.length === 0) return;
+  const has = yield* destinationHas(references, serverId);
+  const missing = references.filter((reference) => has.get(reference.name) !== true);
   if (missing.length === 0) return;
-  const others: Array<string | null> = serverId === null ? [] : [null];
-  for (const server of yield* ServerApi.all()) {
-    if (server.serverId !== serverId) others.push(server.serverId);
-  }
-  for (const other of others) {
+  const refuseOn = Effect.fn(function* (other: string | null) {
     const rows = yield* NetworkApi.all(other ?? undefined);
-    const found = rows.find((row) => missing.includes(row.name) && row.serverId === other);
+    const found = missing.find((reference) =>
+      rows.some((row) => row.name === reference.name && row.serverId === other),
+    );
     if (found !== undefined) {
       return yield* new NetworkOnOtherServer({
         workload,
-        networkName: found.name,
+        networkName: found.written,
         serverId,
         networkServerId: other,
       });
     }
+  });
+  if (serverId !== null) yield* refuseOn(null);
+  const servers = serverId === null ? yield* visibleServers : yield* ServerApi.all();
+  for (const server of servers ?? []) {
+    if (server.serverId !== serverId) yield* refuseOn(server.serverId);
   }
 });

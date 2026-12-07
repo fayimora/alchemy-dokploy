@@ -566,18 +566,7 @@ const showGone = Effect.fn(function* (name: string, where: Where) {
   );
   const present = yield* DockerApi.bracketed(
     placement,
-    Effect.gen(function* () {
-      const docker = yield* NetworkApi.toSync(serverId);
-      const rows = yield* NetworkApi.all(serverId);
-      // A network by a name a row there has is listed only when it is gone.
-      return (
-        docker.importable.some((entry) => entry.name === name) ||
-        rows.some(
-          (row) =>
-            row.name === name && !docker.missing.some((gone) => gone.networkId === row.networkId),
-        )
-      );
-    }),
+    Effect.map(NetworkApi.dockerHas([name], serverId), (has) => has.get(name) === true),
   ).pipe(Effect.orElseSucceed(() => undefined));
   if (present === undefined) return yield* unconfirmed("unproven");
   if (present) return yield* unconfirmed("present");

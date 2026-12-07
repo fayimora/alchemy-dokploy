@@ -2,38 +2,79 @@ import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
 import { describe, expect, it } from "@effect/vitest";
 import * as Provider from "alchemy/Provider";
-import { Cause, Effect, Layer } from "effect";
+import { Cause, Effect, Layer, Redacted } from "effect";
 import { Compose, ComposeProvider, type ComposeProps } from "../src/Compose.ts";
 import { parseComposeFile } from "../src/internal/ComposeFile.ts";
-import { externalNetworks, NetworkOnOtherServer } from "../src/internal/NetworkPlacement.ts";
+import { NetworkOnOtherServer, networkReferences } from "../src/internal/NetworkPlacement.ts";
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
 import { fakeCompose } from "./fakeCompose.ts";
+import type { Reply } from "./fakeDokploy.ts";
 import { ok } from "./recordingDokploy.ts";
 
 // A workload joins a Dokploy network only on its own server. The Compose
 // provider against a fake Dokploy that keeps Compose rows in memory, with
-// network rows on each server: `network.all` lists the rows of one server
-// at a time, the Dokploy server's when no `serverId` is sent, and
-// `server.all` lists the servers (`routers/network.ts`, `routers/server.ts`).
+// network rows and Docker networks on each server: `network.all` lists the
+// rows of one server at a time, the Dokploy server's when no `serverId` is
+// sent, `network.networksToSync` sets that server's Docker networks against
+// its rows, and `server.all` lists the servers (`routers/network.ts`,
+// `services/network.ts`, `routers/server.ts`).
 
 const SERVER = "srv-1";
 const OTHER = "srv-2";
 const NAME = "alchemy-test-shared";
 
 /** The network rows Dokploy keeps, with the server each is on. */
-const networks: Array<{ networkId: string; name: string; serverId: string | null }> = [];
+const rows: Array<{ networkId: string; name: string; serverId: string | null }> = [];
+/** The Docker networks of each server by name, the Dokploy server's under `null`. */
+const docker = new Map<string | null, Set<string>>();
+/** Answers to the next request to a procedure, in place of the fake's when not `undefined`. */
+const intercepts: Record<string, () => Reply | undefined> = {};
+
+const dockerOf = (serverId: string | null) => {
+  const networks = docker.get(serverId) ?? new Set<string>();
+  docker.set(serverId, networks);
+  return networks;
+};
+
+const intercepted = (procedure: string) => {
+  const intercept = intercepts[procedure];
+  delete intercepts[procedure];
+  return intercept?.();
+};
 
 const fake = fakeCompose({
   "network.all": (_body, url) => {
     const serverId = url.searchParams.get("serverId") || null;
     return ok(
-      networks
-        .filter((row) => row.serverId === serverId)
-        .map((row) => ({ ...row, dockerId: null })),
+      rows.filter((row) => row.serverId === serverId).map((row) => ({ ...row, dockerId: null })),
     );
   },
+  "network.networksToSync": (_body, url) => {
+    const answer = intercepted("network.networksToSync");
+    if (answer !== undefined) return answer;
+    const serverId = url.searchParams.get("serverId") || null;
+    const networks = dockerOf(serverId);
+    const own = rows.filter((row) => row.serverId === serverId);
+    const named = new Set(own.map((row) => row.name));
+    return ok({
+      importable: [...networks]
+        .filter((name) => !named.has(name))
+        .map((name) => ({
+          name,
+          driver: "bridge",
+          internal: false,
+          attachable: true,
+          subnets: [],
+        })),
+      missing: own
+        .filter((row) => !networks.has(row.name))
+        .map((row) => ({ networkId: row.networkId, name: row.name })),
+      changed: [],
+    });
+  },
   "server.all": () =>
+    intercepted("server.all") ??
     ok([...fake.servers.keys()].map((serverId) => ({ serverId, sshKeyId: "k1" }))),
 });
 
@@ -61,6 +102,12 @@ const file = (name: string) =>
 
 const PLAIN = ["services:", "  web:", "    image: traefik/whoami:v1.11", ""].join("\n");
 
+/** A file whose service runs in the network mode `mode`. */
+const withMode = (mode: string) =>
+  ["services:", "  web:", "    image: traefik/whoami:v1.11", `    network_mode: ${mode}`, ""].join(
+    "\n",
+  );
+
 const declare = (change: Partial<ComposeProps> = {}) =>
   Compose("Web", {
     environmentId: "e1",
@@ -71,13 +118,18 @@ const declare = (change: Partial<ComposeProps> = {}) =>
 
 const reset = () => {
   fake.reset();
-  networks.length = 0;
+  rows.length = 0;
+  docker.clear();
+  for (const key of Object.keys(intercepts)) delete intercepts[key];
   fake.addServer(SERVER);
   fake.addServer(OTHER);
 };
 
-const network = (serverId: string | null, name = NAME) =>
-  networks.push({ networkId: `net${networks.length + 1}`, name, serverId });
+/** A Dokploy network on `serverId`: its row, and Docker's network unless `stale`. */
+const network = (serverId: string | null, name = NAME, stale = false) => {
+  rows.push({ networkId: `net${rows.length + 1}`, name, serverId });
+  if (!stale) dockerOf(serverId).add(name);
+};
 
 /** The deploy's own error, out of the engine's wrapping. */
 const deployFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -86,6 +138,19 @@ const deployFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 
 const at = (serverId: string | null) => (serverId === null ? {} : { serverId });
+
+const sentTo = (procedure: string) =>
+  fake.sent.filter((call) => call.procedure === procedure).length;
+
+/** Dokploy's own refusal of a permission the API key lacks, as `path` answers it. */
+const denial = (path: string): Reply => ({
+  status: 401,
+  body: {
+    message: "Permission denied",
+    code: "UNAUTHORIZED",
+    data: { code: "UNAUTHORIZED", httpStatus: 401, path },
+  },
+});
 
 describe("A Compose joins networks on its own server only", () => {
   const refused: ReadonlyArray<readonly [string, string | null, string | null]> = [
@@ -168,14 +233,217 @@ describe("A Compose joins networks on its own server only", () => {
   );
 });
 
-describe("externalNetworks", () => {
-  it.effect("names the external networks a file joins by their Docker names", () =>
+describe("A Compose's networks, read in its server's Docker", () => {
+  test.provider(
+    "deploys a network its Docker has with no row while another server has a row of the name",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        dockerOf(null).add(NAME);
+        network(SERVER);
+        yield* stack.deploy(declare());
+        expect(fake.writes()).toContain("compose.create");
+        yield* stack.destroy();
+      }),
+  );
+
+  test.provider("refuses a network whose stale row is all its server has", (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      reset();
+      // Docker lost the network under its row on the Compose's server.
+      network(SERVER, NAME, true);
+      network(null);
+      const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.NetworkOnOtherServer",
+        serverId: SERVER,
+        networkServerId: null,
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "reads a server's networks only between two reads of its node",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        network(SERVER);
+        // The listing answers, but the server's address then reaches another machine.
+        intercepts["network.networksToSync"] = () => {
+          fake.servers.get(SERVER)!.nodes = ["node-2"];
+          return undefined;
+        };
+        const error = yield* deployFailure(stack.deploy(declare({ serverId: SERVER })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkReadUnframed",
+          networkName: NAME,
+          serverId: SERVER,
+          nodeId: "node-remote",
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+});
+
+describe("A Compose on the Dokploy server and the server list", () => {
+  test.provider(
+    "reads no server list for a network the Dokploy server's Docker has",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        dockerOf(null).add(NAME);
+        yield* stack.deploy(declare());
+        expect(sentTo("server.all")).toBe(0);
+        yield* stack.destroy();
+      }),
+  );
+
+  test.provider("deploys when Dokploy refuses the API key the server list", (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      reset();
+      network(SERVER);
+      intercepts["server.all"] = () => denial("server.all");
+      yield* stack.deploy(declare());
+      expect(sentTo("server.all")).toBe(1);
+      expect(fake.writes()).toContain("compose.create");
+      yield* stack.destroy();
+    }),
+  );
+
+  test.provider("fails on a server list refused by anything but Dokploy", (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      reset();
+      network(SERVER);
+      // A refusal that is not Dokploy's JSON error of this procedure.
+      intercepts["server.all"] = () => denial("server.one");
+      yield* deployFailure(stack.deploy(declare()));
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+});
+
+describe("A Compose's network modes and interpolated names", () => {
+  test.provider(
+    "refuses a service's network mode that names a network elsewhere",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        network(null);
+        const error = yield* deployFailure(
+          stack.deploy(declare({ serverId: SERVER, composeFile: withMode(NAME) })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkOnOtherServer",
+          networkName: NAME,
+          networkServerId: null,
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
+  test.provider("refuses such a network mode on an update", (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      reset();
+      network(null);
+      yield* stack.deploy(declare({ serverId: SERVER, composeFile: PLAIN }));
+      const writes = fake.writes();
+      const error = yield* deployFailure(
+        stack.deploy(declare({ serverId: SERVER, composeFile: withMode(NAME) })),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.NetworkOnOtherServer" });
+      expect(fake.writes()).toEqual(writes);
+      yield* stack.destroy();
+    }),
+  );
+
+  for (const mode of ["host", "none", "bridge", "service:db", "container:box"]) {
+    test.provider(`reads no network for the mode ${mode}`, (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare({ serverId: SERVER, composeFile: withMode(mode) }));
+        expect(fake.sent.filter((call) => call.procedure.startsWith("network."))).toEqual([]);
+        yield* stack.destroy();
+      }),
+    );
+  }
+
+  const interpolated: ReadonlyArray<readonly [string, string, ComposeProps["env"]]> = [
+    ["a variable the env sets", "${NET}", { NET: NAME }],
+    ["a redacted variable the env sets", "${NET}", { NET: Redacted.make(NAME) }],
+    ["the default of a variable the env leaves out", `\${NET:-${NAME}}`, {}],
+    ["a bare variable the env sets", "$NET", { NET: NAME }],
+  ];
+  for (const [what, written, env] of interpolated) {
+    test.provider(`refuses ${what}, naming it as written`, (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        network(null);
+        const error = yield* deployFailure(
+          stack.deploy(declare({ serverId: SERVER, composeFile: file(written), env })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkOnOtherServer",
+          networkName: written,
+          networkServerId: null,
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("never shows a value from the env in the refusal", (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      reset();
+      network(null);
+      const error = yield* deployFailure(
+        stack.deploy(
+          declare({ serverId: SERVER, composeFile: withMode("${NET}"), env: { NET: NAME } }),
+        ),
+      );
+      expect(error.networkName).toBe("${NET}");
+      expect(error.message).not.toContain(NAME);
+    }),
+  );
+
+  const unknown: ReadonlyArray<readonly [string, string, ComposeProps["env"]]> = [
+    ["with no env declared, which leaves the live one", `\${NET:-${NAME}}`, undefined],
+    ["from a variable Dokploy sets at deploy", "${APP_NAME}", {}],
+    ["from a variable that must be set", `\${NET:?${NAME}}`, {}],
+  ];
+  for (const [what, written, env] of unknown) {
+    test.provider(`leaves a name known only at deploy to Docker: ${what}`, (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        network(null);
+        yield* stack.deploy(
+          declare({
+            serverId: SERVER,
+            composeFile: file(written),
+            ...(env === undefined ? {} : { env }),
+          }),
+        );
+        expect(fake.writes()).toContain("compose.create");
+        yield* stack.destroy();
+      }),
+    );
+  }
+});
+
+describe("networkReferences", () => {
+  it.effect("names the networks a file joins by their Docker names", () =>
     Effect.gen(function* () {
       const model = yield* parseComposeFile(
         [
           "services:",
           "  web:",
           "    image: traefik/whoami:v1.11",
+          "  box:",
+          "    image: traefik/whoami:v1.11",
+          "    network_mode: alchemy-test-mode",
+          "  side:",
+          "    image: traefik/whoami:v1.11",
+          "    network_mode: service:web",
           "networks:",
           "  named:",
           "    external: true",
@@ -187,6 +455,9 @@ describe("externalNetworks", () => {
           "      name: alchemy-test-legacy",
           "  own:",
           "    name: alchemy-test-own",
+          "  escaped:",
+          "    external: true",
+          "    name: alchemy-test-$${NETWORK}-x",
           "  interpolated:",
           "    external: true",
           "    name: ${NETWORK}",
@@ -196,10 +467,22 @@ describe("externalNetworks", () => {
           "",
         ].join("\n"),
       );
-      expect(externalNetworks(model)).toEqual([
+      expect(networkReferences(model, {}).map((reference) => reference.name)).toEqual([
         "alchemy-test-named",
         "bykey",
         "alchemy-test-legacy",
+        "alchemy-test-${NETWORK}-x",
+        "alchemy-test-mode",
+      ]);
+      expect(networkReferences(model, { NETWORK: "alchemy-test-env" })).toContainEqual({
+        name: "alchemy-test-env",
+        written: "${NETWORK}",
+      });
+      expect(networkReferences(model, undefined).map((reference) => reference.name)).toEqual([
+        "alchemy-test-named",
+        "bykey",
+        "alchemy-test-legacy",
+        "alchemy-test-mode",
       ]);
     }),
   );
