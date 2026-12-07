@@ -1747,6 +1747,37 @@ describe("Network on a remote server, its checks", () => {
     }),
   );
 
+  test.provider(
+    "forgets a lost create of a set name beside a network of a driver the listing leaves out",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        const name = "alchemy-test-foreign-lan";
+        const networks = fake.dockerOf(SERVER);
+        networks.set(name, {
+          Id: "foreign",
+          Name: name,
+          Driver: "macvlan",
+          Attachable: false,
+          Internal: false,
+          EnableIPv6: false,
+        } as any);
+        // Docker refuses the duplicate, and that answer never comes back.
+        once("network.create", appliedThenLost);
+        yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+        expect((yield* recorded(stack))!.attr).toMatchObject({ name, serverId: SERVER });
+        // Dokploy lists only bridge and overlay networks.
+        once("network.networksToSync", () => ok({ importable: [], missing: [], changed: [] }));
+        yield* stack.destroy();
+        // The create could have made no network of that driver, so the
+        // record goes, and the macvlan network is neither taken nor removed.
+        expect(yield* recorded(stack)).toBeUndefined();
+        expect(networks.get(name)?.Id).toBe("foreign");
+        expect(fake.writes()).toEqual([`network.create ${name}`]);
+      }),
+  );
+
   test.provider("sends a create Docker refused for its name to another server", (stack) =>
     Effect.gen(function* () {
       fake.reset();

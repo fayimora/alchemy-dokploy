@@ -311,9 +311,11 @@ export class NetworkReadUnframed extends Data.TaggedError("Dokploy.NetworkReadUn
  * With `lostCreate`, the answer to the create of a name set in the props
  * was lost, so state has no row to remove it by, and a network of that
  * name is never taken as this resource's: state keeps the create's record
- * until Docker on the server shows no network by the name.
+ * until Docker on the server shows that no network the create could have
+ * made, a bridge or overlay network, has the name.
  *
- * - `present`: the server's Docker has a network by the name.
+ * - `present`: the server's Docker has a bridge or overlay network by the
+ *   name.
  * - `unproven`: the server's networks could not be listed between two
  *   reads of the recorded node, or the server cannot be read at all:
  *   Dokploy marks it inactive, its Swarm is not the recorded node, or its
@@ -339,7 +341,7 @@ export class NetworkRemovalUnconfirmed extends Data.TaggedError(
     }[this.reason];
     const lastResort = `as a last resort, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this network, where <resource> is its path as \`alchemy state ls <stack>/<stage>\` lists it; it changes state only and proves nothing was cleaned up.`;
     if (this.lostCreate === true) {
-      return `The answer to the create of network ${this.networkName} on server ${this.serverId} was lost, so state records no Dokploy row or Docker id for it, and Docker there is not shown to have no network by the name: ${why}. Nothing was changed, and state keeps the create's record. The props set the name, which anyone may use, so no network is taken or removed by it. Check whether the network by that name on the server is this resource's. If it is, remove it in Dokploy, then run the destroy again. If it is not, or the machine is gone for good, ${lastResort}`;
+      return `The answer to the create of network ${this.networkName} on server ${this.serverId} was lost, so state records no Dokploy row or Docker id for it, and Docker there is not shown to have no bridge or overlay network, the kinds the create could have made, by the name: ${why}. Nothing was changed, and state keeps the create's record. The props set the name, which anyone may use, so no network is taken or removed by it. Check whether the network by that name on the server is this resource's. If it is, remove it in Dokploy, then run the destroy again. If it is not, or the machine is gone for good, ${lastResort}`;
     }
     return `Dokploy has no row for network ${this.networkName}, but its Docker network is not shown gone: ${why}. Nothing was changed, and state keeps the network. Removing a server in Dokploy drops its network rows and leaves its Docker networks. If the machine is still there, remove the network on it by hand once its id is the one state records, never by name alone, then run the deploy or destroy again. If the machine is gone for good, ${lastResort}`;
   }
@@ -563,11 +565,15 @@ const inspectOn = (row: NetworkApi.NetworkRow, placement: DockerApi.Placement) =
 
 /**
  * Fail with {@link NetworkRemovalUnconfirmed} unless Docker on the remote
- * server of `where` is shown to have no network named `name`: the
- * server's Docker networks, listed between two reads of its recorded node,
- * hold none by it. Dokploy drops a server's rows when it unregisters the
- * server, so on a server a missing row shows only that the row is gone.
- * On the Dokploy server, Dokploy's own listing of rows is the proof.
+ * server of `where` is shown to have no network named `name` that this
+ * provider could have made: the server's bridge and overlay networks,
+ * listed between two reads of its recorded node, hold none by it. The
+ * listing leaves out networks of other drivers, such as macvlan, so this
+ * does not show that no network of any driver has the name; such a
+ * network is not this one, and it is neither taken nor removed. Dokploy
+ * drops a server's rows when it unregisters the server, so on a server a
+ * missing row shows only that the row is gone. On the Dokploy server,
+ * Dokploy's own listing of rows is the proof.
  */
 const showGone = Effect.fn(function* (name: string, where: Where, lostCreate = false) {
   const { serverId, nodeId } = where;
@@ -590,7 +596,8 @@ const showGone = Effect.fn(function* (name: string, where: Where, lostCreate = f
     ),
   );
   // The network is bridge or overlay, which the listing names whenever no
-  // row holds it, so a name it does not name is not this network.
+  // row holds it, so a name it does not name is not this network, though
+  // a network of another driver may have it.
   const present = yield* DockerApi.bracketed(
     placement,
     Effect.map(NetworkApi.dockerHas([name], serverId), (has) => has.get(name) === true),
@@ -603,7 +610,7 @@ const showGone = Effect.fn(function* (name: string, where: Where, lostCreate = f
  * Remove the row `networkId` and the Docker network by its name. Dokploy
  * looks the row up before it touches Docker (`R/network.ts` `remove`), so
  * its 404 shows only that the row is gone: on a server, Docker there must
- * then show no network named `name` ({@link showGone}).
+ * then show no bridge or overlay network named `name` ({@link showGone}).
  */
 const removeRow = (networkId: string, name: string, where: Where) =>
   NetworkApi.remove(networkId).pipe(
@@ -687,7 +694,8 @@ const pendingRow = Effect.fn(function* (pending: PendingCreate) {
 /**
  * The network an interrupted create of `pending` made, read on the
  * recorded node, or `undefined`. With no row for it on a remote server,
- * Docker there must show no network by its name ({@link showGone}).
+ * Docker there must show no bridge or overlay network by its name
+ * ({@link showGone}).
  */
 const recover = Effect.fn(function* (pending: PendingCreate) {
   if (pending.refused === true) return undefined;
@@ -1069,7 +1077,7 @@ export const NetworkProvider = () =>
       if (current === undefined) {
         // A lost create of a name set in the props has no row to remove it
         // by, and is never taken by its name. On a server its record stays
-        // until Docker there shows no network by the name.
+        // until Docker there shows no bridge or overlay network by the name.
         if (
           isPending(recorded) &&
           recorded.refused !== true &&
