@@ -14,6 +14,7 @@ import {
 import type { Compose } from "../src/Compose.ts";
 import { gitRollout, liveSource, refsOf, sourceChange } from "../src/internal/Source.ts";
 import { Tag } from "../src/Tag.ts";
+import { OTHER_SOURCE_COLUMNS } from "./fakeDokploy.ts";
 import { instance, provide, providerOf, providersLayer } from "./providerHarness.ts";
 
 // The sources an application builds or pulls from, as props are checked,
@@ -472,6 +473,10 @@ describe("sourceChange", () => {
 });
 
 const supported = {
+  ...OTHER_SOURCE_COLUMNS,
+  customGitBranch: null,
+  customGitBuildPath: null,
+  enableSubmodules: false,
   applicationId: "a1",
   serverId: null,
   sourceType: "docker",
@@ -535,7 +540,7 @@ describe("checkSupported with refs", () => {
   const refsFor = (source: unknown) => Effect.map(desiredOf(source), refsOf);
   const field = (live: object, allowed: ReadonlyArray<ReturnType<typeof refsOf>>) =>
     Effect.map(
-      Effect.flip(checkSupported({ ...supported, ...live }, false, allowed)),
+      Effect.flip(checkSupported({ ...supported, ...live }, "owned", allowed)),
       (error) => (error as { readonly field?: string }).field,
     );
 
@@ -548,7 +553,7 @@ describe("checkSupported with refs", () => {
         customGitSSHKeyId: "k1",
         registryId: "r1",
       } as const;
-      yield* checkSupported({ ...supported, ...live }, false, [ssh]);
+      yield* checkSupported({ ...supported, ...live }, "owned", [ssh]);
       expect(yield* field(live, [])).toBe("customGitSSHKeyId");
       expect(yield* field({ ...live, customGitSSHKeyId: "k2" }, [ssh])).toBe("customGitSSHKeyId");
       expect(yield* field({ ...live, registryId: "r2" }, [ssh])).toBe("registry");
@@ -559,7 +564,7 @@ describe("checkSupported with refs", () => {
         registryUrl: "127.0.0.1:30081",
         hasPassword: true,
       };
-      yield* checkSupported({ ...supported, ...own }, false, [pull]);
+      yield* checkSupported({ ...supported, ...own }, "owned", [pull]);
       expect(yield* field(own, [])).toBe("registry");
       expect(yield* field({ ...own, username: "alchemy-test-other" }, [pull])).toBe("registry");
       expect(yield* field({ buildRegistryId: "r1" }, [pull])).toBe("registry");
@@ -576,7 +581,7 @@ describe("checkSupported with refs", () => {
         customGitSSHKeyId: "k1",
         registryId: "r1",
       } as const;
-      yield* checkSupported({ ...supported, ...live }, false, [docker, ssh]);
+      yield* checkSupported({ ...supported, ...live }, "owned", [docker, ssh]);
       expect(yield* field(live, [docker])).toBe("customGitSSHKeyId");
     }),
   );
@@ -591,7 +596,7 @@ describe("checkSupported with refs", () => {
         branch: "main",
         build,
       });
-      yield* checkSupported({ ...supported, sourceType: "gitea" }, false, [gitea]);
+      yield* checkSupported({ ...supported, sourceType: "gitea" }, "owned", [gitea]);
       expect(yield* field({ sourceType: "gitea" }, [])).toBe("sourceType");
       expect(yield* field({ sourceType: "bitbucket" }, [gitea])).toBe("sourceType");
     }),
@@ -603,14 +608,14 @@ describe("checkSupported with refs", () => {
       const gitea = yield* refsFor({ type: "gitea", giteaId: "g1", ...repo });
       const docker = yield* refsFor({ type: "docker", image: IMAGE });
       const live = { sourceType: "gitea", giteaId: "g1" } as const;
-      yield* checkSupported({ ...supported, ...live }, false, [gitea]);
+      yield* checkSupported({ ...supported, ...live }, "owned", [gitea]);
       // Another connection of the same type.
       expect(yield* field({ ...live, giteaId: "g2" }, [gitea])).toBe("gitConnection");
       // Left by an earlier source the row no longer builds from.
       expect(yield* field({ gitlabId: "l1" }, [docker])).toBe("gitConnection");
       expect(yield* field({ githubId: "h1" }, [docker])).toBe("gitConnection");
       // Switching away from the one this resource recorded.
-      yield* checkSupported({ ...supported, ...live }, false, [docker, gitea]);
+      yield* checkSupported({ ...supported, ...live }, "owned", [docker, gitea]);
       expect(yield* field(live, [docker])).toBe("sourceType");
     }),
   );

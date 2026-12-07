@@ -8,6 +8,7 @@ import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { Data, Duration, Effect, Option, Redacted, Schedule, Schema } from "effect";
 import * as ApplicationApi from "./api/application.ts";
+import * as DeploymentApi from "./api/deployment.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as EnvironmentApi from "./api/environment.ts";
 import * as GitProviderApi from "./api/gitProvider.ts";
@@ -16,8 +17,10 @@ import * as PatchApi from "./api/patch.ts";
 import * as PortApi from "./api/port.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as RegistryApi from "./api/registry.ts";
+import * as ServerApi from "./api/server.ts";
 import * as SshKeyApi from "./api/sshKey.ts";
 import { keptOnDestroy } from "./internal/Adoption.ts";
+import { killedForMemory } from "./internal/BuildLog.ts";
 import { finalClaim, recordedElsewhere, releaseClaim } from "./internal/Claim.ts";
 import { guardDeclaration } from "./internal/DeclarationGuard.ts";
 import {
@@ -31,6 +34,7 @@ import {
   placedReads,
   rollout,
   withApplicationLock,
+  DeploymentFailed,
   type RolloutSucceeded,
 } from "./internal/Deploy.ts";
 import { outcomeUnknown } from "./internal/DeployQueue.ts";
@@ -54,6 +58,7 @@ import {
   type ManagedPort,
 } from "./internal/Ports.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
+import { hostOf, hostRelative } from "./internal/RemoteDestination.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
 import { serverPlacement, type ServerPlacement } from "./internal/ServerPlacement.ts";
 import {
@@ -338,9 +343,7 @@ export interface ApplicationProps {
    * of a `Dokploy.Server`. Omitted means the Dokploy host. It cannot
    * change: Dokploy moves no application between servers through its API,
    * so a deploy that would move it fails the plan with
-   * `ApplicationReplacementRefused`. Only a Docker image source runs on a
-   * server so far; a Git source there fails with
-   * `ApplicationServerSourceUnsupported`.
+   * `ApplicationReplacementRefused`. A Git source builds on that server.
    */
   serverId?: string;
   /** Display name. Defaults to the generated `appName` base. Changing it does not restart the app. */
@@ -858,28 +861,6 @@ export class ApplicationNodeChanged extends Data.TaggedError("Dokploy.Applicatio
   }
 }
 
-/**
- * A Git source on a remote server, which this provider does not deploy
- * yet: it deploys only Docker images to a server. Nothing was written.
- */
-export class ApplicationServerSourceUnsupported extends Data.TaggedError(
-  "Dokploy.ApplicationServerSourceUnsupported",
-)<{
-  /** `undefined` for an application this resource has not created yet. */
-  readonly applicationId: string | undefined;
-  readonly serverId: string;
-  /** The source type declared, or the one the live row holds. */
-  readonly sourceType: string;
-}> {
-  override get message() {
-    const application =
-      this.applicationId === undefined
-        ? "The Dokploy application"
-        : `Dokploy application ${this.applicationId}`;
-    return `${application} on server ${this.serverId} has a ${this.sourceType} source. This provider deploys only Docker images to a remote server so far, so nothing was written. Use a Docker image source, or leave serverId out.`;
-  }
-}
-
 /** A live setting makes Dokploy ignore a prop this resource manages. Nothing was written. */
 export class ApplicationLiveSettingOverridesProps extends Data.TaggedError(
   "Dokploy.ApplicationLiveSettingOverridesProps",
@@ -918,7 +899,8 @@ export class ApplicationUnsupported extends Data.TaggedError("Dokploy.Applicatio
         "has a Git URL that is neither https with a host and no user info, query or fragment, nor an SSH URL with no password",
       customGitSSHKeyId: "clones with an SSH key the props do not declare",
       gitConnection: "names a Git connection the props do not declare",
-      buildServerId: "builds on a build server",
+      buildServerId:
+        "builds on a separate build server, which pushes the image through a registry and keeps the build log where Dokploy's log read does not look",
       createEnvFile:
         "writes its env to a .env file in a build that publishes the checkout (set envFile to false)",
       patches: "has enabled patches, which change the checkout before the build",
@@ -941,6 +923,8 @@ export class ApplicationSshBuildsConcurrency extends Data.TaggedError(
   readonly applicationId: string | undefined;
   /** The setting's value, or `undefined` when it could not be read. */
   readonly buildsConcurrency: number | undefined;
+  /** The remote server the application builds on, whose own setting counts; absent for the Dokploy host. */
+  readonly serverId?: string;
 }> {
   override get message() {
     const found =
@@ -949,7 +933,11 @@ export class ApplicationSshBuildsConcurrency extends Data.TaggedError(
       this.applicationId === undefined
         ? "The Dokploy application"
         : `Dokploy application ${this.applicationId}`;
-    return `${application} clones with an SSH key, which Dokploy writes to the same file for every clone, so builds must run one at a time: the buildsConcurrency web server setting must be 1. It ${found}, so nothing was written.`;
+    const setting =
+      this.serverId === undefined
+        ? "the buildsConcurrency web server setting"
+        : `the buildsConcurrency setting of server ${this.serverId}`;
+    return `${application} clones with an SSH key, which Dokploy writes to the same file for every clone, so builds must run one at a time: ${setting} must be 1. It ${found}, so nothing was written.`;
   }
 }
 
@@ -967,6 +955,47 @@ export class ApplicationConnectionNotConfigured extends Data.TaggedError(
         ? "holds no OAuth tokens yet; complete its OAuth step in the dashboard"
         : "lacks its GitHub App's private key, app id or installation id";
     return `The ${this.provider} connection ${this.id} ${missing}, so nothing was written.`;
+  }
+}
+
+/** Why a credential is not sent from a remote server. */
+export type RemoteCredentialRefusal = "internal-url" | "not-https" | "host-relative";
+
+/**
+ * A Git connection or push registry whose credential Dokploy would send
+ * from a remote server to an address that may reach another listener
+ * there, or in clear. Nothing was written.
+ */
+export class ApplicationRemoteCredentialRefused extends Data.TaggedError(
+  "Dokploy.ApplicationRemoteCredentialRefused",
+)<{
+  /** `undefined` for an application this resource has not created yet. */
+  readonly applicationId: string | undefined;
+  readonly serverId: string;
+  readonly source: "gitea" | "gitlab" | "registry";
+  /** The connection's typed id (`giteaId` or `gitlabId`), or the `registryId`. */
+  readonly id: string;
+  readonly reason: RemoteCredentialRefusal;
+}> {
+  override get message() {
+    const application =
+      this.applicationId === undefined
+        ? "The Dokploy application"
+        : `Dokploy application ${this.applicationId}`;
+    const what =
+      this.source === "registry"
+        ? `push registry ${this.id}`
+        : `${this.source} connection ${this.id}`;
+    const why: Record<RemoteCredentialRefusal, string> = {
+      "internal-url": `the ${what} has an internal URL, which Dokploy clones from on the server too, where it may reach another listener than from the Dokploy server`,
+      "not-https": `the ${what} has a URL that is not https, so the server would send its token unencrypted`,
+      "host-relative": `the ${what} names a host that is loopback, a private or link-local address, a single-label or local name, or no host at all, which may reach another listener from the server than from the Dokploy server`,
+    };
+    const fix =
+      this.source === "registry"
+        ? "Use a registry with a public host name"
+        : "Clear its internal URL and give it an https URL with a public host name";
+    return `${application} on server ${this.serverId} would send a credential from that server, but ${why[this.reason]}. Nothing was written. ${fix}, or leave serverId out.`;
   }
 }
 
@@ -1986,78 +2015,59 @@ const blankSource = (live: SourceColumns) =>
     (path) => path === null || path === "/",
   );
 
-/**
- * Fail unless the source the live application holds on a remote server is
- * a Docker image, the only one deployed there yet, or, when
- * `unconfigured`, exactly the blank source Dokploy gives an application
- * this resource created and has not yet set a source for
- * ({@link blankSource}). Checked before anything else is read of the
- * server or the Dokploy host's Docker, and before any write.
- */
-const checkLiveServerSource = (
-  live: Pick<ApplicationApi.ApplicationDetail, "applicationId" | "serverId"> & SourceColumns,
-  unconfigured: boolean,
-) =>
-  live.serverId === null || live.sourceType === "docker" || (unconfigured && blankSource(live))
-    ? Effect.void
-    : Effect.fail(
-        new ApplicationServerSourceUnsupported({
-          applicationId: live.applicationId,
-          serverId: live.serverId,
-          sourceType: live.sourceType,
-        }),
-      );
-
-/** Fail unless a declared source on a remote server is a Docker image, the only one deployed there yet. */
-const checkServerSource = (
-  applicationId: string | undefined,
-  serverId: string | null | undefined,
-  sourceType: string | undefined,
-) =>
-  serverId === undefined || serverId === null || sourceType === undefined
-    ? Effect.void
-    : Effect.fail(new ApplicationServerSourceUnsupported({ applicationId, serverId, sourceType }));
-
 const CONNECTION_IDS = ["giteaId", "gitlabId", "githubId"] as const;
 
+/** The connection id column of each source that clones through a connection. */
+const CONNECTION_OF: Readonly<Record<string, (typeof CONNECTION_IDS)[number]>> = {
+  gitea: "giteaId",
+  gitlab: "gitlabId",
+  github: "githubId",
+};
+
 /**
- * Fail unless this provider can manage the live application: on the
- * Dokploy server itself, from a Docker image, a Git URL it accepts or a
- * source `allowed` names, with no SSH key, Git connection, registry or
- * registry credentials but those `allowed` names, no build server, in replicated
+ * Which live row a write may start from. `created`: one this resource
+ * created and has not configured yet, which may still hold exactly the
+ * source Dokploy gives a new application ({@link blankSource}). `claimed`:
+ * one this resource is about to claim. `owned`: one this resource
+ * manages. A created or claimed row with any other Gitea, GitLab or GitHub
+ * source must hold a connection id `allowed` names for it: Dokploy
+ * leaves the source with no connection when the connection is removed
+ * (`P/db/schema/application.ts:222-230`, Dokploy v0.31.4), and such a
+ * row is neither the blank one nor one this provider can build.
+ */
+export type Admission = "created" | "claimed" | "owned";
+
+/**
+ * Fail unless this provider can manage the live application: from a
+ * Docker image, a Git URL it accepts or a source `allowed` names, with no
+ * SSH key, Git connection, registry or registry credentials but those
+ * `allowed` names, no Bitbucket connection, no build server, in replicated
  * mode derived from `replicas`, and with the port rows in effect.
  * `allowed` holds the refs the props set and those this resource wrote
- * last. `unconfigured` allows the source Dokploy gives a new
- * application, for one this resource created before it set the source.
+ * last. `admission` says which row a write may start from.
  */
 export const checkSupported = (
   live: Pick<
     ApplicationApi.ApplicationDetail,
     | "applicationId"
-    | "sourceType"
-    | "dockerImage"
     | "modeSwarm"
     | "hasEndpointSpec"
     | "username"
     | "registryUrl"
     | "hasPassword"
-    | "customGitUrl"
-    | "customGitSSHKeyId"
-    | "giteaId"
-    | "gitlabId"
-    | "githubId"
     | "registryId"
     | "buildRegistryId"
     | "rollbackRegistryId"
     | "buildServerId"
-  >,
-  unconfigured: boolean,
+  > &
+    SourceColumns,
+  admission: Admission,
   allowed: ReadonlyArray<SourceRefs> = [],
 ): Effect.Effect<void, ApplicationUnsupported | ApplicationLiveSettingOverridesProps> => {
   const { applicationId } = live;
   const unsupported = (field: ApplicationUnsupported["field"]) =>
     Effect.fail(new ApplicationUnsupported({ applicationId, field }));
-  const fresh = unconfigured && live.sourceType === "github" && live.dockerImage === null;
+  const fresh = admission === "created" && blankSource(live);
   if (
     live.sourceType !== "docker" &&
     live.sourceType !== "git" &&
@@ -2075,6 +2085,20 @@ export const checkSupported = (
   ) {
     return unsupported("gitConnection");
   }
+  const connection = CONNECTION_OF[live.sourceType];
+  if (
+    admission !== "owned" &&
+    !fresh &&
+    connection !== undefined &&
+    (live[connection] === null ||
+      !allowed.some(
+        (refs) => refs.sourceType === live.sourceType && refs[connection] === live[connection],
+      ))
+  ) {
+    return unsupported("gitConnection");
+  }
+  // No source this provider takes sets a Bitbucket connection.
+  if (live.bitbucketId !== null) return unsupported("gitConnection");
   // A URL the provider does not accept may hold a credential: only the
   // field is named, and the text was dropped when the row was read.
   if (
@@ -2236,26 +2260,43 @@ interface Converge {
   readonly session: { readonly note: (note: string) => Effect.Effect<void> };
 }
 
+/** What a read that authorizes a claim or a write checks besides the label and the server. */
+interface Authorizing {
+  /** The refs the row may hold, as {@link checkSupported} takes them. */
+  readonly allowed: ReadonlyArray<SourceRefs>;
+  /** Which row the write may start from, as {@link checkSupported} takes it. */
+  readonly admission: Admission;
+  /** Where the application runs: on a server, its Swarm is read again. */
+  readonly placement: DockerApi.Placement;
+}
+
 /**
  * Read the application again and fail, before anything more is sent,
  * unless its label is exactly `witness`, or still absent when that is
- * `undefined`, and it still runs where `serverId` says. Before a claim,
- * a write or a deploy (`source` given), a row on a server must also still
- * hold a source deployed there, checked as {@link checkLiveServerSource}
- * does: the dashboard can change it between two reads.
+ * `undefined`, and it still runs where `serverId` says. Before a claim, a
+ * write or a deploy (`authorizing` given), the row must also hold a
+ * source and refs this provider manages, as {@link checkSupported} checks
+ * them, since the dashboard can change them between two reads; and on a
+ * server, the server's Swarm must still be the one ready manager node
+ * recorded, since a node that joined it could run the service where the
+ * image was not built or the volumes are not.
  */
 const guardWitness = Effect.fn(function* (
   applicationId: string,
   witness: string | undefined,
   serverId: string | null,
-  source?: { readonly unconfigured: boolean },
+  authorizing?: Authorizing,
 ) {
   const live = yield* ApplicationApi.one(applicationId);
   if (markerLabel(live.labelsSwarm) !== witness) {
     return yield* new ApplicationOwnershipChanged({ applicationId });
   }
   yield* onServer(live, serverId);
-  if (source !== undefined) yield* checkLiveServerSource(live, source.unconfigured);
+  if (authorizing !== undefined) {
+    yield* checkSupported(live, authorizing.admission, authorizing.allowed);
+    const { placement } = authorizing;
+    if (placement._tag === "Server") yield* serverPlacement(placement.serverId, placement.nodeId);
+  }
   return live;
 });
 
@@ -2292,10 +2333,8 @@ const claim = Effect.fn(function* (input: Converge) {
   const { current, news, owner, stamp } = input;
   const live = yield* readLive(current, news);
   yield* checkPlacement(live, news.environmentId, stamp);
-  yield* checkLiveServerSource(live, false);
-  yield* checkSupported(live, false, [refsOf(input.desired)]);
+  yield* checkSupported(live, "claimed", [refsOf(input.desired)]);
   const placement = yield* placementOf(live, news.serverId ?? null, undefined);
-  yield* checkServerSource(live.applicationId, live.serverId, input.desired.git?.repo.type);
   const reading = readMarker(markerLabel(live.labelsSwarm), live.applicationId, owner);
   if (reading.kind === "foreign") {
     return yield* new ApplicationOwnedElsewhere({
@@ -2332,9 +2371,13 @@ const claim = Effect.fn(function* (input: Converge) {
       live.applicationId,
       input.desired.git,
       input.desired.envFile ?? live.createEnvFile,
+      placement,
     );
   } else if (live.sourceType === "git") {
-    yield* checkGitHost(live.applicationId);
+    yield* checkGitHost(live.applicationId, placement);
+  }
+  if (input.desired.git !== undefined && placement._tag === "Server") {
+    yield* checkRemoteDestination(live.applicationId, input.desired.git, placement.serverId);
   }
   yield* checkMountedPlacement(live, input.desired.swarm.placement, service);
   // Another declaration may have claimed the same application in this
@@ -2360,7 +2403,9 @@ const claim = Effect.fn(function* (input: Converge) {
     // Dokploy replaces the whole map, so it is built from the latest read,
     // which must not hold a listed key either.
     const fresh = yield* guardWitness(live.applicationId, marker, news.serverId ?? null, {
-      unconfigured: false,
+      allowed: [refsOf(input.desired)],
+      admission: "claimed",
+      placement,
     });
     yield* refuseServiceAttempt(fresh);
     yield* refuseForeignLabel(live.applicationId, input.desired.labels, [], fresh.labelsSwarm);
@@ -2439,17 +2484,19 @@ const converge = Effect.fn(function* (input: Converge) {
   yield* checkPlacement(live, news.environmentId, stamp);
   // Only an application this resource created and has not deployed yet
   // may still hold the source Dokploy gives a new one, and only until this
-  // reconcile writes its own.
-  let unconfigured = !current.adopted && current.rollout === undefined;
-  yield* checkLiveServerSource(live, unconfigured);
-  yield* checkServerSource(applicationId, live.serverId, desired.git?.repo.type);
+  // reconcile writes its own. Until then any other connection source it
+  // holds must name the connection the props or this resource set.
+  let admission: Admission =
+    !current.adopted && current.rollout === undefined ? "created" : "owned";
   const placement = yield* placementOf(live, news.serverId ?? null, current.nodeId);
   // The row may still hold the refs this resource wrote last, which the
   // source write below clears when the props no longer set them.
   const ownRefs = refsOf(desired);
-  yield* checkSupported(live, unconfigured, [ownRefs, ...(current.sourceRefs ?? [])]);
+  yield* checkSupported(live, admission, [ownRefs, ...(current.sourceRefs ?? [])]);
   const envFile = desired.envFile ?? (current.adopted ? live.createEnvFile : false);
-  if (desired.git !== undefined) yield* checkGitTarget(applicationId, desired.git, envFile);
+  if (desired.git !== undefined) {
+    yield* checkGitTarget(applicationId, desired.git, envFile, placement);
+  }
 
   // The label is the ownership witness, checked again on every write.
   const liveMarker = markerLabel(live.labelsSwarm);
@@ -2591,7 +2638,9 @@ const converge = Effect.fn(function* (input: Converge) {
   yield* checkMountedPlacement(live, desired.swarm.placement, service);
   // What the source names must be usable before it is written or built.
   const pushed =
-    writes || deploying > 0 ? yield* admitSource(applicationId, desired, stamp) : undefined;
+    writes || deploying > 0
+      ? yield* admitSource(applicationId, desired, stamp, live.serverId)
+      : undefined;
 
   // State records the marker the row carries now; the new one only once
   // the row is seen to carry it.
@@ -2602,8 +2651,13 @@ const converge = Effect.fn(function* (input: Converge) {
   };
   // Every write and deploy goes out only while the row still carries it.
   let witness = liveMarker;
+  const allowed = [ownRefs, ...(current.sourceRefs ?? [])];
   const guard = Effect.suspend(() =>
-    guardWitness(applicationId, witness, news.serverId ?? null, { unconfigured }),
+    guardWitness(applicationId, witness, news.serverId ?? null, {
+      allowed,
+      admission,
+      placement,
+    }),
   );
   if (writes || deploying > 0) {
     yield* target.assertWritable;
@@ -2666,7 +2720,7 @@ const converge = Effect.fn(function* (input: Converge) {
   if (Object.keys(config).length > 0) {
     yield* guard;
     yield* ApplicationApi.update({ applicationId, ...config });
-    if ("sourceType" in config) unconfigured = false;
+    if ("sourceType" in config) admission = "owned";
   }
 
   let ports: ReadonlyArray<ManagedPort> = current.ports;
@@ -2748,7 +2802,11 @@ const converge = Effect.fn(function* (input: Converge) {
           Effect.flatMap(guard, (fresh) => checkBuilt(fresh, desired, envFile, "send")),
           sending,
         ),
-      });
+      }).pipe(
+        Effect.catchTag("Dokploy.DeploymentFailed", (failed) =>
+          desired.git === undefined ? Effect.fail(failed) : buildFailure(failed, placement),
+        ),
+      );
       yield* Effect.flatMap(guard, (fresh) => checkBuilt(fresh, desired, envFile, "success"));
     }
   }
@@ -2787,19 +2845,21 @@ const converge = Effect.fn(function* (input: Converge) {
 
 /**
  * Fail before anything is written unless a Git source can be built and
- * deployed here: the env file off when the build publishes the checkout,
- * a Swarm of exactly one node, since the image stays where it was built,
- * and no enabled patch, since one changes the checkout before the build.
+ * deployed on `placement`: the env file off when the build publishes the
+ * checkout, a Swarm of exactly one node, since the image stays where it
+ * was built, and no enabled patch, since one changes the checkout before
+ * the build.
  */
 const checkGitTarget = Effect.fn(function* (
   applicationId: string,
   git: DesiredGit,
   envFile: boolean,
+  placement: DockerApi.Placement,
 ) {
   if (envFile && publishesCheckout(git.build)) {
     return yield* new ApplicationUnsupported({ applicationId, field: "createEnvFile" });
   }
-  yield* checkGitHost(applicationId);
+  yield* checkGitHost(applicationId, placement);
 });
 
 /** Whether the source props `olds` held give the same credentials as `desired`. */
@@ -2849,13 +2909,15 @@ const pushedImage = (registry: RegistryApi.RegistryRow, appName: string) => {
 /**
  * Fail before anything is written unless what the source names is
  * usable: an SSH key in the organization, with builds running one at a
- * time; a connection that exists and can clone; a push registry in the
+ * time where the application builds, the Dokploy host or `serverId`; a
+ * connection that exists and can clone; a push registry in the
  * organization, which it answers.
  */
 const admitSource = Effect.fn(function* (
   applicationId: string | undefined,
   desired: DesiredSource,
   stamp: TargetStamp,
+  serverId: string | null | undefined,
 ) {
   const { git } = desired;
   if (git === undefined) return undefined;
@@ -2865,11 +2927,18 @@ const admitSource = Effect.fn(function* (
     if (!(yield* SshKeyApi.all()).some((key) => key.sshKeyId === sshKeyId)) {
       return yield* new SshKeyApi.SshKeyNotFound({ sshKeyId });
     }
-    const concurrency = yield* buildsConcurrency;
+    // Dokploy queues a deploy on the server it builds on, and that
+    // server's own setting sizes the queue: the web server's for the
+    // Dokploy host, the server row's for a remote server.
+    const concurrency =
+      serverId === undefined || serverId === null
+        ? yield* buildsConcurrency
+        : yield* ServerApi.buildsConcurrency(serverId).pipe(Effect.orElseSucceed(() => undefined));
     if (concurrency !== 1) {
       return yield* new ApplicationSshBuildsConcurrency({
         applicationId,
         buildsConcurrency: concurrency,
+        ...(serverId === undefined || serverId === null ? {} : { serverId }),
       });
     }
   }
@@ -2885,6 +2954,9 @@ const admitSource = Effect.fn(function* (
     if (row === undefined) {
       return yield* new GitProviderApi.GitConnectionNotFound({ provider: repo.type, id });
     }
+    if (serverId !== undefined && serverId !== null && repo.type !== "github") {
+      yield* checkRemoteConnection(applicationId, serverId, repo.type, id);
+    }
     // Dokploy's own readiness flag wants a Gitea refresh token, which a
     // token connection has not, so Gitea is asked to list repositories.
     if (repo.type === "gitea") yield* GitProviderApi.testGitea(id);
@@ -2897,12 +2969,116 @@ const admitSource = Effect.fn(function* (
   if (registry.organizationId !== stamp.organizationId) {
     return yield* new RegistryApi.RegistryNotFound({ registryId: git.registryId });
   }
+  if (serverId !== undefined && serverId !== null) {
+    yield* checkRemoteRegistry(applicationId, serverId, git.registryId, registry.registryUrl);
+  }
   return registry;
 });
 
-/** Fail unless the application's Git source builds on one node, with no enabled patch. */
-const checkGitHost = Effect.fn(function* (applicationId: string) {
-  yield* checkSingleNode(applicationId, DockerApi.LOCAL);
+/**
+ * Fail unless a Git source's connection and push registry are reached
+ * from `serverId` where the panel would reach them, as
+ * {@link admitSource} checks them before a create or a write. A claim
+ * writes only the label, but a claimed application builds there next.
+ */
+const checkRemoteDestination = Effect.fn(function* (
+  applicationId: string,
+  git: DesiredGit,
+  serverId: string,
+) {
+  const { repo } = git;
+  if (repo.type === "gitea")
+    yield* checkRemoteConnection(applicationId, serverId, "gitea", repo.giteaId);
+  if (repo.type === "gitlab") {
+    yield* checkRemoteConnection(applicationId, serverId, "gitlab", repo.gitlabId);
+  }
+  if (git.registryId !== null) {
+    const registry = yield* RegistryApi.one(git.registryId);
+    yield* checkRemoteRegistry(applicationId, serverId, git.registryId, registry.registryUrl);
+  }
+});
+
+/**
+ * Fail unless the server reaches the push registry at `registryUrl` where
+ * the panel would: the server logs in and pushes to the registry's host
+ * as it resolves it there (`getRegistryCommands` in
+ * `utils/cluster/upload.ts:117-139`). An empty URL is Docker Hub.
+ */
+const checkRemoteRegistry = (
+  applicationId: string | undefined,
+  serverId: string,
+  registryId: string,
+  registryUrl: string,
+) => {
+  if (registryUrl === "") return Effect.void;
+  const host = hostOf(registryUrl);
+  return host === undefined || hostRelative(host)
+    ? Effect.fail(
+        new ApplicationRemoteCredentialRefused({
+          applicationId,
+          serverId,
+          source: "registry",
+          id: registryId,
+          reason: "host-relative",
+        }),
+      )
+    : Effect.void;
+};
+
+/**
+ * Fail unless a Gitea or GitLab connection clones from a remote server
+ * where the panel would: Dokploy clones from its internal URL when set,
+ * else its URL, with the token in a header (`cloneGiteaRepository` in
+ * `utils/providers/gitea.ts:172-180`, `getGitlabCloneUrl` in
+ * `utils/providers/gitlab.ts:110-123`), over http unless the URL says
+ * https (Gitea takes a URL with no scheme as https). So the connection
+ * must have no internal URL, and an https URL whose host means the same
+ * machine from anywhere. A GitHub clone always goes to an https URL
+ * (`normalizeGithubUrl` in `utils/providers/github.ts:54-57`).
+ */
+const checkRemoteConnection = Effect.fn(function* (
+  applicationId: string | undefined,
+  serverId: string,
+  source: "gitea" | "gitlab",
+  id: string,
+) {
+  const { url, internalUrl } =
+    source === "gitea"
+      ? yield* Effect.map(GitProviderApi.oneGitea(id), (row) => ({
+          url: row.giteaUrl,
+          internalUrl: row.giteaInternalUrl,
+        }))
+      : yield* Effect.map(GitProviderApi.oneGitLab(id), (row) => ({
+          url: row.gitlabUrl,
+          internalUrl: row.gitlabInternalUrl,
+        }));
+  const host = hostOf(url);
+  const reason: RemoteCredentialRefusal | undefined =
+    (internalUrl ?? "") !== ""
+      ? "internal-url"
+      : (source === "gitea" ? url.startsWith("http://") : !url.startsWith("https://"))
+        ? "not-https"
+        : host === undefined || hostRelative(host)
+          ? "host-relative"
+          : undefined;
+  if (reason !== undefined) {
+    return yield* new ApplicationRemoteCredentialRefused({
+      applicationId,
+      serverId,
+      source,
+      id,
+      reason,
+    });
+  }
+});
+
+/**
+ * Fail unless the application's Git source builds on one node, with no
+ * enabled patch. A server's placement already holds one node, the one
+ * checked for it.
+ */
+const checkGitHost = Effect.fn(function* (applicationId: string, placement: DockerApi.Placement) {
+  if (placement._tag === "Local") yield* checkSingleNode(applicationId, placement);
   if ((yield* PatchApi.enabledCount(applicationId)) > 0) {
     return yield* new ApplicationUnsupported({ applicationId, field: "patches" });
   }
@@ -2944,6 +3120,61 @@ const checkSingleNode = Effect.fn(function* (
   }
 });
 
+/** How many lines of a failed build's log are read for {@link killedForMemory}. */
+const BUILD_LOG_TAIL = 200;
+
+/** How long the build log diagnostic may hold up a failure that is already known. */
+const BUILD_LOG_BUDGET = Duration.seconds(10);
+
+/**
+ * Fail unless the application still runs on `placement`: on the same
+ * server, whose Swarm is still the one node recorded. Dokploy reads a
+ * deployment's log on the application's current server
+ * (`routers/deployment.ts:297-319`), since an application's deployment
+ * row keeps no server of its own (`services/deployment.ts:164-176`).
+ */
+const stillPlaced = Effect.fn(function* (applicationId: string, placement: DockerApi.Placement) {
+  const live = yield* ApplicationApi.one(applicationId);
+  yield* onServer(live, placement._tag === "Server" ? placement.serverId : null);
+  if (placement._tag === "Server") yield* serverPlacement(placement.serverId, placement.nodeId);
+});
+
+/**
+ * Fail with `failed`, marked `likelyOutOfMemory` when Dokploy marked a
+ * Git build's deployment as failed and the end of its log shows a kill in
+ * the build step that failed ({@link killedForMemory}). The log is read
+ * only between two reads that show the application still on `placement`,
+ * where it was built, and within {@link BUILD_LOG_BUDGET}. A log that
+ * cannot be read in time or there leaves `failed` unmarked. The log is
+ * only tested, never kept.
+ */
+const buildFailure = Effect.fn(function* (
+  failed: DeploymentFailed,
+  placement: DockerApi.Placement,
+) {
+  if (failed.reason !== "deployment-error") return yield* failed;
+  const killed = yield* Effect.gen(function* () {
+    yield* stillPlaced(failed.applicationId, placement);
+    const log = yield* DeploymentApi.readLogs(failed.deploymentId, BUILD_LOG_TAIL);
+    const shown = killedForMemory(log);
+    yield* stillPlaced(failed.applicationId, placement);
+    return shown;
+  }).pipe(
+    Effect.timeout(BUILD_LOG_BUDGET),
+    Effect.orElseSucceed(() => false),
+  );
+  if (!killed) return yield* failed;
+  return yield* new DeploymentFailed({
+    applicationId: failed.applicationId,
+    deploymentId: failed.deploymentId,
+    status: failed.status,
+    reason: failed.reason,
+    ...(failed.failures === undefined ? {} : { failures: failed.failures }),
+    ...(failed.exitCode === undefined ? {} : { exitCode: failed.exitCode }),
+    likelyOutOfMemory: true,
+  });
+});
+
 /**
  * Fail with {@link ApplicationSourceChanged} unless the row still holds the
  * source, build and env-file setting this deploy wrote, with nothing this
@@ -2957,7 +3188,7 @@ const checkBuilt = Effect.fn(function* (
   at: ApplicationSourceChanged["at"],
 ) {
   const refused =
-    (yield* Effect.result(checkSupported(live, false, [refsOf(desired)])))._tag === "Failure";
+    (yield* Effect.result(checkSupported(live, "owned", [refsOf(desired)])))._tag === "Failure";
   const changed =
     refused ||
     Object.keys(sourceChange(live, desired, envFile)).length > 0 ||
@@ -3282,7 +3513,11 @@ export const ApplicationProvider = () =>
         // it. Reconcile refuses another organization, environment or owner
         // before it writes anything.
         const declared = yield* Effect.option(checkProps(olds));
-        yield* checkSupported(live, false, Option.isSome(declared) ? [refsOf(declared.value)] : []);
+        yield* checkSupported(
+          live,
+          "claimed",
+          Option.isSome(declared) ? [refsOf(declared.value)] : [],
+        );
         yield* refuseServiceAttempt(live);
         return Unowned(toAttributes(live, unmanaged(stamp, true)));
       }
@@ -3423,17 +3658,17 @@ export const ApplicationProvider = () =>
         });
       }
       if (current === undefined) {
-        // A Git source needs one node, so none is created on another Swarm,
-        // nor for a source that names something unusable.
-        // Only a Docker image runs on a server so far, and only on a
-        // server that can take it.
-        yield* checkServerSource(undefined, news.serverId, desired.git?.repo.type);
+        // An application runs on a server only when the server can take
+        // it. A Git source needs one node, so none is created on another
+        // Swarm, nor for a source that names something unusable.
         const placement =
           news.serverId === undefined
             ? DockerApi.LOCAL
             : yield* serverPlacement(news.serverId, undefined);
-        if (desired.git !== undefined) yield* checkSingleNode(undefined, DockerApi.LOCAL);
-        yield* admitSource(undefined, desired, stamp);
+        if (desired.git !== undefined && placement._tag === "Local") {
+          yield* checkSingleNode(undefined, placement);
+        }
+        yield* admitSource(undefined, desired, stamp, news.serverId);
         const base = yield* appNameBase(id, instanceId);
         // A create whose answer is lost may still have made the
         // application. State records the server and node checked above

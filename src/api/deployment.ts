@@ -124,3 +124,17 @@ export const queue = () =>
   Dokploy.deployment
     .getDeploymentQueueList({})
     .pipe(query("deployment.queueList", Schema.Array(QueueJob)));
+
+/**
+ * The last `tail` lines of a deployment's log, as one string. Dokploy
+ * reads the log over SSH on the application's server, or on the Dokploy
+ * host, and answers an empty string for a log it cannot find
+ * (`routers/deployment.ts:284-320`, Dokploy v0.31.4;
+ * `remote/main/deployment.readLogs.application.json`). The log quotes
+ * build output, which can hold env values, so callers only test it and
+ * never keep, log or return it.
+ */
+export const readLogs = (deploymentId: string, tail: number) =>
+  Dokploy.deployment
+    .readDeploymentLogs({ deploymentId, tail })
+    .pipe(query("deployment.readLogs", Schema.String));

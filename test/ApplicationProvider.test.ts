@@ -1176,14 +1176,19 @@ const gitOutput: ApplicationAttributes = {
  * {@link commitOf} `n` for a Git source, with the row's Swarm settings and
  * labels as Dokploy applies them. `onSend` runs as each deploy is sent;
  * `apply` gives the row the service then runs, and the one it runs before
- * the first deploy.
+ * the first deploy. With `server`, that Docker is the server's: the row
+ * runs there, the server reads as one Dokploy can use with the node
+ * {@link NODE}, and every Docker read sent anywhere else is refused and
+ * kept in `misplaced`.
  */
 const gitDokploy = (
   start: Record<string, unknown>,
   extra: Record<string, Route> = {},
   onSend: (row: Record<string, unknown>) => Record<string, unknown> = (row) => row,
   apply: (row: Record<string, unknown>) => Record<string, unknown> = (row) => row,
+  server?: string,
 ) => {
+  const misplaced: Array<string> = [];
   let row: Record<string, unknown> = detail(start);
   let applied = apply(row);
   let deploys = 0;
@@ -1191,104 +1196,146 @@ const gitDokploy = (
     row.sourceType === "docker" ? String(row.dockerImage) : row.registryId ? PUSHED : BUILT;
   const time = "2026-11-30T02:46:27.570Z";
   const later = "2026-11-30T02:46:28.570Z";
-  const fake = instance({
-    ...routes(),
-    "application.one": () => ok(row),
-    "application.update": () => {
-      const sent = fake.bodies["application.update"]!;
-      const { applicationId: _, ...columns } = sent[sent.length - 1] as Record<string, unknown>;
-      row = { ...row, ...columns };
-      return ok(true);
-    },
-    "application.deploy": () => {
-      deploys++;
-      row = onSend(row);
-      applied = apply(row);
-      return ok(true);
-    },
-    "swarm.getNodes": ok([{ ID: "n1", Status: "Ready", Availability: "Active" }]),
-    "patch.byEntityId": ok([]),
-    "deployment.all": () => {
-      const sent = (fake.bodies["application.deploy"] ?? []) as ReadonlyArray<{
-        readonly title: string;
-      }>;
-      return ok(
-        sent.map(({ title }, index) => ({
-          deploymentId: `d${index + 2}`,
-          title,
-          description: `Commit: ${commitOf(index + 1)}`,
-          status: "done",
-          errorMessage: null,
-          createdAt: time,
-          startedAt: time,
-          finishedAt: time,
-        })),
-      );
-    },
-    "docker.getServiceContainersByAppName": () =>
-      ok(
-        deploys === 0
-          ? []
-          : [
+  const fake = instance(
+    placed(server, misplaced, {
+      ...routes(),
+      ...(server === undefined
+        ? {}
+        : {
+            "server.one": serverOne(),
+            // A server runs none of the panel's own services.
+            "swarm.getNodeApps": ok([]),
+            "cluster.getNodes": ok([
               {
-                containerId: `t${deploys}`,
-                state: "Running",
-                currentState: "Running 1 second ago",
-                error: "",
+                ID: NODE,
+                Spec: { Role: "manager", Availability: "active" },
+                Status: { State: "ready" },
               },
-            ],
-      ),
-    "docker.getConfig": (url) => {
-      const asked = url.searchParams.get("containerId") ?? "";
-      if (asked.startsWith("t")) {
+            ]),
+          }),
+      "application.one": () => ok(row),
+      "application.update": () => {
+        const sent = fake.bodies["application.update"]!;
+        const { applicationId: _, ...columns } = sent[sent.length - 1] as Record<string, unknown>;
+        row = { ...row, ...columns };
+        return ok(true);
+      },
+      "application.deploy": () => {
+        deploys++;
+        row = onSend(row);
+        applied = apply(row);
+        return ok(true);
+      },
+      "swarm.getNodes": ok([{ ID: "n1", Status: "Ready", Availability: "Active" }]),
+      "patch.byEntityId": ok([]),
+      "deployment.all": () => {
+        const sent = (fake.bodies["application.deploy"] ?? []) as ReadonlyArray<{
+          readonly title: string;
+        }>;
+        return ok(
+          sent.map(({ title }, index) => ({
+            deploymentId: `d${index + 2}`,
+            title,
+            description: `Commit: ${commitOf(index + 1)}`,
+            status: "done",
+            errorMessage: null,
+            createdAt: time,
+            startedAt: time,
+            finishedAt: time,
+          })),
+        );
+      },
+      "docker.getServiceContainersByAppName": () =>
+        ok(
+          deploys === 0
+            ? []
+            : [
+                {
+                  containerId: `t${deploys}`,
+                  state: "Running",
+                  currentState: "Running 1 second ago",
+                  error: "",
+                },
+              ],
+        ),
+      "docker.getConfig": (url) => {
+        const asked = url.searchParams.get("containerId") ?? "";
+        if (asked.startsWith("t")) {
+          return ok({
+            ServiceID: SERVICE_ID,
+            CreatedAt: later,
+            Spec: { ForceUpdate: deploys, ContainerSpec: { Image: image() } },
+          });
+        }
+        if (asked !== SERVICE_ID) return ok({ RepoTags: [image()] });
+        const service = swarmService(deploys, [{ PublishedPort: 30080 }]);
+        const template = service.Spec.TaskTemplate;
+        // What `generateConfigContainer` sends for the row, as Docker reports it.
         return ok({
-          ServiceID: SERVICE_ID,
-          CreatedAt: later,
-          Spec: { ForceUpdate: deploys, ContainerSpec: { Image: image() } },
-        });
-      }
-      if (asked !== SERVICE_ID) return ok({ RepoTags: [image()] });
-      const service = swarmService(deploys, [{ PublishedPort: 30080 }]);
-      const template = service.Spec.TaskTemplate;
-      // What `generateConfigContainer` sends for the row, as Docker reports it.
-      return ok({
-        ...service,
-        Spec: {
-          ...service.Spec,
-          TaskTemplate: {
-            ...template,
-            ContainerSpec: {
-              ...template.ContainerSpec,
-              Image: image(),
-              ...(applied.env
-                ? { Env: Redacted.value(swarmEnv(Redacted.make(String(applied.env)))) }
-                : {}),
-              Labels: { ...(applied.labelsSwarm as object), ...OWNER },
-              ...(applied.healthCheckSwarm !== null && { Healthcheck: applied.healthCheckSwarm }),
-              ...(applied.stopGracePeriodSwarm !== null && {
-                StopGracePeriod: applied.stopGracePeriodSwarm,
+          ...service,
+          Spec: {
+            ...service.Spec,
+            TaskTemplate: {
+              ...template,
+              ContainerSpec: {
+                ...template.ContainerSpec,
+                Image: image(),
+                ...(applied.env
+                  ? { Env: Redacted.value(swarmEnv(Redacted.make(String(applied.env)))) }
+                  : {}),
+                Labels: { ...(applied.labelsSwarm as object), ...OWNER },
+                ...(applied.healthCheckSwarm !== null && { Healthcheck: applied.healthCheckSwarm }),
+                ...(applied.stopGracePeriodSwarm !== null && {
+                  StopGracePeriod: applied.stopGracePeriodSwarm,
+                }),
+              },
+              ...(applied.restartPolicySwarm !== null && {
+                RestartPolicy: applied.restartPolicySwarm,
               }),
+              Placement: applied.placementSwarm ?? {
+                Constraints: (applied.mounts as []).length > 0 ? ["node.role==manager"] : [],
+              },
             },
-            ...(applied.restartPolicySwarm !== null && {
-              RestartPolicy: applied.restartPolicySwarm,
-            }),
-            Placement: applied.placementSwarm ?? {
-              Constraints: (applied.mounts as []).length > 0 ? ["node.role==manager"] : [],
+            UpdateConfig: applied.updateConfigSwarm ?? {
+              Parallelism: 1,
+              Order: "start-first",
+              FailureAction: "rollback",
             },
+            RollbackConfig: applied.rollbackConfigSwarm ?? { Parallelism: 1, Order: "start-first" },
           },
-          UpdateConfig: applied.updateConfigSwarm ?? {
-            Parallelism: 1,
-            Order: "start-first",
-            FailureAction: "rollback",
-          },
-          RollbackConfig: applied.rollbackConfigSwarm ?? { Parallelism: 1, Order: "start-first" },
-        },
-      });
-    },
-    ...extra,
-  });
-  return fake;
+        });
+      },
+      ...extra,
+    }),
+  );
+  return Object.assign(fake, { misplaced });
 };
+
+/**
+ * `table` with each Docker read refused, and its procedure kept in
+ * `misplaced`, unless it is sent to `server`. Without `server`, `table`.
+ */
+const placed = (
+  server: string | undefined,
+  misplaced: Array<string>,
+  table: Record<string, Route>,
+): Record<string, Route> =>
+  server === undefined
+    ? table
+    : Object.fromEntries(
+        Object.entries(table).map(([procedure, route]) => [
+          procedure,
+          /^(docker|swarm|cluster)\./.test(procedure)
+            ? (url: URL) => {
+                if (url.searchParams.get("serverId") !== server) {
+                  misplaced.push(procedure);
+                  return { status: 404, body: "<html>not this Docker</html>" };
+                }
+                return typeof route === "function" ? route(url) : route;
+              }
+            : route,
+        ]),
+      );
 
 /** The full hash Dokploy records for the `n`th build. */
 const commitOf = (n: number) => `${n}`.padStart(40, "c");
@@ -1565,6 +1612,31 @@ const connection = (providerType: string, typed: Record<string, unknown>) => ({
   [providerType]: typed,
 });
 
+/** `gitea.one` for `g1`, with a public https URL and no internal URL, and `change` applied. */
+const giteaOne = (change: Record<string, unknown> = {}) => ({
+  giteaId: "g1",
+  giteaUrl: "https://gitea.invalid",
+  giteaInternalUrl: null,
+  clientId: null,
+  gitProviderId: "gp-gitea",
+  gitProvider: connection("gitea", {}),
+  ...change,
+});
+
+/** `gitlab.one` for `l1`, with a public https URL and no internal URL, and `change` applied. */
+const gitlabOne = (change: Record<string, unknown> = {}) => ({
+  gitlabId: "l1",
+  gitlabUrl: "https://gitlab.invalid",
+  gitlabInternalUrl: null,
+  applicationId: "app",
+  redirectUri: "https://dokploy.invalid/api/providers/gitlab/callback",
+  groupName: null,
+  accessToken: "set",
+  gitProviderId: "gp-gitlab",
+  gitProvider: connection("gitlab", {}),
+  ...change,
+});
+
 /** What the sources' admission reads: one key, one registry and a connection of each type. */
 const sourceRoutes = (change: Record<string, Route> = {}): Record<string, Route> => ({
   "settings.getWebServerSettings": ok({ id: "instance-1", buildsConcurrency: 1 }),
@@ -1587,6 +1659,8 @@ const sourceRoutes = (change: Record<string, Route> = {}): Record<string, Route>
     }),
   ]),
   "gitea.testConnection": ok("Found 1 repositories"),
+  "gitea.one": ok(giteaOne()),
+  "gitlab.one": ok(gitlabOne()),
   "registry.one": ok({
     registryId: "r1",
     registryName: "alchemy-test-r1",
@@ -3746,6 +3820,7 @@ const serverOne = (change: Record<string, unknown> = {}) =>
     serverStatus: "active",
     enableDockerCleanup: false,
     command: "",
+    buildsConcurrency: 1,
     ...change,
   });
 
@@ -3932,33 +4007,647 @@ describe("Application on a remote server", () => {
     }),
   );
 
-  it.effect("refuses a Git source on a server before it reads anything of the server", () =>
+  it.effect("claims nothing when the read before the label shows a source it does not manage", () =>
     Effect.gen(function* () {
-      const fake = remoteDokploy(detail({ serverId: SERVER }), remoteDaemon(), emptyEnvironment);
-      const error = yield* Effect.flip(
-        reconcile(undefined, { ...gitProps, serverId: SERVER }).pipe(provide(fake)),
-      );
-      expect(error).toMatchObject({
-        _tag: "Dokploy.ApplicationServerSourceUnsupported",
-        serverId: SERVER,
-        sourceType: "git",
+      let reads = 0;
+      const initial = { serverId: SERVER, labelsSwarm: null };
+      const fake = remoteDokploy(detail(initial), remoteDaemon(), {
+        "application.one": () =>
+          ok(
+            detail(
+              reads++ === 0 ? initial : { ...initial, sourceType: "bitbucket", bitbucketId: "bb1" },
+            ),
+          ),
       });
-      expect(fake.calls["server.one"]).toBeUndefined();
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...candidate, serverId: SERVER },
+          { ...remoteProps, applicationId: "a1", ports: undefined },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.ApplicationUnsupported", applicationId: "a1" });
       expect(written(fake.calls)).toEqual({});
     }),
   );
 
-  it.effect("refuses a switch to a Git source on a server before any write", () =>
+  it.effect(
+    "writes nothing when the read before the config write shows an undeclared connection",
+    () =>
+      Effect.gen(function* () {
+        let reads = 0;
+        const fake = remoteDokploy(detail({ serverId: SERVER }), remoteDaemon(), {
+          "application.one": () =>
+            ok(detail({ serverId: SERVER, ...(reads++ < 2 ? {} : { giteaId: "g9" }) })),
+        });
+        const error = yield* Effect.flip(
+          reconcile(remoteOutput, { ...remoteProps, description: "new" }).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationUnsupported",
+          field: "gitConnection",
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  it.live.each([
+    ["before the config write", "patch.byEntityId", {}],
+    [
+      "after the config write, before the deploy",
+      "application.update",
+      { "application.update": 1 },
+    ],
+  ] as const)(
+    "writes and deploys nothing more once another node joins the server's Swarm %s",
+    ([, joinsAt, sent]) =>
+      Effect.gen(function* () {
+        let patched = false;
+        const manager = {
+          ID: NODE,
+          Spec: { Role: "manager", Availability: "active" },
+          Status: { State: "ready" },
+        };
+        const fake: ReturnType<typeof gitDokploy> = gitDokploy(
+          { serverId: SERVER },
+          sourceRoutes({
+            "cluster.getNodes": () => {
+              const joined =
+                joinsAt === "patch.byEntityId"
+                  ? patched
+                  : (fake.bodies["application.update"] ?? []).length > 0;
+              return ok(joined ? [manager, { ...manager, ID: "second" }] : [manager]);
+            },
+            "patch.byEntityId": () => {
+              patched = true;
+              return ok([]);
+            },
+          }),
+          undefined,
+          undefined,
+          SERVER,
+        );
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...remoteOutput, serviceId: SERVICE_ID },
+            { ...gitProps, serverId: SERVER, ...quickly },
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          serverId: SERVER,
+          reason: "nodes",
+        });
+        expect(written(fake.calls)).toEqual(sent);
+      }),
+  );
+
+  it.live("builds a Git source on the server, reading only the server's Docker", () =>
     Effect.gen(function* () {
-      const fake = remoteDokploy();
+      const fake = gitDokploy({ serverId: SERVER }, sourceRoutes(), undefined, undefined, SERVER);
+      const result = yield* reconcile(
+        { ...remoteOutput, serviceId: SERVICE_ID },
+        { ...gitProps, serverId: SERVER, ...quickly },
+      ).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+      expect(fake.bodies["application.update"]).toEqual([
+        expect.objectContaining({ sourceType: "git", customGitUrl: GIT_URL }),
+      ]);
+      expect(result).toMatchObject({
+        serverId: SERVER,
+        nodeId: NODE,
+        source: { type: "git", url: GIT_URL },
+        commit: commitOf(1),
+        serviceId: SERVICE_ID,
+      });
+      // The server's one node is the one its placement checked, so the
+      // Dokploy host's Swarm is never asked.
+      expect(fake.misplaced).toEqual([]);
+      expect(fake.calls["swarm.getNodes"]).toBeUndefined();
+    }),
+  );
+
+  const giteaSource = {
+    type: "gitea",
+    giteaId: "g1",
+    owner: "alchemy-test",
+    repository: "repo",
+    branch: "main",
+    build: { type: "dockerfile" },
+  } as const;
+  const gitlabSource = {
+    type: "gitlab",
+    gitlabId: "l1",
+    projectId: 7,
+    pathNamespace: "o/r",
+    owner: "o",
+    repository: "r",
+    branch: "main",
+    build: { type: "dockerfile" },
+  } as const;
+  const githubSource = {
+    type: "github",
+    githubId: "h1",
+    owner: "o",
+    repository: "r",
+    branch: "main",
+    build: { type: "dockerfile" },
+  } as const;
+  /** A GitHub row whose connection was removed: Dokploy sets the id to null and keeps the rest. */
+  const detached = {
+    serverId: SERVER,
+    sourceType: "github",
+    dockerImage: null,
+    owner: "o",
+    repository: "r",
+    branch: "main",
+    githubId: null,
+  };
+
+  it.effect("claims nothing when the read before the label shows the connection removed", () =>
+    Effect.gen(function* () {
+      const start = { ...detached, labelsSwarm: null, ports: [], githubId: "h1" };
+      let reads = 0;
+      const fake = remoteDokploy(detail(start), remoteDaemon(), {
+        ...sourceRoutes(),
+        "patch.byEntityId": ok([]),
+        "application.one": () => ok(detail(reads++ === 0 ? start : { ...start, githubId: null })),
+      });
       const error = yield* Effect.flip(
-        reconcile(remoteOutput, { ...gitProps, serverId: SERVER }).pipe(provide(fake)),
+        reconcile(
+          { ...candidate, serverId: SERVER },
+          { ...remoteProps, ports: undefined, applicationId: "a1", source: githubSource },
+        ).pipe(provide(fake)),
       );
       expect(error).toMatchObject({
-        _tag: "Dokploy.ApplicationServerSourceUnsupported",
+        _tag: "Dokploy.ApplicationUnsupported",
         applicationId: "a1",
+        field: "gitConnection",
+      });
+      expect(reads).toBeGreaterThan(1);
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each([
+    [
+      "claims nothing",
+      { ...candidate, serverId: SERVER },
+      { applicationId: "a1", ports: undefined },
+      { labelsSwarm: null },
+    ],
+    [
+      "writes nothing to its own new app",
+      { ...remoteOutput, rollout: undefined, deploymentId: undefined },
+      {},
+      {},
+    ],
+  ] as const)(
+    "%s whose GitHub source lost its connection, though the props name GitHub",
+    ([, current, change, label]) =>
+      Effect.gen(function* () {
+        const fake = remoteDokploy(detail({ ...detached, ...label, ports: [] }), remoteDaemon(), {
+          ...sourceRoutes(),
+          "patch.byEntityId": ok([]),
+        });
+        const error = yield* Effect.flip(
+          reconcile(current, { ...remoteProps, ...change, source: githubSource, ...quickly }).pipe(
+            provide(fake),
+          ),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationUnsupported",
+          field: "gitConnection",
+        });
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  const pushing = {
+    ...gitProps,
+    source: { ...(gitProps.source as ApplicationGitSource), push: { registryId: "r1" } },
+  };
+  const registry = (registryUrl: string) => {
+    const row = sourceRoutes()["registry.one"] as { body: object };
+    return { "registry.one": ok({ ...row.body, registryUrl }) };
+  };
+
+  it.live("builds a Gitea source on the server through a public https connection", () =>
+    Effect.gen(function* () {
+      const fake = gitDokploy({ serverId: SERVER }, sourceRoutes(), undefined, undefined, SERVER);
+      const result = yield* reconcile(
+        { ...remoteOutput, serviceId: SERVICE_ID },
+        { ...remoteProps, source: giteaSource, ...quickly },
+      ).pipe(provide(fake));
+      expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+      expect(fake.calls["gitea.one"]).toBe(1);
+      expect(result.source).toMatchObject({ type: "gitea", giteaId: "g1" });
+    }),
+  );
+
+  it.live.each([
+    [
+      "a Gitea connection with an internal URL",
+      giteaSource,
+      { "gitea.one": ok(giteaOne({ giteaInternalUrl: "http://gitea:3000" })) },
+      { source: "gitea", id: "g1", reason: "internal-url" },
+    ],
+    [
+      "a Gitea connection over http",
+      giteaSource,
+      { "gitea.one": ok(giteaOne({ giteaUrl: "http://gitea.invalid" })) },
+      { source: "gitea", id: "g1", reason: "not-https" },
+    ],
+    [
+      "a Gitea connection on a private address",
+      giteaSource,
+      { "gitea.one": ok(giteaOne({ giteaUrl: "https://10.0.0.5:3000" })) },
+      { source: "gitea", id: "g1", reason: "host-relative" },
+    ],
+    [
+      "a GitLab connection with an internal URL",
+      gitlabSource,
+      { "gitlab.one": ok(gitlabOne({ gitlabInternalUrl: "http://127.0.0.1:8929" })) },
+      { source: "gitlab", id: "l1", reason: "internal-url" },
+    ],
+    [
+      "a GitLab connection with no scheme, which Dokploy clones over http",
+      gitlabSource,
+      { "gitlab.one": ok(gitlabOne({ gitlabUrl: "gitlab.invalid" })) },
+      { source: "gitlab", id: "l1", reason: "not-https" },
+    ],
+    [
+      "a push registry on loopback",
+      pushing.source,
+      registry("127.0.0.1:30081"),
+      { source: "registry", id: "r1", reason: "host-relative" },
+    ],
+    [
+      "a push registry with a single-label name",
+      pushing.source,
+      registry("registry:5000"),
+      { source: "registry", id: "r1", reason: "host-relative" },
+    ],
+  ] as const)("refuses %s on the server, writing nothing", ([, source, change, refusal]) =>
+    Effect.gen(function* () {
+      const fake = gitDokploy(
+        { serverId: SERVER },
+        sourceRoutes(change),
+        undefined,
+        undefined,
+        SERVER,
+      );
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...remoteOutput, serviceId: SERVICE_ID },
+          { ...remoteProps, source, ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationRemoteCredentialRefused",
+        applicationId: "a1",
+        serverId: SERVER,
+        ...refusal,
       });
       expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect("creates no app on the server for a push registry on loopback", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(detail({ serverId: SERVER }), remoteDaemon(), {
+        ...emptyEnvironment,
+        ...sourceRoutes(),
+      });
+      const error = yield* Effect.flip(
+        reconcile(undefined, { ...pushing, serverId: SERVER }).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationRemoteCredentialRefused",
+        applicationId: undefined,
+        source: "registry",
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.effect.each([
+    [
+      "a Gitea connection with an internal URL",
+      giteaSource,
+      { "gitea.one": ok(giteaOne({ giteaInternalUrl: "https://forge.internal" })) },
+      { source: "gitea", id: "g1", reason: "internal-url" },
+    ],
+    [
+      "a push registry on loopback",
+      pushing.source,
+      {},
+      { source: "registry", id: "r1", reason: "host-relative" },
+    ],
+  ] as const)("claims nothing on the server for %s", ([, source, change, refusal]) =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(
+        detail({ serverId: SERVER, ports: [], labelsSwarm: null }),
+        remoteDaemon(),
+        { "patch.byEntityId": ok([]), ...sourceRoutes(change) },
+      );
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...candidate, serverId: SERVER },
+          { ...remoteProps, ports: undefined, applicationId: "a1", source },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ApplicationRemoteCredentialRefused",
+        applicationId: "a1",
+        serverId: SERVER,
+        ...refusal,
+      });
+      expect(written(fake.calls)).toEqual({});
+    }),
+  );
+
+  it.live("creates a Git app on the server, reading no Docker of the Dokploy host", () =>
+    Effect.gen(function* () {
+      // The row takes every update.
+      let row: Record<string, unknown> = detail({ serverId: SERVER, ports: [] });
+      const fake: ReturnType<typeof remoteDokploy> = remoteDokploy(row, remoteDaemon(), {
+        ...emptyEnvironment,
+        ...sourceRoutes(),
+        "patch.byEntityId": ok([]),
+        "application.create": ok(row),
+        "application.one": () => ok(row),
+        "application.update": () => {
+          const sent = fake.bodies["application.update"]!;
+          const { applicationId: _, ...columns } = sent.at(-1) as Record<string, unknown>;
+          row = { ...row, ...columns };
+          return ok(true);
+        },
+      });
+      const error = yield* Effect.flip(
+        reconcile(undefined, {
+          ...gitProps,
+          serverId: SERVER,
+          rollout: { queueTimeout: "10 millis", timeout: "10 millis" },
+        }).pipe(provide(fake, creatingRow)),
+      );
+      // The fake never lists the deploy, so the rollout fails after sending it.
+      expect(error._tag).toMatch(/^Dokploy\.Deployment/);
+      expect(fake.bodies["application.create"]).toEqual([
+        expect.objectContaining({ serverId: SERVER }),
+      ]);
+      expect(fake.bodies["application.update"]).toEqual(
+        expect.arrayContaining([expect.objectContaining({ sourceType: "git" })]),
+      );
+      expect(fake.calls["application.deploy"]).toBe(1);
+      expect(elsewhere(fake.asked)).toEqual([]);
+    }),
+  );
+
+  it.live.each([
+    ["the server's is 2", { buildsConcurrency: 2 }, 1, 2],
+    ["the server's cannot be read", {}, 1, undefined],
+  ] as const)(
+    "refuses an SSH source on the server while %s, writing nothing",
+    ([, change, web, value]) =>
+      Effect.gen(function* () {
+        const fake = gitDokploy(
+          { serverId: SERVER },
+          sourceRoutes({
+            "settings.getWebServerSettings": ok({ id: "instance-1", buildsConcurrency: web }),
+            "server.one": serverOne({ buildsConcurrency: undefined, ...change }),
+          }),
+          undefined,
+          undefined,
+          SERVER,
+        );
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...remoteOutput, serviceId: SERVICE_ID },
+            { ...sshProps, serverId: SERVER },
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.ApplicationSshBuildsConcurrency",
+          applicationId: "a1",
+          buildsConcurrency: value,
+          serverId: SERVER,
+        });
+        expect(error.message).toContain(`server ${SERVER}`);
+        expect(written(fake.calls)).toEqual({});
+      }),
+  );
+
+  it.live(
+    "builds an SSH source on the server by the server's buildsConcurrency, not the web server's",
+    () =>
+      Effect.gen(function* () {
+        const fake = gitDokploy(
+          { serverId: SERVER },
+          sourceRoutes({
+            "settings.getWebServerSettings": ok({ id: "instance-1", buildsConcurrency: 2 }),
+          }),
+          undefined,
+          undefined,
+          SERVER,
+        );
+        const result = yield* reconcile(
+          { ...remoteOutput, serviceId: SERVICE_ID },
+          { ...sshProps, serverId: SERVER },
+        ).pipe(provide(fake));
+        expect(written(fake.calls)).toEqual({ "application.update": 1, "application.deploy": 1 });
+        expect(result).toMatchObject({ source: { type: "git", sshKeyId: "k1" } });
+        expect(fake.calls["settings.getWebServerSettings"] ?? 0).toBeLessThanOrEqual(1);
+      }),
+  );
+
+  /**
+   * {@link gitDokploy} on {@link SERVER}, or the Dokploy host without
+   * \`server\`, whose every deploy fails and whose deployment log answers
+   * \`log\`; no \`log\` leaves \`deployment.readLogs\` unanswered.
+   */
+  const failedBuild = (
+    server: string | undefined,
+    log?: string,
+    change: Record<string, Route> = {},
+    onSend?: (row: Record<string, unknown>) => Record<string, unknown>,
+  ) => {
+    const time = "2026-11-30T02:46:27.570Z";
+    const fake: ReturnType<typeof gitDokploy> = gitDokploy(
+      server === undefined ? {} : { serverId: server },
+      {
+        ...sourceRoutes(),
+        "deployment.all": () =>
+          ok(
+            ((fake.bodies["application.deploy"] ?? []) as ReadonlyArray<{ title: string }>).map(
+              ({ title }, index) => ({
+                deploymentId: `d${index + 2}`,
+                title,
+                description: null,
+                status: "error",
+                errorMessage: "set",
+                createdAt: time,
+                startedAt: time,
+                finishedAt: time,
+              }),
+            ),
+          ),
+        ...(log === undefined ? {} : { "deployment.readLogs": ok(log) }),
+        ...change,
+      },
+      onSend,
+      undefined,
+      server,
+    );
+    return fake;
+  };
+
+  /** The end of a build log BuildKit leaves when the kernel kills a step for memory. */
+  const killedLog = [
+    "#9 [build 4/5] RUN npm run build",
+    `#9 12.3 TOKEN=${CANARY}`,
+    '#9 ERROR: process "/bin/sh -c npm run build" did not complete successfully: exit code: 137',
+    "❌ Docker build failed",
+  ].join("\n");
+
+  it.live.each([
+    ["on the server", SERVER],
+    ["on the Dokploy host", undefined],
+  ] as const)(
+    "marks a failed Git build whose log shows a memory kill %s as likely out of memory, without its log",
+    ([, server]) =>
+      Effect.gen(function* () {
+        const fake = failedBuild(server, killedLog);
+        const current = server === undefined ? output : remoteOutput;
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...current, serviceId: SERVICE_ID },
+            { ...gitProps, ...(server === undefined ? {} : { serverId: server }), ...quickly },
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.DeploymentFailed",
+          applicationId: "a1",
+          deploymentId: "d2",
+          reason: "deployment-error",
+          likelyOutOfMemory: true,
+        });
+        expect(error.message).toContain("The build log suggests it ran out of memory");
+        for (const text of [JSON.stringify(error), error.message, String(error)]) {
+          expect(text).not.toContain(CANARY);
+          expect(text).not.toContain("npm");
+        }
+        expect(fake.calls["deployment.readLogs"]).toBe(1);
+        expect(fake.misplaced).toEqual([]);
+      }),
+  );
+
+  it.live.each([
+    ["shows no memory kill", "#9 ERROR: failed to solve: failed to read dockerfile"],
+    [
+      "shows a kill only before a later stage failed",
+      ["PASS: handles out of memory", "✅ Docker build completed.", "❌ Error pushing image"].join(
+        "\n",
+      ),
+    ],
+    ["cannot be read", undefined],
+  ] as const)("fails a Git build whose log %s with DeploymentFailed", ([, log]) =>
+    Effect.gen(function* () {
+      const fake = failedBuild(SERVER, log);
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...remoteOutput, serviceId: SERVICE_ID },
+          { ...gitProps, serverId: SERVER, ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.DeploymentFailed",
+        reason: "deployment-error",
+        deploymentId: "d2",
+      });
+      expect(error).not.toHaveProperty("likelyOutOfMemory");
+      expect(error.message).not.toContain("memory");
+      expect(fake.calls["deployment.readLogs"]).toBe(1);
+    }),
+  );
+
+  it.effect(
+    "leaves a failed Git build unmarked when its log does not answer within 10 seconds",
+    () =>
+      Effect.gen(function* () {
+        const fake = failedBuild(SERVER, undefined, {
+          "deployment.readLogs": { status: 200, body: killedLog, stalls: true },
+        });
+        const run = yield* Effect.forkChild(
+          Effect.flip(
+            reconcile(
+              { ...remoteOutput, serviceId: SERVICE_ID },
+              {
+                ...gitProps,
+                serverId: SERVER,
+                rollout: { timeout: "10 minutes", settle: "1 millis" },
+              },
+            ).pipe(provide(fake)),
+          ),
+        );
+        // Well short of the rollout's timeout, and past the log's budget.
+        for (let second = 0; second < 30; second++) yield* TestClock.adjust("1 second");
+        const error = yield* Fiber.join(run);
+        expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", deploymentId: "d2" });
+        expect(error).not.toHaveProperty("likelyOutOfMemory");
+        expect(fake.calls["deployment.readLogs"]).toBe(1);
+      }),
+  );
+
+  it.live("reads no build log once the app runs on another server", () =>
+    Effect.gen(function* () {
+      const fake = failedBuild(SERVER, killedLog, {}, (row) => ({ ...row, serverId: "srv-2" }));
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...remoteOutput, serviceId: SERVICE_ID },
+          { ...gitProps, serverId: SERVER, ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", deploymentId: "d2" });
+      expect(error).not.toHaveProperty("likelyOutOfMemory");
+      expect(fake.calls["deployment.readLogs"]).toBeUndefined();
+    }),
+  );
+
+  it.live(
+    "leaves a failed Git build unmarked when the server's node changes around its log read",
+    () =>
+      Effect.gen(function* () {
+        const manager = {
+          Spec: { Role: "manager", Availability: "active" },
+          Status: { State: "ready" },
+        };
+        const fake: ReturnType<typeof failedBuild> = failedBuild(SERVER, killedLog, {
+          "cluster.getNodes": () =>
+            ok([{ ...manager, ID: fake.calls["deployment.readLogs"] ? "node-other" : NODE }]),
+        });
+        const error = yield* Effect.flip(
+          reconcile(
+            { ...remoteOutput, serviceId: SERVICE_ID },
+            { ...gitProps, serverId: SERVER, ...quickly },
+          ).pipe(provide(fake)),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", deploymentId: "d2" });
+        expect(error).not.toHaveProperty("likelyOutOfMemory");
+        expect(fake.calls["deployment.readLogs"]).toBe(1);
+      }),
+  );
+
+  it.live("reads no build log for a failed deploy of a Docker image", () =>
+    Effect.gen(function* () {
+      const fake = failedBuild(SERVER, killedLog);
+      const error = yield* Effect.flip(
+        reconcile(
+          { ...remoteOutput, serviceId: SERVICE_ID },
+          { ...remoteProps, replicas: 2, ...quickly },
+        ).pipe(provide(fake)),
+      );
+      expect(error).toMatchObject({ _tag: "Dokploy.DeploymentFailed", reason: "deployment-error" });
+      expect(fake.calls["deployment.readLogs"]).toBeUndefined();
     }),
   );
 
@@ -4702,159 +5391,24 @@ describe("Application on a remote server", () => {
     }),
   );
 
-  it.effect.each([
-    ["adopting", { ...candidate, serverId: SERVER }, { applicationId: "a1", ports: undefined }],
-    ["deploying", remoteOutput, {}],
-  ] as const)(
-    "refuses %s a Git row on a server under Docker props, reading no Docker",
-    ([, current, change]) =>
-      Effect.gen(function* () {
-        const live = detail({
-          ...gitColumns,
-          serverId: SERVER,
-          labelsSwarm: current.claimed === true ? { [MARKER_LABEL]: created } : null,
-        });
-        const fake = remoteDokploy(live);
-        const error = yield* Effect.flip(
-          reconcile(current, { ...remoteProps, ...change }).pipe(provide(fake)),
-        );
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ApplicationServerSourceUnsupported",
-          serverId: SERVER,
-          sourceType: "git",
-        });
-        expect(fake.asked).toEqual([]);
-        expect(written(fake.calls)).toEqual({});
-      }),
+  it.effect("adopts a Git row on the server, reading only the server's Docker", () =>
+    Effect.gen(function* () {
+      const fake = remoteDokploy(
+        detail({ ...gitColumns, labelsSwarm: { team: "web" }, serverId: SERVER }),
+        remoteDaemon(),
+        { "patch.byEntityId": ok([]) },
+      );
+      const result = yield* reconcile(candidate, {
+        ...gitProps,
+        serverId: SERVER,
+        applicationId: "a1",
+        ports: undefined,
+      }).pipe(provide(fake));
+      expect(result).toMatchObject({ serverId: SERVER, nodeId: NODE, claimed: true });
+      expect(written(fake.calls)).toEqual({ "application.update": 1 });
+      expect(elsewhere(fake.asked)).toEqual([]);
+    }),
   );
-
-  /**
-   * {@link remoteDokploy} whose `application.one` answers `first` reads with
-   * a Docker row, then the same row with a Git source, its label and server
-   * unchanged.
-   */
-  const toGitAfter = (first: number, labelsSwarm: Record<string, string> | null) => {
-    let reads = 0;
-    const row = { serverId: SERVER, labelsSwarm };
-    return remoteDokploy(detail(row), remoteDaemon(), {
-      "application.one": () => ok(detail(reads++ < first ? row : { ...row, ...gitColumns })),
-    });
-  };
-
-  it.effect.each([
-    [
-      "an adoption's label write",
-      () => toGitAfter(1, null),
-      { ...candidate, serverId: SERVER },
-      { ...remoteProps, applicationId: "a1", ports: undefined },
-    ],
-    [
-      "a config write",
-      () => toGitAfter(2, { [MARKER_LABEL]: created }),
-      remoteOutput,
-      { ...remoteProps, description: "new" },
-    ],
-  ] as const)(
-    "refuses %s once the next read shows a Git source with label and server unchanged",
-    ([, fakeOf, current, news]) =>
-      Effect.gen(function* () {
-        const fake = fakeOf();
-        const error = yield* Effect.flip(reconcile(current, news).pipe(provide(fake)));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ApplicationServerSourceUnsupported",
-          serverId: SERVER,
-          sourceType: "git",
-        });
-        expect(written(fake.calls)).toEqual({});
-      }),
-  );
-
-  describe("a pending first rollout of a created app", () => {
-    /** The row Dokploy gives a new application on {@link SERVER}: GitHub, nothing set. */
-    const blank = {
-      serverId: SERVER,
-      labelsSwarm: null,
-      ports: [],
-      sourceType: "github",
-      dockerImage: null,
-      buildPath: "/",
-    };
-    const pending: ApplicationAttributes = {
-      ...remoteOutput,
-      rollout: undefined,
-      markerValue: undefined,
-      neverDeployed: true,
-      rolloutPending: true,
-      ports: [],
-    };
-
-    it.effect("writes nothing once a guard read shows a GitHub connection and repository", () =>
-      Effect.gen(function* () {
-        let reads = 0;
-        const configured = { ...blank, githubId: "gh1", owner: "acme", repository: "web" };
-        // The planning reads see the blank row; the guard before the first write does not.
-        const fake = remoteDokploy(detail(blank), remoteDaemon(), {
-          "application.one": () => ok(detail(reads++ < 2 ? blank : configured)),
-        });
-        const error = yield* Effect.flip(reconcile(pending, remoteProps).pipe(provide(fake)));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ApplicationServerSourceUnsupported",
-          serverId: SERVER,
-          sourceType: "github",
-        });
-        expect(reads).toBeGreaterThan(2);
-        expect(written(fake.calls)).toEqual({});
-      }),
-    );
-
-    it.effect.each([
-      ["a Bitbucket connection", { bitbucketId: "bb1" }],
-      ["a Bitbucket build path", { bitbucketBuildPath: "/web" }],
-      ["a Bitbucket repository", { bitbucketOwner: "acme", bitbucketRepository: "web" }],
-      ["Git submodules", { enableSubmodules: true }],
-      ["a drop build root", { dropBuildPath: "web" }],
-    ] as const)("writes nothing to a pending row that holds %s", ([, set]) =>
-      Effect.gen(function* () {
-        const fake = remoteDokploy(detail({ ...blank, ...set }), remoteDaemon());
-        const error = yield* Effect.flip(reconcile(pending, remoteProps).pipe(provide(fake)));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ApplicationServerSourceUnsupported",
-          serverId: SERVER,
-          sourceType: "github",
-        });
-        expect(written(fake.calls)).toEqual({});
-      }),
-    );
-
-    it.effect("takes the blank row no more once its Docker source is written", () =>
-      Effect.gen(function* () {
-        // The row keeps the label written, and reads blank even after the source write.
-        const fake: ReturnType<typeof remoteDokploy> = remoteDokploy(
-          detail(blank),
-          remoteDaemon(),
-          {
-            "application.one": () => {
-              const sent = (fake.bodies["application.update"] ?? []) as Array<{
-                labelsSwarm?: Record<string, string>;
-              }>;
-              const labelled = sent.find((body) => body.labelsSwarm !== undefined);
-              return ok(detail({ ...blank, labelsSwarm: labelled?.labelsSwarm ?? null }));
-            },
-          },
-        );
-        const error = yield* Effect.flip(reconcile(pending, remoteProps).pipe(provide(fake)));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.ApplicationServerSourceUnsupported",
-          sourceType: "github",
-        });
-        expect(fake.bodies["application.update"]).toEqual([
-          expect.objectContaining({ labelsSwarm: expect.any(Object) }),
-          expect.objectContaining({ sourceType: "docker" }),
-        ]);
-        expect(written(fake.calls)).toEqual({ "application.update": 2 });
-      }),
-    );
-  });
 
   it.effect("deletes nothing when the server's Swarm node is not the one recorded", () =>
     Effect.gen(function* () {

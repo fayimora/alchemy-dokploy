@@ -159,6 +159,34 @@ export const DOCKER_APP_COLUMNS = {
   mounts: [],
 };
 
+/**
+ * The columns of every source but a Docker image and a Git URL, as Dokploy
+ * gives a new application: unset, with the default build paths.
+ */
+export const OTHER_SOURCE_COLUMNS = {
+  owner: null,
+  repository: null,
+  branch: null,
+  buildPath: "/",
+  giteaOwner: null,
+  giteaRepository: null,
+  giteaBranch: null,
+  giteaBuildPath: "/",
+  gitlabProjectId: null,
+  gitlabPathNamespace: null,
+  gitlabOwner: null,
+  gitlabRepository: null,
+  gitlabBranch: null,
+  gitlabBuildPath: "/",
+  bitbucketId: null,
+  bitbucketOwner: null,
+  bitbucketRepository: null,
+  bitbucketRepositorySlug: null,
+  bitbucketBranch: null,
+  bitbucketBuildPath: "/",
+  dropBuildPath: null,
+} as const;
+
 /** The `swarm` attribute of an application with {@link DOCKER_APP_COLUMNS}: every setting Dokploy's default. */
 export const DEFAULT_SWARM = {
   healthCheck: null,
