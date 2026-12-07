@@ -2127,6 +2127,71 @@ describe("runVolumeBackup", () => {
     }),
   );
 
+  test.provider("never takes the row of a scheduled run that showed before the answer", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        fake.blocked.add("dest1@dokploy");
+        const answer = real();
+        // The manual run's error row is removed from the dashboard, and a
+        // scheduled run that uploaded has left its row before the read.
+        fake.runs.set("vb1", [{ deploymentId: "scheduled", status: "done" }] as never);
+        return answer;
+      });
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+      });
+      expect(fake.uploads).toEqual([]);
+    }),
+  );
+
+  test.provider("reads the run rows after an answer with one request, never retried", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ schedule: QUIET }));
+      let reads = 0;
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        fake.blocked.add("dest1@dokploy");
+        const answer = real();
+        fake.runs.set("vb1", []);
+        fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+          if (++reads === 1) return lost;
+          // A read sent again would see another run's row.
+          fake.runs.set("vb1", [{ deploymentId: "later", status: "done" }] as never);
+          return list();
+        };
+        return answer;
+      });
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+      });
+      expect(reads).toBe(1);
+    }),
+  );
+
+  test.provider(
+    "takes the one row that shows after an answer when no tick could have left it",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare({ schedule: QUIET }));
+        once("volumeBackups.runManually", (_body, _url, real) => {
+          fake.blocked.add("dest1@dokploy");
+          const answer = real();
+          // The manual run's error row is removed from the dashboard, and
+          // another run's row shows in its place: one inserted more than
+          // five minutes after its tick, or a manual run from the dashboard.
+          // Dokploy gives no run id, so this is a documented limit.
+          fake.runs.set("vb1", [{ deploymentId: "another", status: "done" }] as never);
+          return answer;
+        });
+        expect(yield* advance(act(runVolumeBackup(backup)))).toMatchObject({
+          deploymentId: "another",
+        });
+      }),
+  );
+
   test.provider("reports an answered run whose one new row is final as it ended", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -2268,8 +2333,8 @@ describe("runVolumeBackup", () => {
   test.provider("runs a volume backup once and reports the run it left", (stack) =>
     Effect.gen(function* () {
       reset();
-      const backup = yield* stack.deploy(declare());
-      const run = yield* act(runVolumeBackup(backup));
+      const backup = yield* stack.deploy(declare({ schedule: QUIET }));
+      const run = yield* advance(act(runVolumeBackup(backup)));
       expect(run).toMatchObject({ deploymentId: "run-vb1-1" });
       expect(fake.uploads).toEqual([
         {
@@ -2301,9 +2366,9 @@ describe("runVolumeBackup", () => {
     (stack) =>
       Effect.gen(function* () {
         remote();
-        const backup = yield* stack.deploy(declare());
+        const backup = yield* stack.deploy(declare({ schedule: QUIET }));
         fake.blocked.add("dest1@srv1");
-        const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+        const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
         expect(error).toMatchObject({
           _tag: "Dokploy.VolumeBackupRunFailed",
           volumeBackupId: "vb1",
@@ -2503,7 +2568,7 @@ describe("runVolumeBackup", () => {
   test.provider("sends no run to an untested release", (stack) =>
     Effect.gen(function* () {
       reset();
-      const backup = yield* stack.deploy(declare());
+      const backup = yield* stack.deploy(declare({ enabled: false }));
       fake.volumeBackupState.version = "v0.99.0";
       // A Target of its own, which reads the version again.
       const run = (volumeBackup: VolumeBackupAttributes) =>

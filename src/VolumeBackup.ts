@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
@@ -407,7 +408,8 @@ export class VolumeBackupRunFailed extends Data.TaggedError("Dokploy.VolumeBacku
 /**
  * A manual run was sent, but whether it uploaded a tar is not shown: its
  * answer was lost, or the run rows do not show exactly one new run that
- * ended. It is not retried: a retry tars again.
+ * ended and that no scheduled run could have left. It is not retried: a
+ * retry tars again.
  */
 export class VolumeBackupRunUnconfirmed extends Data.TaggedError(
   "Dokploy.VolumeBackupRunUnconfirmed",
@@ -415,7 +417,7 @@ export class VolumeBackupRunUnconfirmed extends Data.TaggedError(
   readonly volumeBackupId: string;
 }> {
   override get message() {
-    return `The manual run of Dokploy volume backup ${this.volumeBackupId} was sent, but whether it uploaded a tar is not shown. It was not retried. Check its runs and its folder in the dashboard.`;
+    return `The manual run of Dokploy volume backup ${this.volumeBackupId} was sent, but whether it uploaded a tar is not shown. Dokploy gives no run id, so a run row a scheduled run could have left is not taken as this run's. It was not retried. Check its runs and its folder in the dashboard, and run it while it is disabled for a certain result.`;
   }
 }
 
@@ -1556,11 +1558,17 @@ const followRun = Effect.fn(function* <E, R>(
  * Dokploy takes the tar and uploads it on the server the Compose runs on
  * (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-171`, Dokploy
  * v0.31.4), so the destination must be reachable from there; the panel's
- * connection test reads it from the panel. Dokploy answers the request
- * once the run is over (`routers/volume-backups.ts:309-339`), so after an
- * answer the run rows are read once: exactly one new row, final, is the
- * run's. `done` succeeds and `error`, as when the server cannot reach the
- * destination, fails with {@link VolumeBackupRunFailed}. An answer of
+ * connection test reads it from the panel. Dokploy gives no run id, so a
+ * new run row counts as the run's only while no scheduled run could have
+ * left it: the job disabled, or its schedule with no run in any time zone
+ * from {@link ROW_DELAY} before the first read of the run rows until the
+ * row showed, both as the row read right before the send shows them.
+ * Dokploy answers the request once the run is over
+ * (`routers/volume-backups.ts:309-339`), so after an answer the run rows
+ * are read once, by one request never sent again: exactly one new row,
+ * final, that counts as the run's is the run's. `done` succeeds and
+ * `error`, as when the server cannot reach the destination, fails with
+ * {@link VolumeBackupRunFailed}. An answer of
  * `false` with no new row fails so too, with no row. Nothing waits for a
  * later run to stand in for a missing row. The request can fail while the
  * run goes on, as when it outlasts the client's timeout; then the rows are
@@ -1572,6 +1580,13 @@ const followRun = Effect.fn(function* <E, R>(
  * then fails with {@link VolumeBackupRunUnconfirmed} once the run was
  * sent, and with `RequestFailed` (reason `Timeout`) before. Never
  * retried.
+ *
+ * Without a run id, some cases are not told apart: the run's own row
+ * removed from the dashboard while another manual run, or a scheduled run
+ * that inserts its row later than {@link ROW_DELAY} after its tick, leaves
+ * one, and a request that never reached Dokploy while someone runs the job
+ * from the dashboard. For a certain result, run it while the volume backup
+ * is disabled and no one else runs it, or check its run history.
  *
  * @example
  * ```typescript
@@ -1643,8 +1658,11 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
   sending();
   const sent = yield* Effect.result(VolumeBackupApi.runManually(volumeBackupId));
   if (Result.isSuccess(sent)) {
-    // Dokploy answered, so the run is over and its row final.
-    const after = yield* Effect.result(fresh);
+    // Dokploy answered, so the run is over and its row final. The rows are
+    // read by one request: a retry would read later, when a scheduled run
+    // may have left a row.
+    const after = yield* Effect.result(fresh.pipe(Dokploy.Retry.none));
+    const seenAt = yield* Clock.currentTimeMillis;
     const rows = Result.isSuccess(after) ? after.success : undefined;
     if (sent.success === false) {
       // Dokploy answers `false` when the run failed before it made its row.
@@ -1654,7 +1672,7 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
       return yield* unconfirmed;
     }
     const [run] = rows ?? [];
-    if (rows?.length !== 1 || run === undefined) return yield* unconfirmed;
+    if (rows?.length !== 1 || run === undefined || scheduled(seenAt)) return yield* unconfirmed;
     if (run.status === "error") {
       return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
     }
