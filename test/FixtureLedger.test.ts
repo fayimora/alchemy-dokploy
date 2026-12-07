@@ -17,6 +17,7 @@ import { MARKER_LABEL, serviceMarker, workloadMarker } from "../src/internal/Wor
 import { composeRow } from "./fakeCompose.ts";
 import { fixtureReply, refusal, type Reply } from "./fakeDokploy.ts";
 import { pgRow } from "./fakePostgres.ts";
+import { scheduleRow } from "./fakeSchedule.ts";
 import { blankRow } from "./fakeService.ts";
 import { REMOTE_VOLUME_WITNESS, REMOTE_WITNESS_LABEL, TestTargetRefused } from "./guard.ts";
 import {
@@ -269,6 +270,11 @@ const fakeInstance = () => {
     filterFails: false,
     /** Whether a server's volume listing shows the witness volume, as one that answered does. */
     witness: true,
+    /** Schedule rows of applications, by id, and the ids Dokploy's process holds a job for. */
+    schedules: new Map<string, Record<string, any>>(),
+    jobs: new Set<string>(),
+    /** Whether `schedule.delete` answers `true` and keeps the row. */
+    scheduleDeleteKeeps: false,
     /** The rows a Compose's delete would take with it, by kind and the Compose's id. */
     composeDependents: {
       schedules: new Map<string, Array<string>>(),
@@ -309,6 +315,10 @@ const fakeInstance = () => {
     },
     "application.delete": (body) => {
       state.rows.delete(body.applicationId);
+      // The rows cascade; their jobs and log folders stay, as in Dokploy.
+      for (const [scheduleId, row] of state.schedules) {
+        if (row.applicationId === body.applicationId) state.schedules.delete(scheduleId);
+      }
       return ok({ applicationId: body.applicationId, name: "api" });
     },
     "project.all": () => {
@@ -442,12 +452,38 @@ const fakeInstance = () => {
             ),
           });
     },
-    "schedule.list": (_body, url) =>
-      ok(
-        (state.composeDependents.schedules.get(url.searchParams.get("id") ?? "") ?? []).map(
-          (scheduleId) => ({ scheduleId }),
-        ),
-      ),
+    "schedule.list": (_body, url) => {
+      const id = url.searchParams.get("id") ?? "";
+      if (url.searchParams.get("scheduleType") === "application") {
+        return state.rows.has(id)
+          ? ok([...state.schedules.values()].filter((row) => row.applicationId === id))
+          : refusal("schedule.list", 404, "Service not found");
+      }
+      return ok(
+        (state.composeDependents.schedules.get(id) ?? []).map((scheduleId) => ({ scheduleId })),
+      );
+    },
+    "schedule.one": (_body, url) => {
+      const row = state.schedules.get(url.searchParams.get("scheduleId") ?? "");
+      if (row === undefined) return refusal("schedule.one", 404, "Schedule not found");
+      const application = state.rows.get(row.applicationId);
+      return ok({
+        ...row,
+        application:
+          application === undefined
+            ? null
+            : { applicationId: row.applicationId, serverId: application.serverId ?? null },
+        compose: null,
+      });
+    },
+    "schedule.delete": (body) => {
+      if (!state.schedules.has(body.scheduleId)) {
+        return refusal("schedule.delete", 404, "Schedule not found");
+      }
+      if (!state.scheduleDeleteKeeps) state.schedules.delete(body.scheduleId);
+      state.jobs.delete(body.scheduleId);
+      return ok(true);
+    },
     "patch.byEntityId": (_body, url) =>
       ok(
         (state.composeDependents.patches.get(url.searchParams.get("id") ?? "") ?? []).map(
@@ -2077,6 +2113,73 @@ describe("the end of a fixture", () => {
       expect(String(both)).toContain("body");
       expect(String(both)).toContain("refused");
       expect(cleaned).toEqual([]);
+    }),
+  );
+});
+
+describe("the cleanup of a recorded application's schedules", () => {
+  /** `fake` with the enabled schedule `sch1` of `app1`, which has ticked. */
+  const withSchedule = (fake: ReturnType<typeof fakeInstance>) => {
+    const row = scheduleRow(
+      {
+        name: "tick",
+        cronExpression: "* * * * *",
+        command: "date >> /tmp/ticks",
+        scheduleType: "application",
+        applicationId: "app1",
+      },
+      "sch1",
+    );
+    fake.state.schedules.set("sch1", row);
+    fake.state.jobs.add("sch1");
+    return row;
+  };
+
+  it.live("deletes them with their own delete, shown gone, before the application", () =>
+    Effect.gen(function* () {
+      // A test stopped after a tick: no scratch state, only the ledger.
+      const fake = fakeInstance();
+      withSchedule(fake);
+      const { path, dir } = ledgerOf("service-1", target, []);
+      yield* run(fake, cleanLedgerFor(path, target));
+      const order = fake.sent.map((call) => call.procedure);
+      expect(order.indexOf("schedule.delete")).toBeGreaterThan(-1);
+      expect(order.indexOf("schedule.delete")).toBeLessThan(order.indexOf("application.delete"));
+      // Dokploy's delete of the application would have left the job.
+      expect(fake.state.jobs.size).toBe(0);
+      expect(fake.state.schedules.size).toBe(0);
+      expect(fake.state.rows.size).toBe(0);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("keeps the application and the ledger while a schedule is not shown gone", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withSchedule(fake);
+      fake.state.scheduleDeleteKeeps = true;
+      const { path } = ledgerOf("service-1", target, []);
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", path, applicationId: "app1" });
+      expect(error.message).toContain("sch1");
+      expect(fake.count("application.delete")).toBe(0);
+      expect(fake.state.rows.has("app1")).toBe(true);
+      expect(readFileSync(path, "utf8")).toContain("app1");
+    }),
+  );
+
+  it.live("deletes no schedule whose row names a server of its own", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      withSchedule(fake).serverId = "srv-9";
+      const { path } = ledgerOf("service-1", target, []);
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", applicationId: "app1" });
+      expect(error.message).toContain("srv-9");
+      expect(fake.count("schedule.delete")).toBe(0);
+      expect(fake.count("application.delete")).toBe(0);
+      expect(fake.state.jobs.has("sch1")).toBe(true);
+      expect(readFileSync(path, "utf8")).toContain("app1");
     }),
   );
 });
