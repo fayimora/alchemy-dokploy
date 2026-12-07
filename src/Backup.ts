@@ -14,7 +14,7 @@ import * as ProjectApi from "./api/project.ts";
 import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
 import { storageOf, type Storage } from "./internal/BackupFolder.ts";
 import { backupRun } from "./internal/Cron.ts";
-import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -867,6 +867,22 @@ const backupExists = (output: BackupAttributes) =>
   );
 
 /**
+ * The backup row, read once, or `undefined` once its database's list
+ * agrees it is gone. A row the direct read misses but the list still shows
+ * fails with {@link AbsenceNotConfirmed}. Nothing is cached: drift reads
+ * the row now, and judges it by this one answer.
+ */
+const observeBackup = Effect.fn(function* (recorded: BackupAttributes) {
+  const live = yield* findBackup(recorded.backupId);
+  if (live !== undefined) return live;
+  const listed = yield* databaseBackups(recorded.database);
+  if (listed.some((row) => row.backupId === recorded.backupId)) {
+    return yield* new AbsenceNotConfirmed({ object: "backup", id: recorded.backupId });
+  }
+  return undefined;
+});
+
+/**
  * Bring the backup to the props: read it, check the witness, the database
  * and the folder, then write the whole backup, the marker in `customName`
  * and retention cleared, and read it back. Every reconcile writes: Dokploy
@@ -1094,22 +1110,25 @@ export const BackupProvider = () =>
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         if (recorded.backupId === undefined) return output;
-        if (!(yield* backupExists(recorded))) return undefined;
+        // One read decides both whether the row exists and where it runs,
+        // so a row gone between two reads is never judged by the first.
+        const live = yield* observeBackup(recorded);
+        if (live === undefined) return undefined;
         // Drift detection compares this answer with state, and would report
         // a job left running on a moved database, or on a server whose
-        // address now reaches another machine, as unchanged. So an enabled
-        // job must still run where state records it: a mismatch, or a read
-        // that fails, fails the read, and state keeps its server and node.
-        // Only a backup on a server reads the node; a deploy with
-        // `enabled: false` and destroy do not come here.
-        if (recorded.enabled) {
-          const live = yield* findBackup(recorded.backupId);
-          if (live !== undefined) {
-            yield* checkPlacement(live, recorded);
-            yield* checkNode(recorded);
-          }
+        // address now reaches another machine, as unchanged. So a job the
+        // row shows enabled, whatever state says, must still run where
+        // state records it: a mismatch, or a read that fails, fails the
+        // read, and state keeps its server and node. Only a backup on a
+        // server reads the node; a deploy with `enabled: false` and destroy
+        // do not come here.
+        const enabled = live.enabled === true;
+        if (enabled) {
+          yield* checkPlacement(live, recorded);
+          yield* checkNode(recorded);
         }
-        return recorded;
+        // A job turned on or off in the dashboard is drift.
+        return enabled === recorded.enabled ? recorded : { ...recorded, enabled };
       }
       const backupId = (olds as { readonly backupId?: unknown } | undefined)?.backupId;
       if (backupId !== undefined) {

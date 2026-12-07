@@ -1492,7 +1492,7 @@ describe("Backup of a database on a remote server", () => {
       }),
   );
 
-  describe("drift detection of an enabled backup", () => {
+  describe("drift detection", () => {
     const drift = (stack: ScratchStack) =>
       Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
         Effect.provide(stack.state),
@@ -1561,6 +1561,165 @@ describe("Backup of a database on a remote server", () => {
         expect(fake.asked).toEqual([]);
       }),
     );
+
+    /** Drift detection of `stack`, which reports and repairs nothing. */
+    const detect = (stack: ScratchStack) =>
+      Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
+        Effect.provide(stack.state),
+        Effect.provide(layer()),
+        Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+        Effect.provideService(Stage, stack.stage),
+        inPlan,
+      );
+    /** The provider error a failed drift read carries. */
+    const readFailure = (error: unknown) => {
+      expect(error).toMatchObject({ _tag: "DriftResourceError", operation: "read" });
+      const cause = (error as { readonly cause: unknown }).cause;
+      return Cause.isCause(cause) ? Cause.squash(cause) : cause;
+    };
+
+    test.provider("reads the row once, and judges the row by that read", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        const backup = yield* stack.deploy(declare());
+        let reads = 0;
+        // Any second read would find the row and its job gone.
+        fake.intercepts["backup.one"] = (_body, _url, real) => {
+          if (++reads === 2) {
+            fake.backups.delete(backup.backupId);
+            fake.jobs.delete(backup.backupId);
+          }
+          return real();
+        };
+        const result = yield* detect(stack);
+        delete fake.intercepts["backup.one"];
+        expect(reads).toBe(1);
+        expect(result.resources.Nightly).toMatchObject({ action: "unchanged", attr: pinned });
+      }),
+    );
+
+    test.provider("checks where a row runs even when it is gone right after its read", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        fake.addServer("srv2");
+        const backup = yield* stack.deploy(declare());
+        moveTo("postgres", "pg1", "srv2");
+        once("backup.one", (_body, _url, real) => {
+          const reply = real();
+          fake.backups.delete(backup.backupId);
+          fake.jobs.delete(backup.backupId);
+          return reply;
+        });
+        const error = yield* Effect.flip(detect(stack).pipe(Dokploy.Retry.none));
+        expect(readFailure(error)).toMatchObject({
+          _tag: "Dokploy.BackupDatabaseMoved",
+          recorded: "srv1",
+          live: "srv2",
+        });
+      }),
+    );
+
+    test.provider("reports a row its read and its database's list both miss as missing", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        const backup = yield* stack.deploy(declare());
+        fake.backups.delete(backup.backupId);
+        fake.jobs.delete(backup.backupId);
+        const result = yield* detect(stack);
+        expect(result.resources.Nightly).toMatchObject({ action: "missing" });
+      }),
+    );
+
+    test.provider("fails when its read misses a row its database's list still shows", (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        yield* stack.deploy(declare());
+        once("backup.one", () => refusal("backup.one", 404, "Backup not found"));
+        const error = yield* Effect.flip(detect(stack).pipe(Dokploy.Retry.none));
+        expect(readFailure(error)).toMatchObject({
+          _tag: "Dokploy.AbsenceNotConfirmed",
+          object: "backup",
+        });
+      }),
+    );
+
+    describe("of a backup turned on or off in the dashboard", () => {
+      test.provider("checks a job deployed disabled where it runs once it shows enabled", (stack) =>
+        Effect.gen(function* () {
+          onServer("postgres", "pg1");
+          const backup = yield* stack.deploy(declare({ enabled: false }));
+          // The dashboard enabled the job; then the server stopped answering.
+          fake.backups.get(backup.backupId)!.enabled = true;
+          fake.jobs.add(backup.backupId);
+          fake.servers.get("srv1")!.up = false;
+          const before = nodeReads().length;
+          const error = yield* Effect.flip(detect(stack).pipe(Dokploy.Retry.none));
+          expect(readFailure(error)).toMatchObject({ _tag: "Dokploy.RequestFailed" });
+          expect(nodeReads().length).toBeGreaterThan(before);
+        }),
+      );
+
+      test.provider("refuses a job turned on in the dashboard for a moved database", (stack) =>
+        Effect.gen(function* () {
+          onServer("postgres", "pg1");
+          fake.addServer("srv2");
+          const backup = yield* stack.deploy(declare({ enabled: false }));
+          fake.backups.get(backup.backupId)!.enabled = true;
+          fake.jobs.add(backup.backupId);
+          moveTo("postgres", "pg1", "srv2");
+          const error = yield* Effect.flip(detect(stack).pipe(Dokploy.Retry.none));
+          expect(readFailure(error)).toMatchObject({
+            _tag: "Dokploy.BackupDatabaseMoved",
+            live: "srv2",
+          });
+        }),
+      );
+
+      test.provider("reports a job turned on where state records it as drifted", (stack) =>
+        Effect.gen(function* () {
+          onServer("postgres", "pg1");
+          const backup = yield* stack.deploy(declare({ enabled: false }));
+          fake.backups.get(backup.backupId)!.enabled = true;
+          fake.jobs.add(backup.backupId);
+          const result = yield* detect(stack);
+          expect(result.resources.Nightly).toMatchObject({
+            action: "drifted",
+            attr: { ...pinned, enabled: true },
+          });
+          expect(nodeReads()).toContain("srv1");
+        }),
+      );
+
+      test.provider("reports a job turned off as drifted, without reading the node", (stack) =>
+        Effect.gen(function* () {
+          onServer("postgres", "pg1");
+          const backup = yield* stack.deploy(declare());
+          fake.backups.get(backup.backupId)!.enabled = false;
+          fake.jobs.delete(backup.backupId);
+          fake.servers.get("srv1")!.up = false;
+          const before = nodeReads().length;
+          const result = yield* detect(stack);
+          expect(result.resources.Nightly).toMatchObject({
+            action: "drifted",
+            attr: { ...pinned, enabled: false },
+          });
+          expect(nodeReads()).toHaveLength(before);
+        }),
+      );
+
+      test.provider("turns a job turned off in the dashboard back on when repaired", (stack) =>
+        Effect.gen(function* () {
+          onServer("postgres", "pg1");
+          const backup = yield* stack.deploy(declare());
+          fake.backups.get(backup.backupId)!.enabled = false;
+          fake.jobs.delete(backup.backupId);
+          const result = yield* drift(stack);
+          expect(result.resources.Nightly).toMatchObject({ action: "repaired" });
+          expect(fake.backups.get(backup.backupId)).toMatchObject({ enabled: true });
+          expect(fake.jobs.has(backup.backupId)).toBe(true);
+        }),
+      );
+    });
   });
 
   describe("an empty file listing", () => {
