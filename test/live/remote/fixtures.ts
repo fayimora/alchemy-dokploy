@@ -14,6 +14,7 @@ import {
   recordCertificateCreate,
   recordCreate,
   type RemoteServer,
+  sendCertificateRemove,
   withheldRemove,
 } from "../ledger.ts";
 
@@ -134,6 +135,13 @@ export const withLedger = <A, E, R, E2, R2>(
             withheldRemove(open, procedure, init, Effect.succeed(remote)),
           );
           if (withheld !== undefined) return withheld;
+          if (procedure === "certificates.remove") {
+            // Sent only between the bracket's two node reads.
+            const forward = () => globalThis.fetch(input, init);
+            return await Effect.runPromiseWith(context)(
+              sendCertificateRemove(open, procedure, init, Effect.promise(forward)),
+            );
+          }
           const response = await globalThis.fetch(input, init);
           if (procedure === "project.create") await noteProjectCreate(projects, response);
           if (procedure === "application.create") {

@@ -51,12 +51,18 @@ export interface CertificateServer {
   /** The files under its Traefik directory, by path in that directory. */
   readonly files: Map<string, string>;
   /**
+   * The directories under its Traefik directory that stay once emptied,
+   * by path in that directory: `dynamic/certificates` once a certificate
+   * was written there, which Dokploy's delete of a certificate leaves.
+   */
+  readonly directories: Set<string>;
+  /**
    * Whether writing the chain file fails while the rest of Dokploy's
    * script runs and ends well, as a script whose status is its last
    * command's does.
    */
   chainFails?: boolean;
-  /** Whether its Traefik directory lacks `dynamic`, as on a machine Dokploy never set up. */
+  /** Whether its Traefik directory is empty, as on a machine Dokploy never set up. */
   bare?: boolean;
 }
 
@@ -68,8 +74,16 @@ interface TreeEntry {
   children?: Array<TreeEntry>;
 }
 
-/** The tree of the files under a Traefik directory, with `dynamic` unless `bare`. */
-const traefikTree = (files: ReadonlyMap<string, string>, bare: boolean) => {
+/**
+ * The tree of the files and directories under a Traefik directory, as
+ * Dokploy's listing prints it, with `dynamic` and the
+ * `dynamic/middlewares.yml` Dokploy's server setup writes; empty when `bare`.
+ */
+const traefikTree = (
+  files: ReadonlyMap<string, string>,
+  directories: ReadonlySet<string>,
+  bare: boolean,
+) => {
   const root: Array<TreeEntry> = [];
   const place = (path: string, type: TreeEntry["type"]) => {
     let level = root;
@@ -88,10 +102,10 @@ const traefikTree = (files: ReadonlyMap<string, string>, bare: boolean) => {
       level = entry.children ?? [];
     });
   };
-  if (!bare) {
-    place("traefik.yml", "file");
-    place("dynamic", "directory");
-  }
+  if (bare) return root;
+  place("traefik.yml", "file");
+  place("dynamic/middlewares.yml", "file");
+  for (const path of directories) place(path, "directory");
   for (const path of files.keys()) place(path, "file");
   return root;
 };
@@ -154,6 +168,7 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
       nodes: ["node-1"],
       row: {},
       files: new Map(),
+      directories: new Set(),
       ...change,
     };
     servers.set(serverId, server);
@@ -170,6 +185,7 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
     const server = servers.get(row.serverId)!;
     if (!server.up) return unreachable;
     const files = certificateFiles(row.certificatePath);
+    server.directories.add("dynamic/certificates");
     if (server.chainFails !== true) server.files.set(files.chain, row.certificateData);
     server.files.set(files.key, row.privateKey);
     server.files.set(files.config, "tls: {}\n");
@@ -258,7 +274,7 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
       const server = servers.get(serverId);
       if (server === undefined) return serverRefused("settings.readDirectories");
       if (!server.up) return unreachable;
-      return ok(traefikTree(server.files, server.bare === true));
+      return ok(traefikTree(server.files, server.directories, server.bare === true));
     },
     "server.one": (_body, url) => {
       const serverId = url.searchParams.get("serverId") ?? "";

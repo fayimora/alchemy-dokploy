@@ -35,6 +35,7 @@ import {
   recordComposeCreate,
   recordUpload,
   removeTestDatabase,
+  sendCertificateRemove,
   withheldRemove,
   removedDatabase,
   remoteFor,
@@ -1907,14 +1908,54 @@ describe("the cleanup of a recorded certificate", () => {
           .filter((procedure) =>
             /^(certificates\.remove|cluster\.getNodes|settings\.readDirectories)$/.test(procedure),
           );
-        expect(order).toEqual([
-          "cluster.getNodes",
-          "certificates.remove",
-          "cluster.getNodes",
-          "cluster.getNodes",
-          "settings.readDirectories",
-          "cluster.getNodes",
-        ]);
+        // Dokploy's delete removes the folder before the row and fails
+        // when that fails, so one it answered between two reads of the
+        // node needs no listing.
+        expect(order).toEqual(["cluster.getNodes", "certificates.remove", "cluster.getNodes"]);
+        expect(readdirSync(dir)).toEqual([]);
+      }),
+  );
+
+  it.live(
+    "lets one go once the fixture's own delete was answered between two reads of its node",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        const row = onServer(fake);
+        const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+        const ledger = createLedger(dir, "remote-certificate-1", target);
+        yield* Effect.promise(() =>
+          recordCertificateCreate(
+            ledger,
+            new Map([[SERVER, "node-1"]]),
+            new Response(JSON.stringify(row)),
+          ),
+        );
+        const init = { body: JSON.stringify({ certificateId: "cert-1" }) };
+        // The delete Dokploy answers while the server runs another node is
+        // not recorded.
+        const swapped = Effect.sync(() => {
+          fake.state.nodes.set(SERVER, "node-2");
+          return new Response("true");
+        });
+        yield* run(fake, sendCertificateRemove(ledger, "certificates.remove", init, swapped));
+        expect(ledger.certificate("cert-1")?.removed).toBeUndefined();
+        fake.state.nodes.set(SERVER, "node-1");
+        const removed = Effect.sync(() => {
+          fake.state.certificates = [];
+          fake.state.certificateFolders.set(SERVER, new Set());
+          return new Response("true");
+        });
+        const answer = yield* run(
+          fake,
+          sendCertificateRemove(ledger, "certificates.remove", init, removed),
+        );
+        expect(answer.ok).toBe(true);
+        expect(ledger.certificate("cert-1")?.removed).toBe(true);
+        // The folder that held it now lists nothing, which proves nothing;
+        // the answered delete does.
+        yield* run(fake, cleanLedgerFor(ledger.path, target, remote));
+        expect(fake.count("settings.readDirectories")).toBe(0);
         expect(readdirSync(dir)).toEqual([]);
       }),
   );
@@ -1945,6 +1986,12 @@ describe("the cleanup of a recorded certificate", () => {
       });
       expect(readdirSync(dir)).toEqual(["remote-certificate-1.json"]);
       fake.state.nodes.set(SERVER, "node-1");
+      // A folder that lists nothing, as Dokploy lists one it cannot read,
+      // shows nothing gone.
+      expect(yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)))).toMatchObject({
+        reason: expect.stringContaining("shows nothing where its folder cert-1 would be"),
+      });
+      fake.state.certificateFolders.set(SERVER, new Set(["cert-other"]));
       yield* run(fake, cleanLedgerFor(path, target, remote));
       expect(readdirSync(dir)).toEqual([]);
     }),

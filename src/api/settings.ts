@@ -156,46 +156,92 @@ export const traefikFileSha256 = (serverId: string, path: string) =>
       ),
     );
 
-/** An entry of the tree `settings.readDirectories` answers. Only names and types are decoded. */
-interface TraefikEntry {
-  readonly name: string;
-  readonly type: string;
-  readonly children?: ReadonlyArray<TraefikEntry> | undefined;
-}
+/**
+ * An entry of the tree `settings.readDirectories` answers: a file, or a
+ * directory with the entries listed in it. Only names and types are
+ * decoded, and a directory without its list of entries fails to decode.
+ */
+type TraefikEntry =
+  | { readonly name: string; readonly type: "file" }
+  | {
+      readonly name: string;
+      readonly type: "directory";
+      readonly children: ReadonlyArray<TraefikEntry>;
+    };
 
-const TraefikEntry: Schema.Codec<TraefikEntry> = Schema.Struct({
-  name: Schema.String,
-  type: Schema.String,
-  children: Schema.optional(
-    Schema.Array(Schema.suspend((): Schema.Codec<TraefikEntry> => TraefikEntry)),
-  ),
-});
+const TraefikEntry: Schema.Codec<TraefikEntry> = Schema.Union([
+  Schema.Struct({ name: Schema.String, type: Schema.Literal("file") }),
+  Schema.Struct({
+    name: Schema.String,
+    type: Schema.Literal("directory"),
+    children: Schema.Array(Schema.suspend((): Schema.Codec<TraefikEntry> => TraefikEntry)),
+  }),
+]);
 
 /**
- * Whether the remote server `serverId` holds the directory
- * `dynamic/certificates/<certificatePath>` in its Traefik directory, from
- * the tree of names Dokploy lists there over SSH (`settings.readDirectories`,
- * `readDirectory` in `P/services/settings.ts`): `present`, `absent`, or
- * `unknown` when the tree has no `dynamic` directory, as Dokploy answers
- * for a Traefik directory that is missing. No file is read. Needs the
- * Traefik files read permission and access to the server.
+ * What a listing of a remote server's Traefik directory shows of a
+ * certificate's directory, `folder`, and of the chain file in it, `chain`:
+ *
+ * - `present`: it is listed.
+ * - `absent`: it is not listed, and the directory that would hold it lists
+ *   other entries, so that directory was read.
+ * - `unproven`: it is not listed, and neither is anything else in the
+ *   directory that would hold it. Dokploy v0.31.4 lists a directory it
+ *   cannot read as empty, so that proves nothing.
+ * - `unknown` (`folder` only): the tree has no `dynamic` directory, as
+ *   Dokploy answers for a Traefik directory that is missing.
  */
-export const certificateDirectory = (serverId: string, certificatePath: string) =>
+export interface CertificateListing {
+  readonly folder: "present" | "absent" | "unproven" | "unknown";
+  readonly chain: "present" | "absent" | "unproven";
+}
+
+const directoryIn = (entries: ReadonlyArray<TraefikEntry>, name: string) =>
+  entries.find(
+    (entry): entry is Extract<TraefikEntry, { readonly type: "directory" }> =>
+      entry.name === name && entry.type === "directory",
+  );
+
+const ABSENT: CertificateListing = { folder: "absent", chain: "absent" };
+const UNPROVEN: CertificateListing = { folder: "unproven", chain: "unproven" };
+
+/** {@link CertificateListing} of `dynamic/certificates/<certificatePath>` in the tree `tree`. */
+const listingOf = (
+  tree: ReadonlyArray<TraefikEntry>,
+  certificatePath: string,
+): CertificateListing => {
+  const dynamic = directoryIn(tree, "dynamic");
+  if (dynamic === undefined) return { folder: "unknown", chain: "unproven" };
+  const certificates = directoryIn(dynamic.children, "certificates");
+  if (certificates === undefined) return dynamic.children.length > 0 ? ABSENT : UNPROVEN;
+  const folder = certificates.children.find((entry) => entry.name === certificatePath);
+  if (folder === undefined) return certificates.children.length > 0 ? ABSENT : UNPROVEN;
+  if (folder.type !== "directory") return { folder: "present", chain: "unproven" };
+  return {
+    folder: "present",
+    chain: folder.children.some((entry) => entry.name === "chain.crt")
+      ? "present"
+      : folder.children.length > 0
+        ? "absent"
+        : "unproven",
+  };
+};
+
+/**
+ * What the remote server `serverId` shows of the directory
+ * `dynamic/certificates/<certificatePath>` in its Traefik directory, and of
+ * its chain file, from the tree of names Dokploy lists there over SSH
+ * (`settings.readDirectories`, `readDirectory` in
+ * `P/services/settings.ts`). Dokploy's listing skips an entry it cannot
+ * stat and lists a directory it cannot read as empty, so something not
+ * listed counts as absent only while its directory lists something else
+ * (see {@link CertificateListing}). No file is read. Needs the Traefik
+ * files read permission and access to the server.
+ */
+export const certificateListing = (serverId: string, certificatePath: string) =>
   Dokploy.settings.readSettingsDirectories({ serverId }).pipe(
     query("settings.readDirectories", Schema.Array(TraefikEntry)),
-    Effect.map((tree) => {
-      const child = (
-        entries: ReadonlyArray<TraefikEntry> | undefined,
-        name: string,
-      ): TraefikEntry | undefined =>
-        entries?.find((entry) => entry.name === name && entry.type === "directory");
-      const dynamic = child(tree, "dynamic");
-      if (dynamic === undefined) return "unknown" as const;
-      const certificates = child(dynamic.children, "certificates")?.children ?? [];
-      return certificates.some((entry) => entry.name === certificatePath)
-        ? ("present" as const)
-        : ("absent" as const);
-    }),
+    Effect.map((tree) => listingOf(tree, certificatePath)),
   );
 
 /**

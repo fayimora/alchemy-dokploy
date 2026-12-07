@@ -421,6 +421,9 @@ export class CertificateFilesNotWritten extends Data.TaggedError(
  *   take workloads, or reports another Swarm node than the one recorded.
  * - `present`: the certificate's directory is still in the server's
  *   Traefik directory.
+ * - `unproven`: the listing shows nothing in the directory that would hold
+ *   the certificate's, which Dokploy also shows for a directory it cannot
+ *   read, as when the certificate was the server's only one.
  * - `unverified`: the server's Traefik directory could not be listed
  *   between two reads of its recorded node.
  */
@@ -432,20 +435,24 @@ export class CertificateRemovalUnconfirmed extends Data.TaggedError(
   readonly serverId: string;
   /** Its folder under Traefik's `dynamic/certificates/`, when known. */
   readonly certificatePath: string | undefined;
-  readonly reason: "server" | "present" | "unverified";
+  readonly reason: "server" | "present" | "unproven" | "unverified";
 }> {
   override get message() {
     const which = this.certificateId === undefined ? "" : ` ${this.certificateId}`;
     const why = {
       server: `server ${this.serverId} cannot be read, is no longer registered, cannot take workloads, or reports another Swarm node than the one recorded`,
       present: `its directory is still on server ${this.serverId}`,
+      unproven: `the listing of the Traefik directory of server ${this.serverId} shows nothing where its directory would be, which Dokploy also shows for a directory it cannot read`,
       unverified: `the Traefik directory of server ${this.serverId} could not be listed between two reads of its recorded Swarm node`,
     }[this.reason];
     const where =
       this.certificatePath === undefined
         ? "the certificate's directory under /etc/dokploy/traefik/dynamic/certificates/"
         : `/etc/dokploy/traefik/dynamic/certificates/${this.certificatePath}`;
-    return `Dokploy has no row for certificate${which}, but its files are not shown gone: ${why}. State keeps it, and nothing was changed. On the machine state records, remove ${where} by hand, then run again. If that machine is gone for good, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this resource as a last resort; it changes state only.`;
+    const forget = "`alchemy state rm <stack>/<stage>/<resource>` forgets just this resource";
+    return this.reason === "unproven"
+      ? `Dokploy has no row for certificate${which}, but its files are not shown gone: ${why}. State keeps it, and nothing was changed. On the machine state records, check that ${where} is gone, and remove it by hand if not. No listing can show that when it was the server's only certificate, so once you have checked, ${forget}; it changes state only.`
+      : `Dokploy has no row for certificate${which}, but its files are not shown gone: ${why}. State keeps it, and nothing was changed. On the machine state records, remove ${where} by hand, then run again. If that machine is gone for good, ${forget} as a last resort; it changes state only.`;
   }
 }
 
@@ -671,7 +678,8 @@ const recheck = (serverId: string | null | undefined, nodeId: string | undefined
  * remote server that Dokploy has no row for is shown to have no files
  * left: the server still reports the recorded node, and its Traefik
  * directory, listed between two reads of that node, has no directory
- * `certificatePath`. A missing row proves only that Dokploy's database
+ * `certificatePath` while the directory that would hold it lists
+ * something else ({@link SettingsApi.certificateListing}). A missing row proves only that Dokploy's database
  * has none: deleting a server's registration deletes its certificates'
  * rows and leaves their files (`P/db/schema/certificate.ts`,
  * `P/services/server.ts`). Without a path, as for a create whose answer
@@ -699,12 +707,13 @@ const confirmRemoved = Effect.fn(function* (
   if (certificatePath === undefined) return;
   const listed = yield* DockerApi.bracketed(
     placement,
-    SettingsApi.certificateDirectory(serverId, certificatePath).pipe(
+    SettingsApi.certificateListing(serverId, certificatePath).pipe(
+      Effect.map((listing) => listing.folder),
       Effect.orElseSucceed(() => "unknown" as const),
     ),
   );
   if (listed === "absent") return;
-  return yield* unconfirmed(listed === "present" ? "present" : "unverified");
+  return yield* unconfirmed(listed === "present" || listed === "unproven" ? listed : "unverified");
 });
 
 /**

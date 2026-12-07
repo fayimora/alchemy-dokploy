@@ -1241,9 +1241,15 @@ describe("Certificate on a remote server", () => {
         });
         const error: any = yield* Effect.flip(detect(stack));
         expect(JSON.stringify(error)).toContain("Dokploy.CertificateRemovalUnconfirmed");
-        // A listing that cannot be read, or that shows no Traefik
-        // directory, proves nothing.
+        // With its files gone, the folder that held them lists nothing,
+        // which Dokploy's listing also shows for a folder it cannot read.
         server.files.clear();
+        const unproven = yield* Effect.flip(stack.plan(remote()));
+        expect(unproven).toMatchObject({ reason: "unproven" });
+        expect(unproven.message).toContain("alchemy state rm");
+        // A listing that cannot be read, that shows no Traefik directory,
+        // or that lists a directory without its entries, proves nothing.
+        server.files.set("dynamic/certificates/certificate-other/chain.crt", CHAIN);
         once("settings.readDirectories", () => ({
           status: 500,
           body: { message: "SSH connection error", code: "INTERNAL_SERVER_ERROR" },
@@ -1254,10 +1260,16 @@ describe("Certificate on a remote server", () => {
         server.bare = true;
         expect(yield* Effect.flip(stack.plan(remote()))).toMatchObject({ reason: "unverified" });
         server.bare = false;
+        once("settings.readDirectories", () =>
+          ok([{ id: "/etc/dokploy/traefik/dynamic", name: "dynamic", type: "directory" }]),
+        );
+        expect(yield* Effect.flip(stack.plan(remote()))).toMatchObject({ reason: "unverified" });
         server.nodes = ["node-b"];
         expect(yield* Effect.flip(stack.plan(remote()))).toMatchObject({ reason: "server" });
         server.nodes = ["node-1"];
         expect(fake.writes()).toEqual(["certificates.create", "certificates.update"]);
+        // Another folder listed beside where its own would be shows the
+        // folder was read.
         const replaced = yield* stack.deploy(remote());
         expect(replaced.certificateId).toBe("cert2");
         fake.certificates.clear();
@@ -1266,9 +1278,46 @@ describe("Certificate on a remote server", () => {
           certificateId: "cert2",
           reason: "present",
         });
-        server.files.clear();
+        for (const path of Object.values(certificateFiles("certificate-cert2"))) {
+          server.files.delete(path);
+        }
         yield* stack.destroy();
         expect((yield* recorded(stack))?.attr).toBeUndefined();
+      }),
+  );
+
+  test.provider(
+    "keeps state when the listing shows nothing where the folder would be, as for one Dokploy cannot read",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        yield* stack.deploy(remote());
+        fake.certificates.clear();
+        // Dokploy's listing of a folder it cannot read, while the files stay.
+        fake.intercepts["settings.readDirectories"] = () =>
+          ok([
+            {
+              id: "/etc/dokploy/traefik/dynamic",
+              name: "dynamic",
+              type: "directory",
+              children: [
+                {
+                  id: "/etc/dokploy/traefik/dynamic/certificates",
+                  name: "certificates",
+                  type: "directory",
+                  children: [],
+                },
+              ],
+            },
+          ]);
+        expect(yield* destroyFailure(stack)).toMatchObject({
+          _tag: "Dokploy.CertificateRemovalUnconfirmed",
+          certificateId: "cert1",
+          reason: "unproven",
+        });
+        expect((yield* recorded(stack))?.attr).toMatchObject({ certificateId: "cert1" });
+        expect(server.files.size).toBe(3);
       }),
   );
 
