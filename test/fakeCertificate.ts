@@ -262,6 +262,8 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
     intercepts,
     writes,
     addCertificate: add,
+    /** Write the files of a seeded row on its server, as Dokploy's create would have. */
+    writeCertificateFiles: (certificateId: string) => writeFiles(certificates.get(certificateId)!),
     addCertificateServer: addServer,
     reset,
   };

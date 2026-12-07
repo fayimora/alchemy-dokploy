@@ -8,6 +8,7 @@ import { Stage } from "alchemy/Stage";
 import { Clock, Data, Effect, Redacted } from "effect";
 import * as CertificateApi from "./api/certificate.ts";
 import * as DockerApi from "./api/docker.ts";
+import * as ServerApi from "./api/server.ts";
 import * as SettingsApi from "./api/settings.ts";
 import * as UserApi from "./api/user.ts";
 import {
@@ -19,7 +20,7 @@ import {
   type Leaf,
   type ServedRow,
 } from "./internal/CertificateChain.ts";
-import { organizationCount, servedHosts } from "./internal/CertificateCoverage.ts";
+import { organizationCount, routedHosts, type ServedHost } from "./internal/CertificateCoverage.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -311,13 +312,17 @@ export class CertificateInUse extends Data.TaggedError("Dokploy.CertificateInUse
  *   listed, so the hosts it serves now are unknown.
  * - `preview`: a preview deployment links no domain, so the host Traefik
  *   routes for it is unknown.
+ * - `files`: on a remote server, the certificate's chain file holds
+ *   another chain than its row, as after a write that failed part way, or
+ *   cannot be read, so the hosts it serves now are unknown. A deploy of
+ *   the chain the row holds writes the files again.
  */
 export class CertificateCoverageUnknown extends Data.TaggedError(
   "Dokploy.CertificateCoverageUnknown",
 )<{
   readonly certificateId: string;
   readonly action: "rotate" | "delete";
-  readonly reason: "organizations" | "leaf" | "preview";
+  readonly reason: "organizations" | "leaf" | "preview" | "files";
 }> {
   override get message() {
     const why = {
@@ -325,6 +330,8 @@ export class CertificateCoverageUnknown extends Data.TaggedError(
         "the API key's user belongs to several Dokploy organizations, which share one Traefik, and the key sees the domains of only one",
       leaf: "the chain Dokploy holds for it does not parse, or it was not listed",
       preview: "a preview deployment links no domain, so the host Traefik routes for it is unknown",
+      files:
+        "its chain file on its server does not hold the chain Dokploy holds for it, or could not be read there between two reads of the server's recorded Swarm node, so the hosts it serves now are unknown",
     }[this.reason];
     return `Which domains Dokploy certificate ${this.certificateId} serves cannot be known: ${why}. Nothing was changed. Check the domains in the dashboard, then ${this.action === "rotate" ? "change" : "delete"} it there.`;
   }
@@ -743,44 +750,68 @@ const findAttempt = Effect.fn(function* (recorded: Recorded) {
 
 /**
  * Whether another certificate can be counted on to keep serving a host
- * the Traefik of `serverId` routes (`null` for the Dokploy host's): it is
- * on that server, its leaf parses and is valid now, and no Alchemy run
+ * the Traefik of `servers` routes (`null` for the Dokploy host's): it is
+ * on one of them, its leaf parses and is valid now, and no Alchemy run
  * may delete it, as it may one whose name holds a marker or a create
  * token. A token row may also be one whose files Dokploy never wrote.
+ * `stays`, the certificate a stray is deleted next to, counts whatever
+ * its name.
  */
 const fallback = (
   row: ServedRow,
   now: number,
   stays: string | undefined,
-  serverId: string | null,
+  servers: ReadonlySet<string | null>,
 ) =>
-  row.serverId === serverId &&
+  servers.has(row.serverId) &&
   row.leaf !== undefined &&
   Date.parse(row.leaf.validFrom) <= now &&
   Date.parse(row.leaf.notAfter) > now &&
   (row.certificateId === stays ||
     (decodeMarker(row.name) === undefined && !row.name.startsWith(ATTEMPT_PREFIX)));
 
+/** Where a certificate is: the server state records, `null` for the Dokploy host, and its node. */
+interface Where {
+  readonly serverId: string | null;
+  readonly nodeId: string | undefined;
+}
+
+const whereOf = (recorded: Recorded): Where => ({
+  serverId: recordedServer(recorded),
+  nodeId: recorded.nodeId,
+});
+
 /**
  * Fail with {@link CertificateInUse} when changing the chain of
- * `certificateId`, on the server `serverId` (`null` for the Dokploy
- * host), to one whose leaf covers `kept` (none, for a delete) would leave
- * a host that server's Traefik routes for the organization with no
- * certificate covering it. Reads the leaves Dokploy holds now and every
- * application, Compose and preview domain and the panel's host, whatever
- * its HTTPS setting or resolver: Traefik serves a certificate by SNI
- * alone. A host another Traefik routes is not this certificate's to keep
- * or lose. Only a {@link fallback} on the same server counts as another
- * certificate, and `stays`, the certificate a stray is deleted next to,
- * counts too.
+ * `certificateId`, at `where`, to one whose leaf covers `kept` (none,
+ * for a delete) would leave a host the same Traefik routes for the
+ * organization with no certificate covering it. Reads the leaves Dokploy
+ * holds now and every application, Compose and preview domain placed
+ * where the certificate is, and on the Dokploy host the panel's host,
+ * whatever its HTTPS setting or resolver: Traefik serves a certificate by
+ * SNI alone. A host another Traefik routes is not this certificate's to
+ * keep or lose. Only a {@link fallback} on the same Traefik counts as
+ * another certificate.
+ *
+ * On a remote server, the same Traefik is the recorded Swarm node: a
+ * host another registration of the same machine routes counts, and so
+ * does a certificate on such a registration, as `cluster.getNodes` of
+ * each registration that routes a host the change could leave uncovered
+ * shows. A node read that fails fails the check. The leaves come from
+ * Dokploy's rows, which it saves before it writes the files, so the
+ * certificate's own chain file must hold its row's chain on the recorded
+ * node, or be missing, when it serves nothing; and a fallback counts only
+ * while its chain file there holds its row's chain.
  *
  * Fails with {@link CertificateCoverageUnknown} when the user belongs to
  * several organizations, whose domains this key cannot read, when the
- * live leaf is unknown, or when a preview deployment links no domain.
+ * live leaf is unknown, when a preview deployment on the same Traefik
+ * links no domain, or when the certificate's own chain file on its server
+ * holds another chain or cannot be read.
  */
 const checkCoverage = Effect.fn(function* (
   certificateId: string,
-  serverId: string | null,
+  where: Where,
   kept: ReadonlyArray<string>,
   action: CertificateInUse["action"],
   stays?: string,
@@ -793,26 +824,75 @@ const checkCoverage = Effect.fn(function* (
     });
   }
   const rows = yield* served();
-  const own = rows.find((row) => row.certificateId === certificateId)?.leaf;
-  if (own === undefined) {
+  const ownRow = rows.find((row) => row.certificateId === certificateId);
+  const own = ownRow?.leaf;
+  if (ownRow === undefined || own === undefined) {
     return yield* new CertificateCoverageUnknown({ certificateId, action, reason: "leaf" });
   }
+  const { serverId } = where;
+  const routed = yield* routedHosts(serverId !== null);
+  // Nothing routed where the certificate may serve leaves nothing to lose.
+  if (routed.hosts.length === 0 && routed.unlinked.length === 0) return;
+  const placement = serverId === null ? undefined : yield* serverPlacement(serverId, where.nodeId);
+  if (placement !== undefined) {
+    // The row's leaf is what Traefik serves only while the chain file
+    // holds the row's chain; one that is gone serves nothing.
+    const found = yield* chainFileSha256(placement, ownRow.certificatePath);
+    if (found === null) return;
+    if (found !== ownRow.certificateDataSha256) {
+      return yield* new CertificateCoverageUnknown({ certificateId, action, reason: "files" });
+    }
+  }
+  const candidates = routed.hosts.filter(
+    (domain) => covers(own.names, domain.host) && !covers(kept, domain.host),
+  );
+  // The registrations that share the certificate's Traefik.
+  const servers = new Set<string | null>([serverId]);
+  if (placement !== undefined) {
+    const others = new Set(
+      [...candidates.map((domain) => domain.serverId), ...routed.unlinked].filter(
+        (other): other is string => other !== null && other !== serverId,
+      ),
+    );
+    for (const other of others) {
+      const nodes = yield* ServerApi.nodes(other);
+      if (nodes.some((node) => node.ID === placement.nodeId)) servers.add(other);
+    }
+  }
+  if (routed.unlinked.some((other) => servers.has(other))) {
+    return yield* new CertificateCoverageUnknown({ certificateId, action, reason: "preview" });
+  }
   const now = yield* Clock.currentTimeMillis;
-  const others = rows
-    .filter((row) => row.certificateId !== certificateId && fallback(row, now, stays, serverId))
-    .flatMap((row) => row.leaf!.names);
-  const hosts = yield* servedHosts().pipe(
-    Effect.catchTag("Dokploy.PreviewDomainUnlinked", () =>
-      Effect.fail(new CertificateCoverageUnknown({ certificateId, action, reason: "preview" })),
-    ),
+  const others = rows.filter(
+    (row) => row.certificateId !== certificateId && fallback(row, now, stays, servers),
   );
-  const losing = hosts.filter(
-    (domain) =>
-      domain.serverId === serverId &&
-      covers(own.names, domain.host) &&
-      !covers(kept, domain.host) &&
-      !covers(others, domain.host),
-  );
+  // On a remote server, each fallback counts only once its chain file on
+  // the recorded node holds its row's chain; each is read at most once.
+  const verified = new Map<string, boolean>();
+  const holds = (row: ServedRow) =>
+    Effect.gen(function* () {
+      if (placement === undefined || row.serverId === null) return true;
+      const known = verified.get(row.certificateId);
+      if (known !== undefined) return known;
+      const found = yield* chainFileSha256(
+        DockerApi.onServer(row.serverId, placement.nodeId) as ServerPlacement,
+        row.certificatePath,
+      );
+      const held = found === row.certificateDataSha256;
+      verified.set(row.certificateId, held);
+      return held;
+    });
+  const losing: Array<ServedHost> = [];
+  for (const domain of candidates.filter((candidate) => servers.has(candidate.serverId))) {
+    let covered = false;
+    for (const row of others) {
+      if (covers(row.leaf!.names, domain.host) && (yield* holds(row))) {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered) losing.push(domain);
+  }
   if (losing.length > 0) {
     return yield* new CertificateInUse({
       certificateId,
@@ -842,18 +922,30 @@ const removeCertificate = Effect.fn(function* (certificateId: string) {
 });
 
 /**
+ * Whether the certificate state records counts as the cover of the strays
+ * it is deleted next to: on a remote server only once a write of it was
+ * verified, since one whose write is not, such as the create this deploy
+ * has just sent, serves nothing proven.
+ */
+const ownCounts = (recorded: Recorded) =>
+  recorded.serverId === undefined ||
+  (recorded.markerValue !== undefined && recorded.filesUnverified !== true);
+
+/**
  * Delete each of {@link strays}, each only while it is on the server state
  * records, no domain would lose its certificate, and right before its
  * delete the server still reports the recorded node; `own`, which this
- * resource keeps until it checks its own delete, counts as cover.
+ * resource keeps until it checks its own delete, counts as cover, but on
+ * a remote server only once a write of it was verified.
  */
 const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
   const rows = yield* strays(recorded, own);
   if (rows.length > 0) yield* (yield* Target).assertDeletable;
   const serverId = recordedServer(recorded);
+  const stays = ownCounts(recorded) ? own : undefined;
   for (const row of rows) {
     yield* refuseElsewhere(row, serverId);
-    yield* checkCoverage(row.certificateId, serverId, [], "delete", own);
+    yield* checkCoverage(row.certificateId, whereOf(recorded), [], "delete", stays);
     yield* recheck(serverId, recorded.nodeId);
     yield* removeCertificate(row.certificateId);
   }
@@ -912,7 +1004,9 @@ const converge = Effect.fn(function* (input: {
     serverId !== null &&
     !(yield* filesHold(serverId, current.nodeId, live, { strict: true }));
   if (needed || stale) {
-    if (rotating) yield* checkCoverage(certificateId, serverId, desired.leaf.names, "rotate");
+    if (rotating) {
+      yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate");
+    }
     yield* target.assertWritable;
     if (serverId !== null) yield* input.checkpoint({ ...current, filesUnverified: true });
     const placement = yield* recheck(serverId, current.nodeId);
@@ -1150,10 +1244,19 @@ export const CertificateProvider = () =>
         };
         yield* checkpoint(current);
       }
-      yield* removeStrays(current, current.certificateId);
+      // A certificate on a remote server counts as the cover of the strays
+      // it is deleted next to only once a write of it was verified, so
+      // until then they go after it is written.
+      const counts = ownCounts(current);
+      if (counts) yield* removeStrays(current, current.certificateId);
       const keyChanged =
         olds !== undefined && redactedText(olds.privateKey) !== redactedText(news.privateKey);
-      return yield* converge({ current, desired, owner, keyChanged, checkpoint });
+      const converged = yield* converge({ current, desired, owner, keyChanged, checkpoint });
+      if (!counts) {
+        yield* checkpoint(converged);
+        yield* removeStrays(converged, converged.certificateId);
+      }
+      return converged;
     }),
 
     delete: Effect.fn(function* ({ fqn, output, force }) {
@@ -1187,7 +1290,7 @@ export const CertificateProvider = () =>
         }
       }
       yield* refuseElsewhere(live, serverId);
-      yield* checkCoverage(certificateId, serverId, [], "delete");
+      yield* checkCoverage(certificateId, whereOf(recorded), [], "delete");
       yield* target.assertDeletable;
       yield* recheck(serverId, recorded.nodeId);
       yield* removeCertificate(certificateId);
