@@ -1331,6 +1331,76 @@ export interface VolumeBackupRun {
 }
 
 /**
+ * Fail unless the live row is the one `volumeBackup` describes: its marker,
+ * target, folder and destination, never stopping the service and keeping
+ * every file, and, when `enabled` is given, enabled as it was then.
+ */
+const checkRunRow = Effect.fn(function* (
+  live: VolumeBackupApi.VolumeBackupRow,
+  volumeBackup: VolumeBackupAttributes,
+  enabled?: boolean,
+) {
+  const { volumeBackupId, markerValue } = volumeBackup;
+  if (markerValue === undefined || live.name !== markerValue) {
+    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
+  }
+  const changed = targetChange(live, volumeBackup);
+  if (changed !== undefined) {
+    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
+  }
+  const fields = unapplied(
+    live,
+    writeOf(
+      {
+        composeId: volumeBackup.composeId,
+        service: volumeBackup.service,
+        volume: volumeBackup.volume,
+        destinationId: volumeBackup.destinationId,
+        schedule: live.cronExpression,
+        enabled: enabled ?? live.enabled ?? false,
+      },
+      live.volumeName,
+      live.prefix,
+      markerValue,
+    ),
+  );
+  if (fields.length > 0) return yield* new VolumeBackupDrifted({ volumeBackupId, fields });
+});
+
+/**
+ * Right before a manual run is sent, once every other read and the
+ * version check are done: on a remote server, the server's node, then the
+ * row read again with the Compose it belongs to. The row must still pass
+ * {@link checkRunRow}, enabled as before, and the Compose must still run
+ * where `admitted` found it. Dokploy reads the destination and the
+ * Compose's server from the row when the run starts
+ * (`utils/volume-backups/utils.ts:109-132`, `backup.ts:72-84`, v0.31.4),
+ * so a change while the mount, the folder or the run rows were read, or a
+ * transfer while the node was read, shows here.
+ */
+const authorizeRun = Effect.fn(function* (
+  volumeBackup: VolumeBackupAttributes,
+  admitted: Admitted,
+  enabled: boolean,
+) {
+  if (admitted.server !== undefined) {
+    yield* serverPlacement(admitted.server.serverId, admitted.server.nodeId);
+  }
+  const live = yield* VolumeBackupApi.placed(volumeBackup.volumeBackupId);
+  yield* checkRunRow(live, volumeBackup, enabled);
+  const expected = admitted.server?.serverId ?? null;
+  const now = live.compose?.serverId ?? null;
+  if (now !== expected) {
+    return yield* new VolumeBackupServerChanged({
+      volumeBackupId: volumeBackup.volumeBackupId,
+      composeId: volumeBackup.composeId,
+      recorded: expected,
+      live: now,
+    });
+  }
+});
+
+/**
  * Tar the volume and upload it now, once, as the volume backup's job does,
  * enabled or not. Deploy never runs it.
  *
@@ -1339,17 +1409,18 @@ export interface VolumeBackupRun {
  * keeping every file, and everything a deploy that enables it checks must
  * hold: the Compose runs where state records it, on a server that takes
  * workloads with the recorded Swarm node, and the service's containers
- * there mount the volume. The server and its node are read again right
- * before the run is sent.
+ * there mount the volume. Then the release must be one this provider was
+ * tested on, and right before the run is sent the server's node, then the
+ * row with the Compose's server, are read again ({@link authorizeRun}).
  *
  * Dokploy takes the tar and uploads it on the server the Compose runs on
  * (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-171`, Dokploy
  * v0.31.4), so the destination must be reachable from there; the panel's
- * connection test reads it from the panel. Succeeds only when the volume
- * backup has exactly one new run row, finished `done`. A run row that
- * ended in `error`, as when the server cannot reach the destination, fails
- * with {@link VolumeBackupRunFailed}; anything else with
- * {@link VolumeBackupRunUnconfirmed}. Never retried.
+ * connection test reads it from the panel. Succeeds only when Dokploy
+ * answers the run and the volume backup has exactly one new run row,
+ * finished `done`. A run row that ended in `error`, as when the server
+ * cannot reach the destination, fails with {@link VolumeBackupRunFailed};
+ * anything else with {@link VolumeBackupRunUnconfirmed}. Never retried.
  *
  * @example
  * ```typescript
@@ -1359,34 +1430,19 @@ export interface VolumeBackupRun {
 export const runVolumeBackup = Effect.fn("Dokploy.runVolumeBackup")(function* (
   volumeBackup: VolumeBackupAttributes,
 ) {
-  const stamp = yield* (yield* Target).bind(volumeBackup.target);
-  const { volumeBackupId, markerValue } = volumeBackup;
-  const live = yield* VolumeBackupApi.one(volumeBackupId);
-  if (markerValue === undefined || live.name !== markerValue) {
-    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
-  }
-  const changed = targetChange(live, volumeBackup);
-  if (changed !== undefined) {
-    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
-  }
+  const target = yield* Target;
+  const stamp = yield* target.bind(volumeBackup.target);
+  const { volumeBackupId } = volumeBackup;
+  const first = yield* VolumeBackupApi.one(volumeBackupId);
+  yield* checkRunRow(first, volumeBackup);
   const desired: DesiredVolumeBackup = {
     composeId: volumeBackup.composeId,
     service: volumeBackup.service,
     volume: volumeBackup.volume,
     destinationId: volumeBackup.destinationId,
-    schedule: live.cronExpression,
+    schedule: first.cronExpression,
     enabled: true,
   };
-  const fields = unapplied(
-    live,
-    writeOf(
-      { ...desired, enabled: live.enabled ?? false },
-      live.volumeName,
-      live.prefix,
-      markerValue,
-    ),
-  );
-  if (fields.length > 0) return yield* new VolumeBackupDrifted({ volumeBackupId, fields });
   const admitted = yield* admit(desired, stamp, volumeBackup);
   yield* checkFolder(
     admitted.storage,
@@ -1397,18 +1453,18 @@ export const runVolumeBackup = Effect.fn("Dokploy.runVolumeBackup")(function* (
   );
   const runs = DeploymentApi.allByType("volumeBackup", volumeBackupId);
   const before = new Set((yield* runs).map((row) => row.deploymentId));
-  yield* recheckServer(volumeBackup.composeId, admitted, volumeBackupId);
+  const fresh = Effect.map(runs, (rows) => rows.filter((row) => !before.has(row.deploymentId)));
+  yield* target.assertWritable;
+  yield* authorizeRun(volumeBackup, admitted, first.enabled ?? false);
   const sent = yield* Effect.result(VolumeBackupApi.runManually(volumeBackupId));
   if (Result.isFailure(sent)) return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
-  const after = yield* Effect.result(runs);
-  const fresh = Result.isSuccess(after)
-    ? after.success.filter((row) => !before.has(row.deploymentId))
-    : undefined;
-  if (!sent.success && fresh?.length === 0) {
+  const after = yield* Effect.result(fresh);
+  const settled = Result.isSuccess(after) ? after.success : undefined;
+  if (!sent.success && settled?.length === 0) {
     return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
   }
-  const [run] = fresh ?? [];
-  if (fresh?.length !== 1 || run === undefined) {
+  const [run] = settled ?? [];
+  if (settled?.length !== 1 || run === undefined) {
     return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
   }
   if (run.status === "error") {

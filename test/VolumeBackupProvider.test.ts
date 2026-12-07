@@ -2031,6 +2031,87 @@ describe("runVolumeBackup", () => {
     }),
   );
 
+  test.provider("sends nothing once the Compose moves while the node is read a last time", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      const backup = yield* stack.deploy(declare());
+      fake.addServer("srv2");
+      // Once the run rows were read, the next node read sees the transfer happen.
+      once("deployment.allByType", (_body, _url, real) => {
+        once("cluster.getNodes", (_body2, _url2, readNode) => {
+          fake.rows.get("cmp1")!.serverId = "srv2";
+          return readNode();
+        });
+        return real();
+      });
+      expect(yield* Effect.flip(act(runVolumeBackup(backup)))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        volumeBackupId: "vb1",
+        recorded: "srv1",
+        live: "srv2",
+      });
+      expect(runs()).toBe(0);
+      expect(fake.uploads).toEqual([]);
+    }),
+  );
+
+  test.provider("sends nothing once the row changed while the checks before the run read", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      fake.addDestination("dest2");
+      const row = fake.volumeBackups.get("vb1")!;
+      for (const [change, failure] of [
+        [{ destinationId: "dest2" }, { _tag: "Dokploy.VolumeBackupDrifted", fields: ["destinationId"] }],
+        [{ prefix: "elsewhere" }, { _tag: "Dokploy.VolumeBackupOwnershipChanged", reason: "prefix" }],
+        [{ name: "theirs" }, { _tag: "Dokploy.VolumeBackupOwnershipChanged", reason: "marker" }],
+        [{ keepLatestCount: 1 }, { _tag: "Dokploy.VolumeBackupDrifted", fields: ["keepLatestCount"] }],
+        [{ turnOff: true }, { _tag: "Dokploy.VolumeBackupDrifted", fields: ["turnOff"] }],
+        [{ enabled: false }, { _tag: "Dokploy.VolumeBackupDrifted", fields: ["enabled"] }],
+      ] as const) {
+        const saved = { ...row };
+        // The dashboard changes the row while the run rows are read.
+        once("deployment.allByType", (_body, _url, real) => {
+          Object.assign(row, change);
+          return real();
+        });
+        expect(yield* Effect.flip(act(runVolumeBackup(backup)))).toMatchObject(failure);
+        Object.assign(row, saved);
+      }
+      expect(runs()).toBe(0);
+      expect(fake.uploads).toEqual([]);
+    }),
+  );
+
+  test.provider("sends no run to an untested release", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      fake.volumeBackupState.version = "v0.99.0";
+      // A Target of its own, which reads the version again.
+      const run = (volumeBackup: VolumeBackupAttributes) =>
+        act(
+          runVolumeBackup(volumeBackup).pipe(
+            Effect.provide(Layer.fresh(Target.layer).pipe(Layer.provide(fake.layer))),
+          ),
+        );
+      expect(yield* Effect.flip(run(backup))).toMatchObject({
+        _tag: "Dokploy.UntestedDokployVersion",
+        version: "v0.99.0",
+      });
+      expect(runs()).toBe(0);
+      // The override lets it run.
+      const ran = yield* run(backup).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_ALLOW_UNTESTED_VERSION: "1" } }),
+        ),
+      );
+      expect(ran).toMatchObject({ deploymentId: "run-vb1-1" });
+      expect(runs()).toBe(1);
+    }),
+  );
+
   test.provider("sends nothing for a row that is no longer this resource's", (stack) =>
     Effect.gen(function* () {
       reset();

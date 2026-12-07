@@ -179,6 +179,28 @@ export const one = (volumeBackupId: string) =>
     .pipe(query("volumeBackups.one", VolumeBackupRow, missing(volumeBackupId)));
 
 /**
+ * A volume backup row with the Compose it belongs to, by its id and the
+ * server it runs on now (`$.compose.serverId` in `volumeBackups.one.json`);
+ * `null` for a row of no Compose. Dokploy reads both again at each run.
+ */
+export const PlacedVolumeBackupRow = Schema.Struct({
+  ...VolumeBackupRow.fields,
+  compose: Schema.NullOr(
+    Schema.Struct({ composeId: Schema.String, serverId: Schema.NullOr(Schema.String) }),
+  ),
+});
+export type PlacedVolumeBackupRow = typeof PlacedVolumeBackupRow.Type;
+
+/**
+ * Read a volume backup with its Compose's id and server. The rest of the
+ * Compose it nests, env and file included, and its destination are dropped.
+ */
+export const placed = (volumeBackupId: string) =>
+  Dokploy.volumeBackups
+    .getVolumeBackup({ volumeBackupId })
+    .pipe(query("volumeBackups.one", PlacedVolumeBackupRow, missing(volumeBackupId)));
+
+/**
  * Write the whole volume backup: Dokploy validates an update as a create
  * (`volume/volumeBackups.update.partial.json`). It refuses a move to
  * another service, and cancels the job, then schedules it again when the

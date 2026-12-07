@@ -35,7 +35,7 @@ const RUN = fixture("volume/deployment.allByType.compose")[0];
 /** A run row of a volume backup, as `deployment.allByType` lists it. */
 export interface VolumeRunRecord {
   readonly deploymentId: string;
-  readonly status: "done" | "error";
+  status: "running" | "done" | "error";
 }
 
 /** A tar a run uploaded: which volume, from which server. */
@@ -145,6 +145,8 @@ export const fakeVolumeBackup = () => {
      * is lost.
      */
     stopBeforeJob: false,
+    /** The release `settings.getDokployVersion` answers. */
+    version: "v0.31.4",
   };
 
   /** The row, unless it or its Compose is gone; a gone Compose took it with it. */
@@ -323,6 +325,7 @@ export const fakeVolumeBackup = () => {
     "destination.all": () => ok([...destinations.values()]),
     "user.get": () => ok({ organizationId: "org-1", role: state.role }),
     "settings.isCloud": () => ok(state.cloud),
+    "settings.getDokployVersion": () => ok(state.version),
     "user.getBackups": () =>
       ok({ userId: "u1", apiKeys: [{ key: CANARY }], backups: webServerBackups }),
   };
@@ -427,7 +430,13 @@ export const fakeVolumeBackup = () => {
     uploads.length = 0;
     blocked.clear();
     webServerBackups.length = 0;
-    Object.assign(state, { ids: 0, role: "owner", cloud: false, stopBeforeJob: false });
+    Object.assign(state, {
+      ids: 0,
+      role: "owner",
+      cloud: false,
+      stopBeforeJob: false,
+      version: "v0.31.4",
+    });
   };
 
   return {
