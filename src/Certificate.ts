@@ -496,17 +496,26 @@ export class CertificateDeleteUnconfirmed extends Data.TaggedError(
 }
 
 /**
- * The certificate would be created where state cannot record its create
- * token first, as in drift repair, so a create whose answer is lost could
- * not be found again. Nothing was written.
+ * The certificate would be written where state cannot record what the
+ * write needs first, as in drift repair. Nothing was written.
+ *
+ * - `create`: it would be created again, and state cannot record its
+ *   create token, so a create whose answer is lost could not be found
+ *   again.
+ * - `write`: it is on a remote server, and state cannot record that its
+ *   files are not verified, so a write whose chain file does not read
+ *   back could leave the next deploy with nothing to write.
  */
 export class CertificateRepairNeedsDeploy extends Data.TaggedError(
   "Dokploy.CertificateRepairNeedsDeploy",
 )<{
   readonly fqn: string;
+  readonly reason: "create" | "write";
 }> {
   override get message() {
-    return `The Dokploy certificate of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`;
+    return this.reason === "create"
+      ? `The Dokploy certificate of ${this.fqn} would be created again where state cannot record the attempt first, as in drift repair, so nothing was written. Run a deploy, which makes it again.`
+      : `The Dokploy certificate of ${this.fqn} is on a remote server and would be written where state cannot first record that its files are not verified yet, as in drift repair, so nothing was written. Run a deploy, which writes it and reads its chain file back.`;
   }
 }
 
@@ -1110,6 +1119,7 @@ const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
  * there after it.
  */
 const converge = Effect.fn(function* (input: {
+  readonly fqn: string;
   readonly current: Claimed;
   readonly desired: DesiredCertificate;
   readonly owner: Owner;
@@ -1155,7 +1165,12 @@ const converge = Effect.fn(function* (input: {
       yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate");
     }
     yield* target.assertWritable;
-    if (serverId !== null) yield* input.checkpoint({ ...current, filesUnverified: true });
+    // A remote write is sent only once state records that its files are
+    // not verified; a write that fails after it then leaves that mark for
+    // the next deploy.
+    if (serverId !== null && !(yield* input.checkpoint({ ...current, filesUnverified: true }))) {
+      return yield* new CertificateRepairNeedsDeploy({ fqn: input.fqn, reason: "write" });
+    }
     yield* reread(live);
     const placement = yield* recheck(serverId, current.nodeId);
     yield* CertificateApi.update({
@@ -1383,7 +1398,7 @@ export const CertificateProvider = () =>
             ...placed,
           }))
         ) {
-          return yield* new CertificateRepairNeedsDeploy({ fqn });
+          return yield* new CertificateRepairNeedsDeploy({ fqn, reason: "create" });
         }
         yield* recheck(desired.serverId, placement?.nodeId);
         const created = yield* CertificateApi.create({
@@ -1410,7 +1425,14 @@ export const CertificateProvider = () =>
       if (counts) yield* removeStrays(current, current.certificateId);
       const keyChanged =
         olds !== undefined && redactedText(olds.privateKey) !== redactedText(news.privateKey);
-      const converged = yield* converge({ current, desired, owner, keyChanged, checkpoint });
+      const converged = yield* converge({
+        fqn,
+        current,
+        desired,
+        owner,
+        keyChanged,
+        checkpoint,
+      });
       if (!counts) {
         yield* checkpoint(converged);
         yield* removeStrays(converged, converged.certificateId);

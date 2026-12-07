@@ -1130,14 +1130,57 @@ describe("Certificate on a remote server", () => {
         const paths = certificateFiles(fake.certificates.get("cert1")!.certificatePath);
         server.files.set(paths.chain, second.certificate);
         expect(action(yield* detect(stack))).toBe("drifted");
+        // Repair cannot record that the files are unverified before it
+        // writes, so it writes nothing and leaves the write to a deploy.
         fake.sent.length = 0;
-        yield* repair(stack);
+        const refused: any = yield* Effect.flip(repair(stack));
+        expect(refused.cause).toMatchObject({
+          _tag: "Dokploy.CertificateRepairNeedsDeploy",
+          reason: "write",
+        });
+        expect(fake.writes()).toEqual([]);
+        yield* stack.deploy(remote());
         expect(fake.writes()).toEqual(["certificates.update"]);
         expect(chainOf()).toBe(first.certificate);
         server.nodes = ["node-b"];
         const error: any = yield* Effect.flip(detect(stack));
         expect(JSON.stringify(error)).toContain("node-changed");
         server.nodes = ["node-1"];
+      }),
+  );
+
+  test.provider(
+    "leaves a dashboard rotation to the next deploy, which writes the declared pair with a new revision",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        const before = yield* stack.deploy(remote());
+        const row = fake.certificates.get("cert1")!;
+        Object.assign(row, { certificateData: second.certificate, privateKey: second.privateKey });
+        fake.writeCertificateFiles("cert1");
+        // Were the repair to write, its chain file read would fail.
+        fake.intercepts["settings.readTraefikFile"] = (body, url, real) =>
+          fake.writes().includes("certificates.update")
+            ? {
+                status: 500,
+                body: { message: "SSH connection error", code: "INTERNAL_SERVER_ERROR" },
+              }
+            : real();
+        fake.sent.length = 0;
+        const refused: any = yield* Effect.flip(repair(stack).pipe(Dokploy.Retry.none));
+        expect(refused.cause).toMatchObject({
+          _tag: "Dokploy.CertificateRepairNeedsDeploy",
+          reason: "write",
+        });
+        expect(fake.writes()).toEqual([]);
+        delete fake.intercepts["settings.readTraefikFile"];
+        const after = yield* stack.deploy(remote());
+        expect(fake.writes()).toEqual(["certificates.update"]);
+        expect(after.revision).not.toBe(before.revision);
+        expect(server.files.get(certificateFiles(row.certificatePath).chain)).toBe(
+          first.certificate,
+        );
       }),
   );
 
