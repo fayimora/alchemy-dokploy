@@ -1034,6 +1034,37 @@ describe("a Service on a remote server", () => {
       }),
   );
 
+  test.provider(
+    "sends nothing after a reading cut short, though the server answers its next check",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        let cut = false;
+        let readings = 0;
+        fake.state.beforeObserve = () => {
+          readings += 1;
+        };
+        fake.state.duringObserve = () => {
+          if (cut) return;
+          cut = true;
+          fake.remote.up = false;
+          // The server is back by the next check of it, not by the next reading.
+          once("server.one", (_body, _url, real) => {
+            fake.remote.up = true;
+            return real();
+          });
+        };
+        const error = yield* Effect.flip(deploy(stack, remote()));
+        expect(cut).toBe(true);
+        // A server check that answers is no reading of the containers: the
+        // reading is made again, whole, and none counts before the deadline.
+        expect(readings).toBeGreaterThan(2);
+        expect(error).toMatchObject({ _tag: "Dokploy.ServiceContainersUnverified" });
+        expect(fake.uploads).toHaveLength(0);
+        expect(fake.writes()).toEqual(["application.create", "application.update"]);
+      }),
+  );
+
   test.provider("reads the containers whole again after a reading that did not count", (stack) =>
     Effect.gen(function* () {
       fresh();
