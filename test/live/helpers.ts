@@ -296,7 +296,7 @@ export const removeLeftovers = Effect.gen(function* () {
   const remote = yield* remoteLookup;
   const projects = (yield* ProjectApi.all()).filter((project) => isTestName(project.name));
   const ledgers = { dir: LEDGER_DIR, target };
-  const plan = yield* planSweepAfterLedgers(projects, remote, ledgers);
+  const { plan, replayed } = yield* planSweepAfterLedgers(projects, remote, ledgers);
   yield* sweepWorkloads(plan, ledgers);
   yield* removeSweptProjects(projects);
   const rows = yield* removeTestRows(plan.certificates);
@@ -319,7 +319,7 @@ export const removeLeftovers = Effect.gen(function* () {
   yield* Effect.forEach(tags, (tag) => removeTag(tag.tagId));
   const cleaned = yield* cleanLedgersIn(LEDGER_DIR, target, remote);
   return {
-    ledgers: cleaned,
+    ledgers: replayed + cleaned,
     tags: tags.length,
     projects: projects.length,
     applications: plan.applications.length,
