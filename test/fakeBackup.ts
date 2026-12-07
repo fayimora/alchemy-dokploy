@@ -20,6 +20,10 @@ export { lost, type Intercept };
 // keeps a job for each enabled backup: a create registers one only for an
 // enabled row, an update cancels the row's job and registers it again while
 // enabled, and a delete cancels it. Deleting a database deletes its backups.
+// A manual run and a file listing run where the backup row's database runs,
+// as Dokploy runs them over SSH on its server (`utils/backups/postgres.ts:48-52`,
+// `utils/backups/files.ts:34-41,112-134`): one there fails while that
+// server cannot be reached or its destination does not answer from there.
 
 export const CANARY = "alchemy-test-backup-canary-5e2a";
 
@@ -49,10 +53,16 @@ export interface DatabaseRecord {
   readonly databaseName?: string;
 }
 
-/** A destination as Dokploy stores it, keys included. */
+/**
+ * A destination as Dokploy stores it, keys included, and, for the fake
+ * alone, the places its endpoint answers from: `null` for the Dokploy
+ * server, a server id for a remote server. Left out, it answers from
+ * everywhere.
+ */
 export type DestinationRecord = Record<string, any> & {
   destinationId: string;
   additionalFlags: Array<string>;
+  reachableFrom?: ReadonlyArray<string | null>;
 };
 
 /** A run row, as `deployment.allByType` lists it. */
@@ -105,6 +115,8 @@ export const fakeBackup = () => {
   const webServerBackups: Array<Record<string, unknown>> = [];
   /** The ids of the backups Dokploy holds a job for. */
   const jobs = new Set<string>();
+  /** Each manual run and file listing, with the server it ran on, `null` for the Dokploy server. */
+  const ranOn: Array<{ readonly procedure: string; readonly serverId: string | null }> = [];
   const state = {
     ids: 0,
     runs: 0,
@@ -229,12 +241,27 @@ export const fakeBackup = () => {
       ? refusal(procedure, 400, "Input validation failed")
       : undefined;
 
+  /**
+   * Where the backup's rclone runs, which is its database's server, and
+   * whether its destination answers from there: never while that server
+   * cannot be reached.
+   */
+  const runPlace = (procedure: string, row: BackupRecord) => {
+    const { appName, serverId } = database(row.databaseType, row[`${row.databaseType}Id`])!;
+    ranOn.push({ procedure, serverId });
+    const reachableFrom = destinations.get(row.destinationId)?.reachableFrom;
+    const reaches =
+      (serverId === null || pg.servers.get(serverId)?.up === true) &&
+      (reachableFrom === undefined || reachableFrom.includes(serverId));
+    return { appName, reaches };
+  };
+
   const manualRun = (procedure: string) => (body: any) => {
     const row = live(body.backupId);
     if (row === undefined) return missingBackup(procedure, 404);
-    const appName = database(row.databaseType, row[`${row.databaseType}Id`])!.appName;
+    const { appName, reaches } = runPlace(procedure, row);
     const time = new Date(Date.UTC(2026, 11, 1, 6, 0, ++state.runs)).toISOString();
-    const status = state.runOutcome;
+    const status = reaches ? state.runOutcome : "error";
     runs.set(row.backupId, [
       { deploymentId: `run${state.runs}`, status, createdAt: time, finishedAt: time },
       ...(runs.get(row.backupId) ?? []),
@@ -318,7 +345,10 @@ export const fakeBackup = () => {
     "backup.listBackupFilesByBackupId": (_body, url) => {
       const row = live(url.searchParams.get("backupId") ?? "");
       if (row === undefined) return missingBackup("backup.listBackupFilesByBackupId", 404);
-      const appName = database(row.databaseType, row[`${row.databaseType}Id`])!.appName;
+      const { appName, reaches } = runPlace("backup.listBackupFilesByBackupId", row);
+      if (!reaches) {
+        return refusal("backup.listBackupFilesByBackupId", 400, "Error listing backup files");
+      }
       const folder = `${appName}/${normalize(row.prefix)}`;
       return ok(
         [...files.entries()]
@@ -472,6 +502,7 @@ export const fakeBackup = () => {
     runs.clear();
     files.clear();
     jobs.clear();
+    ranOn.length = 0;
     webServerBackups.length = 0;
     Object.assign(state, {
       ids: 0,
@@ -492,6 +523,7 @@ export const fakeBackup = () => {
     runs,
     files,
     jobs,
+    ranOn,
     webServerBackups,
     backupState: state,
     writes,

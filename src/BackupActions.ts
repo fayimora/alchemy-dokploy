@@ -6,7 +6,8 @@ import {
   BackupFolderAtRisk,
   BackupOwnershipChanged,
   BackupUnsupported,
-  checkOnPanel,
+  checkNode,
+  checkPlacement,
   databaseOf,
   type BackupAttributes,
 } from "./Backup.ts";
@@ -18,6 +19,19 @@ import { isCompactMarkerOf } from "./internal/WorkloadMarker.ts";
 // Actions on a backup a stack deployed, for a script or a test to run.
 // Deploy never runs them. Each binds the backup's target and checks the
 // live row against its attributes before it asks Dokploy for anything.
+//
+// Both run where the database runs (Dokploy v0.31.4): a manual run dumps
+// and uploads there (`routers/backup.ts:326-464`,
+// `utils/backups/postgres.ts:49-51`), and `backup.listBackupFilesByBackupId`
+// runs `rclone lsjson` on the server the backup row's database names, over
+// SSH (`utils/backups/files.ts:34-41,79-102,112-138`). So both reach the
+// destination from that server, and a destination it cannot reach fails
+// them: the dump pipes into `rclone rcat` under `set -eo pipefail`
+// (`utils/backups/utils.ts:267-327`), `execAsyncRemote` rejects a non-zero
+// exit and a failed SSH connection (`utils/process/execAsync.ts:173-290`),
+// the run row ends in `error`, and the listing answers 400 "Error listing
+// backup files". Dokploy's restore also runs there
+// (`utils/restore/postgres.ts:42-46`); this package runs no restore.
 
 /**
  * A manual run was sent, but whether it uploaded a dump is not shown: its
@@ -41,9 +55,9 @@ export interface BackupRun {
 
 /**
  * Fail unless the live row is the one `backup` describes: it holds the
- * exact marker, dumps the same database, by server and by name, on the
- * Dokploy server rather than a remote one, to the
- * same destination and folder, and keeps every file. Its destination must
+ * exact marker, dumps the same database, by id and by name, where the
+ * attributes record it, the Dokploy server or a server, to the same
+ * destination and folder, and keeps every file. Its destination must
  * pass `checkDestination`, and no other backup may write to a folder that
  * overlaps its own.
  */
@@ -62,7 +76,7 @@ const checkBackup = Effect.fn(function* (backup: BackupAttributes) {
   ) {
     return yield* new BackupOwnershipChanged({ backupId, reason: "database" });
   }
-  yield* checkOnPanel(live, backup.database);
+  yield* checkPlacement(live, backup);
   if (live.destinationId !== backup.destinationId) {
     return yield* new BackupOwnershipChanged({ backupId, reason: "destination" });
   }
@@ -97,6 +111,9 @@ export const runBackup = Effect.fn("Dokploy.runBackup")(function* (backup: Backu
   const { backupId } = backup;
   const runs = DeploymentApi.allByType("backup", backupId);
   const before = new Set((yield* runs).map((row) => row.deploymentId));
+  // The server's node, right before the run that sends the destination's
+  // keys there.
+  yield* checkNode(backup);
   const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
   const refused = Result.isFailure(sent) ? sent.failure : undefined;
   if (refused !== undefined && refused._tag !== "Dokploy.BackupRunFailed") {
@@ -122,5 +139,6 @@ export const listBackupFiles = Effect.fn("Dokploy.listBackupFiles")(function* (
   backup: BackupAttributes,
 ) {
   yield* checkBackup(backup);
+  yield* checkNode(backup);
   return yield* BackupApi.filesOf(backup.backupId);
 });

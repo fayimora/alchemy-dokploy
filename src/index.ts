@@ -282,6 +282,7 @@ export { DestinationInputRefused, DestinationNotFound } from "./api/destination.
 export {
   Backup,
   BackupCreateUnconfirmed,
+  BackupDatabaseMoved,
   BackupDeleteUnconfirmed,
   BackupFolderAtRisk,
   BackupInvalidProps,

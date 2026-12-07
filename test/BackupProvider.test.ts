@@ -1,5 +1,6 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Output from "alchemy/Output";
@@ -755,12 +756,6 @@ describe("Backup refusals before any write", () => {
 
   for (const [title, setup, reason, id] of [
     [
-      "a database on a remote server",
-      () => fake.addDatabase("postgres", "pg1", { serverId: "srv1" }),
-      "remote-server",
-      "pg1",
-    ],
-    [
       "a database no Alchemy stack manages",
       () => fake.addDatabase("postgres", "pg1", { labelsSwarm: null }),
       "unmanaged",
@@ -798,28 +793,6 @@ describe("Backup refusals before any write", () => {
         const error = yield* Effect.flip(stack.deploy(declare()));
         expect(error).toMatchObject({ _tag: "Dokploy.BackupUnsupported", reason, id });
         expect(String(error.message)).not.toContain(CANARY);
-        expect(fake.writes()).toEqual([]);
-      }),
-    );
-  }
-
-  // Each engine Dokploy backs up runs on a remote server too; a backup of
-  // one there is never written.
-  for (const [engine, id, change] of [
-    ["mysql", "my1", { database: { mysqlId: "my1" }, databaseRevision: "r" }],
-    ["mariadb", "ma1", { database: { mariadbId: "ma1" }, databaseRevision: "r" }],
-    ["mongo", "mo1", { database: { mongoId: "mo1" }, databaseName: "app", databaseRevision: "r" }],
-  ] as const) {
-    test.provider(`refuses a ${engine} database on a remote server`, (stack) =>
-      Effect.gen(function* () {
-        reset();
-        fake.addDatabase(engine, id, { serverId: "srv1" });
-        const error = yield* Effect.flip(stack.deploy(declare(change as never)));
-        expect(error).toMatchObject({
-          _tag: "Dokploy.BackupUnsupported",
-          reason: "remote-server",
-          id,
-        });
         expect(fake.writes()).toEqual([]);
       }),
     );
@@ -1039,7 +1012,12 @@ describe("Backup of a database transferred to a remote server", () => {
   const transfer = () => {
     fake.pg.rows.get("pg1")!.serverId = "srv1";
   };
-  const remote = { _tag: "Dokploy.BackupUnsupported", reason: "remote-server", id: "pg1" };
+  const remote = {
+    _tag: "Dokploy.BackupDatabaseMoved",
+    databaseId: "pg1",
+    recorded: null,
+    live: "srv1",
+  };
 
   test.provider(
     "refuses a noop plan, a manual run and a file listing, and sends nothing",
@@ -1109,15 +1087,6 @@ describe("Backup of a database transferred to a remote server", () => {
       }),
   );
 
-  test.provider("refuses a create of a disabled backup", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      transfer();
-      expect(yield* Effect.flip(stack.deploy(declare({ enabled: false })))).toMatchObject(remote);
-      expect(fake.writes()).toEqual([]);
-    }),
-  );
-
   test.provider("refuses to enable the job when the backup row shows the transfer", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -1134,6 +1103,337 @@ describe("Backup of a database transferred to a remote server", () => {
       expect(fake.writes()).toEqual(before);
       expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
     }),
+  );
+});
+
+describe("Backup of a database on a remote server", () => {
+  const act = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(layer()));
+
+  type Engine = "postgres" | "mysql" | "mariadb" | "mongo";
+
+  /** Put database `id` of `engine` on `serverId`, `null` for the Dokploy server, as a transfer does. */
+  const moveTo = (engine: Engine, id: string, serverId: string | null) => {
+    if (engine === "postgres") fake.pg.rows.get(id)!.serverId = serverId;
+    else fake.others.get(id)!.serverId = serverId;
+  };
+
+  /** A fresh instance whose database `id` of `engine` runs on server `srv1`, node `node-remote`. */
+  const onServer = (engine: Engine, id: string) => {
+    reset();
+    fake.addServer("srv1");
+    moveTo(engine, id, "srv1");
+  };
+
+  /** The servers `cluster.getNodes` was asked about, in order. */
+  const nodeReads = () =>
+    fake.asked.filter((read) => read.procedure === "cluster.getNodes").map((read) => read.serverId);
+
+  const nodeChanged = {
+    _tag: "Dokploy.WorkloadServerUnusable",
+    serverId: "srv1",
+    reason: "node-changed",
+  };
+
+  for (const [engine, id, change, manual] of [
+    ["postgres", "pg1", { database: { postgresId: "pg1" } }, "backup.manualBackupPostgres"],
+    [
+      "mysql",
+      "my1",
+      { database: { mysqlId: "my1" }, databaseRevision: "r" },
+      "backup.manualBackupMySql",
+    ],
+    [
+      "mariadb",
+      "ma1",
+      { database: { mariadbId: "ma1" }, databaseRevision: "r" },
+      "backup.manualBackupMariadb",
+    ],
+    [
+      "mongo",
+      "mo1",
+      { database: { mongoId: "mo1" }, databaseName: "app", databaseRevision: "r" },
+      "backup.manualBackupMongo",
+    ],
+  ] as const) {
+    const declared = (more: Partial<BackupProps> = {}) => declare({ ...change, ...more } as never);
+
+    describe(engine, () => {
+      test.provider(
+        "takes the server from the database, records it with its node, and runs there",
+        (stack) =>
+          Effect.gen(function* () {
+            onServer(engine, id);
+            const backup = yield* stack.deploy(declared());
+            expect(backup).toMatchObject({ serverId: "srv1", nodeId: "node-remote" });
+            expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+            expect(fake.bodies("backup.create")[0]).not.toHaveProperty("serverId");
+            // Read at admission, and again right before the write that enables the job.
+            expect(nodeReads()).toEqual(["srv1", "srv1"]);
+            expect((yield* stack.plan(declared())).resources.Nightly?.action).toBe("noop");
+            const run = yield* act(runBackup(backup));
+            expect(run.deploymentId).toEqual(expect.any(String));
+            expect((yield* act(listBackupFiles(backup))).length).toBe(1);
+            expect(fake.ranOn).toEqual([
+              { procedure: manual, serverId: "srv1" },
+              { procedure: "backup.listBackupFilesByBackupId", serverId: "srv1" },
+            ]);
+          }),
+      );
+
+      test.provider(
+        "refuses a database moved to another server or to the Dokploy server, and still disables and destroys its backup",
+        (stack) =>
+          Effect.gen(function* () {
+            onServer(engine, id);
+            const backup = yield* stack.deploy(declared());
+            fake.addServer("srv2");
+            for (const live of ["srv2", null]) {
+              moveTo(engine, id, live);
+              const moved = {
+                _tag: "Dokploy.BackupDatabaseMoved",
+                databaseId: id,
+                recorded: "srv1",
+                live,
+              };
+              const before = fake.writes();
+              expect(yield* Effect.flip(stack.plan(declared()))).toMatchObject(moved);
+              expect(yield* Effect.flip(act(runBackup(backup)))).toMatchObject(moved);
+              expect(yield* Effect.flip(act(listBackupFiles(backup)))).toMatchObject(moved);
+              expect(
+                yield* Effect.flip(stack.deploy(declared({ schedule: "0 4 * * *" }))),
+              ).toMatchObject(moved);
+              expect(fake.writes()).toEqual(before);
+            }
+            expect(fake.ranOn).toEqual([]);
+            const disabled = yield* stack.deploy(declared({ enabled: false }));
+            expect(disabled).toMatchObject({ serverId: "srv1", nodeId: "node-remote" });
+            expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+            expect(fake.jobs.has("bk1")).toBe(false);
+            yield* stack.destroy();
+            expect(fake.backups.size).toBe(0);
+          }),
+      );
+
+      test.provider(
+        "refuses a server whose node changed before any write or run, and still disables",
+        (stack) =>
+          Effect.gen(function* () {
+            onServer(engine, id);
+            const backup = yield* stack.deploy(declared());
+            fake.servers.get("srv1")!.nodes = ["node-other"];
+            const before = fake.writes();
+            expect(yield* Effect.flip(stack.plan(declared()))).toMatchObject(nodeChanged);
+            expect(yield* Effect.flip(act(runBackup(backup)))).toMatchObject(nodeChanged);
+            expect(yield* Effect.flip(act(listBackupFiles(backup)))).toMatchObject(nodeChanged);
+            expect(
+              yield* Effect.flip(stack.deploy(declared({ schedule: "0 4 * * *" }))),
+            ).toMatchObject(nodeChanged);
+            expect(fake.writes()).toEqual(before);
+            expect(fake.ranOn).toEqual([]);
+            yield* stack.deploy(declared({ enabled: false }));
+            expect(fake.jobs.has("bk1")).toBe(false);
+            yield* stack.destroy();
+            expect(fake.backups.size).toBe(0);
+          }),
+      );
+
+      test.provider(
+        "reports a run and a listing as failed when the server cannot reach the destination",
+        (stack) =>
+          Effect.gen(function* () {
+            onServer(engine, id);
+            // The destination answers from the Dokploy server alone, as one
+            // the dashboard's connection test passes there would.
+            fake.addDestination("dest1", { reachableFrom: [null] });
+            const backup = yield* stack.deploy(declared());
+            const error = yield* Effect.flip(act(runBackup(backup)));
+            expect(error).toMatchObject({ _tag: "Dokploy.BackupRunFailed", backupId: "bk1" });
+            expect(fake.runs.get("bk1")?.map((run) => run.status)).toEqual(["error"]);
+            expect(fake.files.size).toBe(0);
+            const listing = yield* Effect.result(act(listBackupFiles(backup)));
+            expect(listing._tag).toBe("Failure");
+            expect(fake.ranOn.map((ran) => ran.serverId)).toEqual(["srv1", "srv1"]);
+          }),
+      );
+
+      test.provider(
+        "refuses a folder that a backup of a database on another server shares",
+        (stack) =>
+          Effect.gen(function* () {
+            onServer(engine, id);
+            fake.addServer("srv2");
+            fake.addDatabase("postgres", "pgr", { serverId: "srv2" });
+            fake.addBackup("theirs", "postgres", "pgr", { prefix: "/" });
+            // This backup's folder sits inside theirs through dest2's bucket field.
+            fake.addDestination("dest2", { bucket: "alchemy-test-bucket/pgr-x1y2z3" });
+            const error = yield* Effect.flip(stack.deploy(declared({ destinationId: "dest2" })));
+            expect(error).toMatchObject({
+              _tag: "Dokploy.BackupFolderAtRisk",
+              backupIds: ["theirs"],
+            });
+            expect(fake.writes()).toEqual([]);
+          }),
+      );
+    });
+  }
+
+  test.provider(
+    "refuses a folder on the Dokploy server that a backup of a database on a server shares",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addServer("srv1");
+        fake.addDatabase("postgres", "pgr", { serverId: "srv1" });
+        fake.addBackup("theirs", "postgres", "pgr", { prefix: "/" });
+        fake.addDestination("dest2", { bucket: "alchemy-test-bucket/pgr-x1y2z3" });
+        const error = yield* Effect.flip(stack.deploy(declare({ destinationId: "dest2" })));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupFolderAtRisk", backupIds: ["theirs"] });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
+  test.provider("sends nothing while the server cannot be reached", (stack) =>
+    Effect.gen(function* () {
+      onServer("postgres", "pg1");
+      fake.servers.get("srv1")!.up = false;
+      // Dokploy answers a 500 for the server's nodes while it cannot reach it.
+      expect(yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none))).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("turns a job off, and destroys it, while the server cannot be reached", (stack) =>
+    Effect.gen(function* () {
+      onServer("postgres", "pg1");
+      yield* stack.deploy(declare());
+      fake.servers.get("srv1")!.up = false;
+      yield* stack.deploy(declare({ enabled: false }));
+      expect(fake.backups.get("bk1")).toMatchObject({ enabled: false });
+      expect(fake.jobs.has("bk1")).toBe(false);
+      yield* stack.destroy();
+      expect(fake.backups.size).toBe(0);
+    }),
+  );
+
+  test.provider(
+    "records the server with the create token, and finds a lost create again only there",
+    (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        once("backup.create", createdThenUnseen);
+        yield* Effect.flip(stack.deploy(declare()));
+        expect((yield* recorded(stack))?.attr).toMatchObject({
+          attempt: expect.stringMatching(/^[0-9a-f]{32}$/),
+          serverId: "srv1",
+          nodeId: "node-remote",
+        });
+        readable();
+        fake.addServer("srv2");
+        moveTo("postgres", "pg1", "srv2");
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+          _tag: "Dokploy.BackupDatabaseMoved",
+          recorded: "srv1",
+          live: "srv2",
+        });
+        expect(fake.writes()).toEqual(["backup.create"]);
+        moveTo("postgres", "pg1", "srv1");
+        const backup = yield* stack.deploy(declare());
+        expect(backup).toMatchObject({ backupId: "bk1", serverId: "srv1", nodeId: "node-remote" });
+        expect(fake.writes()).toEqual(["backup.create", "backup.update"]);
+      }),
+  );
+
+  test.provider("reads the node again right before the write that enables the job", (stack) =>
+    Effect.gen(function* () {
+      onServer("postgres", "pg1");
+      // The organization's destinations are the last read before the
+      // write; another machine takes the address while they are read.
+      fake.intercepts["destination.all"] = (_body, _url, real) => {
+        if (fake.count("backup.create") > 0) fake.servers.get("srv1")!.nodes = ["node-other"];
+        return real();
+      };
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject(nodeChanged);
+      delete fake.intercepts["destination.all"];
+      expect(fake.writes()).toEqual(["backup.create"]);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider(
+    "sends no create, even of a disabled backup, once the database left the server its lost create was sent for",
+    (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        // Dokploy never got this create.
+        once("backup.create", () => lost);
+        yield* Effect.flip(stack.deploy(declare()));
+        fake.addServer("srv2");
+        moveTo("postgres", "pg1", "srv2");
+        expect(yield* Effect.flip(stack.deploy(declare({ enabled: false })))).toMatchObject({
+          _tag: "Dokploy.BackupDatabaseMoved",
+          recorded: "srv1",
+          live: "srv2",
+        });
+        expect(fake.count("backup.create")).toBe(1);
+      }),
+  );
+
+  test.provider("fails a write after which the row shows the database moved", (stack) =>
+    Effect.gen(function* () {
+      onServer("postgres", "pg1");
+      fake.addServer("srv2");
+      once("backup.update", (_body, _url, real) => {
+        const reply = real();
+        moveTo("postgres", "pg1", "srv2");
+        return reply;
+      });
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.BackupDatabaseMoved",
+        recorded: "srv1",
+        live: "srv2",
+      });
+    }),
+  );
+
+  test.provider("reads the node again right before a manual run", (stack) =>
+    Effect.gen(function* () {
+      onServer("postgres", "pg1");
+      const backup = yield* stack.deploy(declare());
+      // The run rows are the last read before the run.
+      once("deployment.allByType", (_body, _url, real) => {
+        fake.servers.get("srv1")!.nodes = ["node-other"];
+        return real();
+      });
+      expect(yield* Effect.flip(act(runBackup(backup)))).toMatchObject(nodeChanged);
+      expect(fake.count("backup.manualBackupPostgres")).toBe(0);
+    }),
+  );
+
+  test.provider(
+    "refuses the enabling write when the row shows the database moved during admission",
+    (stack) =>
+      Effect.gen(function* () {
+        onServer("postgres", "pg1");
+        yield* stack.deploy(declare({ enabled: false }));
+        fake.addServer("srv2");
+        moveTo("postgres", "pg1", "srv2");
+        // The database row read at admission still shows the recorded server.
+        fake.intercepts["postgres.one"] = (_body, _url, real) => {
+          const reply = real();
+          return { ...reply, body: { ...(reply.body as object), serverId: "srv1" } };
+        };
+        const before = fake.writes();
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+          _tag: "Dokploy.BackupDatabaseMoved",
+          recorded: "srv1",
+          live: "srv2",
+        });
+        delete fake.intercepts["postgres.one"];
+        expect(fake.writes()).toEqual(before);
+        expect(fake.jobs.size).toBe(0);
+      }),
   );
 });
 
