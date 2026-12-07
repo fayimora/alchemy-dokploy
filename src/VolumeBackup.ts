@@ -6,7 +6,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Data, Effect, Redacted, Result } from "effect";
+import { Data, Duration, Effect, Option, Redacted, Result, Schedule } from "effect";
 import * as ComposeApi from "./api/compose.ts";
 import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
@@ -1331,6 +1331,15 @@ export interface VolumeBackupRun {
 }
 
 /**
+ * How long a manual run's row is read, after the run was sent, before it
+ * is reported unconfirmed: the request can fail while the run goes on.
+ */
+const RUN_SETTLE_WITHIN = Duration.minutes(10);
+
+/** How often the run rows are read while a run's row is not final. */
+const RUN_POLL = Duration.seconds(3);
+
+/**
  * Fail unless the live row is the one `volumeBackup` describes: its marker,
  * target, folder and destination, never stopping the service and keeping
  * every file, and, when `enabled` is given, enabled as it was then.
@@ -1401,6 +1410,24 @@ const authorizeRun = Effect.fn(function* (
 });
 
 /**
+ * The run rows `fresh` reads once they show more than one new run, or one
+ * that is no longer `running`, read again every {@link RUN_POLL} within
+ * {@link RUN_SETTLE_WITHIN}; `undefined` when they never do. A read that
+ * fails is read again.
+ */
+const settledRuns = <E, R>(fresh: Effect.Effect<ReadonlyArray<DeploymentApi.DeploymentRow>, E, R>) =>
+  fresh.pipe(
+    Effect.orElseSucceed(() => undefined),
+    Effect.repeat({
+      until: (rows) =>
+        rows !== undefined && (rows.length > 1 || rows.some((row) => row.status !== "running")),
+      schedule: Schedule.spaced(RUN_POLL),
+    }),
+    Effect.timeoutOption(RUN_SETTLE_WITHIN),
+    Effect.map(Option.getOrUndefined),
+  );
+
+/**
  * Tar the volume and upload it now, once, as the volume backup's job does,
  * enabled or not. Deploy never runs it.
  *
@@ -1418,9 +1445,12 @@ const authorizeRun = Effect.fn(function* (
  * v0.31.4), so the destination must be reachable from there; the panel's
  * connection test reads it from the panel. Succeeds only when Dokploy
  * answers the run and the volume backup has exactly one new run row,
- * finished `done`. A run row that ended in `error`, as when the server
- * cannot reach the destination, fails with {@link VolumeBackupRunFailed};
- * anything else with {@link VolumeBackupRunUnconfirmed}. Never retried.
+ * finished `done`. The request can fail while the run goes on, as when it
+ * outlasts the client's timeout, so the run rows are read until one new
+ * row is final, for up to ten minutes. One that ended in `error`, as when
+ * the server cannot reach the destination, fails with
+ * {@link VolumeBackupRunFailed}; anything else with
+ * {@link VolumeBackupRunUnconfirmed}. Never retried.
  *
  * @example
  * ```typescript
@@ -1457,12 +1487,15 @@ export const runVolumeBackup = Effect.fn("Dokploy.runVolumeBackup")(function* (
   yield* target.assertWritable;
   yield* authorizeRun(volumeBackup, admitted, first.enabled ?? false);
   const sent = yield* Effect.result(VolumeBackupApi.runManually(volumeBackupId));
-  if (Result.isFailure(sent)) return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
-  const after = yield* Effect.result(fresh);
-  const settled = Result.isSuccess(after) ? after.success : undefined;
-  if (!sent.success && settled?.length === 0) {
-    return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
+  const answered = Result.isSuccess(sent) ? sent.success : undefined;
+  if (answered === false) {
+    // Dokploy answers `false` when the run failed before it made its row.
+    const after = yield* Effect.result(fresh);
+    if (Result.isSuccess(after) && after.success.length === 0) {
+      return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
+    }
   }
+  const settled = yield* settledRuns(fresh);
   const [run] = settled ?? [];
   if (settled?.length !== 1 || run === undefined) {
     return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
@@ -1470,7 +1503,7 @@ export const runVolumeBackup = Effect.fn("Dokploy.runVolumeBackup")(function* (
   if (run.status === "error") {
     return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
   }
-  if (run.status !== "done" || !sent.success) {
+  if (run.status !== "done" || answered !== true) {
     return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
   }
   return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies VolumeBackupRun;

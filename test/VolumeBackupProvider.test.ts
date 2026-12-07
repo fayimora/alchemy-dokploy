@@ -2112,6 +2112,32 @@ describe("runVolumeBackup", () => {
     }),
   );
 
+  test.provider("reads the run row until it is final after a send that failed", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      const backup = yield* stack.deploy(declare());
+      fake.blocked.add("dest1@srv1");
+      // The request times out while rclone retries; the row ends in error later.
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        real();
+        fake.runs.get("vb1")![0]!.status = "running";
+        let reads = 0;
+        fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+          if (++reads === 2) fake.runs.get("vb1")![0]!.status = "error";
+          return list();
+        };
+        return lost;
+      });
+      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunFailed",
+        volumeBackupId: "vb1",
+        deploymentId: "run-vb1-1",
+      });
+      expect(runs()).toBe(1);
+    }),
+  );
+
   test.provider("sends nothing for a row that is no longer this resource's", (stack) =>
     Effect.gen(function* () {
       reset();

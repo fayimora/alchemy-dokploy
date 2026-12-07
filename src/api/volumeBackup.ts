@@ -237,7 +237,12 @@ export const remove = (volumeBackupId: string) =>
  * run row tells which (`volume/volumeBackups.runManually.compose.json`,
  * `.missing-bucket.json`). Dokploy answers `false` when the run failed
  * before it made its run row (`routers/volume-backups.ts:309-339` in Dokploy
- * v0.31.4). Answers whether it did not. Sent once: a retry tars again.
+ * v0.31.4). Answers whether it did not. Sent once: a retry tars again. No
+ * timeout of its own is set, so the client's applies: Node's `fetch` gives
+ * up on an answer whose headers take more than 300 seconds (undici's
+ * `headersTimeout`), and a proxy in front of Dokploy may give up sooner,
+ * while the run goes on; a long run, or rclone retrying a destination it
+ * cannot reach, can fail the request so.
  */
 export const runManually = (volumeBackupId: string) =>
   Dokploy.volumeBackups.runVolumeBackupManually({ volumeBackupId }).pipe(
