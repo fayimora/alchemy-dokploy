@@ -6,11 +6,12 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Data, Duration, Effect, Option, Redacted, Result, Schedule } from "effect";
+import { Clock, Data, Duration, Effect, Redacted, Result } from "effect";
 import * as ComposeApi from "./api/compose.ts";
 import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as DockerApi from "./api/docker.ts";
+import { RequestFailed } from "./api/errors.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
 import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
@@ -22,7 +23,7 @@ import {
   type ComposeIdentity,
 } from "./internal/ComposeDeploy.ts";
 import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
-import { backupRun } from "./internal/Cron.ts";
+import { backupRun, runsBetween } from "./internal/Cron.ts";
 import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
@@ -1415,13 +1416,21 @@ export interface VolumeBackupRun {
 }
 
 /**
- * How long a manual run's row is read, after the run was sent, before it
- * is reported unconfirmed: the request can fail while the run goes on.
+ * How long a manual run may take, all of it: the checks, the request, and
+ * after a request that failed, the reads of its run row. Once it is over,
+ * a run that was sent is reported unconfirmed.
  */
-const RUN_SETTLE_WITHIN = Duration.minutes(10);
+const RUN_WITHIN = Duration.minutes(10);
 
 /** How often the run rows are read while a run's row is not final. */
 const RUN_POLL = Duration.seconds(3);
+
+/**
+ * How long before the run rows are first read a tick of the job counts as
+ * able to leave a new row: the time Dokploy's scheduler takes to insert
+ * the row, and a difference between this machine's clock and Dokploy's.
+ */
+const TICK_SLACK = Duration.minutes(1);
 
 /**
  * Fail unless the live row is the one `volumeBackup` describes: its marker,
@@ -1494,24 +1503,37 @@ const authorizeRun = Effect.fn(function* (
 });
 
 /**
- * The run rows `fresh` reads once they show more than one new run, or one
- * that is no longer `running`, read again every {@link RUN_POLL} within
- * {@link RUN_SETTLE_WITHIN}; `undefined` when they never do. A read that
- * fails is read again.
+ * After a run request that failed, the new run row that shows the run,
+ * once it is no longer `running`; `undefined` when no row can be tied to
+ * it. `fresh` reads the rows the first read did not show, every
+ * {@link RUN_POLL} until the action's deadline ends it; a read that fails
+ * is read again. The first row seen alone is the only one this follows,
+ * and it is never traded for another. It is no one's once another new row
+ * shows beside it, once it is gone, or when it shows while a tick of the
+ * job could have made it (`scheduled`, given when it was seen), since a
+ * scheduled run leaves a row just like it.
  */
-const settledRuns = <E, R>(
+const followRun = Effect.fn(function* <E, R>(
   fresh: Effect.Effect<ReadonlyArray<DeploymentApi.DeploymentRow>, E, R>,
-) =>
-  fresh.pipe(
-    Effect.orElseSucceed(() => undefined),
-    Effect.repeat({
-      until: (rows) =>
-        rows !== undefined && (rows.length > 1 || rows.some((row) => row.status !== "running")),
-      schedule: Schedule.spaced(RUN_POLL),
-    }),
-    Effect.timeoutOption(RUN_SETTLE_WITHIN),
-    Effect.map(Option.getOrUndefined),
-  );
+  scheduled: (seenAt: number) => boolean,
+) {
+  let pinned: string | undefined;
+  for (;;) {
+    const rows = yield* fresh.pipe(Effect.orElseSucceed(() => undefined));
+    if (rows !== undefined) {
+      if (pinned === undefined && rows.length > 0) {
+        if (rows.length > 1 || scheduled(yield* Clock.currentTimeMillis)) return undefined;
+        pinned = rows[0]!.deploymentId;
+      }
+      if (pinned !== undefined) {
+        const row = rows.find((item) => item.deploymentId === pinned);
+        if (row === undefined || rows.length > 1) return undefined;
+        if (row.status !== "running") return row;
+      }
+    }
+    yield* Effect.sleep(RUN_POLL);
+  }
+});
 
 /**
  * Tar the volume and upload it now, once, as the volume backup's job does,
@@ -1529,14 +1551,22 @@ const settledRuns = <E, R>(
  * Dokploy takes the tar and uploads it on the server the Compose runs on
  * (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-171`, Dokploy
  * v0.31.4), so the destination must be reachable from there; the panel's
- * connection test reads it from the panel. Succeeds only when Dokploy
- * answers the run and the volume backup has exactly one new run row,
- * finished `done`. The request can fail while the run goes on, as when it
- * outlasts the client's timeout, so the run rows are read until one new
- * row is final, for up to ten minutes. One that ended in `error`, as when
- * the server cannot reach the destination, fails with
- * {@link VolumeBackupRunFailed}; anything else with
- * {@link VolumeBackupRunUnconfirmed}. Never retried.
+ * connection test reads it from the panel. Dokploy answers the request
+ * once the run is over (`routers/volume-backups.ts:309-339`), so after an
+ * answer the run rows are read once: exactly one new row, final, is the
+ * run's. `done` succeeds and `error`, as when the server cannot reach the
+ * destination, fails with {@link VolumeBackupRunFailed}. An answer of
+ * `false` with no new row fails so too, with no row. Nothing waits for a
+ * later run to stand in for a missing row. The request can fail while the
+ * run goes on, as when it outlasts the client's timeout; then the rows are
+ * read until one new row is final ({@link followRun}), and only an
+ * `error` row that can be tied to the run fails with
+ * {@link VolumeBackupRunFailed}: a failed request never succeeds. Anything
+ * else fails with {@link VolumeBackupRunUnconfirmed}. The whole action,
+ * checks and request included, ends within ten minutes: one still going
+ * then fails with {@link VolumeBackupRunUnconfirmed} once the run was
+ * sent, and with `RequestFailed` (reason `Timeout`) before. Never
+ * retried.
  *
  * @example
  * ```typescript
@@ -1546,6 +1576,29 @@ const settledRuns = <E, R>(
 export const runVolumeBackup = Effect.fn("Dokploy.runVolumeBackup")(function* (
   volumeBackup: VolumeBackupAttributes,
 ) {
+  const { volumeBackupId } = volumeBackup;
+  let sent = false;
+  return yield* runOnce(volumeBackup, () => {
+    sent = true;
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: RUN_WITHIN,
+      orElse: () =>
+        Effect.fail<VolumeBackupRunUnconfirmed | RequestFailed>(
+          sent
+            ? new VolumeBackupRunUnconfirmed({ volumeBackupId })
+            : new RequestFailed({
+                operation: "runVolumeBackup",
+                reason: "Timeout",
+                description: "its checks did not finish within ten minutes, so no run was sent",
+              }),
+        ),
+    }),
+  );
+});
+
+/** {@link runVolumeBackup} without its deadline; `sending` is called right before the run is sent. */
+const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sending: () => void) {
   const target = yield* Target;
   const stamp = yield* target.bind(volumeBackup.target);
   const { volumeBackupId } = volumeBackup;
@@ -1568,31 +1621,45 @@ export const runVolumeBackup = Effect.fn("Dokploy.runVolumeBackup")(function* (
     VolumeBackupFolderAtRisk,
   );
   const runs = DeploymentApi.allByType("volumeBackup", volumeBackupId);
+  const from = yield* Clock.currentTimeMillis;
   const before = new Set((yield* runs).map((row) => row.deploymentId));
   const fresh = Effect.map(runs, (rows) => rows.filter((row) => !before.has(row.deploymentId)));
+  const enabled = first.enabled ?? false;
   yield* target.assertWritable;
-  yield* authorizeRun(volumeBackup, admitted, first.enabled ?? false);
+  yield* authorizeRun(volumeBackup, admitted, enabled);
+  const unconfirmed = new VolumeBackupRunUnconfirmed({ volumeBackupId });
+  sending();
   const sent = yield* Effect.result(VolumeBackupApi.runManually(volumeBackupId));
-  const answered = Result.isSuccess(sent) ? sent.success : undefined;
-  if (answered === false) {
-    // Dokploy answers `false` when the run failed before it made its row.
+  if (Result.isSuccess(sent)) {
+    // Dokploy answered, so the run is over and its row final.
     const after = yield* Effect.result(fresh);
-    if (Result.isSuccess(after) && after.success.length === 0) {
-      return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
+    const rows = Result.isSuccess(after) ? after.success : undefined;
+    if (sent.success === false) {
+      // Dokploy answers `false` when the run failed before it made its row.
+      if (rows?.length === 0) {
+        return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
+      }
+      return yield* unconfirmed;
     }
+    const [run] = rows ?? [];
+    if (rows?.length !== 1 || run === undefined) return yield* unconfirmed;
+    if (run.status === "error") {
+      return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
+    }
+    if (run.status !== "done") return yield* unconfirmed;
+    return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies VolumeBackupRun;
   }
-  const settled = yield* settledRuns(fresh);
-  const [run] = settled ?? [];
-  if (settled?.length !== 1 || run === undefined) {
-    return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
-  }
-  if (run.status === "error") {
+  // The request failed, and the run may go on. A row seen while a tick of
+  // the enabled job could have made it may be the scheduled run's.
+  const schedule = first.cronExpression;
+  const run = yield* followRun(
+    fresh,
+    (seenAt) => enabled && runsBetween(schedule, from - Duration.toMillis(TICK_SLACK), seenAt),
+  );
+  if (run?.status === "error") {
     return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
   }
-  if (run.status !== "done" || answered !== true) {
-    return yield* new VolumeBackupRunUnconfirmed({ volumeBackupId });
-  }
-  return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies VolumeBackupRun;
+  return yield* unconfirmed;
 });
 
 export const VolumeBackupProvider = () =>

@@ -12,8 +12,9 @@ import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Layer, Logger, References } from "effect";
+import { Cause, ConfigProvider, Effect, Fiber, Layer, Logger, References } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
+import { TestClock } from "effect/testing";
 import { Compose, ComposeProvider } from "../src/Compose.ts";
 import { Target } from "../src/internal/Target.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
@@ -2064,6 +2065,189 @@ describe("runVolumeBackup", () => {
   const act = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(layer()));
   const runs = () => fake.count("volumeBackups.runManually");
 
+  /**
+   * `effect` on a test clock that moves three seconds at a time, so the
+   * reads of a run row and the action's deadline pass at once.
+   */
+  const advance = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(Effect.exit(effect));
+      for (let step = 0; fiber.pollUnsafe() === undefined && step < 280; step++) {
+        yield* TestClock.adjust("3 seconds");
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      expect(fiber.pollUnsafe()).toBeDefined();
+      return yield* Effect.flatten(Fiber.join(fiber));
+    }).pipe(Effect.provide(TestClock.layer()));
+  const listings = () => fake.count("deployment.allByType");
+
+  test.provider("reads the run rows once after Dokploy answers, and takes no later run", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      let after = 0;
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        fake.blocked.add("dest1@dokploy");
+        const answer = real();
+        // The run's error row is removed before it is read, and a scheduled
+        // run's row would show on a later read.
+        fake.runs.set("vb1", []);
+        after = listings();
+        fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+          if (listings() === after + 2)
+            fake.runs.set("vb1", [{ deploymentId: "cron-next", status: "done" }] as never);
+          return list();
+        };
+        return answer;
+      });
+      const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+        volumeBackupId: "vb1",
+      });
+      expect(listings()).toBe(after + 1);
+      expect(runs()).toBe(1);
+    }),
+  );
+
+  test.provider("reports an answered run whose one new row is final as it ended", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        const answer = real();
+        fake.runs.get("vb1")![0]!.status = "running";
+        return answer;
+      });
+      // A row still running after the answer is not taken as the run's.
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+      });
+      expect(runs()).toBe(1);
+    }),
+  );
+
+  for (const when of ["before", "after"] as const) {
+    test.provider(
+      `never takes a row a tick could have made ${when} a run that failed to send`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
+          const base = listings();
+          fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+            const answer = list();
+            if (listings() === base + (when === "before" ? 1 : 2)) {
+              fake.runs.set("vb1", [{ deploymentId: "cron-error", status: "error" }] as never);
+            }
+            return answer;
+          };
+          once("volumeBackups.runManually", () => lost);
+          const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
+          expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupRunUnconfirmed" });
+          expect(runs()).toBe(1);
+        }),
+    );
+  }
+
+  test.provider("reports the one row a disabled job's run left after a send that failed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ schedule: "* * * * *", enabled: false }));
+      fake.blocked.add("dest1@dokploy");
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        real();
+        return lost;
+      });
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunFailed",
+        deploymentId: "run-vb1-1",
+      });
+    }),
+  );
+
+  for (const [title, next] of [
+    ["is replaced by another", [{ deploymentId: "other", status: "error" }]],
+    [
+      "has another beside it",
+      [
+        { deploymentId: "run-vb1-1", status: "error" },
+        { deploymentId: "other", status: "error" },
+      ],
+    ],
+  ] as const) {
+    test.provider(`never reports the run once the row it follows ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        let sent = -1;
+        once("volumeBackups.runManually", (_body, _url, real) => {
+          real();
+          fake.runs.get("vb1")![0]!.status = "running";
+          sent = listings();
+          fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+            if (listings() === sent + 2) fake.runs.set("vb1", structuredClone(next) as never);
+            return list();
+          };
+          return lost;
+        });
+        expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+        });
+        expect(runs()).toBe(1);
+      }),
+    );
+  }
+
+  test.provider(
+    "never counts a run row from before the run, and stops within ten minutes",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare());
+        fake.runs.set("vb1", [{ deploymentId: "already-there", status: "running" }] as never);
+        const base = listings();
+        once("volumeBackups.runManually", () => {
+          fake.runs.get("vb1")![0]!.status = "error";
+          return lost;
+        });
+        const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
+        expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupRunUnconfirmed" });
+        expect(listings() - base).toBeGreaterThan(100);
+        expect(listings() - base).toBeLessThanOrEqual(202);
+        expect(runs()).toBe(1);
+      }),
+  );
+
+  test.provider("sends no run once its checks took ten minutes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      once("volumeBackups.one", (_body, _url, real) => ({ ...real(), delay: "11 minutes" }));
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        operation: "runVolumeBackup",
+        reason: "Timeout",
+      });
+      expect(runs()).toBe(0);
+    }),
+  );
+
+  test.provider("reports a run whose request outlasts ten minutes as unconfirmed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      once("volumeBackups.runManually", (_body, _url, real) => ({
+        ...real(),
+        delay: "11 minutes",
+      }));
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+      });
+      expect(runs()).toBe(1);
+    }),
+  );
+
   test.provider("runs a volume backup once and reports the run it left", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -2344,7 +2528,7 @@ describe("runVolumeBackup", () => {
         };
         return lost;
       });
-      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
       expect(error).toMatchObject({
         _tag: "Dokploy.VolumeBackupRunFailed",
         volumeBackupId: "vb1",
