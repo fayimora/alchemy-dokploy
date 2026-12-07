@@ -1,7 +1,14 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { Endpoint } from "./destination.ts";
-import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
+import {
+  mutation,
+  onlyDokployDenials,
+  query,
+  whenBadRequest,
+  whenKnown,
+  whenNotFound,
+} from "./operation.ts";
 
 // `backup.one` returns the database row whole, its password and MySQL's
 // root password included (`backup/backup.one.json`, `backup.one.mysql.json`),
@@ -41,9 +48,19 @@ export class BackupInputRefused extends Data.TaggedError("Dokploy.BackupInputRef
  */
 export class BackupRunFailed extends Data.TaggedError("Dokploy.BackupRunFailed")<{
   readonly backupId: string;
+  /**
+   * The run row that ended in `error`, when `runBackup` tied one to the
+   * run. Left out when Dokploy refused the run and no new run row shows
+   * it, as when the refusal came before the run left one.
+   */
+  readonly deploymentId?: string;
 }> {
   override get message() {
-    return `Dokploy reported the manual run of backup ${this.backupId} as failed. Its run rows show whether a dump was uploaded.`;
+    const row =
+      this.deploymentId === undefined
+        ? "No new run row shows it."
+        : `Its run row ${this.deploymentId} ended in error.`;
+    return `Dokploy reported the manual run of backup ${this.backupId} as failed. ${row} The run rows show whether a dump was uploaded.`;
   }
 }
 
@@ -217,11 +234,14 @@ const MANUAL_OPERATIONS: Record<BackupEngine, string> = {
  * (`backup/backup.manualBackupPostgres.success.json`); every run leaves a
  * run row. Any refusal is {@link BackupRunFailed}, with no Dokploy text
  * (`backup.manualBackupPostgres.wrong-database.json`,
- * `backup.manualBackupMySql.mysql-wrong-database.json`). Sent once: a retry
- * would dump again.
+ * `backup.manualBackupMySql.mysql-wrong-database.json`). A 401 or 403
+ * counts as Dokploy's denial, a `RequestFailed` with reason
+ * `Unauthorized` or `Forbidden`, only as its JSON error of this procedure
+ * ({@link onlyDokployDenials}). Sent once: a retry would dump again.
  */
 export const manualRun = (engine: BackupEngine, backupId: string) =>
   MANUAL_RUNS[engine](backupId).pipe(
+    onlyDokployDenials(MANUAL_OPERATIONS[engine]),
     mutation(MANUAL_OPERATIONS[engine], Schema.Literal(true), (failure) =>
       failure._tag === "BadRequest" ? new BackupRunFailed({ backupId }) : undefined,
     ),

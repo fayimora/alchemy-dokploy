@@ -161,6 +161,9 @@ const authorize = Effect.fn(function* (backup: BackupAttributes) {
  */
 const RUN_WITHIN = Duration.minutes(10);
 
+/** The reasons of Dokploy's denials, which come before any route runs. */
+const DENIALS = new Set(["Unauthorized", "Forbidden"]);
+
 /** How often the run rows are read while a run's row is not final. */
 const RUN_POLL = Duration.seconds(3);
 
@@ -278,6 +281,10 @@ const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => vo
   sending();
   const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
   const refused = Result.isFailure(sent) ? sent.failure : undefined;
+  // Dokploy's denial comes before the route, so nothing ran.
+  if (refused?._tag === "Dokploy.RequestFailed" && DENIALS.has(refused.reason)) {
+    return yield* refused;
+  }
   if (refused === undefined || refused._tag === "Dokploy.BackupRunFailed") {
     // Dokploy answered, so the run is over and its row final. The rows are
     // read in one request: a retry would see them later, when a scheduled
@@ -285,16 +292,23 @@ const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => vo
     const after = yield* Effect.result(Effect.map(runs(true), newOf));
     const seenAt = yield* Clock.currentTimeMillis;
     const rows = Result.isSuccess(after) ? after.success : undefined;
+    // A refusal that left no row came before the run inserted one.
+    if (refused !== undefined && rows?.length === 0) return yield* refused;
     const [run] = rows ?? [];
     if (rows?.length !== 1 || run === undefined || scheduled(seenAt)) return yield* unconfirmed;
-    if (refused !== undefined) return yield* run.status === "error" ? refused : unconfirmed;
+    if (refused !== undefined) {
+      if (run.status !== "error") return yield* unconfirmed;
+      return yield* new BackupRunFailed({ backupId, deploymentId: run.deploymentId });
+    }
     if (run.status !== "done") return yield* unconfirmed;
     return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies BackupRun;
   }
   // The request failed, and the run may go on. A row seen while a tick of
   // the enabled job could have made it may be the scheduled run's.
   const run = yield* followRun(Effect.map(runs(), newOf), scheduled);
-  if (run?.status === "error") return yield* new BackupRunFailed({ backupId });
+  if (run?.status === "error") {
+    return yield* new BackupRunFailed({ backupId, deploymentId: run.deploymentId });
+  }
   return yield* unconfirmed;
 });
 

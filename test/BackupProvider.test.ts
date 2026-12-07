@@ -1294,7 +1294,11 @@ describe("Backup of a database on a remote server", () => {
             fake.addDestination("dest1", { reachableFrom: [null] });
             const backup = yield* stack.deploy(declared({ schedule: quiet() }));
             const error = yield* Effect.flip(act(runBackup(backup)));
-            expect(error).toMatchObject({ _tag: "Dokploy.BackupRunFailed", backupId: "bk1" });
+            expect(error).toMatchObject({
+              _tag: "Dokploy.BackupRunFailed",
+              backupId: "bk1",
+              deploymentId: fake.runs.get("bk1")?.[0]?.deploymentId,
+            });
             expect(fake.runs.get("bk1")?.map((run) => run.status)).toEqual(["error"]);
             expect(fake.files.size).toBe(0);
             const listing = yield* Effect.result(act(listBackupFiles(backup)));
@@ -2092,13 +2096,84 @@ describe("Backup actions", () => {
     }),
   );
 
-  test.provider("fails a run Dokploy refused", (stack) =>
+  test.provider("fails a run Dokploy refused, with the one run row it left", (stack) =>
     Effect.gen(function* () {
       reset();
       const backup = yield* deployed(stack, { schedule: quiet() });
       fake.backupState.runOutcome = "error";
       const error = yield* Effect.flip(act(runBackup(backup)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.BackupRunFailed",
+        backupId: "bk1",
+        deploymentId: "run1",
+      });
+      expect(error.message).toContain("run1");
+    }),
+  );
+
+  test.provider("reports a refusal that left no run row as that refusal, and reads once", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack);
+      const base = listings();
+      once("backup.manualBackupPostgres", () =>
+        refusal("backup.manualBackupPostgres", 400, "Backup not found"),
+      );
+      const error = yield* Effect.flip(act(runBackup(backup)));
       expect(error).toMatchObject({ _tag: "Dokploy.BackupRunFailed", backupId: "bk1" });
+      expect(error).not.toHaveProperty("deploymentId");
+      // The rows read before the send, and once after the answer.
+      expect(listings() - base).toBe(2);
+      expect(manualRuns()).toBe(1);
+    }),
+  );
+
+  for (const status of [401, 403] as const) {
+    const code = status === 401 ? "UNAUTHORIZED" : "FORBIDDEN";
+    test.provider(
+      `returns Dokploy's ${status} denial of a run as it is, with no read after it`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* deployed(stack);
+          let after = -1;
+          once("backup.manualBackupPostgres", () => {
+            after = listings();
+            return {
+              status,
+              body: {
+                message: code,
+                code,
+                data: { code, httpStatus: status, path: "backup.manualBackupPostgres" },
+              },
+            };
+          });
+          const error = yield* Effect.flip(act(runBackup(backup)));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.RequestFailed",
+            operation: "backup.manualBackupPostgres",
+            reason: status === 401 ? "Unauthorized" : "Forbidden",
+          });
+          expect(listings()).toBe(after);
+          expect(manualRuns()).toBe(1);
+        }),
+    );
+  }
+
+  test.provider("follows a run whose 403 is not Dokploy's, as an answer that never came", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* deployed(stack, { enabled: false });
+      fake.backupState.runOutcome = "error";
+      once("backup.manualBackupPostgres", (_body, _url, real) => {
+        real();
+        return { status: 403, body: "<html>403 Forbidden</html>" };
+      });
+      expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.BackupRunFailed",
+        deploymentId: "run1",
+      });
+      expect(manualRuns()).toBe(1);
     }),
   );
 
@@ -2116,7 +2191,7 @@ describe("Backup actions", () => {
     test.provider(`reports a run ${title} as unconfirmed, and sends it once`, (stack) =>
       Effect.gen(function* () {
         reset();
-        const backup = yield* deployed(stack);
+        const backup = yield* deployed(stack, { schedule: quiet() });
         once("backup.manualBackupPostgres", answer as Intercept);
         const error = yield* Effect.flip(act(runBackup(backup)));
         expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed", backupId: "bk1" });
@@ -2133,12 +2208,19 @@ describe("Backup actions", () => {
         return refusal("backup.manualBackupPostgres", 400, "Audit failed");
       },
     ],
-    ["that left no run row", () => refusal("backup.manualBackupPostgres", 400, "Audit failed")],
+    [
+      "that left two error rows",
+      (_body: unknown, _url: URL, real: () => unknown) => {
+        fake.backupState.runOutcome = "error";
+        real();
+        return real();
+      },
+    ],
   ] as const) {
     test.provider(`reports a refusal ${title} as unconfirmed`, (stack) =>
       Effect.gen(function* () {
         reset();
-        const backup = yield* deployed(stack);
+        const backup = yield* deployed(stack, { schedule: quiet() });
         once("backup.manualBackupPostgres", answer as Intercept);
         const error = yield* Effect.flip(act(runBackup(backup)));
         expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed", backupId: "bk1" });
@@ -2149,7 +2231,7 @@ describe("Backup actions", () => {
   test.provider("reports a run row that did not finish done as unconfirmed", (stack) =>
     Effect.gen(function* () {
       reset();
-      const backup = yield* deployed(stack);
+      const backup = yield* deployed(stack, { schedule: quiet() });
       once("backup.manualBackupPostgres", (body, url, real) => {
         fake.backupState.runOutcome = "error";
         real();
@@ -2212,8 +2294,11 @@ describe("Backup actions", () => {
         };
         return answer;
       });
+      // The refusal and no row read as a refusal before any row, a limit
+      // the action documents; the later row is never taken.
       const error = yield* advance(Effect.flip(act(runBackup(backup))));
-      expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed", backupId: "bk1" });
+      expect(error).toMatchObject({ _tag: "Dokploy.BackupRunFailed", backupId: "bk1" });
+      expect(error).not.toHaveProperty("deploymentId");
       expect(listings()).toBe(after + 1);
       expect(manualRuns()).toBe(1);
     }),
@@ -2349,6 +2434,7 @@ describe("Backup actions", () => {
           expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
             _tag: "Dokploy.BackupRunFailed",
             backupId: "bk1",
+            deploymentId: "run1",
           });
           expect(listings()).toBeGreaterThanOrEqual(sent + 3);
           expect(manualRuns()).toBe(1);
