@@ -1,4 +1,5 @@
 import { createPrivateKey, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { cached } from "alchemy/Artifacts";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
@@ -6,6 +7,7 @@ import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import { Clock, Context, Data, Duration, Effect, Redacted } from "effect";
+import { parse as parseYaml } from "yaml";
 import * as CertificateApi from "./api/certificate.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as ServerApi from "./api/server.ts";
@@ -505,7 +507,7 @@ export class CertificateCreateUnsettled extends Data.TaggedError(
       "`alchemy state rm <stack>/<stage>/<resource>` forgets just this resource; it changes state only";
     return this.reason === "no-row"
       ? `A create of a Dokploy certificate named ${this.certificateName} on server ${this.serverId} was sent and its answer was lost, and no certificate holds that name yet. Dokploy may still make it and write its files there, so the create is not sent again, nothing was changed, and state keeps the attempt. Run again once a certificate with that name is listed. If none appears, check the server: once no request of the create can still be running and the server has no folder for it under /etc/dokploy/traefik/dynamic/certificates/, ${forget}.`
-      : `A create of Dokploy certificate ${this.certificateId}, named ${this.certificateName}, on server ${this.serverId} was sent and its answer was lost, and its chain file was not seen on the server's recorded Swarm node, so Dokploy may still be writing its files there. Nothing was changed, and state keeps the attempt. Run again once the files are written. If they never are, as when Dokploy could not reach the server, check the server: once no request of the create can still be running, delete certificate ${this.certificateId} in the dashboard, check that its folder under /etc/dokploy/traefik/dynamic/certificates/ is gone, then ${forget}.`;
+      : `A create of Dokploy certificate ${this.certificateId}, named ${this.certificateName}, on server ${this.serverId} was sent and its answer was lost, and its files were not seen written on the server's recorded Swarm node: the Traefik config Dokploy writes last, after the chain and the key, and the chain file. Dokploy may still be writing them there. Nothing was changed, and state keeps the attempt. Run again once the files are written. If they never are, as when Dokploy could not reach the server, check the server: once no request of the create can still be running, delete certificate ${this.certificateId} in the dashboard, check that its folder under /etc/dokploy/traefik/dynamic/certificates/ is gone, then ${forget}.`;
   }
 }
 
@@ -702,12 +704,19 @@ const createPending = (recorded: Recorded) =>
 /**
  * Fail unless the row `row` that a create whose answer was lost made on a
  * remote server ({@link createPending}) is done being written: Dokploy
- * saves the row, then writes the files over SSH, so a row that is listed
- * may still get its files after a delete or a write. Waits, within
- * {@link CertificateCreateWaits}, for its chain file to read on the
- * recorded node between two reads of that node, and fails with
- * {@link CertificateCreateUnsettled} (reason `files`) when it never
- * does. A row on another server fails with {@link CertificateNotOnServer}
+ * saves the row, then runs one script over SSH that writes the chain
+ * file, then the key file, then the Traefik config
+ * (`createCertificateFiles` in `P/services/certificate.ts`). A row that
+ * is listed may still get its files after a delete or a write, and a
+ * chain file alone may still be followed by the create's key, which
+ * would then sit next to the chain a later write put there. Waits,
+ * within {@link CertificateCreateWaits}, until the config Dokploy writes
+ * last reads as the one for this folder, and the chain file then holds
+ * a chain, both on the recorded node between two reads of that node
+ * ({@link createFinished}), and fails with
+ * {@link CertificateCreateUnsettled} (reason `files`) when they never
+ * do. The key file is not read: the read would carry the private key. A
+ * row on another server fails with {@link CertificateNotOnServer}
  * first, and a server that no longer reports the recorded node with
  * {@link serverPlacement}'s error.
  */
@@ -725,7 +734,7 @@ const settleCreate = Effect.fn(function* (
   const placement = yield* serverPlacement(serverId, recorded.nodeId);
   const waits = yield* CertificateCreateWaits;
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(waits.limit);
-  while ((yield* chainOnDisk(placement, row.certificatePath))._tag !== "held") {
+  while (!(yield* createFinished(placement, row.certificatePath))) {
     if ((yield* Clock.currentTimeMillis) >= deadline) {
       return yield* new CertificateCreateUnsettled({
         serverId,
@@ -867,6 +876,60 @@ const reread = Effect.fn(function* (seen: {
 
 /** Where Dokploy writes a certificate's chain, as a path in the Traefik directory. */
 const chainFile = (certificatePath: string) => `dynamic/certificates/${certificatePath}/chain.crt`;
+
+/** Where Dokploy writes a certificate's Traefik config, last of its files, as a path in the Traefik directory. */
+const configFile = (certificatePath: string) =>
+  `dynamic/certificates/${certificatePath}/certificate.yml`;
+
+/** Where Dokploy keeps the certificates of a remote server (`paths(true).CERTIFICATES_PATH`). */
+const REMOTE_CERTIFICATES = "/etc/dokploy/traefik/dynamic/certificates";
+
+/**
+ * Whether `text` is the Traefik config Dokploy writes for the certificate
+ * at `certificatePath` on a remote server: one pair of files, the chain
+ * and the key in that folder (`createCertificateFiles` in
+ * `P/services/certificate.ts`).
+ */
+const configOf = (text: string | null, certificatePath: string) => {
+  if (text === null) return false;
+  const folder = `${REMOTE_CERTIFICATES}/${certificatePath}`;
+  try {
+    return isDeepStrictEqual(parseYaml(text), {
+      tls: {
+        certificates: [{ certFile: `${folder}/chain.crt`, keyFile: `${folder}/privkey.key` }],
+      },
+    });
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether the script of a create on a remote server ran to its end on the
+ * node `placement` records: between two reads of that node, the Traefik
+ * config, which the script writes after the chain and the key, reads as
+ * the one for this folder, and then the chain file holds something. The
+ * folder is new to each row, so nothing but the create's script or a
+ * later write of the same row wrote either. A read that fails, or any
+ * other config, shows nothing.
+ */
+const createFinished = (placement: ServerPlacement, certificatePath: string) =>
+  DockerApi.bracketed(
+    placement,
+    Effect.gen(function* () {
+      const config = yield* SettingsApi.traefikFileNarrowed(
+        placement.serverId,
+        configFile(certificatePath),
+        (text) => configOf(text, certificatePath),
+      );
+      if (!config) return false;
+      return yield* SettingsApi.traefikFileNarrowed(
+        placement.serverId,
+        chainFile(certificatePath),
+        (text) => text !== null,
+      );
+    }).pipe(Effect.orElseSucceed(() => false)),
+  ).pipe(Effect.map((finished) => finished === true));
 
 /**
  * The SHA-256 of the chain file of the certificate at `certificatePath` on

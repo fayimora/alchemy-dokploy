@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { stringify } from "yaml";
 import { refusal, type Reply } from "./fakeDokploy.ts";
 import { fakeServices, intercepted, lost, type Intercept } from "./fakeReferences.ts";
 import { ok, recordingDokploy, type Route } from "./recordingDokploy.ts";
@@ -147,6 +148,17 @@ export const certificateFiles = (certificatePath: string) => ({
   config: `dynamic/certificates/${certificatePath}/certificate.yml`,
 });
 
+/**
+ * The Traefik config Dokploy writes last for a certificate on a remote
+ * server, as its script's `echo` leaves it (`createCertificateFiles`).
+ */
+export const certificateConfig = (certificatePath: string) => {
+  const folder = `/etc/dokploy/traefik/dynamic/certificates/${certificatePath}`;
+  return `${stringify({
+    tls: { certificates: [{ certFile: `${folder}/chain.crt`, keyFile: `${folder}/privkey.key` }] },
+  })}\n`;
+};
+
 /** A chain made up for tests; Dokploy does not parse it. */
 export const CHAIN = "-----BEGIN CERTIFICATE-----\nalchemy-test-chain\n-----END CERTIFICATE-----\n";
 
@@ -188,7 +200,7 @@ export const fakeCertificate = (routes: Record<string, Route> = {}) => {
     server.directories.add("dynamic/certificates");
     if (server.chainFails !== true) server.files.set(files.chain, row.certificateData);
     server.files.set(files.key, row.privateKey);
-    server.files.set(files.config, "tls: {}\n");
+    server.files.set(files.config, certificateConfig(row.certificatePath));
     return undefined;
   };
 

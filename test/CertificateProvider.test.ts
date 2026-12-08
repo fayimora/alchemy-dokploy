@@ -33,6 +33,7 @@ import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import {
+  certificateConfig,
   certificateFiles,
   CHAIN,
   fakeCertificate,
@@ -1825,10 +1826,58 @@ describe("Certificate on a remote server", () => {
       createWaits.limit = Duration.seconds(10);
       yield* stack.destroy();
       delete fake.intercepts["settings.readTraefikFile"];
-      expect(reads).toBe(2);
+      // The config, missing, then the config and the chain.
+      expect(reads).toBe(3);
       expect(fake.certificates.size).toBe(0);
       expect(server.files.size).toBe(0);
     }),
+  );
+
+  test.provider(
+    "writes over no lost create whose chain file is written until its Traefik config is too",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const server = fake.addCertificateServer(SERVER);
+        const paths = certificateFiles("certificate-cert1");
+        // Dokploy saved the row and wrote the chain; the key and the
+        // config, which its script writes next, are still to come.
+        let finish: (() => void) | undefined;
+        once("certificates.create", (body) => {
+          fake.addCertificate("cert1", body);
+          server.files.set(paths.chain, body.certificateData);
+          finish = () => {
+            server.files.set(paths.key, body.privateKey);
+            server.files.set(paths.config, certificateConfig("certificate-cert1"));
+          };
+          return lost;
+        });
+        yield* Effect.flip(stack.deploy(remote()));
+        const unsettled = {
+          _tag: "Dokploy.CertificateCreateUnsettled",
+          certificateId: "cert1",
+          reason: "files",
+        };
+        expect(yield* Effect.flip(stack.deploy(remote(second)))).toMatchObject(unsettled);
+        expect(yield* destroyFailure(stack)).toMatchObject(unsettled);
+        // A config that is not the one for this folder shows nothing.
+        for (const config of ["tls: {}\n", certificateConfig("certificate-cert2"), "tls: ["]) {
+          server.files.set(paths.config, config);
+          expect(yield* Effect.flip(stack.deploy(remote(second)))).toMatchObject(unsettled);
+        }
+        server.files.delete(paths.config);
+        expect(fake.writes()).toEqual(["certificates.create"]);
+        expect((yield* recorded(stack))?.attr.certificateId).toBeUndefined();
+        finish!();
+        yield* stack.deploy(remote(second));
+        expect(fake.count("certificates.create")).toBe(1);
+        expect(server.files.get(paths.chain) === second.certificate).toBe(true);
+        expect(server.files.get(paths.key) === second.privateKey).toBe(true);
+        const report = yield* detect(stack);
+        expect(Object.values(report.resources).find((row) => row.fqn === "Tls")?.action).toBe(
+          "unchanged",
+        );
+      }),
   );
 
   test.provider("claims the row of a lost create only on the node its attempt recorded", (stack) =>
