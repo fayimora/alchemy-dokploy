@@ -1640,6 +1640,58 @@ describe("the images of a fixture ledger", () => {
     return { fake, path, dir };
   };
 
+  for (const refusals of [0, 30]) {
+    it.effect(
+      `settles a lost dangling remove with a surviving short-id collision after ${refusals} refusals`,
+      () =>
+        Effect.gen(function* () {
+          const survivor = { Repository: "<none>", Tag: "<none>", ID: LOOKALIKE };
+          const { fake, path, dir } = recordedRollout([
+            { Repository: "<none>", Tag: "<none>", ID: RECORDED },
+            survivor,
+            TRAEFIK_IMAGE,
+          ]);
+          fake.state.refusedImageRemoves = refusals;
+          fake.state.lostImageRemoves = 1;
+          const { exit, logged } = yield* warnings(
+            advancing(run(fake, cleanLedgerFor(path, target, remote))),
+          );
+          expect(fake.count("dockerImage.removeImage")).toBe(refusals + 1);
+          expect(fake.state.serverImages.get(SERVER)).toEqual([survivor, TRAEFIK_IMAGE]);
+          expect(exit).toMatchObject({ _tag: "Success", value: 1 });
+          expect(logged).toEqual([]);
+          expect(readdirSync(dir)).toEqual([]);
+        }),
+    );
+  }
+
+  it.effect("uses the id when a repository has no usable tag, rejecting ambiguous ids", () =>
+    Effect.gen(function* () {
+      const own = { Repository: "<none>", Tag: "<none>", ID: RECORDED };
+      const other = { ...own, ID: LOOKALIKE };
+      const fake = fakeInstance();
+      const short = RECORDED.slice(7, 19);
+      const remove = (id: string) =>
+        run(
+          fake,
+          Dokploy.dockerImage
+            .removeDockerImage({
+              repository: APP_NAME,
+              tag: "<none>",
+              id,
+              serverId: SERVER,
+            })
+            .pipe(Dokploy.Retry.none, Effect.result),
+        );
+      fake.state.serverImages.set(SERVER, [own, other]);
+      expect((yield* remove(short))._tag).toBe("Failure");
+      expect(fake.state.serverImages.get(SERVER)).toEqual([own, other]);
+      expect((yield* remove(LOOKALIKE))._tag).toBe("Success");
+      expect((yield* remove(short))._tag).toBe("Success");
+      expect(fake.state.serverImages.get(SERVER)).toEqual([]);
+    }),
+  );
+
   it.live("leaves a recorded tag whose image only lists like the recorded one", () =>
     Effect.gen(function* () {
       // The listing shows both ids as 123456789abc.
@@ -1649,10 +1701,11 @@ describe("the images of a fixture ledger", () => {
       expect(exit).toMatchObject({ _tag: "Success", value: 0 });
       expect(fake.count("dockerImage.removeImage")).toBe(0);
       expect(fake.state.serverImages.get(SERVER)).toEqual(images);
-      expect(fake.state.inspected).toEqual([`${APP_NAME}:latest`, RECORDED]);
+      // The recorded id inspects as nothing, and its first digits as the
+      // other image alone, so the recorded image is shown gone.
+      expect(fake.state.inspected).toEqual([`${APP_NAME}:latest`, RECORDED, "123456789abc"]);
       expect(logged).toEqual([
         `Left the image ${APP_NAME}:latest on server ${SERVER}: it now names image ${LOOKALIKE}, which no verified rollout recorded.`,
-        `Left the image ${RECORDED} on server ${SERVER}: the listing shows 123456789abc, which could not be inspected as this id.`,
       ]);
       expect(readdirSync(dir)).toEqual([]);
     }),
@@ -1676,9 +1729,21 @@ describe("the images of a fixture ledger", () => {
       expect(exit).toMatchObject({ _tag: "Success", value: 0 });
       expect(fake.count("dockerImage.removeImage")).toBe(0);
       expect(fake.state.serverImages.get(SERVER)).toEqual(images);
-      expect(fake.state.inspected).toEqual([RECORDED]);
-      expect(logged).toEqual([
-        `Left the image ${RECORDED} on server ${SERVER}: the listing shows 123456789abc, which could not be inspected as this id.`,
+      expect(fake.state.inspected).toEqual([RECORDED, "123456789abc"]);
+      expect(logged).toEqual([]);
+      // Two other images share the first digits, so they inspect as neither
+      // and the recorded image is not shown gone: it is left, never sent.
+      const twins = [
+        ...images,
+        { Repository: "<none>", Tag: "<none>", ID: `sha256:123456789abc${"2".repeat(52)}` },
+      ];
+      const both = recordedRollout(twins);
+      const second = yield* warnings(run(both.fake, cleanLedgerFor(both.path, target, remote)));
+      expect(second.exit).toMatchObject({ _tag: "Success", value: 0 });
+      expect(both.fake.count("dockerImage.removeImage")).toBe(0);
+      expect(both.fake.state.serverImages.get(SERVER)).toEqual(twins);
+      expect(second.logged).toEqual([
+        `Left the image ${RECORDED} on server ${SERVER}: the listing shows 123456789abc, 123456789abc, which could not be inspected as this id.`,
       ]);
     }),
   );

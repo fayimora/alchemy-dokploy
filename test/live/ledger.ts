@@ -2500,7 +2500,9 @@ type ImageStep =
  * before it. A listing may show an id short, so it only finds candidates:
  * a tag is then inspected by name and removed only while its full id is
  * one recorded with it, and an id is inspected and removed by its recorded
- * full id, only once the inspection shows no tag. Each remove is sent only right after the server
+ * full id, only once the inspection shows no tag. A recorded id that
+ * inspects as nothing counts as gone once each image listed like it
+ * inspects as another full id. Each remove is sent only right after the server
  * lists its recorded node ({@link nodeStill}). A tag that now names
  * another image, an image a tag the ledger did not record still names, as
  * another build or workload may need it, and a candidate that could not be
@@ -2590,6 +2592,14 @@ const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<Le
         if (lines.length === 0) return { _tag: "Absent" } as const;
         const inspected = yield* inspectImage(placement, id);
         if (inspected === undefined || !sameFullImage(inspected.Id, id)) {
+          // Only other images listed like it: gone once each inspects as
+          // another full id. A listing alone never sends a remove.
+          const others = yield* Effect.forEach(new Set(lines.map((line) => line.ID)), (ref) =>
+            inspectImage(placement, ref),
+          );
+          if (others.every((other) => other !== undefined && !sameFullImage(other.Id, id))) {
+            return { _tag: "Absent" } as const;
+          }
           return {
             _tag: "Left",
             reason: `the listing shows ${lines.map((line) => line.ID).join(", ")}, which could not be inspected as this id`,
