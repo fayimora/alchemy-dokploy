@@ -138,6 +138,7 @@ const joinedKeys = (service: Record<string, unknown>): ReadonlyArray<string> | u
 const madeNetworks = (
   services: ReadonlyArray<Record<string, unknown>>,
   declared: Record<string, unknown>,
+  isProject: (name: string) => boolean,
 ): ReadonlyArray<(name: string) => boolean> | undefined => {
   const joined = new Set<string>();
   for (const service of services) {
@@ -152,7 +153,7 @@ const madeNetworks = (
     if (external === undefined) return undefined;
     if (external) continue;
     if (network.name === undefined || network.name === null) {
-      made.push((name) => name.length > key.length + 1 && name.endsWith(`_${key}`));
+      made.push((name) => name.endsWith(`_${key}`) && isProject(name.slice(0, -key.length - 1)));
       continue;
     }
     const own = literal(network.name);
@@ -177,11 +178,14 @@ const madeNetworks = (
  * drops the others (`compose-go` `types/project.go`
  * `WithoutUnnecessaryResources`), and none that is external. It names one
  * by its `name`, else `<project>_<key>`, where the project is the
- * Compose's `appName`. When a network a service may join is not known,
+ * Compose's `appName`, a name `isProject` accepts. When a network a service may join is not known,
  * by its name, its `external` or the service's networks, no mode is
  * checked: any of them may be the name of a network the file makes.
  */
-export const networkReferences = (model: ComposeModel): ReadonlyArray<NetworkReference> => {
+export const networkReferences = (
+  model: ComposeModel,
+  isProject: (name: string) => boolean,
+): ReadonlyArray<NetworkReference> => {
   const document = Redacted.value(model.document);
   const services = isRecord(document.services)
     ? Object.values(document.services).filter(isRecord)
@@ -198,7 +202,7 @@ export const networkReferences = (model: ComposeModel): ReadonlyArray<NetworkRef
     const legacy = isRecord(network.external) ? network.external.name : undefined;
     add(network.name ?? legacy ?? key);
   }
-  const made = madeNetworks(services, declared);
+  const made = madeNetworks(services, declared, isProject);
   if (made === undefined) return [...references.values()];
   for (const service of services) {
     const mode = literal(service.network_mode);

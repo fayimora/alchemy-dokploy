@@ -8,7 +8,7 @@ import { parseComposeFile } from "../src/internal/ComposeFile.ts";
 import { NetworkOnOtherServer, networkReferences } from "../src/internal/NetworkPlacement.ts";
 import { Target } from "../src/internal/Target.ts";
 import { Providers } from "../src/Providers.ts";
-import { fakeCompose } from "./fakeCompose.ts";
+import { fakeCompose, lost } from "./fakeCompose.ts";
 import type { Reply } from "./fakeDokploy.ts";
 import { ok } from "./recordingDokploy.ts";
 
@@ -457,6 +457,77 @@ describe("A Compose's network modes and interpolated names", () => {
     }),
   );
 
+  /** A file whose `consumer` runs in the mode `mode` and whose `producer` joins the default network. */
+  const besideDefault = (mode: string) =>
+    [
+      "services:",
+      "  consumer:",
+      "    image: traefik/whoami:v1.11",
+      `    network_mode: ${mode}`,
+      "  producer:",
+      "    image: traefik/whoami:v1.11",
+      "",
+    ].join("\n");
+
+  /** A row of `mode` on SERVER whose Docker network the Dokploy server lacks. */
+  const elsewhere = (mode: string) => {
+    lacking(null, mode);
+    network(SERVER, mode);
+  };
+
+  test.provider(
+    "takes on an update only the recorded project's default network as the file's",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        const first = yield* stack.deploy(declare({ composeFile: PLAIN }));
+        const sibling = `${first.appName.slice(0, -7)}-zzzzzz_default`;
+        for (const mode of ["accounts-prod_default", sibling]) {
+          elsewhere(mode);
+          const writes = fake.writes();
+          const error = yield* deployFailure(
+            stack.deploy(declare({ composeFile: besideDefault(mode) })),
+          );
+          expect(error).toMatchObject({ _tag: "Dokploy.NetworkOnOtherServer", networkName: mode });
+          expect(fake.writes()).toEqual(writes);
+        }
+        const own = `${first.appName}_default`;
+        elsewhere(own);
+        const count = fake.writes().length;
+        yield* stack.deploy(declare({ composeFile: besideDefault(own) }));
+        expect(fake.writes().slice(count)).toEqual(
+          expect.arrayContaining(["compose.update", "compose.deploy"]),
+        );
+        yield* stack.destroy();
+      }),
+  );
+
+  test.provider(
+    "takes on a create only a default network of the generated project name as the file's",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        elsewhere("accounts-prod_default");
+        const error = yield* deployFailure(
+          stack.deploy(declare({ composeFile: besideDefault("accounts-prod_default") })),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.NetworkOnOtherServer" });
+        expect(fake.writes()).toEqual([]);
+        // A create whose answer is lost leaves the generated name in a row.
+        fake.intercepts["compose.create"] = (_body, _url, real) => {
+          delete fake.intercepts["compose.create"];
+          real();
+          return lost;
+        };
+        yield* deployFailure(stack.deploy(declare({ composeFile: PLAIN })));
+        const own = `${fake.rows.get("cmp1")!.appName}_default`;
+        elsewhere(own);
+        yield* stack.deploy(declare({ composeFile: besideDefault(own) }));
+        expect(fake.writes()).toContain("compose.deploy");
+        yield* stack.destroy();
+      }),
+  );
+
   // Compose fills in an interpolation at deploy, so no value of one is
   // known before it, and none makes a refusal.
   const unknownMade: ReadonlyArray<readonly [string, string, ComposeProps["env"]]> = [
@@ -561,6 +632,9 @@ describe("A Compose's network modes and interpolated names", () => {
 });
 
 describe("networkReferences", () => {
+  /** The project of a Compose whose appName is `alchemy-test`. */
+  const isProject = (name: string) => name === "alchemy-test";
+
   it.effect("names the networks a file joins by their Docker names", () =>
     Effect.gen(function* () {
       const model = yield* parseComposeFile(
@@ -597,7 +671,7 @@ describe("networkReferences", () => {
           "",
         ].join("\n"),
       );
-      expect(networkReferences(model)).toEqual([
+      expect(networkReferences(model, isProject)).toEqual([
         { name: "alchemy-test-named", written: "alchemy-test-named" },
         { name: "bykey", written: "bykey" },
         { name: "alchemy-test-legacy", written: "alchemy-test-legacy" },
@@ -630,7 +704,7 @@ describe("networkReferences", () => {
               "",
             ].join("\n"),
           ),
-          (model) => networkReferences(model).map((reference) => reference.name),
+          (model) => networkReferences(model, isProject).map((reference) => reference.name),
         );
       expect(yield* names("alchemy-test-own")).toEqual(["alchemy-test-other"]);
       // While the name it makes interpolates, either mode may name it.
@@ -674,7 +748,9 @@ describe("networkReferences", () => {
             "",
           ].join("\n"),
         );
-        expect(networkReferences(model).map((reference) => reference.name)).toEqual(expected);
+        expect(networkReferences(model, isProject).map((reference) => reference.name)).toEqual(
+          expected,
+        );
       }),
     );
   }
@@ -712,7 +788,7 @@ describe("networkReferences", () => {
                 "",
               ].join("\n"),
             ),
-            (model) => networkReferences(model).map((reference) => reference.name),
+            (model) => networkReferences(model, isProject).map((reference) => reference.name),
           );
         const box = [
           "  box:",
@@ -736,24 +812,34 @@ describe("networkReferences", () => {
             "    network_mode: alchemy-test_default",
             "  other:",
             "    image: traefik/whoami:v1.11",
-            "    network_mode: alchemy-test-other",
+            "    network_mode: alchemy-test-other_default",
             ...lines,
             "",
           ].join("\n"),
         );
       const names = (model: Parameters<typeof networkReferences>[0]) =>
-        networkReferences(model).map((reference) => reference.name);
+        networkReferences(model, isProject).map((reference) => reference.name);
       // No service joins a network, so the project makes none.
-      expect(names(yield* parse([]))).toEqual(["alchemy-test_default", "alchemy-test-other"]);
-      // A service with no networks joins <project>_default, the project being the appName.
+      expect(names(yield* parse([]))).toEqual([
+        "alchemy-test_default",
+        "alchemy-test-other_default",
+      ]);
+      // A service with no networks joins <project>_default, the project being the
+      // appName, and another project's default stays another network.
       const joined = ["  web:", "    image: traefik/whoami:v1.11"];
-      expect(names(yield* parse(joined))).toEqual(["alchemy-test-other"]);
+      expect(names(yield* parse(joined))).toEqual(["alchemy-test-other_default"]);
       // A name set for the default replaces <project>_default.
       const named = [...joined, "networks:", "  default:", "    name: alchemy-test-own"];
-      expect(names(yield* parse(named))).toEqual(["alchemy-test_default", "alchemy-test-other"]);
+      expect(names(yield* parse(named))).toEqual([
+        "alchemy-test_default",
+        "alchemy-test-other_default",
+      ]);
       // A network no service joins is not made, the key's name included.
       const unused = ["networks:", "  extra: {}"];
-      expect(names(yield* parse(unused))).toEqual(["alchemy-test_default", "alchemy-test-other"]);
+      expect(names(yield* parse(unused))).toEqual([
+        "alchemy-test_default",
+        "alchemy-test-other_default",
+      ]);
     }),
   );
 });

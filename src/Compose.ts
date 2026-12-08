@@ -2157,10 +2157,16 @@ export const ComposeProvider = () =>
           reason: "server",
         });
       }
-      // The file joins networks on the Compose's own server only.
+      // The file joins networks on the Compose's own server only. Compose
+      // names a network it makes after the project, `compose -p <appName>`:
+      // the recorded one on an update, the generated base and Dokploy's
+      // six characters on a create.
+      const base = yield* appNameBase(id, instanceId);
+      const isProject = (name: string) =>
+        output === undefined ? matchesBase(name, base) : name === output.appName;
       yield* checkNetworkServers(
         `Compose ${fqn}`,
-        networkReferences(desired.model),
+        networkReferences(desired.model, isProject),
         news.serverId ?? null,
       );
       const owner = yield* currentOwner(fqn);
