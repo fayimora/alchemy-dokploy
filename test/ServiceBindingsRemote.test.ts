@@ -35,8 +35,9 @@ import {
 } from "../src/ServiceProvider.ts";
 import { combinedDokploy } from "./fakeBindings.ts";
 import { databaseRow, fakeDatabase } from "./fakeDatabase.ts";
+import { refusal } from "./fakeDokploy.ts";
 import { fakeService, NODE, SERVER } from "./fakeService.ts";
-import { stamp } from "./recordingDokploy.ts";
+import { ok, stamp } from "./recordingDokploy.ts";
 
 // The database bindings of a Service on a remote server, against a fake
 // Dokploy whose Docker reads go to the server they name: a Service reaches
@@ -305,15 +306,104 @@ describe("checkBoundDatabases on a server", () => {
     }),
   );
 
-  it.effect("refuses a database the server's Docker does not show, as while it drops", () =>
+  it.effect("refuses a database the server's Docker shows gone", () =>
     Effect.gen(function* () {
       seed(SERVER);
-      // The CLI reads answer empty while the node reads still pass.
-      postgres.servers.get(SERVER)!.up = false;
+      postgres.services.clear();
       const error = yield* Effect.flip(check());
       expect(error).toMatchObject({ _tag: "Dokploy.ServiceBindingRefused", reason: "placement" });
     }),
   );
+
+  it.effect("fails unverified, never placement, for a service Docker cannot show gone", () =>
+    Effect.gen(function* () {
+      seed(SERVER);
+      postgres.services.clear();
+      // The node read that opens the proof of absence fails.
+      nodeReads([NODE], undefined);
+      const error = yield* Effect.flip(check());
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceBindingRefused", reason: "unverified" });
+    }),
+  );
+
+  it.effect("fails unverified when the server's Docker does not show its default network", () =>
+    Effect.gen(function* () {
+      seed(SERVER);
+      postgres.intercepts["docker.getConfig"] = (_body, url, answer) =>
+        url.searchParams.get("containerId") === "dokploy-network" ? ok({}) : answer();
+      const error = yield* Effect.flip(check());
+      expect(error).toMatchObject({ _tag: "Dokploy.ServiceBindingRefused", reason: "unverified" });
+    }),
+  );
+
+  it.effect("fails with the read's own error when a Docker read of the service fails", () =>
+    Effect.gen(function* () {
+      seed(SERVER);
+      postgres.intercepts["docker.getConfig"] = (_body, url, answer) =>
+        url.searchParams.get("containerId") === "dokploy-network"
+          ? answer()
+          : refusal("docker.getConfig", 400, "Bad request");
+      const error = yield* Effect.flip(check());
+      expect(error._tag).not.toBe("Dokploy.ServiceBindingRefused");
+      // The node was read again before the failure was reported.
+      expect(dokploy.sent().filter((call) => call.procedure === "cluster.getNodes")).toHaveLength(
+        2,
+      );
+    }),
+  );
+
+  // What the Docker reads show counts only once the node read after them
+  // agrees: a refusal could otherwise name another machine's service.
+  // Each case scripts the node reads before the closing one: the proof of
+  // absence reads the node twice of its own.
+  const negatives: ReadonlyArray<
+    readonly [string, () => void, ReadonlyArray<ReadonlyArray<string> | undefined>]
+  > = [
+    [
+      "publishes a port",
+      () => {
+        postgres.services.get("db-abc123")!.inspect.Spec.EndpointSpec.Ports = [
+          { Protocol: "tcp", TargetPort: 5432, PublishedPort: 15432, PublishMode: "host" },
+        ];
+      },
+      [[NODE]],
+    ],
+    [
+      "joins another network",
+      () => {
+        postgres.services
+          .get("db-abc123")!
+          .inspect.Spec.TaskTemplate.Networks.push({ Target: "othernetwork" });
+      },
+      [[NODE]],
+    ],
+    ["is shown gone", () => postgres.services.clear(), [[NODE], [NODE], [NODE]]],
+    ["cannot be shown gone", () => postgres.services.clear(), [[NODE], undefined]],
+    [
+      "cannot be read",
+      () => {
+        postgres.intercepts["docker.getConfig"] = () =>
+          refusal("docker.getConfig", 400, "Bad request");
+      },
+      [[NODE]],
+    ],
+  ];
+  for (const [what, change, before] of negatives) {
+    it.effect(
+      `fails on the node change, not on a service that ${what}, when the node changed`,
+      () =>
+        Effect.gen(function* () {
+          seed(SERVER);
+          change();
+          nodeReads(...before, ["node-other"]);
+          const error = yield* Effect.flip(check());
+          expect(error).toMatchObject({
+            _tag: "Dokploy.WorkloadServerUnusable",
+            reason: "node-changed",
+          });
+        }),
+    );
+  }
 
   it.effect("refuses a database whose service on the server publishes a port", () =>
     Effect.gen(function* () {

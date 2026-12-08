@@ -36,7 +36,8 @@ export type ServiceBindingRefusal =
   | "placement"
   | "moved"
   | "password"
-  | "owner";
+  | "owner"
+  | "unverified";
 
 /** A database binding the Service cannot use. Names the env key and a field, never a value. */
 export class ServiceBindingRefused extends Data.TaggedError("Dokploy.ServiceBindingRefused")<{
@@ -55,6 +56,8 @@ export class ServiceBindingRefused extends Data.TaggedError("Dokploy.ServiceBind
       placement:
         "names a database that does not run on the Service's server and Swarm node, on that server's default network only, or is gone. A Service reaches a database by its host name only on its own Swarm",
       owner: "names a database whose ownership label is not the one this stack wrote",
+      unverified:
+        "names a database whose Swarm service or default network Docker did not show for certain, so neither its ports nor its networks could be checked. Run again",
       moved:
         "names a database that is no longer in the environment and organization it was created in. Move it back, or deploy the database first",
       password:
@@ -295,24 +298,36 @@ export const checkBoundDatabases = Effect.fn(function* (
     // The row is what the next deploy writes, not what runs: a deploy that
     // failed after a row change leaves the old service running. On a
     // server, the node read before and after shows the reads in between
-    // came from the Service's own machine.
+    // came from the Service's own machine, so what they show is judged,
+    // failures included, only once the closing read agrees.
     yield* nodeRead;
-    const resolved = yield* DockerApi.resolveService(
-      {
-        applicationId: binding.databaseId,
-        appName: live.appName,
-        workload: binding.engine,
-        neverDeployed: false,
-      },
-      placement,
+    const observed = yield* Effect.exit(
+      Effect.gen(function* () {
+        const resolved = yield* DockerApi.resolveService(
+          {
+            applicationId: binding.databaseId,
+            appName: live.appName,
+            workload: binding.engine,
+            neverDeployed: false,
+          },
+          placement,
+        );
+        if (resolved._tag === "Found" && resolved.service.ports.length === 0) {
+          network ??= yield* DockerApi.defaultNetworkId(placement);
+        }
+        return resolved;
+      }),
     );
-    if (resolved._tag !== "Found") return yield* refuse("placement");
-    if (resolved.service.ports.length > 0) return yield* refuse("published");
-    network ??= yield* DockerApi.defaultNetworkId(placement);
     yield* nodeRead;
+    if (observed._tag === "Failure") return yield* Effect.failCause(observed.cause);
+    const resolved = observed.value;
+    // Absence is concluded only when Docker proves it; a miss it cannot
+    // prove, or a default network it does not show, says nothing either way.
+    if (resolved._tag === "Unverifiable") return yield* refuse("unverified");
+    if (resolved._tag === "Absent") return yield* refuse("placement");
+    if (resolved.service.ports.length > 0) return yield* refuse("published");
+    if (network === undefined) return yield* refuse("unverified");
     const { networks } = resolved.service;
-    if (network === undefined || networks.length !== 1 || networks[0] !== network) {
-      return yield* refuse("placement");
-    }
+    if (networks.length !== 1 || networks[0] !== network) return yield* refuse("placement");
   }
 });
