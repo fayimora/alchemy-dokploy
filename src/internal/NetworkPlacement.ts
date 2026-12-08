@@ -149,6 +149,10 @@ const serviceJoins = (service: Record<string, unknown>): Joins => {
   return { keys: [], known: false };
 };
 
+/** A network's name as the file writes it: `name`, else the legacy `external.name`. */
+const writtenName = (network: Record<string, unknown>): unknown =>
+  network.name ?? (isRecord(network.external) ? network.external.name : undefined);
+
 /**
  * A test for each network the file makes, of whether a name is its name,
  * or `undefined` when one a service may join is not known before the
@@ -162,15 +166,18 @@ const madeNetworks = (
   const made: Array<(name: string) => boolean> = [];
   for (const key of joined) {
     const network = isRecord(declared[key]) ? declared[key] : {};
+    // The name, external or not, is read first: one that interpolates may
+    // name a network the file makes, whatever the flag says.
+    const written = writtenName(network);
+    const own = written === undefined || written === null ? null : literal(written);
+    if (own === undefined) return undefined;
     const external = externalFlag(network.external);
     if (external === undefined) return undefined;
     if (external) continue;
-    if (network.name === undefined || network.name === null) {
+    if (own === null) {
       made.push((name) => name.endsWith(`_${key}`) && isProject(name.slice(0, -key.length - 1)));
       continue;
     }
-    const own = literal(network.name);
-    if (own === undefined) return undefined;
     made.push((name) => name === own);
   }
   return made;
@@ -193,9 +200,11 @@ const madeNetworks = (
  * drops the others (`compose-go` `types/project.go`
  * `WithoutUnnecessaryResources`), and none that is external. It names one
  * by its `name`, else `<project>_<key>`, where the project is the
- * Compose's `appName`, a name `isProject` accepts. When a network a service may join is not known,
- * by its name, its `external` or the service's networks, no mode is
- * checked: any of them may be the name of a network the file makes.
+ * Compose's `appName`, a name `isProject` accepts. When a network a
+ * service may join is not known, by its name, its `external` or the
+ * service's networks, no mode is checked: any of them may be the name of
+ * a network the file makes. That holds for the name of an external one
+ * too, modern or legacy, since its value is not known before the deploy.
  */
 export const networkReferences = (
   model: ComposeModel,
@@ -218,8 +227,7 @@ export const networkReferences = (
     if (!joined.has(key) || !isRecord(network) || externalFlag(network.external) !== true) {
       continue;
     }
-    const legacy = isRecord(network.external) ? network.external.name : undefined;
-    add(network.name ?? legacy ?? key);
+    add(writtenName(network) ?? key);
   }
   if (joins.some((join) => !join.known)) return [...references.values()];
   const made = madeNetworks(joined, declared, isProject);

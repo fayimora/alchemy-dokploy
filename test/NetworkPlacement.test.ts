@@ -389,6 +389,36 @@ describe("A Compose's network modes and interpolated names", () => {
     );
   }
 
+  const unknownExternal: ReadonlyArray<readonly [string, string]> = [
+    ["name", '  lan: { external: true, name: "${EXT_NAME}" }'],
+    ["legacy name", '  lan: { external: { name: "${EXT_NAME}" } }'],
+  ];
+  for (const [what, declaration] of unknownExternal) {
+    test.provider(
+      `deploys any mode while a joined external network's ${what} interpolates`,
+      (stack: ScratchStack) =>
+        Effect.gen(function* () {
+          reset();
+          lacking(null);
+          network(SERVER);
+          dockerOf(null).add("local-lan");
+          const composeFile =
+            withMode(NAME) +
+            [
+              "  producer:",
+              "    image: traefik/whoami:v1.11",
+              "    networks: [lan]",
+              "networks:",
+              declaration,
+              "",
+            ].join("\n");
+          yield* stack.deploy(declare({ composeFile, env: { EXT_NAME: "local-lan" } }));
+          expect(fake.writes()).toContain("compose.deploy");
+          yield* stack.destroy();
+        }),
+    );
+  }
+
   test.provider("refuses a mode while another service's mode is empty", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
