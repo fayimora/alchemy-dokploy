@@ -1,13 +1,26 @@
-import { createHash } from "node:crypto";
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Data, Effect, Redacted, Schema, SchemaGetter } from "effect";
-import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
+import { Data, Effect, Redacted, Schema } from "effect";
+import {
+  certificateDataSha256,
+  chainDigestOf,
+  chainSha256Of,
+} from "../internal/CertificateChain.ts";
+import {
+  mutation,
+  queryNarrowed,
+  whenBadRequest,
+  whenNotFound,
+  type ErrorRule,
+} from "./operation.ts";
+
+export { certificateDataSha256 };
 
 // `certificates.create`, `one`, `all` and `update` answer the row with its
 // private key in plain text; Dokploy stores it as sent
 // (`deps-a/certificate/certificates.one.json`). No schema here names it, so
-// it is dropped while decoding. The certificate chain is public, but only
-// its SHA-256 is kept, to compare with what was sent.
+// it is dropped while decoding. The certificate chain is public, but a row
+// made outside this provider may hold a private key there too, so the
+// chain is reduced to its digests inside the read's span.
 
 /** No certificate with this id exists in the caller's organization. */
 export class CertificateNotFound extends Data.TaggedError("Dokploy.CertificateNotFound")<{
@@ -35,10 +48,6 @@ export class CertificateInputRefused extends Data.TaggedError("Dokploy.Certifica
 const missing = (certificateId: string) =>
   whenNotFound(/^Certificate not found$/, () => new CertificateNotFound({ certificateId }));
 
-/** The hex SHA-256 of the text Dokploy stores as `certificateData`. */
-export const certificateDataSha256 = (certificateData: string): string =>
-  createHash("sha256").update(certificateData).digest("hex");
-
 const CertificateFields = {
   certificateId: Schema.String,
   name: Schema.String,
@@ -48,34 +57,42 @@ const CertificateFields = {
   serverId: Schema.NullOr(Schema.String),
 };
 
+const AnsweredRow = Schema.Struct({ ...CertificateFields, certificateData: Schema.String });
+
 /**
  * A certificate row without its private key, with the chain only as its
- * SHA-256. Fixtures: `certificates.create.json`, `certificates.one.json`,
+ * digests. Fixtures: `certificates.create.json`, `certificates.one.json`,
  * `certificates.all.json`, `certificates.update.new-pair.json`.
  */
-export const CertificateRow = Schema.Struct({
-  ...CertificateFields,
-  certificateData: Schema.String,
-}).pipe(
-  Schema.decodeTo(
-    Schema.Struct({
-      ...CertificateFields,
-      /** See {@link certificateDataSha256}. */
-      certificateDataSha256: Schema.String,
-    }),
-    {
-      decode: SchemaGetter.transform(({ certificateData, ...row }) => ({
-        ...row,
-        certificateDataSha256: certificateDataSha256(certificateData),
-      })),
-      encode: SchemaGetter.transform(({ certificateDataSha256: _, ...row }) => ({
-        ...row,
-        certificateData: "",
-      })),
-    },
-  ),
-);
-export type CertificateRow = typeof CertificateRow.Type;
+export interface CertificateRow {
+  readonly certificateId: string;
+  readonly name: string;
+  /** The folder under Traefik's `dynamic/certificates/` that holds the files. */
+  readonly certificatePath: string;
+  readonly autoRenew: boolean | null;
+  readonly serverId: string | null;
+  /**
+   * The SHA-256 of the chain, or `unknown` when it holds anything but
+   * certificates that parse (`chainSha256Of` in `CertificateChain.ts`).
+   */
+  readonly certificateDataSha256: string;
+  /** The SHA-256 of whatever the row holds, for comparison only (`chainDigestOf`). */
+  readonly chainDigest: Redacted.Redacted<string>;
+}
+
+const rowOf = ({ certificateData, ...row }: typeof AnsweredRow.Type): CertificateRow => ({
+  ...row,
+  certificateDataSha256: chainSha256Of(certificateData),
+  chainDigest: chainDigestOf(certificateData),
+});
+
+/**
+ * Decode a row inside the operation's span, which then ends with it in
+ * `Redacted`, so no span ends with a digest of what a row made outside
+ * this provider holds.
+ */
+const row = <Rules extends ReadonlyArray<ErrorRule<any>>>(operation: string, ...rules: Rules) =>
+  queryNarrowed(operation, AnsweredRow, (answered) => Effect.succeed(rowOf(answered)), ...rules);
 
 /**
  * Store a certificate and write its files, on the Dokploy host or, with
@@ -96,9 +113,9 @@ export const create = (input: {
   Dokploy.certificates
     .createCertificate({ ...input, privateKey: Redacted.value(input.privateKey), autoRenew: false })
     .pipe(
-      mutation(
+      Dokploy.Retry.none,
+      row(
         "certificates.create",
-        CertificateRow,
         whenBadRequest(/^Input validation failed$/, () => new CertificateInputRefused()),
       ),
     );
@@ -106,13 +123,17 @@ export const create = (input: {
 export const one = (certificateId: string) =>
   Dokploy.certificates
     .getCertificate({ certificateId })
-    .pipe(query("certificates.one", CertificateRow, missing(certificateId)));
+    .pipe(row("certificates.one", missing(certificateId)));
 
 /** Every certificate of the caller's organization. */
 export const all = () =>
   Dokploy.certificates
     .listCertificates({})
-    .pipe(query("certificates.all", Schema.Array(CertificateRow)));
+    .pipe(
+      queryNarrowed("certificates.all", Schema.Array(AnsweredRow), (rows) =>
+        Effect.succeed(rows.map(rowOf)),
+      ),
+    );
 
 /**
  * Write the name and the pair. Dokploy rewrites the files only when the
@@ -127,7 +148,7 @@ export const update = (input: {
 }) =>
   Dokploy.certificates
     .updateCertificate({ ...input, privateKey: Redacted.value(input.privateKey) })
-    .pipe(mutation("certificates.update", CertificateRow, missing(input.certificateId)));
+    .pipe(Dokploy.Retry.none, row("certificates.update", missing(input.certificateId)));
 
 /** Delete the files, then the row. Answers `true` (`certificates.remove.json`). Sent once. */
 export const remove = (certificateId: string) =>

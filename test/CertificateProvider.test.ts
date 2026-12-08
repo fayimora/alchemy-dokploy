@@ -18,7 +18,7 @@ import {
   type CertificateProps,
 } from "../src/Certificate.ts";
 import { Domain, DomainProvider } from "../src/Domain.ts";
-import { covers } from "../src/internal/CertificateChain.ts";
+import { covers, served } from "../src/internal/CertificateChain.ts";
 import { Target } from "../src/internal/Target.ts";
 import { workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
@@ -151,6 +151,8 @@ const pairOf = (pair: SelfSigned, chain = pair.certificate): CertificateProps =>
 });
 
 const declare = (pair: CertificateProps = pairOf(first)) => Certificate("Tls", pair);
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** A line of a private key's PEM body: it must appear nowhere but in requests. */
 const keyLine = (pair: SelfSigned) => pair.privateKey.split("\n")[1]!;
@@ -2349,24 +2351,45 @@ describe("Certificate secrets", () => {
   );
 
   test.provider(
-    "ends no inventory read with a row's chain text, though another row holds a key there",
+    "ends no row read with a row's chain text or a digest of it, though another row holds a key there",
     (stack) =>
       Effect.gen(function* () {
         reset();
         yield* stack.deploy(declare());
-        // A row made in the dashboard with the key pasted after the chain.
-        fake.addCertificate("pasted", {
-          certificateData: elsewhere.certificate + elsewhere.privateKey,
+        // A row made in the dashboard with the key pasted after the chain,
+        // and one with the key and the chain swapped.
+        const pasted = elsewhere.certificate + elsewhere.privateKey;
+        fake.addCertificate("pasted", { certificateData: pasted });
+        fake.addCertificate("swapped", {
+          certificateData: second.privateKey,
+          privateKey: second.certificate,
         });
         const traced = recordingTracer();
+        yield* Effect.all([
+          CertificateApi.one("pasted"),
+          CertificateApi.one("swapped"),
+          CertificateApi.all(),
+          served(),
+        ]).pipe(Effect.provide(fake.layer), Effect.withTracer(traced.tracer));
         yield* stack.destroy().pipe(Effect.withTracer(traced.tracer));
-        const reads = traced.spans.filter((span) => span.name === "Dokploy.certificates.all");
-        expect(reads.length).toBeGreaterThan(0);
+        const reads = traced.spans.filter((span) =>
+          /^Dokploy\.certificates\.(one|all)$/.test(span.name),
+        );
+        expect(new Set(reads.map((span) => span.name))).toEqual(
+          new Set(["Dokploy.certificates.one", "Dokploy.certificates.all"]),
+        );
         for (const span of reads) {
           const text = exportedWithValue(span);
-          expect(text).not.toContain(keyLine(elsewhere));
-          expect(text).not.toContain(elsewhere.certificate.split("\n")[1]!);
-          expect(text).not.toContain(first.certificate.split("\n")[1]!);
+          for (const marker of [
+            keyLine(elsewhere),
+            keyLine(second),
+            elsewhere.certificate.split("\n")[1]!,
+            first.certificate.split("\n")[1]!,
+            sha256(pasted),
+            sha256(second.privateKey),
+          ]) {
+            expect(text).not.toContain(marker);
+          }
         }
       }),
   );

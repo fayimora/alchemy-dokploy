@@ -3,6 +3,7 @@ import { Effect, Redacted } from "effect";
 import * as CertificateApi from "../src/api/certificate.ts";
 import { CERT_CANARY, CHAIN, fakeCertificate } from "./fakeCertificate.ts";
 import { failAgainst, fixtureReply } from "./fakeDokploy.ts";
+import { selfSigned } from "./live/tls.ts";
 import { secretTrail } from "./secretTrail.ts";
 
 // Against the fake of `fakeCertificate.ts`, which answers as the probes of
@@ -14,6 +15,7 @@ const run = <A, E>(call: Effect.Effect<A, E, any>) =>
 const fixture = (name: string) => fixtureReply(`deps-a/certificate/${name}`);
 
 const SHA = CertificateApi.certificateDataSha256(CHAIN);
+const real = selfSigned(["api.alchemy-test.invalid"]);
 
 const pair = {
   name: "alchemy-test-cert",
@@ -28,9 +30,10 @@ describe("certificates", () => {
     () =>
       Effect.gen(function* () {
         fake.reset();
-        const row = yield* run(CertificateApi.create(pair));
+        const sent = { ...pair, certificateData: real.certificate };
+        const row = yield* run(CertificateApi.create(sent));
         expect(fake.bodies("certificates.create")).toEqual([
-          { ...pair, privateKey: Redacted.value(pair.privateKey), autoRenew: false },
+          { ...sent, privateKey: Redacted.value(pair.privateKey), autoRenew: false },
         ]);
         expect(row).toEqual({
           certificateId: "cert1",
@@ -38,8 +41,28 @@ describe("certificates", () => {
           certificatePath: "certificate-cert1",
           autoRenew: false,
           serverId: null,
-          certificateDataSha256: SHA,
+          certificateDataSha256: CertificateApi.certificateDataSha256(real.certificate),
+          chainDigest: expect.anything(),
         });
+        expect(Redacted.value(row.chainDigest)).toBe(row.certificateDataSha256);
+      }),
+  );
+
+  it.effect(
+    "keeps no digest but one for comparing of a chain that holds anything but certificates that parse",
+    () =>
+      Effect.gen(function* () {
+        fake.reset();
+        const texts = [CHAIN, real.certificate + real.privateKey, real.privateKey, ""];
+        for (const [index, certificateData] of texts.entries()) {
+          fake.addCertificate(`c${index}`, { certificateData });
+        }
+        const rows = yield* run(CertificateApi.all());
+        expect(rows.map((row) => row.certificateDataSha256)).toEqual(texts.map(() => "unknown"));
+        expect(rows.map((row) => Redacted.value(row.chainDigest))).toEqual(
+          texts.map(CertificateApi.certificateDataSha256),
+        );
+        expect(JSON.stringify(rows)).not.toContain(SHA);
       }),
   );
 
@@ -55,7 +78,7 @@ describe("certificates", () => {
       fake.addCertificate("c1");
       const one = yield* run(CertificateApi.one("c1"));
       const all = yield* run(CertificateApi.all());
-      expect(one.certificateDataSha256).toBe(SHA);
+      expect(Redacted.value(one.chainDigest)).toBe(SHA);
       expect(all).toEqual([one]);
       expect(JSON.stringify([one, all])).not.toContain(CERT_CANARY);
     }),
@@ -65,7 +88,7 @@ describe("certificates", () => {
     Effect.gen(function* () {
       fake.reset();
       fake.addCertificate("c1");
-      const next = `${CHAIN}renewed`;
+      const next = real.certificate;
       const row = yield* run(
         CertificateApi.update({
           certificateId: "c1",

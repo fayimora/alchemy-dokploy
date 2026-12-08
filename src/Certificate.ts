@@ -16,7 +16,9 @@ import {
   leafOf,
   onlyCertificates,
   parseChain,
+  sameDigest,
   served,
+  UNKNOWN_CHAIN_SHA256,
   type Leaf,
   type ServedRow,
 } from "./internal/CertificateChain.ts";
@@ -65,7 +67,12 @@ export interface CertificateAttributes {
   notAfter: string;
   /** SHA-256 of the leaf's DER, in lowercase hex. */
   fingerprint: string;
-  /** SHA-256 of the whole chain as sent. */
+  /**
+   * SHA-256 of the whole chain as sent. Drift detection reads the chain
+   * Dokploy holds, and reports `unknown` for one that holds anything but
+   * certificates that parse, such as a private key: no digest of it is
+   * kept.
+   */
   chainSha256: string;
   /**
    * Changes whenever a write changes the chain Dokploy holds. Pass it to
@@ -747,7 +754,7 @@ const reread = Effect.fn(function* (seen: {
   readonly name: string;
   readonly certificatePath: string;
   readonly serverId: string | null;
-  readonly certificateDataSha256: string;
+  readonly chainDigest: Redacted.Redacted<string>;
 }) {
   const { certificateId } = seen;
   const again = yield* findCertificate(certificateId);
@@ -758,7 +765,7 @@ const reread = Effect.fn(function* (seen: {
   yield* refuseElsewhere(again, seen.serverId);
   const fields = [
     ...(again.certificatePath === seen.certificatePath ? [] : ["certificatePath"]),
-    ...(again.certificateDataSha256 === seen.certificateDataSha256 ? [] : ["certificateData"]),
+    ...(sameDigest(again.chainDigest, seen.chainDigest) ? [] : ["certificateData"]),
   ];
   if (fields.length > 0) return yield* new CertificateChangedDuringCheck({ certificateId, fields });
 });
@@ -880,12 +887,12 @@ const verifyChainFile = Effect.fn(function* (
 const filesHold = (
   serverId: string,
   nodeId: string | undefined,
-  row: { readonly certificatePath: string; readonly certificateDataSha256: string },
+  row: { readonly certificatePath: string; readonly chainDigest: Redacted.Redacted<string> },
   options: { readonly strict: boolean },
 ) => {
   const check = Effect.gen(function* () {
     const placement = yield* serverPlacement(serverId, nodeId);
-    return (yield* chainFileSha256(placement, row.certificatePath)) === row.certificateDataSha256;
+    return sameDigest(row.chainDigest, yield* chainFileSha256(placement, row.certificatePath));
   });
   return options.strict ? check : check.pipe(Effect.orElseSucceed(() => false));
 };
@@ -915,7 +922,12 @@ const unapplied = (
 ) => {
   const fields: Array<string> = [];
   if (row.name !== name) fields.push("name");
-  if (row.certificateDataSha256 !== chainSha256) fields.push("certificateData");
+  if (
+    row.certificateDataSha256 === UNKNOWN_CHAIN_SHA256 ||
+    row.certificateDataSha256 !== chainSha256
+  ) {
+    fields.push("certificateData");
+  }
   if (row.serverId !== serverId) fields.push("serverId");
   return fields;
 };
@@ -1106,7 +1118,7 @@ const checkCoverage = Effect.fn(function* (
     const unknown = new CertificateCoverageUnknown({ certificateId, action, reason: "files" });
     if (disk._tag === "unknown") return yield* unknown;
     if (writing === undefined) {
-      if (disk.sha256 !== ownRow.certificateDataSha256) return yield* unknown;
+      if (!sameDigest(ownRow.chainDigest, disk.sha256)) return yield* unknown;
     } else {
       // The write leaves a file that already holds its chain as it is.
       if (disk.sha256 === writing) return;
@@ -1165,7 +1177,7 @@ const checkCoverage = Effect.fn(function* (
         DockerApi.onServer(row.serverId, placement.nodeId) as ServerPlacement,
         row.certificatePath,
       );
-      const held = found === row.certificateDataSha256;
+      const held = sameDigest(row.chainDigest, found);
       verified.set(row.certificateId, held);
       return held;
     });
