@@ -2228,19 +2228,21 @@ describe("Backup actions", () => {
     );
   }
 
-  test.provider("reports a run row that did not finish done as unconfirmed", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      const backup = yield* deployed(stack, { schedule: quiet() });
-      once("backup.manualBackupPostgres", (body, url, real) => {
-        fake.backupState.runOutcome = "error";
-        real();
-        fake.backupState.runOutcome = "done";
-        return { status: 200, body: true };
-      });
-      const error = yield* Effect.flip(act(runBackup(backup)));
-      expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed" });
-    }),
+  test.provider(
+    "fails a run Dokploy answered true whose one new row ended in error, with that row, while a tick could fall",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* deployed(stack, { schedule: "* * * * *" });
+        once("backup.manualBackupPostgres", (_body, _url, real) => {
+          fake.backupState.runOutcome = "error";
+          real();
+          fake.backupState.runOutcome = "done";
+          return { status: 200, body: true };
+        });
+        const error = yield* Effect.flip(act(runBackup(backup)));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupRunFailed", deploymentId: "run1" });
+      }),
   );
 
   /**
@@ -2332,25 +2334,60 @@ describe("Backup actions", () => {
       }),
   );
 
-  for (const [outcome, answer] of [
-    ["done", "true"],
-    ["error", "a refusal"],
-  ] as const) {
-    test.provider(
-      `never ties an answered run's one new row to it while a tick could have made it, after ${answer}`,
-      (stack) =>
-        Effect.gen(function* () {
-          reset();
-          // A daily schedule has a run in any window in some time zone.
-          const backup = yield* deployed(stack, { schedule: "0 3 * * *" });
-          fake.backupState.runOutcome = outcome;
-          const error = yield* advance(Effect.flip(act(runBackup(backup))));
-          expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed" });
-          expect(fake.runs.get("bk1")?.map((run) => run.status)).toEqual([outcome]);
-          expect(manualRuns()).toBe(1);
-        }),
-    );
-  }
+  test.provider(
+    "never ties a refused run's one new row to it while a tick could have made it",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        // A daily schedule has a run in any window in some time zone.
+        const backup = yield* deployed(stack, { schedule: "0 3 * * *" });
+        fake.backupState.runOutcome = "error";
+        const error = yield* advance(Effect.flip(act(runBackup(backup))));
+        expect(error).toMatchObject({ _tag: "Dokploy.BackupRunUnconfirmed" });
+        expect(fake.runs.get("bk1")?.map((run) => run.status)).toEqual(["error"]);
+        expect(manualRuns()).toBe(1);
+      }),
+  );
+
+  test.provider(
+    "takes the one new row of a run Dokploy answered true, while a tick could have made a row",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        // Dokploy inserts the run's row before it answers true, so a
+        // scheduled run in the window would show as a second new row.
+        const backup = yield* deployed(stack, { schedule: "0 3 * * *" });
+        const run = yield* advance(act(runBackup(backup)));
+        expect(run).toEqual({ deploymentId: "run1", finishedAt: expect.any(Number) });
+        expect(manualRuns()).toBe(1);
+      }),
+  );
+
+  test.provider(
+    "reports a run Dokploy answered true with a scheduled run's row beside its own as unconfirmed",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* deployed(stack, { schedule: "* * * * *" });
+        once("backup.manualBackupPostgres", (_body, _url, real) => {
+          const answer = real();
+          fake.runs.set("bk1", [
+            {
+              deploymentId: "cron-done",
+              status: "done",
+              createdAt: "2026-12-01T06:01:00.000Z",
+              finishedAt: "2026-12-01T06:01:00.000Z",
+            } as never,
+            ...(fake.runs.get("bk1") ?? []),
+          ]);
+          return answer;
+        });
+        expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.BackupRunUnconfirmed",
+        });
+        expect(manualRuns()).toBe(1);
+      }),
+  );
 
   test.provider(
     "counts a tick up to when an answered run's row is read, not when the run was sent",

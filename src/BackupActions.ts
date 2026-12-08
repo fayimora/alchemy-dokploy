@@ -219,13 +219,20 @@ const followRun = Effect.fn(function* <E, R>(
  * `services/deployment.ts:368-446`, `utils/backups/postgres.ts:19-83`,
  * `utils/backups/utils.ts:16-54`, Dokploy v0.31.4).
  *
- * Dokploy returns no run id, so a row is the run's only when it is the one
- * new row and no tick of the job could have made it: the job is off, or
- * its schedule, as the read right before the send shows it and as an
- * earlier read showed it, has no run from a minute before the rows were
- * first read to when the row was seen, under any offset from UTC, since
- * the panel's time zone is not shown ({@link runsBetween}). A job that
- * runs daily or more often always has one.
+ * Dokploy returns no run id. After `true` the one new row is the run's:
+ * the route inserts it before it answers, and the pruning of each new run
+ * removes only the oldest rows beyond ten (`removeLastTenDeployments`,
+ * `services/deployment.ts:697-760`), so a scheduled run in the meantime
+ * shows as a second new row. Any other answer can come before the run
+ * inserts a row, so there a row is the run's only when it is the one new
+ * row and no tick of the job could have made it: the job is off, or its
+ * schedule, as the read right before the send shows it and as an earlier
+ * read showed it, has no run from a minute before the rows were first
+ * read to when the row was seen, under any offset from UTC, since the
+ * panel's time zone is not shown ({@link runsBetween}). A job that runs
+ * daily or more often always has one. So a manual run of an enabled job
+ * is confirmed when Dokploy answers `true`; a 400 or a lost request while
+ * a tick could fall is unconfirmed.
  *
  * Dokploy answers once the run is over, in one of these forms:
  * - `true`, once the dump, the upload, the retention and the audit are
@@ -241,7 +248,8 @@ const followRun = Effect.fn(function* <E, R>(
  *
  * After `true` or a 400 the rows are read once, in one request with no
  * retry; nothing waits for a later run to stand in for a missing row.
- * `true` with the one new row, `done` and the run's, succeeds. A 400 with
+ * `true` with one new row succeeds when the row is `done`, and fails with
+ * `BackupRunFailed` and its `deploymentId` when it is `error`. A 400 with
  * no new row is a refusal before the run left one: `BackupRunFailed`
  * with no `deploymentId`. A 400 with the one new row, `error` and the
  * run's, as when the server cannot reach the destination, is
@@ -258,7 +266,7 @@ const followRun = Effect.fn(function* <E, R>(
  *
  * Without a run id, two cases stay open. A manual run's own row deleted
  * from the dashboard while a scheduled run lands in the same window can be
- * mistaken for it. Another manual run of the same backup started at the
+ * mistaken for it, whatever Dokploy answered. Another manual run of the same backup started at the
  * same time is a concurrent operator action whose row this cannot tell
  * from its own. For a certain result, run it on a disabled job, or check
  * the backup's run history.
@@ -327,12 +335,17 @@ const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => vo
     // A refusal that left no row came before the run inserted one.
     if (refused !== undefined && rows?.length === 0) return yield* refused;
     const [run] = rows ?? [];
-    if (rows?.length !== 1 || run === undefined || scheduled(seenAt)) return yield* unconfirmed;
-    if (refused !== undefined) {
-      if (run.status !== "error") return yield* unconfirmed;
+    if (rows?.length !== 1 || run === undefined) return yield* unconfirmed;
+    // `true` comes only after the run inserted its row, and Dokploy prunes
+    // only the oldest rows, so the run's row is new: when it is the only new
+    // row, it is the run's, and a scheduled run would have added another.
+    // A 400 can come before the run inserts a row, so a scheduled run's row
+    // may stand alone in its place.
+    if (refused !== undefined && scheduled(seenAt)) return yield* unconfirmed;
+    if (run.status === "error") {
       return yield* new BackupRunFailed({ backupId, deploymentId: run.deploymentId });
     }
-    if (run.status !== "done") return yield* unconfirmed;
+    if (refused !== undefined || run.status !== "done") return yield* unconfirmed;
     return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies BackupRun;
   }
   // The request failed, and the run may go on. A row seen while a tick of
