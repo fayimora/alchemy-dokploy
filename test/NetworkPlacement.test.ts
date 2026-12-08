@@ -365,6 +365,30 @@ describe("A Compose on the Dokploy server and the server list", () => {
 });
 
 describe("A Compose's network modes and interpolated names", () => {
+  const unused: ReadonlyArray<readonly [string, string]> = [
+    ["literal", PLAIN + `networks:\n  spare: { external: true, name: ${NAME} }\n`],
+    [
+      "beside a service whose networks interpolate",
+      file(NAME)
+        .replace("networks: [shared]", 'networks: ["${KEY}"]')
+        .replace("  shared:", "  internal: {}\n  shared:"),
+    ],
+  ];
+  for (const [what, composeFile] of unused) {
+    test.provider(
+      `deploys an external network no service is shown to join, ${what}`,
+      (stack: ScratchStack) =>
+        Effect.gen(function* () {
+          reset();
+          lacking(null);
+          network(SERVER);
+          yield* stack.deploy(declare({ composeFile, env: { KEY: "internal" } }));
+          expect(fake.writes()).toContain("compose.deploy");
+          yield* stack.destroy();
+        }),
+    );
+  }
+
   test.provider("refuses a mode while another service's mode is empty", (stack: ScratchStack) =>
     Effect.gen(function* () {
       reset();
@@ -713,6 +737,10 @@ describe("networkReferences", () => {
           "services:",
           "  web:",
           "    image: traefik/whoami:v1.11",
+          "    networks: [named, bykey, legacy, escaped, dokploy]",
+          "  api:",
+          "    image: traefik/whoami:v1.11",
+          '    networks: ["${NET}", own]',
           "  box:",
           "    image: traefik/whoami:v1.11",
           "    network_mode: alchemy-test-mode",
@@ -739,16 +767,57 @@ describe("networkReferences", () => {
           "  dokploy:",
           "    external: true",
           "    name: dokploy-network",
+          "  unused:",
+          "    external: true",
+          "    name: alchemy-test-unused",
           "",
         ].join("\n"),
       );
+      // `api`'s networks interpolate, so the file shows no service joins
+      // `interpolated` or `unused`, and `box`'s mode may name a network it makes.
       expect(networkReferences(model, isProject)).toEqual([
         { name: "alchemy-test-named", written: "alchemy-test-named" },
         { name: "bykey", written: "bykey" },
         { name: "alchemy-test-legacy", written: "alchemy-test-legacy" },
         { name: "alchemy-test-${NETWORK}-x", written: "alchemy-test-$${NETWORK}-x" },
-        { name: "alchemy-test-mode", written: "alchemy-test-mode" },
       ]);
+    }),
+  );
+
+  it.effect("checks only the external networks a service is shown to join", () =>
+    Effect.gen(function* () {
+      const names = (lines: ReadonlyArray<string>) =>
+        Effect.map(
+          parseComposeFile(
+            [
+              "services:",
+              "  web:",
+              "    image: traefik/whoami:v1.11",
+              ...lines,
+              "networks:",
+              "  default:",
+              "    external: true",
+              "    name: alchemy-test-default",
+              "  lan:",
+              "    external: true",
+              "    name: alchemy-test-lan",
+              "  spare:",
+              "    external: true",
+              "    name: alchemy-test-spare",
+              "",
+            ].join("\n"),
+          ),
+          (model) => networkReferences(model, isProject).map((reference) => reference.name),
+        );
+      expect(yield* names([])).toEqual(["alchemy-test-default"]);
+      expect(yield* names(["    networks: [lan]"])).toEqual(["alchemy-test-lan"]);
+      expect(yield* names(["    networks:", "      lan: { aliases: [web] }"])).toEqual([
+        "alchemy-test-lan",
+      ]);
+      expect(yield* names(['    networks: [lan, "${KEY}"]'])).toEqual(["alchemy-test-lan"]);
+      expect(yield* names(['    networks: ["${KEY}"]'])).toEqual([]);
+      expect(yield* names(["    network_mode: host"])).toEqual([]);
+      expect(yield* names(["    network_mode: ${MODE}", "    networks: [lan]"])).toEqual([]);
     }),
   );
 

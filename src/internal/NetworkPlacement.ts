@@ -113,34 +113,40 @@ const externalFlag = (value: unknown): boolean | undefined => {
   return undefined;
 };
 
+/** The networks a service joins, as far as the file shows them. */
+interface Joins {
+  /** The keys of the top-level networks the service is shown to join. */
+  readonly keys: ReadonlyArray<string>;
+  /** Whether those are all the networks it may join. */
+  readonly known: boolean;
+}
+
 /**
- * The keys of the top-level networks a service joins, or `undefined` when
- * that is not known before the deploy. One with no `network_mode` and no
- * networks, or an empty list of them, joins `default` (`compose-go`
- * `loader/normalize.go` `normalizeNetworks`), and one with a mode joins
- * none. An empty `network_mode: ""` is no mode. A mode or a list entry
- * that interpolates, or a mapping value with a string at any depth that
- * does, may change which networks the service joins, so they are not known.
+ * The networks a service joins. One with no `network_mode` and no
+ * networks, or an empty list or mapping of them, joins `default`
+ * (`compose-go` `loader/normalize.go` `normalizeNetworks`), and one with
+ * a mode joins none. An empty `network_mode: ""` is no mode. A literal
+ * list entry or a mapping key is a network the service joins. A mode or a
+ * list entry that interpolates, or a mapping value with a string at any
+ * depth that does, may change which networks the service joins, so they
+ * are not all known, and a mode that interpolates shows none joined.
  */
-const joinedKeys = (service: Record<string, unknown>): ReadonlyArray<string> | undefined => {
+const serviceJoins = (service: Record<string, unknown>): Joins => {
   const mode = "network_mode" in service ? literal(service.network_mode) : "";
-  if (mode === undefined) return undefined;
-  if (mode !== "") return [];
+  if (mode === undefined) return { keys: [], known: false };
+  if (mode !== "") return { keys: [], known: true };
   const { networks } = service;
-  let keys: ReadonlyArray<string | undefined>;
-  if (networks === undefined || networks === null) {
-    keys = [];
-  } else if (Array.isArray(networks)) {
-    keys = networks.map(literal);
-  } else if (isRecord(networks)) {
-    if (interpolates(networks)) return undefined;
-    keys = Object.keys(networks);
-  } else {
-    return undefined;
+  if (networks === undefined || networks === null) return { keys: ["default"], known: true };
+  if (Array.isArray(networks)) {
+    const keys = networks.map(literal).filter((key): key is string => key !== undefined);
+    const known = keys.length === networks.length;
+    return { keys: known && keys.length === 0 ? ["default"] : keys, known };
   }
-  const known = keys.filter((key): key is string => key !== undefined);
-  if (known.length < keys.length) return undefined;
-  return known.length === 0 ? ["default"] : known;
+  if (isRecord(networks)) {
+    const keys = Object.keys(networks);
+    return { keys: keys.length === 0 ? ["default"] : keys, known: !interpolates(networks) };
+  }
+  return { keys: [], known: false };
 };
 
 /**
@@ -149,16 +155,10 @@ const joinedKeys = (service: Record<string, unknown>): ReadonlyArray<string> | u
  * deploy (see {@link networkReferences}).
  */
 const madeNetworks = (
-  services: ReadonlyArray<Record<string, unknown>>,
+  joined: ReadonlySet<string>,
   declared: Record<string, unknown>,
   isProject: (name: string) => boolean,
 ): ReadonlyArray<(name: string) => boolean> | undefined => {
-  const joined = new Set<string>();
-  for (const service of services) {
-    const keys = joinedKeys(service);
-    if (keys === undefined) return undefined;
-    for (const key of keys) joined.add(key);
-  }
   const made: Array<(name: string) => boolean> = [];
   for (const key of joined) {
     const network = isRecord(declared[key]) ? declared[key] : {};
@@ -178,12 +178,14 @@ const madeNetworks = (
 
 /**
  * The Docker networks the file joins that it does not make: the external
- * networks it declares at its top level (`name`, else the legacy
- * `external.name`, else the key), and each service's `network_mode` that
- * names a network the file does not make. A name or flag the file
- * interpolates is not known before the deploy, so it is left out: only a
- * literal name is checked. So are the networks every server has and the
- * modes `service:` and `container:`.
+ * networks at its top level that a service is shown to join (`name`, else
+ * the legacy `external.name`, else the key), and each service's
+ * `network_mode` that names a network the file does not make. A name or
+ * flag the file interpolates is not known before the deploy, so it is left
+ * out: only a literal name is checked. So are the networks every server
+ * has and the modes `service:` and `container:`. An external network no
+ * service is shown to join is not checked: Compose drops one no service
+ * joins, and a service's networks that interpolate show it joins none.
  *
  * Compose makes the file's own networks before its containers, so a mode
  * that names one needs no network beforehand. It makes only the networks a
@@ -204,6 +206,8 @@ export const networkReferences = (
     ? Object.values(document.services).filter(isRecord)
     : [];
   const declared = isRecord(document.networks) ? document.networks : {};
+  const joins = services.map(serviceJoins);
+  const joined = new Set(joins.flatMap((join) => join.keys));
   const references = new Map<string, NetworkReference>();
   const add = (written: unknown) => {
     const name = literal(written);
@@ -211,11 +215,14 @@ export const networkReferences = (
     references.set(name, { name, written: written as string });
   };
   for (const [key, network] of Object.entries(declared)) {
-    if (!isRecord(network) || externalFlag(network.external) !== true) continue;
+    if (!joined.has(key) || !isRecord(network) || externalFlag(network.external) !== true) {
+      continue;
+    }
     const legacy = isRecord(network.external) ? network.external.name : undefined;
     add(network.name ?? legacy ?? key);
   }
-  const made = madeNetworks(services, declared, isProject);
+  if (joins.some((join) => !join.known)) return [...references.values()];
+  const made = madeNetworks(joined, declared, isProject);
   if (made === undefined) return [...references.values()];
   for (const service of services) {
     const mode = literal(service.network_mode);
