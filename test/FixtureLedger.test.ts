@@ -1899,6 +1899,34 @@ describe("the images of a fixture ledger", () => {
     }),
   );
 
+  it.effect("reads once more, sending nothing, after the last remove it may send fails", () =>
+    Effect.gen(function* () {
+      const images = [{ Repository: APP_NAME, Tag: "latest", ID: RECORDED }, TRAEFIK_IMAGE];
+      // The last allowed remove takes effect, but its answer is lost.
+      const lost = recordedRollout(images);
+      lost.fake.state.refusedImageRemoves = 30;
+      lost.fake.state.lostImageRemoves = 1;
+      expect(yield* advancing(run(lost.fake, cleanLedgerFor(lost.path, target, remote)))).toBe(1);
+      expect(lost.fake.count("dockerImage.removeImage")).toBe(31);
+      expect(lost.fake.state.serverImages.get(SERVER)).toEqual([TRAEFIK_IMAGE]);
+      expect(readdirSync(lost.dir)).toEqual([]);
+      // Every allowed remove is refused: the read after the last shows the tag.
+      const refused = recordedRollout(images);
+      refused.fake.state.refusedImageRemoves = 31;
+      const error = yield* Effect.flip(
+        advancing(run(refused.fake, cleanLedgerFor(refused.path, target, remote))),
+      );
+      expect(error).toMatchObject({ _tag: "LedgerCleanupFailed" });
+      expect(refused.fake.count("dockerImage.removeImage")).toBe(31);
+      const order = refused.fake.sent.map((call) => call.procedure);
+      expect(order.slice(order.lastIndexOf("dockerImage.removeImage") + 1)).toContain(
+        "dockerImage.getImages",
+      );
+      expect(refused.fake.state.serverImages.get(SERVER)).toEqual(images);
+      expect(readdirSync(refused.dir)).toEqual(["service-1.json"]);
+    }),
+  );
+
   it.live("removes no image for an upload whose rollout was never verified, and says so", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();

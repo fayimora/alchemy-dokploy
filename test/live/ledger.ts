@@ -2477,7 +2477,10 @@ const readBackId = (
     return "Gone" as const;
   });
 
-/** How many times a cleanup sends one image's remove again after a failed answer. */
+/**
+ * How many times a cleanup sends one image's remove again after a failed
+ * answer. The images are read once more after the last.
+ */
 const IMAGE_REMOVE_RETRIES = 30;
 
 /** What to do next about one recorded tag or id, from the images read right before. */
@@ -2503,14 +2506,16 @@ type ImageStep =
  * another build or workload may need it, and a candidate that could not be
  * inspected as a recorded id stay, each in `left` with why. After a
  * remove that failed, the images are read and inspected again before it is
- * sent again, and an image they no longer show counts as removed. Nothing
- * else is read or removed. A list read again afterwards must show no tag
- * or id that was removed: a listed tag or id like a removed one counts only
- * once its inspection shows a removed full id ({@link readBackId}), and
- * one no inspection could tell apart fails as not known. It assumes no
- * other service on the instance uses a fixture's tag, as the live tests
- * run on dedicated test instances: Docker removes a tag that only a
- * service's spec names, such as one scaled to zero.
+ * sent again, and an image they no longer show counts as removed; after
+ * the last remove it may send, they are read once more and nothing is
+ * sent, and the failure stays unless that read shows the image gone.
+ * Nothing else is read or removed. A list read again afterwards must show
+ * no tag or id that was removed: a listed tag or id like a removed one
+ * counts only once its inspection shows a removed full id
+ * ({@link readBackId}), and one no inspection could tell apart fails as
+ * not known. It assumes no other service on the instance uses a fixture's
+ * tag, as the live tests run on dedicated test instances: Docker removes a
+ * tag that only a service's spec names, such as one scaled to zero.
  */
 const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<LedgerImage>) =>
   Effect.gen(function* () {
@@ -2539,8 +2544,13 @@ const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<Le
               .pipe(mutation("dockerImage.removeImage", Schema.Unknown)),
           );
           if (result._tag === "Success") return true;
-          if (attempt >= IMAGE_REMOVE_RETRIES) return yield* result.failure;
           yield* Effect.sleep("2 seconds");
+          // After the last remove it may send, read once more and send
+          // nothing: only a read showing the image gone settles it.
+          if (attempt >= IMAGE_REMOVE_RETRIES) {
+            if ((yield* step)._tag === "Absent") return true;
+            return yield* result.failure;
+          }
         }
       });
     for (const tag of new Set(images.map((entry) => entry.tag))) {
