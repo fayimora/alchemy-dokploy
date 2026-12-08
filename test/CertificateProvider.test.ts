@@ -202,6 +202,20 @@ const once = (procedure: string, answer: Intercept) => {
   };
 };
 
+/**
+ * Answer the first file read after the next certificate write with
+ * `answer`, as the read of a chain file back after it; the reads before
+ * the write, of the chain file it replaces, answer as Dokploy does.
+ */
+const readBack = (answer: () => Reply) => {
+  const sent = fake.writes().length;
+  fake.intercepts["settings.readTraefikFile"] = (_body, _url, real) => {
+    if (fake.writes().length === sent) return real();
+    delete fake.intercepts["settings.readTraefikFile"];
+    return answer();
+  };
+};
+
 /** Dokploy applied the request, and its answer was lost. */
 const appliedThenLost: Intercept = (_body, _url, real) => {
   real();
@@ -1083,7 +1097,7 @@ describe("Certificate on a remote server", () => {
         fake.addCertificateServer(SERVER);
         const traced = recordingTracer();
         yield* stack.deploy(remote()).pipe(Effect.withTracer(traced.tracer));
-        once("settings.readTraefikFile", () => ok(first.privateKey));
+        readBack(() => ok(first.privateKey));
         const error = yield* Effect.flip(
           stack.deploy(remote(second)).pipe(Effect.withTracer(traced.tracer)),
         );
@@ -1094,7 +1108,9 @@ describe("Certificate on a remote server", () => {
         const reads = traced.spans.filter(
           (span) => span.name === "Dokploy.settings.readTraefikFile",
         );
-        expect(reads.length).toBe(3);
+        // Before and after each write: the update that follows the
+        // create, then the rotation.
+        expect(reads.length).toBe(4);
         for (const span of reads) {
           const text = exportedWithValue(span);
           expect(text).not.toContain(keyLine(first));
@@ -1707,24 +1723,19 @@ describe("Certificate on a remote server", () => {
         reset();
         fake.addCertificateServer(SERVER);
         const before = yield* stack.deploy(remote());
-        once("settings.readTraefikFile", () => ok(elsewhere.certificate));
+        readBack(() => ok(elsewhere.certificate));
         expect(yield* Effect.flip(stack.deploy(remote(second)))).toMatchObject({
           _tag: "Dokploy.CertificateFilesNotWritten",
           reason: "mismatch",
         });
         // The read after the write fails; the one before it does not.
-        const sent = fake.writes().length;
-        fake.intercepts["settings.readTraefikFile"] = (_body, _url, real) => {
-          if (fake.writes().length === sent) return real();
-          delete fake.intercepts["settings.readTraefikFile"];
-          return {
-            status: 500,
-            body: {
-              message: "SSH connection error: connect ETIMEDOUT",
-              code: "INTERNAL_SERVER_ERROR",
-            },
-          };
-        };
+        readBack(() => ({
+          status: 500,
+          body: {
+            message: "SSH connection error: connect ETIMEDOUT",
+            code: "INTERNAL_SERVER_ERROR",
+          },
+        }));
         expect(yield* Effect.flip(stack.deploy(remote(second)))).toMatchObject({
           _tag: "Dokploy.CertificateFilesNotWritten",
           reason: "unverified",
@@ -1734,6 +1745,69 @@ describe("Certificate on a remote server", () => {
         const after = yield* stack.deploy(remote(second));
         expect(fake.writes()).toEqual(["certificates.update"]);
         expect(after.revision).not.toBe(before.revision);
+      }),
+  );
+
+  test.provider("reads the chain file before a rotation even with no host routed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCertificateServer(SERVER);
+      yield* stack.deploy(remote());
+      fake.sent.length = 0;
+      yield* stack.deploy(remote(second));
+      const sent = steps();
+      expect(sent.slice(0, sent.indexOf("certificates.update"))).toContain(
+        "settings.readTraefikFile",
+      );
+      expect(chainOf()).toBe(second.certificate);
+    }),
+  );
+
+  test.provider("judges a rotation by the chain file when the row holds another chain", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.addCertificateServer(SERVER);
+      const before = yield* stack.deploy(remote());
+      fake.addApplication("a1", { serverId: SERVER, domains: [domainRow("d1", HOST)] });
+      // A rotation in the dashboard saved the row and wrote no file, so
+      // the chain file still holds the first chain, which serves HOST.
+      Object.assign(fake.certificates.get("cert1")!, {
+        certificateData: elsewhere.certificate,
+        privateKey: elsewhere.privateKey,
+      });
+      fake.sent.length = 0;
+      expect(yield* Effect.flip(stack.deploy(remote(intermediate)))).toMatchObject({
+        _tag: "Dokploy.CertificateInUse",
+        action: "rotate",
+        domains: [{ domainId: "d1", host: HOST }],
+      });
+      expect(fake.writes()).toEqual([]);
+      // A chain that covers what the file serves goes ahead.
+      const after = yield* stack.deploy(remote(second));
+      expect(chainOf()).toBe(second.certificate);
+      expect(after.revision).not.toBe(before.revision);
+    }),
+  );
+
+  test.provider(
+    "puts back a row changed in the dashboard while the routed chain file holds the declared chain",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        const before = yield* stack.deploy(remote());
+        fake.addApplication("a1", { serverId: SERVER, domains: [domainRow("d1", HOST)] });
+        // A dashboard update saved a pair for another host and wrote no file.
+        Object.assign(fake.certificates.get("cert1")!, {
+          certificateData: elsewhere.certificate,
+          privateKey: elsewhere.privateKey,
+        });
+        fake.sent.length = 0;
+        const after = yield* stack.deploy(remote());
+        expect(fake.writes()).toEqual(["certificates.update"]);
+        expect(fake.certificates.get("cert1")!.certificateData).toBe(first.certificate);
+        expect(chainOf()).toBe(first.certificate);
+        expect(after.chainSha256).toBe(before.chainSha256);
       }),
   );
 

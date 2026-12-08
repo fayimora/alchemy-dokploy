@@ -15,6 +15,7 @@ import * as SettingsApi from "./api/settings.ts";
 import * as UserApi from "./api/user.ts";
 import {
   certificatesAlone,
+  chainDigestOf,
   covers,
   leafOf,
   parseChain,
@@ -952,14 +953,15 @@ const chainFileSha256 = (placement: ServerPlacement, certificatePath: string) =>
 
 /**
  * What the chain file of a certificate on a remote server holds, read on
- * the recorded node: its SHA-256 and the DNS names of its leaf, or
- * `undefined` names for a chain that does not parse (`held`); no chain
- * file (`missing`); or nothing shown (`unknown`).
+ * the recorded node: its SHA-256, for comparing only, since the file
+ * may hold anything ({@link chainDigestOf}), and the DNS names of its
+ * leaf, or `undefined` names for a chain that does not parse (`held`);
+ * no chain file (`missing`); or nothing shown (`unknown`).
  */
 type ChainOnDisk =
   | {
       readonly _tag: "held";
-      readonly sha256: string;
+      readonly digest: Redacted.Redacted<string>;
       readonly names: ReadonlyArray<string> | undefined;
     }
   | { readonly _tag: "missing" }
@@ -989,7 +991,7 @@ const chainOnDisk = (placement: ServerPlacement, certificatePath: string) =>
           const leaf = parseChain(text)?.[0];
           return {
             _tag: "held",
-            sha256: CertificateApi.certificateDataSha256(text),
+            digest: chainDigestOf(text),
             names: leaf === undefined ? undefined : leafOf(leaf).names,
           };
         },
@@ -1206,7 +1208,7 @@ const whereOf = (recorded: Recorded): Where => ({
  * there holds its row's chain.
  *
  * With `writing`, the SHA-256 of a chain about to be written over a
- * certificate on a remote server whose row already holds it, the hosts
+ * certificate on a remote server, whatever its row holds, the hosts
  * judged are those of the chain the file holds now, which the write
  * replaces, and nothing is checked when the file already holds that
  * chain or is shown missing.
@@ -1279,10 +1281,10 @@ const checkCoverage = Effect.fn(function* (
     const unknown = new CertificateCoverageUnknown({ certificateId, action, reason: "files" });
     if (disk._tag === "unknown") return yield* unknown;
     if (writing === undefined) {
-      if (!sameDigest(ownRow.chainDigest, disk.sha256)) return yield* unknown;
+      if (!sameDigest(ownRow.chainDigest, disk.digest)) return yield* unknown;
     } else {
       // The write leaves a file that already holds its chain as it is.
-      if (disk.sha256 === writing) return;
+      if (sameDigest(disk.digest, writing)) return;
       if (disk.names === undefined) return yield* unknown;
       names = disk.names;
     }
@@ -1482,27 +1484,28 @@ const converge = Effect.fn(function* (input: {
   // Whether the write replaces a chain file not shown to hold the declared chain.
   let replaces = false;
   if (needed || stale) {
-    if (rotating) {
-      yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate");
-    } else if (serverId !== null) {
-      // The row already holds the declared chain, but the chain file on
-      // the server may hold another, as after a write that failed part
-      // way, a dashboard rotation whose files were never written, or files
-      // put back by hand. Every write sends the pair, so even one for a
-      // new key encoding replaces what the file holds: unless the file
-      // holds the declared chain, its hosts are checked, and the write
-      // gets a new revision.
+    if (serverId !== null) {
+      // Traefik serves what the chain file holds, not what the row does:
+      // the two differ after a write that failed part way, a dashboard
+      // rotation whose files were never written, or files put back by
+      // hand. Every write sends the pair, so even one for a new key
+      // encoding replaces what the file holds. Whether or not the row
+      // holds the declared chain, the file is read on the recorded node
+      // first: unless it holds the declared chain, the hosts of what it
+      // holds are checked, and the write gets a new revision.
       const disk = yield* chainOnDisk(
         yield* serverPlacement(serverId, current.nodeId),
         live.certificatePath,
       );
-      if (disk._tag !== "held" || disk.sha256 !== desired.chainSha256) {
+      if (disk._tag !== "held" || !sameDigest(disk.digest, desired.chainSha256)) {
         replaces = true;
         yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate", {
           writing: desired.chainSha256,
           disk,
         });
       }
+    } else if (rotating) {
+      yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate");
     }
     yield* target.assertWritable;
     // A remote write is sent only once state records that its files are
