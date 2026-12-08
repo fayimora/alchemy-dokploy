@@ -1497,6 +1497,15 @@ const converge = Effect.fn(function* (input: {
         yield* serverPlacement(serverId, current.nodeId),
         live.certificatePath,
       );
+      // A file that could not be read may hold any chain, and with no host
+      // routed the coverage check below would not read it again.
+      if (disk._tag === "unknown") {
+        return yield* new CertificateCoverageUnknown({
+          certificateId,
+          action: "rotate",
+          reason: "files",
+        });
+      }
       if (disk._tag !== "held" || !sameDigest(disk.digest, desired.chainSha256)) {
         replaces = true;
         yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate", {
