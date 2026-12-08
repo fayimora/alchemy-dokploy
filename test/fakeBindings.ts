@@ -48,13 +48,17 @@ export const combinedDokploy = (
   const engines = Object.entries(databases) as Array<[Engine, FakeDatabase]>;
   const clients = new Map(engines.map(([engine, fake]) => [engine, clientOf(fake.layer)]));
 
-  /** The database fake whose Swarm service has `name` as its name, id or a task id. */
+  /**
+   * The database fake whose Swarm service has `name` as its name, id, the
+   * short id a service listing shows, or a task id.
+   */
   const owner = (name: string) =>
     engines.find(([, fake]) =>
       [...fake.services.values()].some(
         (item) =>
           item.inspect.Spec.Name === name ||
           item.inspect.ID === name ||
+          (name.length >= 12 && item.inspect.ID.startsWith(name)) ||
           item.tasks.some((task) => task.taskId === name),
       ),
     )?.[0];
