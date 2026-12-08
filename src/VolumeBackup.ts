@@ -1538,6 +1538,8 @@ const followRun = Effect.fn(function* <E, R>(
     const rows = yield* fresh.pipe(Effect.orElseSucceed(() => undefined));
     if (rows !== undefined) {
       if (pinned === undefined && rows.length > 0) {
+        // Read once the answer arrived, after anything sent again below
+        // the SDK: the end of the window a tick is looked for in.
         if (rows.length > 1 || scheduled(yield* Clock.currentTimeMillis)) return undefined;
         pinned = rows[0]!.deploymentId;
       }

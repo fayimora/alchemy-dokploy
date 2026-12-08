@@ -2660,6 +2660,32 @@ describe("runVolumeBackup", () => {
     );
   }
 
+  // No offset has a tick from 23:53 to 00:02, but one has a tick at 00:03,
+  // before the answer to the read that shows the row arrives.
+  for (const [title, answer] of [
+    ["an answer of false", { status: 200, body: false }],
+    ["a send that failed", lost],
+  ] as const) {
+    test.provider(`never takes a row whose read answered after a tick, after ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare({ schedule: "3 0 * * *" }));
+        once("volumeBackups.runManually", () => {
+          fake.runs.set("vb1", [{ deploymentId: "scheduled", status: "error" }] as never);
+          once("deployment.allByType", (_body, _url, real) => ({
+            ...real(),
+            delay: "4 minutes",
+          }));
+          return answer;
+        });
+        expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+        });
+        expect(runs()).toBe(1);
+      }),
+    );
+  }
+
   // The test clock starts at midnight UTC. A tick at 00:01 or 23:54 in
   // some offset is just outside the window by this machine's clock.
   for (const [title, schedule, start] of [
