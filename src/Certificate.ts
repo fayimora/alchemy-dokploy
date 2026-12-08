@@ -5,7 +5,7 @@ import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Clock, Data, Effect, Redacted } from "effect";
+import { Clock, Context, Data, Duration, Effect, Redacted } from "effect";
 import * as CertificateApi from "./api/certificate.ts";
 import * as DockerApi from "./api/docker.ts";
 import * as ServerApi from "./api/server.ts";
@@ -457,7 +457,7 @@ export class CertificateRemovalUnconfirmed extends Data.TaggedError(
   override get message() {
     const which = this.certificateId === undefined ? "" : ` ${this.certificateId}`;
     if (this.reason === "pending") {
-      return `A create of the Dokploy certificate on server ${this.serverId} was sent and its answer was lost, and no certificate holds its token yet, so it may still make one there and write its files. State keeps the attempt, and nothing was changed. Run a deploy, which finds what the create made by its token or makes it again, then destroy it. If you have checked that Dokploy holds no certificate named with the token state records and the server has no folder for it, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this resource; it changes state only.`;
+      return `A create of the Dokploy certificate on server ${this.serverId} was sent and its answer was lost, and no certificate holds its token yet, so it may still make one there and write its files. State keeps the attempt, and nothing was changed. Once a certificate holds the token, run a deploy, which claims it once its chain file is seen on the server, then destroy it. If you have checked that Dokploy holds no certificate named with the token state records, that no request of the create can still be running, and that the server has no folder for it, \`alchemy state rm <stack>/<stage>/<resource>\` forgets just this resource; it changes state only.`;
     }
     const why = {
       server: `server ${this.serverId} cannot be read, is no longer registered, cannot take workloads, or reports another Swarm node than the one recorded`,
@@ -475,6 +475,50 @@ export class CertificateRemovalUnconfirmed extends Data.TaggedError(
       : `Dokploy has no row for certificate${which}, but its files are not shown gone: ${why}. State keeps it, and nothing was changed. On the machine state records, remove ${where} by hand, then run again. If that machine is gone for good, ${forget} as a last resort; it changes state only.`;
   }
 }
+
+/**
+ * A create of the certificate on a remote server was sent and its answer
+ * was lost, and what it made is not settled, so Dokploy may still be
+ * writing its files there. Dokploy saves the row, then writes the files
+ * over SSH, and answers only after that. Nothing was sent, and state
+ * keeps the attempt.
+ *
+ * - `no-row`: no certificate holds the create's name yet. The create is
+ *   never sent again: the first one may still arrive and make one.
+ * - `files`: a certificate holds it, but its chain file was not seen on
+ *   the server's recorded Swarm node within {@link CertificateCreateWaits},
+ *   so its files may still be written after a delete or a write.
+ */
+export class CertificateCreateUnsettled extends Data.TaggedError(
+  "Dokploy.CertificateCreateUnsettled",
+)<{
+  readonly serverId: string;
+  /** The name the create sent, which holds its random token. */
+  readonly certificateName: string;
+  /** The certificate that holds the name, when one is listed. */
+  readonly certificateId: string | undefined;
+  readonly reason: "no-row" | "files";
+}> {
+  override get message() {
+    const forget =
+      "`alchemy state rm <stack>/<stage>/<resource>` forgets just this resource; it changes state only";
+    return this.reason === "no-row"
+      ? `A create of a Dokploy certificate named ${this.certificateName} on server ${this.serverId} was sent and its answer was lost, and no certificate holds that name yet. Dokploy may still make it and write its files there, so the create is not sent again, nothing was changed, and state keeps the attempt. Run again once a certificate with that name is listed. If none appears, check the server: once no request of the create can still be running and the server has no folder for it under /etc/dokploy/traefik/dynamic/certificates/, ${forget}.`
+      : `A create of Dokploy certificate ${this.certificateId}, named ${this.certificateName}, on server ${this.serverId} was sent and its answer was lost, and its chain file was not seen on the server's recorded Swarm node, so Dokploy may still be writing its files there. Nothing was changed, and state keeps the attempt. Run again once the files are written. If they never are, as when Dokploy could not reach the server, check the server: once no request of the create can still be running, delete certificate ${this.certificateId} in the dashboard, check that its folder under /etc/dokploy/traefik/dynamic/certificates/ is gone, then ${forget}.`;
+  }
+}
+
+/** How long a deploy or a destroy waits to see the files of a create whose answer was lost. */
+export interface CertificateCreateWaits {
+  readonly limit: Duration.Duration;
+  readonly interval: Duration.Duration;
+}
+
+/** The waits for the files of a create whose answer was lost: these, unless a test replaces them. */
+export const CertificateCreateWaits = Context.Reference<CertificateCreateWaits>(
+  "Dokploy/CertificateCreateWaits",
+  { defaultValue: () => ({ limit: Duration.minutes(1), interval: Duration.seconds(5) }) },
+);
 
 /**
  * Nuke found a certificate this provider created on a remote server, and
@@ -642,6 +686,56 @@ const recordedServer = (recorded: Recorded) => recorded.serverId ?? null;
 
 /** Whether state records that no create of the attempt reached Dokploy. */
 const createUnsent = (recorded: Recorded) => (recorded as CertificateAttempt).createUnsent === true;
+
+/**
+ * Whether state records a create on a remote server whose answer was
+ * lost and that may have reached Dokploy: an attempt with no certificate,
+ * not shown unsent.
+ */
+const createPending = (recorded: Recorded) =>
+  recorded.serverId !== undefined &&
+  recorded.attempt !== undefined &&
+  recorded.certificateId === undefined &&
+  !createUnsent(recorded);
+
+/**
+ * Fail unless the row `row` that a create whose answer was lost made on a
+ * remote server ({@link createPending}) is done being written: Dokploy
+ * saves the row, then writes the files over SSH, so a row that is listed
+ * may still get its files after a delete or a write. Waits, within
+ * {@link CertificateCreateWaits}, for its chain file to read on the
+ * recorded node between two reads of that node, and fails with
+ * {@link CertificateCreateUnsettled} (reason `files`) when it never
+ * does. A row on another server fails with {@link CertificateNotOnServer}
+ * first, and a server that no longer reports the recorded node with
+ * {@link serverPlacement}'s error.
+ */
+const settleCreate = Effect.fn(function* (
+  recorded: Recorded,
+  row: {
+    readonly certificateId: string;
+    readonly certificatePath: string;
+    readonly serverId: string | null;
+  },
+) {
+  if (!createPending(recorded)) return;
+  const serverId = recorded.serverId!;
+  yield* refuseElsewhere(row, serverId);
+  const placement = yield* serverPlacement(serverId, recorded.nodeId);
+  const waits = yield* CertificateCreateWaits;
+  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(waits.limit);
+  while ((yield* chainOnDisk(placement, row.certificatePath))._tag !== "held") {
+    if ((yield* Clock.currentTimeMillis) >= deadline) {
+      return yield* new CertificateCreateUnsettled({
+        serverId,
+        certificateName: attemptName(recorded.attempt!),
+        certificateId: row.certificateId,
+        reason: "files",
+      });
+    }
+    yield* Effect.sleep(waits.interval);
+  }
+});
 
 /**
  * Fail with {@link CertificateServerChanged} unless `declared`, a
@@ -1068,6 +1162,8 @@ const checkCoverage = Effect.fn(function* (
     /** A certificate that counts as cover whatever its name; see {@link fallback}. */
     readonly stays?: string;
     readonly writing?: string;
+    /** The certificate's chain file, read on the recorded node right before; read here otherwise. */
+    readonly disk?: ChainOnDisk;
   } = {},
 ) {
   const { stays, writing } = options;
@@ -1085,35 +1181,36 @@ const checkCoverage = Effect.fn(function* (
   }
   const { serverId } = where;
   if (writing !== undefined && serverId === null) return;
-  const routed = yield* routedHosts(serverId !== null);
-  // Nothing routed where the certificate may serve leaves nothing to lose.
-  if (routed.hosts.length === 0 && routed.unlinked.length === 0 && routed.unread.length === 0) {
-    return;
-  }
-  const placement = serverId === null ? undefined : yield* serverPlacement(serverId, where.nodeId);
+  // The certificate's placement, read once, and only when something needs it.
+  let placed: ServerPlacement | undefined;
+  const place = (server: string) =>
+    Effect.gen(function* () {
+      placed ??= yield* serverPlacement(server, where.nodeId);
+      return placed;
+    });
   // A server whose previews could not be read counts only once it is
-  // shown to run another node than the certificate's.
-  const elsewhereNodes = new Map<string, boolean>();
-  for (const { serverId: other, error } of routed.unread) {
-    let elsewhere = elsewhereNodes.get(other);
-    if (elsewhere === undefined) {
-      elsewhere =
-        placement !== undefined &&
-        other !== serverId &&
-        (yield* ServerApi.nodes(other).pipe(
-          Effect.map((nodes) => !nodes.some((node) => node.ID === placement.nodeId)),
-          Effect.orElseSucceed(() => false),
-        ));
-      elsewhereNodes.set(other, elsewhere);
-    }
-    if (!elsewhere) return yield* error;
-  }
+  // shown to run another node than the certificate's: one node id at
+  // least, none of them the recorded one. An empty list shows nothing.
+  const elsewhere = (other: string) =>
+    serverId === null || other === serverId
+      ? Effect.succeed(false)
+      : Effect.gen(function* () {
+          const { nodeId } = yield* place(serverId);
+          const nodes = yield* ServerApi.nodes(other).pipe(
+            Effect.orElseSucceed((): ReadonlyArray<{ readonly ID: string }> => []),
+          );
+          return nodes.length > 0 && !nodes.some((node) => node.ID === nodeId);
+        });
+  const routed = yield* routedHosts(serverId !== null, elsewhere);
+  // Nothing routed where the certificate may serve leaves nothing to lose.
+  if (routed.hosts.length === 0 && routed.unlinked.length === 0) return;
+  const placement = serverId === null ? undefined : yield* place(serverId);
   let names = ownRow.leaf?.names ?? [];
   if (placement !== undefined) {
     // The row's leaf is what Traefik serves only while the chain file
     // holds the row's chain; one shown gone serves nothing, and one that
     // cannot be read may serve anything.
-    const disk = yield* chainOnDisk(placement, ownRow.certificatePath);
+    const disk = options.disk ?? (yield* chainOnDisk(placement, ownRow.certificatePath));
     if (disk._tag === "missing") return;
     const unknown = new CertificateCoverageUnknown({ certificateId, action, reason: "files" });
     if (disk._tag === "unknown") return yield* unknown;
@@ -1147,21 +1244,31 @@ const checkCoverage = Effect.fn(function* (
   }
   const now = yield* Clock.currentTimeMillis;
   const all = new Set<string | null>([...servers, ...rows.map((row) => row.serverId)]);
-  const eligible = rows.filter(
-    (row) => row.certificateId !== certificateId && fallback(row, now, stays, all),
-  );
+  // Fallbacks on a registration known to share the Traefik come first, so
+  // a node read of another registration is needed only when they cover
+  // nothing.
+  const eligible = rows
+    .filter((row) => row.certificateId !== certificateId && fallback(row, now, stays, all))
+    .sort(
+      (one, other) => Number(!servers.has(one.serverId)) - Number(!servers.has(other.serverId)),
+    );
   // A registration with a fallback but no routes of its own may share the
   // Traefik too; its node is read only for a fallback that covers a host
-  // that would otherwise lose its certificate.
+  // that would otherwise lose its certificate. A read that fails counts
+  // as no cover, and fails the check only when a host is left without a
+  // verified one.
   const sharing = new Map<string, boolean>();
+  let unread: Effect.Error<ReturnType<typeof ServerApi.nodes>> | undefined;
   const shares = (row: ServedRow) =>
     Effect.gen(function* () {
       if (servers.has(row.serverId)) return true;
       if (placement === undefined || row.serverId === null) return false;
       const known = sharing.get(row.serverId);
       if (known !== undefined) return known;
-      const nodes = yield* ServerApi.nodes(row.serverId);
-      const same = nodes.some((node) => node.ID === placement.nodeId);
+      const nodes = yield* Effect.result(ServerApi.nodes(row.serverId));
+      if (nodes._tag === "Failure") unread ??= nodes.failure;
+      const same =
+        nodes._tag === "Success" && nodes.success.some((node) => node.ID === placement.nodeId);
       sharing.set(row.serverId, same);
       return same;
     });
@@ -1192,6 +1299,7 @@ const checkCoverage = Effect.fn(function* (
     }
     if (!covered) losing.push(domain);
   }
+  if (losing.length > 0 && unread !== undefined) return yield* unread;
   if (losing.length > 0) {
     return yield* new CertificateInUse({
       certificateId,
@@ -1258,9 +1366,12 @@ const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
  * the chain runs the coverage check first and gets a new `revision`. A
  * private key that is not the one last written, such as the same key in
  * another encoding, is sent too: Dokploy never answers it, so only the
- * props can show it. On a remote server the server and its recorded node
- * are checked right before the write, and the chain file is read back
- * there after it.
+ * props can show it. On a remote server the chain file is read on the
+ * recorded node before any write, whose pair replaces it: unless it holds
+ * the declared chain, the hosts of what it holds are checked and the
+ * write gets a new `revision`. The server and its recorded node are
+ * checked right before the write, and the chain file is read back there
+ * after it.
  */
 const converge = Effect.fn(function* (input: {
   readonly fqn: string;
@@ -1304,17 +1415,30 @@ const converge = Effect.fn(function* (input: {
     !needed &&
     serverId !== null &&
     !(yield* filesHold(serverId, current.nodeId, live, { strict: true }));
+  // Whether the write replaces a chain file not shown to hold the declared chain.
+  let replaces = false;
   if (needed || stale) {
     if (rotating) {
       yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate");
-    } else if (serverId !== null && (chainChanged || current.filesUnverified === true || stale)) {
+    } else if (serverId !== null) {
       // The row already holds the declared chain, but the chain file on
       // the server may hold another, as after a write that failed part
-      // way or a dashboard rotation whose files were never written. The
-      // write replaces what the file holds, so its hosts are checked.
-      yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate", {
-        writing: desired.chainSha256,
-      });
+      // way, a dashboard rotation whose files were never written, or files
+      // put back by hand. Every write sends the pair, so even one for a
+      // new key encoding replaces what the file holds: unless the file
+      // holds the declared chain, its hosts are checked, and the write
+      // gets a new revision.
+      const disk = yield* chainOnDisk(
+        yield* serverPlacement(serverId, current.nodeId),
+        live.certificatePath,
+      );
+      if (disk._tag !== "held" || disk.sha256 !== desired.chainSha256) {
+        replaces = true;
+        yield* checkCoverage(certificateId, whereOf(current), desired.leaf.names, "rotate", {
+          writing: desired.chainSha256,
+          disk,
+        });
+      }
     }
     yield* target.assertWritable;
     // A remote write is sent only once state records that its files are
@@ -1346,7 +1470,11 @@ const converge = Effect.fn(function* (input: {
     fingerprint: desired.leaf.fingerprint,
     chainSha256: desired.chainSha256,
     revision:
-      chainChanged || stale || current.filesUnverified === true || current.revision === undefined
+      chainChanged ||
+      stale ||
+      replaces ||
+      current.filesUnverified === true ||
+      current.revision === undefined
         ? randomUUID()
         : current.revision,
     target: current.target,
@@ -1512,7 +1640,18 @@ export const CertificateProvider = () =>
           : (recorded as Claimed);
       if (current === undefined && recorded !== undefined) {
         const found = yield* findAttempt(recorded);
+        if (found === undefined && createPending(recorded)) {
+          // The create whose answer was lost may still arrive, so it is
+          // never sent again on a remote server.
+          return yield* new CertificateCreateUnsettled({
+            serverId: recorded.serverId!,
+            certificateName: attemptName(recorded.attempt!),
+            certificateId: undefined,
+            reason: "no-row",
+          });
+        }
         if (found !== undefined) {
+          yield* settleCreate(recorded, found);
           // Converge refuses the row unless Dokploy holds it on the server
           // the attempt was sent to, and writes only on the recorded node.
           current = {
@@ -1621,6 +1760,7 @@ export const CertificateProvider = () =>
         });
       }
       const found = recorded.certificateId === undefined ? yield* findAttempt(recorded) : undefined;
+      if (found !== undefined) yield* settleCreate(recorded, found);
       const certificateId = recorded.certificateId ?? found?.certificateId;
       const certificatePath = recorded.certificatePath ?? found?.certificatePath;
       if (certificateId === undefined) {

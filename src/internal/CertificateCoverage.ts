@@ -106,15 +106,10 @@ export const servedHosts = Effect.fn(function* () {
 });
 
 /** The hosts {@link routedHosts} found, and where a preview links no domain. */
-export interface RoutedHosts<E = never> {
+export interface RoutedHosts {
   readonly hosts: ReadonlyArray<ServedHost>;
   /** The server of each application with a preview deployment that links no domain. */
   readonly unlinked: ReadonlyArray<string | null>;
-  /**
-   * Each remote server with an application whose previews could not be
-   * read, and why. Its Traefik may route hosts no read shows.
-   */
-  readonly unread: ReadonlyArray<{ readonly serverId: string; readonly error: E }>;
 }
 
 /**
@@ -123,43 +118,56 @@ export interface RoutedHosts<E = never> {
  * the domains and the previews of services placed there are read, and the
  * panel's host only for the Dokploy host. A preview that links no domain
  * is reported with its application's server instead of failing, so one
- * placed elsewhere changes nothing, and so is a remote application whose
- * previews cannot be read, for the caller to fail unless its server is
- * shown to run another node.
+ * placed elsewhere changes nothing.
+ *
+ * A remote application whose previews cannot be read fails the read
+ * unless `elsewhere` shows that its server runs another Traefik than the
+ * one the caller judges. `elsewhere` runs at most once per server, and
+ * the previews of the server's other applications are then not read.
  */
-export const routedHosts = Effect.fn(function* (remote: boolean) {
-  const inventory = yield* References.readInventory();
-  const placed = (row: { readonly serverId: string | null }) => (row.serverId !== null) === remote;
-  const read = yield* Effect.forEach(inventory.applications.filter(placed), (row) => {
-    const found = Effect.map(previewRows(row.applicationId, row.serverId), (rows) => ({
-      ...rows,
-      serverId: row.serverId,
-    }));
-    const { serverId } = row;
-    return serverId === null
-      ? Effect.map(found, (rows) => ({ _tag: "read" as const, ...rows }))
-      : found.pipe(
-          Effect.map((rows) => ({ _tag: "read" as const, ...rows })),
-          Effect.catch((error) => Effect.succeed({ _tag: "unread" as const, serverId, error })),
-        );
+export const routedHosts = <E, R>(
+  remote: boolean,
+  elsewhere: (serverId: string) => Effect.Effect<boolean, E, R>,
+) =>
+  Effect.gen(function* () {
+    const inventory = yield* References.readInventory();
+    const placed = (row: { readonly serverId: string | null }) =>
+      (row.serverId !== null) === remote;
+    // What `elsewhere` answered for each server it was asked about.
+    const known = new Map<string, boolean>();
+    const previews: Array<{
+      readonly hosts: ReadonlyArray<ServedHost>;
+      readonly unlinked: boolean;
+      readonly serverId: string | null;
+    }> = [];
+    for (const row of inventory.applications.filter(placed)) {
+      const { serverId } = row;
+      if (serverId !== null && known.get(serverId) === true) continue;
+      const found = yield* Effect.result(previewRows(row.applicationId, serverId));
+      if (found._tag === "Success") {
+        previews.push({ ...found.success, serverId });
+        continue;
+      }
+      if (serverId === null) return yield* found.failure;
+      let other = known.get(serverId);
+      if (other === undefined) {
+        other = yield* elsewhere(serverId);
+        known.set(serverId, other);
+      }
+      if (!other) return yield* found.failure;
+    }
+    const panel = remote ? null : yield* panelHost();
+    const domains = [...inventory.applications, ...inventory.compose]
+      .filter(placed)
+      .flatMap((row) =>
+        row.domains.map(({ domainId, host }) => ({ domainId, host, serverId: row.serverId })),
+      );
+    return {
+      hosts: [
+        ...domains,
+        ...previews.flatMap((found) => found.hosts),
+        ...(panel?.host ? [{ domainId: null, host: panel.host, serverId: null }] : []),
+      ],
+      unlinked: previews.filter((found) => found.unlinked).map((found) => found.serverId),
+    } satisfies RoutedHosts;
   });
-  const previews = read.flatMap((found) => (found._tag === "read" ? [found] : []));
-  const unread = read.flatMap((found) =>
-    found._tag === "unread" ? [{ serverId: found.serverId, error: found.error }] : [],
-  );
-  const panel = remote ? null : yield* panelHost();
-  const domains = [...inventory.applications, ...inventory.compose]
-    .filter(placed)
-    .flatMap((row) =>
-      row.domains.map(({ domainId, host }) => ({ domainId, host, serverId: row.serverId })),
-    );
-  return {
-    hosts: [
-      ...domains,
-      ...previews.flatMap((found) => found.hosts),
-      ...(panel?.host ? [{ domainId: null, host: panel.host, serverId: null }] : []),
-    ],
-    unlinked: previews.filter((found) => found.unlinked).map((found) => found.serverId),
-    unread,
-  } satisfies RoutedHosts<(typeof unread)[number]["error"]>;
-});

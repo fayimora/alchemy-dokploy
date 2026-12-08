@@ -521,6 +521,7 @@ export {
   Certificate,
   CertificateChangedDuringCheck,
   CertificateCoverageUnknown,
+  CertificateCreateUnsettled,
   CertificateDeleteUnconfirmed,
   CertificateFilesNotWritten,
   CertificateInUse,
