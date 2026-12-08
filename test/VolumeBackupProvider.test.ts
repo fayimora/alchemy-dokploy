@@ -2656,6 +2656,34 @@ describe("runVolumeBackup", () => {
     );
   }
 
+  // The test clock starts at midnight UTC. A tick at 00:01 or 23:54 in
+  // some offset is just outside the window by this machine's clock.
+  for (const [title, schedule, start] of [
+    ["at 00:01 on a panel whose clock is ahead", "1 0 * * *", 57_000],
+    ["at 23:54 on a panel whose clock is behind", "54 23 * * *", 0],
+  ] as const) {
+    test.provider(
+      `never takes the row a tick ${title} left as a run that failed to send`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* stack.deploy(declare({ schedule }));
+          once("volumeBackups.runManually", () => {
+            fake.runs.set("vb1", [{ deploymentId: "scheduled", status: "error" }] as never);
+            return lost;
+          });
+          const run = Effect.gen(function* () {
+            yield* TestClock.setTime(start);
+            return yield* act(runVolumeBackup(backup));
+          });
+          expect(yield* advance(Effect.flip(run))).toMatchObject({
+            _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+          });
+          expect(runs()).toBe(1);
+        }),
+    );
+  }
+
   test.provider(
     "takes the row another manual run of a disabled job left after a send that failed",
     (stack) =>

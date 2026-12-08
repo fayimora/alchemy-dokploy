@@ -1433,10 +1433,19 @@ const RUN_POLL = Duration.seconds(3);
  * logs of old runs and made its own log file, on a remote server two SSH
  * commands, each allowed 99999 ms to connect
  * (`createDeploymentVolumeBackup` in `services/deployment.ts:537-591`,
- * `utils/process/execAsync.ts`, v0.31.4), and this machine's clock and
- * Dokploy's may differ. A row inserted later still is not told apart.
+ * `utils/process/execAsync.ts`, v0.31.4). A row inserted later still is
+ * not told apart.
  */
 const ROW_DELAY = Duration.minutes(5);
+
+/**
+ * How far this machine's clock and the Dokploy server's are assumed to be
+ * apart at most. A tick is the panel's time, and the window it is looked
+ * for in is this machine's, so the window is widened by this much at both
+ * ends. Clocks further apart can let a scheduled run's row count as the
+ * manual run's.
+ */
+const CLOCK_SKEW = Duration.minutes(2);
 
 /**
  * Fail unless the live row is the one `volumeBackup` describes: its marker,
@@ -1562,7 +1571,9 @@ const followRun = Effect.fn(function* <E, R>(
  * new run row counts as the run's only while no scheduled run could have
  * left it: the job disabled, or its schedule with no run in any time zone
  * from {@link ROW_DELAY} before the first read of the run rows until the
- * row showed, both as the row read right before the send shows them.
+ * row showed, both as the row read right before the send shows them. The
+ * window is {@link CLOCK_SKEW} wider at each end, on the assumption that
+ * this machine's clock and the Dokploy server's are no further apart.
  * Dokploy answers the request once the run is over
  * (`routers/volume-backups.ts:309-339`), so after an answer the run rows
  * are read once, by one request never sent again: exactly one new row,
@@ -1651,11 +1662,17 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
   const authorized = yield* authorizeRun(volumeBackup, admitted, enabled);
   // Whether a tick of the job could have left a row seen at `seenAt`, from
   // the row as the run was sent: its schedule may have changed since the
-  // first read, the Dokploy process's time zone is not shown, and a
-  // scheduled run inserts its row some time after its tick.
+  // first read, the Dokploy process's time zone is not shown, a scheduled
+  // run inserts its row some time after its tick, and the two clocks may
+  // be apart.
+  const skew = Duration.toMillis(CLOCK_SKEW);
   const scheduled = (seenAt: number) =>
     (authorized.enabled ?? false) &&
-    runsBetweenInAnyZone(authorized.cronExpression, from - Duration.toMillis(ROW_DELAY), seenAt);
+    runsBetweenInAnyZone(
+      authorized.cronExpression,
+      from - Duration.toMillis(ROW_DELAY) - skew,
+      seenAt + skew,
+    );
   const unconfirmed = new VolumeBackupRunUnconfirmed({ volumeBackupId });
   sending();
   const sent = yield* Effect.result(VolumeBackupApi.runManually(volumeBackupId));
