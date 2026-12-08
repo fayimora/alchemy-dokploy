@@ -107,14 +107,14 @@ const externalFlag = (value: unknown): boolean | undefined => {
  * that is not known before the deploy. One with no `network_mode` and no
  * networks, or an empty list of them, joins `default` (`compose-go`
  * `loader/normalize.go` `normalizeNetworks`), and one with a mode joins
- * none. A mode or a list entry that interpolates, or a mapping value that
- * does, may change which networks the service joins, so they are not known.
+ * none. An empty `network_mode: ""` is no mode. A mode or a list entry
+ * that interpolates, or a mapping value that does, may change which
+ * networks the service joins, so they are not known.
  */
 const joinedKeys = (service: Record<string, unknown>): ReadonlyArray<string> | undefined => {
-  if ("network_mode" in service) {
-    const mode = literal(service.network_mode);
-    return mode === undefined || mode === "" ? undefined : [];
-  }
+  const mode = "network_mode" in service ? literal(service.network_mode) : "";
+  if (mode === undefined) return undefined;
+  if (mode !== "") return [];
   const { networks } = service;
   let keys: ReadonlyArray<string | undefined>;
   if (networks === undefined || networks === null) {

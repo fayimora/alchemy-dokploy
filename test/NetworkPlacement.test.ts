@@ -365,6 +365,19 @@ describe("A Compose on the Dokploy server and the server list", () => {
 });
 
 describe("A Compose's network modes and interpolated names", () => {
+  test.provider("refuses a mode while another service's mode is empty", (stack: ScratchStack) =>
+    Effect.gen(function* () {
+      reset();
+      lacking(null);
+      network(SERVER);
+      const composeFile =
+        withMode(NAME) + '  peer:\n    image: traefik/whoami:v1.11\n    network_mode: ""\n';
+      const error = yield* deployFailure(stack.deploy(declare({ composeFile })));
+      expect(error).toMatchObject({ _tag: "Dokploy.NetworkOnOtherServer", networkName: NAME });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
   test.provider(
     "refuses a literal name with a dollar that starts no interpolation",
     (stack: ScratchStack) =>
@@ -758,7 +771,8 @@ describe("networkReferences", () => {
     ["a list entry that interpolates", ['    networks: ["${KEY}"]'], []],
     ["a mapping value that interpolates", ["    networks:", "      lan: ${LAN}"], []],
     ["a mode that interpolates", ["    network_mode: ${MODE}"], []],
-    ["an empty mode", ['    network_mode: ""'], []],
+    // An empty mode is none: the service joins the default network.
+    ["an empty mode", ['    network_mode: ""'], ["alchemy-test-lan", "alchemy-test-other"]],
   ];
   for (const [what, lines, expected] of joins) {
     it.effect(`reads the networks of a service with ${what}`, () =>
