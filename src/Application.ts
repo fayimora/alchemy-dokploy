@@ -156,7 +156,7 @@ export interface ApplicationRolloutProps {
 
 /**
  * How Dokploy builds a Git source. Each builder receives the application's
- * env; see the README for how.
+ * env; see `docs/reference/resources/application-sources.md` for how.
  */
 export type ApplicationBuildProps =
   | {
