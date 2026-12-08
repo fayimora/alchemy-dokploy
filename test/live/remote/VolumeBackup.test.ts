@@ -190,7 +190,7 @@ const createDestination = (keys: RemoteMinioKeys, endpoint: string, left: Leftov
       provider: "Minio",
       accessKey: keys.access,
       secretAccessKey: keys.secret,
-      bucket: remoteMinio.BUCKET,
+      bucket: remoteMinio.bucket,
       region: REGION,
       endpoint,
     });
@@ -209,7 +209,7 @@ test.provider(
   (stack) =>
     Effect.gen(function* () {
       const { remote, placement } = yield* guardRemote;
-      const keys = remoteMinio.minioKeys();
+      const keys = remoteMinio.keys(RUN);
       const left: Leftovers = { destinationIds: new Set() };
       const shadow = {
         name: `${TEST_PREFIX}remote-volume-shadow`,
@@ -220,12 +220,7 @@ test.provider(
         const project = yield* Project("RemoteVolumeProject", {
           name: `${TEST_PREFIX}remote-volume-project`,
         });
-        const minio = yield* remoteMinio.Minio(
-          project.defaultEnvironmentId,
-          keys,
-          remote.serverId,
-          RUN,
-        );
+        const minio = yield* remoteMinio.Minio(project.defaultEnvironmentId, remote.serverId, keys);
         const box = yield* Compose("Box", {
           name: `${TEST_PREFIX}remote-volume-box`,
           environmentId: project.defaultEnvironmentId,
@@ -286,7 +281,7 @@ test.provider(
           // wrong secret answers at once, where a closed port keeps rclone
           // retrying past the run's ten minutes. The run fails and says so.
           const refused = { ...keys, secret: Redacted.make(randomBytes(18).toString("hex")) };
-          const unreachable = yield* createDestination(refused, remoteMinio.endpointOf(keys), left);
+          const unreachable = yield* createDestination(refused, remoteMinio.endpoint, left);
           const first = yield* stack.deploy(withBackup(volumeName, unreachable));
           expect(first.backup).toMatchObject({
             serverId: remote.serverId,
@@ -304,16 +299,16 @@ test.provider(
           // To MinIO on the server's loopback, the run uploads a tar of the
           // server's volume, with the server's file and not the Dokploy
           // server's.
-          const reachable = yield* createDestination(keys, remoteMinio.endpointOf(keys), left);
+          const reachable = yield* createDestination(keys, remoteMinio.endpoint, left);
           const { backup } = yield* stack.deploy(withBackup(volumeName, reachable));
           expect(backup.volumeBackupId).toBe(first.backup.volumeBackupId);
           const run = yield* runVolumeBackup(backup);
           expect(run.deploymentId).toBeDefined();
           const folder = `${box.appName}_box/${backup.prefix}/`;
-          const tars = yield* listObjects(keys, remoteMinio.BUCKET, folder);
+          const tars = yield* listObjects(keys, remoteMinio.bucket, folder);
           expect(tars).toHaveLength(1);
           expect(tars[0]!.key).toMatch(new RegExp(`^${folder}${volumeName}-.+\\.tar$`));
-          const names = tarNames(yield* getObject(keys, remoteMinio.BUCKET, tars[0]!.key));
+          const names = tarNames(yield* getObject(keys, remoteMinio.bucket, tars[0]!.key));
           expect(names).toContain(`./${KNOWN}`);
           expect(names).not.toContain(`./${PANEL}`);
 
@@ -327,7 +322,7 @@ test.provider(
             volumeName,
           });
           expect(yield* runIds(backup.volumeBackupId)).toEqual(runs);
-          expect((yield* listObjects(keys, remoteMinio.BUCKET, folder)).length).toBe(1);
+          expect((yield* listObjects(keys, remoteMinio.bucket, folder)).length).toBe(1);
 
           // Destroy disables and deletes the volume backup without reading
           // the server, and keeps the tar.

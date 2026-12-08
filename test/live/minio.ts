@@ -13,7 +13,7 @@ import { createBucket, S3_PORT, type S3Keys } from "./s3.ts";
  * MinIO's own images are no longer pullable from Docker Hub or Quay; this
  * is the community-maintained build of MinIO from Pigsty, pinned by digest.
  */
-const MINIO_IMAGE =
+export const MINIO_IMAGE =
   "pgsty/minio:RELEASE.2026-06-18T00-00-00Z@sha256:dacff8306a6e0a734518533992dbdcca26bc1ca47f77cf47cb9945725f92b29b";
 
 export const BUCKET = `${TEST_PREFIX}bucket`;

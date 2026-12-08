@@ -282,6 +282,8 @@ export { DestinationInputRefused, DestinationNotFound } from "./api/destination.
 export {
   Backup,
   BackupCreateUnconfirmed,
+  BackupDatabaseMoved,
+  BackupDatabaseUnplaced,
   BackupDeleteUnconfirmed,
   BackupFolderAtRisk,
   BackupInvalidProps,
@@ -297,6 +299,7 @@ export {
   type BackupProps,
 } from "./Backup.ts";
 export {
+  BackupListingUnconfirmed,
   BackupRunUnconfirmed,
   listBackupFiles,
   runBackup,

@@ -20,6 +20,10 @@ export { lost, type Intercept };
 // keeps a job for each enabled backup: a create registers one only for an
 // enabled row, an update cancels the row's job and registers it again while
 // enabled, and a delete cancels it. Deleting a database deletes its backups.
+// A manual run and a file listing run where the backup row's database runs,
+// as Dokploy runs them over SSH on its server (`utils/backups/postgres.ts:48-52`,
+// `utils/backups/files.ts:34-41,112-134`): one there fails while that
+// server cannot be reached or its destination does not answer from there.
 
 export const CANARY = "alchemy-test-backup-canary-5e2a";
 
@@ -49,10 +53,18 @@ export interface DatabaseRecord {
   readonly databaseName?: string;
 }
 
-/** A destination as Dokploy stores it, keys included. */
+/**
+ * A destination as Dokploy stores it, keys included, and, for the fake
+ * alone, the places its endpoint answers from: `null` for the Dokploy
+ * server, a server id for a remote server. Left out, it answers from
+ * everywhere. `bucketMissing`: the endpoint answers, but has no such
+ * bucket, so rclone says "directory not found" for every path in it.
+ */
 export type DestinationRecord = Record<string, any> & {
   destinationId: string;
   additionalFlags: Array<string>;
+  reachableFrom?: ReadonlyArray<string | null>;
+  bucketMissing?: boolean;
 };
 
 /** A run row, as `deployment.allByType` lists it. */
@@ -105,6 +117,8 @@ export const fakeBackup = () => {
   const webServerBackups: Array<Record<string, unknown>> = [];
   /** The ids of the backups Dokploy holds a job for. */
   const jobs = new Set<string>();
+  /** Each manual run and file listing, with the server it ran on, `null` for the Dokploy server. */
+  const ranOn: Array<{ readonly procedure: string; readonly serverId: string | null }> = [];
   const state = {
     ids: 0,
     runs: 0,
@@ -229,12 +243,33 @@ export const fakeBackup = () => {
       ? refusal(procedure, 400, "Input validation failed")
       : undefined;
 
+  /**
+   * Where the backup's rclone runs, which is its database's server, and
+   * whether its destination answers from there: never while that server
+   * cannot be reached.
+   */
+  const runPlace = (procedure: string, row: BackupRecord) => {
+    const { appName, serverId } = database(row.databaseType, row[`${row.databaseType}Id`])!;
+    ranOn.push({ procedure, serverId });
+    return { appName, ...reach(row.destinationId, serverId) };
+  };
+
+  /** Whether rclone on `serverId` reaches the destination, and finds its bucket there. */
+  const reach = (destinationId: string, serverId: string | null) => {
+    const destination = destinations.get(destinationId);
+    const reachableFrom = destination?.reachableFrom;
+    const reaches =
+      (serverId === null || pg.servers.get(serverId)?.up === true) &&
+      (reachableFrom === undefined || reachableFrom.includes(serverId));
+    return { reaches, bucket: reaches && destination?.bucketMissing !== true };
+  };
+
   const manualRun = (procedure: string) => (body: any) => {
     const row = live(body.backupId);
     if (row === undefined) return missingBackup(procedure, 404);
-    const appName = database(row.databaseType, row[`${row.databaseType}Id`])!.appName;
+    const { appName, bucket } = runPlace(procedure, row);
     const time = new Date(Date.UTC(2026, 11, 1, 6, 0, ++state.runs)).toISOString();
-    const status = state.runOutcome;
+    const status = bucket ? state.runOutcome : "error";
     runs.set(row.backupId, [
       { deploymentId: `run${state.runs}`, status, createdAt: time, finishedAt: time },
       ...(runs.get(row.backupId) ?? []),
@@ -318,7 +353,12 @@ export const fakeBackup = () => {
     "backup.listBackupFilesByBackupId": (_body, url) => {
       const row = live(url.searchParams.get("backupId") ?? "");
       if (row === undefined) return missingBackup("backup.listBackupFilesByBackupId", 404);
-      const appName = database(row.databaseType, row[`${row.databaseType}Id`])!.appName;
+      const { appName, reaches, bucket } = runPlace("backup.listBackupFilesByBackupId", row);
+      if (!reaches) {
+        return refusal("backup.listBackupFilesByBackupId", 400, "Error listing backup files");
+      }
+      // Dokploy reads rclone's "directory not found" as an empty folder.
+      if (!bucket) return ok([]);
       const folder = `${appName}/${normalize(row.prefix)}`;
       return ok(
         [...files.entries()]
@@ -331,6 +371,50 @@ export const fakeBackup = () => {
             ModTime: "2026-12-01T06:08:13.012000000Z",
           }))
           .reverse(),
+      );
+    },
+    // `rclone lsjson` of a folder of the destination's bucket field, run
+    // on `serverId`, or on the Dokploy server without one: `search` up to
+    // its last `/` names the folder, and the rest filters the paths. Any
+    // failure is a 400 with the error's text. The entries have rclone's
+    // shape with `--no-mimetype --no-modtime`; an empty folder answers `[]`.
+    "backup.listBackupFiles": (_body, url) => {
+      const destinationId = url.searchParams.get("destinationId") ?? "";
+      const serverId = url.searchParams.get("serverId") || null;
+      const failed = (message: string) => refusal("backup.listBackupFiles", 400, message);
+      // Dokploy's OpenAPI adapter drops an empty query value, and the
+      // route requires `search`.
+      const search = url.searchParams.get("search");
+      if (!search) return failed("Input validation failed");
+      if (!destinations.has(destinationId)) return failed("Destination not found");
+      if (serverId !== null && !pg.servers.has(serverId)) return failed("Server not found");
+      ranOn.push({ procedure: "backup.listBackupFiles", serverId });
+      if (!reach(destinationId, serverId).bucket) {
+        return failed("Remote command failed with exit code 3");
+      }
+      const slash = search.lastIndexOf("/");
+      const folder = slash === -1 ? "" : normalize(search.slice(0, slash + 1));
+      const term = search.slice(slash + 1).toLowerCase();
+      const entries = new Map<string, boolean>();
+      for (const key of files.keys()) {
+        if (!key.startsWith(folder)) continue;
+        const [name, ...below] = key.slice(folder.length).split("/");
+        entries.set(name!, below.length > 0);
+      }
+      // rclone's "directory not found" for a folder that holds nothing.
+      if (folder !== "" && entries.size === 0) {
+        return failed("Remote command failed with exit code 3");
+      }
+      return ok(
+        [...entries]
+          .map(([name, isDir]) => ({
+            Path: `${folder}${name}`,
+            Name: name,
+            Size: isDir ? -1 : (files.get(`${folder}${name}`) ?? 0),
+            IsDir: isDir,
+          }))
+          .filter((entry) => entry.Path.toLowerCase().includes(term))
+          .slice(0, 100),
       );
     },
     "deployment.allByType": (_body, url) => {
@@ -443,6 +527,17 @@ export const fakeBackup = () => {
     }
   };
 
+  /**
+   * Deploy the Swarm service of database `id` of `engine` where its row
+   * says it runs, labelled with its id as Dokploy labels it. The service
+   * is a Postgres one whatever the engine: a backup reads only its name and
+   * its label.
+   */
+  const addService = (engine: BackupEngine, id: string) => {
+    const { appName, serverId } = database(engine, id)!;
+    pg.deploy(pgRow({ postgresId: id, appName, serverId, databasePassword: CANARY }));
+  };
+
   /** A backup made in the dashboard, on database `id` of `engine`. */
   const addBackup = (backupId: string, engine: BackupEngine, id: string, change = {}) => {
     backups.set(backupId, {
@@ -472,6 +567,7 @@ export const fakeBackup = () => {
     runs.clear();
     files.clear();
     jobs.clear();
+    ranOn.length = 0;
     webServerBackups.length = 0;
     Object.assign(state, {
       ids: 0,
@@ -492,11 +588,13 @@ export const fakeBackup = () => {
     runs,
     files,
     jobs,
+    ranOn,
     webServerBackups,
     backupState: state,
     writes,
     addDestination,
     addDatabase,
+    addService,
     addBackup,
     reset,
   };

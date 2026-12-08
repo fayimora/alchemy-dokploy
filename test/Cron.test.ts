@@ -116,6 +116,47 @@ describe("runsBetweenInAnyZone", () => {
     expect(runsBetweenInAnyZone("0 3 15 6 *", midnight - 600_000, midnight + 600_000)).toBe(false);
   });
 
+  // A yearly run at 03:00 on 15 June, local time: at 15:00Z under
+  // UTC-12:00, and at 13:00Z the day before under UTC+14:00.
+  const yearly = "0 3 15 6 *";
+
+  it("counts a run under any offset on either end of the window", () => {
+    expect(
+      runsBetweenInAnyZone(yearly, at("2026-06-15T15:00:00Z"), at("2026-06-15T15:00:30Z")),
+    ).toBe(true);
+    expect(
+      runsBetweenInAnyZone(yearly, at("2026-06-14T12:59:00Z"), at("2026-06-14T13:00:00Z")),
+    ).toBe(true);
+    expect(
+      runsBetweenInAnyZone(yearly, at("2026-06-15T03:00:00Z"), at("2026-06-15T03:00:00Z")),
+    ).toBe(true);
+  });
+
+  it("finds no run outside the window under every offset", () => {
+    expect(
+      runsBetweenInAnyZone(yearly, at("2026-06-15T15:00:01Z"), at("2027-06-14T12:59:59Z")),
+    ).toBe(false);
+    expect(
+      runsBetweenInAnyZone(yearly, at("2026-01-01T00:00:00Z"), at("2026-06-14T12:59:59Z")),
+    ).toBe(false);
+  });
+
+  it("counts a run of a panel ahead of UTC", () => {
+    // 09:00 in Tokyo is midnight UTC, which a UTC reading puts nine hours later.
+    expect(runsBetweenInAnyZone("0 9 * * *", midnight, midnight)).toBe(true);
+    // So a daily schedule has a run at each quarter hour past its minute:
+    // 11:15 under UTC+11:15 is midnight UTC, and 11:17 is under no offset.
+    expect(runsBetweenInAnyZone("15 11 * * *", midnight, midnight)).toBe(true);
+    expect(runsBetweenInAnyZone("17 11 * * *", midnight, midnight)).toBe(false);
+  });
+
+  it("reads five and six fields and macros", () => {
+    for (const cron of ["0 0 * * *", "0 0 0 * JAN THU", "@daily"]) {
+      expect(runsBetweenInAnyZone(cron, midnight, midnight)).toBe(true);
+    }
+    expect(runsBetweenInAnyZone("0 0 0 15 6 *", midnight, midnight)).toBe(false);
+  });
+
   it("counts a schedule it cannot read as having a run", () => {
     expect(runsBetweenInAnyZone("not a cron", 0, 1)).toBe(true);
   });

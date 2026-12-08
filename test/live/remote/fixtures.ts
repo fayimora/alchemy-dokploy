@@ -2,17 +2,21 @@ import { randomUUID } from "node:crypto";
 import type * as Dokploy from "@distilled.cloud/dokploy";
 import { Credentials } from "@distilled.cloud/dokploy/Credentials";
 import { expect } from "@effect/vitest";
-import { Effect, Exit, Redacted } from "effect";
+import { Effect, Redacted } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as DatabaseApi from "../../../src/api/database.ts";
 import * as DockerApi from "../../../src/api/docker.ts";
 import { assertRemoteTarget, TestTargetRefused } from "../../guard.ts";
 import { cleanLedger, openLedger } from "../helpers.ts";
 import {
+  noteBackupCreate,
   noteProjectCreate,
   recordApplicationCreate,
+  recordBackups,
+  recordComposeCreate,
   recordCreate,
   type RemoteServer,
+  settleFixture,
   withheldRemove,
 } from "../ledger.ts";
 
@@ -98,6 +102,23 @@ const ENGINES: ReadonlyArray<DatabaseApi.Engine> = [
 ];
 
 /**
+ * Run `body`, then `destroy` whatever `body` did, then `clean` only once
+ * the destroy succeeded: a destroy that fails keeps the ledger `clean`
+ * would remove, for a later cleanup, and fails with the body's failure and
+ * the destroy's. A failure of `clean` reaches the caller.
+ */
+export const finishFixture = <A, E, R, E2, R2, E3, R3>(
+  body: Effect.Effect<A, E, R>,
+  destroy: Effect.Effect<unknown, E2, R2>,
+  clean: Effect.Effect<unknown, E3, R3>,
+) =>
+  Effect.gen(function* () {
+    const ran = yield* Effect.exit(body);
+    const destroyed = yield* Effect.exit(destroy);
+    return yield* settleFixture(ran, destroyed, clean);
+  });
+
+/**
  * Run `body` with each application and database it creates recorded in a
  * fixture ledger as its create answers, before its first deploy: id, app
  * name and environment, the server it runs on and that server's node, and,
@@ -107,18 +128,25 @@ const ENGINES: ReadonlyArray<DatabaseApi.Engine> = [
  * stack, whatever `body` did, and clean up the ledger, which reads each
  * row where it was recorded, on that node, and lets it go only once its
  * service is shown gone there, with a database's data volume. A ledger
- * that is not cleaned up stays for the next sweep.
+ * that is not cleaned up stays for the next sweep. A Compose is recorded
+ * too, with the named volumes `composeVolumes` lists, whose cleanup
+ * removes each only while it carries the run's label. A backup a create
+ * makes is recorded against its database as soon as a read of the
+ * database shows the create's token, and the cleanup deletes it before the
+ * database. A destroy that fails keeps the ledger for a later cleanup.
  */
 export const withLedger = <A, E, R, E2, R2>(
   name: string,
   remote: RemoteServer,
   destroy: Effect.Effect<unknown, E2, R2>,
   body: Effect.Effect<A, E, R>,
+  composeVolumes?: { readonly keys: ReadonlyArray<string>; readonly run: string },
 ) =>
   Effect.gen(function* () {
     const open = yield* openLedger(`${name}-${randomUUID().slice(0, 8)}`);
     const projects = new Map<string, string>();
     const nodes = new Map([[remote.serverId, remote.nodeId]]);
+    const backupTokens = new Set<string>();
     // Reads made before a remove use the fetch outside `recording`.
     const context = yield* Effect.context<Dokploy.DokployOpContext>();
     const recording = <X, Y, Z>(effect: Effect.Effect<X, Y, Z>) =>
@@ -131,20 +159,20 @@ export const withLedger = <A, E, R, E2, R2>(
             withheldRemove(open, procedure, init, Effect.succeed(remote)),
           );
           if (withheld !== undefined) return withheld;
+          noteBackupCreate(backupTokens, procedure, init);
           const response = await globalThis.fetch(input, init);
+          await recordBackups(open, backupTokens, procedure, response);
           if (procedure === "project.create") await noteProjectCreate(projects, response);
           if (procedure === "application.create") {
             await recordApplicationCreate(open, projects, nodes, response);
+          }
+          if (procedure === "compose.create") {
+            await recordComposeCreate(open, response, nodes, composeVolumes);
           }
           const engine = ENGINES.find((item) => procedure === `${item}.create`);
           if (engine !== undefined) await recordCreate(open, engine, response, nodes);
           return response;
         }),
       );
-    const ran = yield* Effect.exit(recording(body));
-    const destroyed = yield* Effect.exit(recording(destroy));
-    yield* cleanLedger(open.path);
-    if (Exit.isFailure(ran)) return yield* ran;
-    if (Exit.isFailure(destroyed)) return yield* destroyed;
-    return ran.value;
+    return yield* finishFixture(recording(body), recording(destroy), cleanLedger(open.path));
   });

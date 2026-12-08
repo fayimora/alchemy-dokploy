@@ -418,6 +418,8 @@ export interface FixtureLedger {
   readonly noteComposeVolumeBackupAttempt: (composeId: string, name: string) => void;
   /** The names {@link noteComposeVolumeBackupAttempt} recorded for the Compose. */
   readonly composeVolumeBackupAttempts: (composeId: string) => ReadonlyArray<string>;
+  /** Record a backup the fixture made of the database, which the cleanup removes before it. */
+  readonly noteBackup: (databaseId: string, backupId: string) => void;
 }
 
 /** Replace the file at `path` with `text`, mode 0600, so a kill leaves the old file or the new one. */
@@ -520,6 +522,17 @@ export const createLedger = (
     },
     composeVolumeBackupAttempts: (composeId) =>
       ledger.composes.find((entry) => entry.composeId === composeId)?.volumeBackupAttempts ?? [],
+    noteBackup: (databaseId, backupId) => {
+      ledger = {
+        ...ledger,
+        databases: ledger.databases.map((entry) =>
+          entry.databaseId !== databaseId || entry.backupIds?.includes(backupId) === true
+            ? entry
+            : { ...entry, backupIds: [...(entry.backupIds ?? []), backupId] },
+        ),
+      };
+      write();
+    },
     add: (entries) => {
       checkBuilds(entries.applications ?? []);
       ledger = {
@@ -3076,6 +3089,69 @@ export const removedDatabase = (
     return undefined;
   }
 };
+/** The JSON object a request sends, or `undefined`. */
+const requestBody = (init: RequestInit | undefined): Record<string, unknown> | undefined => {
+  const body = init?.body;
+  const text =
+    typeof body === "string"
+      ? body
+      : body instanceof Uint8Array
+        ? new TextDecoder().decode(body)
+        : undefined;
+  if (text === undefined) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Keep in `tokens` the `customName` a `backup.create` request sends: the
+ * Backup provider's random token, the only thing that tells the row the
+ * create makes until its marker is written. Any other request is ignored.
+ */
+export const noteBackupCreate = (
+  tokens: Set<string>,
+  procedure: string,
+  init: RequestInit | undefined,
+) => {
+  if (procedure !== "backup.create") return;
+  const customName = requestBody(init)?.customName;
+  if (typeof customName === "string" && customName !== "") tokens.add(customName);
+};
+
+/**
+ * Record in `open` each backup that a database read (`<engine>.one`)
+ * answers holding one of `tokens`, against that database when `open`
+ * lists it, before the answer reaches the provider, which finds a create's
+ * row this way. Its cleanup then deletes the backup with Dokploy's own
+ * backup delete before the database's remove; a backup it does not record
+ * keeps the database from being removed.
+ */
+export const recordBackups = async (
+  open: FixtureLedger,
+  tokens: ReadonlySet<string>,
+  procedure: string,
+  response: Response,
+) => {
+  const engine = DatabaseApi.ENGINES.find((item) => procedure === `${item}.one`);
+  if (engine === undefined || tokens.size === 0 || !response.ok) return;
+  const row = (await response.clone().json()) as Record<string, unknown>;
+  const databaseId = row[`${engine}Id`];
+  if (typeof databaseId !== "string" || open.database(databaseId) === undefined) return;
+  const backups = Array.isArray(row.backups) ? (row.backups as Array<Record<string, unknown>>) : [];
+  for (const backup of backups) {
+    const { backupId, customName } = backup;
+    if (typeof backupId === "string" && typeof customName === "string" && tokens.has(customName)) {
+      open.noteBackup(databaseId, backupId);
+    }
+  }
+};
+
 /**
  * Finish a fixture whose body ended as `ran` and whose stack destroy ended
  * as `destroyed`: clean up its ledger with `clean` only once the destroy

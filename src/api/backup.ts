@@ -1,7 +1,14 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Schema, SchemaGetter } from "effect";
 import { Endpoint } from "./destination.ts";
-import { mutation, query, whenBadRequest, whenKnown, whenNotFound } from "./operation.ts";
+import {
+  mutation,
+  onlyDokployDenials,
+  query,
+  whenBadRequest,
+  whenKnown,
+  whenNotFound,
+} from "./operation.ts";
 
 // `backup.one` returns the database row whole, its password and MySQL's
 // root password included (`backup/backup.one.json`, `backup.one.mysql.json`),
@@ -34,14 +41,26 @@ export class BackupInputRefused extends Data.TaggedError("Dokploy.BackupInputRef
 
 /**
  * Dokploy answered a manual backup with a refusal: the dump, the upload or
- * a step after them failed. The backup's run rows say whether a dump was
- * written. Dokploy's message is not kept: it can quote the dump's output.
+ * a step after them failed. `runBackup` also fails with it when the
+ * request failed but the one run row tied to the run ended in `error`.
+ * The backup's run rows say whether a dump was written. Dokploy's message
+ * is not kept: it can quote the dump's output.
  */
 export class BackupRunFailed extends Data.TaggedError("Dokploy.BackupRunFailed")<{
   readonly backupId: string;
+  /**
+   * The run row that ended in `error`, when `runBackup` tied one to the
+   * run. Left out when Dokploy refused the run and no new run row shows
+   * it, as when the refusal came before the run left one.
+   */
+  readonly deploymentId?: string;
 }> {
   override get message() {
-    return `Dokploy reported the manual run of backup ${this.backupId} as failed. Its run rows show whether a dump was uploaded.`;
+    const row =
+      this.deploymentId === undefined
+        ? "No new run row shows it."
+        : `Its run row ${this.deploymentId} ended in error.`;
+    return `Dokploy reported the manual run of backup ${this.backupId} as failed. ${row} The run rows show whether a dump was uploaded.`;
   }
 }
 
@@ -215,16 +234,89 @@ const MANUAL_OPERATIONS: Record<BackupEngine, string> = {
  * (`backup/backup.manualBackupPostgres.success.json`); every run leaves a
  * run row. Any refusal is {@link BackupRunFailed}, with no Dokploy text
  * (`backup.manualBackupPostgres.wrong-database.json`,
- * `backup.manualBackupMySql.mysql-wrong-database.json`). Sent once: a retry
- * would dump again.
+ * `backup.manualBackupMySql.mysql-wrong-database.json`). A 401 or 403
+ * counts as Dokploy's denial, a `RequestFailed` with reason
+ * `Unauthorized` or `Forbidden`, only as its JSON error of this procedure
+ * ({@link onlyDokployDenials}). Sent once: a retry would dump again.
  */
 export const manualRun = (engine: BackupEngine, backupId: string) =>
   MANUAL_RUNS[engine](backupId).pipe(
+    onlyDokployDenials(MANUAL_OPERATIONS[engine]),
     mutation(MANUAL_OPERATIONS[engine], Schema.Literal(true), (failure) =>
       failure._tag === "BadRequest" ? new BackupRunFailed({ backupId }) : undefined,
     ),
     Effect.asVoid,
   );
+
+/** Any JSON array, decoded to `undefined`: only that the listing ran is kept. */
+const Listed = Schema.Array(Schema.Unknown).pipe(
+  Schema.decodeTo(Schema.Undefined, {
+    decode: SchemaGetter.transform(() => undefined),
+    encode: SchemaGetter.transform(() => []),
+  }),
+);
+
+/**
+ * The search that lists the root of a destination's bucket field. Dokploy
+ * splits `search` at its last `/`: the part before is the folder, with
+ * its slashes trimmed, and the part after filters names. So `/` lists the
+ * root with no filter, as an empty search would (`routers/backup.ts:537-547`
+ * and `578-586`, v0.31.4; `utils/backups/utils.ts:71-76`). An empty search
+ * never reaches the route: `@dokploy/trpc-openapi` 0.0.18
+ * (`apps/dokploy/package.json:69`) drops every empty query value, so
+ * `search=` arrives missing, and the required `search` (router line 510)
+ * fails with a 400 `Input validation failed` before the route runs.
+ */
+export const ROOT_SEARCH = "/";
+
+/**
+ * The 400s of `backup.listBackupFiles` whose message is fixed, with the
+ * description the provider gives each. Any other message, such as an SSH
+ * error that names the server's address, is dropped. The route sends every
+ * failure as a 400 with the error's message (router lines 587-596), and
+ * `execAsyncRemote` fails with these (`utils/process/execAsync.ts:173-290`).
+ */
+const LISTING_REFUSALS = [
+  [/^Input validation failed$/, "Dokploy refused the request's input"],
+  [/^Destination not found$/, "the destination was not found"],
+  [/^Server not found$/, "the server was not found"],
+  [/^No SSH key available for this server$/, "the server has no SSH key"],
+  [/^SSH connection error: /, "Dokploy could not connect to the server over SSH"],
+  [/^Authentication failed: /, "the server refused Dokploy's SSH key"],
+  [
+    /^Remote command failed with exit code \d+$/,
+    "rclone failed on the server: it could not reach the endpoint, or found no such bucket",
+  ],
+  [/^Failed to parse backup files list$/, "rclone printed no JSON listing"],
+] as const;
+
+/**
+ * List the root of a destination's bucket field from server `serverId`,
+ * to show that the server reaches the bucket. `backup.listBackupFiles`
+ * with {@link ROOT_SEARCH} runs `rclone lsjson` of `:s3:<bucket field>`
+ * over SSH on that server, parses its output as JSON, and answers the
+ * entries it lists, `[]` for an empty bucket, or any failure as a 400, a
+ * missing bucket's "directory not found" included
+ * (`routers/backup.ts:506-598`, v0.31.4). The probe of this route
+ * (`remote/main/backup.listBackupFiles.with-server.json`) searched a
+ * backup's folder, not the root, and kept only how many entries it
+ * answered. The entries are not kept. Sent once, with no retry, as
+ * {@link filesOf}. A failure is a `RequestFailed` with no Dokploy text,
+ * described when its message is one of {@link LISTING_REFUSALS}.
+ */
+export const bucketListed = (destinationId: string, serverId: string) =>
+  Dokploy.backup
+    .listBackupFiles({ destinationId, search: ROOT_SEARCH, serverId })
+    .pipe(
+      Dokploy.Retry.none,
+      query(
+        "backup.listBackupFiles",
+        Listed,
+        ...LISTING_REFUSALS.map(([message, description]) =>
+          whenKnown("BadRequest", message, description),
+        ),
+      ),
+    );
 
 /** A dump in a backup's folder. Fixture: `backup/backup.listBackupFilesByBackupId.json`. */
 export const BackupFile = Schema.Struct({
@@ -238,9 +330,15 @@ export type BackupFile = typeof BackupFile.Type;
 /**
  * The dumps in a backup's folder, newest first, including those another
  * backup wrote to the same folder. A folder that does not exist yet lists
- * nothing.
+ * nothing. Sent once, with no retry: Dokploy resolves the database's
+ * server again for each request and runs `rclone` there with the
+ * destination's keys (`utils/backups/files.ts:43-102,112-138`, v0.31.4), so
+ * a retry could reach a server the caller's checks never saw.
  */
 export const filesOf = (backupId: string) =>
   Dokploy.backup
     .listBackupFilesByBackupId({ backupId })
-    .pipe(query("backup.listBackupFilesByBackupId", Schema.Array(BackupFile), missing(backupId)));
+    .pipe(
+      Dokploy.Retry.none,
+      query("backup.listBackupFilesByBackupId", Schema.Array(BackupFile), missing(backupId)),
+    );

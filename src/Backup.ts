@@ -9,14 +9,16 @@ import { Data, Effect, Result } from "effect";
 import * as BackupApi from "./api/backup.ts";
 import * as DatabaseApi from "./api/database.ts";
 import * as DestinationApi from "./api/destination.ts";
+import * as DockerApi from "./api/docker.ts";
 import * as ProjectApi from "./api/project.ts";
 import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
 import { storageOf, type Storage } from "./internal/BackupFolder.ts";
 import { backupRun } from "./internal/Cron.ts";
-import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { serverPlacement } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
   destroyUnfinishedAdvice,
@@ -111,6 +113,13 @@ export interface BackupAttributes {
   /** The database inside the server that is dumped. */
   databaseName: string;
   databaseRevision?: string;
+  /**
+   * The remote server the database ran on when the backup was made, where
+   * Dokploy runs the dump and the upload; left out for the Dokploy server.
+   */
+  serverId?: string;
+  /** The Swarm node of `serverId` when the backup was made. */
+  nodeId?: string;
   /** The Dokploy instance and organization the backup lives in. */
   target: TargetStamp;
   /**
@@ -136,6 +145,8 @@ interface BackupAttempt {
   readonly target: TargetStamp;
   readonly database: BackupDatabase;
   readonly prefix: string;
+  readonly serverId?: string;
+  readonly nodeId?: string;
   readonly backupId?: undefined;
   readonly markerValue?: undefined;
 }
@@ -148,6 +159,18 @@ export type Backup = Resource<"Dokploy.Backup", BackupProps, BackupAttributes, n
  * A scheduled dump of a Postgres, MySQL, MariaDB or Mongo database to an
  * S3 destination, made by Dokploy's own backup job. Retention is never set,
  * so Dokploy deletes no file; the dumps stay in the bucket after destroy.
+ *
+ * The dump and the upload run on the database's server, so the destination
+ * must be reachable from there. A backup records the server and its Swarm
+ * node, and refuses to write or run once the database runs elsewhere.
+ * That stops only the provider's requests: Dokploy's job keeps the
+ * database row it was scheduled with and runs each dump at the address the
+ * server's registration holds then (`utils/backups/utils.ts:16-42`,
+ * `utils/process/execAsync.ts:179-191`, v0.31.4), and a restart of Dokploy
+ * schedules every enabled job again from the rows as they are then
+ * (`utils/backups/index.ts:68-85`). So deploy with `enabled: false`, and
+ * let a run in progress finish, before transferring the database or
+ * repointing its server's registration.
  *
  * Ownership is the row's `customName`, which holds a compact marker and
  * starts every dump's file name. Each generation writes to its own folder.
@@ -185,8 +208,11 @@ export class BackupInvalidProps extends Data.TaggedError("Dokploy.BackupInvalidP
  *
  * - `adoption`: a `backupId` prop; existing backups cannot be adopted.
  * - `cloud`: the target is Dokploy Cloud.
- * - `remote-server`: the database runs on a remote server. A backup
- *   already there can still be disabled or destroyed.
+ * - `remote-server`: deprecated, never sent. Earlier versions refused a
+ *   database on a remote server with it; such backups are now made.
+ * - `placement-unknown`: the backup row does not name its database, so
+ *   where that database runs could not be checked. A backup already there
+ *   can still be disabled or destroyed.
  * - `unmanaged`: the database holds no Alchemy ownership marker for its own id.
  * - `destination-flags`: the destination appends extra rclone flags, such
  *   as `--dry-run`, which could make every upload report success and write
@@ -205,6 +231,7 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
   readonly reason:
     | "adoption"
     | "cloud"
+    /** @deprecated Never sent: a database on a remote server is backed up. */
     | "remote-server"
     | "placement-unknown"
     | "unmanaged"
@@ -248,6 +275,56 @@ export class BackupUnsupported extends Data.TaggedError("Dokploy.BackupUnsupport
   }
 }
 
+/** Where a database runs, for a message: `null` is the Dokploy server. */
+const placeName = (serverId: string | null) =>
+  serverId === null ? "the Dokploy server" : `server ${serverId}`;
+
+/**
+ * The backup's database runs on another server than the one it ran on when
+ * the backup was made, or moved between a server and the Dokploy server, as
+ * a transfer in the dashboard does. Dokploy runs the dump and the upload
+ * where the database runs, with the destination's keys, and the
+ * destination was chosen for the recorded place. Nothing was written or
+ * run, unless `written` says the read came right after the write that
+ * turned the job on. A backup there can still be disabled or destroyed.
+ */
+export class BackupDatabaseMoved extends Data.TaggedError("Dokploy.BackupDatabaseMoved")<{
+  readonly databaseId: string;
+  /** The server state recorded, `null` for the Dokploy server. */
+  readonly recorded: string | null;
+  /** The server Dokploy now names, `null` for the Dokploy server. */
+  readonly live: string | null;
+  /**
+   * Set when the read that showed the move came right after a write that
+   * turned the job on: that write was sent, so the job may now run there.
+   */
+  readonly written?: boolean;
+}> {
+  override get message() {
+    const moved = `Dokploy database ${this.databaseId} now runs on ${placeName(this.live)}, not on ${placeName(this.recorded)} where its backup was made`;
+    if (this.written === true) {
+      return `${moved}, which the read after the write that turned its backup's job on showed: that write was sent, so the job may now dump there and send the destination's keys there. Deploy with enabled: false, or destroy the backup, which still works.`;
+    }
+    return `${moved}, so nothing was written or run: the dump and the upload would run there, and the destination may not be reachable, or may reach another store, from there. A backup there can still be disabled or destroyed. To back it up where it runs now, remove the backup from the stack, deploy, and declare it again.`;
+  }
+}
+
+/**
+ * The first backup of a database on a server, or the first since its
+ * server was recorded, found no Swarm service of that database, carrying
+ * its id, on the node the server's address reaches now. That node is not
+ * shown to be the database's, so it was not recorded, and nothing was
+ * written or run: the job would send the destination's keys there.
+ */
+export class BackupDatabaseUnplaced extends Data.TaggedError("Dokploy.BackupDatabaseUnplaced")<{
+  readonly databaseId: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Dokploy database ${this.databaseId} names server ${this.serverId}, but no Swarm service of that database was found on the node the server's address reaches now, so that node is not shown to be the database's, and nothing was written or run. Deploy the database, or check that the server still is the machine it runs on, then run again.`;
+  }
+}
+
 /**
  * Another backup the organization holds writes to the same storage, in a
  * folder that equals, contains or sits inside this backup's, so its
@@ -283,12 +360,15 @@ export class BackupOwnershipAmbiguous extends Data.TaggedError("Dokploy.BackupOw
 /**
  * The row no longer holds the `customName`, the database or the folder
  * state recorded, so it is not shown to be this resource's. Nothing was
- * changed. An action also needs the recorded database name (`database`)
+ * changed, unless `written` says the read came right after a write. An
+ * action also needs the recorded database name (`database`)
  * and destination (`destination`).
  */
 export class BackupOwnershipChanged extends Data.TaggedError("Dokploy.BackupOwnershipChanged")<{
   readonly backupId: string;
   readonly reason: "marker" | "database" | "prefix" | "destination";
+  /** Set when the read right after a write showed it: that write was sent. */
+  readonly written?: boolean;
 }> {
   override get message() {
     const what = {
@@ -297,7 +377,9 @@ export class BackupOwnershipChanged extends Data.TaggedError("Dokploy.BackupOwne
       prefix: "it writes to another folder than the one recorded",
       destination: "it writes to another destination than the one recorded",
     }[this.reason];
-    return `Dokploy backup ${this.backupId} is not shown to be this resource's: ${what}. Nothing was changed. Check it in the dashboard.`;
+    const sent =
+      this.written === true ? "The write before this read was sent." : "Nothing was changed.";
+    return `Dokploy backup ${this.backupId} is not shown to be this resource's: ${what}. ${sent} Check it in the dashboard.`;
   }
 }
 
@@ -560,59 +642,177 @@ interface Admitted {
   readonly databaseAppName: string;
   readonly databaseName: string;
   readonly storage: Storage;
+  /** The server the backup's database runs on, `null` for the Dokploy server. */
+  readonly serverId: string | null;
+  /** The Swarm node of `serverId`, as recorded or as read for a new backup. */
+  readonly nodeId: string | undefined;
 }
 
+/** Where state records the backup's database. */
+interface RecordedPlace {
+  readonly database: BackupDatabase;
+  /** Left out for the Dokploy server, as state made before servers were recorded leaves it. */
+  readonly serverId?: string | undefined;
+  readonly nodeId?: string | undefined;
+}
+
+// Dokploy v0.31.4 runs a database's dump and its upload where the database
+// runs: `execAsyncRemote(<database>.serverId, ...)` for a database on a
+// server, over SSH on that server's host shell, and in its own container
+// otherwise (`utils/backups/postgres.ts:49-51`, `mysql.ts:47-49`,
+// `mariadb.ts:48-50`, `mongo.ts:46-48`). A manual run reads the database
+// row as it is then (`routers/backup.ts:326-464`); a scheduled job keeps
+// the row it was scheduled with, which a write of the backup reads again
+// (`utils/backups/utils.ts:16-54`, `routers/backup.ts:217-264`).
+
 /**
- * Fail unless the backup row shows its database on the Dokploy server: the
- * nested database, present, with a server of `null`. One on a remote
- * server, such as one transferred there in the dashboard, fails with
- * `remote-server`: a job there would dump a database this provider does
- * not check. A row without the nested database fails with
- * `placement-unknown`: Dokploy joins it (`services/backup.ts:28-41`,
- * v0.31.4), so its absence shows nothing about where the database runs.
+ * Fail unless the backup row shows its database where state recorded it:
+ * the nested database, present, on the recorded server, or on the Dokploy
+ * server when none is recorded. Another place, such as one a transfer in
+ * the dashboard moved it to, fails with {@link BackupDatabaseMoved}. A row
+ * without the nested database fails with `placement-unknown`: Dokploy joins
+ * it (`services/backup.ts:28-41`, v0.31.4), so its absence shows nothing
+ * about where the database runs.
  */
-export const checkOnPanel = (row: BackupApi.BackupRow, database: BackupDatabase) => {
-  const { engine, id } = databaseOf(database);
+export const checkPlacement = (
+  row: BackupApi.BackupRow,
+  recorded: RecordedPlace,
+  written?: true,
+) => {
+  const { engine, id } = databaseOf(recorded.database);
   const nested = row[engine];
   if (nested === null || nested === undefined) {
     return Effect.fail(new BackupUnsupported({ reason: "placement-unknown", id }));
   }
-  return nested.serverId === null
+  const serverId = recorded.serverId ?? null;
+  return nested.serverId === serverId
     ? Effect.void
-    : Effect.fail(new BackupUnsupported({ reason: "remote-server", id }));
+    : Effect.fail(
+        new BackupDatabaseMoved({
+          databaseId: id,
+          recorded: serverId,
+          live: nested.serverId,
+          ...(written === undefined ? {} : { written }),
+        }),
+      );
 };
 
 /**
- * Fail unless the target is self-hosted, the database runs on the Dokploy
- * server itself and holds the ownership marker of an Alchemy stack, any
- * stack, for its own id, and the destination passes {@link checkDestination}.
- * `disabling` an existing backup admits a database on a remote server.
+ * Fail unless the recorded server, when there is one, can take workloads
+ * and still runs the recorded Swarm node: `WorkloadServerUnusable`
+ * otherwise, `node-changed` when its address now reaches another machine.
+ * `cluster.getNodes` fails when Dokploy cannot reach the server, so an
+ * unreachable server fails too.
  */
-const admit = Effect.fn(function* (desired: DesiredBackup, stamp: TargetStamp, disabling: boolean) {
+export const checkNode = (recorded: RecordedPlace) =>
+  recorded.serverId === undefined
+    ? Effect.void
+    : Effect.asVoid(serverPlacement(recorded.serverId, recorded.nodeId));
+
+/** Fail with `unmanaged` unless the database row holds an Alchemy marker for its own id. */
+const checkManaged = (row: DatabaseApi.DatabaseBackups, id: string) => {
+  const label = markerLabel(row.labelsSwarm);
+  return (label === undefined ? undefined : decodeMarker(label))?.projectId === id
+    ? Effect.void
+    : Effect.fail(new BackupUnsupported({ reason: "unmanaged", id }));
+};
+
+/**
+ * Right before a create, once every other read is done: the server's
+ * node, then the database row read again, which must still name the
+ * server the backup was admitted on and hold its marker. Dokploy runs the
+ * new backup's job where that row says.
+ */
+const confirmDatabase = Effect.fn(function* (database: BackupDatabase, place: RecordedPlace) {
+  yield* checkNode(place);
+  const { engine, id } = databaseOf(database);
+  const row = yield* DatabaseApi.backupsOf(engine, id);
+  const serverId = place.serverId ?? null;
+  if (row.serverId !== serverId) {
+    return yield* new BackupDatabaseMoved({
+      databaseId: id,
+      recorded: serverId,
+      live: row.serverId,
+    });
+  }
+  yield* checkManaged(row, id);
+});
+
+/**
+ * Fail unless the target is self-hosted, the database holds the ownership
+ * marker of an Alchemy stack, any stack, for its own id, runs where
+ * `recorded` says, or anywhere for a new backup, on a server that can take
+ * workloads and runs the recorded node, or, with no node recorded yet,
+ * runs the database's own Swarm service, and the destination passes
+ * {@link checkDestination}. `disabling` an existing backup admits a
+ * database that moved, and skips the server's node: a disabled job runs
+ * nothing there.
+ */
+const admit = Effect.fn(function* (
+  desired: DesiredBackup,
+  stamp: TargetStamp,
+  recorded: RecordedPlace | undefined,
+  disabling: boolean,
+) {
   if (stamp.instanceId === undefined) {
     return yield* new BackupUnsupported({ reason: "cloud", id: undefined });
   }
   const { engine, id } = databaseOf(desired.database);
   const row = yield* DatabaseApi.backupsOf(engine, id);
-  if (row.serverId !== null && !disabling) {
-    return yield* new BackupUnsupported({ reason: "remote-server", id });
+  // State without a recorded server counts as the Dokploy server only
+  // while the row reads no server.
+  const serverId = recorded === undefined ? row.serverId : (recorded.serverId ?? null);
+  if (row.serverId !== serverId && !disabling) {
+    return yield* new BackupDatabaseMoved({
+      databaseId: id,
+      recorded: serverId,
+      live: row.serverId,
+    });
   }
-  const label = markerLabel(row.labelsSwarm);
-  if ((label === undefined ? undefined : decodeMarker(label))?.projectId !== id) {
-    return yield* new BackupUnsupported({ reason: "unmanaged", id });
-  }
+  yield* checkManaged(row, id);
   const databaseName = desired.databaseName ?? row.databaseName;
   if (databaseName === undefined) {
     return yield* invalid("databaseName", "is required: the database row names none.");
   }
   const destination = yield* DestinationApi.one(desired.destinationId);
   yield* checkDestination(destination, BackupUnsupported);
+  let nodeId = recorded?.nodeId;
+  if (serverId !== null && !disabling) {
+    const placement = yield* serverPlacement(serverId, nodeId);
+    // The node is recorded only once the database's own service is found
+    // on it: the panel row alone does not show that the address the
+    // registration reaches now is still the database's machine.
+    if (nodeId === undefined) {
+      const found = yield* DockerApi.resolveService(
+        { applicationId: id, appName: row.appName, workload: engine, neverDeployed: false },
+        placement,
+      );
+      if (found._tag !== "Found") {
+        return yield* new BackupDatabaseUnplaced({ databaseId: id, serverId });
+      }
+    }
+    nodeId = placement.nodeId;
+  }
   return {
     databaseAppName: row.appName,
     databaseName,
     storage: storageOf(destination),
+    serverId,
+    nodeId,
   } satisfies Admitted;
 });
+
+/** A server and its node as attributes hold them: both left out for the Dokploy server. */
+const placementOf = (place: {
+  readonly serverId?: string | null | undefined;
+  readonly nodeId?: string | undefined;
+}) =>
+  place.serverId === null || place.serverId === undefined
+    ? {}
+    : {
+        serverId: place.serverId,
+        ...(place.nodeId === undefined ? {} : { nodeId: place.nodeId }),
+      };
 
 /**
  * The id of a backup of an older generation of this resource that is still
@@ -667,6 +867,22 @@ const backupExists = (output: BackupAttributes) =>
   );
 
 /**
+ * The backup row, read once, or `undefined` once its database's list
+ * agrees it is gone. A row the direct read misses but the list still shows
+ * fails with {@link AbsenceNotConfirmed}. Nothing is cached: drift reads
+ * the row now, and judges it by this one answer.
+ */
+const observeBackup = Effect.fn(function* (recorded: BackupAttributes) {
+  const live = yield* findBackup(recorded.backupId);
+  if (live !== undefined) return live;
+  const listed = yield* databaseBackups(recorded.database);
+  if (listed.some((row) => row.backupId === recorded.backupId)) {
+    return yield* new AbsenceNotConfirmed({ object: "backup", id: recorded.backupId });
+  }
+  return undefined;
+});
+
+/**
  * Bring the backup to the props: read it, check the witness, the database
  * and the folder, then write the whole backup, the marker in `customName`
  * and retention cleared, and read it back. Every reconcile writes: Dokploy
@@ -697,8 +913,9 @@ const converge = Effect.fn(function* (input: {
     return yield* new BackupOwnershipChanged({ backupId, reason: changed });
   const write = writeOf(desired, admitted.databaseName, current.prefix, expected);
   // The row the write enables the job on, read after the database was
-  // admitted, must still show the database on the Dokploy server.
-  if (write.enabled) yield* checkOnPanel(live, current.database);
+  // admitted, must still show the database where state recorded it: the
+  // write schedules the job with the database as the row then reads.
+  if (write.enabled) yield* checkPlacement(live, current);
   // Read again right before the write that enables the job: a backup made
   // since the last read could share the folder.
   yield* checkFolder(
@@ -708,13 +925,30 @@ const converge = Effect.fn(function* (input: {
     backupId,
     BackupFolderAtRisk,
   );
+  if (write.enabled) {
+    // Once every other read is done, the server's node, then the row read
+    // again: an address that now reaches another machine, or a database
+    // moved during the reads above, would get the destination's keys at
+    // the first run. A write that turns the job off needs neither.
+    yield* checkNode(current);
+    const fresh = yield* readLive;
+    if (!witnessed(fresh.customName, current, expected, attemptName)) {
+      return yield* new BackupOwnershipChanged({ backupId, reason: "marker" });
+    }
+    const again = targetChange(fresh, current);
+    if (again !== undefined) return yield* new BackupOwnershipChanged({ backupId, reason: again });
+    yield* checkPlacement(fresh, current);
+  }
   yield* target.assertWritable;
   yield* BackupApi.update(backupId, databaseOf(current.database).engine, write);
   // Dokploy keeps its jobs in its own process, so this verifies the
   // configuration, not a registered job.
   const written = yield* readLive;
   const moved = targetChange(written, current);
-  if (moved !== undefined) return yield* new BackupOwnershipChanged({ backupId, reason: moved });
+  if (moved !== undefined) {
+    return yield* new BackupOwnershipChanged({ backupId, reason: moved, written: true });
+  }
+  if (write.enabled) yield* checkPlacement(written, current, true);
   const fields = unapplied(written, write);
   if (fields.length > 0) return yield* new BackupWriteNotApplied({ backupId, fields });
   return {
@@ -730,6 +964,7 @@ const converge = Effect.fn(function* (input: {
     ...(desired.databaseRevision === undefined
       ? {}
       : { databaseRevision: desired.databaseRevision }),
+    ...placementOf(current),
     target: current.target,
     markerValue: expected,
     ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
@@ -844,9 +1079,13 @@ export const BackupProvider = () =>
       if ((yield* strays(recorded, recorded.backupId)).length > 0) {
         return { action: "update" as const };
       }
-      // A job left enabled on a database moved to a remote server would go
-      // on dumping it.
-      if (desired.enabled && live !== undefined) yield* checkOnPanel(live, recorded.database);
+      // A job left enabled on a database moved elsewhere, or on a server
+      // whose address now reaches another machine, would go on dumping
+      // there.
+      if (desired.enabled && live !== undefined) {
+        yield* checkPlacement(live, recorded);
+        yield* checkNode(recorded);
+      }
       // Nothing to write, but the destination may have changed since the
       // last deploy, and a backup made since then could share the folder.
       const destination = yield* DestinationApi.one(desired.destinationId);
@@ -871,7 +1110,25 @@ export const BackupProvider = () =>
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         if (recorded.backupId === undefined) return output;
-        return (yield* backupExists(recorded)) ? recorded : undefined;
+        // One read decides both whether the row exists and where it runs,
+        // so a row gone between two reads is never judged by the first.
+        const live = yield* observeBackup(recorded);
+        if (live === undefined) return undefined;
+        // Drift detection compares this answer with state, and would report
+        // a job left running on a moved database, or on a server whose
+        // address now reaches another machine, as unchanged. So a job the
+        // row shows enabled, whatever state says, must still run where
+        // state records it: a mismatch, or a read that fails, fails the
+        // read, and state keeps its server and node. Only a backup on a
+        // server reads the node; a deploy with `enabled: false` and destroy
+        // do not come here.
+        const enabled = live.enabled === true;
+        if (enabled) {
+          yield* checkPlacement(live, recorded);
+          yield* checkNode(recorded);
+        }
+        // A job turned on or off in the dashboard is drift.
+        return enabled === recorded.enabled ? recorded : { ...recorded, enabled };
       }
       const backupId = (olds as { readonly backupId?: unknown } | undefined)?.backupId;
       if (backupId !== undefined) {
@@ -942,7 +1199,7 @@ export const BackupProvider = () =>
         return yield* new BackupUnsupported({ reason: "retained", id: retained });
       }
       const disabling = !desired.enabled && recorded?.backupId !== undefined;
-      const admitted = yield* admit(desired, stamp, disabling);
+      const admitted = yield* admit(desired, stamp, recorded, disabling);
       const attributesOf = (backupId: string, appName: string, prefix: string, attempt?: string) =>
         ({
           backupId,
@@ -954,6 +1211,7 @@ export const BackupProvider = () =>
           schedule: desired.schedule,
           enabled: false,
           databaseName: admitted.databaseName,
+          ...placementOf(admitted),
           target: stamp,
           ...(attempt === undefined ? {} : { attempt }),
         }) satisfies BackupAttributes;
@@ -979,10 +1237,22 @@ export const BackupProvider = () =>
         // The token is in state before the create is sent, and a retry
         // claims only a row that holds it: never one by its name.
         const token = recorded?.attempt ?? randomUUID().replaceAll("-", "");
-        const attempt = { attempt: token, target: stamp, database: desired.database, prefix };
+        // The server and node go into state with the token: a retry finds
+        // the row only while the database still runs there.
+        const attempt = {
+          attempt: token,
+          target: stamp,
+          database: desired.database,
+          prefix,
+          ...placementOf(admitted),
+        };
         const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) return yield* new BackupRepairNeedsDeploy({ fqn });
+        // The organization's backups, read for the folder check, include
+        // the database row, but it is not checked there: read it again,
+        // with the node, right before the create, disabled or not.
+        yield* confirmDatabase(desired.database, attempt);
         const { engine, id: databaseId } = databaseOf(desired.database);
         // Disabled until the full write, so a create that lands while its
         // answer is lost leaves no job running.
