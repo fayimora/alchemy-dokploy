@@ -2897,13 +2897,41 @@ export const removedCertificate = (procedure: string, init: RequestInit | undefi
 };
 
 /**
- * Send with `send` a `certificates.remove` a fixture's fetch is about to
- * send. When it removes a certificate `open` lists on a server with its
- * node, it is sent between two reads of that node, and a success Dokploy
- * answers while the server reports that node on both sides is recorded in
- * `open` ({@link LedgerCertificate.removed}). A server that reports
- * another node before it gets the answer `send` would have, unrecorded:
- * the provider checked the node right before it sent the request.
+ * Whether `response` answers a success whose body is the literal JSON
+ * `true`, as Dokploy answers a delete it applied (`certificates.remove.json`).
+ * Read from a copy, so the caller still gets the whole body.
+ */
+const answeredTrue = (response: Response) =>
+  response.ok
+    ? Effect.promise(() =>
+        response
+          .clone()
+          .text()
+          .then(
+            (text) => {
+              try {
+                return JSON.parse(text) === true;
+              } catch {
+                return false;
+              }
+            },
+            () => false,
+          ),
+      )
+    : Effect.succeed(false);
+
+/**
+ * Send with `send`, exactly once, a `certificates.remove` a fixture's
+ * fetch is about to send. When it removes a certificate `open` lists on a
+ * server with its node, the node is read right before and right after it,
+ * each read on its own within {@link DockerApi.BRACKET_BUDGET}, and the
+ * delete is recorded in `open` ({@link LedgerCertificate.removed}) only
+ * when Dokploy answers the literal `true`, the server reports that node
+ * on both sides, and the whole took no longer than that budget. Anything
+ * else, such as another node, a body that is not `true`, or a send slow
+ * enough that the server could have dropped and come back, leaves it
+ * unrecorded for the checked cleanup to settle: the provider checked the
+ * node right before it sent the request.
  */
 export const sendCertificateRemove = <E, R>(
   open: FixtureLedger,
@@ -2915,16 +2943,17 @@ export const sendCertificateRemove = <E, R>(
     const certificateId = removedCertificate(procedure, init);
     const entry = certificateId === undefined ? undefined : open.certificate(certificateId);
     if (entry?.serverId == null || entry.nodeId === undefined) return yield* send;
-    let response: Response | undefined;
-    const framed = yield* DockerApi.bracketed(
-      { _tag: "Server", serverId: entry.serverId, nodeId: entry.nodeId },
-      Effect.map(send, (answer) => {
-        response = answer;
-        return answer.ok;
-      }),
-    );
-    if (framed === true) open.noteCertificateRemoved(entry.certificateId);
-    return response ?? (yield* send);
+    const placement = { _tag: "Server" as const, serverId: entry.serverId, nodeId: entry.nodeId };
+    const started = yield* Clock.currentTimeMillis;
+    const before = yield* DockerApi.nodeShown(placement);
+    const response = yield* send;
+    if (!before || !(yield* answeredTrue(response))) return response;
+    const after = yield* DockerApi.nodeShown(placement);
+    const took = (yield* Clock.currentTimeMillis) - started;
+    if (after && took <= Duration.toMillis(DockerApi.BRACKET_BUDGET)) {
+      open.noteCertificateRemoved(entry.certificateId);
+    }
+    return response;
   });
 
 /**

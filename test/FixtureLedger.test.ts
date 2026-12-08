@@ -2008,6 +2008,85 @@ describe("the cleanup of a recorded certificate", () => {
       }),
   );
 
+  it.live("records no delete whose answer is not the literal true", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const row = onServer(fake);
+      const ledger = createLedger(mkdtempSync(join(tmpdir(), "ledger-")), "certificate-2", target);
+      yield* Effect.promise(() =>
+        recordCertificateCreate(
+          ledger,
+          new Map([[SERVER, "node-1"]]),
+          new Response(JSON.stringify(row)),
+        ),
+      );
+      const init = { body: JSON.stringify({ certificateId: "cert-1" }) };
+      const answers = [
+        new Response("false"),
+        new Response('"true"'),
+        new Response('{"result":true}'),
+        new Response("not json"),
+        new Response(""),
+        new Response("true", { status: 500 }),
+      ];
+      for (const answer of answers) {
+        const sent = yield* run(
+          fake,
+          sendCertificateRemove(ledger, "certificates.remove", init, Effect.succeed(answer)),
+        );
+        expect(sent).toBe(answer);
+        expect(ledger.certificate("cert-1")?.removed).toBeUndefined();
+      }
+      // The answer the caller gets keeps its body.
+      const sent = yield* run(
+        fake,
+        sendCertificateRemove(
+          ledger,
+          "certificates.remove",
+          init,
+          Effect.succeed(new Response("true")),
+        ),
+      );
+      expect(yield* Effect.promise(() => sent.text())).toBe("true");
+      expect(ledger.certificate("cert-1")?.removed).toBe(true);
+    }),
+  );
+
+  it.effect("sends a slow delete once, and records nothing of it", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const row = onServer(fake);
+      const ledger = createLedger(mkdtempSync(join(tmpdir(), "ledger-")), "certificate-3", target);
+      yield* Effect.promise(() =>
+        recordCertificateCreate(
+          ledger,
+          new Map([[SERVER, "node-1"]]),
+          new Response(JSON.stringify(row)),
+        ),
+      );
+      const init = { body: JSON.stringify({ certificateId: "cert-1" }) };
+      let sends = 0;
+      // Answered after longer than the budget of the node reads around it.
+      const slow = Effect.gen(function* () {
+        sends += 1;
+        yield* Effect.sleep("14 seconds");
+        return new Response("true");
+      });
+      const fiber = yield* Effect.forkChild(
+        run(fake, sendCertificateRemove(ledger, "certificates.remove", init, slow)),
+      );
+      for (let turn = 0; turn < 100 && sends === 0; turn++) {
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      expect(sends).toBe(1);
+      yield* TestClock.adjust("16 seconds");
+      const answer = yield* Fiber.join(fiber);
+      expect(answer.ok).toBe(true);
+      expect(sends).toBe(1);
+      expect(ledger.certificate("cert-1")?.removed).toBeUndefined();
+    }),
+  );
+
   it.live("keeps the record of one on a server until its folder is listed gone there", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();

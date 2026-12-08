@@ -1369,6 +1369,19 @@ export const bracketed = <A, E, R>(placement: ServerPlacement, reads: Effect.Eff
   );
 
 /**
+ * Whether the server runs exactly the recorded node, read once as
+ * {@link bracketed} reads it, with no retry and within
+ * {@link BRACKET_BUDGET}: `false` for any failure or a read that takes
+ * longer. For a caller that must send a request between two such reads
+ * exactly once, whatever they show.
+ */
+export const nodeShown = (placement: ServerPlacement) =>
+  nodeListed(placement).pipe(
+    Effect.timeoutOption(BRACKET_BUDGET),
+    Effect.map((shown) => Option.getOrElse(shown, () => false)),
+  );
+
+/**
  * The bracketed proof that the service `appName` is gone from a remote
  * server whose service listing came back empty, where no single answer
  * can show that Docker was read. Within {@link bracketed}, the reads are
