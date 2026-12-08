@@ -1,5 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Output from "alchemy/Output";
@@ -8,14 +12,18 @@ import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
 import * as State from "alchemy/State";
-import { Cause, ConfigProvider, Effect, Layer, Logger, References } from "effect";
+import { Cause, ConfigProvider, Effect, Fiber, Layer, Logger, References } from "effect";
+import * as HttpClient from "effect/http/HttpClient";
+import { TestClock } from "effect/testing";
 import { Compose, ComposeProvider } from "../src/Compose.ts";
 import { Target } from "../src/internal/Target.ts";
 import { MARKER_LABEL, workloadMarker } from "../src/internal/WorkloadMarker.ts";
 import { Providers } from "../src/Providers.ts";
 import {
+  runVolumeBackup,
   VolumeBackup,
   VolumeBackupProvider,
+  VolumeBackupUnsupported,
   type VolumeBackupAttributes,
   type VolumeBackupProps,
 } from "../src/VolumeBackup.ts";
@@ -29,6 +37,12 @@ import {
   managedBy,
   type Intercept,
 } from "./fakeVolumeBackup.ts";
+import {
+  createLedger,
+  type FixtureLedger,
+  recordVolumeBackupAttempt,
+  recordVolumeBackupCreate,
+} from "./live/ledger.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { exported, recordingLogger, recordingTracer, telemetryDebug } from "./telemetry.ts";
 
@@ -843,6 +857,15 @@ describe("VolumeBackup drift repair", () => {
       Effect.provideService(Stage, stack.stage),
       inPlan,
     );
+  /** Drift detection of `stack`, with the providers the deploys use. */
+  const detect = (stack: ScratchStack) =>
+    Drift.detect({ name: stack.name, stage: stack.stage }).pipe(
+      Effect.provide(stack.state),
+      Effect.provide(layer()),
+      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+      Effect.provideService(Stage, stack.stage),
+      inPlan,
+    );
 
   for (const [title, change, fields] of [
     ["turnOff", { turnOff: true }, ["turnOff"]],
@@ -877,6 +900,151 @@ describe("VolumeBackup drift repair", () => {
       yield* stack.deploy(declare());
       yield* repair(stack);
       expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+    }),
+  );
+
+  describe("of an enabled volume backup on a remote server", () => {
+    const pinned = { serverId: "srv1", nodeId: "node-remote" };
+
+    for (const [title, change, failure] of [
+      [
+        "whose Compose moved",
+        () => {
+          fake.addServer("srv2");
+          fake.rows.get("cmp1")!.serverId = "srv2";
+        },
+        { _tag: "Dokploy.VolumeBackupServerChanged", recorded: "srv1", live: "srv2" },
+      ],
+      [
+        "whose server now runs another node",
+        swapNode,
+        { _tag: "Dokploy.WorkloadServerUnusable", reason: "node-changed" },
+      ],
+      [
+        "whose server cannot be reached",
+        () => {
+          fake.servers.get("srv1")!.up = false;
+        },
+        { _tag: "Dokploy.RequestFailed" },
+      ],
+    ] as const) {
+      test.provider(`reports one ${title}, and keeps its server and node`, (stack) =>
+        Effect.gen(function* () {
+          remote();
+          yield* stack.deploy(declare());
+          change();
+          const error: any = yield* Effect.flip(repair(stack).pipe(Dokploy.Retry.none));
+          expect(error).toMatchObject({ _tag: "DriftResourceError" });
+          const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
+          expect(cause).toMatchObject(failure);
+          expect((yield* recorded(stack))!.attr).toMatchObject(pinned);
+          expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        }),
+      );
+    }
+
+    test.provider(
+      "reports one whose Compose moves while its node is read, and keeps its server",
+      (stack) =>
+        Effect.gen(function* () {
+          remote();
+          yield* stack.deploy(declare());
+          fake.addServer("srv2");
+          once("cluster.getNodes", (_body, _url, real) => {
+            fake.rows.get("cmp1")!.serverId = "srv2";
+            return real();
+          });
+          const error: any = yield* Effect.flip(repair(stack).pipe(Dokploy.Retry.none));
+          const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
+          expect(cause).toMatchObject({
+            _tag: "Dokploy.VolumeBackupServerChanged",
+            recorded: "srv1",
+            live: "srv2",
+          });
+          expect((yield* recorded(stack))!.attr).toMatchObject(pinned);
+        }),
+    );
+
+    test.provider("reports one deleted while its node is read as missing", (stack) =>
+      Effect.gen(function* () {
+        remote();
+        yield* stack.deploy(declare());
+        once("cluster.getNodes", (_body, _url, real) => {
+          fake.volumeBackups.delete("vb1");
+          fake.jobs.delete("vb1");
+          return real();
+        });
+        const report = yield* detect(stack);
+        expect(report.resources.Uploads?.action).toBe("missing");
+      }),
+    );
+
+    test.provider("reports one that stays where it was made as unchanged", (stack) =>
+      Effect.gen(function* () {
+        remote();
+        yield* stack.deploy(declare());
+        const result = yield* repair(stack);
+        expect(result.resources.Uploads).toMatchObject({ action: "unchanged", attr: pinned });
+      }),
+    );
+
+    test.provider("reads no server for a disabled one", (stack) =>
+      Effect.gen(function* () {
+        remote();
+        yield* stack.deploy(declare({ enabled: false }));
+        fake.servers.get("srv1")!.up = false;
+        fake.asked.length = 0;
+        const result = yield* repair(stack);
+        expect(result.resources.Uploads).toMatchObject({ action: "unchanged" });
+        expect(fake.asked).toEqual([]);
+      }),
+    );
+  });
+
+  test.provider("fails when a read reports it gone and its Compose still lists it", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.intercepts["volumeBackups.one"] = () =>
+        refusal("volumeBackups.one", 404, "Volume backup not found");
+      const error: any = yield* Effect.flip(repair(stack));
+      const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
+      expect(cause).toMatchObject({ _tag: "Dokploy.AbsenceNotConfirmed", id: "vb1" });
+      delete fake.intercepts["volumeBackups.one"];
+      // Gone from both, it is reported missing.
+      fake.volumeBackups.delete("vb1");
+      fake.jobs.clear();
+      expect((yield* detect(stack)).resources.Uploads?.action).toBe("missing");
+    }),
+  );
+
+  test.provider("reads no Swarm node for one on the Dokploy server, and reports a move", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.asked.length = 0;
+      expect((yield* repair(stack)).resources.Uploads).toMatchObject({ action: "unchanged" });
+      expect(fake.asked).toEqual([]);
+      fake.addServer("srv1");
+      fake.rows.get("cmp1")!.serverId = "srv1";
+      const error: any = yield* Effect.flip(repair(stack));
+      const cause = Cause.isCause(error.cause) ? Cause.squash(error.cause) : error.cause;
+      expect(cause).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        recorded: null,
+        live: "srv1",
+      });
+      expect(fake.asked).toEqual([]);
+    }),
+  );
+
+  test.provider("reads no Swarm node for a disabled one on a server", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare({ enabled: false }));
+      const nodes = fake.count("cluster.getNodes");
+      expect((yield* repair(stack)).resources.Uploads).toMatchObject({ action: "unchanged" });
+      expect(fake.count("cluster.getNodes")).toBe(nodes);
     }),
   );
 
@@ -1273,12 +1441,6 @@ describe("VolumeBackup refusals before any write", () => {
 
   for (const [title, setup, reason, id] of [
     [
-      "a Compose on a remote server",
-      () => fake.addCompose("cmp1", { serverId: "srv1" }),
-      "remote-server",
-      "cmp1",
-    ],
-    [
       "a stack Compose",
       () => fake.addCompose("cmp1", { composeType: "stack" }),
       "compose-type",
@@ -1508,6 +1670,1147 @@ describe("VolumeBackup refusals before any write", () => {
       expect(fake.writes()).toEqual([]);
     }),
   );
+
+  it("still lets a consumer's switch name the remote-server reason it used to handle", () => {
+    // A handler written when a volume backup refused a remote server still compiles.
+    const handle = (error: VolumeBackupUnsupported) => {
+      switch (error.reason) {
+        case "remote-server":
+          return "remote";
+        case "adoption":
+        case "cloud":
+        case "compose-type":
+        case "compose-source":
+        case "unmanaged":
+        case "destination-flags":
+        case "destination-endpoint":
+        case "destination-bucket":
+        case "move":
+        case "retained":
+          return "other";
+        default: {
+          const never: never = error.reason;
+          return never;
+        }
+      }
+    };
+    const error = new VolumeBackupUnsupported({ reason: "remote-server", id: "cmp1" });
+    expect(handle(error)).toBe("remote");
+    expect(error.message).toContain("cmp1");
+  });
+});
+
+/** A fresh instance with destination `dest1` and Compose `cmp1` deployed on server `srv1`. */
+const remote = () => {
+  fake.reset();
+  fake.addDestination("dest1");
+  fake.addServer("srv1");
+  fake.addCompose("cmp1", { serverId: "srv1" });
+};
+
+/** The containers of `cmp1`'s service `box` on `srv1`. */
+const remoteBoxes = () =>
+  fake
+    .project({ appName: APP })
+    .filter((item) => item.service === "box" && item.serverId === "srv1");
+
+/** Make the server's Swarm report another node from the next read on. */
+const swapNode = () => {
+  fake.servers.get("srv1")!.nodes = ["node-other"];
+};
+
+describe("VolumeBackup on a remote server", () => {
+  test.provider(
+    "makes and enables it, reading the mount on the server and recording the server and its node",
+    (stack) =>
+      Effect.gen(function* () {
+        remote();
+        const backup = yield* stack.deploy(declare());
+        expect(backup).toMatchObject({
+          volumeBackupId: "vb1",
+          serverId: "srv1",
+          nodeId: "node-remote",
+          volumeName: `${APP}_data`,
+          enabled: true,
+        });
+        expect(fake.writes()).toEqual(["volumeBackups.create", "volumeBackups.update"]);
+        expect(fake.jobs.has("vb1")).toBe(true);
+        // Every Docker read went to the server, none to the Dokploy server.
+        const docker = fake.asked.filter((read) => read.procedure.startsWith("docker."));
+        expect(docker.length).toBeGreaterThan(0);
+        expect(docker.every((read) => read.serverId === "srv1")).toBe(true);
+        // A second deploy plans nothing and reads the server again.
+        const plan = yield* stack.plan(declare());
+        expect(plan.resources.Uploads?.action).toBe("noop");
+      }),
+  );
+
+  test.provider("never takes a container of the Dokploy server as the mount", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      // The Dokploy server runs a container with every label and mount the
+      // check asks for, and the server runs none.
+      const [box] = remoteBoxes();
+      fake.containers.set("c-panel", {
+        ...structuredClone(box!),
+        id: "c-panel".padEnd(64, "0"),
+        serverId: null,
+      });
+      for (const item of remoteBoxes()) fake.containers.delete(item.id);
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupNotMounted",
+        composeId: "cmp1",
+        volumeName: `${APP}_data`,
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("reads an empty listing from a server that dropped as unverified", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      // Dokploy answers the listing with nothing as SSH drops, and the
+      // node read after it fails.
+      once("docker.getContainersByAppNameMatch", (_body, _url, real) => {
+        fake.servers.get("srv1")!.up = false;
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupMountUnverifiable",
+        composeId: "cmp1",
+        serverId: "srv1",
+        nodeId: "node-remote",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider(
+    "reads a listed container whose inspection came back empty as unverified",
+    (stack) =>
+      Effect.gen(function* () {
+        remote();
+        // A second replica of box that does not mount the volume, whose
+        // inspection alone fails.
+        const [box] = remoteBoxes();
+        const id = "f123456789ab".padEnd(64, "0");
+        fake.containers.set(id, { ...structuredClone(box!), id, mounts: [] });
+        fake.intercepts["docker.getConfig"] = (_body, url, real) =>
+          url.searchParams.get("containerId") === id.slice(0, 12)
+            ? { status: 200, body: {} }
+            : real();
+        const error = yield* Effect.flip(stack.deploy(declare()));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupMountUnverifiable",
+          serverId: "srv1",
+        });
+        expect(fake.writes()).toEqual([]);
+        expect(fake.jobs.size).toBe(0);
+      }),
+  );
+
+  for (const [title, answer] of [
+    ["fails", { status: 502, body: { message: "upstream unavailable" } }],
+    ["answers what cannot be read", { status: 200, body: { State: {}, Config: {} } }],
+  ] as const) {
+    test.provider(`reads a container whose inspection request ${title} as unverified`, (stack) =>
+      Effect.gen(function* () {
+        remote();
+        fake.intercepts["docker.getConfig"] = () => answer;
+        const error = yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupMountUnverifiable",
+          composeId: "cmp1",
+          serverId: "srv1",
+        });
+        expect(fake.writes()).toEqual([]);
+        // On the Dokploy server, the failure is reported as it is.
+        reset();
+        fake.intercepts["docker.getConfig"] = () => answer;
+        const local = yield* Effect.flip(stack.deploy(declare()).pipe(Dokploy.Retry.none));
+        expect(local._tag).not.toBe("Dokploy.VolumeBackupMountUnverifiable");
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
+
+  test.provider("reads an empty listing with no sign that Docker answered as unverified", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      // Both node reads answer, and every container listing is empty, as
+      // when `docker ps` fails on the server.
+      fake.intercepts["docker.getContainersByAppNameMatch"] = () => ({ status: 200, body: [] });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupMountUnverifiable",
+        serverId: "srv1",
+      });
+      expect(fake.writes()).toEqual([]);
+      // With the server's listing showing Docker answered, no container is no container.
+      delete fake.intercepts["docker.getContainersByAppNameMatch"];
+      for (const item of remoteBoxes()) fake.containers.delete(item.id);
+      for (const item of fake.project({ appName: APP })) fake.containers.delete(item.id);
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupNotMounted",
+      });
+    }),
+  );
+
+  test.provider("records the server and its node before the create is sent", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      once("volumeBackups.create", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toMatchObject({ serverId: "srv1", nodeId: "node-remote" });
+      expect(attr.volumeBackupId).toBeUndefined();
+      // A retry on another node sends nothing.
+      swapNode();
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        serverId: "srv1",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual(["volumeBackups.create"]);
+    }),
+  );
+
+  test.provider("reads the server's node again right before the create", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      // The node changes once the volume and the folder were checked.
+      once("user.getBackups", (_body, _url, real) => {
+        swapNode();
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("reads the server's node again right before the write that enables it", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare({ enabled: false }));
+      const before = fake.writes();
+      once("user.getBackups", (_body, _url, real) => {
+        swapNode();
+        return real();
+      });
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual(before);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider("refuses a node that changed, and still disables and destroys", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare());
+      swapNode();
+      const before = fake.writes();
+      expect(yield* Effect.flip(stack.plan(declare()))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(yield* Effect.flip(stack.deploy(declare({ schedule: "0 4 * * *" })))).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual(before);
+      const disabled = yield* stack.deploy(declare({ enabled: false }));
+      expect(disabled).toMatchObject({ enabled: false, nodeId: "node-remote" });
+      expect(fake.jobs.size).toBe(0);
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+    }),
+  );
+
+  test.provider("destroys it while the server cannot be reached", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare());
+      fake.servers.get("srv1")!.up = false;
+      yield* stack.destroy();
+      expect(fake.volumeBackups.size).toBe(0);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider(
+    "refuses a Compose moved to another server, and still disables and destroys",
+    (stack) =>
+      Effect.gen(function* () {
+        remote();
+        yield* stack.deploy(declare());
+        fake.addServer("srv2", { nodes: ["node-two"] });
+        fake.rows.get("cmp1")!.serverId = "srv2";
+        const moved = {
+          _tag: "Dokploy.VolumeBackupServerChanged",
+          volumeBackupId: "vb1",
+          composeId: "cmp1",
+          recorded: "srv1",
+          live: "srv2",
+        };
+        const before = fake.writes();
+        expect(yield* Effect.flip(stack.plan(declare()))).toMatchObject(moved);
+        const refused = yield* Effect.flip(stack.deploy(declare()));
+        expect(refused).toMatchObject(moved);
+        // The refusal stops no job: Dokploy runs it where the Compose runs now.
+        expect(fake.jobs.has("vb1")).toBe(true);
+        expect(String(refused.message)).toContain("does not stop the scheduled job");
+        expect(String(refused.message)).toContain("Set enabled: false to stop it");
+        expect(fake.writes()).toEqual(before);
+        const disabled = yield* stack.deploy(declare({ enabled: false }));
+        expect(disabled).toMatchObject({ enabled: false, serverId: "srv1" });
+        expect(fake.jobs.size).toBe(0);
+        yield* stack.destroy();
+        expect(fake.volumeBackups.size).toBe(0);
+      }),
+  );
+
+  test.provider("refuses a create once the Compose moves while it is checked", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      fake.addServer("srv2");
+      once("user.getBackups", (_body, _url, real) => {
+        fake.rows.get("cmp1")!.serverId = "srv2";
+        return real();
+      });
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        recorded: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  /** Move `cmp1` to `srv2` while the next node read after the folder check is answered. */
+  const moveDuringLastNodeRead = () => {
+    fake.addServer("srv2");
+    once("user.getBackups", (_body, _url, real) => {
+      once("cluster.getNodes", (_body2, _url2, readNode) => {
+        fake.rows.get("cmp1")!.serverId = "srv2";
+        return readNode();
+      });
+      return real();
+    });
+  };
+
+  test.provider("sends no create once the Compose moves while its node is read", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      moveDuringLastNodeRead();
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        recorded: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual([]);
+      // The token was in state first; a retry with the Compose moved sends
+      // nothing, also with enabled: false, so the advice is not to disable.
+      expect((yield* recorded(stack))!.attr).toMatchObject({ serverId: "srv1" });
+      const retried = yield* Effect.flip(stack.deploy(declare({ enabled: false })));
+      expect(retried).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        volumeBackupId: undefined,
+      });
+      expect(String(retried.message)).not.toContain("enabled: false");
+      expect(String(retried.message)).toContain("remove the volume backup from the stack");
+      expect(fake.writes()).toEqual([]);
+      yield* stack.destroy();
+      expect(yield* recorded(stack)).toBeUndefined();
+    }),
+  );
+
+  test.provider("sends no enabling write once the Compose moves while its node is read", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      yield* stack.deploy(declare({ enabled: false }));
+      const before = fake.writes();
+      moveDuringLastNodeRead();
+      expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        volumeBackupId: "vb1",
+        recorded: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual(before);
+      expect(fake.jobs.size).toBe(0);
+    }),
+  );
+
+  test.provider(
+    "counts state without a server as the Dokploy server only while the Compose's row says so",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare());
+        expect(backup.serverId).toBeUndefined();
+        expect(backup.nodeId).toBeUndefined();
+        fake.addServer("srv1");
+        fake.rows.get("cmp1")!.serverId = "srv1";
+        expect(yield* Effect.flip(stack.deploy(declare()))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupServerChanged",
+          recorded: null,
+          live: "srv1",
+        });
+      }),
+  );
+});
+
+describe("runVolumeBackup", () => {
+  const act = <A, E, R>(effect: Effect.Effect<A, E, R>) => effect.pipe(Effect.provide(layer()));
+  const runs = () => fake.count("volumeBackups.runManually");
+
+  /**
+   * `effect` on a test clock that moves three seconds at a time, so the
+   * reads of a run row and the action's deadline pass at once.
+   */
+  const advance = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const fiber = yield* Effect.forkChild(Effect.exit(effect));
+      for (let step = 0; fiber.pollUnsafe() === undefined && step < 280; step++) {
+        yield* TestClock.adjust("3 seconds");
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      expect(fiber.pollUnsafe()).toBeDefined();
+      return yield* Effect.flatten(Fiber.join(fiber));
+    }).pipe(Effect.provide(TestClock.layer()));
+  const listings = () => fake.count("deployment.allByType");
+
+  /**
+   * A schedule with no run within days of the test clock's start, midnight
+   * UTC on 1 January 1970, in any time zone, so no row a run leaves there
+   * could be a scheduled run's.
+   */
+  const QUIET = "0 3 15 6 *";
+
+  test.provider("reads the run rows once after Dokploy answers, and takes no later run", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      let after = 0;
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        fake.blocked.add("dest1@dokploy");
+        const answer = real();
+        // The run's error row is removed before it is read, and a scheduled
+        // run's row would show on a later read.
+        fake.runs.set("vb1", []);
+        after = listings();
+        fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+          if (listings() === after + 2)
+            fake.runs.set("vb1", [{ deploymentId: "cron-next", status: "done" }] as never);
+          return list();
+        };
+        return answer;
+      });
+      const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+        volumeBackupId: "vb1",
+      });
+      expect(listings()).toBe(after + 1);
+      expect(runs()).toBe(1);
+    }),
+  );
+
+  // An answer other than false comes after the run made its row, so one
+  // new row is the run's even while a tick runs every minute.
+  for (const [title, blocked, ended] of [
+    ["uploaded", false, { success: { deploymentId: "run-vb1-1" } }],
+    [
+      "failed",
+      true,
+      { failure: { _tag: "Dokploy.VolumeBackupRunFailed", deploymentId: "run-vb1-1" } },
+    ],
+  ] as const) {
+    test.provider(
+      `reports an answered run that ${title} on a schedule that runs every minute`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
+          if (blocked) fake.blocked.add("dest1@dokploy");
+          expect(yield* advance(Effect.result(act(runVolumeBackup(backup))))).toMatchObject(ended);
+          expect(runs()).toBe(1);
+        }),
+    );
+  }
+
+  test.provider("reads the run rows after an answer with one request, never retried", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ schedule: QUIET }));
+      let reads = 0;
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        fake.blocked.add("dest1@dokploy");
+        const answer = real();
+        fake.runs.set("vb1", []);
+        fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+          if (++reads === 1) return lost;
+          // A read sent again would see another run's row.
+          fake.runs.set("vb1", [{ deploymentId: "later", status: "done" }] as never);
+          return list();
+        };
+        return answer;
+      });
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+      });
+      expect(reads).toBe(1);
+    }),
+  );
+
+  test.provider(
+    "takes the one row that shows after an answer, though the run's own row was removed",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
+        once("volumeBackups.runManually", (_body, _url, real) => {
+          fake.blocked.add("dest1@dokploy");
+          const answer = real();
+          // The manual run's error row is removed from the dashboard, and
+          // another run's row shows in its place: a scheduled run's, or a
+          // manual run's from the dashboard. Dokploy gives no run id, so
+          // this is a documented limit.
+          fake.runs.set("vb1", [{ deploymentId: "another", status: "done" }] as never);
+          return answer;
+        });
+        expect(yield* advance(act(runVolumeBackup(backup)))).toMatchObject({
+          deploymentId: "another",
+        });
+      }),
+  );
+
+  test.provider("reports an answered run whose one new row is final as it ended", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        const answer = real();
+        fake.runs.get("vb1")![0]!.status = "running";
+        return answer;
+      });
+      // A row still running after the answer is not taken as the run's.
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+      });
+      expect(runs()).toBe(1);
+    }),
+  );
+
+  for (const when of ["before", "after"] as const) {
+    test.provider(
+      `never takes a row a tick could have made ${when} a run that failed to send`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
+          const base = listings();
+          fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+            const answer = list();
+            if (listings() === base + (when === "before" ? 1 : 2)) {
+              fake.runs.set("vb1", [{ deploymentId: "cron-error", status: "error" }] as never);
+            }
+            return answer;
+          };
+          once("volumeBackups.runManually", () => lost);
+          const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
+          expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupRunUnconfirmed" });
+          expect(runs()).toBe(1);
+        }),
+    );
+  }
+
+  test.provider("reports the one row a disabled job's run left after a send that failed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ schedule: "* * * * *", enabled: false }));
+      fake.blocked.add("dest1@dokploy");
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        real();
+        return lost;
+      });
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunFailed",
+        deploymentId: "run-vb1-1",
+      });
+    }),
+  );
+
+  for (const [title, next] of [
+    ["is replaced by another", [{ deploymentId: "other", status: "error" }]],
+    [
+      "has another beside it",
+      [
+        { deploymentId: "run-vb1-1", status: "error" },
+        { deploymentId: "other", status: "error" },
+      ],
+    ],
+  ] as const) {
+    test.provider(`never reports the run once the row it follows ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        let sent = -1;
+        once("volumeBackups.runManually", (_body, _url, real) => {
+          real();
+          fake.runs.get("vb1")![0]!.status = "running";
+          sent = listings();
+          fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+            if (listings() === sent + 2) fake.runs.set("vb1", structuredClone(next) as never);
+            return list();
+          };
+          return lost;
+        });
+        expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+        });
+        expect(runs()).toBe(1);
+      }),
+    );
+  }
+
+  test.provider(
+    "never counts a run row from before the run, and stops within ten minutes",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare());
+        fake.runs.set("vb1", [{ deploymentId: "already-there", status: "running" }] as never);
+        const base = listings();
+        once("volumeBackups.runManually", () => {
+          fake.runs.get("vb1")![0]!.status = "error";
+          return lost;
+        });
+        const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
+        expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupRunUnconfirmed" });
+        expect(listings() - base).toBeGreaterThan(100);
+        expect(listings() - base).toBeLessThanOrEqual(202);
+        expect(runs()).toBe(1);
+      }),
+  );
+
+  test.provider("sends no run once its checks took ten minutes", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      once("volumeBackups.one", (_body, _url, real) => ({ ...real(), delay: "11 minutes" }));
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        operation: "runVolumeBackup",
+        reason: "Timeout",
+      });
+      expect(runs()).toBe(0);
+    }),
+  );
+
+  test.provider("reports a run whose request outlasts ten minutes as unconfirmed", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      once("volumeBackups.runManually", (_body, _url, real) => ({
+        ...real(),
+        delay: "11 minutes",
+      }));
+      expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+      });
+      expect(runs()).toBe(1);
+    }),
+  );
+
+  test.provider("runs a volume backup once and reports the run it left", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ schedule: QUIET }));
+      const run = yield* advance(act(runVolumeBackup(backup)));
+      expect(run).toMatchObject({ deploymentId: "run-vb1-1" });
+      expect(fake.uploads).toEqual([
+        {
+          volumeBackupId: "vb1",
+          volumeName: `${APP}_data`,
+          serverId: null,
+          destinationId: "dest1",
+        },
+      ]);
+      expect(runs()).toBe(1);
+    }),
+  );
+
+  test.provider("runs it on the Compose's server, after reading the mount there", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      const backup = yield* stack.deploy(declare({ enabled: false }));
+      fake.asked.length = 0;
+      yield* act(runVolumeBackup(backup));
+      expect(fake.uploads).toMatchObject([{ volumeBackupId: "vb1", serverId: "srv1" }]);
+      const docker = fake.asked.filter((read) => read.procedure.startsWith("docker."));
+      expect(docker.length).toBeGreaterThan(0);
+      expect(docker.every((read) => read.serverId === "srv1")).toBe(true);
+    }),
+  );
+
+  test.provider(
+    "fails when the Compose's server cannot reach the destination, though the Dokploy server can",
+    (stack) =>
+      Effect.gen(function* () {
+        remote();
+        const backup = yield* stack.deploy(declare({ schedule: QUIET }));
+        fake.blocked.add("dest1@srv1");
+        const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.VolumeBackupRunFailed",
+          volumeBackupId: "vb1",
+          deploymentId: "run-vb1-1",
+        });
+        expect(String(error.message)).not.toContain(CANARY);
+        // An error row does not show that nothing was uploaded.
+        expect(String(error.message)).toContain("a tar of this run may be in the folder");
+        expect(String(error.message)).toContain("Check the folder before running it again");
+        expect(fake.uploads).toEqual([]);
+        expect(runs()).toBe(1);
+      }),
+  );
+
+  test.provider("fails when Dokploy answers that it made no run", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      once("volumeBackups.runManually", () => ({ status: 200, body: false }));
+      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunFailed",
+        deploymentId: undefined,
+      });
+    }),
+  );
+
+  for (const [title, change, row, failure] of [
+    [
+      "with the error row of a run whose log file could not be made",
+      { enabled: false },
+      "error",
+      { _tag: "Dokploy.VolumeBackupRunFailed", deploymentId: "setup-error" },
+    ],
+    [
+      "with an error row a tick could have left",
+      { schedule: "* * * * *" },
+      "error",
+      { _tag: "Dokploy.VolumeBackupRunUnconfirmed" },
+    ],
+    ["with a done row", { enabled: false }, "done", { _tag: "Dokploy.VolumeBackupRunUnconfirmed" }],
+  ] as const) {
+    test.provider(`reads an answer of false ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare(change));
+        once("volumeBackups.runManually", () => {
+          // Dokploy inserts an error row when the log setup fails, and
+          // answers false (`services/deployment.ts:598-618`).
+          fake.runs.set("vb1", [{ deploymentId: "setup-error", status: row }] as never);
+          return { status: 200, body: false };
+        });
+        expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject(failure);
+        expect(runs()).toBe(1);
+      }),
+    );
+  }
+
+  test.provider("never reports a run whose answer was lost, and sends it once", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      once("volumeBackups.runManually", appliedThenLost);
+      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupRunUnconfirmed" });
+      expect(runs()).toBe(1);
+    }),
+  );
+
+  test.provider("never reports a run whose run rows show two new runs", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      // The cron runs it too while the manual run goes.
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        real();
+        return real();
+      });
+      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupRunUnconfirmed" });
+    }),
+  );
+
+  test.provider("sends nothing once the server's node changed", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      const backup = yield* stack.deploy(declare());
+      swapNode();
+      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(runs()).toBe(0);
+    }),
+  );
+
+  test.provider("reads the server's node again right before the run", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      const backup = yield* stack.deploy(declare());
+      // The node changes once the mount and the folder were checked.
+      once("deployment.allByType", (_body, _url, real) => {
+        swapNode();
+        return real();
+      });
+      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+      expect(runs()).toBe(0);
+    }),
+  );
+
+  test.provider("sends nothing when the server dropped while its containers were read", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      const backup = yield* stack.deploy(declare());
+      once("docker.getContainersByAppNameMatch", (_body, _url, real) => {
+        fake.servers.get("srv1")!.up = false;
+        return real();
+      });
+      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupMountUnverifiable" });
+      expect(runs()).toBe(0);
+    }),
+  );
+
+  test.provider("never takes a container of the Dokploy server as the mount", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      const backup = yield* stack.deploy(declare());
+      const [box] = remoteBoxes();
+      fake.containers.set("c-panel", {
+        ...structuredClone(box!),
+        id: "c-panel".padEnd(64, "0"),
+        serverId: null,
+      });
+      for (const item of remoteBoxes()) fake.containers.delete(item.id);
+      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      expect(error).toMatchObject({ _tag: "Dokploy.VolumeBackupNotMounted" });
+      expect(runs()).toBe(0);
+    }),
+  );
+
+  test.provider("sends nothing once the Compose moved to another server", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      const backup = yield* stack.deploy(declare());
+      fake.addServer("srv2");
+      fake.rows.get("cmp1")!.serverId = "srv2";
+      const error = yield* Effect.flip(act(runVolumeBackup(backup)));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupServerChanged",
+        recorded: "srv1",
+        live: "srv2",
+      });
+      expect(runs()).toBe(0);
+    }),
+  );
+
+  test.provider(
+    "sends nothing once the Compose moves while the node is read a last time",
+    (stack) =>
+      Effect.gen(function* () {
+        remote();
+        const backup = yield* stack.deploy(declare());
+        fake.addServer("srv2");
+        // Once the run rows were read, the next node read sees the transfer happen.
+        once("deployment.allByType", (_body, _url, real) => {
+          once("cluster.getNodes", (_body2, _url2, readNode) => {
+            fake.rows.get("cmp1")!.serverId = "srv2";
+            return readNode();
+          });
+          return real();
+        });
+        expect(yield* Effect.flip(act(runVolumeBackup(backup)))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupServerChanged",
+          volumeBackupId: "vb1",
+          recorded: "srv1",
+          live: "srv2",
+        });
+        expect(runs()).toBe(0);
+        expect(fake.uploads).toEqual([]);
+      }),
+  );
+
+  test.provider(
+    "sends nothing once the row changed while the checks before the run read",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare());
+        fake.addDestination("dest2");
+        const row = fake.volumeBackups.get("vb1")!;
+        for (const [change, failure] of [
+          [
+            { destinationId: "dest2" },
+            { _tag: "Dokploy.VolumeBackupDrifted", fields: ["destinationId"] },
+          ],
+          [
+            { prefix: "elsewhere" },
+            { _tag: "Dokploy.VolumeBackupOwnershipChanged", reason: "prefix" },
+          ],
+          [{ name: "theirs" }, { _tag: "Dokploy.VolumeBackupOwnershipChanged", reason: "marker" }],
+          [
+            { keepLatestCount: 1 },
+            { _tag: "Dokploy.VolumeBackupDrifted", fields: ["keepLatestCount"] },
+          ],
+          [{ turnOff: true }, { _tag: "Dokploy.VolumeBackupDrifted", fields: ["turnOff"] }],
+          [{ enabled: false }, { _tag: "Dokploy.VolumeBackupDrifted", fields: ["enabled"] }],
+        ] as const) {
+          const saved = { ...row };
+          // The dashboard changes the row while the run rows are read.
+          once("deployment.allByType", (_body, _url, real) => {
+            Object.assign(row, change);
+            return real();
+          });
+          expect(yield* Effect.flip(act(runVolumeBackup(backup)))).toMatchObject(failure);
+          Object.assign(row, saved);
+        }
+        expect(runs()).toBe(0);
+        expect(fake.uploads).toEqual([]);
+      }),
+  );
+
+  test.provider("sends no run to an untested release", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare({ enabled: false }));
+      fake.volumeBackupState.version = "v0.99.0";
+      // A Target of its own, which reads the version again.
+      const run = (volumeBackup: VolumeBackupAttributes) =>
+        act(
+          runVolumeBackup(volumeBackup).pipe(
+            Effect.provide(Layer.fresh(Target.layer).pipe(Layer.provide(fake.layer))),
+          ),
+        );
+      expect(yield* Effect.flip(run(backup))).toMatchObject({
+        _tag: "Dokploy.UntestedDokployVersion",
+        version: "v0.99.0",
+      });
+      expect(runs()).toBe(0);
+      // The override lets it run.
+      const ran = yield* run(backup).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_ALLOW_UNTESTED_VERSION: "1" } }),
+        ),
+      );
+      expect(ran).toMatchObject({ deploymentId: "run-vb1-1" });
+      expect(runs()).toBe(1);
+    }),
+  );
+
+  // The test clock starts at midnight UTC, which is 09:00 in Tokyo.
+  for (const [title, schedule, change] of [
+    ["at 09:00 on a panel set to Tokyo", "0 9 * * *", undefined],
+    ["on a schedule changed once the run rows were first read", QUIET, "* * * * *"],
+    ["two minutes before the first read, inserting its row late", "58 23 * * *", undefined],
+  ] as const) {
+    test.provider(
+      `never takes the row a tick ${title} left as a run that failed to send`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* stack.deploy(declare({ schedule }));
+          once("deployment.allByType", (_body, _url, real) => {
+            const answer = real();
+            if (change !== undefined) fake.volumeBackups.get("vb1")!.cronExpression = change;
+            return answer;
+          });
+          once("volumeBackups.runManually", () => {
+            // The request never reached Dokploy, and the scheduled run left
+            // this row.
+            fake.runs.set("vb1", [{ deploymentId: "scheduled", status: "error" }] as never);
+            return lost;
+          });
+          expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+            _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+          });
+          expect(runs()).toBe(1);
+        }),
+    );
+  }
+
+  // No offset has a tick from 23:53 to 00:02, but one has a tick at 00:03,
+  // before the answer to the read that shows the row arrives.
+  for (const [title, answer] of [
+    ["an answer of false", { status: 200, body: false }],
+    ["a send that failed", lost],
+  ] as const) {
+    test.provider(`never takes a row whose read answered after a tick, after ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare({ schedule: "3 0 * * *" }));
+        once("volumeBackups.runManually", () => {
+          fake.runs.set("vb1", [{ deploymentId: "scheduled", status: "error" }] as never);
+          once("deployment.allByType", (_body, _url, real) => ({
+            ...real(),
+            delay: "4 minutes",
+          }));
+          return answer;
+        });
+        expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+        });
+        expect(runs()).toBe(1);
+      }),
+    );
+  }
+
+  // The test clock starts at midnight UTC. A tick at 00:01 or 23:54 in
+  // some offset is just outside the window by this machine's clock.
+  for (const [title, schedule, start] of [
+    ["at 00:01 on a panel whose clock is ahead", "1 0 * * *", 57_000],
+    ["at 23:54 on a panel whose clock is behind", "54 23 * * *", 0],
+  ] as const) {
+    test.provider(
+      `never takes the row a tick ${title} left as a run that failed to send`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const backup = yield* stack.deploy(declare({ schedule }));
+          once("volumeBackups.runManually", () => {
+            fake.runs.set("vb1", [{ deploymentId: "scheduled", status: "error" }] as never);
+            return lost;
+          });
+          const run = Effect.gen(function* () {
+            yield* TestClock.setTime(start);
+            return yield* act(runVolumeBackup(backup));
+          });
+          expect(yield* advance(Effect.flip(run))).toMatchObject({
+            _tag: "Dokploy.VolumeBackupRunUnconfirmed",
+          });
+          expect(runs()).toBe(1);
+        }),
+    );
+  }
+
+  // A tick of the old schedule that started before the change can insert
+  // its row after it: Dokploy cancels later ticks, not one already running
+  // (`utils/volume-backups/utils.ts:69-79`). A documented limit: wait five
+  // minutes after such a change before a run whose result is relied on.
+  for (const change of ["disabled", "rescheduled"] as const) {
+    test.provider(
+      `takes the row a tick of the old schedule left once the job was ${change}, after a send that failed`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          let backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
+          if (change === "disabled") {
+            backup = yield* stack.deploy(declare({ schedule: "* * * * *", enabled: false }));
+          } else {
+            // The schedule is edited in the dashboard while the run rows are
+            // first read, before the row is read a last time.
+            once("deployment.allByType", (_body, _url, real) => {
+              fake.volumeBackups.get("vb1")!.cronExpression = QUIET;
+              return real();
+            });
+          }
+          once("volumeBackups.runManually", () => {
+            fake.runs.set("vb1", [{ deploymentId: "old-tick", status: "error" }] as never);
+            return lost;
+          });
+          expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+            _tag: "Dokploy.VolumeBackupRunFailed",
+            deploymentId: "old-tick",
+          });
+        }),
+    );
+  }
+
+  test.provider(
+    "takes the row another manual run of a disabled job left after a send that failed",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        const backup = yield* stack.deploy(declare({ enabled: false }));
+        once("volumeBackups.runManually", () => {
+          // The request never reached Dokploy; someone ran the job from the
+          // dashboard meanwhile. Dokploy gives no run id, so this is an
+          // accepted limit.
+          fake.runs.set("vb1", [{ deploymentId: "theirs", status: "error" }] as never);
+          return lost;
+        });
+        expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.VolumeBackupRunFailed",
+          deploymentId: "theirs",
+        });
+      }),
+  );
+
+  test.provider("reads the run row until it is final after a send that failed", (stack) =>
+    Effect.gen(function* () {
+      remote();
+      const backup = yield* stack.deploy(declare({ schedule: QUIET }));
+      fake.blocked.add("dest1@srv1");
+      // The request times out while rclone retries; the row ends in error later.
+      once("volumeBackups.runManually", (_body, _url, real) => {
+        real();
+        fake.runs.get("vb1")![0]!.status = "running";
+        let reads = 0;
+        fake.intercepts["deployment.allByType"] = (_b, _u, list) => {
+          if (++reads === 2) fake.runs.get("vb1")![0]!.status = "error";
+          return list();
+        };
+        return lost;
+      });
+      const error = yield* advance(Effect.flip(act(runVolumeBackup(backup))));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.VolumeBackupRunFailed",
+        volumeBackupId: "vb1",
+        deploymentId: "run-vb1-1",
+      });
+      expect(runs()).toBe(1);
+    }),
+  );
+
+  test.provider("sends nothing for a row that is no longer this resource's", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      const backup = yield* stack.deploy(declare());
+      fake.volumeBackups.get("vb1")!.name = "theirs";
+      expect(yield* Effect.flip(act(runVolumeBackup(backup)))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupOwnershipChanged",
+        reason: "marker",
+      });
+      fake.volumeBackups.get("vb1")!.name = backup.markerValue!;
+      fake.volumeBackups.get("vb1")!.keepLatestCount = 2;
+      expect(yield* Effect.flip(act(runVolumeBackup(backup)))).toMatchObject({
+        _tag: "Dokploy.VolumeBackupDrifted",
+        fields: ["keepLatestCount"],
+      });
+      expect(runs()).toBe(0);
+    }),
+  );
 });
 
 describe("VolumeBackup secrets", () => {
@@ -1643,4 +2946,86 @@ describe("VolumeBackup hooks", () => {
       expect(fake.jobs.has("vb1")).toBe(false);
     }),
   );
+});
+
+describe("the live fixture's ledger of a volume backup", () => {
+  /** The ledger the requests of the tests below are recorded in, as the live fixture records them. */
+  let open: FixtureLedger | undefined;
+  const procedureOf = (url: string) => new URL(url).pathname.split("/").at(-1) ?? "";
+  const tracked = Layer.effect(
+    HttpClient.HttpClient,
+    Effect.map(HttpClient.HttpClient, (client) =>
+      client.pipe(
+        HttpClient.tapRequest((request) =>
+          Effect.sync(() => {
+            if (open !== undefined && request.body._tag === "Uint8Array") {
+              recordVolumeBackupAttempt(open, procedureOf(request.url), request.body.body);
+            }
+          }),
+        ),
+        HttpClient.transformResponse((sent) =>
+          Effect.tap(sent, (response) =>
+            Effect.gen(function* () {
+              if (open === undefined || response.status !== 200) return;
+              const ledger = open;
+              const json = yield* response.json;
+              yield* Effect.promise(() =>
+                recordVolumeBackupCreate(
+                  ledger,
+                  procedureOf(response.request.url),
+                  Response.json(json),
+                ),
+              );
+            }).pipe(Effect.ignore),
+          ),
+        ),
+      ),
+    ),
+  ).pipe(Layer.provideMerge(fake.layer));
+  const recorded = Test.make({
+    providers: Layer.effect(Providers, Provider.collection([VolumeBackup])).pipe(
+      Layer.provide(VolumeBackupProvider()),
+      Layer.provideMerge(Target.layer),
+      Layer.provideMerge(tracked),
+    ) as never,
+  });
+
+  for (const lost of [false, true]) {
+    recorded.test.provider(
+      `records the volume backup against its Compose before the write that enables it, ${lost ? "found by its token after a lost create answer" : "as its create answers"}`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          const dir = mkdtempSync(join(tmpdir(), "volume-backup-ledger-"));
+          try {
+            const ledger = createLedger(dir, "fixture", {
+              origin: stamp.origin,
+              organizationId: "org-1",
+              marker: "fixture",
+            });
+            open = ledger;
+            ledger.add({
+              composes: [
+                { composeId: "cmp1", environmentId: "env-1", appName: APP, serverId: null },
+              ],
+            });
+            if (lost) once("volumeBackups.create", appliedThenLost);
+            let atEnable: unknown;
+            once("volumeBackups.update", (_body, _url, real) => {
+              atEnable = JSON.parse(readFileSync(ledger.path, "utf8")).composes[0];
+              return real();
+            });
+            const backup = yield* stack.deploy(declare());
+            expect(fake.jobs.has(backup.volumeBackupId)).toBe(true);
+            expect(atEnable).toMatchObject({ volumeBackupIds: [backup.volumeBackupId] });
+            expect(atEnable).toMatchObject({
+              volumeBackupAttempts: [expect.stringMatching(TOKEN)],
+            });
+          } finally {
+            open = undefined;
+            rmSync(dir, { force: true, recursive: true });
+          }
+        }),
+    );
+  }
 });

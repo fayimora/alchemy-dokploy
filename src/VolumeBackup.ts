@@ -1,15 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { isResolved } from "alchemy/Diff";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
-import { Data, Effect, Redacted, Result } from "effect";
+import { Clock, Data, Duration, Effect, Redacted, Result } from "effect";
 import * as ComposeApi from "./api/compose.ts";
+import * as DeploymentApi from "./api/deployment.ts";
 import * as DestinationApi from "./api/destination.ts";
 import * as DockerApi from "./api/docker.ts";
+import { RequestFailed } from "./api/errors.ts";
 import * as ProjectApi from "./api/project.ts";
 import * as VolumeBackupApi from "./api/volumeBackup.ts";
 import { checkDestination, checkFolder, witnessed } from "./internal/BackupChecks.ts";
@@ -21,11 +24,12 @@ import {
   type ComposeIdentity,
 } from "./internal/ComposeDeploy.ts";
 import { parseRenderedFile, type ComposeModel } from "./internal/ComposeFile.ts";
-import { backupRun } from "./internal/Cron.ts";
-import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { backupRun, runsBetweenInAnyZone } from "./internal/Cron.ts";
+import { AbsenceNotConfirmed, confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { serverPlacement } from "./internal/ServerPlacement.ts";
 import {
   checkpointAttributes,
   destroyUnfinishedAdvice,
@@ -41,7 +45,10 @@ import type { Providers } from "./Providers.ts";
 const TYPE = "Dokploy.VolumeBackup";
 
 export interface VolumeBackupProps {
-  /** A Compose an Alchemy stack manages, on the Dokploy server itself. */
+  /**
+   * A Compose an Alchemy stack manages, on the Dokploy server or on a
+   * remote server. The volume backup runs where the Compose runs.
+   */
   composeId: string;
   /** The service of the Compose file that mounts the volume. */
   service: string;
@@ -98,6 +105,13 @@ export interface VolumeBackupAttributes {
   /** The Dokploy instance and organization the volume backup lives in. */
   target: TargetStamp;
   /**
+   * The remote server the Compose runs on, which runs the tar and the
+   * upload; left out for the Dokploy server.
+   */
+  serverId?: string;
+  /** The Swarm node of `serverId` checked when the volume backup was made. */
+  nodeId?: string;
+  /**
    * The exact ownership marker the row's `name` holds. Destroy and every
    * write go ahead only while it still does.
    */
@@ -124,6 +138,9 @@ interface VolumeBackupAttempt {
   readonly volume: string;
   readonly volumeName: string;
   readonly prefix: string;
+  /** The server the Compose ran on, and its node, when the create was sent. */
+  readonly serverId?: string;
+  readonly nodeId?: string;
   readonly volumeBackupId?: undefined;
   readonly markerValue?: undefined;
 }
@@ -143,7 +160,9 @@ export type VolumeBackup = Resource<
  * S3 destination by Dokploy's own volume backup job. The service keeps
  * running while the tar is taken, so a file written during a run may be
  * inconsistent in the tar. Retention is never set, so Dokploy deletes no
- * file; the tars stay in the bucket after destroy.
+ * file; the tars stay in the bucket after destroy. Dokploy takes the tar
+ * and uploads it on the server the Compose runs on, so the destination
+ * must answer from there.
  *
  * Ownership is the row's `name`, which holds the marker. Each generation
  * writes to its own folder. A change of Compose, service or volume
@@ -184,7 +203,8 @@ export class VolumeBackupInvalidProps extends Data.TaggedError("Dokploy.VolumeBa
  * - `adoption`: a `volumeBackupId` prop; existing volume backups cannot be
  *   adopted.
  * - `cloud`: the target is Dokploy Cloud.
- * - `remote-server`: the Compose runs on a remote server.
+ * - `remote-server`: deprecated, never sent. Earlier versions refused a
+ *   Compose on a remote server with it; such volume backups are now made.
  * - `compose-type`: the Compose is a stack, not a `docker-compose` file.
  * - `compose-source`: the Compose takes its file from elsewhere than its
  *   row, so the file Dokploy holds may not be the one it runs.
@@ -205,6 +225,7 @@ export class VolumeBackupUnsupported extends Data.TaggedError("Dokploy.VolumeBac
   readonly reason:
     | "adoption"
     | "cloud"
+    /** @deprecated Never sent: a Compose on a remote server is backed up. */
     | "remote-server"
     | "compose-type"
     | "compose-source"
@@ -300,6 +321,103 @@ export class VolumeBackupNotMounted extends Data.TaggedError("Dokploy.VolumeBack
 }> {
   override get message() {
     return `No running container of service ${this.service} of Dokploy Compose ${this.composeId} mounts Docker volume ${this.volumeName}, so nothing was written: a run would tar a volume the service does not use. Remove the volume backup or set enabled: false, which this check does not block, or deploy the Compose so that the service mounts the volume again.`;
+  }
+}
+
+/**
+ * The containers of the service could not be read from the remote server
+ * the Compose runs on between two reads of its Swarm node, as when Dokploy
+ * cannot reach the server: Dokploy answers a Docker read it cannot make
+ * with nothing, which reads the same as no container. So does a listed
+ * container whose inspection came back empty, failed or could not be
+ * read, or an empty listing of the
+ * project with no listing of the server that shows Docker answered.
+ * Nothing was written.
+ */
+export class VolumeBackupMountUnverifiable extends Data.TaggedError(
+  "Dokploy.VolumeBackupMountUnverifiable",
+)<{
+  readonly composeId: string;
+  readonly service: string;
+  readonly volumeName: string;
+  readonly serverId: string;
+  readonly nodeId: string;
+}> {
+  override get message() {
+    return `The containers of service ${this.service} of Dokploy Compose ${this.composeId} could not all be read from server ${this.serverId} between two reads of its Swarm node ${this.nodeId}, as when Dokploy cannot reach the server or a container goes while it is read, so whether they mount Docker volume ${this.volumeName} is not shown and nothing was written. Check that Dokploy reaches the server, then deploy again. Setting enabled: false or removing the volume backup does not need this check.`;
+  }
+}
+
+/**
+ * The Compose runs on another server, or moved to or from the Dokploy
+ * server, since the volume backup was made for it: Dokploy moves a Compose
+ * to another server under the same id. Nothing was written or run. The
+ * provider never follows the Compose, but Dokploy's scheduler does: each
+ * run of an enabled job reads the Compose's server again
+ * (`utils/volume-backups/utils.ts:69-73,109-129`, v0.31.4), so this
+ * refusal does not stop a job already scheduled, which now runs where the
+ * Compose runs. A volume backup already made can still be disabled and
+ * destroyed. A create that did not finish, with `volumeBackupId`
+ * `undefined`, is refused whatever `enabled` says.
+ */
+export class VolumeBackupServerChanged extends Data.TaggedError(
+  "Dokploy.VolumeBackupServerChanged",
+)<{
+  readonly volumeBackupId: string | undefined;
+  readonly composeId: string;
+  /** The server state records, `null` for the Dokploy server. */
+  readonly recorded: string | null;
+  /** The server the Compose's row names now, `null` for the Dokploy server. */
+  readonly live: string | null;
+}> {
+  override get message() {
+    const place = (serverId: string | null) =>
+      serverId === null ? "the Dokploy server" : `server ${serverId}`;
+    if (this.volumeBackupId === undefined) {
+      return `Dokploy Compose ${this.composeId} now runs on ${place(this.live)}, and the create of its volume backup was started for it on ${place(this.recorded)} and did not finish, so nothing was written. Move the Compose back and deploy again, or remove the volume backup from the stack: its destroy deletes any row that create made, which is disabled. Then declare a new one under another logical id.`;
+    }
+    return `Dokploy Compose ${this.composeId} now runs on ${place(this.live)}, and its volume backup ${this.volumeBackupId} was made for it on ${place(this.recorded)}, so nothing was written or run. This refusal does not stop the scheduled job: Dokploy runs an enabled job on the server the Compose runs on at each run, so it now tars and uploads there. Set enabled: false to stop it, or remove the volume backup, and declare a new one under another logical id. Before moving a Compose, or pointing its server's registration at another machine, disable its volume backups and let any run in progress finish.`;
+  }
+}
+
+/**
+ * A manual run failed: its run row ended in `error`, or Dokploy refused the
+ * run before it made one, when nothing was uploaded. A destination the
+ * server the Compose runs on cannot reach ends so: Dokploy uploads from
+ * that server. A row that ended in `error` does not show that nothing was
+ * uploaded: Dokploy removes the local tar after the upload and records the
+ * run's status last, and a failure of either ends the row so too
+ * (`utils/volume-backups/backup.ts:102-108`, `utils.ts:125-175`, v0.31.4).
+ * Dokploy keeps the run's log; its text is not read here.
+ */
+export class VolumeBackupRunFailed extends Data.TaggedError("Dokploy.VolumeBackupRunFailed")<{
+  readonly volumeBackupId: string;
+  /** The run row that ended in `error`; `undefined` when Dokploy made none. */
+  readonly deploymentId: string | undefined;
+}> {
+  override get message() {
+    const reach =
+      "Dokploy takes the tar and uploads it on the server the Compose runs on, so the destination must be reachable from there. Read the run's log in the dashboard.";
+    if (this.deploymentId === undefined) {
+      return `The manual run of Dokploy volume backup ${this.volumeBackupId} uploaded nothing: Dokploy refused it before it made a run row. ${reach}`;
+    }
+    return `The manual run of Dokploy volume backup ${this.volumeBackupId} failed: run ${this.deploymentId} ended in error. A step after the upload, such as removing the local tar or recording the run, ends a run so too, so a tar of this run may be in the folder. Check the folder before running it again. ${reach}`;
+  }
+}
+
+/**
+ * A manual run was sent, but whether it uploaded a tar is not shown: its
+ * answer was lost, or the run rows do not show exactly one new run that
+ * ended and that no scheduled run could have left. It is not retried: a
+ * retry tars again.
+ */
+export class VolumeBackupRunUnconfirmed extends Data.TaggedError(
+  "Dokploy.VolumeBackupRunUnconfirmed",
+)<{
+  readonly volumeBackupId: string;
+}> {
+  override get message() {
+    return `The manual run of Dokploy volume backup ${this.volumeBackupId} was sent, but whether it uploaded a tar is not shown. Dokploy gives no run id, so a run row a scheduled run could have left is not taken as this run's. It was not retried. Check its runs and its folder in the dashboard, and run it while it is disabled for a certain result.`;
   }
 }
 
@@ -597,6 +715,12 @@ export const checkProps = Effect.fn(function* (props: VolumeBackupProps) {
 /** The `name` a create sends: a random token only this attempt knows. */
 const attemptName = (token: string) => `alchemy-create-attempt/v1/${token}`;
 
+/** Whether `name` is one a create sends ({@link attemptName}), with a random UUID token. */
+export const isAttemptName = (name: string) =>
+  /^alchemy-create-attempt\/v1\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(
+    name,
+  );
+
 /** The full write that gives the row the declared settings and `name`. */
 const writeOf = (
   desired: DesiredVolumeBackup,
@@ -768,18 +892,68 @@ export const mountedVolumeNames = (
  * each of `mountPoints`, the paths the file mounts it at, and every such
  * container does. The project's containers are listed with
  * `docker.getContainersByAppNameMatch` and each is read with
- * `docker.getConfig`, Docker's inspection of it.
+ * `docker.getConfig`, Docker's inspection of it, both on the Docker of
+ * `placement`, where the Compose runs and where Dokploy takes the tar. A
+ * container of the Dokploy server never counts for a Compose on a remote
+ * server, whatever volume it mounts. On a server the reads count only
+ * between two reads of its recorded Swarm node ({@link DockerApi.bracketed}),
+ * since Dokploy answers them with nothing when it cannot reach the server.
+ * There, too, every listed container must inspect as itself before any is
+ * left out by its service, owner or state: Dokploy answers an inspection
+ * that fails with nothing (`services/docker.ts:77-104`, v0.31.4), and the
+ * container it hides could be a replica that does not mount the volume. An
+ * inspection request that fails, or whose answer cannot be read, counts
+ * the same.
+ * An empty project listing counts as no container only beside a listing
+ * of the whole server that shows Docker was read
+ * ({@link DockerApi.listingWitnessed}) and names no container of the
+ * project: Dokploy answers `[]` when `docker ps` fails
+ * (`services/docker.ts:119-131`). Otherwise the check fails with
+ * {@link VolumeBackupMountUnverifiable}.
  */
 const checkMount = Effect.fn(function* (
   identity: ComposeIdentity,
   service: string,
   volumeName: string,
   mountPoints: ReadonlyArray<string>,
+  placement: DockerApi.Placement,
 ) {
-  const listed = yield* DockerApi.projectContainers(identity.appName, DockerApi.LOCAL);
-  const inspected = yield* Effect.forEach(listed, (line) =>
-    DockerApi.projectContainer(line.containerId, identity.appName, DockerApi.LOCAL),
-  );
+  const reads = Effect.gen(function* () {
+    const listed = yield* DockerApi.projectContainers(identity.appName, placement);
+    const inspect = (containerId: string) =>
+      DockerApi.projectContainer(containerId, identity.appName, placement);
+    if (placement._tag === "Local") {
+      return yield* Effect.forEach(listed, (line) => inspect(line.containerId));
+    }
+    // On a server, an inspection that fails, in transport or in its answer,
+    // shows no more than one that came back empty.
+    const inspected = yield* Effect.forEach(listed, (line) =>
+      inspect(line.containerId).pipe(
+        Effect.catchTags({
+          "Dokploy.RequestFailed": () => Effect.undefined,
+          "Dokploy.UnexpectedResponse": () => Effect.undefined,
+        }),
+      ),
+    );
+    if (inspected.some((container) => container === undefined)) return undefined;
+    if (listed.length > 0) return inspected;
+    const everything = yield* DockerApi.serverContainers(placement);
+    const empty =
+      DockerApi.listingWitnessed(placement, everything) &&
+      !everything.some((container) => container.name.startsWith(`${identity.appName}-`));
+    return empty ? inspected : undefined;
+  });
+  const inspected =
+    placement._tag === "Local" ? yield* reads : yield* DockerApi.bracketed(placement, reads);
+  if (inspected === undefined) {
+    return yield* new VolumeBackupMountUnverifiable({
+      composeId: identity.composeId,
+      service,
+      volumeName,
+      serverId: placement._tag === "Server" ? placement.serverId : "",
+      nodeId: placement._tag === "Server" ? placement.nodeId : "",
+    });
+  }
   const serving = inspected.filter(
     (container): container is DockerApi.Container =>
       container !== undefined &&
@@ -819,19 +993,49 @@ interface Admitted {
   readonly composeAppName: string;
   readonly volumeName: string;
   readonly storage: Storage;
+  /**
+   * The remote server the volume backup runs on, with the Swarm node
+   * checked for it; `undefined` for the Dokploy server.
+   */
+  readonly server: ServerRef | undefined;
 }
+
+/** A remote server and the Swarm node checked for it. */
+interface ServerRef {
+  readonly serverId: string;
+  readonly nodeId: string;
+}
+
+/** The server state records, with its node: `undefined` for the Dokploy server. */
+const recordedServer = (recorded: Recorded): ServerRef | undefined =>
+  recorded.serverId === undefined || recorded.nodeId === undefined
+    ? undefined
+    : { serverId: recorded.serverId, nodeId: recorded.nodeId };
+
+/** The `serverId` and `nodeId` attributes of a server. */
+const placed = (server: ServerRef | undefined): Pick<Recorded, "serverId" | "nodeId"> =>
+  server === undefined ? {} : { serverId: server.serverId, nodeId: server.nodeId };
 
 /**
  * Fail unless the target is self-hosted, the Compose is a `docker-compose`
- * file on the Dokploy server itself that holds the ownership marker of an
- * Alchemy stack, any stack, for its own id, and the destination passes
- * {@link checkDestination}. To enable the volume backup, or to make it, the
- * Compose must take its file from its row, the file must declare the
- * volume and the service mount it, under the Docker name state records, if
- * any ({@link VolumeBackupVolumeRenamed}), and the service's running
- * containers must mount that Docker volume
- * where the file says ({@link checkMount}). A recorded volume backup can be
- * disabled whatever the Compose now holds.
+ * file that holds the ownership marker of an Alchemy stack, any stack, for
+ * its own id, and the destination passes {@link checkDestination}. The
+ * Compose must run where state records it, on the Dokploy server when
+ * state records no server (`VolumeBackupServerChanged`): Dokploy takes the
+ * tar and uploads it on the Compose's server (`backupVolume` in
+ * `utils/volume-backups/backup.ts:74-76` and `runVolumeBackup` in
+ * `utils/volume-backups/utils.ts:109-132`, Dokploy v0.31.4). On a remote
+ * server, before a create and before each deploy that enables the volume
+ * backup, the server must take workloads and its Swarm must be one ready
+ * manager node, the one state records if any ({@link serverPlacement}). To
+ * enable the volume backup, or to make it, the Compose must take its file
+ * from its row, the file must declare the volume and the service mount it,
+ * under the Docker name state records, if any
+ * ({@link VolumeBackupVolumeRenamed}), and the service's running containers
+ * must mount that Docker volume where the file says, on the Compose's
+ * server ({@link checkMount}). A recorded volume backup can be disabled
+ * whatever the Compose now holds and wherever it now runs, with the server
+ * unreachable too.
  */
 const admit = Effect.fn(function* (
   desired: DesiredVolumeBackup,
@@ -843,8 +1047,18 @@ const admit = Effect.fn(function* (
   }
   const { composeId } = desired;
   const compose = yield* ComposeApi.one(composeId);
-  if (compose.serverId !== null) {
-    return yield* new VolumeBackupUnsupported({ reason: "remote-server", id: composeId });
+  const creates = recorded?.volumeBackupId === undefined;
+  // State without a server counts as the Dokploy server only while the
+  // Compose's row says so too.
+  const recordedOn = recorded === undefined ? undefined : (recorded.serverId ?? null);
+  const moved = recordedOn !== undefined && compose.serverId !== recordedOn;
+  if (moved && (desired.enabled || creates)) {
+    return yield* new VolumeBackupServerChanged({
+      volumeBackupId: recorded?.volumeBackupId,
+      composeId,
+      recorded: recordedOn,
+      live: compose.serverId,
+    });
   }
   if (compose.composeType !== "docker-compose") {
     return yield* new VolumeBackupUnsupported({ reason: "compose-type", id: composeId });
@@ -852,6 +1066,15 @@ const admit = Effect.fn(function* (
   const marker = compose.description === null ? undefined : decodeMarker(compose.description);
   if (marker?.projectId !== composeId) {
     return yield* new VolumeBackupUnsupported({ reason: "unmanaged", id: composeId });
+  }
+  // A disable of a volume backup already made reads no server: it stops a
+  // job, which Dokploy runs from its own process.
+  const recordedNode = recorded === undefined ? undefined : recordedServer(recorded);
+  let placement: DockerApi.Placement = DockerApi.LOCAL;
+  let server = compose.serverId === null && !moved ? undefined : recordedNode;
+  if (!moved && compose.serverId !== null && (desired.enabled || creates || server === undefined)) {
+    placement = yield* serverPlacement(compose.serverId, recorded?.nodeId);
+    server = { serverId: placement.serverId, nodeId: placement.nodeId };
   }
   let volumeName = recorded?.volumeName;
   if (desired.enabled || volumeName === undefined) {
@@ -888,6 +1111,7 @@ const admit = Effect.fn(function* (
         desired.service,
         volumeName,
         declared.mountPoints,
+        placement,
       );
     }
   }
@@ -897,7 +1121,37 @@ const admit = Effect.fn(function* (
     composeAppName: compose.appName,
     volumeName,
     storage: storageOf(destination),
+    server,
   } satisfies Admitted;
+});
+
+/**
+ * Right before a write that makes or enables the volume backup, once every
+ * other read, the version check and the state checkpoint are done: on a
+ * remote server, the server must still take workloads with the Swarm node
+ * checked for it ({@link serverPlacement}), and then the Compose, read
+ * last, must still run where `admitted` found it
+ * (`VolumeBackupServerChanged`). The Compose is read after the node, so a
+ * transfer while the node is read shows in it.
+ */
+const recheckServer = Effect.fn(function* (
+  composeId: string,
+  admitted: Admitted,
+  volumeBackupId: string | undefined,
+) {
+  if (admitted.server !== undefined) {
+    yield* serverPlacement(admitted.server.serverId, admitted.server.nodeId);
+  }
+  const expected = admitted.server?.serverId ?? null;
+  const live = (yield* ComposeApi.one(composeId)).serverId;
+  if (live !== expected) {
+    return yield* new VolumeBackupServerChanged({
+      volumeBackupId,
+      composeId,
+      recorded: expected,
+      live,
+    });
+  }
 });
 
 /**
@@ -943,6 +1197,8 @@ const listedAttributes = (
     schedule: row.cronExpression,
     enabled: row.enabled === true,
     target,
+    // No node: nuke only disables and deletes the row, which reads no server.
+    ...(row.compose?.serverId == null ? {} : { serverId: row.compose.serverId }),
     markerValue: row.name,
   };
 };
@@ -1003,6 +1259,10 @@ const converge = Effect.fn(function* (input: {
     VolumeBackupFolderAtRisk,
   );
   yield* target.assertWritable;
+  // A write that leaves the job enabled runs it on the Compose's server
+  // from then on, so the server's node, then the Compose, are read again
+  // right before.
+  if (desired.enabled) yield* recheckServer(current.composeId, admitted, volumeBackupId);
   yield* VolumeBackupApi.update(volumeBackupId, write);
   // Dokploy keeps its jobs in its own process, so this verifies the
   // configuration, not a registered job.
@@ -1026,6 +1286,7 @@ const converge = Effect.fn(function* (input: {
     schedule: desired.schedule,
     enabled: desired.enabled,
     target: current.target,
+    ...placed(admitted.server),
     markerValue: expected,
     ...(current.attempt === undefined ? {} : { attempt: current.attempt }),
   } satisfies VolumeBackupAttributes;
@@ -1090,12 +1351,394 @@ const removeStrays = Effect.fn(function* (recorded: Recorded, own: string) {
   for (const row of rows) yield* disableAndDelete(row, recorded.service);
 });
 
+/**
+ * The row `recorded` names, with its Compose's server, or `undefined`
+ * once a read reports it gone and the Compose's list agrees. A list that
+ * still shows it fails with {@link AbsenceNotConfirmed}.
+ */
+const placedRow = Effect.fn(function* (recorded: VolumeBackupAttributes) {
+  const { volumeBackupId } = recorded;
+  const live = yield* VolumeBackupApi.placed(volumeBackupId).pipe(
+    Effect.catchTag("Dokploy.VolumeBackupNotFound", () => Effect.undefined),
+  );
+  if (live !== undefined) return live;
+  const listed = yield* composeVolumeBackups(recorded.composeId);
+  if (listed.some((row) => row.volumeBackupId === volumeBackupId)) {
+    return yield* new AbsenceNotConfirmed({ object: "volume-backup", id: volumeBackupId });
+  }
+  return undefined;
+});
+
+/**
+ * Fail unless a row drift read still holds what every write fixes, the
+ * target and folder state records and, while enabled, the Compose on the
+ * server state records. Drift detection compares the read's answer with
+ * state, and would report a job that now runs on another server as
+ * unchanged: each run resolves the Compose's server again. State keeps its
+ * server and node.
+ */
+const checkDriftRead = Effect.fn(function* (
+  live: VolumeBackupApi.PlacedVolumeBackupRow,
+  recorded: VolumeBackupAttributes,
+) {
+  const { volumeBackupId } = recorded;
+  const fields = [
+    ...(live.turnOff ? ["turnOff"] : []),
+    ...(live.keepLatestCount === null ? [] : ["keepLatestCount"]),
+    ...(live.serviceType === "compose" ? [] : ["serviceType"]),
+    ...(targetChange(live, recorded) === undefined ? [] : ["target"]),
+  ];
+  if (fields.length > 0) return yield* new VolumeBackupDrifted({ volumeBackupId, fields });
+  if (live.enabled !== true) return;
+  const recordedOn = recorded.serverId ?? null;
+  const now = live.compose?.serverId ?? null;
+  if (now !== recordedOn) {
+    return yield* new VolumeBackupServerChanged({
+      volumeBackupId,
+      composeId: recorded.composeId,
+      recorded: recordedOn,
+      live: now,
+    });
+  }
+});
+
 /** Whether the live row differs from what the props would write. */
 const drifted = Effect.fn(function* (output: VolumeBackupAttributes, desired: DesiredVolumeBackup) {
   const live = yield* findVolumeBackup(output.volumeBackupId);
   if (live === undefined || output.markerValue === undefined) return true;
   const write = writeOf(desired, output.volumeName, output.prefix, output.markerValue);
   return targetChange(live, output) !== undefined || unapplied(live, write).length > 0;
+});
+
+/** A manual run that uploaded a tar, and the run row that shows it. */
+export interface VolumeBackupRun {
+  readonly deploymentId: string;
+  /** When the run row says it finished, in milliseconds since the epoch. */
+  readonly finishedAt: number | null;
+}
+
+/**
+ * How long a manual run may take, all of it: the checks, the request, and
+ * after a request that failed, the reads of its run row. Once it is over,
+ * a run that was sent is reported unconfirmed.
+ */
+const RUN_WITHIN = Duration.minutes(10);
+
+/** How often the run rows are read while a run's row is not final. */
+const RUN_POLL = Duration.seconds(3);
+
+/**
+ * How long before the run rows are first read a tick of the job counts as
+ * able to leave a new row. A run inserts its row only after it removed the
+ * logs of old runs and made its own log file, on a remote server two SSH
+ * commands, each allowed 99999 ms to connect
+ * (`createDeploymentVolumeBackup` in `services/deployment.ts:537-591`,
+ * `utils/process/execAsync.ts`, v0.31.4). A row inserted later still is
+ * not told apart.
+ */
+const ROW_DELAY = Duration.minutes(5);
+
+/**
+ * How far this machine's clock and the Dokploy server's are assumed to be
+ * apart at most. A tick is the panel's time, and the window it is looked
+ * for in is this machine's, so the window is widened by this much at both
+ * ends. Clocks further apart can let a scheduled run's row count as the
+ * manual run's.
+ */
+const CLOCK_SKEW = Duration.minutes(2);
+
+/**
+ * Fail unless the live row is the one `volumeBackup` describes: its marker,
+ * target, folder and destination, never stopping the service and keeping
+ * every file, and, when `enabled` is given, enabled as it was then.
+ */
+const checkRunRow = Effect.fn(function* (
+  live: VolumeBackupApi.VolumeBackupRow,
+  volumeBackup: VolumeBackupAttributes,
+  enabled?: boolean,
+) {
+  const { volumeBackupId, markerValue } = volumeBackup;
+  if (markerValue === undefined || live.name !== markerValue) {
+    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: "marker" });
+  }
+  const changed = targetChange(live, volumeBackup);
+  if (changed !== undefined) {
+    return yield* new VolumeBackupOwnershipChanged({ volumeBackupId, reason: changed });
+  }
+  const fields = unapplied(
+    live,
+    writeOf(
+      {
+        composeId: volumeBackup.composeId,
+        service: volumeBackup.service,
+        volume: volumeBackup.volume,
+        destinationId: volumeBackup.destinationId,
+        schedule: live.cronExpression,
+        enabled: enabled ?? live.enabled ?? false,
+      },
+      live.volumeName,
+      live.prefix,
+      markerValue,
+    ),
+  );
+  if (fields.length > 0) return yield* new VolumeBackupDrifted({ volumeBackupId, fields });
+});
+
+/**
+ * Right before a manual run is sent, once every other read and the
+ * version check are done: on a remote server, the server's node, then the
+ * row read again with the Compose it belongs to. The row must still pass
+ * {@link checkRunRow}, enabled as before, and the Compose must still run
+ * where `admitted` found it. Dokploy reads the destination and the
+ * Compose's server from the row when the run starts
+ * (`utils/volume-backups/utils.ts:109-132`, `backup.ts:72-84`, v0.31.4),
+ * so a change while the mount, the folder or the run rows were read, or a
+ * transfer while the node was read, shows here.
+ */
+const authorizeRun = Effect.fn(function* (
+  volumeBackup: VolumeBackupAttributes,
+  admitted: Admitted,
+  enabled: boolean,
+) {
+  if (admitted.server !== undefined) {
+    yield* serverPlacement(admitted.server.serverId, admitted.server.nodeId);
+  }
+  const live = yield* VolumeBackupApi.placed(volumeBackup.volumeBackupId);
+  yield* checkRunRow(live, volumeBackup, enabled);
+  const expected = admitted.server?.serverId ?? null;
+  const now = live.compose?.serverId ?? null;
+  if (now !== expected) {
+    return yield* new VolumeBackupServerChanged({
+      volumeBackupId: volumeBackup.volumeBackupId,
+      composeId: volumeBackup.composeId,
+      recorded: expected,
+      live: now,
+    });
+  }
+  return live;
+});
+
+/**
+ * After a run request that failed, the new run row that shows the run,
+ * once it is no longer `running`; `undefined` when no row can be tied to
+ * it. `fresh` reads the rows the first read did not show, every
+ * {@link RUN_POLL} until the action's deadline ends it; a read that fails
+ * is read again. The first row seen alone is the only one this follows,
+ * and it is never traded for another. It is no one's once another new row
+ * shows beside it, once it is gone, or when it shows while a tick of the
+ * job could have made it (`scheduled`, given when it was seen), since a
+ * scheduled run leaves a row just like it.
+ */
+const followRun = Effect.fn(function* <E, R>(
+  fresh: Effect.Effect<ReadonlyArray<DeploymentApi.DeploymentRow>, E, R>,
+  scheduled: (seenAt: number) => boolean,
+) {
+  let pinned: string | undefined;
+  for (;;) {
+    const rows = yield* fresh.pipe(Effect.orElseSucceed(() => undefined));
+    if (rows !== undefined) {
+      if (pinned === undefined && rows.length > 0) {
+        // Read once the answer arrived, after anything sent again below
+        // the SDK: the end of the window a tick is looked for in.
+        if (rows.length > 1 || scheduled(yield* Clock.currentTimeMillis)) return undefined;
+        pinned = rows[0]!.deploymentId;
+      }
+      if (pinned !== undefined) {
+        const row = rows.find((item) => item.deploymentId === pinned);
+        if (row === undefined || rows.length > 1) return undefined;
+        if (row.status !== "running") return row;
+      }
+    }
+    yield* Effect.sleep(RUN_POLL);
+  }
+});
+
+/**
+ * Tar the volume and upload it now, once, as the volume backup's job does,
+ * enabled or not. Deploy never runs it.
+ *
+ * First the live row must be the one `volumeBackup` describes, with its
+ * marker, target, folder and destination, never stopping the service and
+ * keeping every file, and everything a deploy that enables it checks must
+ * hold: the Compose runs where state records it, on a server that takes
+ * workloads with the recorded Swarm node, and the service's containers
+ * there mount the volume. Then the release must be one this provider was
+ * tested on, and right before the run is sent the server's node, then the
+ * row with the Compose's server, are read again ({@link authorizeRun}).
+ *
+ * Dokploy takes the tar and uploads it on the server the Compose runs on
+ * (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-171`, Dokploy
+ * v0.31.4), so the destination must be reachable from there; the panel's
+ * connection test reads it from the panel. Dokploy answers the request
+ * once the run is over (`routers/volume-backups.ts:309-339`). Its empty
+ * answer comes after the run made its row, which Dokploy keeps while
+ * it is among the newest ten, so after it the run rows are read once, by
+ * one request never sent again, and exactly one new row, final, is the
+ * run's, whatever the schedule. `done` succeeds and `error`, as when the
+ * server cannot reach the destination, fails with
+ * {@link VolumeBackupRunFailed}; more than one new row is unconfirmed. An
+ * answer of `false` means the run threw, before or after it made its row,
+ * as when a failed run's cleanup also failed and left its row running:
+ * with no new row it fails so too, with no row, and with one new `error`
+ * row that counts as the run's, as when Dokploy could not make the run's
+ * log file, with that row; anything else then is unconfirmed. Nothing
+ * waits for a later run to stand in for a missing row. The request can
+ * fail while the run goes on, as when it outlasts the client's timeout;
+ * then the rows are read until one new row is final ({@link followRun}),
+ * and only an `error` row that counts as the run's fails with
+ * {@link VolumeBackupRunFailed}: a failed request never succeeds. Anything
+ * else fails with {@link VolumeBackupRunUnconfirmed}.
+ *
+ * Dokploy gives no run id, so after an answer of `false` or a failed
+ * request a new run row counts as the run's only while no scheduled run
+ * could have left it: the job disabled, or its schedule with no run in any
+ * time zone from {@link ROW_DELAY} before the first read of the run rows
+ * until the answer to the read that showed the row arrived, both as the
+ * row read right before the send shows them. The window is
+ * {@link CLOCK_SKEW} wider at each end, on the assumption that this
+ * machine's clock and the Dokploy server's are no further apart. A manual
+ * run of an enabled job is so confirmed whenever Dokploy answers anything
+ * but `false`. The whole action,
+ * checks and request included, ends within ten minutes: one still going
+ * then fails with {@link VolumeBackupRunUnconfirmed} once the run was
+ * sent, and with `RequestFailed` (reason `Timeout`) before. Never
+ * retried.
+ *
+ * Without a run id, some cases are not told apart: the run's own row
+ * removed from the dashboard while another manual run or a scheduled run
+ * leaves one; and after an answer of `false` or a request that never
+ * reached Dokploy, a scheduled run that inserts its row later than
+ * {@link ROW_DELAY} after its tick, or someone running the job from the
+ * dashboard. The schedule checked is the one the row holds at the send,
+ * and Dokploy cancels later ticks of an old schedule but not one already
+ * running (`utils/volume-backups/utils.ts:69-79`), so a tick that started
+ * just before the job was disabled or rescheduled can still insert its row
+ * afterwards: after an answer of `false` or a lost request within five
+ * minutes of a schedule change, the row may be that tick's. After changing
+ * a job's schedule or disabling it, wait five minutes before a manual run
+ * whose result you rely on. For a certain result, run it while the volume backup
+ * is disabled and no one else runs it, or check its run history.
+ *
+ * @example
+ * ```typescript
+ * const run = yield* Dokploy.runVolumeBackup(uploads);
+ * ```
+ */
+export const runVolumeBackup = Effect.fn("Dokploy.runVolumeBackup")(function* (
+  volumeBackup: VolumeBackupAttributes,
+) {
+  const { volumeBackupId } = volumeBackup;
+  let sent = false;
+  return yield* runOnce(volumeBackup, () => {
+    sent = true;
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: RUN_WITHIN,
+      orElse: () =>
+        Effect.fail<VolumeBackupRunUnconfirmed | RequestFailed>(
+          sent
+            ? new VolumeBackupRunUnconfirmed({ volumeBackupId })
+            : new RequestFailed({
+                operation: "runVolumeBackup",
+                reason: "Timeout",
+                description: "its checks did not finish within ten minutes, so no run was sent",
+              }),
+        ),
+    }),
+  );
+});
+
+/** {@link runVolumeBackup} without its deadline; `sending` is called right before the run is sent. */
+const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sending: () => void) {
+  const target = yield* Target;
+  const stamp = yield* target.bind(volumeBackup.target);
+  const { volumeBackupId } = volumeBackup;
+  const first = yield* VolumeBackupApi.one(volumeBackupId);
+  yield* checkRunRow(first, volumeBackup);
+  const desired: DesiredVolumeBackup = {
+    composeId: volumeBackup.composeId,
+    service: volumeBackup.service,
+    volume: volumeBackup.volume,
+    destinationId: volumeBackup.destinationId,
+    schedule: first.cronExpression,
+    enabled: true,
+  };
+  const admitted = yield* admit(desired, stamp, volumeBackup);
+  yield* checkFolder(
+    admitted.storage,
+    `${admitted.composeAppName}_${volumeBackup.service}`,
+    volumeBackup.prefix,
+    volumeBackupId,
+    VolumeBackupFolderAtRisk,
+  );
+  const runs = DeploymentApi.allByType("volumeBackup", volumeBackupId);
+  const from = yield* Clock.currentTimeMillis;
+  const before = new Set((yield* runs).map((row) => row.deploymentId));
+  const fresh = Effect.map(runs, (rows) => rows.filter((row) => !before.has(row.deploymentId)));
+  const enabled = first.enabled ?? false;
+  yield* target.assertWritable;
+  const authorized = yield* authorizeRun(volumeBackup, admitted, enabled);
+  // Whether a tick of the job could have left a row seen at `seenAt`, from
+  // the row as the run was sent: its schedule may have changed since the
+  // first read, the Dokploy process's time zone is not shown, a scheduled
+  // run inserts its row some time after its tick, and the two clocks may
+  // be apart.
+  const skew = Duration.toMillis(CLOCK_SKEW);
+  const scheduled = (seenAt: number) =>
+    (authorized.enabled ?? false) &&
+    runsBetweenInAnyZone(
+      authorized.cronExpression,
+      from - Duration.toMillis(ROW_DELAY) - skew,
+      seenAt + skew,
+    );
+  const unconfirmed = new VolumeBackupRunUnconfirmed({ volumeBackupId });
+  sending();
+  const sent = yield* Effect.result(VolumeBackupApi.runManually(volumeBackupId));
+  if (Result.isSuccess(sent)) {
+    // Dokploy answered, so the run is over and its row final. The rows are
+    // read by one request: a retry would read later, when a scheduled run
+    // may have left a row.
+    const after = yield* Effect.result(fresh.pipe(Dokploy.Retry.none));
+    // When the answer to the read arrived, after anything sent again below
+    // the SDK: the end of the window a tick is looked for in.
+    const seenAt = yield* Clock.currentTimeMillis;
+    const rows = Result.isSuccess(after) ? after.success : undefined;
+    const [run] = rows ?? [];
+    // Dokploy answers `false` when the run threw, which does not tell
+    // whether it made its row: with no row, with an `error` row when it
+    // could not make the run's log file (`services/deployment.ts:598-618`),
+    // or with a row left running when a failed run's cleanup failed too
+    // (`utils/volume-backups/utils.ts:162-174`). Any row may be a
+    // scheduled run's.
+    if (sent.success === false) {
+      if (rows?.length === 0) {
+        return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
+      }
+      if (rows?.length !== 1 || run?.status !== "error" || scheduled(seenAt)) {
+        return yield* unconfirmed;
+      }
+      return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
+    }
+    // The empty answer comes after the run made its row, and Dokploy prunes
+    // only rows beyond its newest ten
+    // (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-199`,
+    // `removeLastTenDeployments` in `services/deployment.ts:697-711`), so one new
+    // final row is this run's whatever the schedule. More than one is not
+    // told apart.
+    if (rows?.length !== 1 || run === undefined) return yield* unconfirmed;
+    if (run.status === "error") {
+      return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
+    }
+    if (run.status !== "done") return yield* unconfirmed;
+    return { deploymentId: run.deploymentId, finishedAt: run.finishedAt } satisfies VolumeBackupRun;
+  }
+  // The request failed, and the run may go on. A row seen while a tick of
+  // the enabled job could have made it may be the scheduled run's.
+  const run = yield* followRun(fresh, scheduled);
+  if (run?.status === "error") {
+    return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
+  }
+  return yield* unconfirmed;
 });
 
 export const VolumeBackupProvider = () =>
@@ -1176,25 +1819,27 @@ export const VolumeBackupProvider = () =>
       yield* target.bind(recorded?.target);
       if (recorded !== undefined) {
         if (recorded.volumeBackupId === undefined) return output;
-        if (!(yield* volumeBackupExists(recorded))) return undefined;
+        // One read of the row, with its Compose's server, shows whether it
+        // exists and where it runs; a miss counts only once the Compose's
+        // list agrees.
+        const live = yield* placedRow(recorded);
+        if (live === undefined) return undefined;
         // Drift repair leaves a row it reads as unchanged alone, so a
         // dashboard change that makes the runs unsafe fails here. Only once
         // the marker is recorded: before that, the deploy that resumes the
         // create writes every field anyway.
-        const live = yield* findVolumeBackup(recorded.volumeBackupId);
-        if (recorded.markerValue !== undefined && live !== undefined) {
-          const fields = [
-            ...(live.turnOff ? ["turnOff"] : []),
-            ...(live.keepLatestCount === null ? [] : ["keepLatestCount"]),
-            ...(live.serviceType === "compose" ? [] : ["serviceType"]),
-            ...(targetChange(live, recorded) === undefined ? [] : ["target"]),
-          ];
-          if (fields.length > 0) {
-            return yield* new VolumeBackupDrifted({
-              volumeBackupId: recorded.volumeBackupId,
-              fields,
-            });
-          }
+        if (recorded.markerValue === undefined) return recorded;
+        yield* checkDriftRead(live, recorded);
+        // An enabled job on a server must also run on the recorded node.
+        // The row is read again after the node, so a transfer, or a
+        // delete, while the node is read shows in it. A volume backup on
+        // the Dokploy server, or disabled, reads no node; a deploy with
+        // `enabled: false` and destroy do not come here.
+        if (live.enabled === true && recorded.serverId !== undefined) {
+          yield* serverPlacement(recorded.serverId, recorded.nodeId);
+          const final = yield* placedRow(recorded);
+          if (final === undefined) return undefined;
+          yield* checkDriftRead(final, recorded);
         }
         return recorded;
       }
@@ -1279,6 +1924,7 @@ export const VolumeBackupProvider = () =>
           schedule: desired.schedule,
           enabled: false,
           target: stamp,
+          ...placed(admitted.server),
           ...(attempt === undefined ? {} : { attempt }),
         }) satisfies VolumeBackupAttributes;
       let current = recorded?.volumeBackupId === undefined ? undefined : recorded;
@@ -1316,10 +1962,12 @@ export const VolumeBackupProvider = () =>
           volume: desired.volume,
           volumeName: admitted.volumeName,
           prefix,
+          ...placed(admitted.server),
         };
         const checkpoint = (attr: Recorded) => checkpointAttributes(fqn, TYPE, instanceId, attr);
         yield* target.assertWritable;
         if (!(yield* checkpoint(attempt))) return yield* new VolumeBackupRepairNeedsDeploy({ fqn });
+        yield* recheckServer(desired.composeId, admitted, undefined);
         // Disabled until the full write, so a create that lands while its
         // answer is lost leaves no job running.
         const sent = yield* Effect.result(

@@ -376,14 +376,20 @@ export const planSweep = (
 /**
  * Plan the sweep as {@link planSweep} does, after replaying each fixture
  * ledger of `target` in `dir` that lists an application the plan would
- * remove. The sweep's removal of an application drops its schedules with
- * its row and leaves their jobs and log folders, while the ledger's own
- * cleanup deletes each with Dokploy's `schedule.delete` first, under its
- * checks (`cleanLedgerFor` in `ledger.ts`). A replay that fails stops
- * the sweep, and nothing else is removed. After each successful replay,
- * which removes its ledger file, the sweep is planned again, so it never
- * acts on a plan made before the replay. Applications no ledger lists are
- * planned as before. Returns the plan and the number of ledgers replayed.
+ * remove, or a Compose it would remove in a ledger a fixture wrote. The
+ * sweep's removal of an application drops its schedules with its row and
+ * leaves their jobs and log folders, while the ledger's own cleanup
+ * deletes each with Dokploy's `schedule.delete` first, under its checks
+ * (`cleanLedgerFor` in `ledger.ts`). The sweep's removal of a Compose
+ * refuses one with volume backups, which a stop after their create
+ * leaves, while the fixture's ledger records them and its cleanup removes
+ * them, disabled first. Only that ledger gives that authority: never the
+ * Compose's live list of volume backups, nor a ledger the sweep wrote. A
+ * replay that fails stops the sweep, and nothing else is removed. After
+ * each successful replay, which removes its ledger file, the sweep is
+ * planned again, so it never acts on a plan made before the replay. Rows
+ * no ledger lists are planned as before. Returns the plan and the number
+ * of ledgers replayed.
  */
 export const planSweepAfterLedgers = (
   projects: ReadonlyArray<{ readonly projectId: string }>,
@@ -395,7 +401,8 @@ export const planSweepAfterLedgers = (
     for (;;) {
       const plan = yield* planSweep(projects, remote, ledgers);
       const ids = new Set(plan.applications.map(({ row }) => row.applicationId));
-      const paths = yield* ledgersListing(ledgers.dir, ledgers.target, ids);
+      const composeIds = new Set(plan.composes.map(({ row }) => row.composeId));
+      const paths = yield* ledgersListing(ledgers.dir, ledgers.target, ids, composeIds);
       if (paths.length === 0) return { plan, replayed };
       yield* Effect.forEach(paths, (path) => cleanLedgerFor(path, ledgers.target, remote), {
         discard: true,

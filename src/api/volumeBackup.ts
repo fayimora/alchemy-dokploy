@@ -179,6 +179,28 @@ export const one = (volumeBackupId: string) =>
     .pipe(query("volumeBackups.one", VolumeBackupRow, missing(volumeBackupId)));
 
 /**
+ * A volume backup row with the Compose it belongs to, by its id and the
+ * server it runs on now (`$.compose.serverId` in `volumeBackups.one.json`);
+ * `null` for a row of no Compose. Dokploy reads both again at each run.
+ */
+export const PlacedVolumeBackupRow = Schema.Struct({
+  ...VolumeBackupRow.fields,
+  compose: Schema.NullOr(
+    Schema.Struct({ composeId: Schema.String, serverId: Schema.NullOr(Schema.String) }),
+  ),
+});
+export type PlacedVolumeBackupRow = typeof PlacedVolumeBackupRow.Type;
+
+/**
+ * Read a volume backup with its Compose's id and server. The rest of the
+ * Compose it nests, env and file included, and its destination are dropped.
+ */
+export const placed = (volumeBackupId: string) =>
+  Dokploy.volumeBackups
+    .getVolumeBackup({ volumeBackupId })
+    .pipe(query("volumeBackups.one", PlacedVolumeBackupRow, missing(volumeBackupId)));
+
+/**
  * Write the whole volume backup: Dokploy validates an update as a create
  * (`volume/volumeBackups.update.partial.json`). It refuses a move to
  * another service, and cancels the job, then schedules it again when the
@@ -207,6 +229,32 @@ export const remove = (volumeBackupId: string) =>
   Dokploy.volumeBackups
     .deleteVolumeBackup({ volumeBackupId })
     .pipe(mutation("volumeBackups.delete", Schema.Unknown, missing(volumeBackupId)), Effect.asVoid);
+
+/**
+ * Tar the volume and upload it now, once (wire `volumeBackups.runManually`),
+ * on the server of the volume backup's service. The request lasts the whole
+ * run and answers an empty body whether the run uploaded or failed; only the
+ * run row tells which (`volume/volumeBackups.runManually.compose.json`,
+ * `.missing-bucket.json`). Dokploy answers `false` when the run failed
+ * when the run threw, before or after it made its run row
+ * (`routers/volume-backups.ts:309-339` in Dokploy v0.31.4). Answers whether
+ * the answer was `false`. Any other answer, such as a page a proxy in front
+ * of Dokploy sent without forwarding the request, fails as not Dokploy's. Sent once: a retry tars again. No
+ * timeout of its own is set, so the client's applies: Node's `fetch` gives
+ * up on an answer whose headers take more than 300 seconds (undici's
+ * `headersTimeout`), and a proxy in front of Dokploy may give up sooner,
+ * while the run goes on; a long run, or rclone retrying a destination it
+ * cannot reach, can fail the request so.
+ */
+// The empty body Dokploy answers a run with, which the SDK reads as `{}`,
+// or `false`.
+const RunAnswer = Schema.Union([Schema.Record(Schema.String, Schema.Never), Schema.Literal(false)]);
+
+export const runManually = (volumeBackupId: string) =>
+  Dokploy.volumeBackups.runVolumeBackupManually({ volumeBackupId }).pipe(
+    mutation("volumeBackups.runManually", RunAnswer, missing(volumeBackupId)),
+    Effect.map((answer) => answer !== false),
+  );
 
 /** The volume backups of one service, newest first. */
 export const list = (kind: VolumeBackupKind, id: string) =>
