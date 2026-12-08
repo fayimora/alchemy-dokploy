@@ -117,23 +117,6 @@ export class ServiceReplacementRefused extends Data.TaggedError(
 }
 
 /**
- * A Service on a remote server is bound to a database. A server is a
- * Swarm of its own, and the check that the database runs on the same one
- * is not built yet. Nothing was written.
- */
-export class ServiceServerBindingUnsupported extends Data.TaggedError(
-  "Dokploy.ServiceServerBindingUnsupported",
-)<{
-  readonly serverId: string;
-  /** The env key of each binding. */
-  readonly keys: ReadonlyArray<string>;
-}> {
-  override get message() {
-    return `A Service on server ${this.serverId} cannot take database bindings yet (${this.keys.join(", ")}): a server is a Swarm of its own, and this provider does not yet check that a database runs on the same one. Nothing was written. Remove the bindings, or leave serverId out.`;
-  }
-}
-
-/**
  * Nuke found an application a Service created on a remote server, and
  * leaves it: nuke reads no state, so it has no record of the Swarm node
  * that ran it and cannot show its service gone on that machine. Nothing
@@ -775,17 +758,6 @@ export const ServiceProvider = () =>
               reason: "server",
             });
           }
-          // A server is its own Swarm, and no binding checks yet that its
-          // database runs on the same one.
-          if (inputs.serverId !== undefined && bindings.length > 0) {
-            return yield* new ServiceServerBindingUnsupported({
-              serverId: inputs.serverId,
-              keys: bindings.map(({ data }) => {
-                const key = (data as { readonly key?: unknown } | undefined)?.key;
-                return typeof key === "string" ? key : "";
-              }),
-            });
-          }
           // A replacement, resumed or not, creates and uploads nothing until
           // the service of each generation it replaces is shown gone from
           // its server.
@@ -793,8 +765,16 @@ export const ServiceProvider = () =>
             yield* target.bind(replaced.target);
             yield* replacedGone(generationOf(replaced));
           }
-          // Each bound database is checked before any write or URL is made.
-          yield* checkBoundDatabases(bindings);
+          // A server must take the Service, with the Swarm node state
+          // recorded for it, before anything is written there. Every
+          // write, the upload and the success read it again first.
+          const placement =
+            inputs.serverId === undefined
+              ? DockerApi.LOCAL
+              : yield* serverPlacement(inputs.serverId, record?.nodeId ?? record?.intent?.nodeId);
+          // Each bound database is checked before any write or URL is made,
+          // on the server and node the Service runs on.
+          yield* checkBoundDatabases(bindings, placement);
           const env = yield* desiredEnv(declared, inputs.port, bindings);
           // Only the code the plan built is ever sent.
           const program = yield* build(inputs.main);
@@ -807,13 +787,6 @@ export const ServiceProvider = () =>
             organizationId: stamp.organizationId,
             serverId: inputs.serverId ?? null,
           };
-          // A server must take the Service, with the Swarm node state
-          // recorded for it, before anything is written there. Every
-          // write, the upload and the success read it again first.
-          const placement =
-            inputs.serverId === undefined
-              ? DockerApi.LOCAL
-              : yield* serverPlacement(inputs.serverId, record?.nodeId ?? record?.intent?.nodeId);
           const placed =
             placement._tag === "Server"
               ? Effect.asVoid(serverPlacement(placement.serverId, placement.nodeId))

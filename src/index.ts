@@ -167,7 +167,6 @@ export {
   ServiceRepairNeedsDeploy,
   ServiceReplacementRefused,
   ServiceNukeRemoteRefused,
-  ServiceServerBindingUnsupported,
   ServiceSingleNodeRequired,
   ServiceTypeChanged,
 } from "./ServiceProvider.ts";

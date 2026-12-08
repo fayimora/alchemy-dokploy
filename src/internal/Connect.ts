@@ -9,7 +9,7 @@
  * a binding only reads that env key.
  */
 import * as Binding from "alchemy/Binding";
-import { collectRefs, isOutput, upstreamAny } from "alchemy/Output";
+import { collectRefs, isLiteralExpr, isOutput, upstreamAny } from "alchemy/Output";
 // Declares the global `__ALCHEMY_RUNTIME__`, which bundling folds to true.
 import type {} from "alchemy/Phase";
 import { getRefMetadata, isRef } from "alchemy/Ref";
@@ -40,6 +40,10 @@ export interface DatabaseBinding {
   readonly adopted: boolean;
   readonly host: string;
   readonly port: number;
+  /** The server the database runs on, as it recorded; absent on the Dokploy server. */
+  readonly serverId?: string;
+  /** The Swarm node of that server, as the database recorded it. */
+  readonly nodeId?: string;
   readonly databaseName?: string;
   readonly databaseUser?: string;
   readonly externalPort: number | null;
@@ -85,6 +89,21 @@ export type ConnectionRefusal =
   | "key"
   | "cycle";
 
+/**
+ * Where the declarations of a refused binding put the database and its
+ * Service, when they name different servers: the database on a server and
+ * the Service on the Dokploy server, the reverse, or two different servers.
+ */
+export type ConnectionSides = "database-on-server" | "service-on-server" | "different-servers";
+
+const SIDES: Record<ConnectionSides, string> = {
+  "database-on-server":
+    "returns a database declared on a server, while the Service runs on the Dokploy server",
+  "service-on-server":
+    "returns a database that runs on the Dokploy server, while the Service is declared on a server",
+  "different-servers": "returns a database declared on another server than the Service",
+};
+
 const REFUSALS: Record<ConnectionRefusal, string> = {
   alias: "has an alias that is not a letter followed by up to 47 letters, digits or _",
   host: "is used outside a Dokploy.Service implementation",
@@ -96,8 +115,7 @@ const REFUSALS: Record<ConnectionRefusal, string> = {
     "returns a database that is not declared in this stack. Declare it in the stack before the Service",
   type: "returns a resource of another type",
   adopted: "returns a database adopted by id. Only a database this stack created can be bound",
-  server:
-    "returns a database declared with a serverId. A Service runs on the Dokploy host, which cannot reach a database on a remote server by its host name",
+  server: "returns a database declared on another server than the Service",
   password:
     "returns a database whose password is neither a Redacted value nor a Config.Redacted read outside the Service, so the plan could hold it in clear. Give the database Redacted.make(...) or Config.Redacted(...)",
   key: "uses an env key another binding of this Service already uses. Give each database its own alias",
@@ -110,11 +128,45 @@ export class ConnectionRefused extends Data.TaggedError("Dokploy.ConnectionRefus
   readonly binding: string;
   readonly alias: string;
   readonly reason: ConnectionRefusal;
+  /** For reason `server`: where each declaration runs. */
+  readonly sides?: ConnectionSides;
 }> {
   override get message() {
-    return `Dokploy.${this.binding}(${JSON.stringify(this.alias)}) ${REFUSALS[this.reason]}.`;
+    const head = `Dokploy.${this.binding}(${JSON.stringify(this.alias)})`;
+    if (this.reason === "server") {
+      const sides = this.sides === undefined ? REFUSALS.server : SIDES[this.sides];
+      return `${head} ${sides}. A Service reaches a database by its host name only on the Swarm of its own server. Nothing was written. Declare both with the same serverId, or both without one.`;
+    }
+    return `${head} ${REFUSALS[this.reason]}.`;
   }
 }
+
+/**
+ * The server a declaration's `serverId` names: `null` for the Dokploy
+ * server when it names none, the id when it is a plain string, and
+ * `undefined` when it is not known until the plan resolves it.
+ */
+const declaredServer = (value: unknown): string | null | undefined => {
+  const plain = isLiteralExpr(value) ? (value as { readonly value: unknown }).value : value;
+  if (plain === undefined) return null;
+  return typeof plain === "string" && !isOutput(plain) ? plain : undefined;
+};
+
+/**
+ * Where the declarations of a database and of its Service run, when both
+ * are known and differ; `undefined` when they agree or either is not known
+ * yet, which the deploy then checks against Dokploy.
+ */
+export const serverSides = (database: unknown, service: unknown): ConnectionSides | undefined => {
+  const db = declaredServer(database);
+  const app = declaredServer(service);
+  if (db === undefined || app === undefined || db === app) return undefined;
+  return app === null
+    ? "database-on-server"
+    : db === null
+      ? "service-on-server"
+      : "different-servers";
+};
 
 /** The deployed process has no URL in the binding's env key. */
 export class ConnectionUrlMissing extends Data.TaggedError("Dokploy.ConnectionUrlMissing")<{
@@ -290,7 +342,16 @@ export const connect = (spec: ConnectSpec, alias: string, supplier: unknown) =>
     const database = yield* declarationOf(spec, alias, supplier());
     const props = (database.Props ?? {}) as Readonly<Record<string, unknown>>;
     if (props[spec.idField] !== undefined) return yield* refuse("adopted");
-    if (props.serverId !== undefined) return yield* refuse("server");
+    // A Service reaches a database by its host name only on its own Swarm.
+    const sides = serverSides(
+      props.serverId,
+      ((host.Props ?? {}) as Readonly<Record<string, unknown>>).serverId,
+    );
+    if (sides !== undefined) {
+      return yield* Effect.die(
+        new ConnectionRefused({ binding: spec.binding, alias, reason: "server", sides }),
+      );
+    }
     if (!isSecretPassword(props.password)) return yield* refuse("password");
 
     const sid = `Dokploy.${spec.binding}(${alias}, ${database.FQN})`;
@@ -313,6 +374,8 @@ export const connect = (spec: ConnectSpec, alias: string, supplier: unknown) =>
       adopted: attribute("adopted"),
       host: attribute("host"),
       port: attribute("port"),
+      serverId: attribute("serverId"),
+      nodeId: attribute("nodeId"),
       externalPort: attribute("externalPort"),
       passwordRevision: attribute("passwordRevision"),
       password: props.password,

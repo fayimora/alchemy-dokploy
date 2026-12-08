@@ -59,7 +59,7 @@ export interface ServiceProps extends PlatformProps {
    * as `server.serverId` of a `Dokploy.Server`. Left out, it runs on the
    * Dokploy host. Set at create only: a changed value fails the plan with
    * `ServiceReplacementRefused`, since Dokploy cannot move an application
-   * through its API. A Service on a server takes no database binding yet.
+   * through its API. A database it binds must run on the same server.
    */
   serverId?: string;
 }

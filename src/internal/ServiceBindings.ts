@@ -11,6 +11,7 @@ import { REDIS } from "../Redis.ts";
 import { connectionKey, type ConnectEngine, type DatabaseBinding } from "./Connect.ts";
 import { checkSupport, sameSecret, type AnyEngine } from "./DatabaseChecks.ts";
 import type { EnvMap } from "./Env.ts";
+import { serverPlacement } from "./ServerPlacement.ts";
 import { ServiceEnvRefused } from "./ServiceHost.ts";
 import { Target } from "./Target.ts";
 import { markerLabel, workloadMarker } from "./WorkloadMarker.ts";
@@ -45,7 +46,7 @@ export class ServiceBindingRefused extends Data.TaggedError("Dokploy.ServiceBind
       revision:
         "names a database whose declared password is not applied yet. Deploy the database, then the Service",
       placement:
-        "names a database that does not run on the Dokploy server on its default network only, or is gone",
+        "names a database that does not run on the Service's server and Swarm node, on that server's default network only, or is gone. A Service reaches a database by its host name only on its own Swarm",
       owner: "names a database whose ownership label is not the one this stack wrote",
       moved:
         "names a database that is no longer in the environment and organization it was created in. Move it back, or deploy the database first",
@@ -123,6 +124,11 @@ const checkBinding = (data: Readonly<Record<string, unknown>>) => {
   }
   if (typeof data.host !== "string" || !HOST.test(data.host)) return refuse("field", "host");
   if (data.port !== ENGINES[engine].port) return refuse("field", "port");
+  // A database on the Dokploy server records neither.
+  if (data.serverId !== undefined && data.serverId !== null && !nonEmpty(data.serverId)) {
+    return refuse("field", "serverId");
+  }
+  if (data.nodeId !== undefined && !nonEmpty(data.nodeId)) return refuse("field", "nodeId");
   for (const field of ["databaseName", "databaseUser"] as const) {
     const needed = engine === "redis" ? false : field === "databaseUser" || engine !== "mongo";
     if (needed && !nonEmpty(data[field])) return refuse("field", field);
@@ -188,17 +194,29 @@ export const sameBoundRevisions = (
 /**
  * Check each bound database against Dokploy now: on the Service's target,
  * still in the environment and organization it was created in, holding
- * the declared password, on the Dokploy server, under the bound host name,
- * and labelled as created by this stack; and its running Swarm service
- * publishing no port and joining Dokploy's default network only. The
- * Service checks before any write that Swarm has a single node.
+ * the declared password, on the Service's own server (`placement`, the
+ * Dokploy server when local) as it recorded and as its row shows, under
+ * the bound host name, and labelled as created by this stack; and its
+ * running Swarm service publishing no port and joining that server's
+ * default network only. On a server the database must record the node
+ * the Service runs on, and its Docker reads sit between two reads of that
+ * node, so a server that cannot be read fails the check rather than show
+ * nothing. The Service checks before any write that Swarm has a single
+ * node.
  */
 export const checkBoundDatabases = Effect.fn(function* (
   bindings: ReadonlyArray<ResourceBinding<unknown>>,
+  placement: DockerApi.Placement,
 ) {
   const target = yield* Target;
   const stack = (yield* Stack).name;
   const stage = yield* Stage;
+  const serverId = placement._tag === "Server" ? placement.serverId : null;
+  // On a server, a read of its one node, which must be the Service's.
+  const nodeRead =
+    placement._tag === "Server"
+      ? Effect.asVoid(serverPlacement(placement.serverId, placement.nodeId))
+      : Effect.void;
   let network: string | undefined;
   for (const { data } of bindings) {
     const binding = yield* checkBinding((data ?? {}) as Readonly<Record<string, unknown>>);
@@ -210,12 +228,17 @@ export const checkBoundDatabases = Effect.fn(function* (
         reason,
         ...(field === undefined ? {} : { field }),
       });
+    // A Service reaches a database by its host name only on its own
+    // server's Swarm: the database must have recorded the same server and,
+    // on a server, the node the Service runs on.
+    if ((binding.serverId ?? null) !== serverId) return yield* refuse("placement");
+    if (placement._tag === "Server" && binding.nodeId !== placement.nodeId) {
+      return yield* refuse("placement");
+    }
     const live = yield* DatabaseApi.one(binding.engine, binding.databaseId).pipe(
       Effect.catchTag("Dokploy.DatabaseNotFound", () => Effect.fail(refuse("placement"))),
     );
-    // A Service runs on the Dokploy host, which reaches a database by its
-    // host name only on that host's own Swarm.
-    if (live.serverId !== null) return yield* refuse("placement");
+    if (live.serverId !== serverId) return yield* refuse("placement");
     yield* Effect.mapError(
       Effect.suspend(() => checkSupport(engine, live)),
       () => refuse("placement"),
@@ -236,7 +259,10 @@ export const checkBoundDatabases = Effect.fn(function* (
       return yield* refuse("owner");
     }
     // The row is what the next deploy writes, not what runs: a deploy that
-    // failed after a row change leaves the old service running.
+    // failed after a row change leaves the old service running. On a
+    // server, the node read before and after shows the reads in between
+    // came from the Service's own machine.
+    yield* nodeRead;
     const resolved = yield* DockerApi.resolveService(
       {
         applicationId: binding.databaseId,
@@ -244,11 +270,12 @@ export const checkBoundDatabases = Effect.fn(function* (
         workload: binding.engine,
         neverDeployed: false,
       },
-      DockerApi.LOCAL,
+      placement,
     );
     if (resolved._tag !== "Found") return yield* refuse("placement");
     if (resolved.service.ports.length > 0) return yield* refuse("published");
-    network ??= yield* DockerApi.defaultNetworkId(DockerApi.LOCAL);
+    network ??= yield* DockerApi.defaultNetworkId(placement);
+    yield* nodeRead;
     const { networks } = resolved.service;
     if (network === undefined || networks.length !== 1 || networks[0] !== network) {
       return yield* refuse("placement");

@@ -11,6 +11,7 @@ import { Cause, Clock, Effect, Fiber, Layer, Redacted } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
+import { LOCAL } from "../src/api/docker.ts";
 import { ConnectMongo, ConnectMongoLive } from "../src/ConnectMongo.ts";
 import { ConnectMySQL, ConnectMySQLLive } from "../src/ConnectMySQL.ts";
 import { ConnectRedis, ConnectRedisLive } from "../src/ConnectRedis.ts";
@@ -165,7 +166,7 @@ describe("checkBoundDatabases", () => {
         { ...stamp, instanceId: "instance-2" },
         { ...stamp, origin: "https://other.test" },
       ]) {
-        const error = yield* Effect.flip(run(checkBoundDatabases([binding({ target })])));
+        const error = yield* Effect.flip(run(checkBoundDatabases([binding({ target })], LOCAL)));
         expect(error).toMatchObject({ _tag: "Dokploy.TargetMismatch" });
       }
       expect(dokploy.sent().filter((call) => call.procedure.startsWith("postgres."))).toEqual([]);
@@ -174,7 +175,7 @@ describe("checkBoundDatabases", () => {
 
   it.effect("refuses a database that is gone", () =>
     Effect.gen(function* () {
-      const error = yield* Effect.flip(run(checkBoundDatabases([binding()])));
+      const error = yield* Effect.flip(run(checkBoundDatabases([binding()], LOCAL)));
       expect(error).toMatchObject({
         _tag: "Dokploy.ServiceBindingRefused",
         reason: "placement",
@@ -307,8 +308,8 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
     }),
   );
 
-  // A Service runs on the Dokploy server, which cannot reach a database on
-  // a remote server by its host name.
+  // A Service on the Dokploy server cannot reach a database on a remote
+  // server by its host name.
   const onServer = {
     ConnectMySQL: Effect.gen(function* () {
       yield* MySQL("Db", {
@@ -377,6 +378,7 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
           _tag: "Dokploy.ConnectionRefused",
           binding: name,
           reason: "server",
+          sides: "database-on-server",
         });
         expect(
           dokploy
@@ -388,45 +390,49 @@ describe("ConnectMySQL, ConnectMongo and ConnectRedis with the engine", () => {
     );
   }
 
-  test.provider("refuses a binding of a Service on a remote server, before it writes", (stack) =>
-    Effect.gen(function* () {
-      const before = dokploy.sent().length;
-      const exit = yield* Effect.exit(
-        timed(
-          stack.deploy(
-            Effect.gen(function* () {
-              yield* Redis("Rd", {
-                environmentId: "e1",
-                image: "redis:7.4.2-alpine",
-                password: secret("redis"),
-                settle: "10 millis",
-              });
-              class Api extends Service<Api>()(
-                "Api",
-                { environmentId: "e1", main: MAIN, serverId: "srv-1" },
-                Effect.gen(function* () {
-                  yield* ConnectRedis("Cache", () => ref<Redis>("Rd"));
-                  return { fetch: Effect.succeed(HttpServerResponse.text("ok")) };
-                }).pipe(Effect.provide(ConnectRedisLive)),
-              ) {}
-              return yield* Api;
-            }),
+  test.provider(
+    "refuses a Service on a server bound to a database on the Dokploy server, before it writes",
+    (stack) =>
+      Effect.gen(function* () {
+        const before = dokploy.sent().length;
+        const exit = yield* Effect.exit(
+          timed(
+            stack.deploy(
+              Effect.gen(function* () {
+                yield* Redis("Rd", {
+                  environmentId: "e1",
+                  image: "redis:7.4.2-alpine",
+                  password: secret("redis"),
+                  settle: "10 millis",
+                });
+                class Api extends Service<Api>()(
+                  "Api",
+                  { environmentId: "e1", main: MAIN, serverId: "srv-1" },
+                  Effect.gen(function* () {
+                    yield* ConnectRedis("Cache", () => ref<Redis>("Rd"));
+                    return { fetch: Effect.succeed(HttpServerResponse.text("ok")) };
+                  }).pipe(Effect.provide(ConnectRedisLive)),
+                ) {}
+                return yield* Api;
+              }),
+            ),
           ),
-        ),
-      );
-      expect(exit._tag === "Failure" ? Cause.squash(exit.cause) : undefined).toMatchObject({
-        _tag: "Dokploy.ServiceServerBindingUnsupported",
-        serverId: "srv-1",
-        keys: ["DOKPLOY_REDIS_CACHE_URL"],
-      });
-      expect(
-        dokploy
-          .sent()
-          .slice(before)
-          .filter((call) => /^application\./.test(call.procedure)),
-      ).toEqual([]);
-      yield* timed(stack.destroy());
-    }),
+        );
+        expect(exit._tag === "Failure" ? Cause.squash(exit.cause) : undefined).toMatchObject({
+          _tag: "Dokploy.ConnectionRefused",
+          binding: "ConnectRedis",
+          alias: "Cache",
+          reason: "server",
+          sides: "service-on-server",
+        });
+        expect(
+          dokploy
+            .sent()
+            .slice(before)
+            .filter((call) => /^application\./.test(call.procedure)),
+        ).toEqual([]);
+        yield* timed(stack.destroy());
+      }),
   );
 
   test.provider("refuses a ref to another engine's database", (stack) =>
