@@ -1,5 +1,6 @@
 import type { ScratchStack } from "@alchemy.run/test/Vitest";
 import * as Test from "@alchemy.run/test/Vitest";
+import * as Dokploy from "@distilled.cloud/dokploy";
 import { describe, expect, it } from "@effect/vitest";
 import * as Drift from "alchemy/Drift";
 import * as Output from "alchemy/Output";
@@ -19,7 +20,8 @@ import {
   type ScheduleAttributes,
   type ScheduleProps,
 } from "../src/Schedule.ts";
-import { fakeSchedule, lost, scheduleRow, type Intercept } from "./fakeSchedule.ts";
+import { refusal } from "./fakeDokploy.ts";
+import { fakeSchedule, lost, scheduleRow, serverHost, type Intercept } from "./fakeSchedule.ts";
 import { inPlan, providerOf, stamp } from "./providerHarness.ts";
 import { exported, recordingLogger, recordingTracer } from "./telemetry.ts";
 
@@ -98,6 +100,19 @@ const once = (procedure: string, answer: Intercept) => {
 const appliedThenLost: Intercept = (_body, _url, real) => {
   real();
   return lost;
+};
+
+/** Run `change` just before the `nth` request to `procedure` from now is answered. */
+const atCall = (procedure: string, nth: number, change: () => void) => {
+  let count = 0;
+  fake.intercepts[procedure] = (_body, _url, real) => {
+    count += 1;
+    if (count === nth) {
+      delete fake.intercepts[procedure];
+      change();
+    }
+    return real();
+  };
 };
 
 /** The error the delete of `Job` failed with, out of the engine's `DestroyError`. */
@@ -324,23 +339,24 @@ describe("Schedule interruptions", () => {
   );
 });
 
-describe("Schedule drift repair", () => {
-  /** Drift repair of `stack`, with the providers the deploys use. */
-  const repair = (stack: ScratchStack) =>
-    Drift.repair({ name: stack.name, stage: stack.stage }).pipe(
-      Effect.provide(stack.state),
-      Effect.provide(
-        Layer.effect(Providers, Provider.collection([Schedule])).pipe(
-          Layer.provide(ScheduleProvider()),
-          Layer.provideMerge(Target.layer),
-          Layer.provideMerge(fake.layer),
-        ),
+/** Drift repair of `stack`, with the providers the deploys use. */
+/** Run a drift check of the stack, by default its repair, against the fake. */
+const repair = (stack: ScratchStack, check = Drift.repair) =>
+  check({ name: stack.name, stage: stack.stage }).pipe(
+    Effect.provide(stack.state),
+    Effect.provide(
+      Layer.effect(Providers, Provider.collection([Schedule])).pipe(
+        Layer.provide(ScheduleProvider()),
+        Layer.provideMerge(Target.layer),
+        Layer.provideMerge(fake.layer),
       ),
-      Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
-      Effect.provideService(Stage, stack.stage),
-      inPlan,
-    );
+    ),
+    Effect.provideService(Stack, { name: stack.name, resources: {} } as never),
+    Effect.provideService(Stage, stack.stage),
+    inPlan,
+  );
 
+describe("Schedule drift repair", () => {
   test.provider("recreates nothing it cannot record, so a deploy makes one schedule", (stack) =>
     Effect.gen(function* () {
       reset();
@@ -538,26 +554,37 @@ describe("Schedule workload changes", () => {
     }),
   );
 
-  test.provider("refuses a move to a remote server before the old schedule goes", (stack) =>
-    Effect.gen(function* () {
-      reset();
-      yield* stack.deploy(declare());
-      fake.composes.set("cmp2", { serverId: "srv1", env: "", marker: managed("cmp2") });
-      const error = yield* Effect.flip(
-        stack.deploy(declare({ workload: { composeId: "cmp2", service: "box" } })),
-      );
-      expect(error).toMatchObject({
-        _tag: "Dokploy.ScheduleUnsupported",
-        reason: "remote-server",
-        id: "cmp2",
-      });
-      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
-    }),
+  test.provider(
+    "refuses a move to a server whose Swarm is not one node before the old schedule goes",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        yield* stack.deploy(declare());
+        fake.servers.set("srv1", serverHost("node-1", { nodes: ["node-1", "node-2"] }));
+        fake.composes.set("cmp2", { serverId: "srv1", env: "", marker: managed("cmp2") });
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ workload: { composeId: "cmp2", service: "box" } })),
+        );
+        expect(error).toMatchObject({
+          _tag: "Dokploy.WorkloadServerUnusable",
+          serverId: "srv1",
+          reason: "nodes",
+        });
+        expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      }),
   );
 
-  for (const [title, cmp2, reason] of [
-    ["a remote server", { serverId: "srv1", env: "", marker: managed("cmp2") }, "remote-server"],
-    ["a workload no Alchemy stack manages", { serverId: null, env: "" }, "unmanaged"],
+  for (const [title, cmp2, expected] of [
+    [
+      "a server whose Swarm is not one node",
+      { serverId: "srv1", env: "", marker: managed("cmp2") },
+      { _tag: "Dokploy.WorkloadServerUnusable", serverId: "srv1", reason: "nodes" },
+    ],
+    [
+      "a workload no Alchemy stack manages",
+      { serverId: null, env: "" },
+      { _tag: "Dokploy.ScheduleUnsupported", reason: "unmanaged", id: "cmp2" },
+    ],
   ] as const) {
     test.provider(
       `refuses a move to ${title} known only at apply, before the old schedule goes`,
@@ -579,9 +606,10 @@ describe("Schedule workload changes", () => {
               );
             });
           const job = yield* stack.deploy(declared("echo one", false));
+          fake.servers.set("srv1", serverHost("node-1", { nodes: ["node-1", "node-2"] }));
           fake.composes.set("cmp2", cmp2);
           const error = yield* Effect.flip(stack.deploy(declared("echo two", true)));
-          expect(error).toMatchObject({ _tag: "Dokploy.ScheduleUnsupported", reason, id: "cmp2" });
+          expect(error).toMatchObject(expected);
           expect(fake.writes()).not.toContain("schedule.delete");
           expect(fake.jobs).toContain(job.scheduleId);
         }),
@@ -670,17 +698,41 @@ describe("Schedule refusals before any write", () => {
     }),
   );
 
-  test.provider("refuses a workload on a remote server", (stack) =>
+  test.provider("refuses a workload on a server Dokploy cannot reach", (stack) =>
     Effect.gen(function* () {
       reset();
+      fake.servers.set("srv1", serverHost("node-1", { nodes: undefined }));
       fake.applications.set("app1", { serverId: "srv1", env: "", marker: managed("app1") });
+      // Without the SDK's retries of a failed read, which take seconds.
       const error = yield* Effect.flip(
-        stack.deploy(declare({ workload: { applicationId: "app1" } })),
+        stack.deploy(declare({ workload: { applicationId: "app1" } })).pipe(Dokploy.Retry.none),
       );
-      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleUnsupported", reason: "remote-server" });
+      expect(error).toMatchObject({
+        _tag: "Dokploy.RequestFailed",
+        message: expect.stringContaining("cluster.getNodes"),
+      });
       expect(fake.writes()).toEqual([]);
     }),
   );
+
+  for (const [title, change, reason] of [
+    ["an inactive server", { serverStatus: "inactive" }, "inactive"],
+    ["a build server", { serverType: "build" }, "build"],
+    ["a server without an SSH key", { sshKeyId: null }, "keyless"],
+  ] as const) {
+    test.provider(`refuses a workload on ${title}`, (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.servers.set("srv1", serverHost("node-1", change));
+        fake.applications.set("app1", { serverId: "srv1", env: "", marker: managed("app1") });
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ workload: { applicationId: "app1" } })),
+        );
+        expect(error).toMatchObject({ _tag: "Dokploy.WorkloadServerUnusable", reason });
+        expect(fake.writes()).toEqual([]);
+      }),
+    );
+  }
 
   for (const [title, workload, marker] of [
     ["an unmarked application", { applicationId: "app1" }, undefined],
@@ -825,6 +877,498 @@ describe("Schedule destroy", () => {
   );
 });
 
+describe("Schedule on a remote server", () => {
+  /** Move the workload `id` to `serverId`, as a transfer in the dashboard does. */
+  const moveTo = (id: string, serverId: string | null) => {
+    const workloads = id.startsWith("app") ? fake.applications : fake.composes;
+    workloads.set(id, { ...workloads.get(id)!, serverId });
+  };
+
+  /** A fresh instance with `app1` and `cmp1` on server `srv1` (node `node-1`), and server `srv2` (node `node-2`). */
+  const onServer = () => {
+    reset();
+    fake.servers.set("srv1", serverHost("node-1"));
+    fake.servers.set("srv2", serverHost("node-2"));
+    moveTo("app1", "srv1");
+    moveTo("cmp1", "srv1");
+  };
+
+  const APPLICATION = { applicationId: "app1" } as const;
+
+  for (const [kind, workload] of [
+    ["an application", APPLICATION],
+    ["a Compose service", { composeId: "cmp1", service: "box" }],
+  ] as const) {
+    test.provider(`takes the server of ${kind} from the workload, and runs there`, (stack) =>
+      Effect.gen(function* () {
+        onServer();
+        const job = yield* stack.deploy(declare({ workload }));
+        expect(job).toMatchObject({ serverId: "srv1", nodeId: "node-1" });
+        expect((yield* recorded(stack))!.attr).toMatchObject({
+          serverId: "srv1",
+          nodeId: "node-1",
+        });
+        // The row names only the workload; Dokploy finds the server through it.
+        for (const body of [...fake.bodies("schedule.create"), ...fake.bodies("schedule.update")]) {
+          expect(body).not.toHaveProperty("serverId");
+        }
+        expect(fake.tick()).toEqual([{ scheduleId: job.scheduleId, serverId: "srv1" }]);
+        yield* stack.deploy(declare({ workload }));
+        expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+        yield* stack.destroy();
+        expect(fake.writes()).toEqual(["schedule.create", "schedule.update", "schedule.delete"]);
+        expect(fake.schedules.size).toBe(0);
+      }),
+    );
+  }
+
+  test.provider("records the server and its node before the create is sent", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      once("schedule.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare({ workload: APPLICATION })));
+      expect((yield* recorded(stack))!.attr).toMatchObject({
+        attempt: expect.any(String),
+        serverId: "srv1",
+        nodeId: "node-1",
+      });
+      // A server whose address now reaches another machine: the lost
+      // create is neither claimed nor made again.
+      fake.servers.get("srv1")!.nodes = ["node-9"];
+      const error = yield* Effect.flip(stack.deploy(declare({ workload: APPLICATION })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        serverId: "srv1",
+        reason: "node-changed",
+      });
+      expect(fake.writes()).toEqual(["schedule.create"]);
+      fake.servers.get("srv1")!.nodes = ["node-1"];
+      const job = yield* stack.deploy(declare({ workload: APPLICATION }));
+      expect(job).toMatchObject({ scheduleId: "sch1", serverId: "srv1", nodeId: "node-1" });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("stops the runs on the server once disabled", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      const job = yield* stack.deploy(declare({ workload: APPLICATION }));
+      expect(fake.tick()).toEqual([{ scheduleId: job.scheduleId, serverId: "srv1" }]);
+      yield* stack.deploy(declare({ workload: APPLICATION, enabled: false }));
+      expect(fake.schedules.get(job.scheduleId)).toMatchObject({ enabled: false });
+      expect(fake.jobs.size).toBe(0);
+      expect(fake.tick()).toEqual([]);
+      expect(fake.runs).toHaveLength(1);
+    }),
+  );
+
+  for (const [title, to] of [
+    ["another server", "srv2"],
+    ["the Dokploy server", null],
+  ] as const) {
+    test.provider(`writes and deletes nothing once its workload moved to ${title}`, (stack) =>
+      Effect.gen(function* () {
+        onServer();
+        yield* stack.deploy(declare({ workload: APPLICATION }));
+        moveTo("app1", to);
+        const moved = {
+          _tag: "Dokploy.ScheduleWorkloadMoved",
+          workloadId: "app1",
+          scheduleId: "sch1",
+          serverId: "srv1",
+          live: to,
+        };
+        // A plan with nothing to change fails too.
+        expect(yield* Effect.flip(stack.deploy(declare({ workload: APPLICATION })))).toMatchObject(
+          moved,
+        );
+        const error = yield* Effect.flip(
+          stack.deploy(declare({ workload: APPLICATION, command: "echo next" })),
+        );
+        expect(error).toMatchObject(moved);
+        // The job follows its workload at its next tick; the provider does not.
+        expect(error.message).toContain("may already run on");
+        expect(error.message).toContain("delete schedule sch1 in the dashboard");
+        expect(error.message).toContain("enabled: false");
+        expect(yield* destroyFailure(stack)).toMatchObject(moved);
+        expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+        expect(fake.jobs).toContain("sch1");
+      }),
+    );
+  }
+
+  test.provider(
+    "writes and deletes nothing once a workload on the Dokploy server moved to a server",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.servers.set("srv1", serverHost("node-1"));
+        const job = yield* stack.deploy(declare());
+        expect(job).not.toHaveProperty("serverId");
+        moveTo("cmp1", "srv1");
+        const moved = {
+          _tag: "Dokploy.ScheduleWorkloadMoved",
+          workloadId: "cmp1",
+          serverId: null,
+          live: "srv1",
+        };
+        expect(yield* Effect.flip(stack.deploy(declare({ command: "echo next" })))).toMatchObject(
+          moved,
+        );
+        expect(yield* destroyFailure(stack)).toMatchObject(moved);
+        expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      }),
+  );
+
+  test.provider("checks the workload's server again right before the create", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      // The second read of the workload is the one right before the create.
+      atCall("application.one", 2, () => moveTo("app1", "srv2"));
+      const error = yield* Effect.flip(stack.deploy(declare({ workload: APPLICATION })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        serverId: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("checks the workload's server again right before a write", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      // The plan reads the server's Swarm once, the deploy twice: the
+      // second time right before the write. A transfer while that read runs
+      // shows in the read of the row that follows it.
+      atCall("cluster.getNodes", 3, () => moveTo("app1", "srv2"));
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ workload: APPLICATION, command: "echo next" })),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        scheduleId: "sch1",
+        serverId: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      expect(fake.schedules.get("sch1")).toMatchObject({ command: "echo alchemy-test" });
+    }),
+  );
+
+  test.provider("sends no create when the workload moves during the node check", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      // The second Swarm read is the one right before the create.
+      atCall("cluster.getNodes", 2, () => moveTo("app1", "srv2"));
+      const error = yield* Effect.flip(stack.deploy(declare({ workload: APPLICATION })));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        scheduleId: undefined,
+        serverId: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual([]);
+    }),
+  );
+
+  test.provider("sends no delete when the workload moves during the node check", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      // Destroy reads the server row once, at the node check right before
+      // the delete.
+      atCall("server.one", 1, () => moveTo("app1", "srv2"));
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        scheduleId: "sch1",
+        serverId: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      expect(fake.schedules.has("sch1")).toBe(true);
+    }),
+  );
+
+  test.provider("writes and deletes nothing once the row names a server of its own", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      // An edit through Dokploy's API that keeps the marker and the
+      // workload: Dokploy's delete would act on srv2.
+      fake.schedules.get("sch1")!.serverId = "srv2";
+      const overridden = {
+        _tag: "Dokploy.ScheduleServerOverridden",
+        scheduleId: "sch1",
+        serverId: "srv2",
+      };
+      const error = yield* Effect.flip(
+        stack.deploy(declare({ workload: APPLICATION, command: "echo next" })),
+      );
+      expect(error).toMatchObject(overridden);
+      expect(error.message).toContain("serverId null");
+      expect(yield* destroyFailure(stack)).toMatchObject(overridden);
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      // Set right before the delete is sent, it is caught there too.
+      fake.schedules.get("sch1")!.serverId = null;
+      atCall("cluster.getNodes", 1, () => {
+        fake.schedules.get("sch1")!.serverId = "srv2";
+      });
+      expect(yield* destroyFailure(stack)).toMatchObject(overridden);
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      fake.schedules.get("sch1")!.serverId = null;
+      yield* stack.destroy();
+      expect(fake.schedules.size).toBe(0);
+    }),
+  );
+
+  test.provider("refuses a row on the Dokploy server that names a server of its own", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      fake.servers.set("srv1", serverHost("node-1"));
+      yield* stack.deploy(declare());
+      fake.schedules.get("sch1")!.serverId = "srv1";
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        _tag: "Dokploy.ScheduleServerOverridden",
+        serverId: "srv1",
+      });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("fails drift, never reads unchanged, once the workload moved", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      moveTo("app1", "srv2");
+      // The enabled job already runs where the workload runs now.
+      expect(fake.tick()).toEqual([{ scheduleId: "sch1", serverId: "srv2" }]);
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error.cause).toMatchObject({
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        serverId: "srv1",
+        live: "srv2",
+      });
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("fails drift once the server reports another node", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      fake.servers.get("srv1")!.nodes = ["node-9"];
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error.cause).toMatchObject({
+        _tag: "Dokploy.WorkloadServerUnusable",
+        reason: "node-changed",
+      });
+    }),
+  );
+
+  test.provider("fails drift while the server cannot be reached", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      // Dokploy's answer when its SSH connection fails, as one the SDK
+      // does not retry, which would take seconds.
+      fake.intercepts["cluster.getNodes"] = () => ({
+        status: 400,
+        body: { message: "connect ECONNREFUSED", code: "BAD_REQUEST" },
+      });
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error._tag).toBe("DriftResourceError");
+      expect(JSON.stringify(error)).toContain("cluster.getNodes");
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider("reads a schedule gone during the node check as missing, not unchanged", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      // The first read of the row finds it; it goes while the node is read.
+      atCall("cluster.getNodes", 1, () => {
+        fake.schedules.delete("sch1");
+        fake.jobs.delete("sch1");
+      });
+      expect((yield* repair(stack, Drift.detect)).resources.Job?.action).toBe("missing");
+    }),
+  );
+
+  test.provider("fails drift when the last read finds no row its workload still lists", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      atCall("cluster.getNodes", 1, () =>
+        once("schedule.one", () => refusal("schedule.one", 404, "Schedule not found")),
+      );
+      const error: any = yield* Effect.flip(repair(stack, Drift.detect));
+      expect(error.cause).toMatchObject({ _tag: "Dokploy.AbsenceNotConfirmed", id: "sch1" });
+      expect(fake.schedules.has("sch1")).toBe(true);
+    }),
+  );
+
+  test.provider("reads a schedule on the Dokploy server without a Swarm read", (stack) =>
+    Effect.gen(function* () {
+      reset();
+      yield* stack.deploy(declare());
+      fake.sent.length = 0;
+      expect((yield* repair(stack)).resources.Job?.action).toBe("unchanged");
+      expect(fake.sent.map((call) => call.procedure)).not.toContain("cluster.getNodes");
+      // A transfer of its workload to a server does not read as unchanged.
+      fake.servers.set("srv1", serverHost("node-1"));
+      moveTo("cmp1", "srv1");
+      const error: any = yield* Effect.flip(repair(stack));
+      expect(error.cause).toMatchObject({
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        serverId: null,
+        live: "srv1",
+      });
+    }),
+  );
+
+  test.provider(
+    "advises removing the declaration when a move stops a create before it is sent",
+    (stack) =>
+      Effect.gen(function* () {
+        onServer();
+        // The second read of the workload is the one right before the create.
+        atCall("compose.one", 2, () => moveTo("cmp1", "srv2"));
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const error = yield* Effect.flip(stack.deploy(declare()));
+          expect(error).toMatchObject({
+            _tag: "Dokploy.ScheduleWorkloadMoved",
+            scheduleId: undefined,
+            attempt: expect.any(String),
+          });
+          expect(error.message).toContain("remove only this Schedule declaration");
+          expect(error.message).not.toContain("dashboard");
+        }
+        expect(fake.writes()).toEqual([]);
+        // Removing the declaration sends nothing; restoring it makes the
+        // schedule where the workload runs now.
+        yield* stack.destroy();
+        expect(fake.writes()).toEqual([]);
+        expect(yield* stack.deploy(declare())).toMatchObject({ serverId: "srv2" });
+      }),
+  );
+
+  test.provider("names a row a lost create left by its token once the workload moved", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      once("schedule.create", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const token = (yield* recorded(stack))!.attr.attempt as string;
+      moveTo("cmp1", "srv2");
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        scheduleId: "sch1",
+        attempt: token,
+      });
+      expect(error.message).toContain(`alchemy-create-attempt/v1/${token}`);
+      expect(error.message).toContain("remove only this Schedule declaration");
+      expect(yield* destroyFailure(stack)).toMatchObject({ scheduleId: "sch1", attempt: token });
+      expect(fake.writes()).toEqual(["schedule.create"]);
+      // Once that row is deleted in the dashboard, the removal goes through.
+      fake.schedules.delete("sch1");
+      yield* stack.destroy();
+      expect(yield* stack.deploy(declare())).toMatchObject({ serverId: "srv2" });
+    }),
+  );
+
+  test.provider("names a row by its token while it holds it, also once its id is known", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      // The create was answered and checkpointed; its first write was not.
+      once("schedule.update", () => lost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toMatchObject({ scheduleId: "sch1", attempt: expect.any(String) });
+      expect(fake.schedules.get("sch1")).toMatchObject({
+        description: attemptOf(attr.attempt),
+        enabled: false,
+      });
+      moveTo("cmp1", "srv2");
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleWorkloadMoved",
+        scheduleId: "sch1",
+        attempt: attr.attempt,
+      });
+      expect(error.message).toContain(attemptOf(attr.attempt));
+      expect(error.message).toContain("That create made schedule sch1, disabled");
+      expect(yield* destroyFailure(stack)).toMatchObject({
+        scheduleId: "sch1",
+        attempt: attr.attempt,
+      });
+      // Only the create and the update that never landed were sent.
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+      // As the advice says: delete that row in the dashboard, remove the
+      // declaration, then restore it.
+      fake.schedules.delete("sch1");
+      yield* stack.destroy();
+      expect(yield* stack.deploy(declare())).toMatchObject({ serverId: "srv2" });
+    }),
+  );
+
+  test.provider("never names a row by its token once its marker write landed", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      once("schedule.update", appliedThenLost);
+      yield* Effect.flip(stack.deploy(declare()));
+      const attr = (yield* recorded(stack))!.attr;
+      expect(attr).toMatchObject({ scheduleId: "sch1", attempt: expect.any(String) });
+      expect(fake.schedules.get("sch1")!.description).toBe(markerOf(stack));
+      moveTo("cmp1", "srv2");
+      const error = yield* Effect.flip(stack.deploy(declare()));
+      expect(error).toMatchObject({ _tag: "Dokploy.ScheduleWorkloadMoved", scheduleId: "sch1" });
+      expect(error).not.toHaveProperty("attempt");
+      expect(error.message).not.toContain(attr.attempt);
+      expect(error.message).toContain("delete schedule sch1 in the dashboard");
+      expect(yield* destroyFailure(stack)).not.toHaveProperty("attempt");
+    }),
+  );
+
+  test.provider("writes and deletes nothing once the server reports another node", (stack) =>
+    Effect.gen(function* () {
+      onServer();
+      yield* stack.deploy(declare({ workload: APPLICATION }));
+      fake.servers.get("srv1")!.nodes = ["node-9"];
+      const changed = {
+        _tag: "Dokploy.WorkloadServerUnusable",
+        serverId: "srv1",
+        reason: "node-changed",
+      };
+      expect(yield* Effect.flip(stack.deploy(declare({ workload: APPLICATION })))).toMatchObject(
+        changed,
+      );
+      expect(yield* destroyFailure(stack)).toMatchObject(changed);
+      expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+    }),
+  );
+
+  test.provider(
+    "deletes nothing while the server cannot be reached, then deletes once it can",
+    (stack) =>
+      Effect.gen(function* () {
+        onServer();
+        yield* stack.deploy(declare({ workload: APPLICATION }));
+        fake.servers.get("srv1")!.nodes = undefined;
+        // Without the SDK's retries of a failed read, which take seconds.
+        const error = yield* Effect.flip(stack.destroy().pipe(Dokploy.Retry.none));
+        expect(JSON.stringify(error)).toContain("cluster.getNodes");
+        expect(fake.writes()).toEqual(["schedule.create", "schedule.update"]);
+        expect(fake.schedules.has("sch1")).toBe(true);
+        fake.servers.get("srv1")!.nodes = ["node-1"];
+        yield* stack.destroy();
+        expect(fake.schedules.size).toBe(0);
+      }),
+  );
+});
+
 describe("Schedule secrets", () => {
   test.provider("keeps the workload's env out of state, errors, logs and spans", (stack) =>
     Effect.gen(function* () {
@@ -944,6 +1488,134 @@ describe("Schedule hooks", () => {
       expect(fake.schedules.has("sch1")).toBe(true);
       yield* nuke(listed[0]!);
       expect([...fake.schedules.keys()]).toEqual(["sch2", "sch3", "sch4"]);
+    }),
+  );
+  it.effect("lists a schedule with its workload's server, and nuke never deletes it", () =>
+    Effect.gen(function* () {
+      reset();
+      fake.servers.set("srv1", serverHost("node-1"));
+      fake.composes.set("cmp1", { ...fake.composes.get("cmp1")!, serverId: "srv1" });
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Nightly" };
+      fake.schedules.set(
+        "sch1",
+        scheduleRow(
+          {
+            name: "sch1",
+            description: workloadMarker(owner, "created", "sch1"),
+            cronExpression: "* * * * *",
+            command: "echo",
+            scheduleType: "compose",
+            composeId: "cmp1",
+            serviceName: "box",
+          },
+          "sch1",
+        ),
+      );
+      const nukeOrigin = Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+      );
+      const listed = yield* Effect.flatMap(hooks, (provider) => provider.list!()).pipe(
+        nukeOrigin,
+        provide,
+      );
+      expect(listed).toMatchObject([{ scheduleId: "sch1", serverId: "srv1" }]);
+      // The listing records no node, so nothing ties a later delete to the
+      // machine the schedule's logs are on.
+      expect(listed[0]).not.toHaveProperty("nodeId");
+      const nuke = (output: ScheduleAttributes) =>
+        Effect.flatMap(hooks, (provider) =>
+          provider.delete({
+            id: "Nightly",
+            fqn: "Nightly",
+            instanceId: "i",
+            olds: {} as never,
+            output,
+            session: {} as never,
+            bindings: [],
+            force: true,
+          } as never),
+        ).pipe(provide);
+      const refused = { _tag: "Dokploy.ScheduleNukeRemoteRefused", scheduleId: "sch1" };
+      // On the server it was listed on, also once the address reaches another node.
+      expect(yield* Effect.flip(nuke(listed[0]!))).toMatchObject({ ...refused, serverId: "srv1" });
+      fake.servers.get("srv1")!.nodes = ["node-2"];
+      expect(yield* Effect.flip(nuke(listed[0]!))).toMatchObject({ ...refused, serverId: "srv1" });
+      // Listed there and moved to the Dokploy server since.
+      fake.composes.set("cmp1", { ...fake.composes.get("cmp1")!, serverId: null });
+      expect(yield* Effect.flip(nuke(listed[0]!))).toMatchObject({ ...refused, serverId: "srv1" });
+      // Listed on the Dokploy server and moved to a server since.
+      const local = { ...listed[0]! };
+      delete local.serverId;
+      fake.composes.set("cmp1", { ...fake.composes.get("cmp1")!, serverId: "srv1" });
+      expect(yield* Effect.flip(nuke(local))).toMatchObject({ ...refused, serverId: "srv1" });
+      expect(fake.sent.map((call) => call.procedure)).not.toContain("schedule.delete");
+      expect(fake.schedules.has("sch1")).toBe(true);
+      // A row on that server naming another as its own is refused naming
+      // the other, where Dokploy's delete would act.
+      fake.servers.get("srv1")!.nodes = ["node-1"];
+      fake.servers.set("srv2", serverHost("node-2"));
+      fake.schedules.get("sch1")!.serverId = "srv2";
+      const overridden = yield* Effect.flip(nuke(listed[0]!));
+      expect(overridden).toMatchObject({
+        _tag: "Dokploy.ScheduleServerOverridden",
+        scheduleId: "sch1",
+        serverId: "srv2",
+      });
+      expect(overridden.message).toContain("srv2");
+      expect(fake.sent.map((call) => call.procedure)).not.toContain("schedule.delete");
+      expect(fake.schedules.has("sch1")).toBe(true);
+    }),
+  );
+
+  it.effect("deletes no schedule on the Dokploy server whose row names a server", () =>
+    Effect.gen(function* () {
+      reset();
+      fake.servers.set("srv1", serverHost("node-1"));
+      const owner = { stack: "other-stack", stage: "prod", logicalId: "Nightly" };
+      fake.schedules.set(
+        "sch1",
+        scheduleRow(
+          {
+            name: "sch1",
+            description: workloadMarker(owner, "created", "sch1"),
+            cronExpression: "* * * * *",
+            command: "echo",
+            scheduleType: "compose",
+            composeId: "cmp1",
+            serviceName: "box",
+            serverId: "srv1",
+          },
+          "sch1",
+        ),
+      );
+      const listed = yield* Effect.flatMap(hooks, (provider) => provider.list!()).pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromEnv({ env: { DOKPLOY_NUKE_ORIGIN: stamp.origin } }),
+        ),
+        provide,
+      );
+      const error = yield* Effect.flip(
+        Effect.flatMap(hooks, (provider) =>
+          provider.delete({
+            id: "Nightly",
+            fqn: "Nightly",
+            instanceId: "i",
+            olds: {} as never,
+            output: listed[0]!,
+            session: {} as never,
+            bindings: [],
+            force: true,
+          } as never),
+        ).pipe(provide),
+      );
+      expect(error).toMatchObject({
+        _tag: "Dokploy.ScheduleServerOverridden",
+        scheduleId: "sch1",
+        serverId: "srv1",
+      });
+      expect(fake.schedules.has("sch1")).toBe(true);
     }),
   );
 });

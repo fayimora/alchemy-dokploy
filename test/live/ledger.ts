@@ -32,6 +32,7 @@ import * as DeploymentApi from "../../src/api/deployment.ts";
 import * as DockerApi from "../../src/api/docker.ts";
 import { mutation, query, type SdkFailure } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
+import * as ScheduleApi from "../../src/api/schedule.ts";
 import * as VolumeBackupApi from "../../src/api/volumeBackup.ts";
 import {
   checkDependents,
@@ -620,6 +621,31 @@ const ledgerPaths = (dir: string) =>
         .map((file) => join(dir, file))
     : [];
 
+/**
+ * The fixture ledgers of `target` in `dir` that list one of the
+ * applications `applicationIds`, in name order. While there is an
+ * application to look for, a ledger that cannot be read fails with
+ * {@link LedgerUnreadable}: it may list one, and the sweep must not remove
+ * an application whose ledger cleanup it skipped.
+ */
+export const ledgersListing = (
+  dir: string,
+  target: LedgerTarget,
+  applicationIds: ReadonlySet<string>,
+) =>
+  Effect.gen(function* () {
+    const paths: Array<string> = [];
+    if (applicationIds.size === 0) return paths;
+    for (const path of ledgerPaths(dir)) {
+      const ledger = yield* readLedger(path);
+      if (!sameTarget(ledger.target, target)) continue;
+      if (ledger.applications.some((entry) => applicationIds.has(entry.applicationId))) {
+        paths.push(path);
+      }
+    }
+    return paths;
+  });
+
 /** Two fixture ledgers record the same row differently. Nothing was removed. */
 export class RecordsConflict extends Data.TaggedError("RecordsConflict")<{
   readonly row: string;
@@ -1125,16 +1151,65 @@ const stillTheFixtures = (path: string, entry: LedgerApplication, placement: Doc
   });
 
 /**
+ * Delete each schedule of an application the ledger at `path` lists, with
+ * Dokploy's own `schedule.delete`, and show each gone. Dokploy's delete of
+ * the application takes its schedule rows with it, but neither cancels
+ * their jobs nor removes their log folders; only `schedule.delete` does
+ * both (`apps/dokploy/server/api/routers/schedule.ts:164-201`,
+ * `apps/dokploy/server/api/routers/application.ts:350-404`, v0.31.4). Each
+ * row is read right before its delete and must name no server of its own,
+ * where Dokploy's delete would act instead, and nest the application on
+ * the server it was recorded on. A schedule not shown gone fails with
+ * {@link LedgerCleanupRefused}, so the application and the ledger stay.
+ */
+const removeSchedules = (path: string, entry: LedgerApplication) =>
+  Effect.gen(function* () {
+    const refuse = (reason: string) =>
+      new LedgerCleanupRefused({ path, applicationId: entry.applicationId, reason });
+    const list = ScheduleApi.list("application", entry.applicationId).pipe(
+      Effect.catchTag("Dokploy.ApplicationNotFound", () => Effect.succeed([])),
+    );
+    const one = (scheduleId: string) =>
+      ScheduleApi.one(scheduleId).pipe(
+        Effect.catchTag("Dokploy.ScheduleNotFound", () => Effect.undefined),
+      );
+    for (const { scheduleId } of yield* list) {
+      const live = yield* one(scheduleId);
+      if (live === undefined) continue;
+      if (live.serverId !== null) {
+        return yield* refuse(
+          `has schedule ${scheduleId}, which names server ${live.serverId} of its own, where Dokploy's delete would act`,
+        );
+      }
+      if ((live.application?.serverId ?? null) !== (entry.serverId ?? null)) {
+        return yield* refuse("is no longer on the server it was recorded on");
+      }
+      yield* ScheduleApi.remove(scheduleId).pipe(
+        Effect.catchTag("Dokploy.ScheduleNotFound", () => Effect.void),
+      );
+      if ((yield* one(scheduleId)) !== undefined) {
+        return yield* refuse(`still has schedule ${scheduleId} after its delete`);
+      }
+    }
+    const left = yield* list;
+    if (left.length > 0) {
+      return yield* refuse(`still has schedules ${left.map((row) => row.scheduleId).join(", ")}`);
+    }
+  });
+
+/**
  * Remove an application the ledger at `path` lists, checked as
  * {@link stillTheFixtures} checks it before the drain and again after it.
- * Then its row is read once more, with nothing read between that and the
- * delete, and must still be where it was recorded.
+ * Its schedules go next, as {@link removeSchedules} removes them. Then its
+ * row is read once more, with nothing read between that and the delete,
+ * and must still be where it was recorded.
  */
 const removeListed = (path: string, entry: LedgerApplication, placement: DockerApi.Placement) =>
   Effect.gen(function* () {
     yield* stillTheFixtures(path, entry, placement);
     yield* drainJobs(entry.applicationId);
     if (yield* stillTheFixtures(path, entry, placement)) {
+      yield* removeSchedules(path, entry);
       const live = yield* applicationNow(entry.applicationId);
       if (live !== undefined) {
         const reason = changed(entry, live);
