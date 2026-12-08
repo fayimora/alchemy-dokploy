@@ -83,6 +83,17 @@ const literal = (value: unknown): string | undefined => {
 };
 
 /**
+ * Whether a string in `value`, at any depth of its lists and mappings,
+ * interpolates. Only values count, never a mapping's keys.
+ */
+const interpolates = (value: unknown): boolean => {
+  if (typeof value === "string") return literal(value) === undefined;
+  if (Array.isArray(value)) return value.some(interpolates);
+  if (isRecord(value)) return Object.values(value).some(interpolates);
+  return false;
+};
+
+/**
  * A network's `external` as Docker Compose reads it, or `undefined` when
  * that is not known before the deploy. Compose casts a string to a
  * boolean: `true`, `y`, `yes` or `on` is true and `false`, `n`, `no` or
@@ -108,8 +119,8 @@ const externalFlag = (value: unknown): boolean | undefined => {
  * networks, or an empty list of them, joins `default` (`compose-go`
  * `loader/normalize.go` `normalizeNetworks`), and one with a mode joins
  * none. An empty `network_mode: ""` is no mode. A mode or a list entry
- * that interpolates, or a mapping value that does, may change which
- * networks the service joins, so they are not known.
+ * that interpolates, or a mapping value with a string at any depth that
+ * does, may change which networks the service joins, so they are not known.
  */
 const joinedKeys = (service: Record<string, unknown>): ReadonlyArray<string> | undefined => {
   const mode = "network_mode" in service ? literal(service.network_mode) : "";
@@ -122,10 +133,7 @@ const joinedKeys = (service: Record<string, unknown>): ReadonlyArray<string> | u
   } else if (Array.isArray(networks)) {
     keys = networks.map(literal);
   } else if (isRecord(networks)) {
-    const values = Object.values(networks);
-    if (values.some((value) => typeof value === "string" && literal(value) === undefined)) {
-      return undefined;
-    }
+    if (interpolates(networks)) return undefined;
     keys = Object.keys(networks);
   } else {
     return undefined;

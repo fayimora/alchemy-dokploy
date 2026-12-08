@@ -379,6 +379,31 @@ describe("A Compose's network modes and interpolated names", () => {
   );
 
   test.provider(
+    "deploys any mode while a joined network's aliases interpolate",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        lacking(null);
+        network(SERVER);
+        const composeFile =
+          withMode(NAME) +
+          [
+            "  producer:",
+            "    image: traefik/whoami:v1.11",
+            "    networks:",
+            "      lan:",
+            '        aliases: ["${ALIAS}"]',
+            "networks:",
+            "  lan: { name: local-lan }",
+            "",
+          ].join("\n");
+        yield* stack.deploy(declare({ composeFile, env: { ALIAS: "local-alias" } }));
+        expect(fake.writes()).toContain("compose.deploy");
+        yield* stack.destroy();
+      }),
+  );
+
+  test.provider(
     "refuses a literal name with a dollar that starts no interpolation",
     (stack: ScratchStack) =>
       Effect.gen(function* () {
@@ -770,6 +795,21 @@ describe("networkReferences", () => {
     ],
     ["a list entry that interpolates", ['    networks: ["${KEY}"]'], []],
     ["a mapping value that interpolates", ["    networks:", "      lan: ${LAN}"], []],
+    [
+      "a nested list entry that interpolates",
+      ["    networks:", '      lan: { aliases: ["${ALIAS}"] }'],
+      [],
+    ],
+    [
+      "a nested mapping value that interpolates",
+      ["    networks:", '      lan: { driver_opts: { mtu: "${MTU}" } }'],
+      [],
+    ],
+    [
+      "a nested mapping key that looks like one",
+      ["    networks:", "      lan: { driver_opts: { $KEY: x } }"],
+      ["alchemy-test-other"],
+    ],
     ["a mode that interpolates", ["    network_mode: ${MODE}"], []],
     // An empty mode is none: the service joins the default network.
     ["an empty mode", ['    network_mode: ""'], ["alchemy-test-lan", "alchemy-test-other"]],
