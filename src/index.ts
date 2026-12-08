@@ -166,6 +166,8 @@ export {
   ServiceRenameUnsupported,
   ServiceRepairNeedsDeploy,
   ServiceReplacementRefused,
+  ServiceNukeRemoteRefused,
+  ServiceServerBindingUnsupported,
   ServiceSingleNodeRequired,
   ServiceTypeChanged,
 } from "./ServiceProvider.ts";
@@ -178,10 +180,12 @@ export {
   ServiceOwnedElsewhere,
   ServiceOwnershipAmbiguous,
   ServiceOwnershipChanged,
+  ServiceReplacementUnproven,
   ServiceUnsupported,
 } from "./internal/ServiceApplication.ts";
 export {
   ServiceBuildFailed,
+  ServiceContainersUnverified,
   ServiceRolloutFailed,
   ServiceUploadRefused,
   ServiceUploadUnconfirmed,

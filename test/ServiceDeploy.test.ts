@@ -215,6 +215,8 @@ const scripted = (
     readonly answer?: "sent" | "unknown";
     readonly refuseContainers?: boolean;
     readonly unverifiable?: boolean;
+    /** Whether a reading of the containers fails to count, given the seconds since the upload. */
+    readonly unobserved?: (since: number | undefined) => boolean;
     /** Whether a queue read fails, given the seconds since the upload. */
     readonly failQueue?: (since: number | undefined) => boolean;
     /** Whether a read, or the upload once recorded, never answers, given the seconds since the upload. */
@@ -273,6 +275,13 @@ const scripted = (
             ]),
           ),
     inspect: (id) => Effect.map(frame, (f) => f.containers.find((item) => item.taskId === id)),
+    observe: (observed) =>
+      Effect.flatMap(now, (at) => {
+        const sent = uploads[0];
+        return options.unobserved?.(sent === undefined ? undefined : at - sent) === true
+          ? Effect.succeed(undefined)
+          : observed;
+      }),
     upload: () =>
       Effect.flatMap(now, (at) => {
         uploads.push(at);
@@ -401,6 +410,34 @@ describe("uploadRollout", () => {
           10 + SETTLE,
         );
       }
+    }),
+  );
+
+  it.effect("hands each verified rollout's proof to the reads, and no other rollout's", () =>
+    Effect.gen(function* () {
+      const handed: Array<unknown> = [];
+      const verified = (rollout: unknown) => Effect.sync(() => void handed.push(rollout));
+      const script = scripted(uploadWorld({ bundle: A, image: IMAGE_A }));
+      const { exit } = yield* run(
+        { ...script, reads: { ...script.reads, verified } },
+        {
+          bundleHash: A,
+        },
+      );
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(handed).toEqual([
+        {
+          applicationId: APP,
+          appName: APP_NAME,
+          proof: expect.objectContaining({ bundleHash: A, imageId: IMAGE_A }),
+        },
+      ]);
+      // A rollout that is not verified hands nothing over.
+      handed.length = 0;
+      const rolledBack = scripted(uploadWorld({ rollback: true }));
+      const failed = yield* run({ ...rolledBack, reads: { ...rolledBack.reads, verified } });
+      expect(Exit.isFailure(failed.exit)).toBe(true);
+      expect(handed).toEqual([]);
     }),
   );
 
@@ -754,6 +791,67 @@ describe("uploadRollout", () => {
       expect(script.uploads).toHaveLength(1);
       expect(journal).not.toContain("beforeSuccess");
     }),
+  );
+
+  it.effect("proves nothing from container readings the server's node does not bracket", () =>
+    Effect.gen(function* () {
+      // The containers carry the new bundle, but no reading of them counts.
+      const script = scripted(uploadWorld(), { unobserved: (since) => since !== undefined });
+      const { exit, journal } = yield* runToEnd(script, { timeout: "2 minutes" });
+      expect(failureOf(exit)).toMatchObject({
+        _tag: "Dokploy.DeploymentTimedOut",
+        phase: "verifying",
+      });
+      expect(script.uploads).toHaveLength(1);
+      expect(journal).not.toContain("beforeSuccess");
+    }),
+  );
+
+  it.effect(
+    "refuses a whole container reading first made after the 30 seconds before any write",
+    () =>
+      Effect.gen(function* () {
+        // Each reading before the upload takes nine seconds, and only the
+        // third, ending 31 seconds on, counts.
+        const script = scripted(uploadWorld());
+        let tries = 0;
+        const observe: typeof script.reads.observe = (reading) =>
+          Effect.suspend(() => {
+            if (script.uploads.length > 0) return reading;
+            tries += 1;
+            return Effect.andThen(
+              Effect.sleep("9 seconds"),
+              tries < 3 ? Effect.undefined : reading,
+            );
+          });
+        const { exit, journal, at } = yield* runToEnd(
+          { ...script, reads: { ...script.reads, observe } },
+          {},
+        );
+        expect(failureOf(exit)).toMatchObject({ _tag: "Dokploy.ServiceContainersUnverified" });
+        expect(at).toBe(SETTLE);
+        expect(tries).toBe(3);
+        expect(script.uploads).toHaveLength(0);
+        expect(journal).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "cuts a container reading before any write off at 30 seconds, not the queue deadline",
+    () =>
+      Effect.gen(function* () {
+        const script = scripted(uploadWorld());
+        const observe: typeof script.reads.observe = (reading) =>
+          script.uploads.length > 0 ? reading : Effect.never;
+        const { exit, journal, at } = yield* runToEnd(
+          { ...script, reads: { ...script.reads, observe } },
+          {},
+        );
+        expect(failureOf(exit)).toMatchObject({ _tag: "Dokploy.ServiceContainersUnverified" });
+        expect(at).toBe(SETTLE);
+        expect(script.uploads).toHaveLength(0);
+        expect(journal).toEqual([]);
+      }),
   );
 
   it.effect("cuts a read before the upload off at the queue deadline, and uploads nothing", () =>

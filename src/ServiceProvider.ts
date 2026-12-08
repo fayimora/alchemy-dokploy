@@ -17,6 +17,7 @@ import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import type { Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
+import { serverPlacement } from "./internal/ServerPlacement.ts";
 import {
   admit,
   checkConfigured,
@@ -30,6 +31,7 @@ import {
   markCreated,
   newCreateIntent,
   readOwned,
+  replacedGone,
   ServiceCreateUnconfirmed,
   ServiceOwnershipChanged,
   SERVICE_TYPE,
@@ -48,7 +50,7 @@ import {
   driftOf,
   runningContainers,
   SERVICE_SETTLE,
-  serviceReads,
+  serviceReadsOn,
   uploadRollout,
   type DriftCoverage,
   type ServiceDrift,
@@ -61,6 +63,7 @@ import {
   checkpointAttempt,
   failGone,
   refuseTypeChange,
+  stateRow,
   typeChangedMessage,
 } from "./internal/StateRow.ts";
 import { Target, type TargetStamp } from "./internal/Target.ts";
@@ -97,14 +100,51 @@ export class ServiceRenameUnsupported extends Data.TaggedError("Dokploy.ServiceR
   }
 }
 
-/** The Service would move to another environment. Nothing was changed. */
+/** The Service would move to another environment or server. Nothing was changed. */
 export class ServiceReplacementRefused extends Data.TaggedError(
   "Dokploy.ServiceReplacementRefused",
 )<{
   readonly applicationId: string | undefined;
+  /** What would change: the environment, or the server it runs on. */
+  readonly reason: "environment" | "server";
 }> {
   override get message() {
-    return `The Service's application${this.applicationId === undefined ? "" : ` ${this.applicationId}`} would move to another environment, or its environment is not known yet, and a Service never moves, so nothing was changed. Set environmentId back. To run it elsewhere, declare a second Service there, move its Domain, then remove this one.`;
+    const app = `The Service's application${this.applicationId === undefined ? "" : ` ${this.applicationId}`}`;
+    return this.reason === "environment"
+      ? `${app} would move to another environment, or its environment is not known yet, and a Service never moves, so nothing was changed. Set environmentId back. To run it elsewhere, declare a second Service there, move its Domain, then remove this one.`
+      : `${app} would move to another server, or its server is not known yet, and a Service never moves, since Dokploy cannot move an application through its API, so nothing was changed. Set serverId back. To run it on the other server, declare a second Service there under another logical id, move its Domain, then remove this one.`;
+  }
+}
+
+/**
+ * A Service on a remote server is bound to a database. A server is a
+ * Swarm of its own, and the check that the database runs on the same one
+ * is not built yet. Nothing was written.
+ */
+export class ServiceServerBindingUnsupported extends Data.TaggedError(
+  "Dokploy.ServiceServerBindingUnsupported",
+)<{
+  readonly serverId: string;
+  /** The env key of each binding. */
+  readonly keys: ReadonlyArray<string>;
+}> {
+  override get message() {
+    return `A Service on server ${this.serverId} cannot take database bindings yet (${this.keys.join(", ")}): a server is a Swarm of its own, and this provider does not yet check that a database runs on the same one. Nothing was written. Remove the bindings, or leave serverId out.`;
+  }
+}
+
+/**
+ * Nuke found an application a Service created on a remote server, and
+ * leaves it: nuke reads no state, so it has no record of the Swarm node
+ * that ran it and cannot show its service gone on that machine. Nothing
+ * was deleted.
+ */
+export class ServiceNukeRemoteRefused extends Data.TaggedError("Dokploy.ServiceNukeRemoteRefused")<{
+  readonly applicationId: string;
+  readonly serverId: string;
+}> {
+  override get message() {
+    return `Nuke leaves Dokploy application ${this.applicationId} of a Service on server ${this.serverId}, and deleted nothing: nuke has no record of the Swarm node that ran it, so it cannot show its service gone on that machine. Destroy it from the stack that created it, or check the server by hand and delete it in the dashboard.`;
   }
 }
 
@@ -175,28 +215,42 @@ export class ServiceDrifted extends Data.TaggedError("Dokploy.ServiceDrifted")<{
  */
 export class ServiceDriftUnverified extends Data.TaggedError("Dokploy.ServiceDriftUnverified")<{
   readonly applicationId: string;
-  readonly reason: Extract<DriftCoverage, { readonly _tag: "Unverified" }>["reason"];
+  readonly reason:
+    | Extract<DriftCoverage, { readonly _tag: "Unverified" }>["reason"]
+    | "service-unverifiable"
+    | "server-unreachable";
 }> {
   override get message() {
     const why =
       this.reason === "no-containers"
         ? "no container of it was running"
-        : "its containers kept changing while they were read";
+        : this.reason === "service-unverifiable"
+          ? "its Swarm service could be neither found nor shown absent, as when its server cannot be reached"
+          : this.reason === "server-unreachable"
+            ? "Dokploy could not read its server's Swarm node, as when it cannot reach the server over SSH"
+            : "its containers could not be read as a whole: they kept changing, or their server could not be reached";
     return `Could not check what runs in Dokploy application ${this.applicationId}: ${why}, so whether another writer deployed to it is not known. Nothing was sent. A retry usually succeeds once its container runs again. If it stays down, change reuploadRevision in the declaration and deploy: that uploads the local code afresh.`;
   }
 }
 
 const DEFAULT_PORT = 3000;
 
-/** The reads and the upload of a Service rollout: Dokploy's, unless a test replaces them. */
+/**
+ * The reads and the upload of a Service rollout, with the Docker reads
+ * sent to where the application runs: Dokploy's, unless a test replaces them.
+ */
 export const ServiceRolloutReads = Context.Reference<
-  ServiceReads<DokployReadError, DokployOpContext>
->("Dokploy/ServiceRolloutReads", { defaultValue: () => serviceReads });
+  (placement: DockerApi.Placement) => ServiceReads<DokployReadError, DokployOpContext>
+>("Dokploy/ServiceRolloutReads", { defaultValue: () => serviceReadsOn });
 
 /** What the state row records, from before the create until the next success. */
 interface ServiceRecord {
   readonly target: TargetStamp;
   readonly environmentId: string;
+  /** The remote server the application was created on; absent for the Dokploy host. */
+  readonly serverId?: string;
+  /** The Swarm node of that server, which every write there requires. */
+  readonly nodeId?: string;
   /** Held from right before the create until the row carries the marker. */
   readonly intent?: ServiceCreateIntent;
   readonly applicationId?: string;
@@ -220,7 +274,72 @@ interface ServiceRecord {
 const parentOf = (record: ServiceRecord): ServiceParent => ({
   environmentId: record.environmentId,
   organizationId: record.target.organizationId,
+  serverId: record.serverId ?? null,
 });
+
+/**
+ * Where the recorded Service's application runs: the Dokploy host, or its
+ * server, which must still run the recorded Swarm node as its one ready
+ * manager. A row `list` found has no node recorded, and takes the one the
+ * server runs now.
+ */
+const placementOf = (record: ServiceRecord) =>
+  record.serverId === undefined
+    ? Effect.succeed(DockerApi.LOCAL)
+    : serverPlacement(record.serverId, record.nodeId ?? record.intent?.nodeId);
+
+/** What shows a recorded generation's Swarm service gone, for {@link replacedGone}. */
+const generationOf = (record: ServiceRecord) => ({
+  ...(record.applicationId === undefined ? {} : { applicationId: record.applicationId }),
+  ...(record.appName === undefined ? {} : { appName: record.appName }),
+  ...(record.serverId === undefined ? {} : { serverId: record.serverId }),
+  ...((record.nodeId ?? record.intent?.nodeId) === undefined
+    ? {}
+    : { nodeId: (record.nodeId ?? record.intent?.nodeId)! }),
+  ...(record.proof === undefined ? {} : { serviceId: record.proof.serviceId }),
+});
+
+/**
+ * The generations a reconcile of `instanceId` replaces, newest first, as
+ * the state row records them while the replacement is not yet created.
+ * None outside a replacement.
+ */
+const replacedGenerations = Effect.fn(function* (fqn: string, instanceId: string) {
+  const row = yield* stateRow(fqn, SERVICE_TYPE);
+  if (row?.status !== "replacing" || row.instanceId !== instanceId) return [];
+  type Generation = { readonly status?: string; readonly attr?: unknown; readonly old?: unknown };
+  const found: Array<ServiceRecord> = [];
+  let old = (row as unknown as Generation).old as Generation | undefined;
+  while (old !== undefined) {
+    if (old.attr !== undefined) found.push(old.attr as ServiceRecord);
+    old =
+      old.status === "replacing" || old.status === "replaced"
+        ? (old.old as Generation | undefined)
+        : undefined;
+  }
+  return found;
+});
+
+/**
+ * {@link placementOf} for a drift reading of a recorded Service. Its
+ * server's node is read through Docker over SSH, so a server Dokploy
+ * cannot reach fails that read like any request; that is no reading of
+ * what runs, and fails with {@link ServiceDriftUnverified} (reason
+ * `server-unreachable`). A refused permission, an unusable server and
+ * another node keep their own errors.
+ */
+const driftPlacementOf = (record: ServiceRecord & { readonly applicationId: string }) =>
+  Effect.mapError(placementOf(record), (error) =>
+    error._tag === "Dokploy.RequestFailed" &&
+    error.operation === "cluster.getNodes" &&
+    error.reason !== "Unauthorized" &&
+    error.reason !== "Forbidden"
+      ? new ServiceDriftUnverified({
+          applicationId: record.applicationId,
+          reason: "server-unreachable",
+        })
+      : error,
+  );
 
 /** Fail unless Swarm lists exactly one node, ready and active, where the containers are read. */
 const checkSingleNode = Effect.fn(function* (
@@ -261,7 +380,7 @@ const currentOwner = Effect.fn(function* (fqn: string) {
 
 /** The checked props that decide the application and its code. */
 const checkInputs = Effect.fn(function* (news: ServiceInputs) {
-  const { environmentId, main, reuploadRevision, bundleHash } = news;
+  const { environmentId, main, reuploadRevision, bundleHash, serverId } = news;
   const port = news.port ?? DEFAULT_PORT;
   if (typeof environmentId !== "string" || environmentId === "") {
     return yield* new ServiceInvalidProps({ field: "environmentId", reason: "must be an id" });
@@ -281,7 +400,13 @@ const checkInputs = Effect.fn(function* (news: ServiceInputs) {
       reason: "must be a string",
     });
   }
-  return { environmentId, main, port, reuploadRevision, bundleHash };
+  if (serverId !== undefined && (typeof serverId !== "string" || serverId === "")) {
+    return yield* new ServiceInvalidProps({
+      field: "serverId",
+      reason: "must be a server id: a string that is not empty",
+    });
+  }
+  return { environmentId, main, port, reuploadRevision, bundleHash, serverId };
 });
 
 type Bindings = ReadonlyArray<ResourceBinding<unknown>>;
@@ -333,14 +458,17 @@ const knownInputs = (news: ServiceInputs) => {
 
 /**
  * How what runs differs from the last proof, and the Swarm service read. A
- * reading with no running container to compare is never taken as clean:
- * it is read again for up to the settle window, then fails with
+ * reading with no running container to compare is never taken as clean,
+ * and a service that could be neither found nor shown absent, as on a
+ * server that cannot be reached, is never taken as gone: either is read
+ * again for up to the settle window, then fails with
  * {@link ServiceDriftUnverified}.
  */
 const observeDrift = Effect.fn(function* (
   record: ServiceRecord & { readonly proof: ServiceProof },
+  placement: DockerApi.Placement,
 ) {
-  const reads = yield* ServiceRolloutReads;
+  const reads = (yield* ServiceRolloutReads)(placement);
   const applicationId = record.applicationId!;
   const appName = record.appName!;
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(SERVICE_SETTLE);
@@ -361,9 +489,16 @@ const observeDrift = Effect.fn(function* (
       { ...record.proof, applicationId },
       { rows, jobs, service, containers },
     );
-    if (drift.length > 0 || coverage._tag === "Verified") return { drift, service };
+    const unverifiable = resolved._tag === "Unverifiable";
+    if (!unverifiable && (drift.length > 0 || coverage._tag === "Verified")) {
+      return { drift, service };
+    }
     if ((yield* Clock.currentTimeMillis) >= deadline) {
-      return yield* new ServiceDriftUnverified({ applicationId, reason: coverage.reason });
+      return yield* new ServiceDriftUnverified({
+        applicationId,
+        reason:
+          unverifiable || coverage._tag === "Verified" ? "service-unverifiable" : coverage.reason,
+      });
     }
     yield* Effect.sleep("2 seconds");
   }
@@ -383,6 +518,8 @@ const successAttributes = (
   imageId: proof.imageId,
   serviceId: proof.serviceId,
   observedDeploymentId: proof.deploymentId,
+  ...(record.serverId === undefined ? {} : { serverId: record.serverId }),
+  ...(record.nodeId === undefined ? {} : { nodeId: record.nodeId }),
   target: record.target,
   proof,
   ...(inputs.reuploadRevision === undefined ? {} : { reuploadRevision: inputs.reuploadRevision }),
@@ -416,7 +553,9 @@ const readDrift = Effect.fn(function* (
   }
   const { proof } = record;
   if (proof === undefined || record.pending !== undefined) return [] as Array<ServiceReadDrift>;
-  return yield* observeDrift({ ...record, proof }).pipe(
+  return yield* Effect.flatMap(driftPlacementOf(record), (placement) =>
+    observeDrift({ ...record, proof }, placement),
+  ).pipe(
     Effect.map(({ drift }): Array<ServiceReadDrift> => [...drift]),
     Effect.catchTag("Dokploy.ServiceDriftUnverified", () =>
       Effect.succeed<Array<ServiceReadDrift>>(["unverified"]),
@@ -464,15 +603,37 @@ export const ServiceProvider = () =>
           yield* (yield* Target).bind(record.target);
           const inputs = news as unknown as ServiceInputs;
           if (!isResolved(inputs.environmentId) || inputs.environmentId !== record.environmentId) {
-            return yield* new ServiceReplacementRefused({ applicationId: record.applicationId });
+            return yield* new ServiceReplacementRefused({
+              applicationId: record.applicationId,
+              reason: "environment",
+            });
+          }
+          // Nor to another server: Dokploy cannot move one through its API.
+          if (!isResolved(inputs.serverId) || inputs.serverId !== record.serverId) {
+            return yield* new ServiceReplacementRefused({
+              applicationId: record.applicationId,
+              reason: "server",
+            });
           }
           // A create that did not finish is finished by the next reconcile.
           if (record.applicationId === undefined) return { action: "update" as const };
           if (!(yield* serviceExists(record.target, record.applicationId, record.environmentId))) {
+            // A replacement is created before this generation is removed,
+            // and on a server Dokploy deletes the row before the service,
+            // going on when that fails. So the service must be shown gone
+            // there first, or the replacement would run beside it.
+            yield* replacedGone(generationOf(record));
             return { action: "replace" as const };
           }
           const { proof } = record;
-          if (proof === undefined || record.pending !== undefined || record.propsUnapplied) {
+          // A rollout whose upload was never sent explains no new deployment
+          // row, bundle or image, so what runs is still compared with the
+          // last proof; one that may have been sent explains any of them.
+          const unsent = record.pending?.sent === false;
+          if (
+            proof === undefined ||
+            (!unsent && (record.pending !== undefined || record.propsUnapplied))
+          ) {
             return { action: "update" as const };
           }
           // A settled Service must still be its own, where it was made, and
@@ -482,7 +643,10 @@ export const ServiceProvider = () =>
           // Another writer's rollout fails the plan until reuploadRevision changes.
           let running: SwarmService | undefined;
           if (inputs.reuploadRevision === record.reuploadRevision) {
-            const observed = yield* observeDrift({ ...record, proof });
+            const observed = yield* observeDrift(
+              { ...record, proof },
+              yield* driftPlacementOf({ ...record, applicationId: record.applicationId }),
+            );
             if (observed.drift.length > 0) {
               return yield* new ServiceDrifted({
                 applicationId: record.applicationId,
@@ -491,6 +655,8 @@ export const ServiceProvider = () =>
             }
             running = observed.service;
           }
+          // The rollout that was not sent finishes on the next deploy.
+          if (unsent) return { action: "update" as const };
           const known = knownInputs(inputs);
           if (known === undefined || !isResolved(newBindings)) return undefined;
           const port = known.port ?? DEFAULT_PORT;
@@ -529,9 +695,13 @@ export const ServiceProvider = () =>
         read: Effect.fn(function* ({ fqn, output, previous }) {
           yield* refuseMoved(fqn);
           const target = yield* Target;
-          // A replacement is admitted on the target of the generation it replaces.
+          // A replacement is admitted on the target of the generation it
+          // replaces, once that generation's service is shown gone from its
+          // server.
           if (previous !== undefined) {
-            yield* target.bind((previous as unknown as ServiceRecord).target);
+            const replaced = previous as unknown as ServiceRecord;
+            yield* target.bind(replaced.target);
+            yield* replacedGone(generationOf(replaced));
           }
           if (output === undefined) return undefined;
           const record = output as unknown as ServiceRecord;
@@ -558,6 +728,7 @@ export const ServiceProvider = () =>
               applicationId: live.applicationId,
               appName: live.appName,
               environmentId: live.environmentId,
+              ...(live.serverId === null ? {} : { serverId: live.serverId }),
               target: stamp,
               markerValue,
             };
@@ -593,7 +764,34 @@ export const ServiceProvider = () =>
           const declared = news as unknown as ServiceInputs;
           const inputs = yield* checkInputs(declared);
           if (record !== undefined && inputs.environmentId !== record.environmentId) {
-            return yield* new ServiceReplacementRefused({ applicationId: record.applicationId });
+            return yield* new ServiceReplacementRefused({
+              applicationId: record.applicationId,
+              reason: "environment",
+            });
+          }
+          if (record !== undefined && inputs.serverId !== record.serverId) {
+            return yield* new ServiceReplacementRefused({
+              applicationId: record.applicationId,
+              reason: "server",
+            });
+          }
+          // A server is its own Swarm, and no binding checks yet that its
+          // database runs on the same one.
+          if (inputs.serverId !== undefined && bindings.length > 0) {
+            return yield* new ServiceServerBindingUnsupported({
+              serverId: inputs.serverId,
+              keys: bindings.map(({ data }) => {
+                const key = (data as { readonly key?: unknown } | undefined)?.key;
+                return typeof key === "string" ? key : "";
+              }),
+            });
+          }
+          // A replacement, resumed or not, creates and uploads nothing until
+          // the service of each generation it replaces is shown gone from
+          // its server.
+          for (const replaced of yield* replacedGenerations(fqn, instanceId)) {
+            yield* target.bind(replaced.target);
+            yield* replacedGone(generationOf(replaced));
           }
           // Each bound database is checked before any write or URL is made.
           yield* checkBoundDatabases(bindings);
@@ -607,14 +805,33 @@ export const ServiceProvider = () =>
           const parent: ServiceParent = {
             environmentId: inputs.environmentId,
             organizationId: stamp.organizationId,
+            serverId: inputs.serverId ?? null,
           };
+          // A server must take the Service, with the Swarm node state
+          // recorded for it, before anything is written there. Every
+          // write, the upload and the success read it again first.
+          const placement =
+            inputs.serverId === undefined
+              ? DockerApi.LOCAL
+              : yield* serverPlacement(inputs.serverId, record?.nodeId ?? record?.intent?.nodeId);
+          const placed =
+            placement._tag === "Server"
+              ? Effect.asVoid(serverPlacement(placement.serverId, placement.nodeId))
+              : Effect.void;
+          const reads = (yield* ServiceRolloutReads)(placement);
           // Every write is recorded in the row first. Where the row cannot
           // record it, as in drift repair, nothing is written.
           const checkpoint = (attr: ServiceRecord) =>
             Effect.flatMap(checkpointAttempt(fqn, SERVICE_TYPE, instanceId, attr), (recorded) =>
               recorded ? Effect.void : Effect.fail(new ServiceRepairNeedsDeploy({ fqn })),
             );
-          const base = { target: stamp, environmentId: inputs.environmentId };
+          const base: ServiceRecord = {
+            target: stamp,
+            environmentId: inputs.environmentId,
+            ...(placement._tag === "Server"
+              ? { serverId: placement.serverId, nodeId: placement.nodeId }
+              : {}),
+          };
 
           // The row: made now, found by the token of a create whose answer
           // was lost, or the one state records. It is used only once it
@@ -640,26 +857,41 @@ export const ServiceProvider = () =>
                 instanceId,
                 environmentId: inputs.environmentId,
                 target: stamp,
+                ...(placement._tag === "Server"
+                  ? { server: { serverId: placement.serverId, nodeId: placement.nodeId } }
+                  : {}),
               });
               intent = fresh;
               // The environment must exist, the key must read containers,
               // and Swarm must have one node, or no rollout could be proven.
+              // A server's placement already holds one node.
               yield* EnvironmentApi.one(inputs.environmentId);
-              yield* (yield* ServiceRolloutReads).containers(fresh.base);
+              yield* reads.containers(fresh.base);
               yield* target.assertWritable;
-              yield* checkSingleNode(undefined, DockerApi.LOCAL);
+              if (placement._tag === "Local") yield* checkSingleNode(undefined, placement);
+              // State records the server and node before the create, and a
+              // later run recovers its row only there, on that node.
               yield* checkpoint({ ...base, intent: fresh });
-              made = yield* createApplication(fresh).pipe(
-                // Dokploy refused the create, so no row exists to find later.
+              let sending = false;
+              const guard = Effect.andThen(
+                placed,
+                Effect.sync(() => {
+                  sending = true;
+                }),
+              );
+              made = yield* createApplication(fresh, guard).pipe(
+                // Nothing was sent, as when the server dropped at its last
+                // check, or Dokploy refused the create: no row exists to
+                // find later, so the intent goes. The server and node stay.
                 Effect.tapError((error) =>
-                  ApplicationApi.createRefused(error) ? checkpoint(base) : Effect.void,
+                  !sending || ApplicationApi.createRefused(error) ? checkpoint(base) : Effect.void,
                 ),
               );
             }
             const row = made;
             yield* checkpoint({ ...base, intent, ...row, neverDeployed: true });
             yield* target.assertWritable;
-            yield* markCreated(row, intent!, owner);
+            yield* markCreated(row, intent!, owner, placed);
             current = { ...base, ...row, neverDeployed: true };
             yield* checkpoint(current);
           }
@@ -677,16 +909,19 @@ export const ServiceProvider = () =>
           );
           yield* admit(detail);
           const { proof } = current;
-          // A rollout of this Service that was not proven explains any change
-          // since the last proof; the upload checks for other writers itself.
-          // Another writer's rollout fails until reuploadRevision changes.
+          // A rollout of this Service whose upload may have been sent explains
+          // any change since the last proof; the upload checks for other
+          // writers itself. One never sent wrote at most the config, which
+          // explains no new deployment row, bundle or image, so what runs is
+          // still compared with the proof. Another writer's rollout fails
+          // until reuploadRevision changes.
           const checked =
             proof !== undefined &&
-            current.pending === undefined &&
+            (current.pending === undefined || current.pending.sent === false) &&
             inputs.reuploadRevision === current.reuploadRevision;
           let running: SwarmService | undefined;
           if (checked) {
-            const observed = yield* observeDrift({ ...current, proof });
+            const observed = yield* observeDrift({ ...current, proof }, placement);
             if (observed.drift.length > 0) {
               return yield* new ServiceDrifted({ applicationId, drift: observed.drift });
             }
@@ -713,21 +948,26 @@ export const ServiceProvider = () =>
           }
 
           yield* target.assertWritable;
-          yield* checkSingleNode(applicationId, DockerApi.LOCAL);
+          if (placement._tag === "Local") yield* checkSingleNode(applicationId, placement);
           const pending = { bundleHash: program.hash, sent: false };
           const prepare = Effect.gen(function* () {
+            yield* placed;
             const live = yield* readOwned(applicationId, owner, parent);
             yield* admit(live);
             yield* configure(live, env);
           });
           const beforeSend = Effect.gen(function* () {
+            yield* placed;
             const live = yield* readOwned(applicationId, owner, parent);
             yield* checkConfigured(live, env, owner, parent, "send");
             const { neverDeployed: _, ...sent } = current;
             yield* checkpoint({ ...sent, pending: { ...pending, sent: true } });
           });
-          const beforeSuccess = Effect.flatMap(readOwned(applicationId, owner, parent), (live) =>
-            checkConfigured(live, env, owner, parent, "success"),
+          const beforeSuccess = Effect.andThen(
+            placed,
+            Effect.flatMap(readOwned(applicationId, owner, parent), (live) =>
+              checkConfigured(live, env, owner, parent, "success"),
+            ),
           );
           type Steps = typeof prepare | typeof beforeSend | typeof beforeSuccess;
           yield* checkpoint({ ...current, pending });
@@ -736,7 +976,7 @@ export const ServiceProvider = () =>
             DokployOpContext,
             Effect.Error<Steps>,
             Effect.Services<Steps>
-          >(yield* ServiceRolloutReads, {
+          >(reads, {
             origin: stamp.origin,
             applicationId,
             appName,
@@ -769,6 +1009,12 @@ export const ServiceProvider = () =>
                 applicationId: record.applicationId ?? "",
               });
             }
+            if (record.serverId !== undefined) {
+              return yield* new ServiceNukeRemoteRefused({
+                applicationId: record.applicationId,
+                serverId: record.serverId,
+              });
+            }
             owner = { stack: listed.stack, stage: listed.stage, logicalId: listed.logicalId };
           }
           let applicationId = record.applicationId;
@@ -779,9 +1025,14 @@ export const ServiceProvider = () =>
           }
           yield* deleteApplication({
             applicationId,
+            ...(record.appName === undefined ? {} : { appName: record.appName }),
             owner,
             target: record.target,
             environmentId: record.environmentId,
+            ...(record.serverId === undefined ? {} : { serverId: record.serverId }),
+            ...((record.nodeId ?? record.intent?.nodeId) === undefined
+              ? {}
+              : { nodeId: (record.nodeId ?? record.intent?.nodeId)! }),
             ...(record.intent === undefined ? {} : { intent: record.intent }),
             ...(record.proof === undefined ? {} : { serviceId: record.proof.serviceId }),
             neverDeployed: record.neverDeployed === true,

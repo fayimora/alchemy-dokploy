@@ -54,6 +54,14 @@ export interface ServiceProps extends PlatformProps {
    * after a dashboard upload replaced it. Recorded only on success.
    */
   reuploadRevision?: string;
+  /**
+   * The remote server the Service's application runs and builds on, such
+   * as `server.serverId` of a `Dokploy.Server`. Left out, it runs on the
+   * Dokploy host. Set at create only: a changed value fails the plan with
+   * `ServiceReplacementRefused`, since Dokploy cannot move an application
+   * through its API. A Service on a server takes no database binding yet.
+   */
+  serverId?: string;
 }
 
 export interface ServiceAttributes {
@@ -68,6 +76,10 @@ export interface ServiceAttributes {
   readonly imageId: string;
   readonly serviceId: string;
   readonly observedDeploymentId: string;
+  /** The remote server the application runs on; absent on the Dokploy host. */
+  readonly serverId?: string;
+  /** The Swarm node of that server, checked before every write there. */
+  readonly nodeId?: string;
 }
 
 export type Service = Resource<
@@ -93,11 +105,12 @@ export interface ServiceInputs {
   /** What config reads in the implementation captured. */
   readonly env?: EnvMap;
   readonly reuploadRevision?: string;
+  readonly serverId?: string;
   /** The hash of the code the plan built, which the deploy must send. */
   readonly bundleHash?: string;
 }
 
-const FIELDS = new Set(["environmentId", "main", "port", "env", "reuploadRevision"]);
+const FIELDS = new Set(["environmentId", "main", "port", "env", "reuploadRevision", "serverId"]);
 
 /** A Service declaration the provider cannot take, found before anything is planned. */
 export class ServiceInvalidProps extends Data.TaggedError("Dokploy.ServiceInvalidProps")<{
@@ -218,6 +231,15 @@ const transformProps = (_id: string, props: Record<string, unknown>) =>
             : "is reserved for the Service host, the deployer or the process loader",
         );
       }
+    }
+    // A server output is checked once it resolves.
+    const serverId = isLiteralExpr(props.serverId) ? props.serverId.value : props.serverId;
+    if (
+      serverId !== undefined &&
+      !isOutput(serverId) &&
+      (typeof serverId !== "string" || serverId === "")
+    ) {
+      return yield* invalid("serverId", "must be a server id: a string that is not empty");
     }
     const environmentId = yield* environmentIdOf(props.environmentId);
     // The plan builds the code now, so only a main known now can be built.

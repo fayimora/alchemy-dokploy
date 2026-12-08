@@ -65,7 +65,7 @@ const providers = Layer.effect(Providers, Provider.collection([ServiceResource, 
   Layer.merge(ServicePlanBuildLive),
   Layer.provideMerge(Target.layer),
   Layer.provideMerge(dokploy.layer),
-  Layer.provideMerge(Layer.succeed(ServiceRolloutReads, service.reads)),
+  Layer.provideMerge(Layer.succeed(ServiceRolloutReads, service.readsOn)),
   Layer.provide(NodeServices.layer),
 );
 

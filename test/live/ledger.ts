@@ -190,6 +190,27 @@ export const VOLUME_RUN_LABEL = "alchemy.test.run";
 export interface LedgerBundle {
   readonly bundle: string;
   readonly serverId: string | null;
+  /** The Swarm node of that server when the upload was recorded; images there are removed only while it runs. */
+  readonly nodeId?: string;
+}
+
+/**
+ * The image a verified rollout of a Service ran, recorded before the next
+ * upload can move its tag: its exact id and the tag `<appName>:latest`
+ * Dokploy built it as, on the server its containers ran on (`null` for
+ * the Dokploy host) with that server's Swarm node. The cleanup removes
+ * only these, and only while the server still shows them as recorded.
+ */
+export interface LedgerImage {
+  readonly applicationId: string;
+  readonly serverId: string | null;
+  readonly nodeId?: string;
+  /** The bundle label the rollout's containers ran. */
+  readonly bundle: string;
+  /** The image id, `sha256:` and 64 hex digits. */
+  readonly id: string;
+  /** `<appName>:latest`. */
+  readonly tag: string;
 }
 
 /** Where an application's images are built: `buildServerId || serverId`, `null` for the Dokploy host. */
@@ -390,6 +411,8 @@ interface Ledger {
   readonly composeDomains: ReadonlyArray<LedgerComposeDomain>;
   /** The bundle label of each upload, recorded before it was sent, with where it was built. */
   readonly bundles: ReadonlyArray<LedgerBundle>;
+  /** The image of each verified rollout, the only images the cleanup removes. */
+  readonly images: ReadonlyArray<LedgerImage>;
 }
 
 /** A ledger file a live test keeps up to date while its fixture builds. */
@@ -405,6 +428,7 @@ export interface FixtureLedger {
     readonly composes?: ReadonlyArray<LedgerCompose>;
     readonly composeDomains?: ReadonlyArray<LedgerComposeDomain>;
     readonly bundles?: ReadonlyArray<LedgerBundle>;
+    readonly images?: ReadonlyArray<LedgerImage>;
   }) => void;
   /** The database entry of `databaseId`, if one is listed. */
   readonly database: (databaseId: string) => LedgerDatabase | undefined;
@@ -451,6 +475,7 @@ export const createLedger = (
     composes: [],
     composeDomains: [],
     bundles: [],
+    images: [],
   };
   let written = JSON.stringify(ledger, null, 2);
   replaceFile(path, written);
@@ -554,6 +579,11 @@ export const createLedger = (
           entries.bundles ?? [],
           (entry) => `${entry.bundle}@${entry.serverId}`,
         ),
+        images: newOnly(
+          ledger.images,
+          entries.images ?? [],
+          (entry) => `${entry.id}@${entry.tag}@${entry.serverId}`,
+        ),
       };
       write();
     },
@@ -639,8 +669,25 @@ const LedgerFile = Schema.Struct({
   bundles: Schema.Array(
     Schema.Union([
       Schema.String,
-      Schema.Struct({ bundle: Schema.String, serverId: Schema.NullOr(Schema.String) }),
+      Schema.Struct({
+        bundle: Schema.String,
+        serverId: Schema.NullOr(Schema.String),
+        nodeId: Schema.optional(Schema.String),
+      }),
     ]),
+  ),
+  // A ledger written before images were recorded lists none.
+  images: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        applicationId: Schema.String,
+        serverId: Schema.NullOr(Schema.String),
+        nodeId: Schema.optional(Schema.String),
+        bundle: Schema.String,
+        id: Schema.String,
+        tag: Schema.String,
+      }),
+    ),
   ),
 });
 
@@ -671,6 +718,7 @@ const readLedger = (path: string) =>
       bundles: file.bundles.map((entry) =>
         typeof entry === "string" ? { bundle: entry, serverId: null } : entry,
       ),
+      images: file.images ?? [],
     })),
   );
 
@@ -2620,22 +2668,6 @@ const listImages = (placement: DockerApi.Placement) =>
     .getDockerImages({ ...DockerApi.serverField(placement) })
     .pipe(query("dockerImage.getImages", Schema.Array(ImageLine)));
 
-/** The bundle label of the image `id` on `placement`, as `docker image inspect` shows it. */
-const bundleOf = (id: string, placement: DockerApi.Placement) =>
-  Dokploy.dockerImage
-    .getDockerImageConfig({ imageRef: id, ...DockerApi.serverField(placement) })
-    .pipe(
-      query(
-        "dockerImage.getImageConfig",
-        Schema.Struct({
-          Config: Schema.Struct({
-            Labels: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
-          }),
-        }),
-      ),
-      Effect.map((image) => image.Config.Labels?.[SERVICE_BUNDLE_LABEL]),
-    );
-
 const DANGLING = "<none>";
 
 /** Dokploy answers `[]` when Docker fails, so an empty list proves nothing. */
@@ -2647,77 +2679,324 @@ const inventory = (placement: DockerApi.Placement) =>
   );
 
 /**
- * Remove, on `placement`, the tags of each repository in `names` and each
- * untagged image whose bundle label is in `bundles`. A tag of another
- * repository stays, even on the same image. A list read again afterwards
- * must show none of them.
+ * The images on `placement`, as {@link inventory} reads them. Dokploy
+ * answers an image listing it could not make over SSH with nothing, as it
+ * does a volume listing, so on a server the listing counts only between
+ * two volume listings that each show {@link REMOTE_VOLUME_WITNESS} with
+ * its label, all between two reads of the recorded node
+ * ({@link observeVolumes}), the whole read made again as
+ * {@link untilWitnessed} makes it.
  */
-const removeImagesOn = (
+const imageLines = (placement: DockerApi.Placement) =>
+  placement._tag === "Local"
+    ? inventory(placement)
+    : untilWitnessed(
+        observeVolumes(placement, () =>
+          Effect.gen(function* () {
+            const lines = yield* inventory(placement);
+            if (!(yield* listVolumes(placement)).some(isRemoteWitness)) {
+              return yield* new RemoteVolumeListUnwitnessed({ serverId: placement.serverId });
+            }
+            return lines;
+          }),
+        ),
+      );
+
+/**
+ * Whether the listed image id `listed` is the recorded id `recorded`. A
+ * listing may show an id short, 12 hex digits or more, and without
+ * `sha256:`.
+ */
+const sameImage = (listed: string, recorded: string) => {
+  const short = listed.replace(/^sha256:/, "");
+  const full = recorded.replace(/^sha256:/, "");
+  return short === full || (short.length >= 12 && full.startsWith(short));
+};
+
+/** An image the cleanup left on a server, and why. */
+interface ImageLeft {
+  readonly serverId: string | null;
+  /** The tag, the image id, or the bundle of an upload whose image was never recorded. */
+  readonly image: string;
+  readonly reason: string;
+}
+
+/** What `docker image inspect` shows of an image: its full id and its tags. */
+const ImageInspect = Schema.Struct({
+  Id: Schema.String,
+  RepoTags: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+});
+
+/**
+ * The image `ref` names on `placement`, as `docker image inspect` shows
+ * it, or `undefined` when it could not be read. Dokploy fails the read
+ * both for an image Docker does not have and for a server it cannot reach
+ * (`getImageConfig` in `packages/server/src/services/docker-image.ts`,
+ * v0.31.4), so a failure says nothing about the image.
+ */
+const inspectImage = (placement: DockerApi.Placement, ref: string) =>
+  Dokploy.dockerImage
+    .getDockerImageConfig({ imageRef: ref, ...DockerApi.serverField(placement) })
+    .pipe(
+      Dokploy.Retry.none,
+      query("dockerImage.getImageConfig", ImageInspect),
+      Effect.option,
+      Effect.map(Option.getOrUndefined),
+    );
+
+/** Whether two image ids are the same full id, with or without `sha256:`. */
+const sameFullImage = (left: string, right: string) =>
+  left.replace(/^sha256:/, "") === right.replace(/^sha256:/, "");
+
+/**
+ * What a read made after a remove shows of the removed image: still there,
+ * gone, or not known, as when no inspection could tell it from another.
+ */
+type ImageReadBack = "Present" | "Gone" | "Unknown";
+
+/**
+ * Whether the image of full id `id` is still on `placement`, where a
+ * listing shows `candidates` with ids like it. An inspection by the full
+ * id that shows it says it is there. Otherwise each listed id is inspected:
+ * Docker resolves first digits only when they name one image, so one that
+ * shows another full id proves no image with those digits is the removed
+ * one. A listed id that cannot be inspected leaves it not known.
+ */
+const readBackId = (
   placement: DockerApi.Placement,
-  names: ReadonlySet<string>,
-  bundles: ReadonlyArray<string>,
+  id: string,
+  candidates: ReadonlyArray<ImageLine>,
 ) =>
   Effect.gen(function* () {
-    const isOurs = (line: ImageLine) =>
-      names.has(line.Repository)
-        ? Effect.succeed(true)
-        : line.Repository === DANGLING
-          ? Effect.map(bundleOf(line.ID, placement), (bundle) =>
-              bundle === undefined ? false : bundles.includes(bundle),
-            )
-          : Effect.succeed(false);
-    const ours = yield* Effect.filter(yield* inventory(placement), isOurs);
-    yield* Effect.forEach(ours, (line) =>
-      Dokploy.dockerImage
-        .removeDockerImage({
-          repository: line.Repository,
-          tag: line.Tag,
-          id: line.ID,
-          ...DockerApi.serverField(placement),
-        })
-        .pipe(
-          mutation("dockerImage.removeImage", Schema.Unknown),
-          Effect.retry({ schedule: Schedule.spaced("2 seconds"), times: 30 }),
-        ),
-    );
-    const removed = new Set(ours.map((line) => line.ID));
-    const left = (yield* inventory(placement)).filter(
-      (line) =>
-        names.has(line.Repository) || (line.Repository === DANGLING && removed.has(line.ID)),
-    );
-    if (left.length > 0) return yield* Effect.fail("ImagesLeft" as const);
-    return ours.length;
+    const own = yield* inspectImage(placement, id);
+    if (own !== undefined && sameFullImage(own.Id, id)) return "Present" as const;
+    for (const ref of new Set(candidates.map((line) => line.ID))) {
+      const inspected = yield* inspectImage(placement, ref);
+      if (inspected === undefined) return "Unknown" as const;
+      if (sameFullImage(inspected.Id, id)) return "Present" as const;
+    }
+    return "Gone" as const;
   });
 
 /**
- * Remove the images a ledger's fixture built, where each was built: on
- * each server its bundles name, the tags of the repository `<appName>` of
- * each application built there and the untagged images whose bundle label
- * the ledger recorded for that server, as {@link removeImagesOn} does. A
- * server that is not the remote test server fails as {@link placementOf}
- * decides. Each server is cleaned whatever became of the others, and the
- * cleanup fails unless every one is clean.
+ * How many times a cleanup sends one image's remove again after a failed
+ * answer. The images are read once more after the last.
+ */
+const IMAGE_REMOVE_RETRIES = 30;
+
+/** What to do next about one recorded tag or id, from the images read right before. */
+type ImageStep =
+  | { readonly _tag: "Absent" }
+  | { readonly _tag: "Left"; readonly reason: string }
+  | {
+      readonly _tag: "Send";
+      readonly request: { readonly repository: string; readonly tag: string; readonly id: string };
+    };
+
+/**
+ * Remove, on `placement`, the images `images` records there, each as a
+ * verified rollout ran it: each recorded tag while it still names an id
+ * recorded with it, then each recorded id once no tag names it. Every
+ * step reads the images again, as {@link imageLines} reads them, right
+ * before it. A listing may show an id short, so it only finds candidates:
+ * a tag is then inspected by name and removed only while its full id is
+ * one recorded with it, and an id is inspected and removed by its recorded
+ * full id, only once the inspection shows no tag. A recorded id that
+ * inspects as nothing counts as gone once each image listed like it
+ * inspects as another full id. Each remove is sent only right after the server
+ * lists its recorded node ({@link nodeStill}). A tag that now names
+ * another image, an image a tag the ledger did not record still names, as
+ * another build or workload may need it, and a candidate that could not be
+ * inspected as a recorded id stay, each in `left` with why. After a
+ * remove that failed, the images are read and inspected again before it is
+ * sent again, and an image they no longer show counts as removed; after
+ * the last remove it may send, they are read once more and nothing is
+ * sent, and the failure stays unless that read shows the image gone.
+ * Nothing else is read or removed. A list read again afterwards must show
+ * no tag or id that was removed: a listed tag or id like a removed one
+ * counts only once its inspection shows a removed full id
+ * ({@link readBackId}), and one no inspection could tell apart fails as
+ * not known. It assumes no other service on the instance uses a fixture's
+ * tag, as the live tests run on dedicated test instances: Docker removes a
+ * tag that only a service's spec names, such as one scaled to zero.
+ */
+const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<LedgerImage>) =>
+  Effect.gen(function* () {
+    const serverId = serverOf(placement);
+    const left: Array<ImageLeft> = [];
+    const removedTags = new Set<string>();
+    const removedIds = new Set<string>();
+    const nameOf = (line: ImageLine) => `${line.Repository}:${line.Tag}`;
+    // Settle one tag or id: read, then send its remove while the read says
+    // to, reading again after each failed answer. Whether it went.
+    const settle = <E, R>(image: string, step: Effect.Effect<ImageStep, E, R>) =>
+      Effect.gen(function* () {
+        let sent = false;
+        for (let attempt = 0; ; attempt++) {
+          const next = yield* step;
+          if (next._tag === "Absent") return sent;
+          if (next._tag === "Left") {
+            left.push({ serverId, image, reason: next.reason });
+            return false;
+          }
+          yield* nodeStill(placement);
+          sent = true;
+          const result = yield* Effect.result(
+            Dokploy.dockerImage
+              .removeDockerImage({ ...next.request, ...DockerApi.serverField(placement) })
+              .pipe(mutation("dockerImage.removeImage", Schema.Unknown)),
+          );
+          if (result._tag === "Success") return true;
+          yield* Effect.sleep("2 seconds");
+          // After the last remove it may send, read once more and send
+          // nothing: only a read showing the image gone settles it.
+          if (attempt >= IMAGE_REMOVE_RETRIES) {
+            if ((yield* step)._tag === "Absent") return true;
+            return yield* result.failure;
+          }
+        }
+      });
+    for (const tag of new Set(images.map((entry) => entry.tag))) {
+      const ids = images.filter((entry) => entry.tag === tag).map((entry) => entry.id);
+      const step = Effect.gen(function* () {
+        const line = (yield* imageLines(placement)).find((listed) => nameOf(listed) === tag);
+        if (line === undefined) return { _tag: "Absent" } as const;
+        if (!ids.some((id) => sameImage(line.ID, id))) {
+          return {
+            _tag: "Left",
+            reason: `it now names image ${line.ID}, which no verified rollout recorded`,
+          } as const;
+        }
+        const inspected = yield* inspectImage(placement, tag);
+        if (inspected === undefined) {
+          return {
+            _tag: "Left",
+            reason: `it lists as image ${line.ID}, but could not be inspected to compare its full id with the recorded one`,
+          } as const;
+        }
+        if (!ids.some((id) => sameFullImage(inspected.Id, id))) {
+          return {
+            _tag: "Left",
+            reason: `it now names image ${inspected.Id}, which no verified rollout recorded`,
+          } as const;
+        }
+        return {
+          _tag: "Send",
+          request: { repository: line.Repository, tag: line.Tag, id: inspected.Id },
+        } as const;
+      });
+      if (yield* settle(tag, step)) removedTags.add(tag);
+    }
+    for (const id of new Set(images.map((entry) => entry.id))) {
+      const step = Effect.gen(function* () {
+        const lines = (yield* imageLines(placement)).filter((listed) => sameImage(listed.ID, id));
+        if (lines.length === 0) return { _tag: "Absent" } as const;
+        const inspected = yield* inspectImage(placement, id);
+        if (inspected === undefined || !sameFullImage(inspected.Id, id)) {
+          // Only other images listed like it: gone once each inspects as
+          // another full id. A listing alone never sends a remove.
+          const others = yield* Effect.forEach(new Set(lines.map((line) => line.ID)), (ref) =>
+            inspectImage(placement, ref),
+          );
+          if (others.every((other) => other !== undefined && !sameFullImage(other.Id, id))) {
+            return { _tag: "Absent" } as const;
+          }
+          return {
+            _tag: "Left",
+            reason: `the listing shows ${lines.map((line) => line.ID).join(", ")}, which could not be inspected as this id`,
+          } as const;
+        }
+        const names = (inspected.RepoTags ?? []).filter(
+          (name) => name !== `${DANGLING}:${DANGLING}`,
+        );
+        if (names.length > 0) {
+          return {
+            _tag: "Left",
+            reason: `${names.join(", ")} still names it, which the ledger did not record, so another build or workload may need it`,
+          } as const;
+        }
+        return {
+          _tag: "Send",
+          request: { repository: DANGLING, tag: DANGLING, id: inspected.Id },
+        } as const;
+      });
+      if (yield* settle(id, step)) removedIds.add(id);
+    }
+    // Read again: a listed id only finds candidates, each resolved to its
+    // full id before it counts as a removed image still there.
+    const lines = yield* imageLines(placement);
+    const found: Array<ImageReadBack> = [];
+    for (const tag of removedTags) {
+      const ids = images.filter((entry) => entry.tag === tag).map((entry) => entry.id);
+      if (!lines.some((line) => nameOf(line) === tag && ids.some((id) => sameImage(line.ID, id)))) {
+        continue;
+      }
+      const inspected = yield* inspectImage(placement, tag);
+      found.push(
+        inspected === undefined
+          ? "Unknown"
+          : ids.some((id) => sameFullImage(inspected.Id, id))
+            ? "Present"
+            : "Gone",
+      );
+    }
+    for (const id of removedIds) {
+      const candidates = lines.filter((line) => sameImage(line.ID, id));
+      if (candidates.length > 0) found.push(yield* readBackId(placement, id, candidates));
+    }
+    yield* nodeStill(placement);
+    if (found.includes("Present")) return yield* Effect.fail("ImagesLeft" as const);
+    if (found.includes("Unknown")) return yield* Effect.fail("ImagesUnverified" as const);
+    return { removed: removedTags.size + removedIds.size, left };
+  });
+
+/**
+ * Remove the images a ledger's fixture ran, each where a verified rollout
+ * recorded it, as {@link removeImagesOn} does, and log each image left
+ * and why. An upload whose image no verified rollout recorded is logged
+ * as left too: no image is removed for its bundle label alone, since
+ * another build or derived image can carry it. A server that is not the
+ * remote test server fails as {@link placementOf} decides, and so does
+ * one whose images do not all name the node it now runs
+ * ({@link imagePlacement}). Each server is cleaned whatever became of the
+ * others, and the cleanup fails unless every one is clean.
  */
 const removeImages = (
-  applications: ReadonlyArray<LedgerApplication>,
+  images: ReadonlyArray<LedgerImage>,
   bundles: ReadonlyArray<LedgerBundle>,
   remote: RemoteLookup,
 ) =>
   Effect.gen(function* () {
-    const servers = [...new Set(bundles.map((entry) => entry.serverId))];
+    const unrecorded = bundles
+      .filter(
+        (entry) =>
+          !images.some(
+            (image) => image.bundle === entry.bundle && image.serverId === entry.serverId,
+          ),
+      )
+      .map((entry): ImageLeft => ({
+        serverId: entry.serverId,
+        image: `of bundle ${entry.bundle}`,
+        reason: "no verified rollout recorded the image its upload built, so none was removed",
+      }));
+    const servers = [...new Set(images.map((entry) => entry.serverId))];
     const results = yield* Effect.forEach(servers, (serverId) =>
       Effect.result(
-        Effect.flatMap(placementOf("of the bundle images", serverId, remote), (placement) =>
+        Effect.flatMap(imagePlacement(images, serverId, remote), (placement) =>
           removeImagesOn(
             placement,
-            new Set(
-              applications
-                .filter((entry) => buildServer(entry) === serverId)
-                .map((entry) => entry.appName),
-            ),
-            bundles.filter((entry) => entry.serverId === serverId).map((entry) => entry.bundle),
+            images.filter((entry) => entry.serverId === serverId),
           ),
         ),
+      ),
+    );
+    const left = [
+      ...unrecorded,
+      ...results.flatMap((result) => (result._tag === "Success" ? result.success.left : [])),
+    ];
+    yield* Effect.forEach(left, (entry) =>
+      Effect.logWarning(
+        `Left the image ${entry.image} on ${where(entry.serverId)}: ${entry.reason}.`,
       ),
     );
     const failures = results.flatMap((result) =>
@@ -2726,10 +3005,38 @@ const removeImages = (
     if (failures.length === 1) return yield* Effect.fail(failures[0]!);
     if (failures.length > 1) return yield* Effect.fail(failures.map(describeFailure).join("; "));
     return results.reduce(
-      (sum, result) => sum + (result._tag === "Success" ? result.success : 0),
+      (sum, result) => sum + (result._tag === "Success" ? result.success.removed : 0),
       0,
     );
   });
+
+/**
+ * Where the images recorded on `serverId` are, as {@link placementOf}
+ * decides with the node recorded with them. On a server, an image
+ * recorded with no node, or with another node than the others, fails
+ * naming the server: no read there could be tied to the machine the
+ * rollout ran on.
+ */
+const imagePlacement = (
+  images: ReadonlyArray<LedgerImage>,
+  serverId: string | null,
+  remote: RemoteLookup,
+) => {
+  const nodes = new Set(
+    images.filter((entry) => entry.serverId === serverId).map((entry) => entry.nodeId),
+  );
+  const [nodeId] = nodes;
+  return serverId !== null && (nodes.size !== 1 || nodeId === undefined)
+    ? Effect.fail(
+        new RowOnOtherServer({
+          row: "of the rollout images",
+          serverId,
+          reason:
+            "the ledger recorded with no single Swarm node, so no read there can be tied to the machine the rollouts ran on",
+        }),
+      )
+    : placementOf("of the rollout images", serverId, remote, nodeId);
+};
 
 /** What a cleanup step failed with: a refusal or a placement failure as it is, anything else by its tag. */
 const describeFailure = (error: unknown) =>
@@ -2781,7 +3088,7 @@ const databasePlacement = (entry: LedgerDatabase, remote: RemoteLookup) =>
  * {@link removeListedCompose} does, then the images as
  * {@link removeImages} does. A step that fails does not stop the others.
  * Each entry is read and removed where its recorded `serverId` says it
- * runs, and each image where its bundle was built, as {@link placementOf}
+ * runs, and each image where a verified rollout recorded it, as {@link placementOf}
  * decides with `remote`. The file goes only once every step succeeded;
  * otherwise it stays, and the cleanup fails naming it and each failure.
  */
@@ -2880,7 +3187,7 @@ export const cleanLedgerFor = (
       });
     }
     // Images go only once every application is gone, as no build can then make another.
-    const removed = yield* removeImages(ledger.applications, ledger.bundles, remote);
+    const removed = yield* removeImages(ledger.images, ledger.bundles, remote);
     rmSync(path);
     return removed;
   }).pipe(
@@ -3008,13 +3315,24 @@ const uploadBundle = (zip: Uint8Array) =>
  * Record in `open` the application an upload goes to, where it runs and
  * builds and what it is marked with, as its live row says, and the
  * upload's bundle with the server it is built on, before the upload is
- * sent.
+ * sent. On a server, the node `nodes` names for it is recorded with
+ * both; one `nodes` does not know is recorded with no node, which the
+ * cleanup refuses.
  */
-export const recordUpload = (open: FixtureLedger, applicationId: string, zip: Uint8Array) =>
+export const recordUpload = (
+  open: FixtureLedger,
+  applicationId: string,
+  zip: Uint8Array,
+  nodes: ReadonlyMap<string, string> = new Map(),
+) =>
   Effect.gen(function* () {
     const live = yield* ApplicationApi.serviceDetail(applicationId);
     const serverId = liveServer(applicationId, live.serverId);
     const buildServerId = liveServer(applicationId, live.buildServerId);
+    const builtOn = buildServerId || serverId;
+    const nodeOf = (server: string | null) => (server === null ? undefined : nodes.get(server));
+    const nodeId = nodeOf(serverId);
+    const builtNode = nodeOf(builtOn);
     open.add({
       applications: [
         {
@@ -3025,11 +3343,48 @@ export const recordUpload = (open: FixtureLedger, applicationId: string, zip: Ui
           marker: markerLabel(live.labelsSwarm) ?? "",
           serverId,
           buildServerId,
+          ...(nodeId === undefined ? {} : { nodeId }),
         },
       ],
-      bundles: [{ bundle: yield* uploadBundle(zip), serverId: buildServerId || serverId }],
+      bundles: [
+        {
+          bundle: yield* uploadBundle(zip),
+          serverId: builtOn,
+          ...(builtNode === undefined ? {} : { nodeId: builtNode }),
+        },
+      ],
     });
   }).pipe(Effect.orDie);
+
+/**
+ * Record in `open` the image a verified rollout of `appName` ran on
+ * `placement`, where its containers were read, with the server's node:
+ * its exact id and the tag `<appName>:latest` Dokploy builds it as.
+ */
+export const recordRollout = (
+  open: FixtureLedger,
+  placement: DockerApi.Placement,
+  rollout: {
+    readonly applicationId: string;
+    readonly appName: string;
+    readonly proof: { readonly bundleHash: string; readonly imageId: string };
+  },
+) =>
+  Effect.sync(() =>
+    open.add({
+      images: [
+        {
+          applicationId: rollout.applicationId,
+          ...(placement._tag === "Local"
+            ? { serverId: null }
+            : { serverId: placement.serverId, nodeId: placement.nodeId }),
+          bundle: rollout.proof.bundleHash,
+          id: rollout.proof.imageId,
+          tag: `${rollout.appName}:latest`,
+        },
+      ],
+    }),
+  );
 
 /**
  * Record in `open` the database a create answered with, where its row says

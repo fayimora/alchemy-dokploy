@@ -3255,7 +3255,7 @@ export const awaitTasksGone = Effect.fn(function* (
  * counts: a service found, or one neither found nor shown absent, keeps
  * the wait going.
  */
-const awaitServiceGone = Effect.fn(function* (
+export const awaitServiceGone = Effect.fn(function* (
   query: Pick<DockerApi.ServiceQuery, "applicationId" | "appName"> & {
     readonly serviceId?: string | undefined;
   },

@@ -43,7 +43,7 @@ application.cleanQueues	POST	cleanApplicationQueues	action	yes	Drop waiting work
 application.clearDeployments	POST	clearApplicationDeployments	internal	yes	Historical log housekeeping. `apps/dokploy/server/api/routers/application.ts:932`	missing
 application.killBuild	POST	killApplicationBuild	action	yes	Signal active build process. `apps/dokploy/server/api/routers/application.ts:948`	missing
 application.readTraefikConfig	GET	readApplicationTraefikConfig	resource-lifecycle	yes	Read app config file. `apps/dokploy/server/api/routers/application.ts:963`	implemented
-application.dropDeployment	POST	dropApplicationDeployment	action	yes	Upload source and deploy, also sets sourceType. `apps/dokploy/server/api/routers/application.ts:982`	tested
+application.dropDeployment	POST	dropApplicationDeployment	action	yes	Upload source and deploy, also sets sourceType. On a remote server Dokploy copies the archive there over SFTP and builds there; a Service checks the server and its node right before the upload. `apps/dokploy/server/api/routers/application.ts:982`	tested
 application.updateTraefikConfig	POST	updateApplicationTraefikConfig	resource-lifecycle	yes	Write app config file. `apps/dokploy/server/api/routers/application.ts:1041`	missing
 application.readAppMonitoring	GET	readApplicationAppMonitoring	internal	yes	Dashboard metrics. `apps/dokploy/server/api/routers/application.ts:1065`	missing
 application.move	POST	moveApplication	resource-lifecycle	yes	Reparent to environment. `apps/dokploy/server/api/routers/application.ts:1079`	missing
@@ -321,9 +321,9 @@ network.inspect	GET	inspectNetwork	resource-lifecycle	yes	Read backing Docker ne
 network.recreate	POST	recreateNetwork	action	yes	Repair missing Docker network from stored config.	missing
 network.resync	POST	resyncNetwork	resource-lifecycle	yes	Adopt observed Docker config into row.	missing
 network.remove	POST	deleteNetwork	resource-lifecycle	yes	Remove Docker network then row.	tested
-dockerImage.getImages	GET	getDockerImages	internal	yes	Host cache inventory, no managed image resource. The live Service cleanup lists and removes the images its deploys built.	tested
+dockerImage.getImages	GET	getDockerImages	internal	yes	Host cache inventory, no managed image resource. The live Service cleanup lists and removes the images its deploys built, on a remote server between two reads of the recorded node and a witness volume listing.	tested
 dockerImage.getImageConfig	GET	getDockerImageConfig	internal	yes	Inspect cached image metadata for diagnosis. The live Service cleanup reads the bundle label of untagged images.	tested
-dockerImage.removeImage	POST	removeDockerImage	internal	yes	Host cache eviction, not service/image-ref deletion. The live Service cleanup lists and removes the images its deploys built.	tested
+dockerImage.removeImage	POST	removeDockerImage	internal	yes	Host cache eviction, not service/image-ref deletion. The live Service cleanup lists and removes the images its deploys built, on a remote server only on the recorded node, read again before each remove.	tested
 dockerDiskUsage.getDiskUsage	GET	getDockerDiskUsage	internal	yes	Host disk-usage telemetry.	missing
 dockerDiskUsage.getBuildCache	GET	getDockerDiskUsageBuildCache	internal	yes	Host build cache inventory.	missing
 dockerDiskUsage.pruneBuildCache	POST	pruneDockerDiskUsageBuildCache	internal	yes	Host-wide admin cleanup, not resource convergence.	missing
