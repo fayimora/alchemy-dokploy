@@ -2350,6 +2350,22 @@ describe("Backup actions", () => {
   );
 
   test.provider(
+    "counts a tick up to five minutes before the run rows are first read, for a refused run",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        // The test clock starts at midnight UTC on 1 January 1970: 11:57 on
+        // 31 December is four minutes before it under UTC-12:00.
+        const backup = yield* deployed(stack, { schedule: "57 11 31 12 *" });
+        fake.backupState.runOutcome = "error";
+        expect(yield* advance(Effect.flip(act(runBackup(backup))))).toMatchObject({
+          _tag: "Dokploy.BackupRunUnconfirmed",
+        });
+        expect(manualRuns()).toBe(1);
+      }),
+  );
+
+  test.provider(
     "takes the one new row of a run Dokploy answered true, while a tick could have made a row",
     (stack) =>
       Effect.gen(function* () {

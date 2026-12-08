@@ -170,12 +170,14 @@ const RUN_POLL = Duration.seconds(3);
 
 /**
  * How long before the run rows are first read a tick of the job counts as
- * able to leave a new row: the time Dokploy's scheduler takes to insert
- * the row, and a difference between this machine's clock and Dokploy's.
- * The window runs on to when the row is seen, and {@link runsBetween}
- * widens it to every offset from UTC.
+ * able to leave a new row. A run inserts its row only after it pruned the
+ * old rows and made its log file, on a remote server one SSH command
+ * (`createDeploymentBackup` in `services/deployment.ts:368-426`, Dokploy
+ * v0.31.4), and this machine's clock and Dokploy's may differ. A row
+ * inserted later still is not told apart. The window runs on to when the
+ * row is seen, and {@link runsBetween} widens it to every offset from UTC.
  */
-const TICK_SLACK = Duration.minutes(1);
+const ROW_DELAY = Duration.minutes(5);
 
 /**
  * After a run request that failed, the new run row that shows the run,
@@ -227,7 +229,7 @@ const followRun = Effect.fn(function* <E, R>(
  * inserts a row, so there a row is the run's only when it is the one new
  * row and no tick of the job could have made it: the job is off, or its
  * schedule, as the read right before the send shows it and as an earlier
- * read showed it, has no run from a minute before the rows were first
+ * read showed it, has no run from five minutes before the rows were first
  * read to when the row was seen, under any offset from UTC, since the
  * panel's time zone is not shown ({@link runsBetween}). A job that runs
  * daily or more often always has one. So a manual run of an enabled job
@@ -313,10 +315,10 @@ const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => vo
   // may have kept until then.
   const ticks = [last, first].filter((row) => row.enabled === true).map((row) => row.schedule);
   // Whether a row seen at `seenAt` may be a scheduled run's: a tick of the
-  // job falls, in some time zone, between a minute before the rows were
-  // first read and then.
+  // job falls, in some time zone, between five minutes before the rows
+  // were first read and then.
   const scheduled = (seenAt: number) =>
-    ticks.some((schedule) => runsBetween(schedule, from - Duration.toMillis(TICK_SLACK), seenAt));
+    ticks.some((schedule) => runsBetween(schedule, from - Duration.toMillis(ROW_DELAY), seenAt));
   const unconfirmed = new BackupRunUnconfirmed({ backupId });
   sending();
   const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
