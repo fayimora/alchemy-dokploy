@@ -1570,14 +1570,15 @@ const followRun = Effect.fn(function* <E, R>(
  * (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-171`, Dokploy
  * v0.31.4), so the destination must be reachable from there; the panel's
  * connection test reads it from the panel. Dokploy answers the request
- * once the run is over (`routers/volume-backups.ts:309-339`). Any answer
- * but `false` comes after the run made its row, which Dokploy keeps while
+ * once the run is over (`routers/volume-backups.ts:309-339`). Its empty
+ * answer comes after the run made its row, which Dokploy keeps while
  * it is among the newest ten, so after it the run rows are read once, by
  * one request never sent again, and exactly one new row, final, is the
  * run's, whatever the schedule. `done` succeeds and `error`, as when the
  * server cannot reach the destination, fails with
  * {@link VolumeBackupRunFailed}; more than one new row is unconfirmed. An
- * answer of `false` means the run failed before or while it made its row:
+ * answer of `false` means the run threw, before or after it made its row,
+ * as when a failed run's cleanup also failed and left its row running:
  * with no new row it fails so too, with no row, and with one new `error`
  * row that counts as the run's, as when Dokploy could not make the run's
  * log file, with that row; anything else then is unconfirmed. Nothing
@@ -1703,10 +1704,12 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
     const seenAt = yield* Clock.currentTimeMillis;
     const rows = Result.isSuccess(after) ? after.success : undefined;
     const [run] = rows ?? [];
-    // Dokploy answers `false` only when the run threw before or while it
-    // made its row: with no row, or with an `error` row when it could not
-    // make the run's log file (`services/deployment.ts:598-618`). That row
-    // may be a scheduled run's.
+    // Dokploy answers `false` when the run threw, which does not tell
+    // whether it made its row: with no row, with an `error` row when it
+    // could not make the run's log file (`services/deployment.ts:598-618`),
+    // or with a row left running when a failed run's cleanup failed too
+    // (`utils/volume-backups/utils.ts:162-174`). Any row may be a
+    // scheduled run's.
     if (sent.success === false) {
       if (rows?.length === 0) {
         return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: undefined });
@@ -1716,7 +1719,7 @@ const runOnce = Effect.fn(function* (volumeBackup: VolumeBackupAttributes, sendi
       }
       return yield* new VolumeBackupRunFailed({ volumeBackupId, deploymentId: run.deploymentId });
     }
-    // Any other answer comes after the run made its row, and Dokploy prunes
+    // The empty answer comes after the run made its row, and Dokploy prunes
     // only rows beyond its newest ten
     // (`runVolumeBackup` in `utils/volume-backups/utils.ts:109-199`,
     // `removeLastTenDeployments` in `services/deployment.ts:697-711`), so one new

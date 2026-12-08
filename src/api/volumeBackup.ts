@@ -236,17 +236,23 @@ export const remove = (volumeBackupId: string) =>
  * run and answers an empty body whether the run uploaded or failed; only the
  * run row tells which (`volume/volumeBackups.runManually.compose.json`,
  * `.missing-bucket.json`). Dokploy answers `false` when the run failed
- * before it made its run row (`routers/volume-backups.ts:309-339` in Dokploy
- * v0.31.4). Answers whether it did not. Sent once: a retry tars again. No
+ * when the run threw, before or after it made its run row
+ * (`routers/volume-backups.ts:309-339` in Dokploy v0.31.4). Answers whether
+ * the answer was `false`. Any other answer, such as a page a proxy in front
+ * of Dokploy sent without forwarding the request, fails as not Dokploy's. Sent once: a retry tars again. No
  * timeout of its own is set, so the client's applies: Node's `fetch` gives
  * up on an answer whose headers take more than 300 seconds (undici's
  * `headersTimeout`), and a proxy in front of Dokploy may give up sooner,
  * while the run goes on; a long run, or rclone retrying a destination it
  * cannot reach, can fail the request so.
  */
+// The empty body Dokploy answers a run with, which the SDK reads as `{}`,
+// or `false`.
+const RunAnswer = Schema.Union([Schema.Record(Schema.String, Schema.Never), Schema.Literal(false)]);
+
 export const runManually = (volumeBackupId: string) =>
   Dokploy.volumeBackups.runVolumeBackupManually({ volumeBackupId }).pipe(
-    mutation("volumeBackups.runManually", Schema.Unknown, missing(volumeBackupId)),
+    mutation("volumeBackups.runManually", RunAnswer, missing(volumeBackupId)),
     Effect.map((answer) => answer !== false),
   );
 
