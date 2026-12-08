@@ -1116,3 +1116,80 @@ describe("networkReferences", () => {
     }),
   );
 });
+
+describe("the networks Dokploy and Compose make a Compose join", () => {
+  for (const destination of [null, SERVER]) {
+    const where = at(destination);
+    const other = destination === null ? SERVER : null;
+    const place = destination === null ? "panel" : "remote";
+    const domains = { main: { service: "web", host: "web.example.invalid", port: 80 } };
+    const shared = `{ external: true, name: ${NAME} }`;
+
+    test.provider(
+      `checks not the name a file gives dokploy-network, which Dokploy replaces, on the ${place}`,
+      (stack: ScratchStack) =>
+        Effect.gen(function* () {
+          reset();
+          lacking(destination);
+          network(other);
+          dockerOf(destination).add("dokploy-network");
+          const composeFile =
+            PLAIN +
+            "    networks: [dokploy-network]\nnetworks:\n" +
+            `  dokploy-network: ${shared}\n`;
+          yield* stack.deploy(declare({ ...where, composeFile, domains }));
+          expect(fake.writes()).toContain("compose.deploy");
+          yield* stack.destroy();
+        }),
+    );
+
+    test.provider(
+      `counts no default join for an empty mode, so an unused external default is not checked, on the ${place}`,
+      (stack: ScratchStack) =>
+        Effect.gen(function* () {
+          reset();
+          lacking(destination);
+          network(other);
+          const composeFile = withMode('""') + `networks:\n  default: ${shared}\n`;
+          yield* stack.deploy(declare({ ...where, composeFile }));
+          expect(fake.writes()).toContain("compose.deploy");
+          yield* stack.destroy();
+        }),
+    );
+
+    test.provider(
+      `passes local external, routed mapping, empty and special modes on the ${place}`,
+      (stack: ScratchStack) =>
+        Effect.gen(function* () {
+          reset();
+          lacking(destination);
+          network(other);
+          dockerOf(destination).add("local-edge");
+          const composeFile = [
+            "services:",
+            "  web:",
+            "    image: traefik/whoami:v1.11",
+            "    networks: { edge: { aliases: [site] } }",
+            "  worker:",
+            "    image: traefik/whoami:v1.11",
+            `    network_mode: ${NAME}`,
+            ...["host", "none", "service:web", "container:existing-box", '""'].flatMap(
+              (mode, i) => [
+                `  svc${i}:`,
+                "    image: traefik/whoami:v1.11",
+                `    network_mode: ${mode}`,
+                ...(mode === '""' ? ["    networks: [edge]"] : []),
+              ],
+            ),
+            "networks:",
+            "  edge: { external: true, name: local-edge }",
+            `  default: { name: ${NAME} }`,
+            "",
+          ].join("\n");
+          yield* stack.deploy(declare({ ...where, composeFile, domains }));
+          expect(fake.writes()).toContain("compose.deploy");
+          yield* stack.destroy();
+        }),
+    );
+  }
+});

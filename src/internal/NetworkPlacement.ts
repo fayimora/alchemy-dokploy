@@ -122,29 +122,33 @@ interface Joins {
 }
 
 /**
- * The networks a service joins as the file writes it. One with no `network_mode` and no
+ * The networks a service joins as the file writes it. One with no `network_mode` key and no
  * networks, or an empty list or mapping of them, joins `default`
  * (`compose-go` `loader/normalize.go` `normalizeNetworks`), and one with
- * a mode joins none. An empty `network_mode: ""` is no mode. A literal
+ * a mode joins none. An empty `network_mode: ""` is no mode, so the
+ * networks it lists are joined, but the key alone keeps `default` from
+ * being joined by default. A literal
  * list entry or a mapping key is a network the service joins. A mode or a
  * list entry that interpolates, or a mapping value with a string at any
  * depth that does, may change which networks the service joins, so they
  * are not all known, and a mode that interpolates shows none joined.
  */
 const fileJoins = (service: Record<string, unknown>): Joins => {
-  const mode = "network_mode" in service ? literal(service.network_mode) : "";
+  const moded = "network_mode" in service;
+  const mode = moded ? literal(service.network_mode) : "";
   if (mode === undefined) return { keys: [], known: false };
   if (mode !== "") return { keys: [], known: true };
+  const byDefault = moded ? [] : ["default"];
   const { networks } = service;
-  if (networks === undefined || networks === null) return { keys: ["default"], known: true };
+  if (networks === undefined || networks === null) return { keys: byDefault, known: true };
   if (Array.isArray(networks)) {
     const keys = networks.map(literal).filter((key): key is string => key !== undefined);
     const known = keys.length === networks.length;
-    return { keys: known && keys.length === 0 ? ["default"] : keys, known };
+    return { keys: known && keys.length === 0 ? byDefault : keys, known };
   }
   if (isRecord(networks)) {
     const keys = Object.keys(networks);
-    return { keys: keys.length === 0 ? ["default"] : keys, known: !interpolates(networks) };
+    return { keys: keys.length === 0 ? byDefault : keys, known: !interpolates(networks) };
   }
   return { keys: [], known: false };
 };
@@ -249,6 +253,11 @@ export const networkReferences = (
     references.set(name, { name, written: written as string });
   };
   for (const [key, network] of Object.entries(declared)) {
+    // Dokploy replaces the declaration of `dokploy-network` with its own,
+    // external and of that name, once a service joins it
+    // (`domain.ts` `declareUsedNetworksInRoot`), so what the file writes
+    // for it is not what Docker reads.
+    if (key === "dokploy-network") continue;
     if (!joined.has(key) || !isRecord(network) || externalFlag(network.external) !== true) {
       continue;
     }
