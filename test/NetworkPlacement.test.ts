@@ -643,6 +643,34 @@ describe("A Compose's network modes and interpolated names", () => {
   );
 
   test.provider(
+    "takes on an update only the recorded project's unnamed network as the file's",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        const first = yield* stack.deploy(declare({ composeFile: PLAIN }));
+        const joining = (mode: string) =>
+          withMode(mode) +
+          [
+            "  producer:",
+            "    image: traefik/whoami:v1.11",
+            "    networks: [team_lan]",
+            "networks:",
+            "  team_lan: {}",
+            "",
+          ].join("\n");
+        const own = `${first.appName}_team_lan`;
+        const other = `${first.appName}-peer_team_lan`;
+        for (const mode of [own, other]) elsewhere(mode);
+        yield* stack.deploy(declare({ composeFile: joining(own) }));
+        const writes = fake.writes();
+        const error = yield* deployFailure(stack.deploy(declare({ composeFile: joining(other) })));
+        expect(error).toMatchObject({ _tag: "Dokploy.NetworkOnOtherServer", networkName: other });
+        expect(fake.writes()).toEqual(writes);
+        yield* stack.destroy();
+      }),
+  );
+
+  test.provider(
     "takes on a create only a default network of the generated project name as the file's",
     (stack: ScratchStack) =>
       Effect.gen(function* () {
