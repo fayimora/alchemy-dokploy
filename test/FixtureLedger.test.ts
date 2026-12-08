@@ -568,19 +568,22 @@ const fakeInstance = () => {
         })),
       );
     },
-    // `docker image inspect` by tag, full id or an id's first digits;
-    // Dokploy fails the read for an image Docker does not have.
+    // `docker image inspect` by tag, full id or an id's first digits, which
+    // Docker resolves only when they name one image; Dokploy fails the read
+    // for an image Docker does not have or cannot tell from another.
     "dockerImage.getImageConfig": (_body, url) => {
       state.onRead("dockerImage.getImageConfig");
       const ref = url.searchParams.get("imageRef") ?? "";
       state.inspected.push(ref);
       const listed = imagesOf(url.searchParams.get("serverId"));
-      const image = listed.find(
+      const candidates = listed.filter(
         (item) =>
           item.ID === ref ||
           `${item.Repository}:${item.Tag}` === ref ||
           (/^[0-9a-f]{12,}$/.test(ref) && item.ID.startsWith(`sha256:${ref}`)),
       );
+      const image =
+        new Set(candidates.map((item) => item.ID)).size === 1 ? candidates[0] : undefined;
       if (image === undefined) {
         return { status: 500, body: { message: "No such image", code: "INTERNAL_SERVER_ERROR" } };
       }
@@ -595,8 +598,9 @@ const fakeInstance = () => {
         },
       });
     },
-    // `docker rmi` of the tag, or of the id for an untagged line, which
-    // fails for an image Docker does not have.
+    // `docker rmi` of the tag when both its repository and tag are given,
+    // else of the id, which fails for an image Docker does not have and for
+    // first digits that name more than one image.
     "dockerImage.removeImage": (body) => {
       const failed = (message: string) => ({
         status: 500,
@@ -606,10 +610,19 @@ const fakeInstance = () => {
         state.refusedImageRemoves -= 1;
         return failed("remove failed");
       }
-      const tagged = body.repository !== "<none>";
-      const named = (item: Image) =>
-        tagged ? item.Repository === body.repository && item.Tag === body.tag : item.ID === body.id;
+      const tagged = Boolean(
+        body.repository && body.tag && body.repository !== "<none>" && body.tag !== "<none>",
+      );
       const before = imagesOf(body.serverId);
+      const matches = [...new Set(before.map((item) => item.ID))].filter(
+        (id) =>
+          id === body.id || (/^[0-9a-f]{12,}$/.test(body.id) && id.startsWith(`sha256:${body.id}`)),
+      );
+      if (!tagged && matches.length !== 1) return failed("absent or ambiguous image id");
+      const named = (item: Image) =>
+        tagged
+          ? item.Repository === body.repository && item.Tag === body.tag
+          : item.ID === matches[0];
       if (!before.some(named)) return failed("No such image");
       setImages(
         body.serverId,
@@ -1705,6 +1718,85 @@ describe("the images of a fixture ledger", () => {
       expect(fake.count("dockerImage.removeImage")).toBe(1);
       expect(fake.state.serverImages.get(SERVER)).toEqual([TRAEFIK_IMAGE]);
       expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("removes no tag by a full id recorded only for another tag", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const { path, add } = createLedger(dir, "service-1", target);
+      add({
+        images: [
+          { ...rolloutImages(SERVER)[0]!, id: RECORDED, tag: `${APP_NAME}:latest` },
+          { ...rolloutImages(SERVER)[1]!, id: LOOKALIKE, tag: "another:latest" },
+        ],
+      });
+      const images = [{ Repository: APP_NAME, Tag: "latest", ID: LOOKALIKE }, TRAEFIK_IMAGE];
+      fake.state.serverImages.set(SERVER, images);
+      yield* run(fake, cleanLedgerFor(path, target, remote));
+      expect(fake.count("dockerImage.removeImage")).toBe(0);
+      expect(fake.state.serverImages.get(SERVER)).toEqual(images);
+    }),
+  );
+
+  it.effect("sends no remove again once the tag names a full id no rollout recorded", () =>
+    Effect.gen(function* () {
+      const { fake, path } = recordedRollout([
+        { Repository: APP_NAME, Tag: "latest", ID: RECORDED },
+        TRAEFIK_IMAGE,
+      ]);
+      fake.state.lostImageRemoves = 1;
+      // Another build takes the tag while the lost remove's answer is awaited.
+      const replacement = [{ Repository: APP_NAME, Tag: "latest", ID: LOOKALIKE }, TRAEFIK_IMAGE];
+      fake.state.onRead = (procedure) => {
+        if (procedure === "dockerImage.getImages" && fake.count("dockerImage.removeImage") === 1) {
+          fake.state.serverImages.set(SERVER, replacement);
+        }
+      };
+      yield* advancing(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(fake.count("dockerImage.removeImage")).toBe(1);
+      expect(fake.state.serverImages.get(SERVER)).toEqual(replacement);
+    }),
+  );
+
+  it.effect("removes the tag again once it names the image another recorded rollout ran", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const { path, add } = createLedger(dir, "service-1", target);
+      add({
+        images: rolloutImages(SERVER).map((entry, index) => ({
+          ...entry,
+          id: index === 0 ? RECORDED : LOOKALIKE,
+        })),
+      });
+      fake.state.serverImages.set(SERVER, [
+        { Repository: APP_NAME, Tag: "latest", ID: RECORDED },
+        TRAEFIK_IMAGE,
+      ]);
+      fake.state.lostImageRemoves = 1;
+      // The tag comes back on the other recorded rollout's image, once.
+      let returned = false;
+      fake.state.onRead = (procedure) => {
+        if (
+          !returned &&
+          procedure === "dockerImage.getImages" &&
+          fake.count("dockerImage.removeImage") === 1
+        ) {
+          returned = true;
+          fake.state.serverImages.set(SERVER, [
+            { Repository: APP_NAME, Tag: "latest", ID: LOOKALIKE },
+            TRAEFIK_IMAGE,
+          ]);
+        }
+      };
+      yield* advancing(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(fake.bodies("dockerImage.removeImage").map((body) => body.id)).toEqual([
+        RECORDED,
+        LOOKALIKE,
+      ]);
+      expect(fake.state.serverImages.get(SERVER)).toEqual([TRAEFIK_IMAGE]);
     }),
   );
 
