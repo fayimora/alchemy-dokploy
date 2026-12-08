@@ -2714,6 +2714,39 @@ describe("runVolumeBackup", () => {
     );
   }
 
+  // A tick of the old schedule that started before the change can insert
+  // its row after it: Dokploy cancels later ticks, not one already running
+  // (`utils/volume-backups/utils.ts:69-79`). A documented limit: wait five
+  // minutes after such a change before a run whose result is relied on.
+  for (const change of ["disabled", "rescheduled"] as const) {
+    test.provider(
+      `takes the row a tick of the old schedule left once the job was ${change}, after a send that failed`,
+      (stack) =>
+        Effect.gen(function* () {
+          reset();
+          let backup = yield* stack.deploy(declare({ schedule: "* * * * *" }));
+          if (change === "disabled") {
+            backup = yield* stack.deploy(declare({ schedule: "* * * * *", enabled: false }));
+          } else {
+            // The schedule is edited in the dashboard while the run rows are
+            // first read, before the row is read a last time.
+            once("deployment.allByType", (_body, _url, real) => {
+              fake.volumeBackups.get("vb1")!.cronExpression = QUIET;
+              return real();
+            });
+          }
+          once("volumeBackups.runManually", () => {
+            fake.runs.set("vb1", [{ deploymentId: "old-tick", status: "error" }] as never);
+            return lost;
+          });
+          expect(yield* advance(Effect.flip(act(runVolumeBackup(backup))))).toMatchObject({
+            _tag: "Dokploy.VolumeBackupRunFailed",
+            deploymentId: "old-tick",
+          });
+        }),
+    );
+  }
+
   test.provider(
     "takes the row another manual run of a disabled job left after a send that failed",
     (stack) =>

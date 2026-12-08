@@ -1608,7 +1608,14 @@ const followRun = Effect.fn(function* <E, R>(
  * leaves one; and after an answer of `false` or a request that never
  * reached Dokploy, a scheduled run that inserts its row later than
  * {@link ROW_DELAY} after its tick, or someone running the job from the
- * dashboard. For a certain result, run it while the volume backup
+ * dashboard. The schedule checked is the one the row holds at the send,
+ * and Dokploy cancels later ticks of an old schedule but not one already
+ * running (`utils/volume-backups/utils.ts:69-79`), so a tick that started
+ * just before the job was disabled or rescheduled can still insert its row
+ * afterwards: after an answer of `false` or a lost request within five
+ * minutes of a schedule change, the row may be that tick's. After changing
+ * a job's schedule or disabling it, wait five minutes before a manual run
+ * whose result you rely on. For a certain result, run it while the volume backup
  * is disabled and no one else runs it, or check its run history.
  *
  * @example
