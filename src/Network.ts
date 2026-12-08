@@ -314,8 +314,11 @@ export class NetworkReadUnframed extends Data.TaggedError("Dokploy.NetworkReadUn
  * until Docker on the server shows that no network the create could have
  * made, a bridge or overlay network, has the name.
  *
- * - `present`: the server's Docker has a bridge or overlay network by the
- *   name.
+ * - `present`: the listing shows a network by the name on the server: an
+ *   unimported bridge or overlay network, or a row of the name there that
+ *   Dokploy does not list missing, whatever driver Docker's network of
+ *   that name now has. It is evidence of a network by the name, not of
+ *   its driver.
  * - `unproven`: the server's networks could not be listed between two
  *   reads of the recorded node, or the server cannot be read at all:
  *   Dokploy marks it inactive, its Swarm is not the recorded node, or its
@@ -335,7 +338,7 @@ export class NetworkRemovalUnconfirmed extends Data.TaggedError(
   override get message() {
     const node = this.nodeId === undefined ? "" : ` (Swarm node ${this.nodeId})`;
     const why = {
-      present: `Docker on server ${this.serverId}${node} still has a network named ${this.networkName}`,
+      present: `Docker on server ${this.serverId}${node} still has a network named ${this.networkName}, which may be of any driver`,
       unproven: `the Docker networks of server ${this.serverId}${node} could not be listed between two reads of that node, or Dokploy cannot use or reach the server now, as while it marks it inactive`,
       "server-gone": `Dokploy has no server ${this.serverId} any more, as after the server was removed, so its Docker cannot be read`,
     }[this.reason];
@@ -597,7 +600,9 @@ const showGone = Effect.fn(function* (name: string, where: Where, lostCreate = f
   );
   // The network is bridge or overlay, which the listing names whenever no
   // row holds it, so a name it does not name is not this network, though
-  // a network of another driver may have it.
+  // a network of another driver may have it. A name it does name shows a
+  // network by the name, not its driver: a row there not listed missing
+  // counts whatever driver Docker's network of the name has.
   const present = yield* DockerApi.bracketed(
     placement,
     Effect.map(NetworkApi.dockerHas([name], serverId), (has) => has.get(name) === true),

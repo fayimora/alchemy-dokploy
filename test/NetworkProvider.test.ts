@@ -1778,6 +1778,50 @@ describe("Network on a remote server, its checks", () => {
       }),
   );
 
+  test.provider(
+    "keeps a lost create of a set name while a row there names a network of any driver",
+    (stack) =>
+      Effect.gen(function* () {
+        fake.reset();
+        fake.addServer(SERVER);
+        const name = "alchemy-test-row-backed-lan";
+        // A row Dokploy made for a bridge network, which was then replaced
+        // outside Dokploy with a macvlan network of the same name.
+        fake.rows.set("foreign", {
+          networkId: "foreign",
+          name,
+          dockerId: null,
+          driver: "bridge",
+          internal: false,
+          attachable: false,
+          enableIPv6: false,
+          serverId: SERVER,
+        });
+        fake.dockerOf(SERVER).set(name, {
+          Id: "foreign-docker",
+          Name: name,
+          Driver: "macvlan",
+          Attachable: false,
+          Internal: false,
+          EnableIPv6: false,
+        } as any);
+        once("network.create", appliedThenLost);
+        yield* deployFailure(stack.deploy(declare({ name, serverId: SERVER })));
+        // The listing does not list the row missing, which shows a network
+        // of the name is there, not which driver it has.
+        const error = yield* destroyFailure(stack);
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkRemovalUnconfirmed",
+          reason: "present",
+          lostCreate: true,
+        });
+        expect(error.message).toContain("which may be of any driver");
+        expect(fake.dockerOf(SERVER).get(name)?.Driver).toBe("macvlan");
+        expect((yield* recorded(stack))!.attr).toMatchObject({ name, serverId: SERVER });
+        expect(fake.writes()).toEqual([`network.create ${name}`]);
+      }),
+  );
+
   test.provider("sends a create Docker refused for its name to another server", (stack) =>
     Effect.gen(function* () {
       fake.reset();
