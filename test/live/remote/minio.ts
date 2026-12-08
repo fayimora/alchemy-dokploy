@@ -75,7 +75,6 @@ export const remoteMinio = {
   composeVolumes: (minio: RemoteMinioKeys) => ({ keys: ["data"], run: minio.run }),
   /** The endpoint rclone on the remote server reaches MinIO at. */
   endpoint: endpointAt(PORT),
-  endpointAt,
   /** Wait for MinIO's S3 port to answer through the tunnel, then create the bucket. */
   startBucket: (minio: S3Keys) =>
     Effect.gen(function* () {

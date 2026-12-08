@@ -24,12 +24,7 @@ import { remoteMinio, type RemoteMinioKeys } from "./minio.ts";
 
 const { test } = liveTest();
 
-// The run to a closed port can take `runBackup`'s whole ten minutes, and
-// its listing the client's five.
-const LIVE_TIMEOUT = { timeout: 1_500_000 };
-
-/** A loopback port on the remote server nothing listens on. */
-const CLOSED_PORT = 9;
+const LIVE_TIMEOUT = { timeout: 900_000 };
 
 const secret = () => Redacted.make(randomBytes(18).toString("hex"));
 
@@ -75,7 +70,7 @@ const createDestination = (
   );
 
 test.provider(
-  "dumps a Postgres on the server to a MinIO there, lists it, and reports a destination the server cannot reach as a failed run",
+  "dumps a Postgres on the server to a MinIO there, lists it, and reports a destination that refuses its keys as a failed run",
   (stack) =>
     Effect.gen(function* () {
       const { remote } = yield* guardRemote;
@@ -154,18 +149,17 @@ test.provider(
               },
             });
 
-            // Nothing listens on this port of the server's loopback: the run
-            // fails there and is reported as failed, never as a success. rclone
-            // retries long enough that the request can end first; the job is
-            // disabled, so its one new run row is the run's, and its `error`
-            // is the result.
-            const closed = yield* createDestination(
-              "closed-destination",
-              minio,
-              remoteMinio.endpointAt(CLOSED_PORT),
+            // The server's MinIO with a wrong secret refuses the upload at
+            // once, where a closed port keeps rclone retrying past the run's
+            // ten minutes. The run fails there and is reported as failed,
+            // never as a success.
+            const refused = yield* createDestination(
+              "refused-destination",
+              { ...minio, secret: secret() },
+              remoteMinio.endpoint,
             );
-            destinations.push(closed);
-            const { backup: unreachable } = yield* stack.deploy(withBackup(closed));
+            destinations.push(refused);
+            const { backup: unreachable } = yield* stack.deploy(withBackup(refused));
             expect(yield* failure(runBackup(unreachable))).toMatchObject({
               _tag: "Dokploy.BackupRunFailed",
               backupId: unreachable.backupId,
