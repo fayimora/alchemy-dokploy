@@ -53,7 +53,16 @@ describe("certificates", () => {
     () =>
       Effect.gen(function* () {
         fake.reset();
-        const texts = [CHAIN, real.certificate + real.privateKey, real.privateKey, ""];
+        const fragment = real.privateKey.split("\n")[1]!;
+        const texts = [
+          CHAIN,
+          real.certificate + real.privateKey,
+          real.privateKey,
+          "",
+          `${real.certificate}${fragment}\n`,
+          `${fragment}\n${real.certificate}`,
+          `${real.certificate}${fragment}\n${real.certificate}`,
+        ];
         for (const [index, certificateData] of texts.entries()) {
           fake.addCertificate(`c${index}`, { certificateData });
         }
@@ -64,6 +73,17 @@ describe("certificates", () => {
         );
         expect(JSON.stringify(rows)).not.toContain(SHA);
       }),
+  );
+
+  it.effect("keeps the digest of certificate blocks with only whitespace around them", () =>
+    Effect.gen(function* () {
+      fake.reset();
+      const chain = `\n${real.certificate}\r\n \t${real.certificate}\n\n`;
+      fake.addCertificate("c1", { certificateData: chain });
+      expect((yield* run(CertificateApi.one("c1"))).certificateDataSha256).toBe(
+        CertificateApi.certificateDataSha256(chain),
+      );
+    }),
   );
 
   it("hashes the chain as hex SHA-256", () => {

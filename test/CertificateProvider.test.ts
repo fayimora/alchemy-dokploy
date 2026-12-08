@@ -252,6 +252,18 @@ describe("Certificate props", () => {
       "not-certificate",
     ],
     [
+      "a chain followed by part of a private key",
+      pairOf(first, `${first.certificate}${keyLine(second)}\n`),
+      "certificateData",
+      "not-certificate",
+    ],
+    [
+      "a chain after a line of text",
+      pairOf(first, `subject=CN = ${HOST}\n${first.certificate}`),
+      "certificateData",
+      "not-certificate",
+    ],
+    [
       "a chain that holds a block with no label",
       pairOf(first, `${first.certificate}-----BEGIN-----\nAAAA\n-----END-----\n`),
       "certificateData",
@@ -2583,6 +2595,53 @@ describe("Certificate on a remote server", () => {
         ]) {
           for (const digest of digests) expect(text).not.toContain(digest);
         }
+      }),
+  );
+
+  test.provider(
+    "records, logs and traces no digest of a row whose chain is followed by part of a key",
+    (stack) =>
+      Effect.gen(function* () {
+        reset();
+        fake.addCertificateServer(SERVER);
+        const fragment = keyLine(elsewhere);
+        const pasted = `${first.certificate}${fragment}\n`;
+        const traced = recordingTracer();
+        const { logger, logged } = recordingLogger();
+        const debug = Layer.mergeAll(
+          Logger.layer([logger]),
+          Layer.succeed(References.MinimumLogLevel, "Debug"),
+          yield* telemetryDebug,
+        );
+        const telemetry = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(Effect.withTracer(traced.tracer), Effect.provide(debug));
+        once("certificates.create", appliedThenLost);
+        yield* Effect.flip(stack.deploy(remote()));
+        fake.certificates.get("cert1")!.certificateData = pasted;
+        once("certificates.update", () => lost);
+        const error = yield* telemetry(Effect.flip(stack.deploy(remote())));
+        const checkpoint = (yield* recorded(stack))!.attr;
+        expect(checkpoint).toMatchObject({ certificateId: "cert1", chainSha256: "unknown" });
+        const rows = yield* telemetry(
+          Effect.all([CertificateApi.one("cert1"), CertificateApi.all(), served()]).pipe(
+            Effect.provide(fake.layer),
+          ),
+        );
+        yield* stack.deploy(remote());
+        fake.certificates.get("cert1")!.certificateData = pasted;
+        const report = yield* telemetry(detect(stack));
+        expect(traced.spans.some((span) => span.name === "Dokploy.certificates.one")).toBe(true);
+        const text = [
+          ...traced.spans.map(exportedWithValue),
+          ...logged,
+          String(error),
+          JSON.stringify(error),
+          JSON.stringify(rows),
+          JSON.stringify(State.encodeState(checkpoint)),
+          JSON.stringify(report),
+        ].join("\n");
+        expect(text).not.toContain(sha256(pasted));
+        expect(text).not.toContain(fragment);
       }),
   );
 

@@ -12,9 +12,9 @@ import * as ServerApi from "./api/server.ts";
 import * as SettingsApi from "./api/settings.ts";
 import * as UserApi from "./api/user.ts";
 import {
+  certificatesAlone,
   covers,
   leafOf,
-  onlyCertificates,
   parseChain,
   sameDigest,
   served,
@@ -200,8 +200,9 @@ export const Certificate = Resource<Certificate>(TYPE);
 export class CertificateInvalidProps extends Data.TaggedError("Dokploy.CertificateInvalidProps")<{
   readonly field: "certificateData" | "privateKey" | "serverId";
   /**
-   * `parse`: not PEM that parses; `not-certificate`: a PEM block that
-   * is not a certificate, such as a private key, is in the chain;
+   * `parse`: not PEM that parses; `not-certificate`: the chain holds
+   * anything but certificate blocks and the whitespace around them, such
+   * as a private key, another PEM block or text;
    * `expired`: the leaf has expired;
    * `no-names`: the leaf has no DNS subject alternative name;
    * `key-mismatch`: the private key is not the leaf's; `server-id`: not
@@ -220,7 +221,7 @@ export class CertificateInvalidProps extends Data.TaggedError("Dokploy.Certifica
       "server-id": "is not a server id: a string that is not empty",
       parse: "is not a Redacted PEM text that parses",
       "not-certificate":
-        "holds a PEM block that is not a certificate, such as a private key, which Dokploy would write to the chain file",
+        "holds something besides certificate blocks and whitespace, such as a private key, another PEM block or text, which Dokploy would write to the chain file",
       expired: "has a leaf that has expired",
       "no-names":
         "has a leaf with no DNS subject alternative name, so Traefik would serve it for no host",
@@ -650,7 +651,7 @@ export const checkProps = Effect.fn(function* (props: CertificateProps) {
   if (chainText === undefined || chain === undefined) {
     return yield* invalid("certificateData", "parse");
   }
-  if (!onlyCertificates(chainText)) return yield* invalid("certificateData", "not-certificate");
+  if (!certificatesAlone(chainText)) return yield* invalid("certificateData", "not-certificate");
   const leaf = leafOf(chain[0]!);
   if (leaf.names.length === 0) return yield* invalid("certificateData", "no-names");
   if (Date.parse(leaf.notAfter) <= (yield* Clock.currentTimeMillis)) {

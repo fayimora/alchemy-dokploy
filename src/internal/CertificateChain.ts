@@ -21,18 +21,21 @@ export interface Leaf {
 
 const PEM_BLOCK = /-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g;
 
-/** What follows each `-----BEGIN` up to the end of its line. */
-const PEM_BEGIN = /-----BEGIN([^\r\n]*)/g;
+/** {@link PEM_BLOCK} without the global flag, for a test that keeps no state between calls. */
+const PEM_BLOCK_WHOLE = /-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/;
 
 /**
- * Whether every PEM block of `pem` is a certificate: each line that opens
- * a block, read whole, so a label with hyphens inside is read whole too,
- * is exactly `-----BEGIN CERTIFICATE-----`. A chain that also holds a
- * private key, or any other block, would be written to the chain file as
- * sent, where Traefik serves no key and any read of the file returns it.
+ * Whether `pem` is one or more certificate blocks and nothing else but
+ * whitespace before, between and after them: no other block, no text,
+ * no fragment of one. Text outside a block could be anything, such as
+ * part of a private key pasted after the chain, and a block that is not
+ * a certificate, such as a private key, has a label of its own, so
+ * neither is left once the certificate blocks are taken out. Dokploy
+ * writes a chain to the chain file as sent, where Traefik serves no key
+ * and any read of the file returns it.
  */
-export const onlyCertificates = (pem: string): boolean =>
-  [...pem.matchAll(PEM_BEGIN)].every((match) => /^ CERTIFICATE-----[ \t]*$/.test(match[1]!));
+export const certificatesAlone = (pem: string): boolean =>
+  PEM_BLOCK_WHOLE.test(pem) && /^[ \t\r\n]*$/.test(pem.replace(PEM_BLOCK, ""));
 
 /** The hex SHA-256 of a text, such as one Dokploy stores as `certificateData`. */
 export const certificateDataSha256 = (certificateData: string): string =>
@@ -43,14 +46,15 @@ export const UNKNOWN_CHAIN_SHA256 = "unknown";
 
 /**
  * The SHA-256 of a chain Dokploy holds, for an attribute, a log or an
- * error: only once its PEM blocks are certificates alone and parse, as
- * `checkProps` requires of a chain this provider sends, and
- * {@link UNKNOWN_CHAIN_SHA256} otherwise. A row made outside this provider
- * may hold a private key in its chain, and a digest of that would
- * fingerprint the key.
+ * error: only once the whole text is certificate blocks that parse,
+ * with nothing but whitespace around them, as `checkProps` requires of
+ * a chain this provider sends ({@link certificatesAlone}), and
+ * {@link UNKNOWN_CHAIN_SHA256} otherwise. A row made outside this
+ * provider may hold a private key, or part of one, next to its chain,
+ * and a digest of that would fingerprint the key.
  */
 export const chainSha256Of = (certificateData: string): string =>
-  onlyCertificates(certificateData) && parseChain(certificateData) !== undefined
+  certificatesAlone(certificateData) && parseChain(certificateData) !== undefined
     ? certificateDataSha256(certificateData)
     : UNKNOWN_CHAIN_SHA256;
 
