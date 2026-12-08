@@ -1721,6 +1721,105 @@ describe("the images of a fixture ledger", () => {
     }),
   );
 
+  it.live("counts no image that lists like a removed one as left once it inspects as another", () =>
+    Effect.gen(function* () {
+      const { fake, path, dir } = recordedRollout([
+        { Repository: "<none>", Tag: "<none>", ID: RECORDED },
+        { Repository: "<none>", Tag: "<none>", ID: LOOKALIKE },
+        TRAEFIK_IMAGE,
+      ]);
+      expect(yield* run(fake, cleanLedgerFor(path, target, remote))).toBe(1);
+      expect(fake.bodies("dockerImage.removeImage")).toEqual([
+        { repository: "<none>", tag: "<none>", id: RECORDED, serverId: SERVER },
+      ]);
+      expect(fake.state.serverImages.get(SERVER)).toEqual([
+        { Repository: "<none>", Tag: "<none>", ID: LOOKALIKE },
+        TRAEFIK_IMAGE,
+      ]);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("keeps the ledger when the server runs another node after its last inspections", () =>
+    Effect.gen(function* () {
+      const { fake, path, dir } = recordedRollout([
+        { Repository: "<none>", Tag: "<none>", ID: RECORDED },
+        { Repository: "<none>", Tag: "<none>", ID: LOOKALIKE },
+        TRAEFIK_IMAGE,
+      ]);
+      fake.state.onRead = (procedure) => {
+        if (
+          procedure === "dockerImage.getImageConfig" &&
+          fake.count("dockerImage.removeImage") === 1
+        ) {
+          fake.state.nodes.set(SERVER, "node-2");
+        }
+      };
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(error.message).toContain("Swarm node node-1");
+      expect(readdirSync(dir)).toEqual(["service-1.json"]);
+    }),
+  );
+
+  it.live("keeps the ledger, not sure, when images left list alike and none inspects alone", () =>
+    Effect.gen(function* () {
+      const other = `sha256:123456789abc${"2".repeat(52)}`;
+      const survivors = [
+        { Repository: "<none>", Tag: "<none>", ID: LOOKALIKE },
+        { Repository: "<none>", Tag: "<none>", ID: other },
+        TRAEFIK_IMAGE,
+      ];
+      const { fake, path, dir } = recordedRollout([
+        { Repository: "<none>", Tag: "<none>", ID: RECORDED },
+        ...survivors,
+      ]);
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", cause: "ImagesUnverified" });
+      expect(fake.count("dockerImage.removeImage")).toBe(1);
+      expect(fake.state.serverImages.get(SERVER)).toEqual(survivors);
+      expect(readdirSync(dir)).toEqual(["service-1.json"]);
+    }),
+  );
+
+  it.live("keeps the ledger when the image it removed inspects by its full id again", () =>
+    Effect.gen(function* () {
+      const images = [
+        { Repository: "<none>", Tag: "<none>", ID: RECORDED },
+        { Repository: "<none>", Tag: "<none>", ID: LOOKALIKE },
+        TRAEFIK_IMAGE,
+      ];
+      const { fake, path, dir } = recordedRollout(images);
+      // The remove answers, but the next listing shows the image again.
+      fake.state.onRead = (procedure) => {
+        if (procedure === "dockerImage.getImages" && fake.count("dockerImage.removeImage") === 1) {
+          fake.state.serverImages.set(SERVER, images);
+        }
+      };
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupFailed", cause: "ImagesLeft" });
+      expect(readdirSync(dir)).toEqual(["service-1.json"]);
+    }),
+  );
+
+  it.live("counts a removed tag as gone once another build gave it an image that lists alike", () =>
+    Effect.gen(function* () {
+      const { fake, path, dir } = recordedRollout([
+        { Repository: APP_NAME, Tag: "latest", ID: RECORDED },
+        TRAEFIK_IMAGE,
+      ]);
+      const rebuilt = [{ Repository: APP_NAME, Tag: "latest", ID: LOOKALIKE }, TRAEFIK_IMAGE];
+      fake.state.onRead = (procedure) => {
+        if (procedure === "dockerImage.getImages" && fake.count("dockerImage.removeImage") === 1) {
+          fake.state.serverImages.set(SERVER, rebuilt);
+        }
+      };
+      expect(yield* run(fake, cleanLedgerFor(path, target, remote))).toBe(1);
+      expect(fake.state.serverImages.get(SERVER)).toEqual(rebuilt);
+      expect(fake.state.inspected.at(-1)).toBe(`${APP_NAME}:latest`);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
   it.live("removes no tag by a full id recorded only for another tag", () =>
     Effect.gen(function* () {
       const fake = fakeInstance();

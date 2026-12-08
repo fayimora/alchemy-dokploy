@@ -2447,6 +2447,36 @@ const inspectImage = (placement: DockerApi.Placement, ref: string) =>
 const sameFullImage = (left: string, right: string) =>
   left.replace(/^sha256:/, "") === right.replace(/^sha256:/, "");
 
+/**
+ * What a read made after a remove shows of the removed image: still there,
+ * gone, or not known, as when no inspection could tell it from another.
+ */
+type ImageReadBack = "Present" | "Gone" | "Unknown";
+
+/**
+ * Whether the image of full id `id` is still on `placement`, where a
+ * listing shows `candidates` with ids like it. An inspection by the full
+ * id that shows it says it is there. Otherwise each listed id is inspected:
+ * Docker resolves first digits only when they name one image, so one that
+ * shows another full id proves no image with those digits is the removed
+ * one. A listed id that cannot be inspected leaves it not known.
+ */
+const readBackId = (
+  placement: DockerApi.Placement,
+  id: string,
+  candidates: ReadonlyArray<ImageLine>,
+) =>
+  Effect.gen(function* () {
+    const own = yield* inspectImage(placement, id);
+    if (own !== undefined && sameFullImage(own.Id, id)) return "Present" as const;
+    for (const ref of new Set(candidates.map((line) => line.ID))) {
+      const inspected = yield* inspectImage(placement, ref);
+      if (inspected === undefined) return "Unknown" as const;
+      if (sameFullImage(inspected.Id, id)) return "Present" as const;
+    }
+    return "Gone" as const;
+  });
+
 /** How many times a cleanup sends one image's remove again after a failed answer. */
 const IMAGE_REMOVE_RETRIES = 30;
 
@@ -2475,10 +2505,12 @@ type ImageStep =
  * remove that failed, the images are read and inspected again before it is
  * sent again, and an image they no longer show counts as removed. Nothing
  * else is read or removed. A list read again afterwards must show no tag
- * or id that was removed. It assumes no other service on the instance
- * uses a fixture's tag, as the live tests run on dedicated test instances:
- * Docker removes a tag that only a service's spec names, such as one
- * scaled to zero.
+ * or id that was removed: a listed tag or id like a removed one counts only
+ * once its inspection shows a removed full id ({@link readBackId}), and
+ * one no inspection could tell apart fails as not known. It assumes no
+ * other service on the instance uses a fixture's tag, as the live tests
+ * run on dedicated test instances: Docker removes a tag that only a
+ * service's spec names, such as one scaled to zero.
  */
 const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<LedgerImage>) =>
   Effect.gen(function* () {
@@ -2569,13 +2601,31 @@ const removeImagesOn = (placement: DockerApi.Placement, images: ReadonlyArray<Le
       });
       if (yield* settle(id, step)) removedIds.add(id);
     }
-    const remaining = (yield* imageLines(placement)).filter(
-      (line) =>
-        (removedTags.has(nameOf(line)) &&
-          images.some((entry) => entry.tag === nameOf(line) && sameImage(line.ID, entry.id))) ||
-        [...removedIds].some((id) => sameImage(line.ID, id)),
-    );
-    if (remaining.length > 0) return yield* Effect.fail("ImagesLeft" as const);
+    // Read again: a listed id only finds candidates, each resolved to its
+    // full id before it counts as a removed image still there.
+    const lines = yield* imageLines(placement);
+    const found: Array<ImageReadBack> = [];
+    for (const tag of removedTags) {
+      const ids = images.filter((entry) => entry.tag === tag).map((entry) => entry.id);
+      if (!lines.some((line) => nameOf(line) === tag && ids.some((id) => sameImage(line.ID, id)))) {
+        continue;
+      }
+      const inspected = yield* inspectImage(placement, tag);
+      found.push(
+        inspected === undefined
+          ? "Unknown"
+          : ids.some((id) => sameFullImage(inspected.Id, id))
+            ? "Present"
+            : "Gone",
+      );
+    }
+    for (const id of removedIds) {
+      const candidates = lines.filter((line) => sameImage(line.ID, id));
+      if (candidates.length > 0) found.push(yield* readBackId(placement, id, candidates));
+    }
+    yield* nodeStill(placement);
+    if (found.includes("Present")) return yield* Effect.fail("ImagesLeft" as const);
+    if (found.includes("Unknown")) return yield* Effect.fail("ImagesUnverified" as const);
     return { removed: removedTags.size + removedIds.size, left };
   });
 
