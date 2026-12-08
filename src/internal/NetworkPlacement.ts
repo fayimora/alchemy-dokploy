@@ -55,23 +55,28 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * A string of the file as Docker Compose reads it when it interpolates
- * nothing, `$$` read as `$`, else `undefined`: any other `$` starts an
+ * nothing, else `undefined`. As in `compose-go` `template/template.go`,
+ * `$$` is one `$`, and `${` or a `$` before a letter or `_` starts an
  * interpolation, whose value comes from the `.env` file Dokploy writes,
  * the deploy's shell and the variables Dokploy sets, so it is not known
- * before the deploy. Also `undefined` for a value that is not a string.
+ * before the deploy. Any other `$`, as in `lan-$5`, is the character
+ * itself. Also `undefined` for a value that is not a string.
  */
 const literal = (value: unknown): string | undefined => {
   if (typeof value !== "string") return undefined;
   let text = "";
   for (let index = 0; index < value.length; index++) {
     const char = value[index];
+    const next = value[index + 1] ?? "";
     if (char !== "$") {
       text += char;
-    } else if (value[index + 1] === "$") {
+    } else if (next === "$") {
       text += "$";
       index++;
-    } else {
+    } else if (next === "{" || /^[A-Za-z_]$/.test(next)) {
       return undefined;
+    } else {
+      text += "$";
     }
   }
   return text;

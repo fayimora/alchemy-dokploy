@@ -366,6 +366,22 @@ describe("A Compose on the Dokploy server and the server list", () => {
 
 describe("A Compose's network modes and interpolated names", () => {
   test.provider(
+    "refuses a literal name with a dollar that starts no interpolation",
+    (stack: ScratchStack) =>
+      Effect.gen(function* () {
+        reset();
+        lacking(null, "lan-$5");
+        network(SERVER, "lan-$5");
+        const error = yield* deployFailure(stack.deploy(declare({ composeFile: file("lan-$5") })));
+        expect(error).toMatchObject({
+          _tag: "Dokploy.NetworkOnOtherServer",
+          networkName: "lan-$5",
+        });
+        expect(fake.writes()).toEqual([]);
+      }),
+  );
+
+  test.provider(
     "refuses a service's network mode that names a network elsewhere",
     (stack: ScratchStack) =>
       Effect.gen(function* () {
@@ -634,6 +650,23 @@ describe("A Compose's network modes and interpolated names", () => {
 describe("networkReferences", () => {
   /** The project of a Compose whose appName is `alchemy-test`. */
   const isProject = (name: string) => name === "alchemy-test";
+
+  it.effect("reads a dollar as Compose does", () =>
+    Effect.gen(function* () {
+      const names = (name: string) =>
+        Effect.map(parseComposeFile(file(name)), (model) =>
+          networkReferences(model, isProject).map((reference) => reference.name),
+        );
+      // A dollar before neither a brace, a letter, `_` nor another dollar is itself.
+      expect(yield* names("lan-$5")).toEqual(["lan-$5"]);
+      expect(yield* names("lan-$-x$")).toEqual(["lan-$-x$"]);
+      expect(yield* names("lan-$$5")).toEqual(["lan-$5"]);
+      expect(yield* names("lan-$$NET")).toEqual(["lan-$NET"]);
+      for (const name of ["lan-$NET", "lan-$_net", "lan-${NET}", "lan-${"]) {
+        expect(yield* names(name)).toEqual([]);
+      }
+    }),
+  );
 
   it.effect("names the networks a file joins by their Docker names", () =>
     Effect.gen(function* () {
