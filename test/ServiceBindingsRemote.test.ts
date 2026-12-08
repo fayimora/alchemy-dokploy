@@ -8,6 +8,7 @@ import * as Provider from "alchemy/Provider";
 import { ref } from "alchemy/Ref";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
+import * as State from "alchemy/State";
 import { Cause, Clock, Effect, Fiber, Layer, Redacted } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { TestClock } from "effect/testing";
@@ -474,12 +475,13 @@ describe("every binding of a Service on a server, with the engine", () => {
     }
   };
 
-  /** `Db` of `engine` on `dbServer`, and `Api` on `apiServer` bound to it. */
+  /** `Db` of `engine` on `dbServer`, and `Api` on `apiServer`, bound to it when `bind`. */
   const declare = (
     engine: Engine,
     dbServer: Where,
     apiServer: Where,
     env: Record<string, string> = {},
+    bind = true,
   ) =>
     Effect.gen(function* () {
       const db = yield* database(engine, dbServer);
@@ -492,7 +494,7 @@ describe("every binding of a Service on a server, with the engine", () => {
           ...(apiServer === undefined ? {} : { serverId: apiServer as string }),
         },
         Effect.gen(function* () {
-          yield* connect(engine);
+          if (bind) yield* connect(engine);
           return { fetch: Effect.succeed(HttpServerResponse.text("ok")) };
         }),
       ) {}
@@ -633,6 +635,68 @@ describe("every binding of a Service on a server, with the engine", () => {
       expect(out.api).toMatchObject({ serverId: SERVER });
       expect(String([...service.rows.values()][0]!.env)).toContain(`@${out.db.appName}:5432/app`);
       yield* timed(stack.destroy());
+    }),
+  );
+
+  test.provider(
+    "refuses at plan a database a deployed Service adds once the plan knows its server, making no URL",
+    (stack) =>
+      Effect.gen(function* () {
+        fresh();
+        const shape = (bind: boolean) => anchored((s) => declare("redis", s, undefined, {}, bind));
+        yield* timed(stack.deploy(shape(false)));
+        const writes = service.writes().length;
+        const spy = vi.spyOn(globalThis, "encodeURIComponent");
+        try {
+          for (const run of [stack.plan(shape(true)), stack.deploy(shape(true))]) {
+            const error = yield* failureOf(timed(run));
+            expect(error).toMatchObject({
+              _tag: "Dokploy.ConnectionRefused",
+              binding: "ConnectRedis",
+              alias: "Data",
+              reason: "server",
+              sides: "database-on-server",
+            });
+            expect(error.message).not.toContain(SERVER);
+          }
+          expect(spy.mock.calls.some(([arg]) => arg === Redacted.value(secret("redis")))).toBe(
+            false,
+          );
+        } finally {
+          spy.mockRestore();
+        }
+        expect(service.writes().length).toBe(writes);
+      }),
+  );
+
+  test.provider("plans a database a deployed Service on its server adds there", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      const shape = (bind: boolean) => anchored((s) => declare("redis", s, SERVER, {}, bind));
+      yield* timed(stack.deploy(shape(false)));
+      const plan: any = yield* timed(stack.plan(shape(true)));
+      expect(plan.resources.Api.action).toBe("update");
+    }),
+  );
+
+  test.provider("does not check the server of a binding the plan removes", (stack) =>
+    Effect.gen(function* () {
+      fresh();
+      yield* timed(stack.deploy(declare("redis", undefined, undefined)));
+      // A binding recorded with a server, which the declaration drops.
+      const state = yield* yield* State.State;
+      const key = { stack: stack.name, stage: stack.stage, fqn: "Api" };
+      const row: any = yield* state.get(key);
+      const [recorded] = row.bindings;
+      yield* state.set({
+        ...key,
+        value: {
+          ...row,
+          bindings: [{ ...recorded, data: { ...recorded.data, serverId: SERVER } }],
+        },
+      });
+      const plan: any = yield* timed(stack.plan(declare("redis", undefined, undefined, {}, false)));
+      expect(plan.resources.Api.action).toBe("update");
     }),
   );
 

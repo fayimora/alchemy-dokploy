@@ -42,6 +42,7 @@ import {
   bindingEnv,
   boundRevisions,
   checkBoundDatabases,
+  refuseServerMismatch,
   sameBoundRevisions,
   type BoundRevision,
 } from "./internal/ServiceBindings.ts";
@@ -581,6 +582,10 @@ export const ServiceProvider = () =>
         diff: Effect.fn(function* ({ fqn, olds, news, output, oldBindings, newBindings }) {
           yield* refuseMoved(fqn);
           yield* refuseBindingCycles(fqn);
+          // A database the plan now places on another server than the
+          // Service fails before any URL is made.
+          const serverId = (news as unknown as ServiceInputs).serverId;
+          if (isResolved(serverId)) yield* refuseServerMismatch(newBindings, serverId);
           if (output === undefined) return undefined;
           const record = output as unknown as ServiceRecord;
           yield* (yield* Target).bind(record.target);

@@ -1,3 +1,4 @@
+import { isResolved } from "alchemy/Diff";
 import type { ResourceBinding } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { Stage } from "alchemy/Stage";
@@ -8,7 +9,13 @@ import { MONGO } from "../Mongo.ts";
 import { MYSQL } from "../MySQL.ts";
 import { POSTGRES } from "../Postgres.ts";
 import { REDIS } from "../Redis.ts";
-import { connectionKey, type ConnectEngine, type DatabaseBinding } from "./Connect.ts";
+import {
+  ConnectionRefused,
+  connectionKey,
+  serverSides,
+  type ConnectEngine,
+  type DatabaseBinding,
+} from "./Connect.ts";
 import { checkSupport, sameSecret, type AnyEngine } from "./DatabaseChecks.ts";
 import type { EnvMap } from "./Env.ts";
 import { serverPlacement } from "./ServerPlacement.ts";
@@ -157,6 +164,33 @@ export const bindingEnv = Effect.fn(function* (bindings: ReadonlyArray<ResourceB
     });
   }
   return env as EnvMap;
+});
+
+/**
+ * Fail the plan when a binding's database runs on another server than the
+ * Service, once the plan has resolved both, before any URL is made: a
+ * database whose `serverId` is an output when the Service is declared, as
+ * one added to a Service already deployed. A binding whose database server
+ * the plan has not resolved is left to the deploy's check.
+ */
+export const refuseServerMismatch = Effect.fn(function* (
+  bindings: unknown,
+  serviceServerId: unknown,
+) {
+  for (const entry of Array.isArray(bindings) ? bindings : []) {
+    const { sid, data } = (entry ?? {}) as Partial<ResourceBinding<unknown>>;
+    const bound = (data ?? {}) as Readonly<Record<string, unknown>>;
+    if (typeof sid !== "string" || !isResolved(bound.serverId)) continue;
+    // A database on the Dokploy server records no server.
+    const sides = serverSides(bound.serverId ?? undefined, serviceServerId);
+    if (sides === undefined) continue;
+    return yield* new ConnectionRefused({
+      binding: /^Dokploy\.(Connect\w+)\(/.exec(sid)?.[1] ?? "Connect",
+      alias: typeof bound.alias === "string" ? bound.alias : "",
+      reason: "server",
+      sides,
+    });
+  }
 });
 
 /** What a rollout used of one binding, none of it secret. */
