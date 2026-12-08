@@ -35,6 +35,7 @@ import {
   noteBackupCreate,
   recordApplicationCreate,
   recordBackups,
+  recordCertificateCreate,
   recordCreate,
   recordRemove,
   recordRollout,
@@ -43,6 +44,7 @@ import {
   recordVolumeBackupAttempt,
   recordVolumeBackupCreate,
   removeTestDatabase,
+  sendCertificateRemove,
   withheldRemove,
   removedDatabase,
   remoteFor,
@@ -204,6 +206,7 @@ const certificate = (
   certificateId,
   name,
   certificatePath: certificateId,
+  autoRenew: false,
   serverId,
   certificateData,
 });
@@ -303,6 +306,10 @@ const fakeInstance = () => {
     /** Network rows by the server `network.all` lists them for, `null` for the Dokploy host. */
     networks: new Map<string | null, Array<Record<string, unknown>>>(),
     certificates: [] as Array<ReturnType<typeof certificate>>,
+    /** The certificate folders in each server's Traefik directory, by server id. */
+    certificateFolders: new Map<string, Set<string>>(),
+    /** Whether `settings.readDirectories` fails, as when SSH does. */
+    directoriesFail: false,
     /** The panel's own host, which Traefik routes. */
     panelHost: null as string | null,
     /** The deployment rows of each Compose, by id. */
@@ -640,6 +647,53 @@ const fakeInstance = () => {
       return ok({ networkId: body.networkId });
     },
     "certificates.all": () => ok(state.certificates),
+    "certificates.one": (_body, url) => {
+      const row = state.certificates.find(
+        (item) => item.certificateId === url.searchParams.get("certificateId"),
+      );
+      return row === undefined
+        ? refusal("certificates.one", 404, "Certificate not found")
+        : ok({ ...row });
+    },
+    "certificates.remove": (body) => {
+      const row = state.certificates.find((item) => item.certificateId === body.certificateId);
+      if (row === undefined) return refusal("certificates.remove", 404, "Certificate not found");
+      if (row.serverId !== null)
+        state.certificateFolders.get(row.serverId)?.delete(row.certificatePath);
+      state.certificates = state.certificates.filter((item) => item !== row);
+      return ok(true);
+    },
+    "settings.readDirectories": (_body, url) => {
+      const serverId = url.searchParams.get("serverId") ?? "";
+      if (state.directoriesFail) {
+        return {
+          status: 500,
+          body: { message: "SSH connection error", code: "INTERNAL_SERVER_ERROR" },
+        };
+      }
+      const folders = [...(state.certificateFolders.get(serverId) ?? [])].map((name) => ({
+        id: `/etc/dokploy/traefik/dynamic/certificates/${name}`,
+        name,
+        type: "directory",
+        children: [],
+      }));
+      return ok([
+        { id: "/etc/dokploy/traefik/traefik.yml", name: "traefik.yml", type: "file" },
+        {
+          id: "/etc/dokploy/traefik/dynamic",
+          name: "dynamic",
+          type: "directory",
+          children: [
+            {
+              id: "/etc/dokploy/traefik/dynamic/certificates",
+              name: "certificates",
+              type: "directory",
+              children: folders,
+            },
+          ],
+        },
+      ]);
+    },
     "settings.getWebServerSettings": () => ok({ id: "instance-1", host: state.panelHost }),
     "server.all": () => ok([]),
     "project.remove": (body) =>
@@ -866,6 +920,7 @@ describe("a fixture ledger", () => {
       databases: [database],
       composes: [],
       composeDomains: [],
+      certificates: [],
       bundles: [{ bundle: BUNDLE, serverId: null }],
       images: rolloutImages(),
     });
@@ -1103,6 +1158,31 @@ describe("the cleanup of a fixture ledger's rows on a server", () => {
         ...(serverId && { serverId }),
       },
     );
+
+  it.live("waits, reading only, for the service of a row already gone to be shown gone", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      onServer(fake);
+      fake.state.rows.delete("app1");
+      // The listing names the service under an id that no longer inspects
+      // as it, as when it goes between the two reads.
+      const other = { ID: "mdkuso4hooxv", Name: "alchemy-test-other" };
+      fake.state.serverServices.set(SERVER, [other, { ID: "stale0000001", Name: APP_NAME }]);
+      let listings = 0;
+      fake.state.onRead = (procedure) => {
+        if (procedure === "swarm.getNodeApps" && ++listings === 2) {
+          fake.state.serverServices.set(SERVER, [other]);
+        }
+      };
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "service-1", target);
+      ledger.add({ applications: [{ ...listed, serverId: SERVER }] });
+      yield* run(fake, cleanLedgerFor(ledger.path, target, remote));
+      expect(fake.count("application.delete")).toBe(0);
+      expect(listings).toBeGreaterThan(2);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
 
   it.live("reads and removes a row on the remote test server there", () =>
     Effect.gen(function* () {
@@ -2855,6 +2935,263 @@ describe("the cleanup of a recorded Compose", () => {
   );
 });
 
+describe("the cleanup of a recorded certificate", () => {
+  /** A ledger in a fresh folder recording `row` as its create answered it. */
+  const recorded = (row: ReturnType<typeof certificate>, nodes = new Map([[SERVER, "node-1"]])) =>
+    Effect.promise(async () => {
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "remote-certificate-1", target);
+      await recordCertificateCreate(ledger, nodes, new Response(JSON.stringify(row)));
+      return { dir, path: ledger.path };
+    });
+  const onServer = (fake: ReturnType<typeof fakeInstance>) => {
+    const row = certificate("cert-1", "alchemy-attempt", SERVER);
+    fake.state.certificates = [row];
+    fake.state.certificateFolders.set(SERVER, new Set(["cert-1"]));
+    return row;
+  };
+
+  it.live(
+    "removes one on the Dokploy host, and one on the server between two reads of its node",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        const local = certificate("cert-0", "alchemy-attempt", null);
+        fake.state.certificates = [local];
+        const first = yield* recorded(local);
+        expect(JSON.parse(readFileSync(first.path, "utf8")).certificates).toEqual([
+          { certificateId: "cert-0", certificatePath: "cert-0", serverId: null },
+        ]);
+        yield* run(fake, cleanLedgerFor(first.path, target));
+        expect(fake.state.certificates).toEqual([]);
+        expect(readdirSync(first.dir)).toEqual([]);
+
+        const row = onServer(fake);
+        const { dir, path } = yield* recorded(row);
+        fake.sent.length = 0;
+        yield* run(fake, cleanLedgerFor(path, target, remote));
+        expect(fake.state.certificates).toEqual([]);
+        expect(fake.state.certificateFolders.get(SERVER)).toEqual(new Set());
+        const order = fake.sent
+          .map((call) => call.procedure)
+          .filter((procedure) =>
+            /^(certificates\.remove|cluster\.getNodes|settings\.readDirectories)$/.test(procedure),
+          );
+        // Dokploy's delete removes the folder before the row and fails
+        // when that fails, so one it answered between two reads of the
+        // node needs no listing.
+        expect(order).toEqual(["cluster.getNodes", "certificates.remove", "cluster.getNodes"]);
+        expect(readdirSync(dir)).toEqual([]);
+      }),
+  );
+
+  it.live("keeps one while an application whose routes may need it is not shown gone", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const local = certificate("cert-0", "alchemy-attempt", null);
+      fake.state.certificates = [local];
+      fake.state.rows.get("app1")!.environmentId = "e2";
+      const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+      const ledger = createLedger(dir, "service-1", target);
+      ledger.add({
+        applications: [listed],
+        certificates: [{ certificateId: "cert-0", certificatePath: "cert-0", serverId: null }],
+      });
+      const error = yield* Effect.flip(run(fake, cleanLedgerFor(ledger.path, target)));
+      expect(error).toMatchObject({ _tag: "LedgerCleanupRefused", applicationId: "app1" });
+      expect(fake.state.certificates).toEqual([local]);
+      expect(fake.count("certificates.remove")).toBe(0);
+      fake.state.rows.get("app1")!.environmentId = "e1";
+      yield* run(fake, cleanLedgerFor(ledger.path, target));
+      expect(fake.state.certificates).toEqual([]);
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live(
+    "lets one go once the fixture's own delete was answered between two reads of its node",
+    () =>
+      Effect.gen(function* () {
+        const fake = fakeInstance();
+        const row = onServer(fake);
+        const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+        const ledger = createLedger(dir, "remote-certificate-1", target);
+        yield* Effect.promise(() =>
+          recordCertificateCreate(
+            ledger,
+            new Map([[SERVER, "node-1"]]),
+            new Response(JSON.stringify(row)),
+          ),
+        );
+        const init = { body: JSON.stringify({ certificateId: "cert-1" }) };
+        // The delete Dokploy answers while the server runs another node is
+        // not recorded.
+        const swapped = Effect.sync(() => {
+          fake.state.nodes.set(SERVER, "node-2");
+          return new Response("true");
+        });
+        yield* run(fake, sendCertificateRemove(ledger, "certificates.remove", init, swapped));
+        expect(ledger.certificate("cert-1")?.removed).toBeUndefined();
+        fake.state.nodes.set(SERVER, "node-1");
+        const removed = Effect.sync(() => {
+          fake.state.certificates = [];
+          fake.state.certificateFolders.set(SERVER, new Set());
+          return new Response("true");
+        });
+        const answer = yield* run(
+          fake,
+          sendCertificateRemove(ledger, "certificates.remove", init, removed),
+        );
+        expect(answer.ok).toBe(true);
+        expect(ledger.certificate("cert-1")?.removed).toBe(true);
+        // The folder that held it now lists nothing, which proves nothing;
+        // the answered delete does.
+        yield* run(fake, cleanLedgerFor(ledger.path, target, remote));
+        expect(fake.count("settings.readDirectories")).toBe(0);
+        expect(readdirSync(dir)).toEqual([]);
+      }),
+  );
+
+  it.live("records no delete whose answer is not the literal true", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const row = onServer(fake);
+      const ledger = createLedger(mkdtempSync(join(tmpdir(), "ledger-")), "certificate-2", target);
+      yield* Effect.promise(() =>
+        recordCertificateCreate(
+          ledger,
+          new Map([[SERVER, "node-1"]]),
+          new Response(JSON.stringify(row)),
+        ),
+      );
+      const init = { body: JSON.stringify({ certificateId: "cert-1" }) };
+      const answers = [
+        new Response("false"),
+        new Response('"true"'),
+        new Response('{"result":true}'),
+        new Response("not json"),
+        new Response(""),
+        new Response("true", { status: 500 }),
+      ];
+      for (const answer of answers) {
+        const sent = yield* run(
+          fake,
+          sendCertificateRemove(ledger, "certificates.remove", init, Effect.succeed(answer)),
+        );
+        expect(sent).toBe(answer);
+        expect(ledger.certificate("cert-1")?.removed).toBeUndefined();
+      }
+      // The answer the caller gets keeps its body.
+      const sent = yield* run(
+        fake,
+        sendCertificateRemove(
+          ledger,
+          "certificates.remove",
+          init,
+          Effect.succeed(new Response("true")),
+        ),
+      );
+      expect(yield* Effect.promise(() => sent.text())).toBe("true");
+      expect(ledger.certificate("cert-1")?.removed).toBe(true);
+    }),
+  );
+
+  it.effect("sends a slow delete once, and records nothing of it", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const row = onServer(fake);
+      const ledger = createLedger(mkdtempSync(join(tmpdir(), "ledger-")), "certificate-3", target);
+      yield* Effect.promise(() =>
+        recordCertificateCreate(
+          ledger,
+          new Map([[SERVER, "node-1"]]),
+          new Response(JSON.stringify(row)),
+        ),
+      );
+      const init = { body: JSON.stringify({ certificateId: "cert-1" }) };
+      let sends = 0;
+      // Answered after longer than the budget of the node reads around it.
+      const slow = Effect.gen(function* () {
+        sends += 1;
+        yield* Effect.sleep("14 seconds");
+        return new Response("true");
+      });
+      const fiber = yield* Effect.forkChild(
+        run(fake, sendCertificateRemove(ledger, "certificates.remove", init, slow)),
+      );
+      for (let turn = 0; turn < 100 && sends === 0; turn++) {
+        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+      }
+      expect(sends).toBe(1);
+      yield* TestClock.adjust("16 seconds");
+      const answer = yield* Fiber.join(fiber);
+      expect(answer.ok).toBe(true);
+      expect(sends).toBe(1);
+      expect(ledger.certificate("cert-1")?.removed).toBeUndefined();
+    }),
+  );
+
+  it.live("keeps the record of one on a server until its folder is listed gone there", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const row = onServer(fake);
+      const { dir, path } = yield* recorded(row);
+      // The row went with the server's registration, and the files stayed.
+      fake.state.certificates = [];
+      expect(yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)))).toMatchObject({
+        _tag: "LedgerCleanupRefused",
+        certificateId: "cert-1",
+        reason: `has no row, but its folder cert-1 is still on server ${SERVER}`,
+      });
+      fake.state.certificateFolders.set(SERVER, new Set());
+      fake.state.directoriesFail = true;
+      expect(yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)))).toMatchObject({
+        _tag: "LedgerCleanupRefused",
+        reason: expect.stringContaining("could not be listed"),
+      });
+      fake.state.nodes.set(SERVER, "node-2");
+      fake.state.directoriesFail = false;
+      // A listing from another machine at the server's address shows nothing.
+      expect(yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)))).toMatchObject({
+        reason: expect.stringContaining("between two reads of its node node-1"),
+      });
+      expect(readdirSync(dir)).toEqual(["remote-certificate-1.json"]);
+      fake.state.nodes.set(SERVER, "node-1");
+      // A folder that lists nothing, as Dokploy lists one it cannot read,
+      // shows nothing gone.
+      expect(yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)))).toMatchObject({
+        reason: expect.stringContaining("shows nothing where its folder cert-1 would be"),
+      });
+      fake.state.certificateFolders.set(SERVER, new Set(["cert-other"]));
+      yield* run(fake, cleanLedgerFor(path, target, remote));
+      expect(readdirSync(dir)).toEqual([]);
+    }),
+  );
+
+  it.live("removes nothing of a row that moved, or that was recorded with no node", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const row = onServer(fake);
+      const { path } = yield* recorded(row);
+      fake.state.certificates = [{ ...row, certificatePath: "other" }];
+      expect(yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)))).toMatchObject({
+        certificateId: "cert-1",
+        reason: "now writes its files to the folder other",
+      });
+      fake.state.certificates = [{ ...row, serverId: null }];
+      expect(yield* Effect.flip(run(fake, cleanLedgerFor(path, target, remote)))).toMatchObject({
+        reason: "is now on the Dokploy host",
+      });
+      fake.state.certificates = [row];
+      const unplaced = yield* recorded(row, new Map());
+      expect(
+        yield* Effect.flip(run(fake, cleanLedgerFor(unplaced.path, target, remote))),
+      ).toMatchObject({ reason: expect.stringContaining("no Swarm node") });
+      expect(fake.count("certificates.remove")).toBe(0);
+    }),
+  );
+});
+
 describe("the sweep of a Compose on a server", () => {
   it.live("records the node it plans the Compose on before anything is deleted", () =>
     Effect.gen(function* () {
@@ -3584,6 +3921,25 @@ describe("the sweep of the test projects", () => {
       ];
       const plan = yield* run(fake, planSweep(projects, remote, { dir: sweepDir(), target }));
       expect([...plan.certificates]).toEqual(["cert-2", "cert-3"]);
+    }),
+  );
+
+  it.live("leaves a test certificate a fixture ledger records to that ledger's cleanup", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstance();
+      const journaled = certificate("cert-2", "alchemy-test-cert-b", SERVER);
+      fake.state.certificates = [journaled, certificate("cert-3", "alchemy-test-cert-c", null)];
+      const dir = sweepDir();
+      const ledger = createLedger(dir, "remote-certificate-1", target);
+      yield* Effect.promise(() =>
+        recordCertificateCreate(
+          ledger,
+          new Map([[SERVER, "node-1"]]),
+          new Response(JSON.stringify(journaled)),
+        ),
+      );
+      const plan = yield* run(fake, planSweep(projects, remote, { dir, target }));
+      expect([...plan.certificates]).toEqual(["cert-3"]);
     }),
   );
 

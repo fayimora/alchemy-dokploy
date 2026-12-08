@@ -376,7 +376,7 @@ registry.all	GET	listRegistries	resource-lifecycle	yes	Org list; sensitive (`app
 registry.one	GET	getRegistry	resource-lifecycle	yes	Read registry without password (`apps/dokploy/server/api/routers/registry.ts:91`).	tested
 registry.testRegistry	POST	testRegistry	action	yes	Try Docker login with input credentials (`apps/dokploy/server/api/routers/registry.ts:103`).	missing
 registry.testRegistryById	POST	testRegistryById	action	yes	Try Docker login with saved credentials (`apps/dokploy/server/api/routers/registry.ts:134`).	missing
-certificates.create	POST	createCertificate	resource-lifecycle	yes	Create TLS material and host files (`apps/dokploy/server/api/routers/certificate.ts:22`).	implemented
+certificates.create	POST	createCertificate	resource-lifecycle	yes	Create TLS material and host files, on a remote server when given its id (`apps/dokploy/server/api/routers/certificate.ts:22`); not yet run on a remote server.	implemented
 certificates.one	GET	getCertificate	resource-lifecycle	yes	Read certificate, includes key (`apps/dokploy/server/api/routers/certificate.ts:45`).	implemented
 certificates.remove	POST	deleteCertificate	resource-lifecycle	yes	Remove certificate and host files (`apps/dokploy/server/api/routers/certificate.ts:57`).	implemented
 certificates.all	GET	listCertificates	resource-lifecycle	yes	List org certificates (`apps/dokploy/server/api/routers/certificate.ts:76`).	implemented
@@ -434,9 +434,9 @@ settings.getUpdateData	POST	getSettingsUpdateData	internal	yes	Release discovery
 settings.updateServer	POST	updateSettingsServer	action	yes	Upgrade Dokploy to latest asynchronously (`apps/dokploy/server/api/routers/settings.ts:628`).	missing
 settings.getDokployVersion	GET	getSettingsDokployVersion	internal	yes	Installed version observation (`apps/dokploy/server/api/routers/settings.ts:662`).	tested
 settings.getReleaseTag	GET	getSettingsReleaseTag	internal	yes	Release metadata (`apps/dokploy/server/api/routers/settings.ts:665`).	missing
-settings.readDirectories	GET	readSettingsDirectories	internal	yes	Host file browser (`apps/dokploy/server/api/routers/settings.ts:668`).	missing
+settings.readDirectories	GET	readSettingsDirectories	internal	yes	Host file browser (`apps/dokploy/server/api/routers/settings.ts:668`). A certificate on a remote server whose row is gone is accepted as removed only once this tree of names, listed on the server, has no directory for it; not yet run on a remote server.	implemented
 settings.updateTraefikFile	POST	updateSettingsTraefikFile	resource-lifecycle	yes	Write named proxy file; overlap with dedicated setters (`apps/dokploy/server/api/routers/settings.ts:688`).	missing
-settings.readTraefikFile	GET	readSettingsTraefikFile	resource-lifecycle	yes	Read named proxy file (`apps/dokploy/server/api/routers/settings.ts:713`). Domain destroy reads a remote route file by server and path once its application is gone; not yet run on a remote server.	implemented
+settings.readTraefikFile	GET	readSettingsTraefikFile	resource-lifecycle	yes	Read named proxy file (`apps/dokploy/server/api/routers/settings.ts:713`). Domain destroy reads a remote route file by server and path once its application is gone, and a certificate on a remote server reads its chain file back after each write; not yet run on a remote server.	implemented
 settings.getIp	GET	getSettingsIp	resource-lifecycle	yes	Panel IP/readback (`apps/dokploy/server/api/routers/settings.ts:730`).	missing
 settings.updateServerIp	POST	updateSettingsServerIp	resource-lifecycle	yes	Set panel IP (`apps/dokploy/server/api/routers/settings.ts:737`).	missing
 settings.getOpenApiDocument	GET	getSettingsOpenApiDocument	internal	yes	API metadata (`apps/dokploy/server/api/routers/settings.ts:758`).	missing

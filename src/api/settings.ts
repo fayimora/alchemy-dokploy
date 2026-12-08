@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import * as Dokploy from "@distilled.cloud/dokploy";
 import { Data, Effect, Schema } from "effect";
 import { TraefikText } from "./application.ts";
 import { UnexpectedResponse } from "./errors.ts";
-import { mutation, query, type ErrorRule } from "./operation.ts";
+import { mutation, query, queryNarrowed, type ErrorRule } from "./operation.ts";
 
 /** The running Dokploy release, for example `v0.31.4` (`settings.getDokployVersion.json`). */
 export const getDokployVersion = () =>
@@ -134,6 +135,128 @@ export const readTraefikFile = (serverId: string, path: string) =>
   Dokploy.settings
     .readSettingsTraefikFile({ serverId, path })
     .pipe(query("settings.readTraefikFile", TraefikText, catFailed(serverId, path)));
+
+/**
+ * What `narrow` makes of a file in the Traefik directory of the remote
+ * server `serverId`, read as {@link readTraefikFile} reads it, `null` for
+ * an empty one. `narrow` runs inside the operation's span, which ends with
+ * its result in `Redacted`, so the span never ends with what the file
+ * holds, whatever that is: a certificate's chain file may hold a private
+ * key.
+ */
+export const traefikFileNarrowed = <B>(
+  serverId: string,
+  path: string,
+  narrow: (text: string | null) => B,
+) =>
+  Dokploy.settings
+    .readSettingsTraefikFile({ serverId, path })
+    .pipe(
+      queryNarrowed(
+        "settings.readTraefikFile",
+        TraefikText,
+        (text) => Effect.succeed(narrow(text)),
+        catFailed(serverId, path),
+      ),
+    );
+
+/**
+ * The hex SHA-256 of a file in the Traefik directory of the remote server
+ * `serverId`, or `null` for an empty one, hashed inside the read's span
+ * ({@link traefikFileNarrowed}).
+ */
+export const traefikFileSha256 = (serverId: string, path: string) =>
+  traefikFileNarrowed(serverId, path, (text) =>
+    text === null ? null : createHash("sha256").update(text).digest("hex"),
+  );
+
+/**
+ * An entry of the tree `settings.readDirectories` answers: a file, or a
+ * directory with the entries listed in it. Only names and types are
+ * decoded, and a directory without its list of entries fails to decode.
+ */
+type TraefikEntry =
+  | { readonly name: string; readonly type: "file" }
+  | {
+      readonly name: string;
+      readonly type: "directory";
+      readonly children: ReadonlyArray<TraefikEntry>;
+    };
+
+const TraefikEntry: Schema.Codec<TraefikEntry> = Schema.Union([
+  Schema.Struct({ name: Schema.String, type: Schema.Literal("file") }),
+  Schema.Struct({
+    name: Schema.String,
+    type: Schema.Literal("directory"),
+    children: Schema.Array(Schema.suspend((): Schema.Codec<TraefikEntry> => TraefikEntry)),
+  }),
+]);
+
+/**
+ * What a listing of a remote server's Traefik directory shows of a
+ * certificate's directory, `folder`, and of the chain file in it, `chain`:
+ *
+ * - `present`: it is listed.
+ * - `absent`: it is not listed, and the directory that would hold it lists
+ *   other entries, so that directory was read.
+ * - `unproven`: it is not listed, and neither is anything else in the
+ *   directory that would hold it. Dokploy v0.31.4 lists a directory it
+ *   cannot read as empty, so that proves nothing.
+ * - `unknown` (`folder` only): the tree has no `dynamic` directory, as
+ *   Dokploy answers for a Traefik directory that is missing.
+ */
+export interface CertificateListing {
+  readonly folder: "present" | "absent" | "unproven" | "unknown";
+  readonly chain: "present" | "absent" | "unproven";
+}
+
+const directoryIn = (entries: ReadonlyArray<TraefikEntry>, name: string) =>
+  entries.find(
+    (entry): entry is Extract<TraefikEntry, { readonly type: "directory" }> =>
+      entry.name === name && entry.type === "directory",
+  );
+
+const ABSENT: CertificateListing = { folder: "absent", chain: "absent" };
+const UNPROVEN: CertificateListing = { folder: "unproven", chain: "unproven" };
+
+/** {@link CertificateListing} of `dynamic/certificates/<certificatePath>` in the tree `tree`. */
+const listingOf = (
+  tree: ReadonlyArray<TraefikEntry>,
+  certificatePath: string,
+): CertificateListing => {
+  const dynamic = directoryIn(tree, "dynamic");
+  if (dynamic === undefined) return { folder: "unknown", chain: "unproven" };
+  const certificates = directoryIn(dynamic.children, "certificates");
+  if (certificates === undefined) return dynamic.children.length > 0 ? ABSENT : UNPROVEN;
+  const folder = certificates.children.find((entry) => entry.name === certificatePath);
+  if (folder === undefined) return certificates.children.length > 0 ? ABSENT : UNPROVEN;
+  if (folder.type !== "directory") return { folder: "present", chain: "unproven" };
+  return {
+    folder: "present",
+    chain: folder.children.some((entry) => entry.name === "chain.crt")
+      ? "present"
+      : folder.children.length > 0
+        ? "absent"
+        : "unproven",
+  };
+};
+
+/**
+ * What the remote server `serverId` shows of the directory
+ * `dynamic/certificates/<certificatePath>` in its Traefik directory, and of
+ * its chain file, from the tree of names Dokploy lists there over SSH
+ * (`settings.readDirectories`, `readDirectory` in
+ * `P/services/settings.ts`). Dokploy's listing skips an entry it cannot
+ * stat and lists a directory it cannot read as empty, so something not
+ * listed counts as absent only while its directory lists something else
+ * (see {@link CertificateListing}). No file is read. Needs the Traefik
+ * files read permission and access to the server.
+ */
+export const certificateListing = (serverId: string, certificatePath: string) =>
+  Dokploy.settings.readSettingsDirectories({ serverId }).pipe(
+    query("settings.readDirectories", Schema.Array(TraefikEntry)),
+    Effect.map((tree) => listingOf(tree, certificatePath)),
+  );
 
 /**
  * Whether `traefik.yml` sets `accessLog.filePath`, the file-backed access

@@ -26,6 +26,7 @@ import {
 } from "effect";
 import * as ApplicationApi from "../../src/api/application.ts";
 import * as BackupApi from "../../src/api/backup.ts";
+import * as CertificateApi from "../../src/api/certificate.ts";
 import * as ComposeApi from "../../src/api/compose.ts";
 import * as DatabaseApi from "../../src/api/database.ts";
 import * as DeploymentApi from "../../src/api/deployment.ts";
@@ -34,6 +35,7 @@ import * as DockerApi from "../../src/api/docker.ts";
 import { mutation, query, type SdkFailure } from "../../src/api/operation.ts";
 import * as ProjectApi from "../../src/api/project.ts";
 import * as ScheduleApi from "../../src/api/schedule.ts";
+import * as SettingsApi from "../../src/api/settings.ts";
 import * as VolumeBackupApi from "../../src/api/volumeBackup.ts";
 import {
   checkDependents,
@@ -161,6 +163,32 @@ export interface LedgerCompose {
    * lost.
    */
   readonly volumeBackupAttempts?: ReadonlyArray<string>;
+}
+
+/**
+ * A certificate a fixture created, recorded as its create answered. The
+ * cleanup removes it only while its row is still in that folder on that
+ * server, and lets a certificate on a server go only once its folder is
+ * shown gone on the recorded node: by a delete Dokploy answered between
+ * two reads of that node, or by a listing of the server's Traefik
+ * directory that shows the folder that would hold it was read.
+ */
+export interface LedgerCertificate {
+  readonly certificateId: string;
+  /** Its folder under Traefik's `dynamic/certificates/`. */
+  readonly certificatePath: string;
+  /** The server whose Traefik serves it; `null` or left out for the Dokploy host. */
+  readonly serverId?: string | null;
+  /** The Swarm node of its server when it was recorded. */
+  readonly nodeId?: string;
+  /**
+   * Set once Dokploy answered a delete of it with success while its
+   * server reported the recorded node right before and right after.
+   * Dokploy's delete removes the folder over SSH before the row, and
+   * fails when that fails (`removeCertificateById` in
+   * `P/services/certificate.ts`).
+   */
+  readonly removed?: true;
 }
 
 /**
@@ -409,6 +437,7 @@ interface Ledger {
   readonly databases: ReadonlyArray<LedgerDatabase>;
   readonly composes: ReadonlyArray<LedgerCompose>;
   readonly composeDomains: ReadonlyArray<LedgerComposeDomain>;
+  readonly certificates: ReadonlyArray<LedgerCertificate>;
   /** The bundle label of each upload, recorded before it was sent, with where it was built. */
   readonly bundles: ReadonlyArray<LedgerBundle>;
   /** The image of each verified rollout, the only images the cleanup removes. */
@@ -427,6 +456,7 @@ export interface FixtureLedger {
     readonly databases?: ReadonlyArray<LedgerDatabase>;
     readonly composes?: ReadonlyArray<LedgerCompose>;
     readonly composeDomains?: ReadonlyArray<LedgerComposeDomain>;
+    readonly certificates?: ReadonlyArray<LedgerCertificate>;
     readonly bundles?: ReadonlyArray<LedgerBundle>;
     readonly images?: ReadonlyArray<LedgerImage>;
   }) => void;
@@ -444,6 +474,10 @@ export interface FixtureLedger {
   readonly composeVolumeBackupAttempts: (composeId: string) => ReadonlyArray<string>;
   /** Record a backup the fixture made of the database, which the cleanup removes before it. */
   readonly noteBackup: (databaseId: string, backupId: string) => void;
+  /** The certificate entry of `certificateId`, if one is listed. */
+  readonly certificate: (certificateId: string) => LedgerCertificate | undefined;
+  /** Record that a delete of the certificate was answered as {@link LedgerCertificate.removed} says. */
+  readonly noteCertificateRemoved: (certificateId: string) => void;
 }
 
 /** Replace the file at `path` with `text`, mode 0600, so a kill leaves the old file or the new one. */
@@ -474,6 +508,7 @@ export const createLedger = (
     databases: [],
     composes: [],
     composeDomains: [],
+    certificates: [],
     bundles: [],
     images: [],
   };
@@ -558,6 +593,17 @@ export const createLedger = (
       };
       write();
     },
+    certificate: (certificateId) =>
+      ledger.certificates.find((entry) => entry.certificateId === certificateId),
+    noteCertificateRemoved: (certificateId) => {
+      ledger = {
+        ...ledger,
+        certificates: ledger.certificates.map((entry) =>
+          entry.certificateId === certificateId ? { ...entry, removed: true as const } : entry,
+        ),
+      };
+      write();
+    },
     add: (entries) => {
       checkBuilds(entries.applications ?? []);
       ledger = {
@@ -573,6 +619,11 @@ export const createLedger = (
           ledger.composeDomains,
           entries.composeDomains ?? [],
           (entry) => entry.domainId,
+        ),
+        certificates: newOnly(
+          ledger.certificates,
+          entries.certificates ?? [],
+          (entry) => entry.certificateId,
         ),
         bundles: newOnly(
           ledger.bundles,
@@ -664,6 +715,17 @@ const LedgerFile = Schema.Struct({
   composeDomains: Schema.optional(
     Schema.Array(Schema.Struct({ composeId: Schema.String, domainId: Schema.String })),
   ),
+  certificates: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        certificateId: Schema.String,
+        certificatePath: Schema.String,
+        serverId: Schema.optional(Schema.NullOr(Schema.String)),
+        nodeId: Schema.optional(Schema.String),
+        removed: Schema.optional(Schema.Literal(true)),
+      }),
+    ),
+  ),
   // A ledger written before bundles carried their server lists bare labels,
   // all built on the Dokploy host.
   bundles: Schema.Array(
@@ -715,6 +777,7 @@ const readLedger = (path: string) =>
       databases: file.databases ?? [],
       composes: file.composes ?? [],
       composeDomains: file.composeDomains ?? [],
+      certificates: file.certificates ?? [],
       bundles: file.bundles.map((entry) =>
         typeof entry === "string" ? { bundle: entry, serverId: null } : entry,
       ),
@@ -884,6 +947,22 @@ export const composeCreateRecords = (dir: string, target: LedgerTarget) =>
  * ledger that cannot be read is left to {@link cleanLedgersIn}, which
  * fails on it.
  */
+/**
+ * The id of every certificate a fixture ledger of `target` in `dir`
+ * records. Each is removed by its ledger's cleanup, which checks where it
+ * runs and that nothing it serves is left, and by nothing else.
+ */
+export const recordedCertificateIds = (dir: string, target: LedgerTarget) =>
+  Effect.gen(function* () {
+    const ids = new Set<string>();
+    for (const path of ledgerPaths(dir)) {
+      const ledger = yield* Effect.option(readLedger(path));
+      if (ledger._tag === "None" || !sameTarget(ledger.value.target, target)) continue;
+      for (const entry of ledger.value.certificates) ids.add(entry.certificateId);
+    }
+    return ids;
+  });
+
 export const recordedPlacements = (dir: string, target: LedgerTarget) =>
   Effect.gen(function* () {
     const recorded = new Map<string, RecordedRow>();
@@ -992,6 +1071,7 @@ export class LedgerCleanupRefused extends Data.TaggedError("LedgerCleanupRefused
   readonly applicationId?: string;
   readonly databaseId?: string;
   readonly composeId?: string;
+  readonly certificateId?: string;
   readonly reason: string;
 }> {
   override get message() {
@@ -1000,7 +1080,9 @@ export class LedgerCleanupRefused extends Data.TaggedError("LedgerCleanupRefused
         ? `database ${this.databaseId}`
         : this.composeId !== undefined
           ? `Compose ${this.composeId}`
-          : `application ${this.applicationId}`;
+          : this.certificateId !== undefined
+            ? `certificate ${this.certificateId}`
+            : `application ${this.applicationId}`;
     return `The fixture ledger ${this.path} lists ${what}, which ${this.reason}, so it was not removed and the ledger is kept. Check it, remove it by hand if it is a leftover, then delete the file.`;
   }
 }
@@ -1261,6 +1343,22 @@ const stillTheFixtures = (path: string, entry: LedgerApplication, placement: Doc
       ),
     );
     if (resolved._tag === "Unverifiable") {
+      // With the row gone, its service may be shutting down, or go
+      // between the listing and its inspect: wait, reading only, for it
+      // to be shown gone. One another workload owns still fails at once.
+      if (live === undefined) {
+        const gone = yield* serviceGone(entry, placement).pipe(
+          Effect.as(true),
+          Effect.catchTag("Dokploy.ServiceOwnershipUnclear", () =>
+            refuse("has a Swarm service of its name that another workload owns"),
+          ),
+          Effect.catchIf(
+            (error) => !(error instanceof LedgerCleanupRefused),
+            () => Effect.succeed(false),
+          ),
+        );
+        if (gone) return false;
+      }
       return yield* refuse("has a Swarm service that could not be shown to be its own");
     }
     return live !== undefined;
@@ -2640,6 +2738,77 @@ const removeListedCompose = (
   });
 
 /**
+ * Remove the certificate `entry` records, while its row is still in the
+ * recorded folder on the recorded server, and on a server only while that
+ * server runs the recorded node. A certificate on a server goes from the
+ * ledger only once its folder is shown gone on that node: Dokploy's
+ * delete removes the files first and fails when that fails, so a delete
+ * it answered between two reads of the node shows it, whether this
+ * cleanup sent it or the fixture did ({@link LedgerCertificate.removed}).
+ * A row can also go without its files, as with the server's
+ * registration, and then only a listing of the server's Traefik
+ * directory between two reads of the node shows the folder gone, and
+ * only while the folder that would hold it lists something else
+ * (`SettingsApi.certificateListing`).
+ */
+const removeListedCertificate = (path: string, entry: LedgerCertificate, remote: RemoteLookup) =>
+  Effect.gen(function* () {
+    const { certificateId, certificatePath } = entry;
+    const refuse = (reason: string) =>
+      Effect.fail(new LedgerCleanupRefused({ path, certificateId, reason }));
+    if (entry.serverId != null && entry.nodeId === undefined) {
+      return yield* refuse(
+        "was recorded on a server with no Swarm node, so it cannot be read there",
+      );
+    }
+    const placement = yield* placementOf(certificateId, entry.serverId, remote, entry.nodeId);
+    const removeRow = CertificateApi.remove(certificateId).pipe(
+      Effect.as("removed" as const),
+      Effect.catchTag("Dokploy.CertificateNotFound", () => Effect.succeed("missing" as const)),
+    );
+    const live = yield* CertificateApi.one(certificateId).pipe(
+      Effect.map((row): CertificateApi.CertificateRow | undefined => row),
+      Effect.catchTag("Dokploy.CertificateNotFound", () => Effect.succeed(undefined)),
+    );
+    if (live !== undefined) {
+      if ((live.serverId ?? null) !== (entry.serverId ?? null)) {
+        return yield* refuse(`is now on ${where(live.serverId ?? null)}`);
+      }
+      if (live.certificatePath !== certificatePath) {
+        return yield* refuse(`now writes its files to the folder ${live.certificatePath}`);
+      }
+      if (placement._tag === "Server") {
+        const sent = yield* DockerApi.bracketed(placement, removeRow);
+        if (sent === undefined) {
+          return yield* refuse(
+            `was not removed: its server no longer runs the node ${placement.nodeId}`,
+          );
+        }
+        if (sent === "removed") return;
+      } else {
+        yield* removeRow;
+      }
+    }
+    if (placement._tag !== "Server" || entry.removed === true) return;
+    const listed = yield* DockerApi.bracketed(
+      placement,
+      SettingsApi.certificateListing(placement.serverId, certificatePath).pipe(
+        Effect.map((listing) => listing.folder),
+        Effect.orElseSucceed(() => "unknown" as const),
+      ),
+    );
+    if (listed !== "absent") {
+      return yield* refuse(
+        listed === "present"
+          ? `has no row, but its folder ${certificatePath} is still on server ${placement.serverId}`
+          : listed === "unproven"
+            ? `has no row, and the listing of server ${placement.serverId} shows nothing where its folder ${certificatePath} would be, which Dokploy also shows for a folder it cannot read; check the server by hand, then delete this ledger`
+            : `has no row, and the Traefik directory of server ${placement.serverId} could not be listed between two reads of its node ${placement.nodeId}`,
+      );
+    }
+  });
+
+/**
  * Remove a Compose the sweep found in a test project and recorded in the
  * ledger at `path` first, as {@link removeCompose} does with the domains
  * `owned` names, only while its row is still where the sweep planned it
@@ -3086,7 +3255,9 @@ const databasePlacement = (entry: LedgerDatabase, remote: RemoteLookup) =>
  * each application as {@link removeListed} does, then each database and
  * its volume as {@link removeListedDatabase} does, then each Compose as
  * {@link removeListedCompose} does, then the images as
- * {@link removeImages} does. A step that fails does not stop the others.
+ * {@link removeImages} does. A step that fails does not stop the others,
+ * except that the certificates, as {@link removeListedCertificate} removes
+ * them, go only once every workload step succeeded.
  * Each entry is read and removed where its recorded `serverId` says it
  * runs, and each image where a verified rollout recorded it, as {@link placementOf}
  * decides with `remote`. The file goes only once every step succeeded;
@@ -3113,7 +3284,7 @@ export const cleanLedgerFor = (
       ledger.discovery !== true && sweptLedger(path, ledger)
         ? (yield* composeCreateRecords(dirname(path), target)).records
         : undefined;
-    const results = [
+    const workloads = [
       ...(yield* Effect.forEach(ledger.applications, (entry) =>
         Effect.result(
           Effect.flatMap(
@@ -3174,7 +3345,15 @@ export const cleanLedgerFor = (
         );
       })),
     ];
-    const failures = results.flatMap((result) =>
+    // Last, once the domains that route their hosts went with the
+    // applications and Composes. While one of those is not shown gone,
+    // its routes may still need the certificates, which stay.
+    const certificates = workloads.every((result) => result._tag === "Success")
+      ? yield* Effect.forEach(ledger.certificates, (entry) =>
+          Effect.result(removeListedCertificate(path, entry, remote)),
+        )
+      : [];
+    const failures = [...workloads, ...certificates].flatMap((result) =>
       result._tag === "Failure" ? [result.failure] : [],
     );
     if (failures.length === 1 && failures[0] instanceof LedgerCleanupRefused) {
@@ -3420,6 +3599,86 @@ export const recordCreate = async (
   });
 };
 
+/** The text of a request body, or `undefined` for one that is not text. */
+const bodyText = (body: unknown) =>
+  typeof body === "string"
+    ? body
+    : body instanceof Uint8Array
+      ? new TextDecoder().decode(body)
+      : undefined;
+
+/** The certificate id a `certificates.remove` request names, or `undefined`. */
+export const removedCertificate = (procedure: string, init: RequestInit | undefined) => {
+  const text = bodyText(init?.body);
+  if (procedure !== "certificates.remove" || text === undefined) return undefined;
+  try {
+    const certificateId = (JSON.parse(text) as Record<string, unknown>).certificateId;
+    return typeof certificateId === "string" ? certificateId : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Whether `response` answers a success whose body is the literal JSON
+ * `true`, as Dokploy answers a delete it applied (`certificates.remove.json`).
+ * Read from a copy, so the caller still gets the whole body.
+ */
+const answeredTrue = (response: Response) =>
+  response.ok
+    ? Effect.promise(() =>
+        response
+          .clone()
+          .text()
+          .then(
+            (text) => {
+              try {
+                return JSON.parse(text) === true;
+              } catch {
+                return false;
+              }
+            },
+            () => false,
+          ),
+      )
+    : Effect.succeed(false);
+
+/**
+ * Send with `send`, exactly once, a `certificates.remove` a fixture's
+ * fetch is about to send. When it removes a certificate `open` lists on a
+ * server with its node, the node is read right before and right after it,
+ * each read on its own within {@link DockerApi.BRACKET_BUDGET}, and the
+ * delete is recorded in `open` ({@link LedgerCertificate.removed}) only
+ * when Dokploy answers the literal `true`, the server reports that node
+ * on both sides, and the whole took no longer than that budget. Anything
+ * else, such as another node, a body that is not `true`, or a send slow
+ * enough that the server could have dropped and come back, leaves it
+ * unrecorded for the checked cleanup to settle: the provider checked the
+ * node right before it sent the request.
+ */
+export const sendCertificateRemove = <E, R>(
+  open: FixtureLedger,
+  procedure: string,
+  init: RequestInit | undefined,
+  send: Effect.Effect<Response, E, R>,
+) =>
+  Effect.gen(function* () {
+    const certificateId = removedCertificate(procedure, init);
+    const entry = certificateId === undefined ? undefined : open.certificate(certificateId);
+    if (entry?.serverId == null || entry.nodeId === undefined) return yield* send;
+    const placement = { _tag: "Server" as const, serverId: entry.serverId, nodeId: entry.nodeId };
+    const started = yield* Clock.currentTimeMillis;
+    const before = yield* DockerApi.nodeShown(placement);
+    const response = yield* send;
+    if (!before || !(yield* answeredTrue(response))) return response;
+    const after = yield* DockerApi.nodeShown(placement);
+    const took = (yield* Clock.currentTimeMillis) - started;
+    if (after && took <= Duration.toMillis(DockerApi.BRACKET_BUDGET)) {
+      open.noteCertificateRemoved(entry.certificateId);
+    }
+    return response;
+  });
+
 /**
  * The database id a remove request names, for the engine whose remove
  * `procedure` is, or `undefined` for any other request.
@@ -3563,14 +3822,6 @@ export const recordComposeCreate = async (
   });
 };
 
-/** The text of a request body, or `undefined` for one that is not text. */
-const bodyText = (body: unknown) =>
-  typeof body === "string"
-    ? body
-    : body instanceof Uint8Array
-      ? new TextDecoder().decode(body)
-      : undefined;
-
 /**
  * Record in `open` the `name` a `volumeBackups.create` request for a
  * Compose `open` lists is about to send, against that Compose, before it
@@ -3649,6 +3900,30 @@ export const recordComposeDomain = async (open: FixtureLedger, response: Respons
   const { composeId, domainId } = row;
   if (typeof composeId !== "string" || typeof domainId !== "string") return;
   open.add({ composeDomains: [{ composeId, domainId }] });
+};
+
+/**
+ * Record in `open` the certificate a `certificates.create` answer made,
+ * before the answer reaches the provider: its id, its folder, its server
+ * and that server's node from `nodes`. One on a server `nodes` does not
+ * know is recorded with no node, which the cleanup refuses.
+ */
+export const recordCertificateCreate = async (
+  open: FixtureLedger,
+  nodes: ReadonlyMap<string, string>,
+  response: Response,
+) => {
+  if (!response.ok) return;
+  const row = (await response.clone().json()) as Record<string, unknown>;
+  const { certificateId, certificatePath } = row;
+  if (typeof certificateId !== "string" || typeof certificatePath !== "string") return;
+  const serverId = liveServer(certificateId, row.serverId ?? null);
+  const nodeId = serverId === null ? undefined : nodes.get(serverId);
+  open.add({
+    certificates: [
+      { certificateId, certificatePath, serverId, ...(nodeId === undefined ? {} : { nodeId }) },
+    ],
+  });
 };
 
 /**

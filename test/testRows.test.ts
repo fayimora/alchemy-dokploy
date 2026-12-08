@@ -61,7 +61,7 @@ describe("isTestKey", () => {
 describe("isTestCertificate", () => {
   const row = (name: string, names?: ReadonlyArray<string>) =>
     ({ certificateId: "c1", name, leaf: names && { names } }) as unknown as ServedRow;
-  const hosts = [{ domainId: "d1", host: "alchemy-test-served.example.com" }];
+  const hosts = [{ domainId: "d1", host: "alchemy-test-served.example.com", serverId: null }];
   it("selects a certificate by its name or a leaf naming only test hosts", () => {
     expect(isTestCertificate(row("alchemy-test-cert"), [])).toBe(true);
     expect(isTestCertificate(row("cert", ["alchemy-test-a.example.com"]), [])).toBe(true);

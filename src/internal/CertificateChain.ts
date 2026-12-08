@@ -1,8 +1,7 @@
-import { X509Certificate } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Effect, Schema } from "effect";
-import { certificateDataSha256 } from "../api/certificate.ts";
-import { query } from "../api/operation.ts";
+import { Effect, Redacted, Schema } from "effect";
+import { queryNarrowed } from "../api/operation.ts";
 
 // What a certificate chain says, read with `node:crypto`, and the
 // certificate rows with the names their leaf serves. The chain is public;
@@ -21,6 +20,60 @@ export interface Leaf {
 }
 
 const PEM_BLOCK = /-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g;
+
+/** {@link PEM_BLOCK} without the global flag, for a test that keeps no state between calls. */
+const PEM_BLOCK_WHOLE = /-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/;
+
+/**
+ * Whether `pem` is one or more certificate blocks and nothing else but
+ * whitespace before, between and after them: no other block, no text,
+ * no fragment of one. Text outside a block could be anything, such as
+ * part of a private key pasted after the chain, and a block that is not
+ * a certificate, such as a private key, has a label of its own, so
+ * neither is left once the certificate blocks are taken out. Dokploy
+ * writes a chain to the chain file as sent, where Traefik serves no key
+ * and any read of the file returns it.
+ */
+export const certificatesAlone = (pem: string): boolean =>
+  PEM_BLOCK_WHOLE.test(pem) && /^[ \t\r\n]*$/.test(pem.replace(PEM_BLOCK, ""));
+
+/** The hex SHA-256 of a text, such as one Dokploy stores as `certificateData`. */
+export const certificateDataSha256 = (certificateData: string): string =>
+  createHash("sha256").update(certificateData).digest("hex");
+
+/** What {@link chainSha256Of} answers for a text that is not a certificate chain alone. */
+export const UNKNOWN_CHAIN_SHA256 = "unknown";
+
+/**
+ * The SHA-256 of a chain Dokploy holds, for an attribute, a log or an
+ * error: only once the whole text is certificate blocks that parse,
+ * with nothing but whitespace around them, as `checkProps` requires of
+ * a chain this provider sends ({@link certificatesAlone}), and
+ * {@link UNKNOWN_CHAIN_SHA256} otherwise. A row made outside this
+ * provider may hold a private key, or part of one, next to its chain,
+ * and a digest of that would fingerprint the key.
+ */
+export const chainSha256Of = (certificateData: string): string =>
+  certificatesAlone(certificateData) && parseChain(certificateData) !== undefined
+    ? certificateDataSha256(certificateData)
+    : UNKNOWN_CHAIN_SHA256;
+
+/**
+ * The SHA-256 of whatever a row or a chain file holds, for comparing two
+ * reads with each other and nothing else. It may fingerprint a private
+ * key, so it stays in `Redacted` and is never recorded.
+ */
+export const chainDigestOf = (certificateData: string): Redacted.Redacted<string> =>
+  Redacted.make(certificateDataSha256(certificateData));
+
+/** Whether two {@link chainDigestOf} digests are of the same text. */
+export const sameDigest = (
+  one: Redacted.Redacted<string>,
+  other: Redacted.Redacted<string> | string | null | undefined,
+): boolean =>
+  typeof other === "string"
+    ? Redacted.value(one) === other
+    : other !== null && other !== undefined && Redacted.value(one) === Redacted.value(other);
 
 /** The certificates of a PEM chain in order, or `undefined` when there is none or one does not parse. */
 export const parseChain = (pem: string): ReadonlyArray<X509Certificate> | undefined => {
@@ -70,7 +123,10 @@ export interface ServedRow {
   readonly name: string;
   readonly certificatePath: string;
   readonly serverId: string | null;
+  /** See {@link chainSha256Of}. */
   readonly certificateDataSha256: string;
+  /** See {@link chainDigestOf}. */
+  readonly chainDigest: Redacted.Redacted<string>;
   /** `undefined` when the chain Dokploy holds does not parse: Traefik serves nothing from it. */
   readonly leaf: Leaf | undefined;
 }
@@ -78,18 +134,23 @@ export interface ServedRow {
 /**
  * Every certificate of the caller's organization with the leaf of the
  * chain it holds now (`certificates.all`, `deps-a/certificate/certificates.all.json`).
+ * The chain is reduced to its digests and its leaf inside the read's span,
+ * so the span never ends with a row's chain text: a row made outside this
+ * provider may hold a private key there.
  */
 export const served = () =>
   Dokploy.certificates.listCertificates({}).pipe(
-    query("certificates.all", Schema.Array(LiveRow)),
-    Effect.map((rows) =>
-      rows.map(({ certificateData, ...row }): ServedRow => {
-        const leaf = parseChain(certificateData)?.[0];
-        return {
-          ...row,
-          certificateDataSha256: certificateDataSha256(certificateData),
-          leaf: leaf === undefined ? undefined : leafOf(leaf),
-        };
-      }),
+    queryNarrowed("certificates.all", Schema.Array(LiveRow), (rows) =>
+      Effect.succeed(
+        rows.map(({ certificateData, ...row }): ServedRow => {
+          const leaf = parseChain(certificateData)?.[0];
+          return {
+            ...row,
+            certificateDataSha256: chainSha256Of(certificateData),
+            chainDigest: chainDigestOf(certificateData),
+            leaf: leaf === undefined ? undefined : leafOf(leaf),
+          };
+        }),
+      ),
     ),
   );

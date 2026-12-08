@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { Redacted } from "effect";
 import type { ServedRow } from "../src/internal/CertificateChain.ts";
 import { leftoverCertificates } from "./live/certificateLeftovers.ts";
 
@@ -12,6 +13,7 @@ const row = (certificateId: string, name: string, names: ReadonlyArray<string>):
   certificatePath: `certificate-${certificateId}`,
   serverId: null,
   certificateDataSha256: "0".repeat(64),
+  chainDigest: Redacted.make("0".repeat(64)),
   leaf: {
     names,
     validFrom: "2026-01-01T00:00:00.000Z",
