@@ -6,7 +6,6 @@ A [Dokploy](https://dokploy.com) provider for [Alchemy](https://alchemy.run), bu
 
 The package is early.
 
-- Nothing is published to npm. Until a release, work in a clone of this repository.
 - The provider is tested against Dokploy v0.31.4. It refuses to write to another release unless you set `DOKPLOY_ALLOW_UNTESTED_VERSION=1`.
 - `alchemy` 2.0.0-beta.87, `effect` 4, and `@effect/platform-node` 4 are peer dependencies.
 
@@ -14,15 +13,14 @@ Read the [limitations](docs/reference/limitations.md) before you manage an insta
 
 ## Quick start
 
-You need a Dokploy instance, an API key of its owner or an admin, and [mise](https://mise.jdx.dev).
+You need a Dokploy instance, an API key of its owner or an admin, Node.js 24 or later, and pnpm.
 
-1. Clone the repository and install the tools and dependencies.
+1. Create a project, and install the package with its peer dependencies.
 
    ```sh
-   git clone https://github.com/fayimora/alchemy-dokploy.git
-   cd alchemy-dokploy
-   mise install
-   pnpm install
+   mkdir hello && cd hello
+   pnpm init
+   pnpm add alchemy-dokploy alchemy@2.0.0-beta.87 effect @effect/platform-node
    ```
 
 2. Set the credentials. `DOKPLOY_URL` is the origin of the instance, without `/api`.
@@ -32,7 +30,7 @@ You need a Dokploy instance, an API key of its owner or an admin, and [mise](htt
    export DOKPLOY_API_KEY="..."
    ```
 
-3. Create `alchemy.run.ts` in the root of the clone.
+3. Create `alchemy.run.ts` in the `hello` folder.
 
    ```ts
    import * as Alchemy from "alchemy";

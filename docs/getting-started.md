@@ -11,17 +11,16 @@ You need the following:
 - A self-hosted Dokploy instance on v0.31.4. Use one that you can afford to break.
 - An API key of the owner or an admin of the instance. To create one, open **Settings**, then **Profile**, then **API keys** in the dashboard.
 - A terminal that can reach port 8080 of the Dokploy server.
-- [mise](https://mise.jdx.dev), which installs the Node and pnpm versions that the repository pins.
+- Node.js 24 or later, and pnpm.
 
 ## 1. Install the package
 
-The package is not on npm yet, so you work in a clone of the repository.
+Create a folder for the stack, and install the package with its peer dependencies. `alchemy` is a beta, and the provider needs exactly 2.0.0-beta.87.
 
 ```sh
-git clone https://github.com/fayimora/alchemy-dokploy.git
-cd alchemy-dokploy
-mise install
-pnpm install
+mkdir hello && cd hello
+pnpm init
+pnpm add alchemy-dokploy alchemy@2.0.0-beta.87 effect @effect/platform-node
 ```
 
 Check that the Alchemy CLI runs:
@@ -45,7 +44,7 @@ export DOKPLOY_API_KEY="..."
 
 ## 3. Declare the stack
 
-Create `alchemy.run.ts` in the root of the clone.
+Create `alchemy.run.ts` in the `hello` folder.
 
 ```ts
 import * as Alchemy from "alchemy";
