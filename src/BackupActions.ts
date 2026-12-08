@@ -180,6 +180,14 @@ const RUN_POLL = Duration.seconds(3);
 const ROW_DELAY = Duration.minutes(5);
 
 /**
+ * How far this machine's clock and Dokploy's are taken to differ, either
+ * way. A tick window is widened by it at both ends, so a panel running
+ * ahead or behind cannot place a scheduled run's row outside it. A larger
+ * difference is not told apart.
+ */
+const CLOCK_SKEW = Duration.minutes(2);
+
+/**
  * After a run request that failed, the new run row that shows the run,
  * once it is no longer `running`; `undefined` when no row can be tied to
  * it. `fresh` reads the rows the first read did not show, every
@@ -316,9 +324,12 @@ const runOnce = Effect.fn(function* (backup: BackupAttributes, sending: () => vo
   const ticks = [last, first].filter((row) => row.enabled === true).map((row) => row.schedule);
   // Whether a row seen at `seenAt` may be a scheduled run's: a tick of the
   // job falls, in some time zone, between five minutes before the rows
-  // were first read and then.
+  // were first read and then, each end widened by the clock difference.
+  const skew = Duration.toMillis(CLOCK_SKEW);
   const scheduled = (seenAt: number) =>
-    ticks.some((schedule) => runsBetween(schedule, from - Duration.toMillis(ROW_DELAY), seenAt));
+    ticks.some((schedule) =>
+      runsBetween(schedule, from - Duration.toMillis(ROW_DELAY) - skew, seenAt + skew),
+    );
   const unconfirmed = new BackupRunUnconfirmed({ backupId });
   sending();
   const sent = yield* Effect.result(BackupApi.manualRun(engine, backupId));
