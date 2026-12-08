@@ -1,5 +1,5 @@
 import * as Dokploy from "@distilled.cloud/dokploy";
-import { Data, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import { mutation, query, whenBadRequest, whenNotFound } from "./operation.ts";
 
 /** No network row with this id exists in the caller's organization. */
@@ -11,12 +11,15 @@ export class NetworkNotFound extends Data.TaggedError("Dokploy.NetworkNotFound")
   }
 }
 
-/** Docker on the Dokploy server already has a network with this name. Nothing was created. */
+/** Docker on the network's server already has a network with this name. Nothing was created. */
 export class NetworkNameTaken extends Data.TaggedError("Dokploy.NetworkNameTaken")<{
   readonly networkName: string;
+  /** The remote server the create was sent to; absent for the Dokploy server. */
+  readonly serverId?: string;
 }> {
   override get message() {
-    return `Docker on the Dokploy server already has a network named ${this.networkName}, so none was created. Choose another name, or leave name out to have one generated.`;
+    const where = this.serverId === undefined ? "the Dokploy server" : `server ${this.serverId}`;
+    return `Docker on ${where} already has a network named ${this.networkName}, so none was created. Choose another name, or leave name out to have one generated.`;
   }
 }
 
@@ -29,12 +32,12 @@ export class NetworkInUse extends Data.TaggedError("Dokploy.NetworkInUse")<{
   }
 }
 
-/** The row exists, but Docker on the server has no network with its name. */
+/** The row exists, but Docker on the row's server has no network with its name. */
 export class DockerNetworkMissing extends Data.TaggedError("Dokploy.DockerNetworkMissing")<{
   readonly networkId: string;
 }> {
   override get message() {
-    return `Docker on the Dokploy server has no network for Dokploy network ${this.networkId}.`;
+    return `Docker on the server of Dokploy network ${this.networkId} has no network by its name.`;
   }
 }
 
@@ -80,8 +83,10 @@ const missing = (networkId: string) =>
   whenNotFound(/^Network not found$/, () => new NetworkNotFound({ networkId }));
 
 /**
- * Create the row and the Docker network on the Dokploy server. A name
- * Docker already has is a 400 that quotes Docker's 409, and no row is left
+ * Create the row and the Docker network on the Dokploy server, or with
+ * `serverId` on that server, whose Docker Dokploy reaches over SSH
+ * (`P/services/network.ts` `createDockerNetworkFromRow`). A name Docker
+ * already has is a 400 that quotes Docker's 409, and no row is left
  * (`docker/network.create.duplicate.json`, `docker/network.create.reserved.json`).
  */
 export const create = (input: {
@@ -90,6 +95,7 @@ export const create = (input: {
   readonly internal: boolean;
   readonly attachable: boolean;
   readonly enableIPv6: boolean;
+  readonly serverId?: string;
 }) =>
   Dokploy.network.createNetwork(input).pipe(
     mutation(
@@ -97,7 +103,11 @@ export const create = (input: {
       NetworkRow,
       whenBadRequest(
         /^\(HTTP code 409\) .* already exists\b/,
-        () => new NetworkNameTaken({ networkName: input.name }),
+        () =>
+          new NetworkNameTaken({
+            networkName: input.name,
+            ...(input.serverId === undefined ? {} : { serverId: input.serverId }),
+          }),
       ),
     ),
   );
@@ -107,9 +117,65 @@ export const one = (networkId: string) =>
     .getNetwork({ networkId })
     .pipe(query("network.one", NetworkRow, missing(networkId)));
 
-/** The organization's rows on the Dokploy server itself, with no remote server. */
-export const all = () =>
-  Dokploy.network.listNetworks({}).pipe(query("network.all", Schema.Array(NetworkRow)));
+/**
+ * The organization's rows on the Dokploy server itself, with no remote
+ * server, or with `serverId` the rows on that server. Dokploy lists the
+ * rows of one placement at a time (`R/network.ts` `all`). It reads only
+ * its database, so it answers while it cannot reach the server.
+ */
+export const all = (serverId?: string) =>
+  Dokploy.network
+    .listNetworks(serverId === undefined ? {} : { serverId })
+    .pipe(query("network.all", Schema.Array(NetworkRow)));
+
+const ToSync = Schema.Struct({
+  importable: Schema.Array(Schema.Struct({ name: Schema.String })),
+  missing: Schema.Array(Schema.Struct({ networkId: Schema.String, name: Schema.String })),
+});
+
+/**
+ * What Docker on `serverId`, or on the Dokploy server without one, has,
+ * set against the rows there
+ * (`docker/network.networksToSync.json`): `importable` names the bridge and
+ * overlay networks that have no row, past the reserved names, and
+ * `missing` the rows whose name Docker has no network by. Dokploy lists
+ * the server's Docker networks over SSH and fails when it cannot, so an
+ * answer is never an empty listing read as one (`P/services/network.ts`
+ * `findNetworksToSync`). A Docker network by a name is listed in neither
+ * only when a row there has that name.
+ */
+export const toSync = (serverId?: string) =>
+  Dokploy.network
+    .getNetworksToSync(serverId === undefined ? {} : { serverId })
+    .pipe(query("network.networksToSync", ToSync));
+
+/**
+ * Whether Docker on `serverId`, or on the Dokploy server without one, has
+ * a network by each name of `names`, from {@link toSync} and the rows
+ * there. `true`: a network with no row is importable, or a row there has
+ * the name and is not listed missing. `false`: a row there has the name
+ * and is listed missing, which Dokploy decides against every Docker
+ * network there. `undefined`: neither, so Docker there has no bridge or
+ * overlay network by the name, and may have one of another driver, such
+ * as macvlan, that the listing never names.
+ */
+export const dockerHas = (names: ReadonlyArray<string>, serverId?: string) =>
+  Effect.gen(function* () {
+    const docker = yield* toSync(serverId);
+    const rows = yield* all(serverId);
+    const gone = new Set(docker.missing.map((entry) => entry.networkId));
+    const present = new Set([
+      ...docker.importable.map((entry) => entry.name),
+      ...rows.filter((row) => !gone.has(row.networkId)).map((row) => row.name),
+    ]);
+    const absent = new Set(rows.filter((row) => gone.has(row.networkId)).map((row) => row.name));
+    return new Map(
+      names.map((name): [string, boolean | undefined] => [
+        name,
+        present.has(name) ? true : absent.has(name) ? false : undefined,
+      ]),
+    );
+  });
 
 /**
  * Inspect the Docker network that has the row's name. Docker's own 404

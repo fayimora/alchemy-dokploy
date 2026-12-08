@@ -460,6 +460,8 @@ export {
   NetworkDeleteUnconfirmed,
   NetworkOwnershipAmbiguous,
   NetworkOwnershipChanged,
+  NetworkReadUnframed,
+  NetworkRemovalUnconfirmed,
   NetworkRenameUnsupported,
   NetworkReplacementRefused,
   NetworkReplacementUnplanned,
@@ -473,6 +475,7 @@ export {
   NetworkNameTaken,
   NetworkNotFound,
 } from "./api/network.ts";
+export { NetworkOnOtherServer } from "./internal/NetworkPlacement.ts";
 export {
   SshKey,
   SshKeyCreateUnconfirmed,

@@ -312,10 +312,10 @@ dockerVolume.writeVolumeFile	POST	writeDockerVolumeFile	binding	yes	Write file c
 dockerVolume.deleteVolumeFile	POST	deleteDockerVolumeFile	binding	yes	Delete file/path contents, not the volume object.	missing
 dockerVolume.getVolumeConfig	GET	getDockerVolumeConfig	resource-lifecycle	yes	Read external volume by name and host.	missing
 dockerVolume.removeVolume	POST	removeDockerVolume	resource-lifecycle	yes	Optional explicit destroy of an adopted volume; default retain. The live binding cleanup removes the data volumes of its fixture databases and lists them again.	tested
-network.all	GET	listNetworks	resource-lifecycle	yes	Enumerate rows per org/host.	tested
+network.all	GET	listNetworks	resource-lifecycle	yes	Enumerate rows per org/host; without serverId only the Dokploy server's rows. `apps/dokploy/server/api/routers/network.ts`	tested
 network.one	GET	getNetwork	resource-lifecycle	yes	Read Dokploy row.	tested
-network.create	POST	createNetwork	resource-lifecycle	yes	Create row and backing Docker network.	tested
-network.networksToSync	GET	getNetworksToSync	resource-lifecycle	yes	Discover adoption and backing ID/missing drift.	missing
+network.create	POST	createNetwork	resource-lifecycle	yes	Create row and backing Docker network, on a remote server with serverId.	tested
+network.networksToSync	GET	getNetworksToSync	resource-lifecycle	yes	List a server's Docker networks against its rows; shows a remote network gone once its row is. `packages/server/src/services/network.ts` `findNetworksToSync`	implemented
 network.import	POST	importNetwork	resource-lifecycle	yes	Register extant Docker networks.	missing
 network.inspect	GET	inspectNetwork	resource-lifecycle	yes	Read backing Docker network for drift.	tested
 network.recreate	POST	recreateNetwork	action	yes	Repair missing Docker network from stored config.	missing

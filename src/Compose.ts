@@ -40,6 +40,7 @@ import {
 } from "./internal/DeployQueue.ts";
 import { prepareEnv, type EnvMap, type PreparedEnv } from "./internal/Env.ts";
 import { confirmedExists, ObjectGone } from "./internal/Gone.ts";
+import { checkNetworkServers, networkReferences } from "./internal/NetworkPlacement.ts";
 import { checkNukeOrigin } from "./internal/NukeOrigin.ts";
 import { decodeMarker, type Owner } from "./internal/ProjectMarker.ts";
 import { refuseRename, renameUnsupportedMessage } from "./internal/Rename.ts";
@@ -2156,6 +2157,24 @@ export const ComposeProvider = () =>
           reason: "server",
         });
       }
+      // The file joins networks on the Compose's own server only. Compose
+      // names a network it makes after the project, `compose -p <appName>`:
+      // the recorded one on an update, the generated base and Dokploy's
+      // six characters on a create. Dokploy adds the project's default
+      // network to each service a domain routes, and the deploy leaves
+      // the Compose exactly the declared domains.
+      const base = yield* appNameBase(id, instanceId);
+      const isProject = (name: string) =>
+        output === undefined ? matchesBase(name, base) : name === output.appName;
+      yield* checkNetworkServers(
+        `Compose ${fqn}`,
+        networkReferences(
+          desired.model,
+          isProject,
+          Object.values(desired.domains).map((domain) => domain.service),
+        ),
+        news.serverId ?? null,
+      );
       const owner = yield* currentOwner(fqn);
       // Props that were unresolved during the plan skip `read`, so the
       // lookup for an interrupted create runs here too.
