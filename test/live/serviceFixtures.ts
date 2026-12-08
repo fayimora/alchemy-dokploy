@@ -113,8 +113,9 @@ export const tracked = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         }
         const response = await globalThis.fetch(input, init);
         const engine = CREATES.get(procedure);
+        // A database on the remote test server is recorded with its node.
         if (engine !== undefined && recording.ledger !== undefined) {
-          await recordCreate(recording.ledger, engine, response);
+          await recordCreate(recording.ledger, engine, response, recordedNodes());
         }
         return response;
       }),
