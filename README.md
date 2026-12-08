@@ -399,7 +399,7 @@ const db = yield* Dokploy.MySQL("Db", {
 - **Startup.** MySQL's first start initializes the data directory and can take 15 seconds or more after the task runs. A verified deploy does not mean the server accepts connections yet.
 - **Attributes.** As for Postgres, with `mysqlId` and `port` 3306. Neither password reaches attributes, a lookup or an error.
 - **Destroy.** As for Postgres, it refuses while backups or volume backups still reference the database (`DatabaseHasDependents`).
-- **Remote server.** `serverId` works as for Postgres, with the same checks before every write, deploy and delete, and the same refusals of a Service binding and of backups. The user's password changes through `changePassword`, which Dokploy runs in the container on the server, logged in as root with the row's root password; the root password never changes there either. `externalPort` is the host port the service publishes on the server, which forwards to MySQL's port 3306 in the container.
+- **Remote server.** `serverId` works as for Postgres, with the same checks before every write, deploy and delete, and the same rules for a Service binding and for backups. The user's password changes through `changePassword`, which Dokploy runs in the container on the server, logged in as root with the row's root password; the root password never changes there either. `externalPort` is the host port the service publishes on the server, which forwards to MySQL's port 3306 in the container.
 
 ### `Dokploy.MariaDB`
 
