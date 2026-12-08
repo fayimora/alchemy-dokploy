@@ -767,23 +767,20 @@ describe("the packed package", () => {
       peerDependencies: Record<string, string>;
       devDependencies: Record<string, string>;
     };
-    const packDir = temporaryDir("service-pack");
+    const tarball = join(temporaryDir("service-pack"), "alchemy-dokploy.tgz");
     const run = (args: ReadonlyArray<string>, cwd: string) => {
       const result = spawnSync("pnpm", args, { cwd, encoding: "utf8", timeout: 120_000 });
       if (result.status !== 0) throw new Error(`pnpm ${args.join(" ")} failed:\n${result.stderr}`);
       return result.stdout.trim();
     };
-    run(["pack", "--pack-destination", packDir], repo);
+    run(["pack", "--out", tarball], repo);
     // A store on another file system cannot be hard linked, so pnpm would pick
     // an empty one beside the consumer; copy from the usual store instead. A
     // fresh CI store lacks the registry metadata, so pnpm may fetch it.
     const store = dirname(run(["store", "path"], repo));
     for (const name of ["a", "b"]) {
       const consumer = temporaryDir(`service-consumer-${name}`);
-      copyFileSync(
-        join(packDir, "alchemy-dokploy-0.0.0.tgz"),
-        join(consumer, "alchemy-dokploy.tgz"),
-      );
+      copyFileSync(tarball, join(consumer, "alchemy-dokploy.tgz"));
       writeFileSync(
         join(consumer, "package.json"),
         JSON.stringify({
